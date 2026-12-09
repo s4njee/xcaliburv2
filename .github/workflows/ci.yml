@@ -54,17 +54,52 @@ jobs:
       - name: System packages
         env:
           SET: ${{ matrix.apt }}
+          LIBARCHIVE_DEPS: zlib1g-dev libbz2-dev liblzma-dev libzstd-dev liblz4-dev libxml2-dev libacl1-dev libb2-dev
         run: |
           pkgs="pkg-config libssl-dev libsqlite3-dev"
           case "$SET" in
-            archive) pkgs="$pkgs libarchive-dev libarchive-tools tar gzip bzip2 xz-utils zstd ncompress lzip lzop 7zip python3 groff-base" ;;
+            # libarchive itself is built below; these are what it and the tests need.
+            archive) pkgs="$pkgs $LIBARCHIVE_DEPS tar gzip bzip2 xz-utils zstd ncompress lzip lzop 7zip python3 groff-base" ;;
             # xs-rs links the system xxhash and zstd.
             xs) pkgs="$pkgs libxxhash-dev libzstd-dev" ;;
             # xx-sys uses GIO (glib) for the desktop integration.
-            gui) pkgs="$pkgs libglib2.0-dev libarchive-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev" ;;
+            gui) pkgs="$pkgs libglib2.0-dev $LIBARCHIVE_DEPS libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev" ;;
           esac
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends $pkgs
+      # Ubuntu 24.04 ships libarchive 3.7.2. xc's ar and xxplorer's RAR tests fail on it and pass on
+      # 3.8, which developers' machines have, so CI builds 3.8 once and caches it.
+      - name: libarchive 3.8 (prepare)
+        if: matrix.apt == 'archive' || matrix.apt == 'gui'
+        run: sudo install -d -o "$USER" /opt/libarchive
+      - name: libarchive 3.8 (cache)
+        if: matrix.apt == 'archive' || matrix.apt == 'gui'
+        id: libarchive
+        uses: actions/cache@v4
+        with:
+          path: /opt/libarchive
+          key: libarchive-3.8.11-ubuntu-24.04-${{ runner.arch }}
+      - name: libarchive 3.8 (build)
+        if: (matrix.apt == 'archive' || matrix.apt == 'gui') && steps.libarchive.outputs.cache-hit != 'true'
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSLo libarchive.tar.xz https://github.com/libarchive/libarchive/releases/download/v3.8.11/libarchive-3.8.11.tar.xz
+          echo "a3dc0872b1b39da34dc18ef1b944f0f11ffd37425d70ae04be679279f1cf43d2  libarchive.tar.xz" | sha256sum -c -
+          tar -xJf libarchive.tar.xz
+          cd libarchive-3.8.11
+          ./configure --prefix=/opt/libarchive --disable-static
+          make -j"$(nproc)"
+          make install
+      - name: libarchive 3.8 (use)
+        if: matrix.apt == 'archive' || matrix.apt == 'gui'
+        run: |
+          {
+            echo "PKG_CONFIG_PATH=/opt/libarchive/lib/pkgconfig"
+            echo "LIBRARY_PATH=/opt/libarchive/lib"
+            echo "LD_LIBRARY_PATH=/opt/libarchive/lib"
+          } >> "$GITHUB_ENV"
+          echo /opt/libarchive/bin >> "$GITHUB_PATH"
+          /opt/libarchive/bin/bsdtar --version
       - name: Toolchain
         # rust-toolchain.toml pins the version and its components; rustup installs them.
         run: rustup toolchain install && rustc --version

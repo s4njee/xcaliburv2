@@ -2526,34 +2526,45 @@ fn only_the_signal_thread_takes_ctrl_c() {
 }
 
 /// Commits run off the coordinator's loop: four commits that each take 3 s (a saturated pool)
-/// overlap, and the run does not wait 12 s for them one by one.
+/// overlap, and the run does not wait 12 s for them one by one. The same run with instant
+/// commits is the baseline, so a loaded machine (CI runs these tests side by side on a few
+/// cores) slows both alike.
 #[test]
 fn slow_commits_do_not_hold_up_the_run() {
-    let env = Env::new();
-    for i in 0..4 {
-        book(&env.lib().join(format!("Book {i}.cbz")), 6);
-    }
-    let log = env.path().join("encodes.log");
-    let log_s = log.to_str().unwrap();
-    let args = [
-        "run",
-        "comics-avif",
-        "library",
-        "--in-place",
-        "--chunk-pages",
-        "2",
-    ];
-    let started = std::time::Instant::now();
-    let out = env.xdis(
-        &args,
-        &[SLOW[0], ("XDIS_FAKE_LOG", log_s), ("XDIS_TEST_SLOW_COMMIT", "3")],
+    let run = |commit_secs: &str| {
+        let env = Env::new();
+        for i in 0..4 {
+            book(&env.lib().join(format!("Book {i}.cbz")), 6);
+        }
+        let log = env.path().join("encodes.log");
+        let log_s = log.to_str().unwrap();
+        let args = [
+            "run",
+            "comics-avif",
+            "library",
+            "--in-place",
+            "--chunk-pages",
+            "2",
+        ];
+        let started = std::time::Instant::now();
+        let out = env.xdis(
+            &args,
+            &[SLOW[0], ("XDIS_FAKE_LOG", log_s), ("XDIS_TEST_SLOW_COMMIT", commit_secs)],
+        );
+        let took = started.elapsed();
+        let err = stderr(&out);
+        assert_eq!(out.status.code(), Some(0), "{err}");
+        assert!(err.contains("4 archives: 4 converted"), "{err}");
+        assert_all_converted(&env, 4, 6);
+        took
+    };
+    let baseline = run("0");
+    let slow = run("3");
+    // One by one, the commits would add 12 s; overlapped, about 3.
+    assert!(
+        slow < baseline + std::time::Duration::from_secs(9),
+        "{slow:?}, against {baseline:?} with instant commits"
     );
-    let took = started.elapsed();
-    let err = stderr(&out);
-    assert_eq!(out.status.code(), Some(0), "{err}");
-    assert!(err.contains("4 archives: 4 converted"), "{err}");
-    assert_all_converted(&env, 4, 6);
-    assert!(took < std::time::Duration::from_secs(10), "{took:?}");
 }
 
 /// How many CPUs a `Cpus_allowed_list` value such as `8-15,24-31` names.

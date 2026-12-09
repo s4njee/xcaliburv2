@@ -453,10 +453,14 @@ mod tests {
 
     #[test]
     fn real_breeze_if_present() {
-        let t = IconTheme::load("breeze");
-        if t.is_empty() {
+        // Breeze itself, not just the hicolor fallback every system has.
+        if !base_dirs()
+            .iter()
+            .any(|b| b.join("breeze/index.theme").is_file())
+        {
             return;
         }
+        let t = IconTheme::load("breeze");
         assert!(t.lookup("folder", 64).is_some());
         assert!(t.lookup("text-plain", 16).is_some());
     }
