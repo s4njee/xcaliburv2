@@ -70,13 +70,12 @@ impl SparseOptions {
 }
 
 fn push_extent(entries: &mut Vec<Extent>, offset: u64, length: u64) -> Result<()> {
-    if length != 0 {
-        if let Some(last) = entries.last_mut() {
-            if last.offset + last.length == offset {
-                last.length += length;
-                return Ok(());
-            }
-        }
+    if length != 0
+        && let Some(last) = entries.last_mut()
+        && last.offset + last.length == offset
+    {
+        last.length += length;
+        return Ok(());
     }
     ensure!(entries.len() < MAX_EXTENTS, "too many sparse extents");
     entries.push(Extent { offset, length });

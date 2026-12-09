@@ -112,12 +112,11 @@ pub enum Slice {
 }
 impl Slice {
     pub fn parse_range(text: &str) -> std::result::Result<Self, String> {
-        if let Some((start, end)) = text.split_once('-') {
-            if let (Ok(a), Ok(b)) = (start.parse::<u64>(), end.parse::<u64>()) {
-                if a <= b {
-                    return Ok(Self::Range(a, b));
-                }
-            }
+        if let Some((start, end)) = text.split_once('-')
+            && let (Ok(a), Ok(b)) = (start.parse::<u64>(), end.parse::<u64>())
+            && a <= b
+        {
+            return Ok(Self::Range(a, b));
         }
         Err("expected a zero-based, inclusive byte range such as 100-199".into())
     }

@@ -74,12 +74,11 @@ pub fn note(kind: Kind, message: impl AsRef<str>) {
             let count = log.counts.entry(kind).or_default();
             *count += 1;
             let show = *count <= EXAMPLES && !crate::progress::quiet();
-            if log.error.is_none() {
-                if let Some((_, file)) = &mut log.output {
-                    if let Err(error) = writeln!(file, "{message}") {
-                        log.error = Some(error);
-                    }
-                }
+            if log.error.is_none()
+                && let Some((_, file)) = &mut log.output
+                && let Err(error) = writeln!(file, "{message}")
+            {
+                log.error = Some(error);
             }
             show
         })
@@ -141,17 +140,17 @@ pub fn protect(path: &Path) -> xc_core::Result<()> {
         let log = current.as_ref()?.borrow();
         Some(log.output.as_ref()?.0.clone())
     });
-    if let Some(protected) = protected {
-        if xc_core::canonical_output(path).is_ok_and(|path| path == Some(protected)) {
-            CURRENT.with(|current| {
-                if let Some(log) = current.borrow().as_ref() {
-                    log.borrow_mut().collision = true;
-                }
-            });
-            return Err(Error::invalid_request(
-                "the warnings file cannot also be an archive or output file",
-            ));
-        }
+    if let Some(protected) = protected
+        && xc_core::canonical_output(path).is_ok_and(|path| path == Some(protected))
+    {
+        CURRENT.with(|current| {
+            if let Some(log) = current.borrow().as_ref() {
+                log.borrow_mut().collision = true;
+            }
+        });
+        return Err(Error::invalid_request(
+            "the warnings file cannot also be an archive or output file",
+        ));
     }
     Ok(())
 }

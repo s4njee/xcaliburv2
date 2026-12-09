@@ -74,6 +74,6 @@ safety code, and its end-to-end tests compare the two on the same archives befor
 
 ```bash
 spikes/extract-libarchive/make-corpus.sh /tmp/corpus
-cargo run --release -p xx-archive --example probe -- /tmp/corpus/a/*
-cargo run --release -p xx-archive --example probe -- --password correct-horse /tmp/corpus/a/*aes*
+cargo run --release -p xx-archive --example archive-probe -- /tmp/corpus/a/*
+cargo run --release -p xx-archive --example archive-probe -- --password correct-horse /tmp/corpus/a/*aes*
 ```

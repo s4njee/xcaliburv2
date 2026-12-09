@@ -1,12 +1,11 @@
 [package]
 name = "xx-gallery"
 description = "The Gallery's index for xxplorer: photos and videos under the Gallery folders by date taken (EXIF), with albums and a cache. Headless."
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-license.workspace = true
-publish.workspace = true
-
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
 [dependencies]
 jiff.workspace = true
 ignore.workspace = true
@@ -15,5 +14,8 @@ kamadak-exif.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 
-[lints]
-workspace = true
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"

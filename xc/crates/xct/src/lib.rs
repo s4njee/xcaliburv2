@@ -605,15 +605,15 @@ impl Options {
         {
             return Ok(());
         }
-        if let Some(steps) = self.ordered_names.as_mut() {
-            if same_order::positional(spec) {
-                if spec.short == Some('T') {
-                    self.used_file_list = true;
-                    steps.push(same_order::Step::Option(spec, value));
-                    return Ok(());
-                }
-                steps.push(same_order::Step::Option(spec, value.clone()));
+        if let Some(steps) = self.ordered_names.as_mut()
+            && same_order::positional(spec)
+        {
+            if spec.short == Some('T') {
+                self.used_file_list = true;
+                steps.push(same_order::Step::Option(spec, value));
+                return Ok(());
             }
+            steps.push(same_order::Step::Option(spec, value.clone()));
         }
         if self.ordered_names.is_none()
             && file_list::selection_option(spec)
@@ -703,17 +703,18 @@ impl Options {
     }
 
     fn set_existing(&mut self, policy: Existing) -> Result<()> {
-        if let Some((previous, in_env)) = self.existing {
-            if in_env == self.in_env && previous != policy {
-                return Err(usage(
-                    2,
-                    format!(
-                        "'{}' cannot be used with '{}'",
-                        policy.flag(),
-                        previous.flag()
-                    ),
-                ));
-            }
+        if let Some((previous, in_env)) = self.existing
+            && in_env == self.in_env
+            && previous != policy
+        {
+            return Err(usage(
+                2,
+                format!(
+                    "'{}' cannot be used with '{}'",
+                    policy.flag(),
+                    previous.flag()
+                ),
+            ));
         }
         self.existing = Some((policy, self.in_env));
         Ok(())
@@ -1342,18 +1343,17 @@ impl Options {
                     // tags do not affect a directory that is not stored.
                     return Ok(xc_core::entry::WalkDecision::Include);
                 }
-                if !event.directory {
-                    if let WalkMode::Confirm(_, Some(media)) = mode {
-                        if media.is_output_path(event.disk, self.follow_symlinks) {
-                            if self.warnings.enabled(Warning::IgnoreArchive) {
-                                eprintln!(
-                                    "xct: {}: archive cannot contain itself; not dumped",
-                                    event.path.display()
-                                );
-                            }
-                            return Ok(xc_core::entry::WalkDecision::Skip);
-                        }
+                if !event.directory
+                    && let WalkMode::Confirm(_, Some(media)) = mode
+                    && media.is_output_path(event.disk, self.follow_symlinks)
+                {
+                    if self.warnings.enabled(Warning::IgnoreArchive) {
+                        eprintln!(
+                            "xct: {}: archive cannot contain itself; not dumped",
+                            event.path.display()
+                        );
                     }
+                    return Ok(xc_core::entry::WalkDecision::Skip);
                 }
                 filter.visit(event).map_err(Into::into)
             },
@@ -1425,16 +1425,16 @@ impl Options {
                         return Ok(None);
                     }
                     let disk = operand.directory.join(&operand.name);
-                    if let Some(media) = walk.interactive_media {
-                        if media.is_output_path(&disk, self.follow_symlinks) {
-                            if self.warnings.enabled(Warning::IgnoreArchive) {
-                                eprintln!(
-                                    "xct: {}: archive cannot contain itself; not dumped",
-                                    member.display()
-                                );
-                            }
-                            return Ok(None);
+                    if let Some(media) = walk.interactive_media
+                        && media.is_output_path(&disk, self.follow_symlinks)
+                    {
+                        if self.warnings.enabled(Warning::IgnoreArchive) {
+                            eprintln!(
+                                "xct: {}: archive cannot contain itself; not dumped",
+                                member.display()
+                            );
                         }
+                        return Ok(None);
                     }
                     if walk.mutation
                         && !walk
@@ -1527,16 +1527,16 @@ impl Options {
         source: &Result<Source>,
         media: Option<&volumes::InteractiveMedia<'_>>,
     ) -> bool {
-        if let Some((media, source)) = media.zip(source.as_ref().ok()) {
-            if media.is_output(source) {
-                if self.warnings.enabled(Warning::IgnoreArchive) {
-                    eprintln!(
-                        "xct: {}: archive cannot contain itself; not dumped",
-                        source.entry.path.display()
-                    );
-                }
-                return false;
+        if let Some((media, source)) = media.zip(source.as_ref().ok())
+            && media.is_output(source)
+        {
+            if self.warnings.enabled(Warning::IgnoreArchive) {
+                eprintln!(
+                    "xct: {}: archive cannot contain itself; not dumped",
+                    source.entry.path.display()
+                );
             }
+            return false;
         }
         true
     }
@@ -1918,13 +1918,13 @@ fn run_with(args: Vec<OsString>) -> Result<i32> {
                 "GNU features wanted on incompatible archive format",
             ));
         }
-        if options.style == Style::Pax {
-            if let Some((major, minor)) = options.metadata.sparse.version {
-                ensure!(
-                    matches!((major, minor), (0, 0) | (0, 1) | (1, 0)),
-                    "unsupported PAX sparse version {major}.{minor}"
-                );
-            }
+        if options.style == Style::Pax
+            && let Some((major, minor)) = options.metadata.sparse.version
+        {
+            ensure!(
+                matches!((major, minor), (0, 0) | (0, 1) | (1, 0)),
+                "unsupported PAX sparse version {major}.{minor}"
+            );
         }
         if options.metadata.clamp && options.metadata.time.is_none() {
             return Err(usage(
@@ -2138,18 +2138,18 @@ fn create(options: &Options, archive: &Path, listing: &Listing) -> Result<i32> {
     }
     let confirm = Confirm::new(options, archive, Action::Create, listing);
     let interactive_walk = confirm.enabled() && options.incremental.is_none();
-    if matches!(options.incremental, Some(incremental::Mode::Listed(_))) {
-        if let Some(first) = options.members.first() {
-            let cwd = fs::canonicalize(&first.directory).ok();
-            if options.members.iter().any(|operand| {
-                operand.directory != first.directory
-                    && (cwd.is_none() || fs::canonicalize(&operand.directory).ok() != cwd)
-            }) {
-                return Err(usage(
-                    2,
-                    "Using -C option inside file list is not allowed with --listed-incremental",
-                ));
-            }
+    if matches!(options.incremental, Some(incremental::Mode::Listed(_)))
+        && let Some(first) = options.members.first()
+    {
+        let cwd = fs::canonicalize(&first.directory).ok();
+        if options.members.iter().any(|operand| {
+            operand.directory != first.directory
+                && (cwd.is_none() || fs::canonicalize(&operand.directory).ok() != cwd)
+        }) {
+            return Err(usage(
+                2,
+                "Using -C option inside file list is not allowed with --listed-incremental",
+            ));
         }
     }
     let filter = options.create_filter(archive);
@@ -2284,10 +2284,11 @@ fn create(options: &Options, archive: &Path, listing: &Listing) -> Result<i32> {
     let mut verbose = listing;
     let label = labels::for_volume(options, 1);
     let show_initial_label = || -> Result<()> {
-        if options.style == Style::Gnu && options.verbose > 0 {
-            if let Some(label) = &label {
-                labels::print(listing, label, options, 0, &Pax::default(), 0)?;
-            }
+        if options.style == Style::Gnu
+            && options.verbose > 0
+            && let Some(label) = &label
+        {
+            labels::print(listing, label, options, 0, &Pax::default(), 0)?;
         }
         Ok(())
     };
@@ -2440,15 +2441,15 @@ fn create(options: &Options, archive: &Path, listing: &Listing) -> Result<i32> {
                 && !fs::symlink_metadata(archive)
                     .is_ok_and(|meta| !meta.is_file() && !meta.is_symlink())
         }) {
-            if let Some(rename) = encode_with_backup(options, &filter, archive, backup, encode)? {
-                if options.verbose > 0 {
-                    writeln!(
-                        verbose,
-                        "Renaming '{}' to '{}'",
-                        rename.0.display(),
-                        rename.1.display()
-                    )?;
-                }
+            if let Some(rename) = encode_with_backup(options, &filter, archive, backup, encode)?
+                && options.verbose > 0
+            {
+                writeln!(
+                    verbose,
+                    "Renaming '{}' to '{}'",
+                    rename.0.display(),
+                    rename.1.display()
+                )?;
             }
         } else {
             local_verify = filter.encode(options, archive, encode)?;
@@ -2519,17 +2520,16 @@ fn create(options: &Options, archive: &Path, listing: &Listing) -> Result<i32> {
         && !options.file_list_errors
         && !options.pax_errors
         && verification.allows_commit()
+        && let Some((backup, plan)) = backup.as_ref().zip(plan.as_ref())
     {
-        if let Some((backup, plan)) = backup.as_ref().zip(plan.as_ref()) {
-            let mut output = listing;
-            output.flush()?;
-            backup.save(plan)?;
-        }
+        let mut output = listing;
+        output.flush()?;
+        backup.save(plan)?;
     }
-    if verification.allows_commit() {
-        if let Some(removal) = removal {
-            errors |= removal.remove(&options.metadata.atime)?;
-        }
+    if verification.allows_commit()
+        && let Some(removal) = removal
+    {
+        errors |= removal.remove(&options.metadata.atime)?;
     }
     if errors {
         eprintln!("xct: Exiting with failure status due to previous errors");
@@ -2791,10 +2791,13 @@ fn mutate(options: &Options, action: Action, archive: &Path, listing: &Listing) 
         }
         return Ok(finish_edit_status(errors, false));
     }
-    if let Some(run) = &checkpoint {
-        if existing.is_none() && !tape_backed && remote.is_none() && volume_reader.is_none() {
-            run.before_record(false)?;
-        }
+    if let Some(run) = &checkpoint
+        && existing.is_none()
+        && !tape_backed
+        && remote.is_none()
+        && volume_reader.is_none()
+    {
+        run.before_record(false)?;
     }
     let confirm = Confirm::new(options, archive, action, listing);
     let interactive_append = confirm.enabled() && matches!(action, Action::Append | Action::Update);
@@ -2955,10 +2958,8 @@ fn mutate(options: &Options, action: Action, archive: &Path, listing: &Listing) 
         if let Some(reader) = volume_reader {
             reader.finish()?;
         }
-        if no_deletion {
-            if let Some(run) = &checkpoint {
-                run.mark_unchanged_tape();
-            }
+        if no_deletion && let Some(run) = &checkpoint {
+            run.mark_unchanged_tape();
         }
         if let Some(connection) = remote {
             connection.finish()?;
@@ -3017,23 +3018,23 @@ fn mutate(options: &Options, action: Action, archive: &Path, listing: &Listing) 
             })
             .peekable()
     });
-    if volume_reader.is_some() {
-        if let Some(inputs) = &mut interactive_inputs {
-            // Delay positioning the last volume until the first approved
-            // source. Declining everything requires no record rewrite.
-            if inputs.peek().is_some_and(Result::is_err) {
-                inputs.next().transpose()?;
+    if volume_reader.is_some()
+        && let Some(inputs) = &mut interactive_inputs
+    {
+        // Delay positioning the last volume until the first approved
+        // source. Declining everything requires no record rewrite.
+        if inputs.peek().is_some_and(Result::is_err) {
+            inputs.next().transpose()?;
+        }
+        if inputs.peek().is_none()
+            && let Some(reader) = volume_reader.take_if(|reader| !reader.is_empty())
+        {
+            reader.finish()?;
+            if let Some(run) = &checkpoint {
+                run.finish()?;
             }
-            if inputs.peek().is_none() {
-                if let Some(reader) = volume_reader.take_if(|reader| !reader.is_empty()) {
-                    reader.finish()?;
-                    if let Some(run) = &checkpoint {
-                        run.finish()?;
-                    }
-                    errors |= stream_failed.get() && !options.ignore_failed_read;
-                    return finish_status(errors, false);
-                }
-            }
+            errors |= stream_failed.get() && !options.ignore_failed_read;
+            return finish_status(errors, false);
         }
     }
     let mut complete = |index| {
@@ -3072,15 +3073,16 @@ fn mutate(options: &Options, action: Action, archive: &Path, listing: &Listing) 
         if sources.is_empty() && !interactive_stream {
             mutation::Output::new(out).end_blocks()?;
         } else {
-            if append_style == Style::Pax && options.verbose > 0 {
-                if let Some(label) = &pax_label {
-                    let time = if options.label.is_some() {
-                        0
-                    } else {
-                        label.mtime
-                    };
-                    labels::print(listing, label, options, time, &Pax::default(), 0)?;
-                }
+            if append_style == Style::Pax
+                && options.verbose > 0
+                && let Some(label) = &pax_label
+            {
+                let time = if options.label.is_some() {
+                    0
+                } else {
+                    label.mtime
+                };
+                labels::print(listing, label, options, time, &Pax::default(), 0)?;
             }
             let mut announce = |entry: &Entry, header: &Header, pax: &Pax, block: u64| {
                 let block = (block_base + block).saturating_sub(last_long_fields);
@@ -3267,10 +3269,10 @@ fn mutate(options: &Options, action: Action, archive: &Path, listing: &Listing) 
     }
     let different = read_issues.changed || verification == Verification::Different;
     check_source_links(options, sources);
-    if verification.allows_commit() {
-        if let Some(removal) = removal {
-            errors |= removal.remove(&options.metadata.atime)?;
-        }
+    if verification.allows_commit()
+        && let Some(removal) = removal
+    {
+        errors |= removal.remove(&options.metadata.atime)?;
     }
     finish_status(errors, different)
 }
@@ -3897,16 +3899,16 @@ fn read_archive(
                                 Err(error) => Some(stdout::Failure::Write(error)),
                             },
                         };
-                        if let Some(failure) = failure {
-                            if options.to_command.is_none() || data.is_sparse() {
-                                let name = if data.is_sparse() {
-                                    original.path.clone()
-                                } else {
-                                    with_top_level(&entry.path, options.top_level.as_deref())
-                                };
-                                report_payload_failure(&mut err, options, &name, failure)?;
-                                restore_errors = true;
-                            }
+                        if let Some(failure) = failure
+                            && (options.to_command.is_none() || data.is_sparse())
+                        {
+                            let name = if data.is_sparse() {
+                                original.path.clone()
+                            } else {
+                                with_top_level(&entry.path, options.top_level.as_deref())
+                            };
+                            report_payload_failure(&mut err, options, &name, failure)?;
+                            restore_errors = true;
                         }
                     }
                 } else if let Some(command) = &options.to_command {
@@ -3960,11 +3962,12 @@ fn read_archive(
                         options.preserve_owner,
                         options.metadata.numeric_owner,
                     )?;
-                    if options.incremental.is_some() && matches!(entry.kind, Kind::Directory) {
-                        if let Some(data) = pax.get(b"GNU.dumpdir") {
-                            let (root, strip) = extractor.destination();
-                            incremental::restore(root, &entry.path, strip, data)?;
-                        }
+                    if options.incremental.is_some()
+                        && matches!(entry.kind, Kind::Directory)
+                        && let Some(data) = pax.get(b"GNU.dumpdir")
+                    {
+                        let (root, strip) = extractor.destination();
+                        incremental::restore(root, &entry.path, strip, data)?;
                     }
                     match extractor.restore_entry(entry, data, restore) {
                         Ok(outcome) => {
@@ -3988,15 +3991,15 @@ fn read_archive(
                                     display.display()
                                 )?;
                             }
-                            if let Some((original, saved)) = outcome.backed_up {
-                                if options.verbose > 0 {
-                                    writeln!(
-                                        out,
-                                        "Renaming '{}' to '{}'",
-                                        original.display(),
-                                        saved.display()
-                                    )?;
-                                }
+                            if let Some((original, saved)) = outcome.backed_up
+                                && options.verbose > 0
+                            {
+                                writeln!(
+                                    out,
+                                    "Renaming '{}' to '{}'",
+                                    original.display(),
+                                    saved.display()
+                                )?;
                             }
                         }
                         Err(error) if error.is::<DestinationError>() => {
@@ -4296,10 +4299,10 @@ fn compare(
             }
         }
         Kind::Directory if meta.is_dir() => {
-            if let Some(dumpdir) = metadata.dumpdir {
-                if !incremental::contents_match(&path, dumpdir, metadata.atime.mode)? {
-                    flag("Contents differ")?;
-                }
+            if let Some(dumpdir) = metadata.dumpdir
+                && !incremental::contents_match(&path, dumpdir, metadata.atime.mode)?
+            {
+                flag("Contents differ")?;
             }
             if entry.mode & 0o7777 != meta.mode() & 0o7777 {
                 flag("Mode differs")?;
@@ -4547,10 +4550,9 @@ fn display(
             if let Some(text) = pax
                 .get(key)
                 .and_then(|value| std::str::from_utf8(value).ok())
+                && let Ok(id) = text.parse::<u64>()
             {
-                if let Ok(id) = text.parse::<u64>() {
-                    return Ok(id.to_string());
-                }
+                return Ok(id.to_string());
             }
             Ok(stored?.to_string())
         };
@@ -4643,10 +4645,9 @@ fn display(
         if options.incremental.is_some()
             && options.action == Some(Action::List)
             && matches!(entry.kind, Kind::Directory)
+            && let Some(data) = pax.get(b"GNU.dumpdir")
         {
-            if let Some(data) = pax.get(b"GNU.dumpdir") {
-                incremental::display(&mut out, data)?;
-            }
+            incremental::display(&mut out, data)?;
         }
     }
     Ok(())

@@ -432,7 +432,7 @@ impl<'a> Run<'a> {
     fn acted(&self, writing: bool, archive: &Path) -> Result<()> {
         let number = self.number.get().saturating_add(1);
         self.number.set(number);
-        if self.config.rate() == 0 || number % self.config.rate() != 0 {
+        if self.config.rate() == 0 || !number.is_multiple_of(self.config.rate()) {
             return Ok(());
         }
         let default_echo = [Step::Echo(None)];

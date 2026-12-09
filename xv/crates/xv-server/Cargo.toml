@@ -1,10 +1,12 @@
 [package]
 name = "xv-server"
 description = "The xv server: one capture, encode and input backend per OS on Streetlight's host-core"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+# Not for crates.io: depends on Streetlight through git.
+publish = false
 [features]
 default = []
 # Streetlight's Linux capture, VA-API encoder and input as a library (XV-103, XV-501).
@@ -19,18 +21,18 @@ xv-keymap.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 streetlight-host = { workspace = true, optional = true }
-anyhow = { workspace = true }
+anyhow.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
-anyhow = { workspace = true }
-objc2 = "0.6"
-objc2-foundation = "0.3"
-objc2-core-foundation = "0.3"
-objc2-screen-capture-kit = "0.3"
-objc2-core-media = "0.3"
-objc2-core-video = "0.3"
-objc2-video-toolbox = "0.3"
-objc2-core-graphics = "0.3"
-objc2-core-audio-types = "0.3"
-block2 = "0.6"
-dispatch2 = "0.3"
+anyhow.workspace = true
+objc2.workspace = true
+objc2-foundation.workspace = true
+objc2-core-foundation.workspace = true
+objc2-screen-capture-kit.workspace = true
+objc2-core-media.workspace = true
+objc2-core-video.workspace = true
+objc2-video-toolbox.workspace = true
+objc2-core-graphics.workspace = true
+objc2-core-audio-types.workspace = true
+block2.workspace = true
+dispatch2.workspace = true

@@ -10,6 +10,11 @@ red accent), its window chrome and its conventions.
 > marked current in §9. Each story in §8 says what to build, what to reuse, which engine calls it
 > needs, and when it is done.
 
+
+> **xcalibur (2026-12-09).** xxtract now lives in the xcalibur monorepo. `xc-core` and the xxplorer
+> sources are sibling folders (`../xc`, `../xxplorer`), not fetched snapshots; `fetch-xc.sh` and
+> `fetch-xxplorer.sh` are gone (xcalibur plan.md, MONO-3). The toolchain is pinned at the workspace root.
+
 ---
 
 ## 0. Quick start for any agent
@@ -20,10 +25,10 @@ red accent), its window chrome and its conventions.
 | UI design (source of truth for look) | `design/` — read `design/README.md` first (§3) |
 | Design tokens | `design/theme/blackbird-red.css` (the red variant xxtract uses), `design/theme/blackbird-tokens.json` |
 | Component metrics (buttons, chips, fields, progress bars) | `design/theme/bundle.css` |
-| The engine (`xc-core`) | `third_party/xc/` after `scripts/fetch-xc.sh` (§2.3); upstream `https://github.com/s4njee/xc` |
-| Engine contract docs | `third_party/xc/docs/jobs.md`, `events.md`, `errors.md`, `formats.md`, `adr/` |
-| Engine roadmap (what is not built yet) | `third_party/xc/backlog.md`; this plan's §5 maps it to the UI |
-| xxplorer (code to port: theme, CSD, widgets, list view, extract console, job UI) | `third_party/xxplorer/` after `scripts/fetch-xxplorer.sh`; upstream `https://github.com/s4njee/xxplorer` |
+| The engine (`xc-core`) | `../xc/` in the xcalibur workspace (§2.3) |
+| Engine contract docs | `../xc/docs/jobs.md`, `events.md`, `errors.md`, `formats.md`, `adr/` |
+| Engine roadmap (what is not built yet) | `../xc/backlog.md`; this plan's §5 maps it to the UI |
+| xxplorer (code to port: theme, CSD, widgets, list view, extract console, job UI) | `../xxplorer/` in the xcalibur workspace |
 | mkit (GPUI component kit) | `third_party/mkit/` after `scripts/fetch-mkit.sh`; specs in `registry/<component>/spec.md` |
 | Port map (which xxplorer file becomes which xxtract file) | §2.5 |
 | Engine dependency map (which design control needs which engine call) | §5 |
@@ -38,7 +43,7 @@ the scripts create so every agent sees the same pinned revisions.
 Bootstrap on a fresh checkout (after XF-1 creates the scripts):
 
 ```bash
-./scripts/fetch-mkit.sh && ./scripts/fetch-xc.sh && ./scripts/fetch-xxplorer.sh
+./scripts/fetch-mkit.sh   # optional; xc and xxplorer are sibling folders in xcalibur
 ```
 
 ```bash
@@ -114,9 +119,9 @@ rust-version = "1.92"
 gpui = { package = "gpui-pre", version = "=0.3.5" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.5", features = ["wayland", "x11"] }
 # Keep `rev` equal to MKIT_REV in scripts/fetch-mkit.sh (start at xxplorer's pin).
-mkit = { git = "https://github.com/s4njee/mkit", rev = "11a9106e88f2b4979603526e38d9b86aa1f0f77b", default-features = false }
-# Keep `rev` equal to XC_REV in scripts/fetch-xc.sh.
-xc-core = { git = "https://github.com/s4njee/xc", rev = "<XC_REV>", default-features = false, features = ["libarchive", "rar-create"] }
+mkit = { git = "https://github.com/s4njee/mkit", rev = "7843ec5964d357328c94771c454a4423a7ebf85f", default-features = false }
+# The xcalibur workspace's xc (MONO-3).
+xc-core = { path = "../../../xc/crates/xc-core", default-features = false, features = ["libarchive", "rar-create"] }
 ```
 
 `rust-toolchain.toml`: channel `1.98.0`, components `rustfmt`, `clippy` (as xxplorer).
@@ -132,7 +137,7 @@ Notes:
 
   ```toml
   [patch."https://github.com/s4njee/xc"]
-  xc-core = { path = "third_party/xc/crates/xc-core" }
+  xc-core = { path = "../../../xc/crates/xc-core" }  # the xcalibur workspace's xc
   ```
 
 ### 2.2 How xxtract uses the engine
@@ -146,7 +151,7 @@ Notes:
   `handle.wait()` from `cx.background_spawn`. No tokio.
 - **Plain-data requests and results.** `Request`, `Event`, `Question`, `JobResult` serialize to
   JSON; xxtract persists its job history and "retry failed" from them.
-- Contract docs to read before touching the bridge: `third_party/xc/docs/jobs.md`, `events.md`,
+- Contract docs to read before touching the bridge: `../xc/docs/jobs.md`, `events.md`,
   `errors.md`, `crates/xc-core/src/questions.rs`.
 
 ### 2.3 Vendored sources (fetched, gitignored)
@@ -154,8 +159,6 @@ Notes:
 | Script | Clones | Pinned by |
 |---|---|---|
 | `scripts/fetch-mkit.sh` | `https://github.com/s4njee/mkit` → `third_party/mkit` | `MKIT_REV` = Cargo `rev` |
-| `scripts/fetch-xc.sh` | `https://github.com/s4njee/xc` → `third_party/xc` | `XC_REV` = Cargo `rev` |
-| `scripts/fetch-xxplorer.sh` | `https://github.com/s4njee/xxplorer` → `third_party/xxplorer` | `XXPLORER_REV` (reference only, not a Cargo dependency) |
 
 Copy xxplorer's `scripts/fetch-mkit.sh` and change names for the other two. `third_party/` is in
 `.gitignore` and excluded from the workspace.
@@ -179,7 +182,7 @@ don't start it without the owner.
 
 ### 2.5 Port map (xxplorer → xxtract)
 
-Paths are under `third_party/xxplorer/crates/`. "Port" = copy, adapt names and imports, keep
+Paths are under `../xxplorer/crates/`. "Port" = copy, adapt names and imports, keep
 behaviour; "Model on" = read for the approach, write fresh.
 
 | xxtract file | From xxplorer | How | Notes |
@@ -519,7 +522,7 @@ a designed control silently, never fake its effect. Exception: controls the owne
 | FMT-1 split/multi-volume, FMT-2 ISO/deb/rpm…, FMT-3 codecs, FMT-4 SFX read | Volumes, more formats | ⛔ |
 | API-9 worker | Process isolation | ✅ engine worker available (xxtract integration remains separate) |
 
-Re-check this table against `third_party/xc/backlog.md` and `git log` at the start of every
+Re-check this table against `../xc/backlog.md` and `git log` at the start of every
 milestone, and update it.
 
 M3 recheck on 2026-12-06: the sibling history through `dcabd39` adds BRW-6–8 but not the
@@ -661,7 +664,7 @@ evidence.)
 
 `tests/fixtures/README.md` lists how each fixture is generated; prefer generating at test time
 with xc. Binary fixtures (RAR, encrypted ZIP/7z, multi-volume) may be borrowed from
-`third_party/xc` test data — reference, don't copy, when possible.
+`../xc` test data — reference, don't copy, when possible.
 
 ---
 
@@ -758,7 +761,7 @@ duplicates and unsafe names give the expected tree; a 100k-entry archive builds 
 < 1 s after listing (measure, record in §11).
 
 **XB-4 — Errors and messages** · M1 · S · XB-2
-Map every `xc_core::ErrorKind` (`third_party/xc/docs/errors.md`) to a user title, body and
+Map every `xc_core::ErrorKind` (`../xc/docs/errors.md`) to a user title, body and
 suggested action (e.g. `HelperMissing` → "Install rar to create RAR archives"; `WrongPassword` →
 password dialog retry; `NoSpace` → free space message; `Conflict`; `UnsupportedFormat`;
 `Corrupt`; `Cancelled`). One table in `xt-core/src/messages.rs`, keyed by `code()`.

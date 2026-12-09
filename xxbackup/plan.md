@@ -26,11 +26,11 @@ pipelined wire protocol, ssh/iroh/UDP transports), and its desktop app is a GPUI
 | Repository format spec (written by FMT-1) | `docs/format.md`, copied into every repository as `XXBACKUP-FORMAT.md` |
 | UI design (source of truth for look) | `design/` — read `design/README.md` first (§5) |
 | Design tokens | `design/theme/blackbird-indigo.css` (the variant xxbackup uses), `design/ds/blackbird/tokens.json`; component metrics in `design/ds/blackbird/components/bundle.css` |
-| The archive engine (`xc-core`) | `third_party/xc/` after `scripts/fetch-xc.sh`; upstream `https://github.com/s4njee/xc` |
-| xc contract docs | `third_party/xc/docs/integration.md`, `jobs.md`, `events.md`, `errors.md`, `worker.md`, `api-stability.md`, `adr/` |
-| The sync engine (`xs`, `xs-rs`, `xs-wire`, `xs-helper`, `xs-blast`) | `third_party/xs/` after `scripts/fetch-xs.sh`; upstream `https://github.com/s4njee/xsyncv4` (`rs/` holds the Rust port) |
+| The archive engine (`xc-core`) | `../xc/` in the xcalibur workspace |
+| xc contract docs | `../xc/docs/integration.md`, `jobs.md`, `events.md`, `errors.md`, `worker.md`, `api-stability.md`, `adr/` |
+| The sync engine (`xs`, `xs-rs`, `xs-wire`, `xs-helper`, `xs-blast`) | `../xs/` in the xcalibur workspace (`../xs/rs/` holds the Rust port) |
 | xxtract plan (sister app: conventions, port map, Blackbird → GPUI mapping) | `~/Projects/xxtract/plan.md` |
-| xxplorer (code to port: theme, CSD, widgets, list view, job UI) | `third_party/xxplorer/` after `scripts/fetch-xxplorer.sh` |
+| xxplorer (code to port: theme, CSD, widgets, list view, job UI) | `../xxplorer/` in the xcalibur workspace |
 | mkit (GPUI component kit) | `third_party/mkit/` after `scripts/fetch-mkit.sh` |
 | restic / borg parity matrix | §2 |
 | Engine gaps (what xc and xs must grow) | §7 |
@@ -41,7 +41,7 @@ pipelined wire protocol, ssh/iroh/UDP transports), and its desktop app is a GPUI
 Bootstrap on a fresh checkout (after FD-1 creates the scripts):
 
 ```bash
-./scripts/fetch-mkit.sh && ./scripts/fetch-xc.sh && ./scripts/fetch-xs.sh && ./scripts/fetch-xxplorer.sh
+./scripts/fetch-mkit.sh   # optional; xc, xs and xxplorer are sibling folders in xcalibur
 ```
 
 ```bash
@@ -226,7 +226,7 @@ rust-version = "1.92"
 [workspace.dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.5" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.5", features = ["wayland", "x11"] }
-mkit = { git = "https://github.com/s4njee/mkit", rev = "11a9106e88f2b4979603526e38d9b86aa1f0f77b", default-features = false }
+mkit = { git = "https://github.com/s4njee/mkit", rev = "7843ec5964d357328c94771c454a4423a7ebf85f", default-features = false }
 xc-core = { git = "https://github.com/s4njee/xc", rev = "<XC_REV>", default-features = false }
 xs-wire = { git = "https://github.com/s4njee/xsyncv4", rev = "<XS_REV>" }
 # xs-scan does not exist yet: XS-1 / xs LIB-1 extracts it from xs-rs.
@@ -245,9 +245,8 @@ xs-wire = { git = "https://github.com/s4njee/xsyncv4", rev = "<XS_REV>" }
 | Script | Clones | Pinned by |
 |---|---|---|
 | `scripts/fetch-mkit.sh` | `s4njee/mkit` → `third_party/mkit` | `MKIT_REV` = Cargo `rev` |
-| `scripts/fetch-xc.sh` | `s4njee/xc` → `third_party/xc` | `XC_REV` |
-| `scripts/fetch-xs.sh` | `s4njee/xsyncv4` → `third_party/xs` | `XS_REV` |
-| `scripts/fetch-xxplorer.sh` | `s4njee/xxplorer` → `third_party/xxplorer` | `XXPLORER_REV` (reference only) |
+
+xc, xs and xxplorer are not fetched: they are sibling folders in the xcalibur workspace (xcalibur plan.md, MONO-3).
 
 ---
 

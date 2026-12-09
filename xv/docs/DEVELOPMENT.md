@@ -18,8 +18,9 @@ passes them in.
 xv builds on Streetlight's `master`. Changes xv needs in Streetlight are made there, as Streetlight
 commits (plan.md, E1).
 
-The root `Cargo.toml` pins the Streetlight crates to one master commit as git dependencies. To build
-against a local checkout while changing both, add a git-ignored `.cargo/config.toml`:
+The xcalibur workspace's root `Cargo.toml` pins the Streetlight crates to one master commit as git
+dependencies. To build against a local checkout beside `xcalibur/` while changing both, add a
+git-ignored `.cargo/config.toml` at the xcalibur root (Cargo reads it from any folder in the workspace):
 
 ```toml
 [patch.'https://github.com/s4njee/streetlight.git']

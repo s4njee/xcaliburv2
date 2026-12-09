@@ -19,11 +19,11 @@ fn fixture(root: &Path, second: bool) {
     )
     .unwrap();
     for name in ["readme", "tool"] {
-        filetime::set_file_mtime(
-            root.join("project").join(name),
-            filetime::FileTime::from_unix_time(if second { 1234567 } else { 2000000 }, 0),
-        )
-        .unwrap();
+        let seconds = if second { 1234567 } else { 2000000 };
+        fs::File::open(root.join("project").join(name))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+            .unwrap();
     }
 }
 #[test]

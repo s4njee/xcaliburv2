@@ -415,7 +415,10 @@ mod tests {
         let good = file(&input, 100_000);
         let frames_end = good.len() - (8 + 18 * 8 + FOOTER_LEN);
         let mut frames = Vec::new();
-        for entry in good[frames_end + 8..good.len() - FOOTER_LEN].chunks_exact(8) {
+        for entry in good[frames_end + 8..good.len() - FOOTER_LEN]
+            .as_chunks::<8>()
+            .0
+        {
             frames.push(FrameSizes {
                 compressed: le32(entry),
                 decompressed: le32(&entry[4..]),
@@ -444,7 +447,10 @@ mod tests {
         let mut with = good[..frames_end].to_vec();
         with.extend_from_slice(&SKIPPABLE_MAGIC.to_le_bytes());
         with.extend_from_slice(&((2 * 12 + FOOTER_LEN) as u32).to_le_bytes());
-        for entry in good[frames_end + 8..good.len() - FOOTER_LEN].chunks_exact(8) {
+        for entry in good[frames_end + 8..good.len() - FOOTER_LEN]
+            .as_chunks::<8>()
+            .0
+        {
             with.extend_from_slice(entry);
             with.extend_from_slice(&[0xaa; 4]);
         }

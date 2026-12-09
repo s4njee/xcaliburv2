@@ -1,16 +1,18 @@
 [package]
 name = "xv-ctl"
 description = "The local control socket between `xv server` and the `xv server ...` subcommands"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+# Not for crates.io: depends on Streetlight through git.
+publish = false
 [dependencies]
-serde.workspace = true
+serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 
 [target.'cfg(not(unix))'.dependencies]
-getrandom = "0.3"
+getrandom.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

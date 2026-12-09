@@ -1,27 +1,26 @@
 [package]
 name = "xx-spikes"
 description = "M0 risk spikes (plan §9). Each spike has spikes/<name>/RESULTS.md."
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-license.workspace = true
-publish.workspace = true
-
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
 [dependencies]
 xx-core.workspace = true
 xx-ui.workspace = true
 gpui.workspace = true
-gpui_platform.workspace = true
+gpui_platform = { workspace = true, features = ["wayland", "x11"] }
 mkit = { workspace = true, features = ["sidebar", "segmented-control", "breadcrumbs", "search-field", "context-menu", "data-table", "virtual-list", "key-hint"] }
 url.workspace = true
 anyhow.workspace = true
 wl-clipboard-rs.workspace = true
 wayland-client.workspace = true
-wayland-protocols.workspace = true
-wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+wayland-protocols = { workspace = true, features = ["client", "staging"] }
+wayland-protocols-wlr = { workspace = true, features = ["client"] }
 rustix = { workspace = true, features = ["fs"] }
-image.workspace = true
-zbus.workspace = true
+image = { workspace = true, features = ["bmp", "gif", "ico", "jpeg", "png", "qoi", "tiff", "webp"] }
+zbus = { workspace = true, features = ["default"] }
 sha2.workspace = true
 
 [[bin]]
@@ -32,9 +31,11 @@ path = "big-list/main.rs"
 name = "spike-mkit-components"
 path = "mkit-components/main.rs"
 
-[lints]
-workspace = true
-
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
 [[bin]]
 name = "spike-dnd"
 path = "dnd/main.rs"

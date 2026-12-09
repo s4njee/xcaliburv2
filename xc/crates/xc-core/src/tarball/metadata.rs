@@ -177,10 +177,10 @@ impl Attributes {
                 }
             }
         }
-        if self.selinux {
-            if let Some(label) = selinux::get(source, file) {
-                fields.push((selinux::PAX_KEY.to_vec(), selinux::context(&label).to_vec()));
-            }
+        if self.selinux
+            && let Some(label) = selinux::get(source, file)
+        {
+            fields.push((selinux::PAX_KEY.to_vec(), selinux::context(&label).to_vec()));
         }
         if self.xattrs {
             let names = match file {
@@ -190,12 +190,12 @@ impl Attributes {
             match names {
                 Ok(names) => {
                     for name in names {
-                        if self.permits(name.as_bytes(), true) {
-                            if let Some(value) = get(&name)? {
-                                let mut key = PAX_XATTR.to_vec();
-                                key.extend_from_slice(name.as_bytes());
-                                fields.push((key, value));
-                            }
+                        if self.permits(name.as_bytes(), true)
+                            && let Some(value) = get(&name)?
+                        {
+                            let mut key = PAX_XATTR.to_vec();
+                            key.extend_from_slice(name.as_bytes());
+                            fields.push((key, value));
                         }
                     }
                 }
@@ -641,11 +641,13 @@ impl Acl {
 
     fn from_binary(bytes: &[u8]) -> Result<Self> {
         ensure!(
-            bytes.starts_with(&2u32.to_le_bytes()) && (bytes.len() - 4) % 8 == 0,
+            bytes.starts_with(&2u32.to_le_bytes()) && (bytes.len() - 4).is_multiple_of(8),
             "invalid Linux ACL header"
         );
         let entries = bytes[4..]
-            .chunks_exact(8)
+            .as_chunks::<8>()
+            .0
+            .iter()
             .map(|bytes| Ace {
                 tag: u16::from_le_bytes([bytes[0], bytes[1]]),
                 permissions: u16::from_le_bytes([bytes[2], bytes[3]]),

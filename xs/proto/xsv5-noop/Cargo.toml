@@ -3,13 +3,12 @@ name = "xsv5"
 license = "MIT OR Apache-2.0"
 version = "0.0.1"
 edition = "2021"
+rust-version = "1.100"
 description = "xsv5 prototype: journal/ctime-keyed index and Merkle root comparison for no-op detection"
 publish = false
 
 [dependencies]
-blake3 = "1"
-libc = "0.2"
+blake3.workspace = true
+libc.workspace = true
 
-[profile.release]
-lto = "thin"
-codegen-units = 4
+# Release settings come from the workspace root; use --profile dist for thin LTO.

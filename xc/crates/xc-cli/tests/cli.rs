@@ -3345,7 +3345,7 @@ fn gnu_tar_empty_and_large_members_interoperate() {
     let mut file = fs::File::create(&source).unwrap();
     for block in 0..4096_u32 {
         let mut data = [0; 4096];
-        for (offset, word) in data.chunks_exact_mut(4).enumerate() {
+        for (offset, word) in data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             word.copy_from_slice(&(block.rotate_left(12) ^ (offset as u32)).to_le_bytes());
         }
         file.write_all(&data).unwrap();
@@ -9215,10 +9215,10 @@ fn rar_child_failure_and_cancellation_preserve_the_destination() {
     let mut child = command().spawn().unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     let rar_pid = loop {
-        if let Ok(raw) = fs::read_to_string(&ready) {
-            if let Ok(pid) = raw.trim().parse::<libc::pid_t>() {
-                break pid;
-            }
+        if let Ok(raw) = fs::read_to_string(&ready)
+            && let Ok(pid) = raw.trim().parse::<libc::pid_t>()
+        {
+            break pid;
         }
         if Instant::now() >= deadline {
             let _ = child.kill();
@@ -10058,7 +10058,9 @@ fn gnu_tar_multi_volume_edits_start_at_the_final_continuation() {
             assert!(original.windows(20).any(|b| b == b"GNU.volume.filename="));
         }
         let earlier: Vec<_> = media
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| pair[1])
             .take_while(|name| *name != last)
             .map(|name| (name, fs::read(dir.join(name)).unwrap()))
@@ -10221,7 +10223,9 @@ fn xct_edits_a_detached_remote_volume_and_can_extend_the_set() {
         create.push("old");
         ok(&dir, "tar", &create, None);
         let earlier: Vec<_> = media
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| pair[1])
             .take_while(|name| *name != last)
             .map(|name| (name, fs::read(dir.join(name)).unwrap()))
@@ -12382,7 +12386,7 @@ exec gzip -d
         args.extend(["-cf", &remote, "-V", "External", "source"]);
         ok(root, writer, &args, None);
         let length = fs::metadata(root.join(&path)).unwrap().len();
-        assert!(length > 600_000 && length % (7 * 512) == 0);
+        assert!(length > 600_000 && length.is_multiple_of(7 * 512));
 
         let mut args = transport.to_vec();
         args.extend(filter);

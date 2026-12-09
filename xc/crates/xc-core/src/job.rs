@@ -929,16 +929,15 @@ fn restore_entries(
             )? {
                 Placement::Write => (entry, false),
                 Placement::Rewrite { entry, renamed } => {
-                    if renamed {
-                        if let Some(note) = frontend
+                    if renamed
+                        && let Some(note) = frontend
                             .as_mut()
                             .and_then(|options| options.decision.as_mut())
-                        {
-                            note(
-                                &entry.path,
-                                "renamed to this path to keep an existing entry",
-                            );
-                        }
+                    {
+                        note(
+                            &entry.path,
+                            "renamed to this path to keep an existing entry",
+                        );
                     }
                     placed = entry;
                     (&placed, renamed)

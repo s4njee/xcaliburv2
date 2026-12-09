@@ -54,7 +54,10 @@ impl Scratch {
         fs::write(data.join("b.txt"), "small\n").unwrap();
         for name in ["data", "data/a.txt", "data/b.txt"] {
             let path = dir.path().join(name);
-            filetime::set_file_mtime(&path, filetime::FileTime::from_unix_time(1_700_000_000, 0))
+            // A directory too: File::open on one gives a handle whose times can be set.
+            fs::File::open(&path)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))
                 .unwrap();
         }
         Self { dir }

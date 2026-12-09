@@ -33,6 +33,8 @@ pub const fn suffix(format: Format) -> &'static str {
         Format::Zip => "zip",
         Format::SevenZip => "7z",
         Format::Rar => "rar",
+        // Read through libarchive only; xc never creates it, so it is never an output format.
+        Format::ReadOnly => "",
     }
 }
 

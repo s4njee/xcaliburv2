@@ -52,10 +52,10 @@ pub fn open(path: &Path, options: &OpenOptions) -> Result<ArchiveIndex> {
     } else {
         Some(File::open(path)?)
     };
-    if let Some(file) = &input {
-        if file.metadata()?.is_file() {
-            return ArchiveIndex::open_file(path, file.try_clone()?, options);
-        }
+    if let Some(file) = &input
+        && file.metadata()?.is_file()
+    {
+        return ArchiveIndex::open_file(path, file.try_clone()?, options);
     }
     let mut spool = tempfile::tempfile()?;
     match input {

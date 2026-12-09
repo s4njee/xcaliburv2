@@ -1,0 +1,301 @@
+# xcalibur: one Cargo workspace for every Rust tool and app (plan.md, MONO-2).
+# Crates stay in their project folders; `just` recipes in each folder build only that project.
+[workspace]
+resolver = "3"
+members = [
+    "xc/crates/xc-cli",
+    "xc/crates/xc-core",
+    "xc/crates/xct",
+    "xdis/crates/xdis",
+    "xdis/crates/xdis-jobs",
+    "xdis/crates/xdis-ledger",
+    "xdis/crates/xdis-media",
+    "xdis/crates/xdis-proto",
+    "xdis/crates/xdis-transport",
+    "xdis/crates/xdis-zip",
+    "xs/proto/xsv5-noop",
+    "xs/rs",
+    "xs/rs/xs-blast",
+    "xs/rs/xs-helper",
+    "xs/rs/xs-rs",
+    "xs/rs/xs-wire",
+    "xtop",
+    "xv/crates/xv",
+    "xv/crates/xv-ctl",
+    "xv/crates/xv-keymap",
+    "xv/crates/xv-server",
+    "xv/crates/xv-viewer",
+    "xxplorer/crates/xx-archive",
+    "xxplorer/crates/xx-convert",
+    "xxplorer/crates/xx-core",
+    "xxplorer/crates/xx-desktop",
+    "xxplorer/crates/xx-du",
+    "xxplorer/crates/xx-gallery",
+    "xxplorer/crates/xx-image",
+    "xxplorer/crates/xx-meta",
+    "xxplorer/crates/xx-ops",
+    "xxplorer/crates/xx-preview",
+    "xxplorer/crates/xx-search",
+    "xxplorer/crates/xx-sys",
+    "xxplorer/crates/xx-thumb",
+    "xxplorer/crates/xx-ui",
+    "xxplorer/crates/xx-watch",
+    "xxplorer/crates/xxplorer",
+    "xxplorer/spikes",
+    "xxtract/crates/xt-core",
+    "xxtract/crates/xt-ui",
+    "xxtract/crates/xxtract",
+]
+# Not in a plain `cargo build`, so build them with -p:
+# - xs-helper pulls in iroh; the spikes and xsv5-noop are throwaway prototypes.
+# - xv and xv-server: streetlight-host enables ashpd's tokio backend and GPUI enables its
+#   async-io backend, which ashpd refuses in one build (plan.md, MONO-12). `cargo build -p xv` works.
+default-members = [
+    "xc/crates/xc-cli",
+    "xc/crates/xc-core",
+    "xc/crates/xct",
+    "xdis/crates/xdis",
+    "xdis/crates/xdis-jobs",
+    "xdis/crates/xdis-ledger",
+    "xdis/crates/xdis-media",
+    "xdis/crates/xdis-proto",
+    "xdis/crates/xdis-transport",
+    "xdis/crates/xdis-zip",
+    "xs/rs/xs-blast",
+    "xs/rs/xs-rs",
+    "xs/rs/xs-wire",
+    "xtop",
+    "xv/crates/xv-ctl",
+    "xv/crates/xv-keymap",
+    "xv/crates/xv-viewer",
+    "xxplorer/crates/xx-archive",
+    "xxplorer/crates/xx-convert",
+    "xxplorer/crates/xx-core",
+    "xxplorer/crates/xx-desktop",
+    "xxplorer/crates/xx-du",
+    "xxplorer/crates/xx-gallery",
+    "xxplorer/crates/xx-image",
+    "xxplorer/crates/xx-meta",
+    "xxplorer/crates/xx-ops",
+    "xxplorer/crates/xx-preview",
+    "xxplorer/crates/xx-search",
+    "xxplorer/crates/xx-sys",
+    "xxplorer/crates/xx-thumb",
+    "xxplorer/crates/xx-ui",
+    "xxplorer/crates/xx-watch",
+    "xxplorer/crates/xxplorer",
+    "xxtract/crates/xt-core",
+    "xxtract/crates/xt-ui",
+    "xxtract/crates/xxtract",
+]
+exclude = [
+    "xs/rs/vendor", "xxplorer/vendor",
+    "xs/third_party",
+    "xxplorer/third_party",
+    "xxtract/third_party",
+    "xxplorer/spikes/shares/nfs-server",
+]
+
+# One table for the whole suite. Where projects disagreed, the crate that needs
+# something else says so in its own manifest (plan.md, MONO-2).
+[workspace.dependencies]
+aes = { version = "0.8" }
+anyhow = { version = "1.0.105" }
+ashpd = { version = "0.13", default-features = false }
+async-channel = { version = "2" }
+async-io = { version = "2" }
+aws-lc-rs = { version = "=1.19.0" }
+base64 = { version = "0.22" }
+blake3 = { version = "1.8.7" }
+block2 = { version = "0.6" }
+bytemuck = { version = "1" }
+bzip2 = { version = "0.6" }
+cap-std = { version = "4" }
+caseless = { version = "0.2.2" }
+cbc = { version = "0.1" }
+cc = { version = "1" }
+chrono = { version = "0.4" }
+clap = { version = "4.6.10" }
+clap_complete = { version = "4" }
+clap_mangen = { version = "0.2" }
+console = { version = "0.16" }
+cpal = { version = "0.16" }
+crc32fast = { version = "1.5" }
+crossterm = { version = "0.29.0", default-features = false }
+ctrlc = { version = "3" }
+directories = { version = "6" }
+dispatch2 = { version = "0.3" }
+encoding_rs = { version = "0.8" }
+ffmpeg-sys-next = { version = "9", default-features = false }
+filetime = { version = "0.2" }
+flate2 = { version = "1" }
+fuser = { version = "0.19" }
+futures-core = { version = "0.3.31", default-features = false }
+futures-lite = { version = "2" }
+gethostname = { version = "1" }
+getrandom = { version = "0.3" }
+gio = { version = "0.22" }
+glob = { version = "0.3" }
+globset = { version = "0.4" }
+gpui = { package = "gpui-pre", version = "=0.3.5" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.5" }
+grep-matcher = { version = "0.1" }
+grep-regex = { version = "0.1" }
+grep-searcher = { version = "0.1" }
+if-addrs = { version = "0.15" }
+ignore = { version = "0.4" }
+image = { version = "0.25.10", default-features = false }
+imagesize = { version = "0.14" }
+indicatif = { version = "0.18" }
+iroh = { version = "=1.4.1", default-features = false }
+jiff = { version = "0.2" }
+kamadak-exif = { version = "0.6" }
+libc = { version = "0.2" }
+libloading = { version = "0.8.9" }
+lofty = { version = "0.25" }
+lopdf = { version = "0.46", default-features = false }
+lzma-rust2 = { version = "0.23", default-features = false }
+lzma-sys = { version = "0.1" }
+md-5 = { version = "0.10" }
+mkit = { git = "https://github.com/s4njee/mkit", rev = "7843ec5964d357328c94771c454a4423a7ebf85f", default-features = false }
+moxcms = { version = "0.8.1", default-features = false }
+nix = { version = "0.32" }
+noq = { version = "=1.4.0", default-features = false }
+notify = { version = "8", default-features = false }
+objc2 = { version = "0.6" }
+objc2-core-audio-types = { version = "0.3" }
+objc2-core-foundation = { version = "0.3" }
+objc2-core-graphics = { version = "0.3" }
+objc2-core-media = { version = "0.3" }
+objc2-core-video = { version = "0.3" }
+objc2-foundation = { version = "0.3" }
+objc2-screen-capture-kit = { version = "0.3" }
+objc2-video-toolbox = { version = "0.3" }
+oo7 = { version = "0.6.0", default-features = false }
+opus = { version = "0.4" }
+parse_datetime = { version = "0.18" }
+pbkdf2 = { version = "0.12" }
+percent-encoding = { version = "2" }
+pkg-config = { version = "0.3" }
+png = { version = "0.18" }
+pollster = { version = "1" }
+pulldown-cmark = { version = "0.13", default-features = false }
+quick-xml = { version = "0.42" }
+raptorq = { version = "=2.0.1" }
+ratatui = { version = "0.30.2", default-features = false }
+raw-window-handle = { version = "0.6" }
+regex = { version = "1.12.2" }
+resvg = { version = "0.46", default-features = false }
+ring = { version = "=0.17.14" }
+roxmltree = { version = "0.20" }
+rusqlite = { version = "0.41.1" }
+russh = { version = "0.65", default-features = false }
+russh-sftp = { version = "4" }
+rustix = { version = "1.1" }
+rustls = { version = "=0.23.46", default-features = false }
+serde = { version = "1.0.229" }
+serde_json = { version = "1.0.151" }
+serde_yaml_ng = { version = "0.10.0" }
+sevenz-rust2 = { version = "0.21.1", default-features = false }
+sha1 = { version = "0.10" }
+sha2 = { version = "0.10" }
+shlex = { version = "2" }
+signal-hook = { version = "0.4.5", default-features = false }
+socket2 = { version = "=0.6.5" }
+ssh2-config = { version = "0.9" }
+streetlight-client-core = { git = "https://github.com/s4njee/streetlight.git", rev = "92b4f3558f3efef875a379efe3b171695874780a" }
+streetlight-host = { git = "https://github.com/s4njee/streetlight.git", rev = "92b4f3558f3efef875a379efe3b171695874780a" }
+streetlight-host-core = { git = "https://github.com/s4njee/streetlight.git", rev = "92b4f3558f3efef875a379efe3b171695874780a", features = ["desktop"] }
+streetlight-proto = { git = "https://github.com/s4njee/streetlight.git", rev = "92b4f3558f3efef875a379efe3b171695874780a", features = ["net"] }
+strsim = { version = "0.11" }
+syntect = { version = "5", default-features = false }
+sysinfo = { version = "0.37.2", default-features = false }
+tar = { version = "0.4.46", default-features = false }
+tempfile = { version = "3.27.0" }
+terminal_size = { version = "0.4.4" }
+thiserror = { version = "2.0.21" }
+tokio = { version = "1" }
+toml = { version = "1.2.3", default-features = false }
+toml_edit = { version = "0.25" }
+tracing = { version = "0.1" }
+tracing-subscriber = { version = "0.3" }
+unicode-segmentation = { version = "1.12.0" }
+unicode-width = { version = "0.2.2" }
+ureq = { version = "3.5.2", default-features = false }
+url = { version = "2" }
+vt100 = { version = "0.16.2" }
+wayland-client = { version = "0.31" }
+wayland-protocols = { version = "0.32" }
+wayland-protocols-wlr = { version = "0.3" }
+wgpu = { version = "31" }
+winit = { version = "0.30" }
+wl-clipboard-rs = { version = "0.9" }
+xattr = { version = "1.7" }
+xc-core = { version = "0.1.0", path = "xc/crates/xc-core", default-features = false }
+xct = { version = "0.1.0", path = "xc/crates/xct", default-features = false }
+xt-core = { path = "xxtract/crates/xt-core" }
+xt-ui = { path = "xxtract/crates/xt-ui" }
+xv-ctl = { path = "xv/crates/xv-ctl" }
+xv-keymap = { path = "xv/crates/xv-keymap" }
+xv-server = { path = "xv/crates/xv-server" }
+xv-viewer = { path = "xv/crates/xv-viewer" }
+xx-archive = { path = "xxplorer/crates/xx-archive" }
+xx-convert = { path = "xxplorer/crates/xx-convert" }
+xx-core = { path = "xxplorer/crates/xx-core" }
+xx-desktop = { path = "xxplorer/crates/xx-desktop" }
+xx-du = { path = "xxplorer/crates/xx-du" }
+xx-gallery = { path = "xxplorer/crates/xx-gallery" }
+xx-meta = { path = "xxplorer/crates/xx-meta" }
+xx-ops = { path = "xxplorer/crates/xx-ops" }
+xx-preview = { path = "xxplorer/crates/xx-preview" }
+xx-search = { path = "xxplorer/crates/xx-search" }
+xx-sys = { path = "xxplorer/crates/xx-sys" }
+xx-thumb = { path = "xxplorer/crates/xx-thumb" }
+xx-ui = { path = "xxplorer/crates/xx-ui" }
+xx-watch = { path = "xxplorer/crates/xx-watch" }
+xxhash-rust = { version = "0.8.21" }
+xz2 = { version = "0.1" }
+yaml-rust2 = { version = "0.10" }
+zbus = { version = "5.19.0", default-features = false }
+zip = { version = "9.9.0", default-features = false }
+zstd = { version = "0.13", default-features = false }
+
+# xs-helper's experiment with Apple's batched UDP path (xs/rs/vendor/netwatch-0.19.3/src/udp.rs).
+[patch.crates-io]
+netwatch = { path = "xs/rs/vendor/netwatch-0.19.3" }
+# xxplorer's Wayland drag-and-drop patches (xxplorer/scripts/patch-gpui.sh regenerates the copy).
+gpui-pre-linux = { path = "xxplorer/vendor/gpui-pre-linux-0.3.5" }
+
+# Dependencies optimized in dev builds: archives, codecs and image work are unusable at opt-level 0.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+debug = "line-tables-only"
+
+# xv's release settings, kept per package (lto cannot be).
+[profile.release.package.xv]
+codegen-units = 1
+debug = 1
+
+[profile.release.package.xv-ctl]
+codegen-units = 1
+debug = 1
+
+[profile.release.package.xv-keymap]
+codegen-units = 1
+debug = 1
+
+[profile.release.package.xv-server]
+codegen-units = 1
+debug = 1
+
+[profile.release.package.xv-viewer]
+codegen-units = 1
+debug = 1
+
+# Release builds for distribution: whole-program thin LTO (was xv's release profile).
+[profile.dist]
+inherits = "release"
+lto = "thin"
+codegen-units = 1

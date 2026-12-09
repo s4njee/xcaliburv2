@@ -484,10 +484,10 @@ pub(crate) fn scan<R: Read + Seek>(
                 record.set_time(which, *seconds, *nanos);
             }
         }
-        if record.time(Time::Modified).is_none() {
-            if let Some(seconds) = dos_time(date, time) {
-                record.set_time(Time::Modified, seconds, 0);
-            }
+        if record.time(Time::Modified).is_none()
+            && let Some(seconds) = dos_time(date, time)
+        {
+            record.set_time(Time::Modified, seconds, 0);
         }
         let comment = extra.unicode_comment.as_deref().unwrap_or(comment);
         builder.comment(&mut record, comment);
@@ -674,13 +674,13 @@ impl<R: Read> Read for Checked<R> {
                     "the member is shorter than the archive says",
                 ));
             }
-            if let Some(expected) = self.expected_crc.filter(|_| self.whole) {
-                if self.crc.clone().finalize() != expected {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        "the member's CRC-32 does not match",
-                    ));
-                }
+            if let Some(expected) = self.expected_crc.filter(|_| self.whole)
+                && self.crc.clone().finalize() != expected
+            {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "the member's CRC-32 does not match",
+                ));
             }
         }
         Ok(n)

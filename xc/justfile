@@ -1,0 +1,18 @@
+# xc's recipes in the xcalibur workspace. Cargo builds the whole workspace when run from a
+# project folder, so these pass -p for this project's crates only (xcalibur plan.md, MONO-2).
+packages := "-p xc-cli -p xc-core -p xct"
+
+default: build
+
+build *args:
+    cargo build {{packages}} {{args}}
+
+test *args:
+    cargo test {{packages}} {{args}}
+
+check:
+    cargo fmt {{packages}} --check
+    cargo clippy {{packages}} --all-targets -- -D warnings
+
+run *args:
+    cargo run -p xc-cli --bin xc -- {{args}}

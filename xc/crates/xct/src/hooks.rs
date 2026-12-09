@@ -136,10 +136,10 @@ impl MemberCommand<'_> {
         let mut pipe = child.child().stdin.take().expect("piped child stdin");
         let sent = xc_core::copy(data, &mut pipe);
         drop(pipe);
-        if let Err(error) = sent {
-            if error.kind() != io::ErrorKind::BrokenPipe {
-                return Err(error.into());
-            }
+        if let Err(error) = sent
+            && error.kind() != io::ErrorKind::BrokenPipe
+        {
+            return Err(error.into());
         }
         let status = child.wait()?;
         if let Some(code) = status.code() {

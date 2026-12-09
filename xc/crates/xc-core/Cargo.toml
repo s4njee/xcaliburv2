@@ -1,10 +1,10 @@
 [package]
 name = "xc-core"
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-license.workspace = true
-repository.workspace = true
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/s4njee/xcompress"
 description = "The xc archive engine: formats, codecs, walking and extraction, with no terminal I/O"
 
 [features]
@@ -24,18 +24,18 @@ crc32fast.workspace = true
 filetime.workspace = true
 flate2.workspace = true
 libc.workspace = true
-rustix.workspace = true
-tar.workspace = true
-serde.workspace = true
+rustix = { workspace = true, features = ["fs"] }
+tar = { workspace = true, features = ["default"] }
+serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 tempfile.workspace = true
 xz2.workspace = true
 lzma-sys.workspace = true
 encoding_rs.workspace = true
 xattr.workspace = true
-zstd.workspace = true
+zstd = { workspace = true, features = ["default"] }
 
 [dev-dependencies]
 
 [build-dependencies]
-pkg-config = { version = "0.3", optional = true }
+pkg-config = { workspace = true, optional = true }

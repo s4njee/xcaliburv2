@@ -46,16 +46,17 @@ fn server(path: PathBuf, ranges_on: bool) -> Server {
                 if request.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
                     break;
                 }
-                if let Some((field, value)) = line.trim().split_once(':') {
-                    if field.eq_ignore_ascii_case("range") && ranges_on {
-                        let (start, end) = value
-                            .trim()
-                            .strip_prefix("bytes=")
-                            .unwrap()
-                            .split_once('-')
-                            .unwrap();
-                        wanted = Some((start.parse::<u64>().unwrap(), end.parse::<u64>().unwrap()));
-                    }
+                if let Some((field, value)) = line.trim().split_once(':')
+                    && field.eq_ignore_ascii_case("range")
+                    && ranges_on
+                {
+                    let (start, end) = value
+                        .trim()
+                        .strip_prefix("bytes=")
+                        .unwrap()
+                        .split_once('-')
+                        .unwrap();
+                    wanted = Some((start.parse::<u64>().unwrap(), end.parse::<u64>().unwrap()));
                 }
             }
             let mut file = File::open(&path).unwrap();

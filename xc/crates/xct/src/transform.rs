@@ -325,10 +325,10 @@ fn number(bytes: &[u8], radix: u32) -> (usize, &[u8]) {
 }
 
 fn match_number(bytes: &[u8]) -> (usize, &[u8]) {
-    if let [b'0', b'x' | b'X', digit, ..] = bytes {
-        if digit.is_ascii_hexdigit() {
-            return number(&bytes[2..], 16);
-        }
+    if let [b'0', b'x' | b'X', digit, ..] = bytes
+        && digit.is_ascii_hexdigit()
+    {
+        return number(&bytes[2..], 16);
     }
     number(bytes, if bytes.starts_with(b"0") { 8 } else { 10 })
 }

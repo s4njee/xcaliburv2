@@ -1,21 +1,22 @@
 [package]
 name = "xdis-jobs"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-publish.workspace = true
-
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
 [dependencies]
-nix = { version = "0.32", features = ["signal", "process"] }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.157"
-thiserror = "2.0.21"
+nix = { workspace = true, features = ["signal", "process"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+thiserror.workspace = true
 xdis-zip = { version = "0.1.0", path = "../xdis-zip" }
-xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
+xxhash-rust = { workspace = true, features = ["xxh3"] }
 
-[lints]
-workspace = true
-
+[lints.rust]
+unsafe_code = "forbid"
+[lints.clippy]
+all = { level = "warn", priority = -1 }
 [dev-dependencies]
-serde_json = "1.0.157"
-tempfile = "3.27.0"
+serde_json.workspace = true
+tempfile.workspace = true

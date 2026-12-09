@@ -859,12 +859,32 @@ fn list_does_not_redraw_on_a_shared_terminal() {
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
-        // The report follows the listing without live redraws.
-        let text = read_terminal(master, Vec::new());
+        // The report follows the listing without live redraws. The theme colors the verb, so
+        // compare the text without its color codes.
+        let text = without_colors(&read_terminal(master, Vec::new()));
         assert!(text.starts_with("member.txt\r\n"), "{text}");
         assert!(text.contains("Listed backup.tar"), "{text}");
         assert!(!text.contains("Listing backup.tar"), "{text}");
     }
+}
+
+/// `text` without SGR color sequences (`ESC [ … m`).
+fn without_colors(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for c in chars.by_ref() {
+                if c.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// `text` cut into rows of `width` columns, as a terminal wraps it.

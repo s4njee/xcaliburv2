@@ -537,12 +537,12 @@ impl Run {
                             && old.is_same(new, self.check_device)
                             && name.is_absolute() == key.is_absolute()
                     });
-            if let Some((source, _)) = candidates.next() {
-                if candidates.next().is_none() {
-                    result
-                        .entry(source.to_path_buf())
-                        .or_insert_with(|| key.clone());
-                }
+            if let Some((source, _)) = candidates.next()
+                && candidates.next().is_none()
+            {
+                result
+                    .entry(source.to_path_buf())
+                    .or_insert_with(|| key.clone());
             }
         }
 

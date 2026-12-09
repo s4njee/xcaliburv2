@@ -303,7 +303,23 @@ fn drag_copy_stages_only_selected_roots_under_the_run_and_keeps_raw_names() {
     let selected = HashSet::from([
         source.lookup("folder").unwrap(),
         source.lookup("folder/leaf.txt").unwrap(),
-        source.lookup("raw-�.txt").unwrap(),
+        // xc-core shows a non-UTF-8 name in its guessed legacy encoding, so find the entry by
+        // its raw bytes rather than by how it is shown.
+        source
+            .view(
+                source.root(),
+                &crate::browse::Query::All,
+                crate::browse::Sort::default(),
+            )
+            .rows
+            .iter()
+            .find(|row| {
+                row.entry
+                    .and_then(|entry| source.raw_member(entry))
+                    .is_some_and(|raw| raw.as_os_str().as_bytes() == b"raw-\xff.txt")
+            })
+            .unwrap()
+            .id,
     ]);
     let run = MemberRun::start(&sandbox.path().join("xxtract")).unwrap();
     let result = run

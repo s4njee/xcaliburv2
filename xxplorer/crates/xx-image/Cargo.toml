@@ -1,24 +1,26 @@
 [package]
 name = "xx-image"
 description = "The Disk Imager's engine (plan-imager.md): image detection, streaming decompression, checksums, target eligibility and the write and verify engine. Headless."
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-license.workspace = true
-publish.workspace = true
-
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
 [dependencies]
-anyhow.workspace = true
 bzip2.workspace = true
 flate2.workspace = true
-lzma-rust2.workspace = true
-zip.workspace = true
+lzma-rust2 = { workspace = true, features = ["encoder", "std", "xz"] }
+zip = { workspace = true, features = ["bzip2", "deflate-flate2-zlib-rs", "deflate64", "lzma", "xz", "zstd"] }
 zstd.workspace = true
 sha2.workspace = true
-crc32fast = "1"
+crc32fast.workspace = true
 
 [dev-dependencies]
+anyhow.workspace = true
 tempfile.workspace = true
 
-[lints]
-workspace = true
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"

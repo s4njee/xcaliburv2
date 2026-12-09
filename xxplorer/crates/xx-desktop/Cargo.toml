@@ -1,12 +1,11 @@
 [package]
 name = "xx-desktop"
 description = "Freedesktop integration for xxplorer: XDG dirs, places, shared-mime-info, .desktop apps, mimeapps, launching (headless)"
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-license.workspace = true
-publish.workspace = true
-
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
 [dependencies]
 tempfile.workspace = true
 xx-core.workspace = true
@@ -15,7 +14,9 @@ quick-xml.workspace = true
 rusqlite.workspace = true
 jiff.workspace = true
 url.workspace = true
-tracing.workspace = true
 
-[lints]
-workspace = true
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"

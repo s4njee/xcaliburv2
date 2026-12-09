@@ -67,10 +67,10 @@ impl AccountMap {
 
 fn errno_message(error: &io::Error) -> String {
     let message = error.to_string();
-    if let Some(errno) = error.raw_os_error() {
-        if let Some(text) = message.strip_suffix(&format!(" (os error {errno})")) {
-            return text.to_owned();
-        }
+    if let Some(errno) = error.raw_os_error()
+        && let Some(text) = message.strip_suffix(&format!(" (os error {errno})"))
+    {
+        return text.to_owned();
     }
     message
 }

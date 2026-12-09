@@ -100,9 +100,10 @@ fn windows_zip_names_are_unique_safe_and_utf8() {
     let mut names = std::collections::HashSet::new();
     for i in 0..archive.len() {
         let f = archive.by_index(i).unwrap();
-        let name = f.name().trim_end_matches('/');
+        let full_name = f.name().unwrap();
+        let name = full_name.trim_end_matches('/');
         assert!(std::str::from_utf8(f.name_raw()).is_ok());
-        assert!(f.extra_data().is_none_or(<[u8]>::is_empty));
+        assert!(f.extra_data().is_none_or(|data| data.is_empty()));
         assert!(names.insert(name.to_ascii_lowercase()), "collision: {name}");
         for part in name.split('/') {
             let stem = part.split('.').next().unwrap().to_ascii_uppercase();

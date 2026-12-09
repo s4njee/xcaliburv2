@@ -174,10 +174,12 @@ fn highest_version(directory: &Dir, name: &OsStr) -> io::Result<Option<u64>> {
         else {
             continue;
         };
-        if !digits.is_empty() && digits[0] != b'0' && digits.iter().all(u8::is_ascii_digit) {
-            if let Ok(version) = std::str::from_utf8(digits).unwrap().parse::<u64>() {
-                largest = Some(largest.map_or(version, |n: u64| n.max(version)));
-            }
+        if !digits.is_empty()
+            && digits[0] != b'0'
+            && digits.iter().all(u8::is_ascii_digit)
+            && let Ok(version) = std::str::from_utf8(digits).unwrap().parse::<u64>()
+        {
+            largest = Some(largest.map_or(version, |n: u64| n.max(version)));
         }
     }
     Ok(largest)

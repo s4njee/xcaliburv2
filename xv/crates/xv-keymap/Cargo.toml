@@ -1,10 +1,12 @@
 [package]
 name = "xv-keymap"
 description = "Key code tables between evdev and each platform's keyboard codes"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+# Not for crates.io: depends on Streetlight through git.
+publish = false
 [dependencies]
 winit = { workspace = true, optional = true }
 

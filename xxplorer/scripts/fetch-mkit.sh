@@ -3,7 +3,7 @@
 # checked out at the exact revision xxplorer pins. Safe to re-run. See plan.md §2.3.
 set -euo pipefail
 MKIT_REPO="${MKIT_REPO:-https://github.com/s4njee/mkit}"
-MKIT_REV="${MKIT_REV:-11a9106e88f2b4979603526e38d9b86aa1f0f77b}"
+MKIT_REV="${MKIT_REV:-7843ec5964d357328c94771c454a4423a7ebf85f}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEST="$ROOT/third_party/mkit"
 if [ ! -d "$DEST/.git" ]; then

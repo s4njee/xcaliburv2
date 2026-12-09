@@ -491,7 +491,7 @@ impl<'a, 'run> Reader<'a, 'run> {
 
     fn rotate(&mut self) -> Result<()> {
         ensure!(
-            self.physical % BLOCK == 0,
+            self.physical.is_multiple_of(BLOCK),
             "unaligned archive volume {}",
             self.seq.path().display()
         );
@@ -858,10 +858,8 @@ impl Read for ReadRecords<'_, '_> {
             return Ok(0);
         }
         let first = std::mem::take(&mut self.first_after_switch);
-        if !first {
-            if let Some(run) = self.checkpoint {
-                run.before_record_at(false, &self.path)?;
-            }
+        if !first && let Some(run) = self.checkpoint {
+            run.before_record_at(false, &self.path)?;
         }
         let record = record::read_physical(&mut dest[..size], self.read_full_records, |buf| {
             self.media.read(buf)
@@ -870,10 +868,11 @@ impl Read for ReadRecords<'_, '_> {
             record::report_read_size(record.first, self.record_size);
         }
         let count = record.blocks * BLOCK as usize;
-        if (!first || record.first != self.record_size) && count == self.record_size {
-            if let Some(run) = self.checkpoint {
-                run.committed(false, count as u64);
-            }
+        if (!first || record.first != self.record_size)
+            && count == self.record_size
+            && let Some(run) = self.checkpoint
+        {
+            run.committed(false, count as u64);
         }
         Ok(count)
     }
@@ -1220,18 +1219,17 @@ impl<'a, 'run> Writer<'a, 'run> {
         prefix: Vec<u8>,
         label: Option<volume::Label>,
     ) -> Result<()> {
-        if self.seq.style == Style::Gnu {
-            if let Some(part) = expected {
-                if part.name.as_os_str().as_bytes().len() > 100 {
-                    let mut err = io::stderr().lock();
-                    write!(err, "xct: ")?;
-                    self.seq.options.quoting.diagnostic(&mut err, &part.name)?;
-                    writeln!(
-                        err,
-                        ": file name too long to be stored in a GNU multivolume header, truncated"
-                    )?;
-                }
-            }
+        if self.seq.style == Style::Gnu
+            && let Some(part) = expected
+            && part.name.as_os_str().as_bytes().len() > 100
+        {
+            let mut err = io::stderr().lock();
+            write!(err, "xct: ")?;
+            self.seq.options.quoting.diagnostic(&mut err, &part.name)?;
+            writeln!(
+                err,
+                ": file name too long to be stored in a GNU multivolume header, truncated"
+            )?;
         }
         ensure!(
             (prefix.len() as u64) < self.limit,
@@ -1268,20 +1266,21 @@ impl<'a, 'run> Writer<'a, 'run> {
             Ok(media)
         })?;
         self.tracking.enter_next_volume();
-        if self.seq.style == Style::Gnu && self.seq.options.verbose > 0 {
-            if let Some(label) = &label {
-                super::labels::print(
-                    self.listing,
-                    label,
-                    self.seq.options,
-                    0,
-                    &xc_core::tarball::Pax::default(),
-                    self.committed
-                        .saturating_add(self.marker)
-                        .saturating_add(self.tracking.write_overhead())
-                        / BLOCK,
-                )?;
-            }
+        if self.seq.style == Style::Gnu
+            && self.seq.options.verbose > 0
+            && let Some(label) = &label
+        {
+            super::labels::print(
+                self.listing,
+                label,
+                self.seq.options,
+                0,
+                &xc_core::tarball::Pax::default(),
+                self.committed
+                    .saturating_add(self.marker)
+                    .saturating_add(self.tracking.write_overhead())
+                    / BLOCK,
+            )?;
         }
         self.tracking.add_hidden(prefix.len() as u64);
         self.physical = 0;
@@ -1630,15 +1629,8 @@ fn open_with_backup(
                     .into());
                 }
                 guard_state_files(options, action, &backup)?;
-                if replaces {
-                    if let Some(meta) = symlink_metadata(&dir, name)? {
-                        check_volume_identity(
-                            output,
-                            interactive,
-                            &backup,
-                            (meta.dev(), meta.ino()),
-                        )?;
-                    }
+                if replaces && let Some(meta) = symlink_metadata(&dir, name)? {
+                    check_volume_identity(output, interactive, &backup, (meta.dev(), meta.ino()))?;
                 }
                 let current = dir.symlink_metadata(leaf)?;
                 if (current.dev(), current.ino()) != (original.dev(), original.ino()) {

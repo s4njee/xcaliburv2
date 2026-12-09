@@ -1,23 +1,25 @@
 [package]
 name = "xx-thumb"
 description = "Freedesktop thumbnail cache and generators for xxplorer (headless, no GPUI)"
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-license.workspace = true
-publish.workspace = true
-
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
 [dependencies]
 xx-desktop.workspace = true
 anyhow.workspace = true
-image.workspace = true
+image = { workspace = true, features = ["bmp", "gif", "ico", "jpeg", "png", "qoi", "tiff", "webp"] }
 png.workspace = true
 md-5.workspace = true
-resvg.workspace = true
+resvg = { workspace = true, features = ["text"] }
 rustix = { workspace = true, features = ["fs", "process"] }
 tempfile.workspace = true
 
 [dev-dependencies]
 
-[lints]
-workspace = true
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"

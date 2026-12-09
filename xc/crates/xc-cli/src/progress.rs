@@ -149,10 +149,10 @@ impl Display {
     }
 
     pub fn decision(&self, message: impl FnOnce() -> String) {
-        if verbose() >= 2 {
-            if let Some(terminal) = &self.terminal {
-                terminal.with(|s| s.verbose_line(message()));
-            }
+        if verbose() >= 2
+            && let Some(terminal) = &self.terminal
+        {
+            terminal.with(|s| s.verbose_line(message()));
         }
     }
 
@@ -427,11 +427,12 @@ impl Observer for Terminal {
                     if outcome == EntryOutcome::Done {
                         s.succeeded += 1;
                     }
-                    if outcome == EntryOutcome::Done && verbose() > 0 {
-                        if let Some(entry) = s.meter.entry.as_ref().filter(|e| e.id == id) {
-                            let path = crate::listing::safe(&entry.path.to_string_lossy());
-                            s.verbose_line(format!("{} {path}", s.job.doing));
-                        }
+                    if outcome == EntryOutcome::Done
+                        && verbose() > 0
+                        && let Some(entry) = s.meter.entry.as_ref().filter(|e| e.id == id)
+                    {
+                        let path = crate::listing::safe(&entry.path.to_string_lossy());
+                        s.verbose_line(format!("{} {path}", s.job.doing));
                     }
                     s.draw(false);
                 }
@@ -728,16 +729,16 @@ fn entry_row(meter: &Meter, theme: &Theme, width: usize, frame: usize, kind: Kin
 
 fn phase_text(meter: &Meter, width: usize) -> String {
     let phase = meter.phase.label();
-    if meter.phase == Phase::Scanning {
-        if let Some((files, bytes)) = meter.scanned {
-            let count = format!("{phase} · {} files", grouped(files));
-            let full = format!("{count} · {}", amount(bytes));
-            return if measure_text_width(&full) <= width {
-                full
-            } else {
-                count
-            };
-        }
+    if meter.phase == Phase::Scanning
+        && let Some((files, bytes)) = meter.scanned
+    {
+        let count = format!("{phase} · {} files", grouped(files));
+        let full = format!("{count} · {}", amount(bytes));
+        return if measure_text_width(&full) <= width {
+            full
+        } else {
+            count
+        };
     }
     phase.to_owned()
 }
@@ -746,7 +747,7 @@ fn grouped(value: u64) -> String {
     let digits = value.to_string();
     let mut out = String::new();
     for (i, ch) in digits.chars().enumerate() {
-        if i != 0 && (digits.len() - i) % 3 == 0 {
+        if i != 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(ch);

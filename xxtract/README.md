@@ -6,27 +6,19 @@ integration is in local verification. Hosted CI remains deferred.
 
 ## Build on Linux
 
-Install the Rust toolchain from `rust-toolchain.toml`, libarchive, and the
+Install the Rust toolchain from the workspace's `rust-toolchain.toml`, libarchive, and the
 usual GPUI Wayland/X11, Vulkan, xkbcommon, and fontconfig development packages.
-See [CI](.github/workflows/ci.yml) for the Ubuntu package names.
+See [CI](../.github/workflows/ci.yml) for the Ubuntu package names.
 
 ```sh
-./scripts/fetch-mkit.sh
-./scripts/fetch-xc.sh
-cargo build --workspace --locked
+./scripts/fetch-mkit.sh   # optional: mkit sources for reference and local patching
+cargo build -p xxtract --locked
 cargo run -p xxtract
 ```
 
-The engine API used here is currently on the owner's local xc branch. The fetch
-script uses a sibling `../xc` by default and checks out a committed snapshot into
-`third_party/xc`. If the checkout is elsewhere, invoke the script with
-`XC_REPO=/absolute/path/to/xc`. That repository must contain the commit named
-`XC_DEV_REV` in the script. This path dependency will become an upstream Git pin
-once xc publishes the API. The local xc checkout is not modified.
-
-The optional `./scripts/fetch-xxplorer.sh` supplies the source reference for
-ported UI code. It uses a sibling checkout when available. Without a sibling,
-fetching the private reference requires access to its GitHub repository.
+xxtract is part of the [xcalibur](../README.md) workspace. Its archive engine is `xc-core` from
+[`../xc`](../xc), and the xxplorer code it ports from is in [`../xxplorer`](../xxplorer); both are
+built from the same checkout, so there is nothing else to fetch.
 
 Use `cargo run -p xxtract -- --gallery` to inspect the Blackbird components.
 

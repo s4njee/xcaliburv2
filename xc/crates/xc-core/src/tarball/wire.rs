@@ -113,7 +113,7 @@ impl<'a> Tape<'a> {
     }
 
     fn capture(&mut self, bytes: &[u8]) -> io::Result<()> {
-        if !self.passthrough.is_empty() && self.position % self.record_size as u64 == 0 {
+        if !self.passthrough.is_empty() && self.position.is_multiple_of(self.record_size as u64) {
             self.flush_passed()?;
         }
         self.position = self

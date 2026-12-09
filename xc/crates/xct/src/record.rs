@@ -145,7 +145,7 @@ pub(super) fn read_physical(
 }
 
 pub(super) fn report_read_size(first: usize, requested: usize) {
-    if first != 0 && first < requested && first % BLOCK as usize == 0 {
+    if first != 0 && first < requested && first.is_multiple_of(BLOCK as usize) {
         let blocks = first / BLOCK as usize;
         let unit = if blocks == 1 { "block" } else { "blocks" };
         eprintln!("xct: Record size = {blocks} {unit}");

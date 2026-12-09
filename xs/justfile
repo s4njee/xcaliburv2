@@ -1,0 +1,22 @@
+# xs's recipes in the xcalibur workspace. Cargo builds the whole workspace when run from a
+# project folder, so these pass -p for this project's crates only (xcalibur plan.md, MONO-2).
+packages := "-p xs-rs-workspace -p xs-wire -p xs-rs -p xs-blast"
+
+default: build
+
+build *args:
+    cargo build {{packages}} {{args}}
+
+test *args:
+    cargo test {{packages}} {{args}}
+
+check:
+    cargo fmt {{packages}} --check
+    cargo clippy {{packages}} --all-targets -- -D warnings
+
+run *args:
+    cargo run -p xs-rs --bin xs-rs -- {{args}}
+
+# xs-helper pulls in iroh and is left out of the default build (it is not a default member).
+helper *args:
+    cargo build -p xs-helper {{args}}

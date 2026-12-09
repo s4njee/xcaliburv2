@@ -121,7 +121,7 @@ impl Observer for Trigger {
             Event::Bytes { .. } => {
                 let reads = self.reads.fetch_add(1, Ordering::Relaxed) + 1;
                 // Sample long reads rather than recording every buffer.
-                if reads % 64 == 0 {
+                if reads.is_multiple_of(64) {
                     self.hit(Point::Bytes(reads));
                 }
             }

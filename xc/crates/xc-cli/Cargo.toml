@@ -1,10 +1,10 @@
 [package]
 name = "xc-cli"
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-license.workspace = true
-repository.workspace = true
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/s4njee/xcompress"
 description = "The xc archiver and the xct GNU tar compatibility tool"
 
 [[bin]]
@@ -25,30 +25,30 @@ tape = ["xct/tape"]
 [dependencies]
 xc-core.workspace = true
 xct.workspace = true
-clap.workspace = true
+clap = { workspace = true, features = ["derive"] }
 console.workspace = true
-rustix.workspace = true
-crossterm = { version = "0.28", default-features = false, features = ["events"] }
+rustix = { workspace = true, features = ["fs"] }
+crossterm = { workspace = true, features = ["events"] }
 encoding_rs.workspace = true
 filetime.workspace = true
-globset = "0.4"
+globset.workspace = true
 indicatif.workspace = true
 libc.workspace = true
-ratatui = { version = "0.29", default-features = false, features = ["crossterm"] }
-regex = "1"
-serde.workspace = true
+ratatui = { workspace = true, features = ["crossterm"] }
+regex.workspace = true
+serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-sha2 = "0.10"
+sha2.workspace = true
 shlex.workspace = true
-strsim = "0.11"
+strsim.workspace = true
 tempfile.workspace = true
-ureq = { version = "=3.1.4", default-features = false, features = ["rustls"] }
-zip = { version = "6.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+ureq = { workspace = true, features = ["rustls"] }
+zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
+toml = { workspace = true, features = ["parse", "serde", "std"] }
 
 [dev-dependencies]
 flate2.workspace = true
 libc.workspace = true
-tar.workspace = true
+tar = { workspace = true, features = ["default"] }
 xattr.workspace = true
-zstd.workspace = true
+zstd = { workspace = true, features = ["default"] }

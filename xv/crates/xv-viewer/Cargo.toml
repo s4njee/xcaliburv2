@@ -1,10 +1,12 @@
 [package]
 name = "xv-viewer"
 description = "The xv viewer: window, decode, render, input capture and audio out"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+# Not for crates.io: depends on Streetlight through git.
+publish = false
 [dependencies]
 streetlight-client-core.workspace = true
 xv-keymap.workspace = true
@@ -14,8 +16,8 @@ serde_json.workspace = true
 winit.workspace = true
 wgpu.workspace = true
 pollster.workspace = true
-bytemuck.workspace = true
+bytemuck = { workspace = true, features = ["derive"] }
 cpal.workspace = true
 opus.workspace = true
-ffmpeg-sys-next.workspace = true
+ffmpeg-sys-next = { workspace = true, features = ["avcodec"] }
 libc.workspace = true

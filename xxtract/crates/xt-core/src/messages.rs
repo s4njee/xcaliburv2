@@ -169,8 +169,8 @@ mod tests {
     #[test]
     fn every_pinned_engine_code_has_user_copy_and_names_the_archive() {
         // ErrorKind is non_exhaustive. Read the authoritative stable-code match from the
-        // pinned engine so adding a code fails this test even before any fixtures emit it.
-        let source = include_str!("../../../third_party/xc/crates/xc-core/src/error.rs");
+        // workspace engine so adding a code fails this test even before any fixtures emit it.
+        let source = include_str!("../../../../xc/crates/xc-core/src/error.rs");
         let codes = source
             .split_once("pub fn code(&self)")
             .unwrap()

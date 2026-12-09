@@ -338,13 +338,13 @@ pub fn create_streaming<S: Borrow<Source>>(
         };
         // GNU chooses a symlink's verbose position after its long target
         // record, but before an extension for the member name itself.
-        if style == Style::Gnu {
-            if let Kind::Symlink(target) = &kind {
-                let target = target.as_os_str().as_bytes();
-                if target.len() > 100 {
-                    long_field(&mut archive, target, EntryType::GNULongLink)?;
-                    report_block = block_at(archive.get_mut().written);
-                }
+        if style == Style::Gnu
+            && let Kind::Symlink(target) = &kind
+        {
+            let target = target.as_os_str().as_bytes();
+            if target.len() > 100 {
+                long_field(&mut archive, target, EntryType::GNULongLink)?;
+                report_block = block_at(archive.get_mut().written);
             }
         }
         let name_result = if style == Style::Pax && (path.len() > 100 || !path.is_ascii()) {

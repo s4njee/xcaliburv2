@@ -174,13 +174,13 @@ pub(crate) fn visit_index(
             entry.size = size;
             return emit(&entry, owner, &mut reader);
         }
-        if let Kind::Symlink(target_path) = &entry.kind {
-            if target == Format::Rar {
-                let payload = target_path.as_os_str().as_encoded_bytes().to_vec();
-                entry.kind = Kind::File;
-                entry.size = payload.len() as u64;
-                return emit(&entry, owner, &mut &payload[..]);
-            }
+        if let Kind::Symlink(target_path) = &entry.kind
+            && target == Format::Rar
+        {
+            let payload = target_path.as_os_str().as_encoded_bytes().to_vec();
+            entry.kind = Kind::File;
+            entry.size = payload.len() as u64;
+            return emit(&entry, owner, &mut &payload[..]);
         }
         emit(&entry, owner, &mut data)
     })

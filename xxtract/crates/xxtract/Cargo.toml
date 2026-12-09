@@ -1,21 +1,22 @@
 [package]
 name = "xxtract"
 license = "MIT OR Apache-2.0"
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-publish.workspace = true
-
-[lints]
-workspace = true
-
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
 [dependencies]
 gpui.workspace = true
-gpui_platform.workspace = true
+gpui_platform = { workspace = true, features = ["wayland", "x11"] }
 tracing.workspace = true
-tracing-subscriber.workspace = true
+tracing-subscriber = { workspace = true, features = ["env-filter"] }
 xt-ui.workspace = true
 xt-core.workspace = true
-async-channel = "2"
-url = "2"
-zbus = { version = "=5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
+async-channel.workspace = true
+url.workspace = true
+zbus = { workspace = true, features = ["async-io", "blocking-api"] }

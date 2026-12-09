@@ -1,12 +1,11 @@
 [package]
 name = "xx-meta"
 description = "Media and document metadata for xxplorer's list columns: EXIF, audio tags, video and PDF properties, with a cache. Headless."
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-license.workspace = true
-publish.workspace = true
-
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
 [dependencies]
 xx-core.workspace = true
 xx-gallery.workspace = true
@@ -16,11 +15,14 @@ kamadak-exif.workspace = true
 lofty.workspace = true
 lopdf.workspace = true
 quick-xml.workspace = true
-zip.workspace = true
+zip = { workspace = true, features = ["bzip2", "deflate-flate2-zlib-rs", "deflate64", "lzma", "xz", "zstd"] }
 
 [dev-dependencies]
 tempfile.workspace = true
-image.workspace = true
+image = { workspace = true, features = ["bmp", "gif", "ico", "jpeg", "png", "qoi", "tiff", "webp"] }
 
-[lints]
-workspace = true
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"

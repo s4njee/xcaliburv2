@@ -1,0 +1,22 @@
+# xxplorer's recipes in the xcalibur workspace. Cargo builds the whole workspace when run from a
+# project folder, so these pass -p for this project's crates only (xcalibur plan.md, MONO-2).
+packages := "-p xx-archive -p xx-convert -p xx-core -p xx-desktop -p xx-du -p xx-gallery -p xx-image -p xx-meta -p xx-ops -p xx-preview -p xx-search -p xx-sys -p xx-thumb -p xx-ui -p xx-watch -p xxplorer"
+
+default: build
+
+build *args:
+    cargo build {{packages}} {{args}}
+
+test *args:
+    cargo test {{packages}} {{args}}
+
+check:
+    cargo fmt {{packages}} --check
+    cargo clippy {{packages}} --all-targets -- -D warnings
+
+run *args:
+    cargo run -p xxplorer --bin xxplorer -- {{args}}
+
+# Throwaway spikes from xxplorer's milestones (spikes/*/RESULTS.md).
+spikes *args:
+    cargo build -p xx-spikes {{args}}

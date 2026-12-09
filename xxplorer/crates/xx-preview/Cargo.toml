@@ -1,16 +1,15 @@
 [package]
 name = "xx-preview"
 description = "Content previews for xxplorer's preview pane and Quick Look: SQLite, JSON/YAML/TOML trees, CSV, hex, 3D models, desktop and systemd files explained (headless)"
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-license.workspace = true
-publish.workspace = true
-
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
 [dependencies]
 base64.workspace = true
 rusqlite.workspace = true
-serde.workspace = true
+serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 toml_edit.workspace = true
 yaml-rust2.workspace = true
@@ -18,5 +17,8 @@ yaml-rust2.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 
-[lints]
-workspace = true
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"

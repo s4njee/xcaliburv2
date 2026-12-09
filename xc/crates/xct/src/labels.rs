@@ -213,15 +213,15 @@ pub(super) fn test_archive(options: &Options, archive: &Path, listing: &Listing)
             matches(&label.name)
                 || options.volumes.active && base_label(&label.name).is_some_and(matches)
         });
-    if options.verbose > 0 || patterns.is_empty() {
-        if let Some(label) = label {
-            let time = if legacy || options.label.is_some() {
-                0
-            } else {
-                label.mtime
-            };
-            print(listing, &label, options, time, &fields, 0)?;
-        }
+    if (options.verbose > 0 || patterns.is_empty())
+        && let Some(label) = label
+    {
+        let time = if legacy || options.label.is_some() {
+            0
+        } else {
+            label.mtime
+        };
+        print(listing, &label, options, time, &fields, 0)?;
     }
     if !matched {
         if options.verbose > 0 {

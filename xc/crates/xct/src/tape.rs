@@ -162,7 +162,7 @@ fn backspace(
     } else {
         let fixed = fixed as u64;
         ensure!(
-            physical_bytes % fixed == 0 && record_size as u64 % fixed == 0,
+            physical_bytes.is_multiple_of(fixed) && (record_size as u64).is_multiple_of(fixed),
             "blocking factor does not match the tape's fixed block size"
         );
         physical_bytes / fixed

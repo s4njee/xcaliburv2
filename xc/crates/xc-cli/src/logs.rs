@@ -168,11 +168,11 @@ impl Search<'_> {
         {
             xc_core::check_interrupt()?;
             let path = Path::new(&entry.name);
-            if Format::from_path(path).is_some() {
-                if let Ok(inner) = index.open_member(entry.id, area, &OpenOptions::new()) {
-                    self.index(&inner, area)?;
-                    continue;
-                }
+            if Format::from_path(path).is_some()
+                && let Ok(inner) = index.open_member(entry.id, area, &OpenOptions::new())
+            {
+                self.index(&inner, area)?;
+                continue;
             }
             self.member(index.path(), path, &mut index.read(entry.id)?)?;
         }

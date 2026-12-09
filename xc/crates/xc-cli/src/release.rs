@@ -64,10 +64,10 @@ pub(crate) fn roots(paths: &[PathBuf], prefix: Option<&Path>) -> Result<Vec<(Pat
         let prefix = entry::stripped(prefix, 0)?.expect("nothing stripped by a zero count");
         for (disk, member) in &mut roots {
             // Absolute source paths are relative to their parent in a release.
-            if disk.is_absolute() {
-                if let Some(name) = disk.file_name() {
-                    *member = PathBuf::from(name);
-                }
+            if disk.is_absolute()
+                && let Some(name) = disk.file_name()
+            {
+                *member = PathBuf::from(name);
             }
             *member = if member == Path::new(".") {
                 prefix.clone()

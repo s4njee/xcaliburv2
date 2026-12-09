@@ -161,26 +161,26 @@ impl Plan {
             let result = candidate
                 .target
                 .and_then(|target| target.remove(directory, &mut removed_links, atime));
-            if let Err(error) = result {
-                if error.kind() != io::ErrorKind::NotFound {
-                    failed = true;
-                    let reason = error.to_string();
-                    let suffix = error.raw_os_error().map(|n| format!(" (os error {n})"));
-                    let reason = suffix
-                        .as_deref()
-                        .and_then(|suffix| reason.strip_suffix(suffix))
-                        .unwrap_or(&reason);
-                    let action = if directory { "rmdir" } else { "unlink" };
-                    let name = candidate.name.as_os_str().as_bytes();
-                    let name = name
-                        .strip_suffix(b"/")
-                        .filter(|n| !n.is_empty())
-                        .unwrap_or(name);
-                    eprintln!(
-                        "xct: {}: Cannot {action}: {reason}",
-                        Path::new(OsStr::from_bytes(name)).display()
-                    );
-                }
+            if let Err(error) = result
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                failed = true;
+                let reason = error.to_string();
+                let suffix = error.raw_os_error().map(|n| format!(" (os error {n})"));
+                let reason = suffix
+                    .as_deref()
+                    .and_then(|suffix| reason.strip_suffix(suffix))
+                    .unwrap_or(&reason);
+                let action = if directory { "rmdir" } else { "unlink" };
+                let name = candidate.name.as_os_str().as_bytes();
+                let name = name
+                    .strip_suffix(b"/")
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or(name);
+                eprintln!(
+                    "xct: {}: Cannot {action}: {reason}",
+                    Path::new(OsStr::from_bytes(name)).display()
+                );
             }
             Ok(())
         };

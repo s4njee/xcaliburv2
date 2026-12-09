@@ -30,19 +30,17 @@ to replace **Dolphin** as the daily-driver file manager on KDE Plasma (Wayland).
 | Milestones and exit criteria | §9 |
 | Open risks and spikes | §10; M0 spike results in `spikes/*/RESULTS.md` |
 
-Bootstrap on a fresh checkout:
+Bootstrap on a fresh checkout: nothing to fetch. In the xcalibur monorepo, mkit comes from its git
+pin in the root `Cargo.toml`, and the patched GPUI crate is committed at `vendor/gpui-pre-linux-0.3.5`
+(`./scripts/patch-gpui.sh` regenerates it after a GPUI bump). `./scripts/fetch-mkit.sh` is only for
+working on mkit itself next to xxplorer.
 
 ```bash
-./scripts/fetch-mkit.sh
-./scripts/patch-gpui.sh
+just build && just test      # or: cargo build -p xxplorer ... (see justfile)
 ```
 
-```bash
-cargo build --workspace && cargo test --workspace
-```
-
-Host the owner develops on: CachyOS (Arch), Linux 7.3, **KDE Plasma on Wayland**, Rust 1.98.0
-(edition 2024). That is the target environment for "daily driver"; everything else is secondary.
+Host the owner develops on: CachyOS (Arch), Linux 7.3, **KDE Plasma on Wayland**, Rust 1.100.1
+(edition 2024, pinned in xcalibur's root `rust-toolchain.toml`). That is the target environment for "daily driver"; everything else is secondary.
 
 ---
 
@@ -94,7 +92,7 @@ pattern used by `~/Projects/rstorrent` (mkit consumer on Linux):
 # Named `gpui` because GPUI's `Action` derive generates `gpui::` paths.
 gpui = { package = "gpui-pre", version = "=0.3.5" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.5", features = ["wayland", "x11"] }
-mkit = { git = "https://github.com/s4njee/mkit", rev = "11a9106e88f2b4979603526e38d9b86aa1f0f77b", default-features = false, features = [
+mkit = { git = "https://github.com/s4njee/mkit", rev = "7843ec5964d357328c94771c454a4423a7ebf85f", default-features = false, features = [
   # enable only what §2.4 lists as used
 ] }
 ```
@@ -139,9 +137,8 @@ Rules:
 ### 2.3 mkit sources — where everything is
 
 `third_party/mkit/` is a full git clone of **https://github.com/s4njee/mkit** (public, Apache-2.0)
-at rev **`11a9106e88f2b4979603526e38d9b86aa1f0f77b`** (branch `context-menu-separators-icons`,
-[s4njee/mkit#3](https://github.com/s4njee/mkit/pull/3): ContextMenu separators, icons and
-destructive rows, on top of `main`'s `7d4511a`). Re-pin to the merge commit once #3 lands. It is
+at rev **`7843ec5964d357328c94771c454a4423a7ebf85f`** (`main`, which has #3–#8 merged; xcalibur pins the same rev in its root
+`Cargo.toml`). It is
 gitignored from xxplorer's own history; `scripts/fetch-mkit.sh` recreates it on any machine (overridable with
 `MKIT_REPO` / `MKIT_REV`).
 

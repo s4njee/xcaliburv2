@@ -1,35 +1,36 @@
 [package]
 name = "xx-ops"
 description = "Headless file operations for xxplorer"
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-license.workspace = true
-publish.workspace = true
-
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
 [dependencies]
 xx-archive.workspace = true
 xx-core.workspace = true
 anyhow.workspace = true
-rustix = { workspace = true, features = ["process"] }
+rustix = { workspace = true, features = ["fs", "process"] }
 tempfile.workspace = true
-serde.workspace = true
+serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 jiff.workspace = true
 bzip2.workspace = true
 flate2.workspace = true
-lzma-rust2.workspace = true
-sevenz-rust2.workspace = true
+lzma-rust2 = { workspace = true, features = ["encoder", "std", "xz"] }
 tar.workspace = true
-zip.workspace = true
+zip = { workspace = true, features = ["bzip2", "deflate-flate2-zlib-rs", "deflate64", "lzma", "xz", "zstd"] }
 zstd.workspace = true
 
 [dev-dependencies]
-aes = "0.8"
-cbc = "0.1"
-pbkdf2 = "0.12"
-sevenz-rust2 = { workspace = true, features = ["compress"] }
-sha2 = "0.10"
+aes.workspace = true
+cbc.workspace = true
+pbkdf2.workspace = true
+sevenz-rust2 = { workspace = true, features = ["bzip2", "compress", "deflate", "ppmd", "zstd"] }
+sha2.workspace = true
 
-[lints]
-workspace = true
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"

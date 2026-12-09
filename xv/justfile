@@ -1,0 +1,18 @@
+# xv's recipes in the xcalibur workspace. Cargo builds the whole workspace when run from a
+# project folder, so these pass -p for this project's crates only (xcalibur plan.md, MONO-2).
+packages := "-p xv -p xv-ctl -p xv-keymap -p xv-server -p xv-viewer"
+
+default: build
+
+build *args:
+    cargo build {{packages}} {{args}}
+
+test *args:
+    cargo test {{packages}} {{args}}
+
+check:
+    cargo fmt {{packages}} --check
+    cargo clippy {{packages}} --all-targets -- -D warnings
+
+run *args:
+    cargo run -p xv --bin xv -- {{args}}

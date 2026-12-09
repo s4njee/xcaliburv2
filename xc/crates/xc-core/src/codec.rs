@@ -217,13 +217,13 @@ impl Filter {
     /// Whether `level` is valid for this codec ([`Filter::levels`]). Does
     /// no I/O.
     pub fn check_level(self, level: Option<u32>) -> Result<()> {
-        if let Some(level) = level {
-            if !self.levels().is_some_and(|levels| levels.contains(level)) {
-                fail!(
-                    ErrorKind::InvalidRequest,
-                    "invalid compression level {level} for {self:?}"
-                );
-            }
+        if let Some(level) = level
+            && !self.levels().is_some_and(|levels| levels.contains(level))
+        {
+            fail!(
+                ErrorKind::InvalidRequest,
+                "invalid compression level {level} for {self:?}"
+            );
         }
         Ok(())
     }

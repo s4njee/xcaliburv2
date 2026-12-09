@@ -1,10 +1,10 @@
 [package]
 name = "xct"
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-license.workspace = true
-repository.workspace = true
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/s4njee/xcompress"
 description = "The GNU tar compatible frontend of xc, as a library; the xct program is built by xc-cli"
 
 [features]
@@ -25,10 +25,10 @@ flate2.workspace = true
 libc.workspace = true
 parse_datetime.workspace = true
 shlex.workspace = true
-tar.workspace = true
+tar = { workspace = true, features = ["default"] }
 tempfile.workspace = true
 xz2.workspace = true
-zstd.workspace = true
+zstd = { workspace = true, features = ["default"] }
 
 [build-dependencies]
-cc = "1"
+cc.workspace = true

@@ -767,19 +767,20 @@ impl Extractor {
                 if directory && old_dir {
                     // GNU's keep-newer path attempts to remove existing
                     // directories instead of restoring their metadata in place.
-                    if self.policy.existing == Existing::KeepNewer && path != Path::new(".") {
-                        if let Err(error) = self.unlink(path, true, false) {
-                            if error.kind() == io::ErrorKind::DirectoryNotEmpty {
-                                return at_destination(
-                                    Err(io::Error::other(
-                                        "Unexpected inconsistency when making directory",
-                                    )),
-                                    visible,
-                                    "",
-                                );
-                            }
-                            return at_destination(Err(error), visible, operation);
+                    if self.policy.existing == Existing::KeepNewer
+                        && path != Path::new(".")
+                        && let Err(error) = self.unlink(path, true, false)
+                    {
+                        if error.kind() == io::ErrorKind::DirectoryNotEmpty {
+                            return at_destination(
+                                Err(io::Error::other(
+                                    "Unexpected inconsistency when making directory",
+                                )),
+                                visible,
+                                "",
+                            );
                         }
+                        return at_destination(Err(error), visible, operation);
                     }
                 } else {
                     let replace_empty =
@@ -991,25 +992,24 @@ impl Extractor {
             file.set_permissions(fs::Permissions::from_mode(current & entry.mode & 0o777))?;
         }
         for name in restore.clear_xattrs {
-            if let Err(error) = file.remove_xattr(&name) {
-                if error.raw_os_error() != Some(libc::ENODATA)
-                    && error.kind() != io::ErrorKind::Unsupported
-                {
-                    return Err(error)
-                        .with_context(|| format!("removing xattr {}", name.to_string_lossy()));
-                }
+            if let Err(error) = file.remove_xattr(&name)
+                && error.raw_os_error() != Some(libc::ENODATA)
+                && error.kind() != io::ErrorKind::Unsupported
+            {
+                return Err(error)
+                    .with_context(|| format!("removing xattr {}", name.to_string_lossy()));
             }
         }
         for (name, value) in restore.xattrs {
             file.set_xattr(&name, &value)
                 .with_context(|| format!("setting xattr {}", name.to_string_lossy()))?;
         }
-        if self.policy.restore_times {
-            if let Some(mtime) = entry.mtime {
-                set_file_handle_times(&file, None, Some(mtime))?;
-                if let Some(report) = self.policy.report_timestamp {
-                    report(visible, mtime);
-                }
+        if self.policy.restore_times
+            && let Some(mtime) = entry.mtime
+        {
+            set_file_handle_times(&file, None, Some(mtime))?;
+            if let Some(report) = self.policy.report_timestamp {
+                report(visible, mtime);
             }
         }
         if let Some(label) = restore.selinux {
@@ -1036,42 +1036,41 @@ impl Extractor {
         // SAFETY: parent and name live for each call, and AT_SYMLINK_NOFOLLOW
         // ensures these calls cannot change a symlink target.
         unsafe {
-            if let Some((uid, gid)) = restore.owner {
-                if libc::fchownat(
+            if let Some((uid, gid)) = restore.owner
+                && libc::fchownat(
                     parent.as_raw_fd(),
                     name.as_ptr(),
                     uid,
                     gid,
                     libc::AT_SYMLINK_NOFOLLOW,
                 ) != 0
-                {
-                    return Err(io::Error::last_os_error()).context("restoring symlink ownership");
-                }
+            {
+                return Err(io::Error::last_os_error()).context("restoring symlink ownership");
             }
-            if self.policy.restore_times {
-                if let Some(mtime) = entry.mtime {
-                    let times = [
-                        libc::timespec {
-                            tv_sec: 0,
-                            tv_nsec: libc::UTIME_OMIT,
-                        },
-                        libc::timespec {
-                            tv_sec: mtime.unix_seconds() as _,
-                            tv_nsec: mtime.nanoseconds().into(),
-                        },
-                    ];
-                    if libc::utimensat(
-                        parent.as_raw_fd(),
-                        name.as_ptr(),
-                        times.as_ptr(),
-                        libc::AT_SYMLINK_NOFOLLOW,
-                    ) != 0
-                    {
-                        return Err(io::Error::last_os_error()).context("restoring symlink mtime");
-                    }
-                    if let Some(report) = self.policy.report_timestamp {
-                        report(&self.display_path(path), mtime);
-                    }
+            if self.policy.restore_times
+                && let Some(mtime) = entry.mtime
+            {
+                let times = [
+                    libc::timespec {
+                        tv_sec: 0,
+                        tv_nsec: libc::UTIME_OMIT,
+                    },
+                    libc::timespec {
+                        tv_sec: mtime.unix_seconds() as _,
+                        tv_nsec: mtime.nanoseconds().into(),
+                    },
+                ];
+                if libc::utimensat(
+                    parent.as_raw_fd(),
+                    name.as_ptr(),
+                    times.as_ptr(),
+                    libc::AT_SYMLINK_NOFOLLOW,
+                ) != 0
+                {
+                    return Err(io::Error::last_os_error()).context("restoring symlink mtime");
+                }
+                if let Some(report) = self.policy.report_timestamp {
+                    report(&self.display_path(path), mtime);
                 }
             }
         }
@@ -1088,10 +1087,10 @@ impl Extractor {
     }
 
     fn set_selinux(&self, path: &Path, is_link: bool, set: impl FnOnce() -> io::Result<()>) {
-        if let Err(error) = set() {
-            if self.policy.report_xattr_write {
-                selinux::report_set_error(path, is_link, &error);
-            }
+        if let Err(error) = set()
+            && self.policy.report_xattr_write
+        {
+            selinux::report_set_error(path, is_link, &error);
         }
     }
 

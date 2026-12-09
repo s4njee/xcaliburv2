@@ -248,17 +248,17 @@ fn scan_tar(
             pax.get(key)
                 .and_then(|value| std::str::from_utf8(value).ok()?.parse::<u64>().ok())
         };
-        if let Some(uid) = number(b"uid").or_else(|| header.uid().ok()) {
-            if let Ok(uid) = u32::try_from(uid) {
-                record.uid = uid;
-                record.flags |= flag::UID;
-            }
+        if let Some(uid) = number(b"uid").or_else(|| header.uid().ok())
+            && let Ok(uid) = u32::try_from(uid)
+        {
+            record.uid = uid;
+            record.flags |= flag::UID;
         }
-        if let Some(gid) = number(b"gid").or_else(|| header.gid().ok()) {
-            if let Ok(gid) = u32::try_from(gid) {
-                record.gid = gid;
-                record.flags |= flag::GID;
-            }
+        if let Some(gid) = number(b"gid").or_else(|| header.gid().ok())
+            && let Ok(gid) = u32::try_from(gid)
+        {
+            record.gid = gid;
+            record.flags |= flag::GID;
         }
         if let Some(user) = pax.get(b"uname").or_else(|| header.username_bytes()) {
             record.user = builder.owner(user);

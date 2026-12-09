@@ -58,7 +58,15 @@ impl OpenedSource {
                     .map_or(Self::Archive(session), Self::Stream))
             }
             Ok(session) => Ok(Self::Archive(session)),
-            Err(error) if matches!(error.kind(), xc_core::ErrorKind::Corrupt { .. }) => {
+            // xc-core reports a compressed stream with no tar inside (an empty one included) as
+            // NotAnArchive; older xc-core said Corrupt, or opened an empty one as an empty tar.
+            // Either way it may be a bare stream; anything else keeps xc's error.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    xc_core::ErrorKind::Corrupt { .. } | xc_core::ErrorKind::NotAnArchive
+                ) =>
+            {
                 CompressedStream::probe(path, false)?
                     .map(Self::Stream)
                     .ok_or(error)

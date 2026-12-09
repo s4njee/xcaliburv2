@@ -283,13 +283,13 @@ impl Compression {
     ) -> Result<(W, Padding)> {
         let mut encoder = self.encoder(records)?;
         if let Err(error) = payload(&mut encoder) {
-            if let Encoder::External(pump, child, _) = encoder {
-                if io_cause(&error).is_some_and(|e| e.kind() == io::ErrorKind::BrokenPipe) {
-                    // Drain outstanding bytes before checking an early exit.
-                    let drained = pump.finish();
-                    check_status(child.wait()?)?;
-                    drained?;
-                }
+            if let Encoder::External(pump, child, _) = encoder
+                && io_cause(&error).is_some_and(|e| e.kind() == io::ErrorKind::BrokenPipe)
+            {
+                // Drain outstanding bytes before checking an early exit.
+                let drained = pump.finish();
+                check_status(child.wait()?)?;
+                drained?;
             }
             return Err(error);
         }
@@ -402,10 +402,8 @@ impl Compression {
                 check_status(status)?;
             }
             let parsed = parsed?;
-            if finish {
-                if let Some(input) = connection {
-                    input.close()?;
-                }
+            if finish && let Some(input) = connection {
+                input.close()?;
             }
             Ok(parsed)
         })
@@ -707,20 +705,18 @@ fn open_reader<T>(
             .then(|| Compression::probe(buffered, Some(archive)));
         if let Some(record) = seek_record
             .filter(|_| options.seek_requested && explicit.is_none_or(Compression::seek_records))
+            && buffered.len() >= 8
+            && (explicit.is_some()
+                || initial.as_ref().map_or_else(
+                    || Compression::detect(buffered).is_none(),
+                    |(codec, _)| codec.is_none(),
+                ))
+            && input.get_mut().measure()?
         {
-            if buffered.len() >= 8
-                && (explicit.is_some()
-                    || initial.as_ref().map_or_else(
-                        || Compression::detect(buffered).is_none(),
-                        |(codec, _)| codec.is_none(),
-                    ))
-                && input.get_mut().measure()?
-            {
-                input.rewind()?;
-                let result = payload(&mut Seekable::new(&mut input, record)?)?;
-                input.into_inner().finish()?;
-                return Ok(result);
-            }
+            input.rewind()?;
+            let result = payload(&mut Seekable::new(&mut input, record)?)?;
+            input.into_inner().finish()?;
+            return Ok(result);
         }
         let mut prefix = Vec::with_capacity(8);
         (&mut input).take(8).read_to_end(&mut prefix)?;
@@ -869,10 +865,10 @@ fn open_reader<T>(
     } else {
         Compression::probe(prefix, kind.is_file().then_some(archive))
     };
-    if let Some(record) = seek_record.filter(|_| detected.seek_records()) {
-        if kind.is_file() {
-            return payload(&mut Seekable::new(&mut file, record)?);
-        }
+    if let Some(record) = seek_record.filter(|_| detected.seek_records())
+        && kind.is_file()
+    {
+        return payload(&mut Seekable::new(&mut file, record)?);
     }
     if finish && detected.is_none() && !kind.is_file() {
         let prefix = file.buffer().to_vec();
