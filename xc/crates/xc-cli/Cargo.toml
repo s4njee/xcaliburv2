@@ -1,0 +1,54 @@
+[package]
+name = "xc-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The xc archiver and the xct GNU tar compatibility tool"
+
+[[bin]]
+name = "xc"
+path = "src/main.rs"
+
+[[bin]]
+name = "xct"
+path = "src/bin/xct.rs"
+
+[features]
+default = ["libarchive", "rar-create", "tape"]
+libarchive = ["xc-core/libarchive", "xct/libarchive"]
+rar-create = ["xc-core/rar-create", "xct/rar-create"]
+experimental-bzip3 = ["xc-core/experimental-bzip3", "xct/experimental-bzip3"]
+tape = ["xct/tape"]
+
+[dependencies]
+xc-core.workspace = true
+xct.workspace = true
+clap.workspace = true
+console.workspace = true
+rustix.workspace = true
+crossterm = { version = "0.28", default-features = false, features = ["events"] }
+encoding_rs.workspace = true
+filetime.workspace = true
+globset = "0.4"
+indicatif.workspace = true
+libc.workspace = true
+ratatui = { version = "0.29", default-features = false, features = ["crossterm"] }
+regex = "1"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+shlex.workspace = true
+strsim = "0.11"
+tempfile.workspace = true
+ureq = { version = "=3.1.4", default-features = false, features = ["rustls"] }
+zip = { version = "6.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+
+[dev-dependencies]
+flate2.workspace = true
+libc.workspace = true
+tar.workspace = true
+xattr.workspace = true
+zstd.workspace = true

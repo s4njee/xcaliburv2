@@ -1,0 +1,37 @@
+# Peak RSS of xc create (seekable tar.zst) by level and --threads, 2026-12-09.
+# 32-processor Linux host; 'small' is 500 MB of source-tree tar, 'rsmall' 500 MB of /dev/urandom,
+# r100/t100 the first 100 MB of each. Measured with getrusage(RUSAGE_CHILDREN).
+level 1 threads 1 small: 44 MiB 1.1s
+level 1 threads 1 rsmall: 56 MiB 1.1s
+level 1 threads 2 small: 121 MiB 0.4s
+level 1 threads 2 rsmall: 137 MiB 0.4s
+level 1 threads 4 small: 157 MiB 0.4s
+level 1 threads 4 rsmall: 201 MiB 0.7s
+level 3 threads 1 small: 45 MiB 1.1s
+level 3 threads 1 rsmall: 57 MiB 0.7s
+level 3 threads 2 small: 117 MiB 0.5s
+level 3 threads 2 rsmall: 154 MiB 0.4s
+level 3 threads 4 small: 154 MiB 0.4s
+level 3 threads 4 rsmall: 267 MiB 0.5s
+level 9 threads 1 small: 59 MiB 4.1s
+level 9 threads 1 rsmall: 82 MiB 1.9s
+level 9 threads 2 small: 194 MiB 2.5s
+level 9 threads 2 rsmall: 243 MiB 0.8s
+level 9 threads 4 small: 280 MiB 1.6s
+level 9 threads 4 rsmall: 366 MiB 0.7s
+level 15 threads 1 small: 143 MiB 47.0s
+level 15 threads 1 rsmall: 200 MiB 13.6s
+level 15 threads 2 small: 468 MiB 25.7s
+level 15 threads 2 rsmall: 581 MiB 7.9s
+level 15 threads 4 small: 730 MiB 16.1s
+level 15 threads 4 rsmall: 926 MiB 5.2s
+level 19 threads 1 small: 161 MiB 201.4s
+level 19 threads 1 rsmall: 215 MiB 160.9s
+level 19 threads 2 small: 497 MiB 106.7s
+level 19 threads 2 rsmall: 612 MiB 79.7s
+level 19 threads 4 small: 794 MiB 58.5s
+level 19 threads 4 rsmall: 991 MiB 45.0s
+level 20 threads 1 r100: 300 MiB 35.4s
+level 20 threads 1 t100: 243 MiB 9.9s
+level 22 threads 1 r100: 779 MiB 26.9s
+level 22 threads 1 t100: 720 MiB 21.4s

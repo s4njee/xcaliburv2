@@ -1,0 +1,231 @@
+//! Password inputs that never put the passphrase on a command line.
+use crate::diagnostics::{Diagnostic, Result};
+use std::fs::File;
+use std::io::{self, IsTerminal, Read, Write};
+use std::os::fd::FromRawFd;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use xc_core::archive::{Container, Format};
+use xc_core::archive_secret::{self, Secret, ZipEncryption};
+use xc_core::{Error, ErrorKind};
+
+#[derive(clap::Args, Default)]
+pub(crate) struct Input {
+    /// Read one password from a file. A final newline is optional.
+    #[arg(long, conflicts_with = "password_fd", value_name = "FILE")]
+    password_file: Option<PathBuf>,
+    /// Read the password from an already-open descriptor.
+    #[arg(long, value_name = "FD")]
+    password_fd: Option<i32>,
+}
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub(crate) enum Encryption {
+    Aes,
+    Zipcrypto,
+}
+impl From<Encryption> for ZipEncryption {
+    fn from(value: Encryption) -> Self {
+        match value {
+            Encryption::Aes => Self::Aes,
+            Encryption::Zipcrypto => Self::ZipCrypto,
+        }
+    }
+}
+
+pub fn reject_argv() {
+    for arg in std::env::args_os().skip(1) {
+        let bytes = arg.as_encoded_bytes();
+        if bytes == b"--password" || bytes.starts_with(b"--password=") {
+            Diagnostic::with_hint(
+                Error::invalid_request("passwords on the command line are not accepted"),
+                "Use --password-file, --password-fd, or a terminal prompt.",
+            )
+            .report();
+            std::process::exit(2);
+        }
+    }
+}
+impl Input {
+    fn read(&self, archive: &Path) -> Result<Option<Arc<Secret>>> {
+        let file = if let Some(path) = &self.password_file {
+            Some(File::open(path)?)
+        } else if let Some(fd) = self.password_fd {
+            if fd == 0 && archive == Path::new("-") {
+                return Err(Error::invalid_request(
+                    "the archive and password cannot both use stdin",
+                )
+                .into());
+            }
+            // SAFETY: F_DUPFD_CLOEXEC duplicates the supplied descriptor or fails.
+            let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
+            if copy < 0 {
+                return Err(io::Error::last_os_error().into());
+            }
+            // SAFETY: a successful duplication returned a newly owned fd.
+            Some(unsafe { File::from_raw_fd(copy) })
+        } else {
+            None
+        };
+        let Some(file) = file else {
+            return Ok(None);
+        };
+        let mut bytes = Vec::new();
+        use std::io::BufRead;
+        io::BufReader::new(file)
+            .take(4098)
+            .read_until(b'\n', &mut bytes)?;
+        Ok(Some(Arc::new(Secret::from_input(bytes)?)))
+    }
+    pub fn create(
+        &self,
+        archive: &Path,
+        encryption: Option<Encryption>,
+        run: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let password = self.read(archive)?;
+        let Some(encryption) = encryption else {
+            if password.is_some() {
+                return Err(Error::invalid_request(
+                    "use --encrypt to set an output archive password",
+                )
+                .into());
+            }
+            return run();
+        };
+        let password = if let Some(password) = password {
+            password
+        } else {
+            prompt()?
+        };
+        if matches!(encryption, Encryption::Zipcrypto) {
+            crate::warnings::note(
+                crate::warnings::Kind::WeakEncryption,
+                "ZipCrypto is weak; use AES or a 7z archive with AES instead",
+            );
+            crate::warnings::check()?;
+        }
+        archive_secret::with(Some(password), Some(encryption.into()), run)
+    }
+    pub fn access<T>(
+        &self,
+        archive: &Path,
+        allow_prompt: bool,
+        run: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        let mut password = self.read(archive)?;
+        if password.is_none() && allow_prompt && terminal() && needs_password(archive) {
+            password = Some(prompt()?);
+        }
+        archive_secret::with(password, None, run)
+    }
+}
+fn terminal() -> bool {
+    io::stdin().is_terminal() && io::stderr().is_terminal()
+}
+fn needs_password(path: &Path) -> bool {
+    if path == Path::new("-") {
+        return false;
+    }
+    if !std::fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
+        return false;
+    }
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    if !file.metadata().is_ok_and(|meta| meta.is_file()) {
+        return false;
+    }
+    let mut prefix = [0; 8];
+    if file.read_exact(&mut prefix).is_err() {
+        return false;
+    }
+    if !matches!(
+        Container::detect(&prefix),
+        Some(Container::Zip | Container::SevenZip | Container::Rar)
+    ) {
+        return false;
+    }
+    match xc_core::browse::ArchiveIndex::open(path) {
+        Ok(index) => {
+            let info = index.info();
+            matches!(info.format, Format::Zip | Format::SevenZip | Format::Rar)
+                && (info.encrypted_headers || info.encrypted_entries > 0)
+        }
+        Err(error) => *error.kind() == ErrorKind::PasswordRequired,
+    }
+}
+fn prompt() -> Result<Arc<Secret>> {
+    if !terminal() {
+        return Err(Diagnostic::with_hint(
+            Error::new(
+                ErrorKind::PasswordRequired,
+                "an archive password is required",
+            ),
+            "Supply --password-file or --password-fd.",
+        ));
+    }
+    let fd = libc::STDIN_FILENO;
+    struct Echo(libc::termios);
+    impl Drop for Echo {
+        fn drop(&mut self) {
+            // SAFETY: saved settings are initialized for standard input.
+            unsafe {
+                libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &self.0);
+            }
+            let _ = writeln!(io::stderr().lock());
+        }
+    }
+    let mut saved = std::mem::MaybeUninit::uninit();
+    // SAFETY: the initialized fd and writable result pointer are valid.
+    if unsafe { libc::tcgetattr(fd, saved.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    // SAFETY: tcgetattr succeeded.
+    let saved = unsafe { saved.assume_init() };
+    let mut hidden = saved;
+    hidden.c_lflag &= !(libc::ECHO | libc::ECHONL);
+    // SAFETY: copies the initialized settings.
+    if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &hidden) } != 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    let _echo = Echo(saved);
+    write!(io::stderr().lock(), "Archive password: ")?;
+    io::stderr().flush()?;
+    let mut bytes = Vec::new();
+    loop {
+        xc_core::check_interrupt()?;
+        let mut input = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: poll and read use live writable storage.
+        let status = unsafe { libc::poll(&mut input, 1, 100) };
+        if status == 0 {
+            continue;
+        }
+        if status < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error.into());
+        }
+        let mut byte = 0u8;
+        let n = unsafe { libc::read(fd, (&mut byte as *mut u8).cast(), 1) };
+        if n < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error.into());
+        }
+        if n == 0 || byte == b'\n' {
+            break;
+        }
+        if bytes.len() <= 4096 {
+            bytes.push(byte);
+        }
+    }
+    Ok(Arc::new(Secret::from_input(bytes)?))
+}

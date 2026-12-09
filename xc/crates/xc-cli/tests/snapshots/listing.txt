@@ -1,0 +1,144 @@
+[listing.tar 80 long]
+Mode       Owner             Size   Packed   Ratio Date (UTC) Name
+drwxr-xr-x archive/staff      0 B        -       - 2023-11-14 documents/
+-rwxr-xr-x archive/staff  1.5 KiB        -       - 2023-11-14 documents/a-very-~
+lrwxrwxrwx archive/staff      0 B        -       - 2023-11-14 link -> documents
+
+3 entries, 1 file, 1 directory, 1.5 KiB total, 666.7% archive
+
+[listing.tar 80 tree]
+documents/
+  a-very-long-filename-that-shows-the-difference-between-eighty-and-one-hundred~
+link
+
+[listing.tar 80 long tree]
+Mode       Owner             Size   Packed   Ratio Date (UTC) Name
+drwxr-xr-x archive/staff      0 B        -       - 2023-11-14 documents/
+-rwxr-xr-x archive/staff  1.5 KiB        -       - 2023-11-14   a-very-long-fil~
+lrwxrwxrwx archive/staff      0 B        -       - 2023-11-14 link -> documents
+
+3 entries, 1 file, 1 directory, 1.5 KiB total, 666.7% archive
+
+[listing.tar 120 long]
+Mode       Owner                   Size     Packed   Ratio Modified (UTC)   Name
+drwxr-xr-x archive/staff            0 B          -       - 2023-11-14 22:13 documents/
+-rwxr-xr-x archive/staff        1.5 KiB          -       - 2023-11-14 22:13 documents/a-very-long-filename-that-shows-t~
+lrwxrwxrwx archive/staff            0 B          -       - 2023-11-14 22:13 link -> documents
+
+3 entries, 1 file, 1 directory, 1.5 KiB total, 666.7% archive
+
+[listing.tar 120 tree]
+documents/
+  a-very-long-filename-that-shows-the-difference-between-eighty-and-one-hundred-twenty-columns.txt
+link
+
+[listing.tar 120 long tree]
+Mode       Owner                   Size     Packed   Ratio Modified (UTC)   Name
+drwxr-xr-x archive/staff            0 B          -       - 2023-11-14 22:13 documents/
+-rwxr-xr-x archive/staff        1.5 KiB          -       - 2023-11-14 22:13   a-very-long-filename-that-shows-the-diffe~
+lrwxrwxrwx archive/staff            0 B          -       - 2023-11-14 22:13 link -> documents
+
+3 entries, 1 file, 1 directory, 1.5 KiB total, 666.7% archive
+
+[listing.zip 80 long]
+Mode       Owner             Size   Packed   Ratio Date (UTC) Name
+drwxr-xr-x -                  0 B      2 B       - 2023-11-14 documents/
+-rwxr-xr-x -              1.5 KiB     15 B    1.0% 2023-11-14 documents/a-very-~
+
+2 entries, 1 file, 1 directory, 1.5 KiB total, 1.0% packed
+
+[listing.zip 80 tree]
+documents/
+  a-very-long-filename-that-shows-the-difference-between-eighty-and-one-hundred~
+
+[listing.zip 80 long tree]
+Mode       Owner             Size   Packed   Ratio Date (UTC) Name
+drwxr-xr-x -                  0 B      2 B       - 2023-11-14 documents/
+-rwxr-xr-x -              1.5 KiB     15 B    1.0% 2023-11-14   a-very-long-fil~
+
+2 entries, 1 file, 1 directory, 1.5 KiB total, 1.0% packed
+
+[listing.zip 120 long]
+Mode       Owner                   Size     Packed   Ratio Modified (UTC)   Name
+drwxr-xr-x -                        0 B        2 B       - 2023-11-14 22:13 documents/
+-rwxr-xr-x -                    1.5 KiB       15 B    1.0% 2023-11-14 22:13 documents/a-very-long-filename-that-shows-t~
+
+2 entries, 1 file, 1 directory, 1.5 KiB total, 1.0% packed
+
+[listing.zip 120 tree]
+documents/
+  a-very-long-filename-that-shows-the-difference-between-eighty-and-one-hundred-twenty-columns.txt
+
+[listing.zip 120 long tree]
+Mode       Owner                   Size     Packed   Ratio Modified (UTC)   Name
+drwxr-xr-x -                        0 B        2 B       - 2023-11-14 22:13 documents/
+-rwxr-xr-x -                    1.5 KiB       15 B    1.0% 2023-11-14 22:13   a-very-long-filename-that-shows-the-diffe~
+
+2 entries, 1 file, 1 directory, 1.5 KiB total, 1.0% packed
+
+[listing.7z 80 long]
+Mode       Owner             Size   Packed   Ratio Date (UTC) Name
+-rwxr-xr-x -              1.5 KiB     22 B    1.4% 2023-11-14 documents/a-very-~
+drwxr-xr-x -                  0 B        -       - 2023-11-14 documents/
+
+2 entries, 1 file, 1 directory, 1.5 KiB total, 1.4% packed
+
+[listing.7z 80 tree]
+documents/
+  a-very-long-filename-that-shows-the-difference-between-eighty-and-one-hundred~
+
+[listing.7z 80 long tree]
+Mode       Owner             Size   Packed   Ratio Date (UTC) Name
+drwxr-xr-x -                  0 B        -       - 2023-11-14 documents/
+-rwxr-xr-x -              1.5 KiB     22 B    1.4% 2023-11-14   a-very-long-fil~
+
+2 entries, 1 file, 1 directory, 1.5 KiB total, 1.4% packed
+
+[listing.7z 120 long]
+Mode       Owner                   Size     Packed   Ratio Modified (UTC)   Name
+-rwxr-xr-x -                    1.5 KiB       22 B    1.4% 2023-11-14 22:13 documents/a-very-long-filename-that-shows-t~
+drwxr-xr-x -                        0 B          -       - 2023-11-14 22:13 documents/
+
+2 entries, 1 file, 1 directory, 1.5 KiB total, 1.4% packed
+
+[listing.7z 120 tree]
+documents/
+  a-very-long-filename-that-shows-the-difference-between-eighty-and-one-hundred-twenty-columns.txt
+
+[listing.7z 120 long tree]
+Mode       Owner                   Size     Packed   Ratio Modified (UTC)   Name
+drwxr-xr-x -                        0 B          -       - 2023-11-14 22:13 documents/
+-rwxr-xr-x -                    1.5 KiB       22 B    1.4% 2023-11-14 22:13   a-very-long-filename-that-shows-the-diffe~
+
+2 entries, 1 file, 1 directory, 1.5 KiB total, 1.4% packed
+
+[rar5.rar 80 long]
+Mode       Owner             Size   Packed   Ratio Date (UTC) Name
+-rw-r--r-- -              1.2 KiB    361 B   30.1% 2018-09-27 test.bin
+
+1 entry, 1 file, 0 directories, 1.2 KiB total, 30.1% packed
+
+[rar5.rar 80 tree]
+test.bin
+
+[rar5.rar 80 long tree]
+Mode       Owner             Size   Packed   Ratio Date (UTC) Name
+-rw-r--r-- -              1.2 KiB    361 B   30.1% 2018-09-27 test.bin
+
+1 entry, 1 file, 0 directories, 1.2 KiB total, 30.1% packed
+
+[rar5.rar 120 long]
+Mode       Owner                   Size     Packed   Ratio Modified (UTC)   Name
+-rw-r--r-- -                    1.2 KiB      361 B   30.1% 2018-09-27 04:07 test.bin
+
+1 entry, 1 file, 0 directories, 1.2 KiB total, 30.1% packed
+
+[rar5.rar 120 tree]
+test.bin
+
+[rar5.rar 120 long tree]
+Mode       Owner                   Size     Packed   Ratio Modified (UTC)   Name
+-rw-r--r-- -                    1.2 KiB      361 B   30.1% 2018-09-27 04:07 test.bin
+
+1 entry, 1 file, 0 directories, 1.2 KiB total, 30.1% packed
+

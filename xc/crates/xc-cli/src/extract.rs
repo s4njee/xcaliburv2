@@ -1,0 +1,621 @@
+//! Choose a destination before an automatic extraction writes anything.
+
+use crate::diagnostics::{self, Diagnostic, Result};
+use crate::progress::{self, Job, Kind, Mode};
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, File};
+use std::io::{self, IsTerminal, Read, Seek};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{FileExt, FileTypeExt};
+use std::path::{Path, PathBuf};
+use xc_core::archive::{Format, NonTarStream};
+use xc_core::browse::{ArchiveIndex, EntryKind, OpenOptions};
+use xc_core::capabilities::{self, Availability, Build};
+use xc_core::codec::Filter;
+use xc_core::error::Context;
+use xc_core::job::{self, Decompress, Extract, ExtractOptions, ExtractSummary, Request};
+use xc_core::questions::{Conflict, OnConflict};
+use xc_core::{Error, ErrorKind};
+
+pub(crate) enum Layout {
+    Directory(OsString),
+    Wrap(&'static str),
+    Empty,
+}
+
+pub(crate) fn layout(index: &ArchiveIndex, strip: usize) -> xc_core::Result<Layout> {
+    layout_with_metadata(index, strip, false)
+}
+
+fn layout_with_metadata(index: &ArchiveIndex, strip: usize, keep: bool) -> xc_core::Result<Layout> {
+    let mut root = None;
+    let mut is_directory = true;
+    let mut entries = 0;
+    for entry in index.entries() {
+        xc_core::check_interrupt()?;
+        // ZIP's extractor decodes legacy names before restoring them.
+        let name = if index.format() == Format::Zip {
+            Path::new(&entry.name)
+        } else {
+            Path::new(OsStr::from_bytes(&entry.raw_name))
+        };
+        if !keep && index.format() == Format::Zip && xc_core::entry::is_mac_metadata(name) {
+            continue;
+        }
+        let Some(path) = xc_core::entry::stripped(name, strip)? else {
+            continue;
+        };
+        let mut components = path.iter();
+        let Some(first) = components.next() else {
+            if entry.kind != EntryKind::Directory {
+                return Err(Error::corrupt("empty archive file name").at_member(name));
+            }
+            // A `.` entry describes the archive root, not a folder to unwrap.
+            continue;
+        };
+        if root.as_ref().is_some_and(|root: &OsString| root != first) {
+            return Ok(Layout::Wrap("the archive has several top-level entries"));
+        }
+        root.get_or_insert_with(|| first.to_owned());
+        is_directory &= components.next().is_some() || entry.kind == EntryKind::Directory;
+        entries += 1;
+    }
+    Ok(match root {
+        Some(name) if is_directory => Layout::Directory(name),
+        Some(_) if entries == 1 => Layout::Wrap("the archive has one top-level entry"),
+        Some(_) => Layout::Wrap("the archive has no single top-level directory"),
+        None => Layout::Empty,
+    })
+}
+
+pub fn run(
+    mut request: Extract,
+    automatic: bool,
+    mode: Mode,
+    skip_identical: bool,
+    no_input: bool,
+    keep_mac_metadata: bool,
+    size_hint: Option<u64>,
+) -> Result<()> {
+    let archive = request.archive.clone();
+    let named = archive != Path::new("-");
+    if request.conflicts == OnConflict::Fail
+        && named
+        && !no_input
+        && io::stdin().is_terminal()
+        && io::stderr().is_terminal()
+    {
+        request.conflicts = OnConflict::Ask;
+    }
+    let open = || File::open(&archive).with_context(|| format!("opening {}", show(&archive)));
+    if !automatic {
+        let target = show(&request.destination);
+        let display = extracting(&archive, target, mode);
+        if !named {
+            // An explicit destination preserves the existing one-pass stdin path.
+            let summary = restore(&request, None, &display, skip_identical, false, size_hint)?;
+            finish(display, summary, &show(&request.destination), None);
+            return Ok(());
+        }
+        let mut file = open()?;
+        if !file.metadata()?.is_file() {
+            let summary = restore(
+                &request,
+                Some(file),
+                &display,
+                skip_identical,
+                false,
+                size_hint,
+            )?;
+            finish(display, summary, &show(&request.destination), None);
+            return Ok(());
+        }
+        let mut prefix = [0; 8];
+        let n = file.read_at(&mut prefix, 0)?;
+        let skip_mac = !keep_mac_metadata && Format::detect(&prefix[..n]) == Format::Zip;
+        match run_with_prompt(
+            &request,
+            &display,
+            skip_identical,
+            skip_mac,
+            size_hint,
+            |options| {
+                job::extract_frontend(
+                    &request,
+                    Some(file.try_clone()?),
+                    display.progress(),
+                    options,
+                )
+            },
+        ) {
+            Ok(summary) => {
+                finish(display, summary, &show(&request.destination), None);
+                return Ok(());
+            }
+            Err(error) => {
+                let Some(stream) = error.downcast_ref::<NonTarStream>() else {
+                    return Err(restore_error(&request, &display, error));
+                };
+                // The tar reader rejected the stream before restoring any entry.
+                drop(display);
+                file.rewind()?;
+                return unpack_raw(&request, file, stream.0, false, mode, skip_identical);
+            }
+        }
+    }
+
+    let planning = progress::terminal(
+        mode,
+        Job {
+            doing: "Planning extraction of",
+            done: "Planned extraction of",
+            target: crate::input_name(&archive),
+            context: None,
+            kind: Kind::Inspection,
+        },
+    );
+    let mut file = if named {
+        let file = open()?;
+        let metadata = file.metadata()?;
+        if metadata.is_file() {
+            file
+        } else if metadata.file_type().is_fifo() {
+            spool_with_hint(file, size_hint, planning.progress())?
+        } else {
+            return Err(Error::invalid_request(format!(
+                "{}: expected an archive file or pipe",
+                show(&archive)
+            ))
+            .into());
+        }
+    } else {
+        spool_with_hint(xc_core::cancel::stdin()?, size_hint, planning.progress())?
+    };
+    let before = file.metadata()?;
+    let options = OpenOptions::new().progress(planning.progress().clone());
+    let inspect = ArchiveIndex::open_file(&archive, file.try_clone()?, &options);
+    let (plan, skip_mac, entry_total) = match inspect {
+        Ok(index) => {
+            if let Availability::NotInBuild { feature } =
+                index.format().support_with(&Build::compiled()).extract
+            {
+                return Err(Error::unsupported_format(format!(
+                    "{} extraction needs the {feature} feature",
+                    index.format().name()
+                ))
+                .into());
+            }
+            let skip_mac = !keep_mac_metadata && index.format() == Format::Zip;
+            let entry_total = if !skip_mac && request.strip_components == 0 {
+                index.len() as u64
+            } else {
+                let mut n = 0;
+                for entry in index.entries() {
+                    xc_core::check_interrupt()?;
+                    let path = if index.format() == Format::Zip {
+                        Path::new(&entry.name)
+                    } else {
+                        Path::new(OsStr::from_bytes(&entry.raw_name))
+                    };
+                    if (!skip_mac || !xc_core::entry::is_mac_metadata(path))
+                        && xc_core::entry::stripped(path, request.strip_components)?.is_some()
+                    {
+                        n += 1;
+                    }
+                }
+                n
+            };
+            (
+                layout_with_metadata(&index, request.strip_components, keep_mac_metadata)
+                    .map_err(|error| diagnostics::archive_error(&archive, error))?,
+                skip_mac,
+                entry_total,
+            )
+        }
+        Err(error) => {
+            let Some(stream) = error.downcast_ref::<NonTarStream>() else {
+                return Err(diagnostics::archive_error(&archive, error));
+            };
+            verify_unchanged(&file, &before)?;
+            drop(planning);
+            file.rewind()?;
+            return unpack_raw(&request, file, stream.0, true, mode, skip_identical);
+        }
+    };
+    verify_unchanged(&file, &before)?;
+    drop(planning);
+    let empty = matches!(plan, Layout::Empty);
+    let reason = match &plan {
+        Layout::Directory(_) => "the archive has one top-level directory",
+        Layout::Wrap(reason) => reason,
+        Layout::Empty => "the archive has no entries to extract",
+    };
+    let destination = match plan {
+        Layout::Directory(name) => PathBuf::from(name),
+        Layout::Wrap(_) | Layout::Empty => {
+            request.destination = reserve_directory(&archive_stem(&archive))?;
+            request.destination.clone()
+        }
+    };
+    let destination = format!("{}/", show(&destination));
+    let display = extracting(&archive, destination.clone(), mode);
+    display.progress().expect_entries(entry_total);
+    file.rewind()?;
+    let mut summary = restore(
+        &request,
+        Some(file),
+        &display,
+        skip_identical,
+        skip_mac,
+        size_hint,
+    )?;
+    // The engine counts an explicit `.` directory marker as an entry. It
+    // has no separately restored path in an otherwise empty archive.
+    if empty {
+        summary.entries = 0;
+    }
+    finish(display, summary, &destination, Some(reason));
+    Ok(())
+}
+
+pub(crate) fn selected(
+    index: &ArchiveIndex,
+    destination: PathBuf,
+    members: Vec<PathBuf>,
+    mode: Mode,
+) -> Result<()> {
+    if members.is_empty() {
+        return Ok(());
+    }
+    let archive = index.path().to_owned();
+    let file = index.extraction_input()?;
+    let target = show(&destination);
+    let display = extracting(&archive, target.clone(), mode);
+    let request = Extract {
+        archive,
+        destination,
+        conflicts: if io::stdin().is_terminal() && io::stderr().is_terminal() {
+            OnConflict::Ask
+        } else {
+            OnConflict::Fail
+        },
+        strip_components: 0,
+        members,
+        keep_going: false,
+    };
+    let summary = restore(
+        &request,
+        Some(file),
+        &display,
+        false,
+        index.format() == Format::Zip,
+        None,
+    )?;
+    finish(display, summary, &target, None);
+    Ok(())
+}
+
+fn run_with_prompt<T>(
+    request: &Extract,
+    display: &progress::Display,
+    skip_identical: bool,
+    skip_mac_metadata: bool,
+    size_hint: Option<u64>,
+    run: impl FnOnce(ExtractOptions<'_>) -> xc_core::Result<T>,
+) -> xc_core::Result<T> {
+    let mut ask =
+        |question: &Conflict,
+         preview: &mut dyn FnMut() -> xc_core::Result<Option<job::Comparison>>| {
+            display.with_prompt(|| crate::prompt::conflict(question, preview))
+        };
+    let mut decision = |path: &Path, reason: &str| {
+        display.decision(|| format!("{}: {}", show(path), crate::listing::safe(reason)));
+    };
+    run(ExtractOptions {
+        skip_identical,
+        skip_mac_metadata,
+        size_hint,
+        decision: (progress::verbose() >= 2)
+            .then_some(&mut decision as &mut job::RestoreDecision<'_>),
+        prompt: if request.conflicts == OnConflict::Ask {
+            Some(&mut ask)
+        } else {
+            None
+        },
+    })
+}
+
+fn restore(
+    request: &Extract,
+    file: Option<File>,
+    display: &progress::Display,
+    skip_identical: bool,
+    skip_mac_metadata: bool,
+    size_hint: Option<u64>,
+) -> Result<ExtractSummary> {
+    run_with_prompt(
+        request,
+        display,
+        skip_identical,
+        skip_mac_metadata,
+        size_hint,
+        |options| job::extract_frontend(request, file, display.progress(), options),
+    )
+    .map_err(|error| restore_error(request, display, error))
+}
+
+fn restore_error(request: &Extract, display: &progress::Display, error: Error) -> Diagnostic {
+    if !error.is_cancelled() {
+        return diagnostics::extract_error(&request.archive, error);
+    }
+    let (done, total) = display.restored();
+    let amount = match total {
+        Some(n) => format!("{done} of {n} entries"),
+        None if done == 1 => "1 entry".to_owned(),
+        None => format!("{done} entries"),
+    };
+    Diagnostic::interrupted(
+        error,
+        format!(
+            "Interrupted after restoring {amount} in {}.",
+            show(&request.destination)
+        ),
+    )
+}
+
+fn finish(
+    display: progress::Display,
+    summary: ExtractSummary,
+    destination: &str,
+    reason: Option<&str>,
+) {
+    let noun = if summary.entries == 1 {
+        "entry"
+    } else {
+        "entries"
+    };
+    let where_from = reason.map_or_else(String::new, |reason| format!(" ({reason})"));
+    let message = format!(
+        "Extracted {} {noun} ({}) into {destination}{where_from} in {}",
+        summary.entries,
+        progress::amount(summary.bytes),
+        display.elapsed()
+    );
+    display.finish_exact(&message, &details(&summary));
+}
+
+fn details(summary: &ExtractSummary) -> Vec<String> {
+    let mut details = Vec::new();
+    if summary.skipped > 0 {
+        details.push(format!(
+            "skipped {} existing (use --overwrite to replace)",
+            summary.skipped
+        ));
+    }
+    if summary.unchanged > 0 {
+        details.push(format!("{} unchanged", summary.unchanged));
+    }
+    if summary.renamed > 0 {
+        details.push(format!("renamed {}", summary.renamed));
+    }
+    if summary.backed_up > 0 {
+        details.push(format!("backed up {}", summary.backed_up));
+    }
+    details
+}
+
+fn extracting(archive: &Path, destination: String, mode: Mode) -> progress::Display {
+    progress::terminal(
+        mode,
+        Job {
+            doing: "Extracting",
+            done: "Extracted",
+            target: crate::input_name(archive),
+            context: Some(("into", destination)),
+            kind: Kind::Extraction,
+        },
+    )
+}
+
+fn spool_with_hint(
+    input: impl Read,
+    hint: Option<u64>,
+    progress: &xc_core::progress::Progress,
+) -> Result<File> {
+    progress.begin(hint, xc_core::progress::Phase::Reading);
+    spool(progress.reader(input))
+}
+
+fn spool(mut input: impl Read) -> Result<File> {
+    let mut file =
+        tempfile::tempfile().context("creating a temporary copy of the archive stream")?;
+    xc_core::copy(&mut input, &mut file).context("copying archive stream to temporary storage")?;
+    file.rewind()?;
+    Ok(file)
+}
+
+fn verify_unchanged(file: &File, before: &fs::Metadata) -> Result<()> {
+    if !xc_core::entry::unchanged_file(before, &file.metadata()?) {
+        return Err(Error::source_changed("the archive changed while planning extraction").into());
+    }
+    Ok(())
+}
+
+fn show(path: &Path) -> String {
+    path.as_os_str()
+        .to_string_lossy()
+        .escape_debug()
+        .to_string()
+}
+
+fn valid_base(name: &OsStr) -> bool {
+    !name.is_empty() && name != "." && name != ".."
+}
+
+pub(crate) fn without_suffix(
+    name: &OsStr,
+    suffixes: impl Iterator<Item = &'static str>,
+) -> Option<&OsStr> {
+    let bytes = name.as_bytes();
+    suffixes
+        .filter_map(|suffix| {
+            let at = bytes.len().checked_sub(suffix.len())?;
+            let (stem, ending) = bytes.split_at(at);
+            let stem = OsStr::from_bytes(stem);
+            (ending.eq_ignore_ascii_case(suffix.as_bytes()) && valid_base(stem)).then_some(stem)
+        })
+        .min_by_key(|stem| stem.as_bytes().len())
+}
+
+fn archive_stem(archive: &Path) -> OsString {
+    if archive == Path::new("-") {
+        return "archive".into();
+    }
+    let Some(name) = archive.file_name() else {
+        return "archive".into();
+    };
+    without_suffix(
+        name,
+        capabilities::formats()
+            .into_iter()
+            .flat_map(|format| format.suffixes().iter().copied()),
+    )
+    .or_else(|| archive.file_stem().filter(|stem| valid_base(stem)))
+    .unwrap_or(name)
+    .to_owned()
+}
+
+fn reserve_directory(stem: &OsStr) -> Result<PathBuf> {
+    for number in 1u64.. {
+        xc_core::check_interrupt()?;
+        let mut name = stem.to_owned();
+        if number != 1 {
+            name.push(format!("-{number}"));
+        }
+        let path = PathBuf::from(name);
+        // Reserve the candidate atomically. Files and symlinks also count as
+        // collisions, regardless of the member overwrite policy.
+        match fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(Error::from(error)
+                    .context(format!("creating {}", show(&path)))
+                    .into());
+            }
+        }
+    }
+    unreachable!()
+}
+
+fn unpack_raw(
+    request: &Extract,
+    file: File,
+    filter: Filter,
+    automatic: bool,
+    mode: Mode,
+    skip_identical: bool,
+) -> Result<()> {
+    if request.strip_components != 0 {
+        return Err(Diagnostic::with_hint(
+            Error::invalid_request("a raw compressed file has no archive path components"),
+            "Omit --strip-components to unpack it.",
+        ));
+    }
+    let dir = if automatic {
+        xc_core::parent_of(&request.archive)
+    } else {
+        &request.destination
+    };
+    let name = match request
+        .archive
+        .file_name()
+        .filter(|_| request.archive != Path::new("-"))
+    {
+        Some(name) => without_suffix(name, filter.suffixes().iter().copied())
+            .map(OsStr::to_owned)
+            .unwrap_or_else(|| {
+                let mut output = name.to_owned();
+                output.push(".out");
+                output
+            }),
+        None => "stdin.out".into(),
+    };
+    let output = dir.join(name);
+    let visible = show(&output);
+    let request_raw = Decompress {
+        input: request.archive.clone(),
+        output,
+        overwrite: request.conflicts == OnConflict::Replace,
+    };
+    let display = progress::terminal(
+        mode,
+        Job {
+            doing: "Decompressing",
+            done: "Decompressed",
+            target: crate::input_name(&request.archive),
+            context: Some(("into", visible.clone())),
+            kind: Kind::Decompression,
+        },
+    );
+    if skip_identical
+        || matches!(
+            request.conflicts,
+            OnConflict::Ask
+                | OnConflict::Backup
+                | OnConflict::KeepBoth
+                | OnConflict::ReplaceIfNewer
+        )
+    {
+        let summary = run_with_prompt(request, &display, skip_identical, false, None, |options| {
+            job::extract_raw_frontend(
+                request,
+                &request_raw.output,
+                file,
+                display.progress(),
+                options,
+            )
+        })
+        .map_err(|error| diagnostics::extract_error(&request.archive, error))?;
+        let message = if summary.entries == 1 && summary.renamed == 0 {
+            format!("Extracted 1 file to {visible}")
+        } else {
+            format!(
+                "Extracted {} {} into {}",
+                summary.entries,
+                if summary.entries == 1 {
+                    "file"
+                } else {
+                    "files"
+                },
+                show(dir)
+            )
+        };
+        display.finish_exact(&message, &details(&summary));
+        return Ok(());
+    }
+    match job::decompress_opened(&request_raw, file, display.progress()) {
+        Ok(_) => display.finish_named(&format!("Extracted 1 file to {visible}")),
+        Err(error)
+            if *error.kind() == ErrorKind::Conflict && request.conflicts == OnConflict::Skip =>
+        {
+            drop(display);
+            if progress::enabled(mode) {
+                eprintln!("Skipped existing file {visible}");
+            }
+        }
+        Err(error) if *error.kind() == ErrorKind::Conflict => {
+            return Err(Diagnostic::with_hint(
+                error,
+                "Use --overwrite to replace the file, --skip-existing to keep it, or -C another/dir to extract elsewhere.",
+            ));
+        }
+        Err(error) => {
+            return Err(diagnostics::job_error(
+                &Request::Decompress(request_raw),
+                error,
+            ));
+        }
+    }
+    Ok(())
+}

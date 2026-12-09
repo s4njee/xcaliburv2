@@ -1,0 +1,7 @@
+
+Smallest  (5.11×, 375.1 s)
+  Smallest among these xc settings on this input. Requires experimental-bzip3.
+  xc create smallest.tar.bz3 --format tar.bz3 --level 32 project/
+
+See also: xc help formats, xc help levels, man xc.
+

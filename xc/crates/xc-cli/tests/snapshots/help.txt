@@ -1,0 +1,2084 @@
+[xc -h]
+Archive files with live compression progress
+
+Usage: xc [OPTIONS] <COMMAND>
+
+Commands:
+  create      Create an archive from one or more files or directories [alias: c]
+  verify      Check an archive against its SHA-256 sidecar
+  convert     Convert an archive to another writable format
+  recompress  Compress an archive again, keeping the original
+  append      Append members to an xc seekable tar.zst archive
+  add         Add or replace members in an existing archive
+  rm          Remove selected members from an existing archive
+  mv          Rename an archive member or directory
+  grep        Search the contents of archived files
+  list        List entries in an archive, detecting the format from its contents [aliases: l, ls]
+  info        Show an archive's format, entry counts, sizes, and metadata [alias: i]
+  cat         Write one or more archive members to stdout
+  view        Read an archive member as text in a terminal pager
+  browse      Browse, preview and mark archive members in a terminal
+  extract     Extract an archive or unpack one compressed file [alias: x]
+  compress    Compress files without wrapping them in a tar archive
+  decompress  Decompress files, detecting each codec from the input bytes
+  test        Read every archive member and check its integrity without extracting it [alias: t]
+  worker      Run one job for a GUI using the JSON worker protocol
+  config      Show the settings in effect and where each one comes from
+  help        Show help for a command or a topic such as formats, levels, or presets
+
+Options:
+  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
+  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
+      --strict                Fail if the operation encounters any warnings
+      --warnings-file <FILE>  Write every warning to a new file
+      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
+      --no-config             Ignore the configuration file. XC_* variables still apply
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never]
+  -h, --help                  Print help (see more with '--help')
+  -V, --version               Print version
+
+See also: man xc.
+
+[xc --help]
+Archive files with live compression progress
+
+Usage: xc [OPTIONS] <COMMAND>
+
+Commands:
+  create      Create an archive from one or more files or directories [alias: c]
+  verify      Check an archive against its SHA-256 sidecar
+  convert     Convert an archive to another writable format
+  recompress  Compress an archive again, keeping the original
+  append      Append members to an xc seekable tar.zst archive
+  add         Add or replace members in an existing archive
+  rm          Remove selected members from an existing archive
+  mv          Rename an archive member or directory
+  grep        Search the contents of archived files
+  list        List entries in an archive, detecting the format from its contents [aliases: l, ls]
+  info        Show an archive's format, entry counts, sizes, and metadata [alias: i]
+  cat         Write one or more archive members to stdout
+  view        Read an archive member as text in a terminal pager
+  browse      Browse, preview and mark archive members in a terminal
+  extract     Extract an archive or unpack one compressed file [alias: x]
+  compress    Compress files without wrapping them in a tar archive
+  decompress  Decompress files, detecting each codec from the input bytes
+  test        Read every archive member and check its integrity without extracting it [alias: t]
+  worker      Run one job for a GUI using the JSON worker protocol
+  config      Show the settings in effect and where each one comes from
+  help        Show help for a command or a topic such as formats, levels, or presets
+
+Options:
+  -q, --quiet
+          Hide progress and routine messages. Errors and warning summaries still print
+
+  -v, --verbose...
+          Print processed entries to stderr. Repeat to explain decisions
+
+      --strict
+          Fail if the operation encounters any warnings
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+      --progress <MODE>
+          Control progress on stderr (default: auto)
+
+          Possible values:
+          - auto:   Show a live display when stderr is a terminal
+          - always: Also log progress when stderr is redirected
+          - plain:  Print periodic, screen-reader-friendly sentences without redraws
+          - never:  Do not show progress
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+Examples:
+  xc create backup.tar.zst project/
+  xc extract backup.tar.zst -C restored/
+  xc create - --format tar.gz project/ | xc list -
+  xc info backup.tar.zst
+  xc cat backup.tar.zst project/README.md
+  xc compress input.log
+  xc help formats
+
+See also: man xc.
+
+[xc create -h]
+Create an archive from one or more files or directories
+
+Usage: xc create [OPTIONS] <ARCHIVE> [PATHS]...
+
+Arguments:
+  <ARCHIVE>   Archive to write. Use - for stdout
+  [PATHS]...  Files or directories to add to the archive
+
+Options:
+  -f, --format <FORMAT>       Choose a format instead of inferring it from the archive suffix [possible values: tar, tar.gz, tar.bz2, tar.bz3, tar.xz, tar.zst, zip, 7z, rar]
+  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
+      --level <LEVEL>         Override the format's default compression level. See xc help levels
+  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
+      --overwrite             Replace an existing archive after creation succeeds
+      --strict                Fail if the operation encounters any warnings
+      --verify                Read back and verify every member before publishing the new archive
+      --warnings-file <FILE>  Write every warning to a new file
+      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
+      --no-verify             Don't verify, even when create.verify is set
+      --checksum              Write a SHA-256 checksum to ARCHIVE.sha256
+      --no-config             Ignore the configuration file. XC_* variables still apply
+      --for <PLATFORM>        Use desktop-compatible ZIP names and metadata [possible values: windows, mac, portable]
+      --keep-mac-metadata     Include .DS_Store when creating a ZIP
+      --print-size-hint       Print the exact encoded byte count for the receiver of a pipe
+      --reproducible          Sort entries and normalize release metadata using SOURCE_DATE_EPOCH
+      --prefix <PATH>         Prepend this relative path to member names
+      --git                   Archive tracked working-tree files, ignoring untracked files
+      --split-size <SIZE>     Write independent tar shards of at most this size (for example 1G)
+      --encrypt <ENCRYPT>     Encrypt a ZIP with AES or the legacy ZipCrypto method [possible values: aes, zipcrypto]
+      --password-file <FILE>  Read one password from a file. A final newline is optional
+      --password-fd <FD>      Read the password from an already-open descriptor
+  -T, --threads <N>           Use at most N compression threads (default: one per processor)
+      --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never]
+  -h, --help                  Print help (see more with '--help')
+
+See also: man xc.
+
+[xc create --help]
+Create an archive from one or more files or directories
+
+Usage: xc create [OPTIONS] <ARCHIVE> [PATHS]...
+
+Arguments:
+  <ARCHIVE>
+          Archive to write. Use - for stdout
+
+  [PATHS]...
+          Files or directories to add to the archive
+
+Options:
+  -f, --format <FORMAT>
+          Choose a format instead of inferring it from the archive suffix.
+          Use this for anything other than plain tar on stdout (-). See xc help formats.
+
+          Possible values:
+          - tar
+          - tar.gz
+          - tar.bz2
+          - tar.bz3: Experimental bzip3-compressed tar (requires the experimental-bzip3 feature)
+          - tar.xz
+          - tar.zst
+          - zip
+          - 7z
+          - rar
+
+  -q, --quiet
+          Hide progress and routine messages. Errors and warning summaries still print
+
+      --level <LEVEL>
+          Override the format's default compression level. Omit --level for the default.
+
+          tar       none (uncompressed)
+          tar.gz    0–9 (default 6)
+          tar.bz2   1–9 (default 6)
+          tar.bz3   1–32 MiB blocks (default 16 MiB)
+          tar.xz    0–9 (default 6)
+          tar.zst   0–22 (default 3)
+          ZIP       0–9 (default 6)
+          7z        0–9 (default 6)
+          RAR       0–5 (default 3)
+
+          ZIP level 0 stores files without compression. See xc help levels for measured trade-offs.
+
+  -v, --verbose...
+          Print processed entries to stderr. Repeat to explain decisions
+
+      --overwrite
+          Replace an existing archive after creation succeeds
+
+      --strict
+          Fail if the operation encounters any warnings
+
+      --verify
+          Read back and verify every member before publishing the new archive
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
+
+      --no-verify
+          Don't verify, even when create.verify is set
+
+      --checksum
+          Write a SHA-256 checksum to ARCHIVE.sha256
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+      --for <PLATFORM>
+          Use desktop-compatible ZIP names and metadata
+
+          [possible values: windows, mac, portable]
+
+      --keep-mac-metadata
+          Include .DS_Store when creating a ZIP
+
+      --print-size-hint
+          Print the exact encoded byte count for the receiver of a pipe
+
+      --reproducible
+          Sort entries and normalize release metadata using SOURCE_DATE_EPOCH
+
+      --prefix <PATH>
+          Prepend this relative path to member names
+
+      --git
+          Archive tracked working-tree files, ignoring untracked files
+
+      --split-size <SIZE>
+          Write independent tar shards of at most this size (for example 1G)
+
+      --encrypt <ENCRYPT>
+          Encrypt a ZIP with AES or the legacy ZipCrypto method
+
+          [possible values: aes, zipcrypto]
+
+      --password-file <FILE>
+          Read one password from a file. A final newline is optional
+
+      --password-fd <FD>
+          Read the password from an already-open descriptor
+
+  -T, --threads <N>
+          Use at most N compression threads (default: one per processor)
+
+      --memory-limit <SIZE>
+          Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+
+      --progress <MODE>
+          Control progress on stderr (default: auto)
+
+          Possible values:
+          - auto:   Show a live display when stderr is a terminal
+          - always: Also log progress when stderr is redirected
+          - plain:  Print periodic, screen-reader-friendly sentences without redraws
+          - never:  Do not show progress
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  xc create daily.tar.zst project/
+  xc create release.tar.gz --level 9 project/ notes.txt
+  xc create - --format tar.gz project/ | xc list -
+
+See also: man xc.
+
+[xc verify -h]
+Check an archive against its SHA-256 sidecar
+
+Usage: xc verify [OPTIONS] <ARCHIVE>
+
+Arguments:
+  <ARCHIVE>  Archive with a matching ARCHIVE.sha256 file
+
+Options:
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never]
+  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
+  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
+      --strict                Fail if the operation encounters any warnings
+      --warnings-file <FILE>  Write every warning to a new file
+      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
+      --no-config             Ignore the configuration file. XC_* variables still apply
+  -h, --help                  Print help (see more with '--help')
+
+See also: man xc.
+
+[xc verify --help]
+Check an archive against its SHA-256 sidecar
+
+Usage: xc verify [OPTIONS] <ARCHIVE>
+
+Arguments:
+  <ARCHIVE>
+          Archive with a matching ARCHIVE.sha256 file
+
+Options:
+      --progress <MODE>
+          Control progress on stderr (default: auto)
+
+          Possible values:
+          - auto:   Show a live display when stderr is a terminal
+          - always: Also log progress when stderr is redirected
+          - plain:  Print periodic, screen-reader-friendly sentences without redraws
+          - never:  Do not show progress
+
+  -q, --quiet
+          Hide progress and routine messages. Errors and warning summaries still print
+
+  -v, --verbose...
+          Print processed entries to stderr. Repeat to explain decisions
+
+      --strict
+          Fail if the operation encounters any warnings
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  xc verify backup.tar.zst
+  xc verify backup.tar.gz
+
+See also: man xc.
+
+[xc convert -h]
+Convert an archive to another writable format
+
+Usage: xc convert [OPTIONS] <INPUT> <OUTPUT>
+
+Arguments:
+  <INPUT>   Archive to read
+  <OUTPUT>  New archive to write and verify
+
+Options:
+  -f, --format <FORMAT>       Choose a format instead of inferring it from the output suffix [possible values: tar, tar.gz, tar.bz2, tar.bz3, tar.xz, tar.zst, zip, 7z, rar]
+  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
+      --level <LEVEL>         Override the output codec's default level
+  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
+      --overwrite             Replace an existing output after verification
+      --strict                Fail if the operation encounters any warnings
+  -T, --threads <N>           Use at most N compression threads (default: one per processor)
+      --warnings-file <FILE>  Write every warning to a new file
+      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
+      --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+      --no-config             Ignore the configuration file. XC_* variables still apply
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never]
+  -h, --help                  Print help (see more with '--help')
+
+See also: man xc.
+
+[xc convert --help]
+Convert an archive to another writable format
+
+Usage: xc convert [OPTIONS] <INPUT> <OUTPUT>
+
+Arguments:
+  <INPUT>
+          Archive to read
+
+  <OUTPUT>
+          New archive to write and verify
+
+Options:
+  -f, --format <FORMAT>
+          Choose a format instead of inferring it from the output suffix
+
+          Possible values:
+          - tar
+          - tar.gz
+          - tar.bz2
+          - tar.bz3: Experimental bzip3-compressed tar (requires the experimental-bzip3 feature)
+          - tar.xz
+          - tar.zst
+          - zip
+          - 7z
+          - rar
+
+  -q, --quiet
+          Hide progress and routine messages. Errors and warning summaries still print
+
+      --level <LEVEL>
+          Override the output codec's default level
+
+  -v, --verbose...
+          Print processed entries to stderr. Repeat to explain decisions
+
+      --overwrite
+          Replace an existing output after verification
+
+      --strict
+          Fail if the operation encounters any warnings
+
+  -T, --threads <N>
+          Use at most N compression threads (default: one per processor)
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
+
+      --memory-limit <SIZE>
+          Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+      --progress <MODE>
+          Control progress on stderr (default: auto)
+
+          Possible values:
+          - auto:   Show a live display when stderr is a terminal
+          - always: Also log progress when stderr is redirected
+          - plain:  Print periodic, screen-reader-friendly sentences without redraws
+          - never:  Do not show progress
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  xc convert backup.tar.gz converted.tar.zst
+  xc convert backup.tar.zst converted.tar.gz
+
+See also: man xc.
+
+[xc recompress -h]
+Compress an archive again, keeping the original
+
+Usage: xc recompress [OPTIONS] <INPUT>
+
+Arguments:
+  <INPUT>  Archive to read
+
+Options:
+  -o, --output <OUTPUT>       Name the new archive explicitly
+  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
+  -f, --format <FORMAT>       Choose another archive format or keep the original format [possible values: tar, tar.gz, tar.bz2, tar.bz3, tar.xz, tar.zst, zip, 7z, rar]
+  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
+      --level <LEVEL>         Override the output codec's default level
+      --strict                Fail if the operation encounters any warnings
+      --overwrite             Replace an existing output after verification
+      --warnings-file <FILE>  Write every warning to a new file
+      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
+  -T, --threads <N>           Use at most N compression threads (default: one per processor)
+      --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+      --no-config             Ignore the configuration file. XC_* variables still apply
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never]
+  -h, --help                  Print help (see more with '--help')
+
+See also: man xc.
+
+[xc recompress --help]
+Compress an archive again, keeping the original
+
+Usage: xc recompress [OPTIONS] <INPUT>
+
+Arguments:
+  <INPUT>
+          Archive to read
+
+Options:
+  -o, --output <OUTPUT>
+          Name the new archive explicitly
+
+  -q, --quiet
+          Hide progress and routine messages. Errors and warning summaries still print
+
+  -f, --format <FORMAT>
+          Choose another archive format or keep the original format
+
+          Possible values:
+          - tar
+          - tar.gz
+          - tar.bz2
+          - tar.bz3: Experimental bzip3-compressed tar (requires the experimental-bzip3 feature)
+          - tar.xz
+          - tar.zst
+          - zip
+          - 7z
+          - rar
+
+  -v, --verbose...
+          Print processed entries to stderr. Repeat to explain decisions
+
+      --level <LEVEL>
+          Override the output codec's default level
+
+      --strict
+          Fail if the operation encounters any warnings
+
+      --overwrite
+          Replace an existing output after verification
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
+
+  -T, --threads <N>
+          Use at most N compression threads (default: one per processor)
+
+      --memory-limit <SIZE>
+          Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+      --progress <MODE>
+          Control progress on stderr (default: auto)
+
+          Possible values:
+          - auto:   Show a live display when stderr is a terminal
+          - always: Also log progress when stderr is redirected
+          - plain:  Print periodic, screen-reader-friendly sentences without redraws
+          - never:  Do not show progress
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  xc recompress backup.tar.gz --format tar.zst -o smaller.tar.zst
+  xc recompress backup.tar.zst --level 9
+
+See also: man xc.
+
+[xc append -h]
+Append members to an xc seekable tar.zst archive
+
+Usage: xc append [OPTIONS] <ARCHIVE> <PATHS>...
+
+Arguments:
+  <ARCHIVE>   Seekable tar.zst archive to update
+  <PATHS>...  Files or directories to append
+
+Options:
+      --level <LEVEL>         Zstandard level for the new frames
+  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
+  -T, --threads <N>           Use at most N compression threads (default: one per processor)
+  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
+      --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+      --strict                Fail if the operation encounters any warnings
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never]
+      --warnings-file <FILE>  Write every warning to a new file
+      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
+      --no-config             Ignore the configuration file. XC_* variables still apply
+  -h, --help                  Print help (see more with '--help')
+
+See also: man xc.
+
+[xc append --help]
+Append members to an xc seekable tar.zst archive
+
+Usage: xc append [OPTIONS] <ARCHIVE> <PATHS>...
+
+Arguments:
+  <ARCHIVE>
+          Seekable tar.zst archive to update
+
+  <PATHS>...
+          Files or directories to append
+
+Options:
+      --level <LEVEL>
+          Zstandard level for the new frames
+
+  -q, --quiet
+          Hide progress and routine messages. Errors and warning summaries still print
+
+  -T, --threads <N>
+          Use at most N compression threads (default: one per processor)
+
+  -v, --verbose...
+          Print processed entries to stderr. Repeat to explain decisions
+
+      --memory-limit <SIZE>
+          Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+
+      --strict
+          Fail if the operation encounters any warnings
+
+      --progress <MODE>
+          Control progress on stderr (default: auto)
+
+          Possible values:
+          - auto:   Show a live display when stderr is a terminal
+          - always: Also log progress when stderr is redirected
+          - plain:  Print periodic, screen-reader-friendly sentences without redraws
+          - never:  Do not show progress
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  xc append backup.tar.zst notes.txt
+  xc append backup.tar.zst input.log
+
+See also: man xc.
+
+[xc add -h]
+Add or replace members in an existing archive
+
+Usage: xc add [OPTIONS] <ARCHIVE> <PATHS>...
+
+Arguments:
+  <ARCHIVE>   Archive to update
+  <PATHS>...  Files and directories to add or replace
+
+Options:
+      --dry-run               Show what would change without writing an archive
+  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
+  -i, --ignore-case           Ignore case when matching member names
+  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
+      --exclude <GLOB>        Exclude members matching this glob (repeatable)
+      --strict                Fail if the operation encounters any warnings
+      --exclude-from <FILE>   Read excludes from a newline-delimited file
+      --warnings-file <FILE>  Write every warning to a new file
+      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
+  -T, --threads <N>           Use at most N compression threads (default: one per processor)
+      --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+      --no-config             Ignore the configuration file. XC_* variables still apply
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never]
+  -h, --help                  Print help (see more with '--help')
+
+See also: man xc.
+
+[xc add --help]
+Add or replace members in an existing archive
+
+Usage: xc add [OPTIONS] <ARCHIVE> <PATHS>...
+
+Arguments:
+  <ARCHIVE>
+          Archive to update
+
+  <PATHS>...
+          Files and directories to add or replace
+
+Options:
+      --dry-run
+          Show what would change without writing an archive
+
+  -q, --quiet
+          Hide progress and routine messages. Errors and warning summaries still print
+
+  -i, --ignore-case
+          Ignore case when matching member names
+
+  -v, --verbose...
+          Print processed entries to stderr. Repeat to explain decisions
+
+      --exclude <GLOB>
+          Exclude members matching this glob (repeatable)
+
+      --strict
+          Fail if the operation encounters any warnings
+
+      --exclude-from <FILE>
+          Read excludes from a newline-delimited file
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
+
+  -T, --threads <N>
+          Use at most N compression threads (default: one per processor)
+
+      --memory-limit <SIZE>
+          Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+      --progress <MODE>
+          Control progress on stderr (default: auto)
+
+          Possible values:
+          - auto:   Show a live display when stderr is a terminal
+          - always: Also log progress when stderr is redirected
+          - plain:  Print periodic, screen-reader-friendly sentences without redraws
+          - never:  Do not show progress
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  xc add backup.tar.zst notes.txt --dry-run
+  xc add backup.tar.gz input.log --dry-run
+
+See also: man xc.
+
+[xc rm -h]
+Remove selected members from an existing archive
+
+Usage: xc rm [OPTIONS] <ARCHIVE> <MEMBERS>...
+
+Arguments:
+  <ARCHIVE>     Archive to update
+  <MEMBERS>...  Member names and globs to remove
+
+Options:
+      --dry-run               Show what would change without writing an archive
+  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
+  -i, --ignore-case           Ignore case when matching member names
+  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
+      --exclude <GLOB>        Exclude members matching this glob (repeatable)
+      --strict                Fail if the operation encounters any warnings
+      --exclude-from <FILE>   Read excludes from a newline-delimited file
+      --warnings-file <FILE>  Write every warning to a new file
+      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
+  -T, --threads <N>           Use at most N compression threads (default: one per processor)
+      --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+      --no-config             Ignore the configuration file. XC_* variables still apply
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never]
+  -h, --help                  Print help (see more with '--help')
+
+See also: man xc.
+
+[xc rm --help]
+Remove selected members from an existing archive
+
+Usage: xc rm [OPTIONS] <ARCHIVE> <MEMBERS>...
+
+Arguments:
+  <ARCHIVE>
+          Archive to update
+
+  <MEMBERS>...
+          Member names and globs to remove
+
+Options:
+      --dry-run
+          Show what would change without writing an archive
+
+  -q, --quiet
+          Hide progress and routine messages. Errors and warning summaries still print
+
+  -i, --ignore-case
+          Ignore case when matching member names
+
+  -v, --verbose...
+          Print processed entries to stderr. Repeat to explain decisions
+
+      --exclude <GLOB>
+          Exclude members matching this glob (repeatable)
+
+      --strict
+          Fail if the operation encounters any warnings
+
+      --exclude-from <FILE>
+          Read excludes from a newline-delimited file
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
+
+  -T, --threads <N>
+          Use at most N compression threads (default: one per processor)
+
+      --memory-limit <SIZE>
+          Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+      --progress <MODE>
+          Control progress on stderr (default: auto)
+
+          Possible values:
+          - auto:   Show a live display when stderr is a terminal
+          - always: Also log progress when stderr is redirected
+          - plain:  Print periodic, screen-reader-friendly sentences without redraws
+          - never:  Do not show progress
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  xc rm backup.tar.zst project/README.md --dry-run
+  xc rm backup.tar.gz project/src --dry-run
+
+See also: man xc.
+
+[xc mv -h]
+Rename an archive member or directory
+
+Usage: xc mv [OPTIONS] <ARCHIVE> <FROM> <TO>
+
+Arguments:
+  <ARCHIVE>  Archive to update
+  <FROM>     Member name or glob to move
+  <TO>       New member path, or a directory ending in /
+
+Options:
+      --dry-run               Show what would change without writing an archive
+  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
+  -i, --ignore-case           Ignore case when matching member names
+  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
+      --exclude <GLOB>        Exclude members matching this glob (repeatable)
+      --strict                Fail if the operation encounters any warnings
+      --exclude-from <FILE>   Read excludes from a newline-delimited file
+      --warnings-file <FILE>  Write every warning to a new file
+      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
+  -T, --threads <N>           Use at most N compression threads (default: one per processor)
+      --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+      --no-config             Ignore the configuration file. XC_* variables still apply
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never]
+  -h, --help                  Print help (see more with '--help')
+
+See also: man xc.
+
+[xc mv --help]
+Rename an archive member or directory
+
+Usage: xc mv [OPTIONS] <ARCHIVE> <FROM> <TO>
+
+Arguments:
+  <ARCHIVE>
+          Archive to update
+
+  <FROM>
+          Member name or glob to move
+
+  <TO>
+          New member path, or a directory ending in /
+
+Options:
+      --dry-run
+          Show what would change without writing an archive
+
+  -q, --quiet
+          Hide progress and routine messages. Errors and warning summaries still print
+
+  -i, --ignore-case
+          Ignore case when matching member names
+
+  -v, --verbose...
+          Print processed entries to stderr. Repeat to explain decisions
+
+      --exclude <GLOB>
+          Exclude members matching this glob (repeatable)
+
+      --strict
+          Fail if the operation encounters any warnings
+
+      --exclude-from <FILE>
+          Read excludes from a newline-delimited file
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
+
+  -T, --threads <N>
+          Use at most N compression threads (default: one per processor)
+
+      --memory-limit <SIZE>
+          Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+      --progress <MODE>
+          Control progress on stderr (default: auto)
+
+          Possible values:
+          - auto:   Show a live display when stderr is a terminal
+          - always: Also log progress when stderr is redirected
+          - plain:  Print periodic, screen-reader-friendly sentences without redraws
+          - never:  Do not show progress
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  xc mv backup.tar.zst project/README.md README.md --dry-run
+  xc mv backup.tar.gz project/src code --dry-run
+
+See also: man xc.
+
+[xc grep -h]
+Search the contents of archived files
+
+Usage: xc grep [OPTIONS] <PATTERN> <ARCHIVES>...
+
+Arguments:
+  <PATTERN>      Regular expression to search for
+  <ARCHIVES>...  Archives to search
+
+Options:
+  -i, --ignore-case           Match without regard to case
+  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
+  -l, --files-with-matches    Print only matching member names
+  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
+  -c, --count                 Count matching lines for each member
+      --strict                Fail if the operation encounters any warnings
+  -n, --line-number           Include line numbers
+      --warnings-file <FILE>  Write every warning to a new file
+  -a, --text                  Search binary members too
+      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
+      --member <GLOB>         Search only members matching this glob (repeatable)
+      --no-config             Ignore the configuration file. XC_* variables still apply
+      --nested                Look inside nested archives with recognized archive suffixes
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never]
+  -h, --help                  Print help (see more with '--help')
+
+See also: man xc.
+
+[xc grep --help]
+Search the contents of archived files
+
+Usage: xc grep [OPTIONS] <PATTERN> <ARCHIVES>...
+
+Arguments:
+  <PATTERN>
+          Regular expression to search for
+
+  <ARCHIVES>...
+          Archives to search
+
+Options:
+  -i, --ignore-case
+          Match without regard to case
+
+  -q, --quiet
+          Hide progress and routine messages. Errors and warning summaries still print
+
+  -l, --files-with-matches
+          Print only matching member names
+
+  -v, --verbose...
+          Print processed entries to stderr. Repeat to explain decisions
+
+  -c, --count
+          Count matching lines for each member
+
+      --strict
+          Fail if the operation encounters any warnings
+
+  -n, --line-number
+          Include line numbers
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+  -a, --text
+          Search binary members too
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
+
+      --member <GLOB>
+          Search only members matching this glob (repeatable)
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+      --nested
+          Look inside nested archives with recognized archive suffixes
+
+      --progress <MODE>
+          Control progress on stderr (default: auto)
+
+          Possible values:
+          - auto:   Show a live display when stderr is a terminal
+          - always: Also log progress when stderr is redirected
+          - plain:  Print periodic, screen-reader-friendly sentences without redraws
+          - never:  Do not show progress
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  xc grep readme backup.tar.zst
+  xc grep -in 'fn main' backup.tar.gz
+
+See also: man xc.
+
+[xc list --help]
+List entries in an archive, detecting the format from its contents.
+
+Progress goes to stderr and is hidden when the listing goes directly to a terminal.
+
+Usage: xc list [OPTIONS] <ARCHIVE>...
+
+Arguments:
+  <ARCHIVE>...
+          Archive to list. Use - to read a tar stream from stdin
+
+Options:
+      --json
+          Write a JSON array containing one index per archive
+
+  -q, --quiet
+          Hide progress and routine messages. Errors and warning summaries still print
+
+  -l, --long
+          Show permissions, ownership, sizes, and dates
+
+  -v, --verbose...
+          Print processed entries to stderr. Repeat to explain decisions
+
+  -h, --human-readable
+          Show sizes in binary units (the terminal default)
+
+      --strict
+          Fail if the operation encounters any warnings
+
+      --bytes
+          Show exact byte counts even on a terminal
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
+
+      --tree
+          Show the archive as an indented directory tree
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+      --sort <SORT>
+          Sort by name, size, or modification date
+
+          [possible values: name, size, date]
+
+  -r, --reverse
+          Reverse the listing order
+
+      --no-pager
+          Do not page long terminal output
+
+      --help
+          Print help
+
+      --progress <MODE>
+          Control progress on stderr (default: auto)
+
+          Possible values:
+          - auto:   Show a live display when stderr is a terminal
+          - always: Also log progress when stderr is redirected
+          - plain:  Print periodic, screen-reader-friendly sentences without redraws
+          - never:  Do not show progress
+
+Examples:
+  xc list backup.tar.zst
+  xc list - < backup.tar.gz
+
+See also: man xc.
+
+[xc info -h]
+Show an archive's format, entry counts, sizes, and metadata
+
+Usage: xc info [OPTIONS] <ARCHIVE>
+
+Arguments:
+  <ARCHIVE>  Archive file to inspect. This command needs a named file
+
+Options:
+      --json                  Print archive details as JSON instead of a human-readable report
+  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
+      --no-pager              Do not page long terminal output
+  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never]
+      --strict                Fail if the operation encounters any warnings
+      --warnings-file <FILE>  Write every warning to a new file
+      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
+      --no-config             Ignore the configuration file. XC_* variables still apply
+  -h, --help                  Print help (see more with '--help')
+
+See also: man xc.
+
+[xc info --help]
+Show an archive's format, entry counts, sizes, and metadata
+
+Usage: xc info [OPTIONS] <ARCHIVE>
+
+Arguments:
+  <ARCHIVE>
+          Archive file to inspect. This command needs a named file
+
+Options:
+      --json
+          Print archive details as JSON instead of a human-readable report
+
+  -q, --quiet
+          Hide progress and routine messages. Errors and warning summaries still print
+
+      --no-pager
+          Do not page long terminal output
+
+  -v, --verbose...
+          Print processed entries to stderr. Repeat to explain decisions
+
+      --progress <MODE>
+          Control progress on stderr (default: auto)
+
+          Possible values:
+          - auto:   Show a live display when stderr is a terminal
+          - always: Also log progress when stderr is redirected
+          - plain:  Print periodic, screen-reader-friendly sentences without redraws
+          - never:  Do not show progress
+
+      --strict
+          Fail if the operation encounters any warnings
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  xc info backup.tar.zst
+  xc info --json backup.tar.gz
+
+See also: man xc.
+
+[xc cat -h]
+Write one or more archive members to stdout
+
+Usage: xc cat [OPTIONS] <ARCHIVE> <MEMBERS>...
+
+Arguments:
+  <ARCHIVE>     Archive file to read. This command needs a named file
+  <MEMBERS>...  Member names, exactly as xc list shows them
+
+Options:
+      --pager                 Page text when stdout is a terminal
+  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
+      --force                 Allow binary data on the terminal when using --pager
+  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
+      --strict                Fail if the operation encounters any warnings
+      --tail <N>              Write the last N bytes of each member
+      --range <A-B>           Write an inclusive zero-based byte range A-B for each member
+      --warnings-file <FILE>  Write every warning to a new file
+      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
+      --password-file <FILE>  Read one password from a file. A final newline is optional
+      --no-config             Ignore the configuration file. XC_* variables still apply
+      --password-fd <FD>      Read the password from an already-open descriptor
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never]
+  -h, --help                  Print help (see more with '--help')
+
+See also: man xc.
+
+[xc cat --help]
+Write one or more archive members to stdout.
+
+Member contents are written in the order requested, with no separator. ZIP, plain tar, and seekable tar.zst can read a member without decoding the members before it.
+
+Usage: xc cat [OPTIONS] <ARCHIVE> <MEMBERS>...
+
+Arguments:
+  <ARCHIVE>
+          Archive file to read. This command needs a named file
+
+  <MEMBERS>...
+          Member names, exactly as xc list shows them
+
+Options:
+      --pager
+          Page text when stdout is a terminal
+
+  -q, --quiet
+          Hide progress and routine messages. Errors and warning summaries still print
+
+      --force
+          Allow binary data on the terminal when using --pager
+
+  -v, --verbose...
+          Print processed entries to stderr. Repeat to explain decisions
+
+      --strict
+          Fail if the operation encounters any warnings
+
+      --tail <N>
+          Write the last N bytes of each member
+
+      --range <A-B>
+          Write an inclusive zero-based byte range A-B for each member
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
+
+      --password-file <FILE>
+          Read one password from a file. A final newline is optional
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+      --password-fd <FD>
+          Read the password from an already-open descriptor
+
+      --progress <MODE>
+          Control progress on stderr (default: auto)
+
+          Possible values:
+          - auto:   Show a live display when stderr is a terminal
+          - always: Also log progress when stderr is redirected
+          - plain:  Print periodic, screen-reader-friendly sentences without redraws
+          - never:  Do not show progress
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  xc cat backup.tar.zst project/README.md
+  xc cat backup.tar.gz project/README.md project/src/main.rs > restored.txt
+
+See also: man xc.
+
+[xc view -h]
+Read an archive member as text in a terminal pager
+
+Usage: xc view [OPTIONS] <ARCHIVE> <MEMBER>
+
+Arguments:
+  <ARCHIVE>  Archive to read
+  <MEMBER>   Member name, exactly as xc list shows it
+
+Options:
+      --force                 Allow binary data on the terminal
+  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
+      --password-file <FILE>  Read one password from a file. A final newline is optional
+  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
+      --password-fd <FD>      Read the password from an already-open descriptor
+      --strict                Fail if the operation encounters any warnings
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never]
+      --warnings-file <FILE>  Write every warning to a new file
+      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
+      --no-config             Ignore the configuration file. XC_* variables still apply
+  -h, --help                  Print help (see more with '--help')
+
+See also: man xc.
+
+[xc view --help]
+Read an archive member as text in a terminal pager
+
+Usage: xc view [OPTIONS] <ARCHIVE> <MEMBER>
+
+Arguments:
+  <ARCHIVE>
+          Archive to read
+
+  <MEMBER>
+          Member name, exactly as xc list shows it
+
+Options:
+      --force
+          Allow binary data on the terminal
+
+  -q, --quiet
+          Hide progress and routine messages. Errors and warning summaries still print
+
+      --password-file <FILE>
+          Read one password from a file. A final newline is optional
+
+  -v, --verbose...
+          Print processed entries to stderr. Repeat to explain decisions
+
+      --password-fd <FD>
+          Read the password from an already-open descriptor
+
+      --strict
+          Fail if the operation encounters any warnings
+
+      --progress <MODE>
+          Control progress on stderr (default: auto)
+
+          Possible values:
+          - auto:   Show a live display when stderr is a terminal
+          - always: Also log progress when stderr is redirected
+          - plain:  Print periodic, screen-reader-friendly sentences without redraws
+          - never:  Do not show progress
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  xc view backup.tar.zst project/README.md
+  xc view backup.tar.gz project/src/main.rs > restored.txt
+
+See also: man xc.
+
+[xc browse -h]
+Browse, preview and mark archive members in a terminal
+
+Usage: xc browse [OPTIONS] <ARCHIVE>
+
+Arguments:
+  <ARCHIVE>  Archive file to open
+
+Options:
+  -C, --directory <DIR>       Extract marked members into this directory (default: current directory) [default: .]
+  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never]
+  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
+      --strict                Fail if the operation encounters any warnings
+      --warnings-file <FILE>  Write every warning to a new file
+      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
+      --no-config             Ignore the configuration file. XC_* variables still apply
+  -h, --help                  Print help (see more with '--help')
+
+See also: man xc.
+
+[xc browse --help]
+Browse, preview and mark archive members in a terminal
+
+Usage: xc browse [OPTIONS] <ARCHIVE>
+
+Arguments:
+  <ARCHIVE>
+          Archive file to open
+
+Options:
+  -C, --directory <DIR>
+          Extract marked members into this directory (default: current directory)
+
+          [default: .]
+
+  -q, --quiet
+          Hide progress and routine messages. Errors and warning summaries still print
+
+      --progress <MODE>
+          Control progress on stderr (default: auto)
+
+          Possible values:
+          - auto:   Show a live display when stderr is a terminal
+          - always: Also log progress when stderr is redirected
+          - plain:  Print periodic, screen-reader-friendly sentences without redraws
+          - never:  Do not show progress
+
+  -v, --verbose...
+          Print processed entries to stderr. Repeat to explain decisions
+
+      --strict
+          Fail if the operation encounters any warnings
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  xc browse backup.tar.zst
+  xc browse backup.tar.gz -C restored/
+
+See also: man xc.
+
+[xc extract -h]
+Extract an archive or unpack one compressed file
+
+Usage: xc extract [OPTIONS] <ARCHIVE>
+
+Arguments:
+  <ARCHIVE>  Archive to extract. Use - to read a tar stream from stdin
+
+Options:
+  -C, --directory <DIR>
+          Use this destination instead of choosing one automatically
+  -q, --quiet
+          Hide progress and routine messages. Errors and warning summaries still print
+      --here
+          Extract into the current directory, the same as -C
+  -v, --verbose...
+          Print processed entries to stderr. Repeat to explain decisions
+      --overwrite
+          Replace existing files when they conflict with archive members
+      --strict
+          Fail if the operation encounters any warnings
+      --skip-existing
+          Keep existing files and continue extracting other members
+      --warnings-file <FILE>
+          Write every warning to a new file
+      --color <WHEN>
+          Control terminal color (default: auto) [possible values: auto, always, never]
+      --keep-newer
+          Replace an existing entry only if the archive's copy is newer
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+      --rename
+          Keep both versions, naming the incoming file like a (2).txt
+      --backup
+          Replace existing files after saving them under a name like a.txt~
+      --on-conflict <POLICY>
+          Choose the conflict policy by name, overriding extract.on-conflict [possible values: ask, overwrite, skip, keep-newer, rename, backup]
+      --skip-identical
+          Leave byte-for-byte identical files untouched, regardless of policy
+      --keep-mac-metadata
+          Keep AppleDouble and Finder metadata when unpacking ZIPs
+      --size-hint <BYTES>
+          Expected number of archive bytes when reading a pipe
+      --no-input
+          Never prompt for a conflict, even on a terminal
+      --strip-components <STRIP_COMPONENTS>
+          Drop this many leading path components from each member name [default: 0]
+      --password-file <FILE>
+          Read one password from a file. A final newline is optional
+      --password-fd <FD>
+          Read the password from an already-open descriptor
+      --progress <MODE>
+          Control progress on stderr (default: auto) [possible values: auto, always, plain, never]
+  -h, --help
+          Print help (see more with '--help')
+
+See also: man xc.
+
+[xc extract --help]
+Extract an archive or unpack one compressed file.
+
+A lone top-level folder is kept as is. Other archives get a new folder named after the archive. A raw compressed file unpacks next to itself.
+
+Usage: xc extract [OPTIONS] <ARCHIVE>
+
+Arguments:
+  <ARCHIVE>
+          Archive to extract. Use - to read a tar stream from stdin
+
+Options:
+  -C, --directory <DIR>
+          Use this destination instead of choosing one automatically
+
+  -q, --quiet
+          Hide progress and routine messages. Errors and warning summaries still print
+
+      --here
+          Extract into the current directory, the same as -C
+
+  -v, --verbose...
+          Print processed entries to stderr. Repeat to explain decisions
+
+      --overwrite
+          Replace existing files when they conflict with archive members
+
+      --strict
+          Fail if the operation encounters any warnings
+
+      --skip-existing
+          Keep existing files and continue extracting other members
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
+
+      --keep-newer
+          Replace an existing entry only if the archive's copy is newer
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+      --rename
+          Keep both versions, naming the incoming file like a (2).txt
+
+      --backup
+          Replace existing files after saving them under a name like a.txt~
+
+      --on-conflict <POLICY>
+          Choose the conflict policy by name, overriding extract.on-conflict
+
+          Possible values:
+          - ask:        Ask on a terminal; otherwise stop at the first conflict
+          - overwrite
+          - skip
+          - keep-newer
+          - rename
+          - backup
+
+      --skip-identical
+          Leave byte-for-byte identical files untouched, regardless of policy
+
+      --keep-mac-metadata
+          Keep AppleDouble and Finder metadata when unpacking ZIPs
+
+      --size-hint <BYTES>
+          Expected number of archive bytes when reading a pipe
+
+      --no-input
+          Never prompt for a conflict, even on a terminal
+
+      --strip-components <STRIP_COMPONENTS>
+          Drop this many leading path components from each member name
+
+          [default: 0]
+
+      --password-file <FILE>
+          Read one password from a file. A final newline is optional
+
+      --password-fd <FD>
+          Read the password from an already-open descriptor
+
+      --progress <MODE>
+          Control progress on stderr (default: auto)
+
+          Possible values:
+          - auto:   Show a live display when stderr is a terminal
+          - always: Also log progress when stderr is redirected
+          - plain:  Print periodic, screen-reader-friendly sentences without redraws
+          - never:  Do not show progress
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  xc extract backup.tar.zst -C restored/
+  xc extract backup.tar.gz --here --skip-existing
+  xc extract backup.tar.gz --strip-components 1 -C contents/
+
+See also: man xc.
+
+[xc compress -h]
+Compress files without wrapping them in a tar archive
+
+Usage: xc compress [OPTIONS] <INPUT>...
+
+Arguments:
+  [INPUT]...  Files to process. Use - to read from stdin
+
+Options:
+  -o, --output <OUTPUT>       Write a single input to this path instead of deriving its name
+  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
+  -c, --stdout                Write to stdout. With several inputs, concatenate the streams in order
+  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
+  -k, --keep                  Keep the input files (the default)
+      --strict                Fail if the operation encounters any warnings
+      --rm                    Remove each input after verifying its named output
+      --warnings-file <FILE>  Write every warning to a new file
+      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
+      --overwrite             Replace an existing output after processing succeeds
+  -f, --format <FORMAT>       Choose a codec instead of using the output suffix or the zstd default [possible values: gz, bz2, bz3, xz, zst]
+      --no-config             Ignore the configuration file. XC_* variables still apply
+      --level <LEVEL>         Override the codec's default compression level. See xc help levels
+  -T, --threads <N>           Use at most N compression threads (default: one per processor)
+      --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never]
+  -h, --help                  Print help (see more with '--help')
+
+See also: man xc.
+
+[xc compress --help]
+Compress files without wrapping them in a tar archive.
+
+With no output name, append the codec suffix to each input. The default is .zst. For one explicit output, prefer -o OUTPUT. The older INPUT OUTPUT form still works when the second path is missing, has a codec suffix, or either path is -. Use -- before the paths to treat them all as inputs.
+
+Usage: xc compress [OPTIONS] <INPUT>...
+
+Arguments:
+  [INPUT]...
+          Files to process. Use - to read from stdin
+
+Options:
+  -o, --output <OUTPUT>
+          Write a single input to this path instead of deriving its name
+
+  -q, --quiet
+          Hide progress and routine messages. Errors and warning summaries still print
+
+  -c, --stdout
+          Write to stdout. With several inputs, concatenate the streams in order
+
+  -v, --verbose...
+          Print processed entries to stderr. Repeat to explain decisions
+
+  -k, --keep
+          Keep the input files (the default)
+
+      --strict
+          Fail if the operation encounters any warnings
+
+      --rm
+          Remove each input after verifying its named output
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
+
+      --overwrite
+          Replace an existing output after processing succeeds
+
+  -f, --format <FORMAT>
+          Choose a codec instead of using the output suffix or the zstd default
+
+          Possible values:
+          - gz
+          - bz2
+          - bz3: Experimental bzip3 stream (requires the experimental-bzip3 feature)
+          - xz
+          - zst
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+      --level <LEVEL>
+          Override the codec's default compression level. Omit --level for the default.
+
+          gzip      0–9 (default 6)
+          bzip2     1–9 (default 6)
+          bzip3     1–32 MiB blocks (default 16 MiB)
+          xz        0–9 (default 6)
+          zstd      0–22 (default 3)
+
+          See xc help levels for measured trade-offs.
+
+  -T, --threads <N>
+          Use at most N compression threads (default: one per processor)
+
+      --memory-limit <SIZE>
+          Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+
+      --progress <MODE>
+          Control progress on stderr (default: auto)
+
+          Possible values:
+          - auto:   Show a live display when stderr is a terminal
+          - always: Also log progress when stderr is redirected
+          - plain:  Print periodic, screen-reader-friendly sentences without redraws
+          - never:  Do not show progress
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  xc compress input.log
+  xc compress -o notes.xz notes.txt
+  xc compress -c --format gz < input.log - > from-pipe.gz
+
+See also: man xc.
+
+[xc decompress -h]
+Decompress files, detecting each codec from the input bytes
+
+Usage: xc decompress [OPTIONS] <INPUT>...
+
+Arguments:
+  [INPUT]...  Files to process. Use - to read from stdin
+
+Options:
+  -o, --output <OUTPUT>       Write a single input to this path instead of deriving its name
+  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
+  -c, --stdout                Write to stdout. With several inputs, concatenate the streams in order
+  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
+  -k, --keep                  Keep the input files (the default)
+      --strict                Fail if the operation encounters any warnings
+      --rm                    Remove each input after verifying its named output
+      --warnings-file <FILE>  Write every warning to a new file
+      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
+      --overwrite             Replace an existing output after processing succeeds
+      --no-config             Ignore the configuration file. XC_* variables still apply
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never]
+  -h, --help                  Print help (see more with '--help')
+
+See also: man xc.
+
+[xc decompress --help]
+Decompress files, detecting each codec from the input bytes.
+
+With no output name, remove the codec suffix from each input, or append .out and warn if the suffix is unknown. For one explicit output, prefer -o OUTPUT. The older INPUT OUTPUT form still works when the second path isn't a compressed stream, or either path is -. Use -- before the paths to treat them all as inputs.
+
+Usage: xc decompress [OPTIONS] <INPUT>...
+
+Arguments:
+  [INPUT]...
+          Files to process. Use - to read from stdin
+
+Options:
+  -o, --output <OUTPUT>
+          Write a single input to this path instead of deriving its name
+
+  -q, --quiet
+          Hide progress and routine messages. Errors and warning summaries still print
+
+  -c, --stdout
+          Write to stdout. With several inputs, concatenate the streams in order
+
+  -v, --verbose...
+          Print processed entries to stderr. Repeat to explain decisions
+
+  -k, --keep
+          Keep the input files (the default)
+
+      --strict
+          Fail if the operation encounters any warnings
+
+      --rm
+          Remove each input after verifying its named output
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
+
+      --overwrite
+          Replace an existing output after processing succeeds
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+      --progress <MODE>
+          Control progress on stderr (default: auto)
+
+          Possible values:
+          - auto:   Show a live display when stderr is a terminal
+          - always: Also log progress when stderr is redirected
+          - plain:  Print periodic, screen-reader-friendly sentences without redraws
+          - never:  Do not show progress
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  xc decompress input.log.xz -o restored.log
+  xc decompress -c - < input.log.gz > restored-from-pipe.log
+
+See also: man xc.
+
+[xc test -h]
+Read every archive member and check its integrity without extracting it
+
+Usage: xc test [OPTIONS] <ARCHIVE>
+
+Arguments:
+  <ARCHIVE>  Archive to test. Use - to read a tar stream from stdin
+
+Options:
+      --password-file <FILE>  Read one password from a file. A final newline is optional
+  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
+      --password-fd <FD>      Read the password from an already-open descriptor
+  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never]
+      --strict                Fail if the operation encounters any warnings
+      --warnings-file <FILE>  Write every warning to a new file
+      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
+      --no-config             Ignore the configuration file. XC_* variables still apply
+  -h, --help                  Print help (see more with '--help')
+
+See also: man xc.
+
+[xc test --help]
+Read every archive member and check its integrity without extracting it
+
+Usage: xc test [OPTIONS] <ARCHIVE>
+
+Arguments:
+  <ARCHIVE>
+          Archive to test. Use - to read a tar stream from stdin
+
+Options:
+      --password-file <FILE>
+          Read one password from a file. A final newline is optional
+
+  -q, --quiet
+          Hide progress and routine messages. Errors and warning summaries still print
+
+      --password-fd <FD>
+          Read the password from an already-open descriptor
+
+  -v, --verbose...
+          Print processed entries to stderr. Repeat to explain decisions
+
+      --progress <MODE>
+          Control progress on stderr (default: auto)
+
+          Possible values:
+          - auto:   Show a live display when stderr is a terminal
+          - always: Also log progress when stderr is redirected
+          - plain:  Print periodic, screen-reader-friendly sentences without redraws
+          - never:  Do not show progress
+
+      --strict
+          Fail if the operation encounters any warnings
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  xc test backup.tar.zst
+  xc t - < backup.tar.gz
+
+See also: man xc.
+
+[xc worker -h]
+Run one job for a GUI using the JSON worker protocol
+
+Usage: xc worker [OPTIONS]
+
+Options:
+  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
+  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
+      --strict                Fail if the operation encounters any warnings
+      --warnings-file <FILE>  Write every warning to a new file
+      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
+      --no-config             Ignore the configuration file. XC_* variables still apply
+  -h, --help                  Print help (see more with '--help')
+
+See also: man xc.
+
+[xc worker --help]
+Run one job for a GUI using the JSON worker protocol.
+
+After launching the worker, send the two JSON lines shown in an example to stdin. Keep stdin open until the worker prints its result on stdout. See docs/worker.md for the full protocol.
+
+Usage: xc worker [OPTIONS]
+
+Options:
+  -q, --quiet
+          Hide progress and routine messages. Errors and warning summaries still print
+
+  -v, --verbose...
+          Print processed entries to stderr. Repeat to explain decisions
+
+      --strict
+          Fail if the operation encounters any warnings
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  xc worker
+    {"type":"hello","protocol":1}
+    {"type":"start","request":{"op":"open","archive":"backup.tar.zst"}}
+
+  xc worker
+    {"type":"hello","protocol":1}
+    {"type":"start","request":{"op":"list","archive":"backup.tar.gz"}}
+
+See also: man xc.
+
+[xc config -h]
+Show the settings in effect and where each one comes from
+
+Usage: xc config [OPTIONS]
+
+Options:
+      --json                  Print the settings as JSON
+  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
+      --path                  Print only the configuration file's path
+  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
+      --example               Print a configuration file with every setting explained
+      --strict                Fail if the operation encounters any warnings
+      --warnings-file <FILE>  Write every warning to a new file
+      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
+      --no-config             Ignore the configuration file. XC_* variables still apply
+  -h, --help                  Print help (see more with '--help')
+
+See also: man xc.
+
+[xc config --help]
+Show the settings in effect and where each one comes from.
+
+Settings come from flags, then XC_* variables, then the configuration file (~/.config/xc/config.toml), then variables other tools read, such as ZSTD_CLEVEL, then xc's defaults.
+
+Usage: xc config [OPTIONS]
+
+Options:
+      --json
+          Print the settings as JSON
+
+  -q, --quiet
+          Hide progress and routine messages. Errors and warning summaries still print
+
+      --path
+          Print only the configuration file's path
+
+  -v, --verbose...
+          Print processed entries to stderr. Repeat to explain decisions
+
+      --example
+          Print a configuration file with every setting explained
+
+      --strict
+          Fail if the operation encounters any warnings
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  xc config
+  xc config --json
+  xc config --example
+
+See also: man xc.
+
+[xc help -h]
+Show help for a command or a topic such as formats, levels, or presets
+
+Usage: xc help [OPTIONS] [TOPIC]
+
+Arguments:
+  [TOPIC]  Command or topic to explain. Omit to show top-level help [possible values: create, verify, convert, recompress, append, add, rm, mv, grep, list, info, cat, view, browse, extract, compress, decompress, test, worker, config, help, formats, levels, presets]
+
+Options:
+  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
+  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
+      --strict                Fail if the operation encounters any warnings
+      --warnings-file <FILE>  Write every warning to a new file
+      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
+      --no-config             Ignore the configuration file. XC_* variables still apply
+  -h, --help                  Print help (see more with '--help')
+
+See also: man xc.
+
+[xc help --help]
+Show help for a command or a topic such as formats, levels, or presets
+
+Usage: xc help [OPTIONS] [TOPIC]
+
+Arguments:
+  [TOPIC]
+          Command or topic to explain. Omit to show top-level help
+
+          [possible values: create, verify, convert, recompress, append, add, rm, mv, grep, list, info, cat, view, browse, extract, compress, decompress, test, worker, config, help, formats, levels, presets]
+
+Options:
+  -q, --quiet
+          Hide progress and routine messages. Errors and warning summaries still print
+
+  -v, --verbose...
+          Print processed entries to stderr. Repeat to explain decisions
+
+      --strict
+          Fail if the operation encounters any warnings
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  xc help extract
+  xc help formats
+  xc help presets
+
+See also: man xc.
+

@@ -1,0 +1,355 @@
+//! Turn engine errors into actionable command-line diagnostics.
+
+use crate::{help::suffix_label, theme::Theme};
+use std::fs::{self, File};
+use std::io::{self, IsTerminal, Read, Write};
+use std::path::Path;
+use xc_core::archive::{Format, NonTarStream};
+use xc_core::browse::{self, ProbeKind};
+use xc_core::capabilities::{self, Build, LevelUnit, Levels};
+use xc_core::codec::Filter;
+use xc_core::job::Request;
+use xc_core::{Error, ErrorKind};
+
+pub type Result<T> = xc_core::Result<T, Diagnostic>;
+
+pub struct Diagnostic {
+    pub error: Error,
+    hint: Option<String>,
+    interruption: Option<String>,
+}
+
+impl From<Error> for Diagnostic {
+    fn from(error: Error) -> Self {
+        Self {
+            error,
+            hint: None,
+            interruption: None,
+        }
+    }
+}
+
+impl From<io::Error> for Diagnostic {
+    fn from(error: io::Error) -> Self {
+        Error::from(error).into()
+    }
+}
+
+impl Diagnostic {
+    pub fn with_hint(error: Error, hint: impl Into<String>) -> Self {
+        Self {
+            error,
+            hint: Some(hint.into()),
+            interruption: None,
+        }
+    }
+
+    pub fn interrupted(error: Error, message: String) -> Self {
+        Self {
+            error,
+            hint: None,
+            interruption: Some(message),
+        }
+    }
+
+    pub fn report_interruption(&self) {
+        let stderr = io::stderr();
+        let theme = Theme::detect(stderr.is_terminal());
+        let _ = writeln!(
+            stderr.lock(),
+            "{} {}",
+            theme.paint(crate::theme::Role::Accent, theme.failed()),
+            self.interruption.as_deref().unwrap_or("Interrupted.")
+        );
+    }
+
+    pub fn report(&self) {
+        let layers: Vec<_> = self
+            .error
+            .layers()
+            .iter()
+            .map(|layer| {
+                // `read_exact`'s implementation detail doesn't tell a user what failed.
+                single_line(if layer == "failed to fill whole buffer" {
+                    "unexpected end of input"
+                } else {
+                    layer
+                })
+            })
+            .collect();
+        let hint = self
+            .hint
+            .as_deref()
+            .or_else(|| self.error.suggestion())
+            .map(single_line);
+        let stderr = io::stderr();
+        let mut stderr_lock = stderr.lock();
+        let theme = Theme::detect(stderr.is_terminal());
+        if stderr.is_terminal() {
+            let _ = write!(
+                stderr_lock,
+                "{}",
+                theme.error(self.error.code(), &layers, hint.as_deref())
+            );
+        } else {
+            if *self.error.kind() == ErrorKind::WrongPassword {
+                let _ = writeln!(stderr_lock, "xc: error: wrong_password");
+            }
+            let prefix = theme.bold(crate::theme::Role::Accent, "xc:");
+            let _ = writeln!(stderr_lock, "{prefix} {}", layers.join(": "));
+            if let Some(hint) = hint {
+                let _ = writeln!(stderr_lock, "xc: hint: {hint}");
+            }
+        }
+    }
+}
+
+fn single_line(text: &str) -> String {
+    let mut line = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_control() {
+            line.extend(c.escape_default());
+        } else {
+            line.push(c);
+        }
+    }
+    line
+}
+
+pub fn validation_error(request: &Request, error: Error) -> Diagnostic {
+    if *error.kind() != ErrorKind::InvalidRequest {
+        return error.into();
+    }
+    match request {
+        Request::Create(create) => {
+            let Some(format) = create.format.or_else(|| Format::from_path(&create.archive)) else {
+                return suffix_error(
+                    &create.archive,
+                    "archive",
+                    capabilities::formats().into_iter().map(Format::suffixes),
+                );
+            };
+            if let Some(level) = create.level {
+                let support = format.support_with(&Build::compiled());
+                return level_error(
+                    format.name(),
+                    level,
+                    support.levels,
+                    matches!(format, Format::Tar(_)),
+                );
+            }
+        }
+        Request::Compress(compress) => {
+            let Some(filter) = compress
+                .format
+                .or_else(|| Filter::from_suffix(&compress.output))
+            else {
+                return suffix_error(
+                    &compress.output,
+                    "compression",
+                    Filter::STREAMS.into_iter().map(Filter::suffixes),
+                );
+            };
+            if let Some(level) = compress.level {
+                return level_error(filter.name(), level, filter.levels(), false);
+            }
+        }
+        _ => {}
+    }
+    error.into()
+}
+
+fn suffix_error(
+    path: &Path,
+    kind: &str,
+    suffixes: impl Iterator<Item = &'static [&'static str]>,
+) -> Diagnostic {
+    let suffixes = suffixes.map(suffix_label).collect::<Vec<_>>().join(", ");
+    Diagnostic::with_hint(
+        Error::invalid_request(format!("{}: unknown {kind} suffix", path.display())),
+        format!("Use --format or one of these suffixes: {suffixes}."),
+    )
+}
+
+fn level_error(name: &str, level: u32, levels: Option<Levels>, tar: bool) -> Diagnostic {
+    let mut hint = match levels {
+        Some(Levels {
+            min,
+            max,
+            default,
+            unit,
+        }) => {
+            let unit = if unit == LevelUnit::BlockMib {
+                " MiB"
+            } else {
+                ""
+            };
+            format!(
+                "{name} accepts --level {min} to {max}{unit} (default {default}{unit}). Omit --level for the default."
+            )
+        }
+        None => format!(
+            "{name} does not use compression levels. Omit --level or choose a compressed format."
+        ),
+    };
+    // The named USE-5 flags aren't implemented yet. Show their usable settings.
+    if tar {
+        hint.push_str(" For fast tar compression use --format tar.zst --level 3, or --format tar.zst --level 19 for a smaller archive.");
+    } else if let Some(Levels {
+        min,
+        max,
+        unit: LevelUnit::Effort,
+        ..
+    }) = levels
+    {
+        let fast = min.max(1);
+        hint.push_str(&format!(
+            " Try --level {fast} for speed or --level {max} for size."
+        ));
+    }
+    Diagnostic::with_hint(
+        Error::invalid_request(format!("invalid compression level {level} for {name}")),
+        hint,
+    )
+}
+
+pub fn job_error(request: &Request, error: Error) -> Diagnostic {
+    if let Request::Extract(extract) = request {
+        return extract_error(&extract.archive, error);
+    }
+    if *error.kind() == ErrorKind::Conflict {
+        return Diagnostic::with_hint(
+            error,
+            "Use --overwrite to replace the output, or choose another output path.",
+        );
+    }
+    match request {
+        Request::List(list) => read_error(&list.archive, error, false),
+        Request::Decompress(decompress) => read_error(&decompress.input, error, true),
+        Request::Test(test) => archive_error(&test.archive, error),
+        _ => error.into(),
+    }
+}
+
+pub fn archive_error(path: &Path, error: Error) -> Diagnostic {
+    read_error(path, error, false)
+}
+
+pub fn extract_error(path: &Path, error: Error) -> Diagnostic {
+    if *error.kind() == ErrorKind::Conflict {
+        let hint = if error.member().is_some() {
+            "Use --overwrite to replace existing files, --skip-existing to keep them, or -C another/dir to extract elsewhere."
+        } else {
+            "Use -C another/dir to extract elsewhere."
+        };
+        Diagnostic::with_hint(error, hint)
+    } else {
+        archive_error(path, error)
+    }
+}
+
+fn read_error(path: &Path, error: Error, raw: bool) -> Diagnostic {
+    let name = if path == Path::new("-") {
+        "standard input".into()
+    } else {
+        path.display().to_string()
+    };
+    if *error.kind() != ErrorKind::NotAnArchive {
+        return if matches!(
+            error.kind(),
+            ErrorKind::Truncated | ErrorKind::Corrupt { .. }
+        ) {
+            error.context(name).into()
+        } else {
+            error.into()
+        };
+    }
+    let diagnose = |message, hint| {
+        Diagnostic::with_hint(
+            Error::new(ErrorKind::NotAnArchive, message).in_archive(path),
+            hint,
+        )
+    };
+    if let Some(stream) = error.downcast_ref::<NonTarStream>() {
+        return diagnose(
+            format!("{name} is {stream}"),
+            "Use xc decompress INPUT to unpack the stream.",
+        );
+    }
+    // Don't reopen stdin, a FIFO, or other special file to improve an error.
+    let metadata = (path != Path::new("-"))
+        .then(|| fs::metadata(path).ok())
+        .flatten()
+        .filter(fs::Metadata::is_file);
+    if let Some(info) = metadata.as_ref().and_then(|_| browse::probe(path)) {
+        if raw && info.kind == ProbeKind::Archive {
+            return diagnose(
+                format!(
+                    "{name} is a {} archive, not a raw compressed stream",
+                    info.name
+                ),
+                "Use xc extract to unpack the archive.",
+            );
+        }
+        if !raw && info.format.is_some() && !info.by_name {
+            // A recognizable signature with missing archive structure (for
+            // example a ZIP with no central directory) is archive damage.
+            return error
+                .with_kind(ErrorKind::Corrupt {
+                    entry: None,
+                    offset: None,
+                })
+                .context(name)
+                .into();
+        }
+        if !raw
+            && (info.kind == ProbeKind::DiskImage
+                || info.kind == ProbeKind::Archive && info.format.is_none())
+        {
+            return diagnose(
+                format!(
+                    "{name} is a {} file, which xc cannot open as an archive",
+                    info.name
+                ),
+                "Use a tool that supports this format, or choose a tar, ZIP, 7z, or RAR archive.",
+            );
+        }
+    }
+    let expected = if raw {
+        "a compressed stream"
+    } else {
+        "an archive"
+    };
+    let message = match metadata {
+        Some(meta) if meta.len() == 0 => format!("{name} is empty, not {expected}"),
+        Some(_) if is_text(path) => format!("{name} is UTF-8 text, not {expected}"),
+        _ => format!("{name} is not {expected} xc recognizes"),
+    };
+    let hint = if raw {
+        "Give xc decompress a gzip, bzip2, bzip3, xz, or zstd stream."
+    } else {
+        "Give xc a tar, ZIP, 7z, or RAR archive. For a raw compressed stream, use xc decompress INPUT."
+    };
+    diagnose(message, hint)
+}
+
+fn is_text(path: &Path) -> bool {
+    let mut head = Vec::new();
+    if File::open(path)
+        .and_then(|file| file.take(browse::PROBE_BLOCK as u64).read_to_end(&mut head))
+        .is_err()
+    {
+        return false;
+    }
+    let text = match std::str::from_utf8(&head) {
+        Ok(text) => text,
+        Err(error) if head.len() == browse::PROBE_BLOCK && error.error_len().is_none() => {
+            std::str::from_utf8(&head[..error.valid_up_to()]).unwrap_or_default()
+        }
+        Err(_) => return false,
+    };
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|c| !c.is_control() || matches!(c, '\t' | '\n' | '\r'))
+}

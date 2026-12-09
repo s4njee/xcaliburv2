@@ -1,0 +1,41 @@
+[package]
+name = "xc-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The xc archive engine: formats, codecs, walking and extraction, with no terminal I/O"
+
+[features]
+default = ["libarchive", "rar-create"]
+# ZIP, 7z and RAR through the system libarchive.
+libarchive = []
+# Create RAR archives through RARLAB's `rar` program. Needs `libarchive` to verify them.
+rar-create = ["libarchive"]
+# The experimental bzip3 codec, linked against a shared libbzip3 >= 1.5.5.
+experimental-bzip3 = ["dep:pkg-config"]
+
+[dependencies]
+anyhow.workspace = true
+bzip2.workspace = true
+cap-std.workspace = true
+crc32fast.workspace = true
+filetime.workspace = true
+flate2.workspace = true
+libc.workspace = true
+rustix.workspace = true
+tar.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+xz2.workspace = true
+lzma-sys.workspace = true
+encoding_rs.workspace = true
+xattr.workspace = true
+zstd.workspace = true
+
+[dev-dependencies]
+
+[build-dependencies]
+pkg-config = { version = "0.3", optional = true }

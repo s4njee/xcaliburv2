@@ -1,0 +1,126 @@
+[xc help formats]
+Formats available to this xc build
+
+Archives (xc create, list, extract, info, cat)
+  tar       .tar                        default level: none
+    Create: yes
+    List/extract: yes
+    Info/cat: yes
+  tar.gz    .tar.gz (.tgz)              default level: 6
+    Create: yes
+    List/extract: yes
+    Info/cat: yes
+  tar.bz2   .tar.bz2 (.tbz, .tbz2)      default level: 6
+    Create: yes
+    List/extract: yes
+    Info/cat: yes
+  tar.bz3   .tar.bz3 (.tbz3)            default level: 16 MiB blocks
+    Create: no (needs the experimental-bzip3 feature)
+    List/extract: no (needs the experimental-bzip3 feature)
+    Info/cat: no (needs the experimental-bzip3 feature)
+  tar.xz    .tar.xz (.txz)              default level: 6
+    Create: yes
+    List/extract: yes
+    Info/cat: yes
+  tar.zst   .tar.zst (.tar.zstd, .tzst) default level: 3
+    Create: yes
+    List/extract: yes
+    Info/cat: yes
+  ZIP       .zip                        default level: 6
+    Create: yes
+    List/extract: yes
+    Info/cat: yes
+  7z        .7z                         default level: 6
+    Create: yes
+    List/extract: yes
+    Info/cat: yes
+    Creation is buffered before writing to stdout.
+  RAR       .rar                        default level: 3
+    Create: no (needs rar on PATH)
+    List/extract: yes
+    Info/cat: yes
+
+List/extract accept tar from stdin (-). ZIP, 7z, and RAR need named files.
+Info/cat need named files in all formats. Encrypted entries cannot be extracted.
+
+Raw streams (xc compress, decompress)
+  gzip      .gz (.tgz)                  default level: 6
+    Compress/decompress: yes
+  bzip2     .bz2 (.tbz, .tbz2)          default level: 6
+    Compress/decompress: yes
+  bzip3     .bz3 (.tbz3)                default level: 16 MiB blocks
+    Compress/decompress: no (needs the experimental-bzip3 feature)
+  xz        .xz (.txz)                  default level: 6
+    Compress/decompress: yes
+  zstd      .zst (.zstd, .tzst)         default level: 3
+    Compress/decompress: yes
+
+Raw streams accept stdin and stdout (-) and do not store member names.
+Use --format when the output has no recognized suffix.
+
+See also: xc help levels, man xc.
+
+[xc help levels]
+Compression levels
+
+Archives (xc create)
+tar       none (uncompressed)
+tar.gz    0–9 (default 6)
+tar.bz2   1–9 (default 6)
+tar.bz3   1–32 MiB blocks (default 16 MiB)
+tar.xz    0–9 (default 6)
+tar.zst   0–22 (default 3)
+ZIP       0–9 (default 6)
+7z        0–9 (default 6)
+RAR       0–5 (default 3)
+
+Raw streams (xc compress)
+gzip      0–9 (default 6)
+bzip2     1–9 (default 6)
+bzip3     1–32 MiB blocks (default 16 MiB)
+xz        0–9 (default 6)
+zstd      0–22 (default 3)
+
+Plain tar does not compress. ZIP level 0 stores files without compression.
+For bzip3, --level sets a block size in MiB, not compression effort.
+
+Measured trade-offs
+Recorded codec-only results on the same 12.67 GB csearchv3 tar.
+Ratio is input size divided by compressed size, so higher is smaller.
+These times do not include building the tar or writing xc's seekable frames.
+Source: bench/results/codecs-csearchv3.csv (see docs/performance.md).
+
+  Setting           Ratio    Encode
+  tar.zst   3         4.44×     3.6 s
+  tar.zst   9         4.76×     9.8 s
+  tar.zst  19         4.96×   318.5 s
+  tar.xz    6         4.89×   110.1 s
+  tar.xz    9         4.99×   267.0 s
+  tar.bz3  32         5.11×   375.1 s
+
+See also: xc help presets, man xc.
+
+[xc help presets]
+Compression presets for tar archives
+
+Use these settings with --format and --level. The preset names aren't flags.
+Recorded codec-only results on the same 12.67 GB csearchv3 tar.
+Ratio is input size divided by compressed size, so higher is smaller.
+These times do not include building the tar or writing xc's seekable frames.
+Source: bench/results/codecs-csearchv3.csv (see docs/performance.md).
+
+Fast  (4.44×, 3.6 s)
+  The default for .tar.zst. Start here for day-to-day backups.
+  xc create fast.tar.zst --format tar.zst --level 3 project/
+
+Balanced  (4.89×, 110.1 s)
+  Trade longer compression for a smaller archive. For a quicker step up, try tar.zst level 9.
+  xc create balanced.tar.xz --format tar.xz --level 6 project/
+
+Smallest  (4.99×, 267.0 s)
+  Smallest of these settings available in this build.
+  xc create smallest.tar.xz --format tar.xz --level 9 project/
+  With experimental-bzip3, tar.bz3 level 32 reached 5.11× in 375.1 s.
+
+See also: xc help formats, xc help levels, man xc.
+
