@@ -1,5 +1,6 @@
 [package]
 name = "xx-spike-nfs-server"
+license = "MIT OR Apache-2.0"
 description = "Share backlog N0: a userspace NFSv3 server for the loopback fixture (no root)."
 version = "0.0.0"
 edition = "2024"

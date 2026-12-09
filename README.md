@@ -16,7 +16,7 @@ parallel sync, archives, distributed batch runs, remote desktop, monitoring, and
 [![C++20](https://img.shields.io/badge/C%2B%2B-20%20(xs%20legacy)-00599C?style=flat-square&logo=cplusplus&logoColor=white)](xs/)
 [![GUI](https://img.shields.io/badge/GUI-GPUI%20%C2%B7%20Wayland-DC143C?style=flat-square)](xxplorer/)
 [![Tools](https://img.shields.io/badge/tools-9%20today%20%C2%B7%2010%20planned-DC143C?style=flat-square)](#the-suite)
-[![License](https://img.shields.io/badge/license-per%20project-blue?style=flat-square)](#license)
+[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue?style=flat-square)](#license)
 <br>
 [![rsync compatible](https://img.shields.io/badge/xs-rsync%20compatible-e67e22?style=flat-square)](xs/)
 [![GNU tar compatible](https://img.shields.io/badge/xct-GNU%20tar%20compatible-e67e22?style=flat-square)](xc/)
@@ -234,13 +234,13 @@ Every epic, user story and acceptance criterion is in [plan.md](plan.md).
 
 ## License
 
-Each project keeps its license until the suite settles on one ([plan.md](plan.md), MONO-5):
+xcalibur is dual-licensed under either of
 
-| Project | License |
-|---|---|
-| xc, xdis, xs-rs | MIT |
-| xv | MIT OR Apache-2.0 |
-| xxplorer | Apache-2.0 |
-| xs (C++), xtop, xxtract, xxbackup | Not yet stated |
+- [MIT License](LICENSE-MIT)
+- [Apache License, Version 2.0](LICENSE-APACHE)
 
-Bundled third-party code keeps its own license; see each project's `third_party/` folder.
+at your option. Unless you state otherwise, any contribution you submit for inclusion in xcalibur
+is dual-licensed as above, without additional terms or conditions.
+
+Bundled third-party code keeps its own license: see `xs/third_party/`, `xs/rs/vendor/` and each
+project's `third_party/` folder, and the libarchive test fixtures in `xc/crates/xc-cli/tests/fixtures/`.

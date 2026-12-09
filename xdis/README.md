@@ -6,7 +6,7 @@
 
 **Distributed, resumable batch runs across your own machines, over plain ssh.**
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-DC143C?style=flat-square)](LICENSE)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-DC143C?style=flat-square)](../LICENSE-MIT)
 [![Rust](https://img.shields.io/badge/rust-stable%20·%202021-DC143C?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org)
 [![Platforms](https://img.shields.io/badge/platforms-Linux%20·%20macOS-2b2d33?style=flat-square&logo=linux&logoColor=white)](#requirements)
 [![Transport](https://img.shields.io/badge/transport-ssh%20%2B%20xs--rs-2b2d33?style=flat-square&logo=gnubash&logoColor=white)](#how-bytes-move)
@@ -270,4 +270,4 @@ written. Planned next:
 
 ## License
 
-[MIT](LICENSE)
+[MIT](../LICENSE-MIT) or [Apache-2.0](../LICENSE-APACHE), at your option, like the rest of the xcalibur suite.

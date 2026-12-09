@@ -13,7 +13,7 @@ Ships with **`xct`**, a Rust port of the GNU tar command line.
 [![MSRV 1.85](https://img.shields.io/badge/MSRV-1.85-b7410e?logo=rust&logoColor=white)](Cargo.toml)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-555?logo=linux&logoColor=white)](docs/install.md)
 [![Version](https://img.shields.io/badge/version-0.1.0-DC143C)](Cargo.toml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](../LICENSE-MIT)
 <br>
 [![Formats](https://img.shields.io/badge/formats-tar%20%C2%B7%20zip%20%C2%B7%207z%20%C2%B7%20rar-2ea44f)](docs/formats.md)
 [![Codecs](https://img.shields.io/badge/codecs-gzip%20%C2%B7%20bzip2%20%C2%B7%20xz%20%C2%B7%20zstd-8A2BE2)](docs/formats.md)
@@ -516,7 +516,7 @@ bench/            progress and streaming benchmarks
 
 ## License
 
-xc is released under the [MIT License](LICENSE). The test fixtures include files from libarchive under
+xc is dual-licensed under [MIT](../LICENSE-MIT) or [Apache-2.0](../LICENSE-APACHE), at your option, like the rest of the xcalibur suite. The test fixtures include files from libarchive under
 [its own license](crates/xc-cli/tests/fixtures/libarchive-COPYING).
 
 <div align="center">

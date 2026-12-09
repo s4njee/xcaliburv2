@@ -347,6 +347,6 @@ one machine.
 
 ## License
 
-xv's source is dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your
+xv's source is dual-licensed under [MIT](../LICENSE-MIT) or [Apache-2.0](../LICENSE-APACHE), at your
 option, like Streetlight. Builds that link the x264 software encoder are distributed under
 GPL-2.0-or-later.
