@@ -12,6 +12,11 @@ concurrency:
   group: app-helper-platform-${{ github.ref }}
   cancel-in-progress: true
 
+defaults:
+  run:
+    # xs's sources live in xs/ in the xcalibur monorepo (plan.md, MONO-4).
+    working-directory: xs
+
 jobs:
   linux-arm64:
     name: Linux ARM64 static helper

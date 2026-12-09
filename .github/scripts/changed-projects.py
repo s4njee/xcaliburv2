@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""Pick the projects CI must check for a range of commits (xcalibur plan.md, MONO-4).
+
+A project is checked when a file in its folder changed, or when it depends (through a
+path dependency, directly or not) on a crate in a project that changed. A change to a
+workspace-wide file checks everything. Prints a JSON list of matrix entries.
+
+Usage: changed-projects.py BASE_SHA [HEAD_SHA]   (an empty or all-zero BASE checks everything)
+"""
+import json
+import os
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+
+# Per-project CI settings. `deny` makes clippy warnings fail the job, as each project's own CI
+# did before the monorepo; projects that had no CI start with warnings allowed. `fmt` checks
+# formatting; xdis and xs-rs were never rustfmt-clean, and reformatting them would conflict with
+# their open branches (docs/migration.md), so they are checked once those land.
+PROJECTS = {
+    "xc": {"run": "-p xc-cli --bin xc", "deny": True, "fmt": True, "apt": "archive"},
+    "xdis": {"run": "-p xdis --bin xdis", "deny": False, "fmt": False, "apt": "base"},
+    "xs": {"run": "-p xs-rs --bin xs-rs", "deny": False, "fmt": False, "apt": "base"},
+    "xtop": {"run": "-p xtop", "deny": False, "fmt": True, "apt": "base"},
+    # xv is left out until its Streetlight API (probe, client_fingerprint) is on Streetlight's
+    # master: it builds only against a local checkout today (xcalibur plan.md, MONO-12).
+    # "xv": {"run": "-p xv --bin xv", "deny": True, "fmt": True, "apt": "base"},
+    "xxplorer": {"run": None, "deny": False, "fmt": True, "apt": "gui"},
+    "xxtract": {"run": None, "deny": True, "fmt": True, "apt": "gui"},
+}
+# Files whose change can affect every project.
+WORKSPACE_FILES = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".github/")
+# Crates kept out of CI's default build (heavy or throwaway), matching the workspace's default-members.
+SKIP_CRATES = {"xs-helper", "xx-spikes", "xsv5"}
+
+
+def members():
+    ws = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]
+    out = {}
+    for m in ws["members"]:
+        t = tomllib.loads((ROOT / m / "Cargo.toml").read_text())
+        out[m] = t
+    return ws, out
+
+
+def path_deps(manifest_dir, t, ws_deps):
+    found = set()
+    tables = [t.get(k, {}) for k in ("dependencies", "dev-dependencies", "build-dependencies")]
+    for body in t.get("target", {}).values():
+        tables += [body.get(k, {}) for k in ("dependencies", "dev-dependencies", "build-dependencies")]
+    for table in tables:
+        for key, v in table.items():
+            if isinstance(v, dict) and v.get("workspace"):
+                w = ws_deps.get(key, {})
+                if isinstance(w, dict) and "path" in w:
+                    found.add(os.path.normpath(w["path"]))
+            elif isinstance(v, dict) and "path" in v:
+                found.add(os.path.normpath(os.path.join(manifest_dir, v["path"])))
+    return found
+
+
+def main():
+    base = sys.argv[1] if len(sys.argv) > 1 else ""
+    head = sys.argv[2] if len(sys.argv) > 2 else "HEAD"
+    ws, mem = members()
+    project_of = {m: m.split("/")[0] for m in mem}
+    everything = not base or set(base) == {"0"}
+    changed = set()
+    if not everything:
+        diff = subprocess.run(["git", "diff", "--name-only", base, head], cwd=ROOT,
+                              capture_output=True, text=True)
+        if diff.returncode != 0:
+            everything = True
+        else:
+            for f in diff.stdout.split():
+                if f.startswith(WORKSPACE_FILES):
+                    everything = True
+                top = f.split("/")[0]
+                if top in PROJECTS:
+                    changed.add(top)
+    if everything:
+        changed = set(PROJECTS)
+    # Close over path dependencies: a project that depends on a changed project is checked too.
+    deps = {}
+    for m, t in mem.items():
+        deps.setdefault(project_of[m], set()).update(
+            project_of[d] for d in path_deps(m, t, ws.get("dependencies", {})) if d in project_of)
+    grew = True
+    while grew:
+        grew = False
+        for p, ds in deps.items():
+            if p in PROJECTS and p not in changed and ds & changed:
+                changed.add(p)
+                grew = True
+    matrix = []
+    for p in sorted(changed):
+        crates = sorted(t["package"]["name"] for m, t in mem.items()
+                        if project_of[m] == p and t["package"]["name"] not in SKIP_CRATES)
+        matrix.append({"project": p, "packages": " ".join(f"-p {c}" for c in crates), **PROJECTS[p]})
+    print(json.dumps(matrix))
+
+
+if __name__ == "__main__":
+    main()

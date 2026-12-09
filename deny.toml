@@ -1,0 +1,58 @@
+# cargo-deny: advisories, licenses, bans and sources (plan §8.2, M0).
+[graph]
+all-features = false
+
+[advisories]
+version = 2
+yanked = "deny"
+# Vulnerabilities always fail. "Unmaintained" notices only fail for our direct dependencies:
+# the ones in GPUI's tree (zbus, rustybuzz, ttf-parser, paste) are upstream's to replace.
+unmaintained = "workspace"
+# Each ignore names the plan story that removes it (xcalibur plan.md).
+ignore = [
+    # chrono is unmaintained, pulled in by GPUI; no replacement until gpui-pre drops it.
+    { id = "RUSTSEC-2026-0543", reason = "chrono via gpui-pre; no upstream fix (MONO-12)" },
+    # curve25519-dalek 4 via spake2 via Streetlight (xv); the fix is curve25519-dalek 5.1.
+    { id = "RUSTSEC-2026-0620", reason = "via streetlight-proto's spake2; upgrade in Streetlight (MONO-12)" },
+    # serde_json is held at 1.0.151 by mkit's exact pin; fixed in 1.0.157 (MONO-13).
+    { id = "RUSTSEC-2026-0649", reason = "serde_json pinned =1.0.151 by mkit (MONO-13)" },
+    { id = "RUSTSEC-2026-0650", reason = "serde_json pinned =1.0.151 by mkit (MONO-13)" },
+    { id = "RUSTSEC-2026-0659", reason = "serde_json pinned =1.0.151 by mkit (MONO-13)" },
+]
+
+[licenses]
+version = 2
+confidence-threshold = 0.9
+# Permissive licenses plus the MPL/Unicode/bzip2 ones that GPUI's tree uses.
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "MIT",
+    "MIT-0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "0BSD",
+    "BSL-1.0",
+    "CC0-1.0",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "bzip2-1.0.6",
+    "Unlicense",
+    # Permissive. WTFPL: a Streetlight dependency (xv). CDLA-Permissive-2.0: the Mozilla CA bundle
+    # (webpki-roots, rustls-platform-verifier) under xs-helper's iroh.
+    "WTFPL",
+    "CDLA-Permissive-2.0",
+]
+private = { ignore = true }
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-git = ["https://github.com/s4njee/mkit", "https://github.com/s4njee/streetlight"]

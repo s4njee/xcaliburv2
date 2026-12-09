@@ -1,0 +1,97 @@
+name: CI
+
+# One workflow for every Rust project in the workspace (plan.md, MONO-4). The `changes` job picks
+# the projects a push or pull request touches, plus every project that depends on them through a
+# path dependency; a change to a workspace-wide file (Cargo.toml, Cargo.lock, rust-toolchain.toml,
+# .github/) checks all of them. xs's C++ engine has its own workflows (xs-*.yml).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.pick.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - id: pick
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          matrix=$(python3 .github/scripts/changed-projects.py "${BASE:-}" "$HEAD_SHA")
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "Projects to check: $(echo "$matrix" | python3 -c 'import json,sys; print(", ".join(e["project"] for e in json.load(sys.stdin)) or "none")')" >> "$GITHUB_STEP_SUMMARY"
+
+  rust:
+    needs: changes
+    if: needs.changes.outputs.matrix != '[]'
+    name: ${{ matrix.project }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.changes.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: System packages
+        env:
+          SET: ${{ matrix.apt }}
+        run: |
+          pkgs="pkg-config libssl-dev libsqlite3-dev"
+          case "$SET" in
+            archive) pkgs="$pkgs libarchive-dev libarchive-tools tar gzip bzip2 xz-utils zstd ncompress lzip lzop 7zip python3 groff-base" ;;
+            gui) pkgs="$pkgs libarchive-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev" ;;
+          esac
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends $pkgs
+      - name: Toolchain
+        # rust-toolchain.toml pins the version and its components; rustup installs them.
+        run: rustup toolchain install && rustc --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.project }}
+      - name: Format
+        if: matrix.fmt
+        run: cargo fmt ${{ matrix.packages }} --check
+      - name: Clippy
+        run: |
+          if [ "${{ matrix.deny }}" = "true" ]; then
+            cargo clippy --locked ${{ matrix.packages }} --all-targets -- -D warnings
+          else
+            cargo clippy --locked ${{ matrix.packages }} --all-targets
+          fi
+      - name: Build
+        run: cargo build --locked ${{ matrix.packages }} --all-targets
+      - name: Test
+        run: cargo test --locked ${{ matrix.packages }}
+      - name: Smoke test
+        if: matrix.run
+        run: cargo run --locked ${{ matrix.run }} -- --version
+
+  # Every crate's license and every dependency's source, for the whole workspace (was xxplorer's).
+  deny:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: ./Cargo.toml
+          arguments: --workspace

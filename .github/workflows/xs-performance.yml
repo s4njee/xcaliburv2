@@ -4,22 +4,22 @@ on:
   push:
     branches: [main]
     paths:
-      - 'src/**'
-      - 'cmake/**'
-      - 'CMakeLists.txt'
-      - 'benchmarks/ci*'
-      - 'benchmarks/measure.py'
-      - 'tests/fakessh.sh'
-      - '.github/workflows/performance.yml'
+      - 'xs/src/**'
+      - 'xs/cmake/**'
+      - 'xs/CMakeLists.txt'
+      - 'xs/benchmarks/ci*'
+      - 'xs/benchmarks/measure.py'
+      - 'xs/tests/fakessh.sh'
+      - '.github/workflows/xs-performance.yml'
   pull_request:
     paths:
-      - 'src/**'
-      - 'cmake/**'
-      - 'CMakeLists.txt'
-      - 'benchmarks/ci*'
-      - 'benchmarks/measure.py'
-      - 'tests/fakessh.sh'
-      - '.github/workflows/performance.yml'
+      - 'xs/src/**'
+      - 'xs/cmake/**'
+      - 'xs/CMakeLists.txt'
+      - 'xs/benchmarks/ci*'
+      - 'xs/benchmarks/measure.py'
+      - 'xs/tests/fakessh.sh'
+      - '.github/workflows/xs-performance.yml'
   workflow_dispatch:
 
 permissions:
@@ -28,6 +28,11 @@ permissions:
 concurrency:
   group: performance-${{ github.ref }}
   cancel-in-progress: true
+
+defaults:
+  run:
+    # xs's sources live in xs/ in the xcalibur monorepo (plan.md, MONO-4).
+    working-directory: xs
 
 jobs:
   ratios:
@@ -69,7 +74,10 @@ jobs:
           policy = json.load(open('benchmarks/ci-policy.json'))
           source = pathlib.Path(os.environ['RUNNER_TEMP']) / 'xs-reference-source'
           source.mkdir()
-          archive = subprocess.check_output(['git', 'archive', policy['reference']])
+          # The reference commit is in xsyncv4's history, which xcalibur does not carry: fetch it from there.
+          subprocess.run(['git', 'fetch', '--depth=1', policy.get('reference_repository', 'https://github.com/s4njee/xsyncv4'),
+                          policy['reference']], check=True)
+          archive = subprocess.check_output(['git', 'archive', 'FETCH_HEAD'])
           with tarfile.open(fileobj=io.BytesIO(archive)) as tree:
               tree.extractall(source, filter='data')
           subprocess.run(['cmake', '-S', str(source), '-B', 'build-reference', '-G', 'Ninja',
@@ -90,6 +98,6 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: performance-${{ matrix.os }}-${{ github.run_id }}
-          path: benchmarks/ci-results/
+          path: xs/benchmarks/ci-results/
           if-no-files-found: ignore
           retention-days: 30

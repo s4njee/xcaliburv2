@@ -23,8 +23,13 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  BRANCH: experimental
-  TAG: nightly
+  BRANCH: main
+  TAG: xs-nightly
+
+defaults:
+  run:
+    # xs's sources live in xs/ in the xcalibur monorepo (plan.md, MONO-4).
+    working-directory: xs
 
 jobs:
   decide:
@@ -38,7 +43,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           FORCE: ${{ inputs.force }}
         run: |
-          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$BRANCH" --jq .sha)
+          # The newest commit on $BRANCH that touched xs/: other projects' commits do not rebuild xs.
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits?sha=$BRANCH&path=xs&per_page=1" --jq '.[0].sha')
           built=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json targetCommitish --jq .targetCommitish 2>/dev/null || true)
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           if [ "$sha" = "$built" ] && [ "$FORCE" != true ]; then
@@ -73,7 +79,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: xs-linux-${{ matrix.arch }}
-          path: dist/xs-linux-${{ matrix.arch }}
+          path: xs/dist/xs-linux-${{ matrix.arch }}
           if-no-files-found: error
 
   macos:
@@ -105,7 +111,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: xs-darwin-universal
-          path: dist/xs-darwin-universal
+          path: xs/dist/xs-darwin-universal
           if-no-files-found: error
 
   publish:
@@ -116,7 +122,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: dist
+          path: xs/dist
           merge-multiple: true
       - name: Replace the nightly prerelease
         env:
@@ -127,7 +133,7 @@ jobs:
           chmod 755 xs-*
           sha256sum xs-* > SHA256SUMS
           cat SHA256SUMS
-          notes="The release set of \`$BRANCH\` at ${SHA:0:12}, built $(date -u '+%Y-%m-%d %H:%M UTC'), where the lab's accepted engineering changes merge. Not a release: every binary passed its platform's smoke tests, nothing more."
+          notes="The release set of \`$BRANCH\` at ${SHA:0:12}, built $(date -u '+%Y-%m-%d %H:%M UTC'), Not a release: every binary passed its platform's smoke tests, nothing more."
           gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes 2>/dev/null || true
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease --target "$SHA" \
-            --title "Nightly: $BRANCH ${SHA:0:12}" --notes "$notes" xs-* SHA256SUMS
+            --title "xs nightly: $BRANCH ${SHA:0:12}" --notes "$notes" xs-* SHA256SUMS
