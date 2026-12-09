@@ -1,1 +1,0 @@
-{"state": "failed", "detail": "RuntimeError: freya: no manifest for corpus large-four to check copies against", "utc": "2026-10-17T12:42:15.205+00:00", "pid": 54507, "samples_done": 0, "samples_planned": 96}

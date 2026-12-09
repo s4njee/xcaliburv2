@@ -1,1 +1,0 @@
-{"state": "failed", "detail": "RuntimeError: freya: no manifest for corpus real-congress to check copies against", "utc": "2026-10-16T19:36:57.836+00:00", "pid": 390787, "samples_done": 0, "samples_planned": 128}

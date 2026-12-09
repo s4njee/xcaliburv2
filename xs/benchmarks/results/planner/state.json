@@ -1,8 +1,0 @@
-{
- "lastRun": 1792365028188,
- "lastWindow": "/Users/sanjee/projects/xsyncv4/benchmarks/results/planner/20261018T2310Z",
- "lastSummary": "Neither runner has room for new work this window, so the plan adds no experiments. The mac runner's MA7 psample pull run has 7.0 hours left, which is more than the 6-hour window. neo-ssd has 2.5 hours left on LC2 plus 10.2 hours of queued work (LC6, LC3, LC4), so its existing tree work fills the window and well beyond.",
- "error": null,
- "accepted": 0,
- "rejected": 0
-}

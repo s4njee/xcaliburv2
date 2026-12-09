@@ -1,1 +1,0 @@
-cleanup on freya: freya: `sudo -n /usr/local/sbin/xsbench-helper governor restore` exited 255: ssh: Could not resolve hostname freya.local: Name or service not known
