@@ -40,6 +40,12 @@ ssh 192.168.2.1 '~/.local/bin/xs-rs --version'
 
 The second check must print the same commit as `xs-rs --version` here.
 
+xdis compares the first line of `xs-rs --version` on every host: the protocol number and the git
+stamp. Built in the xcalibur monorepo, the stamp is the newest commit that touched `xs/rs/`, with
+`-dirty` when that folder has uncommitted changes, so commits to other projects do not change it
+(xcalibur plan.md, MONO-10). A build from the older xsyncv4 repository stamps xsyncv4's commit
+instead (such as `f8759509` for the same sources), so install every host from the same place.
+
 Expect the mismatch check (E8) to flag this worker. Homebrew's libavif and libaom on arm64 are
 different builds from CachyOS's, so the calibration hashes will differ. That makes the Mac a good
 test of the confirmation prompt, but it should not be accepted for a production run without

@@ -252,7 +252,12 @@ impl Sending<'_> {
 
     /// The first error ends the transfer with a fatal message to the receiver.
     fn fail(&self, error: &io::Error) {
-        if stopped_writer(error) {
+        // A data stream (`--direct`'s TCP connections, a transport's pipes) breaks with a reset
+        // or a broken pipe when the receiver stops; like the control stream's stopped writer, it
+        // is held until the receiver has had its say (xcalibur plan.md, MONO-11).
+        let peer_gone =
+            matches!(error.kind(), io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted | io::ErrorKind::BrokenPipe);
+        if stopped_writer(error) || peer_gone {
             self.held.lock().unwrap().get_or_insert_with(|| error.to_string());
         } else {
             let mut failed = self.failed.lock().unwrap();

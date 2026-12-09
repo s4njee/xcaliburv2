@@ -165,6 +165,9 @@ fn a_source_read_error_skips_deletion_unless_ignore_errors() {
     }
     for (label, client, server, way) in directions() {
         let root = temp_root("ioerr");
+        // Removes the fixture even when an assertion fails: a leftover mode-0 directory cannot
+        // be removed by later clean-ups (xcalibur plan.md, MONO-11).
+        let _cleanup = LockedFixture(root.clone());
         let (src, dst) = delete_fixture(&root);
         write(&src.join("locked/secret"), "s", T);
         fs::set_permissions(src.join("locked"), fs::Permissions::from_mode(0o000)).unwrap();
@@ -175,8 +178,19 @@ fn a_source_read_error_skips_deletion_unless_ignore_errors() {
         let output = transfer(&client, &server, way, &["-a", "--delete", "--ignore-errors"], &src, &dst);
         assert_eq!(output.status.code(), Some(23), "{label}: {}", stderr(&output));
         assert!(!dst.join("extra.txt").exists(), "{label}: --ignore-errors deletes anyway");
-        fs::set_permissions(src.join("locked"), fs::Permissions::from_mode(0o755)).unwrap();
-        let _ = fs::remove_dir_all(&root);
+    }
+}
+
+/// A fixture holding an unreadable `locked` directory, on either side: made readable again
+/// and removed when dropped.
+struct LockedFixture(PathBuf);
+
+impl Drop for LockedFixture {
+    fn drop(&mut self) {
+        for side in ["src", "dst"] {
+            let _ = fs::set_permissions(self.0.join(side).join("locked"), fs::Permissions::from_mode(0o755));
+        }
+        let _ = fs::remove_dir_all(&self.0);
     }
 }
 

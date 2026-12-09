@@ -354,14 +354,16 @@ fn the_rust_server_refuses_a_hostile_file_name() {
 #[test]
 fn the_rust_client_reports_a_servers_refusal() {
     // A tiny peer that answers the HELLO with a fatal version message.
+    let script = fake_server_script();
     let child = Command::new(xs_rs())
         .args(["-a", "src/", "fake:dst/"])
-        .env("XSYNC_RSH", fake_server_script())
+        .env("XSYNC_RSH", &script)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     let output = child.wait_with_output().unwrap();
+    let _ = fs::remove_dir_all(Path::new(&script).parent().unwrap());
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("protocol version mismatch"));
 }

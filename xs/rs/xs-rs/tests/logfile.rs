@@ -90,6 +90,10 @@ fn the_log_reads_as_rsyncs_in_every_direction() {
         // it: always when this side deletes (a pull), with -v or -i otherwise.
         fs::remove_file(root.join("log")).unwrap();
         fs::write(root.join("dst/extra"), b"x").unwrap();
+        // Writing `extra` moved dst/'s mtime to now; put it back, or a run that crosses a second
+        // boundary also logs dst/'s time change (`.d..t...... ./`) (xcalibur plan.md, MONO-11).
+        let src_time = fs::metadata(root.join("src")).unwrap().modified().unwrap();
+        fs::File::open(root.join("dst")).unwrap().set_modified(src_time).unwrap();
         let output = sync(&root, way, &["-a", "--delete"]);
         assert!(output.status.success(), "{way:?}: {}", String::from_utf8_lossy(&output.stderr));
         let mut expected = vec![first, "sent N bytes  received N bytes  total size 12"];
