@@ -1,0 +1,742 @@
+# xcalibur — plan
+
+xcalibur is a suite of system utilities in the spirit of coreutils: many small, sharp programs that
+build to separate binaries, share one set of engines, and behave the same way. Each keeps a familiar
+command line (rsync's, tar's, `fd -x`'s) in front of a new engine that is parallel, safe by default
+and honest about its progress.
+
+> **For agents.** This file is the single source of truth for the suite: what belongs in it, how the
+> repository is organized, the conventions every tool follows, and the order of work. Each project
+> keeps its own `plan.md` for its internals; this file links to them and never repeats them. Work
+> the milestone marked current in §8. Stories use the form *As a user, I want …, so that …*,
+> followed by acceptance criteria (AC). Sizes: **S** (days), **M** (a few weeks), **L** (a month or
+> more). Priorities: **P0** (blocks other work), **P1** (next), **P2** (after that), **P3** (someday).
+
+---
+
+## 0. Map
+
+| What | Where |
+|---|---|
+| This plan | `plan.md` |
+| Front page | `README.md` |
+| Suite logo | `assets/xcalibur-logo-light.png`, `assets/xcalibur-logo-dark.png`, source `assets/xcalibur-logo.jpg` |
+| xs (rsync work-alike) | `xsyncv4/` — `README.md`, `backlog*.md`, `plan-xdo.md`, `plan-sftp.md` |
+| xc, xct (archiver, GNU tar port) | `xc/` — `plan.md`, `plan-library.md`, `backlog*.md` (`backlog-xs.md`: what xs needs from xc) |
+| xdis, xd (distributed batch runner) | `xdo/` — `plan.md`, `backlog-parallel.md`, `backlog-ffmpeg.md`, `plan-windows.md` |
+| xv (remote desktop) | `xv/` — `plan.md`, `backlog*.md` |
+| xtop (resource monitor) | `xtop/` — `plan.md`, `backlog.md` |
+| xxplorer (file manager) | `xxplorer/` — `plan.md`, `plan-ncdu.md` (xxdu), `plan-extract.md`, `plan-imager.md`, `docs/` |
+| xxtract (archive manager) | `xxtract/` — `plan.md` |
+| xxbackup (backup system) | `xxbackup/` — `plan.md`, `design/` |
+| Pre-monorepo repositories, with full history, branches and worktrees | `~/Projects/.pre-xcalibur/<name>` on the owner's machine (§3.2) |
+
+---
+
+## 1. What xcalibur is
+
+### 1.1 Principles
+
+1. **A familiar front, a new engine.** Where a classic tool exists, accept its command line: `xs`
+   takes rsync's options, `xct` takes GNU tar's, `xd` takes `fd -x`'s. Unsupported options fall back
+   to the real tool or fail clearly; they are never silently ignored.
+2. **Safe by default.** Nothing is half-written under its real name. Extraction stays inside its
+   destination. Destructive operations are undoable (trash) or confirmed. Device writes refuse
+   system disks.
+3. **Honest progress.** Progress counts real payload bytes, never reaches 100% early, and is
+   available as a live display or as machine-readable JSON.
+4. **Engines are libraries.** Every engine is a headless, tested library crate. Command-line tools
+   and desktop apps are thin layers over it. No engine depends on a UI.
+5. **Your machines, plain ssh.** Multi-machine features reach other hosts over ssh with no daemon,
+   no open port and no cloud account. Peer-to-peer (iroh) is an option, never a requirement.
+6. **Linux first, macOS second.** Linux x86-64 is the reference platform. macOS is supported where
+   a project already supports it (xs, xdis, xv, xtop). Windows is per-project and optional.
+
+### 1.2 Non-goals
+
+- Replacing every coreutil. A tool joins the suite only if it brings a real engine advantage
+  (parallelism, safety, multi-machine, a live view), not a renamed `ls`.
+- A plugin system. Tools compose through the command line and the JSON event stream (§5.2).
+- A hosted service. Nothing in the suite requires a server the owner does not run.
+
+---
+
+## 2. Naming
+
+### 2.1 Rules
+
+| Prefix | Means | Examples |
+|---|---|---|
+| `x` + 1–4 letters | A command-line or terminal tool | `xs`, `xc`, `xct`, `xd`, `xt`, `xq`, `xdu`, `xtop` |
+| `xx` + word | A desktop (GPUI) app | `xxplorer`, `xxtract`, `xxbackup`, `xxdu` |
+| `x-` + word | A shared library crate, never a binary | `x-term`, `x-hosts`, `x-time` |
+| `<tool>-core`, `<tool>-<part>` | An engine crate owned by one tool | `xc-core`, `xs-wire`, `xdis-ledger`, `xx-du` |
+
+A new name is checked against the Arch and Debian package indexes and Homebrew before it is used.
+A name that collides with a binary installed by default on a major distribution is rejected.
+
+### 2.2 Decisions and open renames
+
+| Today | Decision | Why | Story |
+|---|---|---|---|
+| Folder `xdo`, binary `xdis`, helper `xd` | Folder becomes `xdis/`. The name `xdo` is retired. | Arch ships `extra/xdo` (an X11 window tool). One name per project. | MONO-6 |
+| Folder `xsyncv4`, binaries `xs` (C++) and `xs-rs` (Rust) | Folder becomes `xs/`. The Rust port becomes the only `xs`. | The C++ `xs` is deprecated; the version suffix leaks into paths. | MONO-6, MONO-7 |
+| GitHub repo `xc` / product name "xcompress" | Keep `xc` as the binary and folder; "xcompress" survives only as the long name. | — | — |
+| `xv` | Keep. | The 1990s XV image viewer is obscure and not packaged by default. | — |
+| Proposed `xw` (watch) | Not a separate binary: it is part of `xt` (§6, E4). | Owner's decision, 2026-12-09. | — |
+| Proposed `xget`, `xdd` | Not separate binaries: they are part of `xs` (§6, E3). | Owner's decision, 2026-12-09. | — |
+
+---
+
+## 3. Repository
+
+### 3.1 Today (2026-12-09)
+
+Each project was imported as a **snapshot of its working tree**, uncommitted work included, one
+commit per project. Every project folder is still its own build: its own Cargo workspace (or CMake
+project for the C++ `xs`), its own `rust-toolchain.toml` and `target/`.
+
+```
+xcalibur/
+  assets/      suite logo
+  plan.md      this file
+  README.md
+  xsyncv4/     xs: C++ engine (deprecated) and the docs, benchmarks and site.
+               The Rust port (rs/) is NOT here yet; it lives on xsyncv4's origin/main (MONO-1).
+  xc/          xc, xct, xc-core
+  xdo/         xdis, xd and the xdis-* crates
+  xv/          xv and its crates
+  xtop/        xtop
+  xxplorer/    xxplorer and its 15 headless xx-* crates
+  xxtract/     xxtract
+  xxbackup/    plan and design only
+```
+
+On the owner's machine, `~/Projects/<name>` is a symlink to `~/Projects/xcalibur/<name>`, so every
+absolute path in the per-project plans keeps working, and sibling paths such as `../xc` resolve the
+same from either side.
+
+### 3.2 What the snapshot left behind
+
+The originals were moved, not deleted, to `~/Projects/.pre-xcalibur/<name>`. Their git worktrees
+were repaired to point at the new location. They hold:
+
+- **All history.** The snapshot commits carry no history. The public histories of xc, xdis, xv and
+  xsyncv4 also remain on GitHub (`s4njee/xc`, `s4njee/xdis`, `s4njee/xv`, `s4njee/xsyncv4`).
+  xxplorer's history is in the private `s4njee/xxplorer`.
+- **Unmerged branches and their worktrees**, among them xsyncv4's `rs/p2 → rs/ssh-cipher →
+  rs/ssh-transport → rs/require-pq` stack, `rs/usb-progress`, `xdo/v1`, `features/f1-zfs-journal`,
+  `mount/serve-fs` and the `codex/*` branches; xc's `seekable-tar-zst` (the snapshot is of this
+  branch); xxplorer's `codex/windows-port`.
+- **One untracked file too large for GitHub:**
+  `xsyncv4/benchmarks/results/lab/E3g-output/20261014T220728Z-E3g-output/samples.jsonl` (142 MB).
+
+MONO-9 decides, branch by branch, what is ported and when `.pre-xcalibur` can be archived.
+
+### 3.3 Target layout
+
+```
+xcalibur/
+  Cargo.toml            one workspace, one Cargo.lock, one target/
+  rust-toolchain.toml   one pinned toolchain; each crate keeps its own rust-version (MSRV)
+  crates/
+    engine/   xc-core, xs-wire, xs-engine, xdis-ledger, xdis-proto, xdis-transport, xdis-jobs,
+              xdis-media, xdis-zip, xx-du, xx-search, xx-ops, xx-image, xx-watch, xx-thumb,
+              xx-meta, xx-archive, xx-convert, xx-gallery, xx-preview, xx-desktop, xx-sys …
+    common/   x-term, x-hosts, x-time, x-config
+    cli/      xs, xc (xc + xct), xdis (xdis + xd), xv, xtop, xt, xdu, xq, xsend, xon, xsum, xrm
+    gui/      blackbird (theme, client-side decorations, shared widgets), xxplorer, xxtract,
+              xxbackup, xxdu
+  legacy/xs-cpp/        the C++ xs until MONO-7 retires it
+  docs/  man/  completions/
+```
+
+**Dependency rule.** `engine/` depends only on `engine/` and `common/`. `common/` depends on
+nothing in the suite. `cli/` may not depend on GPUI or mkit. Only `gui/` depends on GPUI and mkit.
+CI enforces this with `cargo deny` bans or a small check of `cargo metadata`.
+
+---
+
+## 4. The suite at a glance
+
+### 4.1 Tools that exist
+
+| Tool | Folder | Works like | Language | State |
+|---|---|---|---|---|
+| `xs` | `xsyncv4/` | rsync | C++20 (deprecated); Rust port `xs-rs` on xsyncv4 `main` | 231/231 rsync parity scenarios; in daily use |
+| `xc` | `xc/` | tar + zip + 7z + unrar, one command | Rust | 0.1.0, 333 tests |
+| `xct` | `xc/` | GNU tar 1.35 | Rust | preview, tested against GNU tar |
+| `xdis` | `xdo/` | GNU parallel across machines | Rust | in production (28,858-archive AVIF conversion) |
+| `xd` | `xdo/` | `fd -x`, distributed | Rust | working |
+| `xv` | `xv/` | remote desktop (Parsec, RustDesk) | Rust | early development |
+| `xtop` | `xtop/` | btop | Rust | M1–M3 done |
+| `xxplorer` | `xxplorer/` | Dolphin with a Finder look | Rust, GPUI | M6 current |
+| `xxtract` | `xxtract/` | Ark, 7-Zip, WinRAR | Rust, GPUI | M4 (desktop and polish) |
+| `xxbackup` | `xxbackup/` | restic, borg | Rust, GPUI | plan and design |
+
+### 4.2 Tools this plan adds
+
+| Tool | Works like | Epic | Priority |
+|---|---|---|---|
+| `xt` | `at`, `sleep`, `timeout`, `watch`, `entr` and a stopwatch | E4 | P1 |
+| `xdu` | ncdu | E5 | P1 |
+| `xs https://…` | aria2, wget (was `xget`) | E3 | P1 |
+| `xs --write-devices` | dd, Etcher (was `xdd`) | E3 | P1 |
+| `xq` | pueue, a job queue | E6.1 | P2 (first multi-machine tool) |
+| `xsend`, `xrecv` | LocalSend, magic-wormhole | E6.2 | P2 (second) |
+| `xon` | pssh, pdsh | E6.3 | P2 |
+| `xsum` | b3sum, hashdeep, tree comparison | E6.4 | P2 |
+| `xtop --host` | btop on another machine | E6.5 | P2 |
+| `xrm` | trash-cli | E7 | P3 |
+| `xxdu` | Filelight, WinDirStat | E8 | per `xxplorer/plan-ncdu.md` |
+
+---
+
+## 5. The suite contract
+
+These rules are what make separate binaries feel like one suite. Every tool meets them before it
+reaches 1.0. They are implemented once, in `common/`, and adopted by each tool (E2).
+
+### 5.1 Command line
+
+- `--help` is short and grouped; `man <tool>` is complete. Help text follows one template.
+- `--version` prints `<tool> <semver> (<git short sha>[, protocol N])`, as xs-rs does today.
+- `-q`/`--quiet`, `-v`/`--verbose`, `-n`/`--dry-run` mean the same thing everywhere.
+- `--` ends options. Filenames are bytes, never assumed UTF-8.
+- Shell completions for bash, zsh and fish ship with every tool, generated from the same clap
+  definitions as `--help`.
+
+### 5.2 Progress and events
+
+- `--progress=auto|always|never|json`. `auto` draws a live display on a TTY and nothing otherwise.
+- `json` writes NDJSON events to stderr (stdout when `--progress=json` is the only output) using one
+  schema shared by the whole suite: `start`, `item`, `progress`, `warning`, `error`, `question`,
+  `done`, each with `tool`, `version`, `ts`, and a stable `job` id. xs's and xc's existing JSON
+  events are the two inputs to this schema.
+- The live display uses one look: crimson (`#DC143C`) bar while running, green when done, the same
+  rate and ETA formatting, and the same narrow-terminal fallbacks.
+- `NO_COLOR` and `--color=auto|always|never` are respected everywhere.
+
+### 5.3 Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Success |
+| 1 | Completed with some items failed (details in the error events) |
+| 2 | Usage error |
+| 3 | Refused for safety (would overwrite, outside destination, system disk) |
+| 20 | Interrupted by a signal; temporary files removed |
+| 64–78 | sysexits.h meanings where they apply |
+
+Tools with an established compatible front (`xs`, `xct`) keep their classic tool's exit codes in
+compatible mode and document the mapping.
+
+### 5.4 Configuration
+
+- One directory: `$XDG_CONFIG_HOME/xcalibur/` (`~/.config/xcalibur/`). State goes to
+  `$XDG_STATE_HOME/xcalibur/<tool>/`, caches to `$XDG_CACHE_HOME/xcalibur/<tool>/`.
+- `hosts.toml` is the one list of the owner's machines, with groups, ssh options, slots and roles.
+  xdis, xs, xv, xq, xon, xsend and xtop all read it (E1, `x-hosts`).
+- Each tool's own settings live in `<tool>.toml` beside it. Environment variables are named
+  `XCAL_<TOOL>_<SETTING>`; existing ones (`XS_XC`, `XS_XCT`) keep working.
+
+---
+
+## 6. Epics and stories
+
+### E0 — Monorepo foundation · P0 · L
+
+**Goal.** One repository that builds every tool with one command, with nothing fetched from a
+sibling checkout.
+
+**MONO-1 — Bring the Rust xs into xcalibur.** S
+*As a user, I want the maintained Rust `xs` in the monorepo, so that the suite's sync engine is not
+missing from it.*
+- AC: `xsyncv4/rs/` (crates `xs-wire`, `xs-rs`, `xs-helper`, `xs-blast`) is imported from xsyncv4's
+  `origin/main` at a named commit, recorded in the commit message.
+- AC: `cargo build -p xs-rs` succeeds and `xs-rs --version` matches the imported commit.
+- AC: the unmerged `rs/*` branches listed in §3.2 are tracked in MONO-9, not lost.
+
+**MONO-2 — One Cargo workspace.** L
+*As a user, I want `cargo build` at the root to build every tool, so that dependencies are compiled
+once and versions cannot drift between projects.*
+- AC: the root `Cargo.toml` lists every crate; per-project `[workspace]` tables are gone.
+- AC: one `[workspace.dependencies]` table. Where projects pinned different versions of the same
+  crate, the newer one wins unless a test fails; exceptions are commented.
+- AC: the GPUI family (`gpui-pre`, `gpui-pre-platform`) and mkit are pinned once.
+- AC: projects are moved in this order, each a separate commit that builds and passes its tests:
+  xc → xs-rs → xdis → xtop → xv → xxtract → xxplorer.
+- AC: each project folder gains a `justfile` whose `build`, `test` and `run` recipes pass `-p` for
+  that project's crates, so `cd ~/Projects/xc && just build` builds only xc.
+
+**MONO-3 — Retire the fetch scripts.** M
+*As a user, I want sibling crates referenced by path, so that no build depends on a snapshot
+checked out into `third_party/`.*
+- AC: `xxtract/scripts/fetch-xc.sh` and `fetch-xxplorer.sh` are removed; `xc-core` and the ported
+  xxplorer code come from the workspace.
+- AC: xxbackup's planned `fetch-xc.sh`, `fetch-xs.sh` and `fetch-xxplorer.sh` are never written;
+  its plan is updated to use workspace paths.
+- AC: `fetch-mkit.sh` stays (mkit is an external repository) and is shared at the root.
+
+**MONO-4 — One CI.** M
+*As a user, I want CI at the root that builds and tests only what changed, so that the monorepo is
+not slower to work in than the separate repositories were.*
+- AC: the per-project `.github/workflows` move to the root with path filters.
+- AC: a change to an `engine/` or `common/` crate runs the tests of everything that depends on it.
+- AC: xs's nightly build and performance gate keep working.
+- AC: the README's CI badge points at the root workflow.
+
+**MONO-5 — One license.** S
+*As a user, I want one license for the suite, so that contributors and packagers know the terms.*
+- AC: a decision in §9 between MIT and MIT OR Apache-2.0 (today: xc and xdis MIT, xv MIT OR
+  Apache-2.0, xxplorer Apache-2.0, xtop, xxtract and xs-rs unstated).
+- AC: `LICENSE` files at the root; every crate's `license` field matches.
+
+**MONO-6 — Renames.** S
+*As a user, I want folders and binaries to share one name, so that I never have to remember which
+repo builds which program.*
+- AC: `xdo/` → `xdis/` and `xsyncv4/` → `xs/`, with `~/Projects/xdo` and `~/Projects/xsyncv4` kept
+  as symlinks during a transition.
+- AC: no code, script, systemd unit or doc refers to the old folder names, except changelogs.
+
+**MONO-7 — Retire the C++ xs.** M
+*As a user, I want one `xs`, so that there is one engine to maintain and benchmark.*
+- AC: the C++ sources move to `legacy/xs-cpp/` once xs-rs passes the same 231 parity scenarios.
+- AC: the benchmark harness compares xs-rs against rsync and the last C++ release.
+- AC: after one release with both, `legacy/` is deleted; it remains in history.
+
+**MONO-8 — Repository hygiene.** S
+*As a user, I want a lean checkout, so that cloning the suite is fast.*
+- AC: generated output (`xsyncv4/sites/xsync/dist/`, 3,784 benchmark result files) moves to a
+  `benchmarks` branch, GitHub Releases or Git LFS; the decision is recorded in §9.
+- AC: no file over 10 MB in the main tree.
+
+**MONO-9 — Land or close in-flight work.** M
+*As a user, I want every branch left in `.pre-xcalibur` either ported or closed, so that no work is
+stranded in an archive I will forget about.*
+- AC: a table in `docs/migration.md` lists each branch and worktree from §3.2 with a decision:
+  port (as a patch series onto xcalibur), keep in the old repo, or drop.
+- AC: once every row is decided and ported branches are merged, `.pre-xcalibur` is archived
+  (tarred to backup storage) and the old GitHub repositories are archived with a pointer to
+  xcalibur.
+
+### E1 — Shared crates · P0 · M
+
+**XC-TERM — `x-term`.** M
+*As a user, I want every tool's progress, errors and colors to look the same, so that the suite
+feels like one product.*
+- AC: implements §5.2 (live display and NDJSON events) and §5.3 (exit codes, error format).
+- AC: xs's live display and xc's progress view are the reference; both are re-implemented on
+  `x-term` without visible change beyond the shared style.
+- AC: snapshot tests render the display at 80, 100 and 160 columns.
+
+**XC-HOSTS — `x-hosts`.** M
+*As a user, I want to describe my machines once, so that xdis, xs, xq, xon, xsend, xv and xtop
+all know them.*
+- AC: reads `~/.config/xcalibur/hosts.toml` (§5.4) and migrates `~/.config/xdis/xdis.toml`'s worker
+  list on first run, keeping the original file.
+- AC: owns ssh ControlMaster setup and `BatchMode=yes` (today in xdis), so every tool reuses one
+  connection per host.
+- AC: host selectors: a name, a group (`@lan`), `all`, and exclusions (`all,-apollo`).
+
+**XC-TIME — `x-time`.** S
+*As a user, I want every tool to read times and durations the same way, so that `25m`, `1h30m`,
+`00:00` and `tomorrow 09:00` mean the same in xt, xq and xc.*
+- AC: parses durations, clock times (next occurrence), dates, and `every <duration>`.
+- AC: formats durations and ETAs for `x-term`.
+- AC: property tests round-trip every format; DST transitions in `Europe/London` and
+  `America/New_York` are tested.
+
+**XC-CONFIG — `x-config`.** S
+*As a user, I want config, state and cache paths to follow XDG, so that the suite is tidy.*
+- AC: implements §5.4 paths and the `XCAL_<TOOL>_<SETTING>` environment convention.
+
+**BLACKBIRD — the shared GUI kit.** L
+*As a user, I want xxplorer, xxtract, xxbackup and xxdu to share one theme and one widget set, so
+that fixing a widget fixes it everywhere.*
+- AC: the Blackbird theme, client-side decorations, list view and job UI move from `xx-ui` into
+  `gui/blackbird`; xxtract's copied code is deleted in favor of it.
+- AC: the accent is a per-app parameter (xxbackup uses the indigo variant).
+- AC: no app keeps a private copy of a component that exists in Blackbird.
+
+### E2 — Adopt the contract · P1 · M
+
+**CONTRACT-1 — Every tool on `x-term`.** M
+*As a user, I want `--progress=json` from every tool, so that I can script and monitor any of them
+the same way.*
+- AC: xs, xc, xct, xdis, xd and xtop (where it applies) emit the §5.2 schema.
+- AC: a `docs/events.md` documents the schema with one example per event.
+
+**CONTRACT-2 — Man pages and completions.** S
+*As a user, I want `man xs` and tab completion for every tool, so that I never need the README to
+remember an option.*
+- AC: `man/` and `completions/` are generated in CI from clap definitions and checked in.
+
+**CONTRACT-3 — Optional multi-call binary.** S · P3
+*As a user, I want an optional single `xcalibur` binary, so that I can drop the command-line tools on
+a machine as one file.*
+- AC: a `multicall` feature builds one binary that dispatches on `argv[0]`;
+  `xcalibur --install-links DIR` creates the symlinks. GUI apps are never included.
+
+### E3 — xs grows: library, downloads and device images · P1 · L
+
+**XS-LIB — xs as a library.** M
+*As a user, I want xdis and xxbackup to call the sync engine directly, so that they do not have to
+spawn and parse a subprocess (xdis's XDO-06).*
+- AC: `xs-engine` (library) holds what `xs-rs` does today; the `xs` binary is a thin CLI over it.
+- AC: xdis uses `xs-engine` in-process for push and pull; the subprocess path is removed.
+- AC: the wire protocol version is unchanged, so a library build talks to an installed `xs-rs`.
+
+**XS-GET — Downloads (was `xget`).** M
+*As a user, I want `xs https://example.org/big.iso ~/Downloads/` to download in parallel, resume
+after an interruption and verify the file, so that I do not need a separate downloader.*
+- AC: `http://` and `https://` sources are recognized; `rsync://` keeps its rsync meaning.
+- AC: segmented ranges over several connections (`-jN`), falling back to one stream when the server
+  does not support ranges.
+- AC: interrupted downloads resume with xs's verified-prefix resume, so a corrupted partial file is
+  detected, not extended.
+- AC: `--checksum=sha256:<hex>` (also `blake3:`, `sha512:`) verifies before the file is published
+  under its real name.
+- AC: several URLs in one command are fetched concurrently with one live display.
+- AC: ports what `xsyncv4/src/http_download.cpp` does today.
+
+**XS-DD — Device images (was `xdd`).** M
+*As a user, I want `xs --write-devices image.iso.xz /dev/sdX` to write a disk image safely, so that
+I can flash a USB stick without fearing I picked the wrong disk.*
+- AC: uses rsync's own `--write-devices` option name, so the command line stays rsync-compatible.
+- AC: refuses, unless `--force-device`, any device that is mounted, holds the root, boot or swap
+  filesystem, or is not removable; prints the model, size and partitions of the target before
+  writing.
+- AC: decompresses `.xz`, `.zst`, `.gz` and `.bz2` images on the fly through `xc-core`.
+- AC: reads back and verifies after writing, unless `--no-verify`.
+- AC: the reverse, `xs /dev/sdX backup.img.zst`, images a device into a compressed file.
+- AC: built on `xx-image` (xxplorer's Disk Imager engine) and what `xsyncv4/src/dd.cpp` does; the
+  xxplorer Disk Imager and `xs` share one engine.
+
+### E4 — xt, the timer and watcher · P1 · M
+
+`xt` runs a command at a time, after a duration, on a schedule, or when files change. It replaces
+`at`, `sleep`, `timeout`, `watch`, `entr` and a stopwatch. `xw` is folded in as the `on` and
+`every` triggers.
+
+```
+xt 00:00 -x make release         # next midnight; prints "fires in 3h12m (Thu 00:00)"
+xt 25m -x notify-send tea        # after a duration
+xt +1h30m -- cmd args            # -- instead of -x
+xt -k 2h -- long-job             # stop it after 2h (timeout)
+xt every 15m -x ./poll.sh        # repeat
+xt every 2s --diff -- df -h      # watch(1), with changes highlighted
+xt on src/ -x cargo test         # rerun when files under src/ change (entr, watchexec)
+xt                               # stopwatch
+xt 10m                           # countdown, no command
+xt --detach 02:00 -x backup      # survives logout and reboot
+xt ls                            # pending detached timers
+xt cancel ID
+```
+
+**XT-1 — Run at a time.** S
+*As a user, I want `xt 00:00 -x cmd` to run a command at the next midnight, so that I can schedule
+one-off jobs without `at`.*
+- AC: clock times mean the next occurrence; xt prints the absolute time and the time remaining
+  before it waits, and asks for confirmation if that is more than 24 hours away.
+- AC: waits on `CLOCK_REALTIME` with `TFD_TIMER_CANCEL_ON_SET`, so a clock change (NTP, DST,
+  manual) re-arms the timer instead of firing early or late.
+- AC: if the machine was asleep at the target time, xt runs the command on wake and says it is late,
+  unless `--skip-missed`.
+
+**XT-2 — Run after a duration.** S
+*As a user, I want `xt 25m -x cmd`, so that I can delay a command without doing arithmetic.*
+- AC: durations count on `CLOCK_BOOTTIME`, so time asleep counts; `--awake` uses
+  `CLOCK_MONOTONIC` instead.
+- AC: a countdown shows on a TTY; nothing is drawn when not on a TTY.
+
+**XT-3 — Time limits.** S
+*As a user, I want `xt -k 2h -- cmd`, so that a runaway command stops on its own.*
+- AC: sends SIGTERM at the limit and SIGKILL after `--grace` (default 10 s); exit code 124 as GNU
+  `timeout`.
+- AC: combines with a start time: `xt 02:00 -k 1h -x job`.
+
+**XT-4 — Repeat.** S
+*As a user, I want `xt every 15m -x cmd`, so that I can poll something without writing a loop.*
+- AC: the next run is scheduled from the previous start, not its end; overlapping runs are skipped
+  unless `--overlap`.
+- AC: `--count N` and `--until TIME` end the repetition.
+
+**XT-5 — Watch output (was `xw`).** S
+*As a user, I want `xt every 2s --diff -- cmd` to redraw a command's output and highlight what
+changed, so that I can replace `watch`.*
+- AC: full-screen redraw on a TTY, with the changed characters highlighted, and the exit status and
+  time in a header line.
+- AC: `--exit-on-change` and `--exit-on-success` end the watch.
+
+**XT-6 — Run on file changes (was `xw`).** M
+*As a user, I want `xt on src/ -x cargo test` to rerun a command when files change, so that I can
+replace `entr` and `watchexec`.*
+- AC: uses `xx-watch` (inotify, coalesced batches) on Linux and FSEvents on macOS.
+- AC: respects `.gitignore` by default; `--all` disables that.
+- AC: a change during a run restarts it with `--restart`, or queues one more run otherwise.
+- AC: `{}` in the command expands to the changed paths.
+
+**XT-7 — Survive logout and reboot.** M
+*As a user, I want `xt --detach 02:00 -x backup`, so that a scheduled job runs even if I close the
+terminal or reboot.*
+- AC: creates a transient systemd user timer (`systemd-run --user --on-calendar=…`) on Linux and
+  a `launchd` job on macOS; xt keeps no process of its own.
+- AC: `xt ls` lists detached timers with ID, next run and command; `xt cancel ID` removes one.
+- AC: output goes to the journal on Linux; `xt log ID` shows it.
+
+**XT-8 — Notify.** S
+*As a user, I want `xt -n …` to notify me when the command ends, so that I can walk away.*
+- AC: a desktop notification with the exit status and duration; `--notify=ntfy:<topic>` sends to an
+  ntfy server for a phone.
+
+**XT-9 — Stopwatch and countdown.** S
+*As a user, I want `xt` alone to be a stopwatch and `xt 10m` a countdown, so that I do not need
+another app.*
+- AC: Space marks a lap; `q` quits and prints the laps; a countdown rings the terminal bell and
+  notifies at zero.
+
+### E5 — xdu, disk usage in the terminal · P1 · M
+
+`xdu` is an ncdu-style tool on `xx-du`, which already has the parallel scanner, node arena and ncdu
+JSON format. It is the terminal sibling of `xxdu` (`xxplorer/plan-ncdu.md`).
+
+**XDU-1 — Scan and browse.** M
+*As a user, I want `xdu /` to scan in parallel and let me browse the tree by size, so that I can find
+what is eating a disk.*
+- AC: ratatui tree list sorted by size, with apparent and disk usage, item counts and a bar.
+- AC: scans on all cores; stays on one filesystem unless `--cross-filesystems`.
+- AC: faster than ncdu on a 1-million-file tree; the benchmark is checked in.
+
+**XDU-2 — Export and import.** S
+*As a user, I want `xdu -o scan.json` and `xdu -f scan.json`, so that I can scan a server and browse
+the result later or elsewhere.*
+- AC: reads and writes ncdu's JSON format, compatible with ncdu 1.x and 2.x imports.
+
+**XDU-3 — Delete safely.** S
+*As a user, I want to delete from inside xdu, so that I can clean up as I browse.*
+- AC: `d` moves to the freedesktop trash through `xx-ops`; permanent delete asks for confirmation
+  and is disabled with `--read-only`.
+
+**XDU-4 — Remote scans.** S · P2
+*As a user, I want `xdu apollo:/mnt`, so that I can see another machine's disk from here.*
+- AC: runs `xdu -o -` over ssh through `x-hosts` and browses the stream locally.
+
+**XDU-5 — Treemap in the terminal.** S · P3
+*As a user, I want a treemap view, so that I can spot big files at a glance.*
+- AC: uses `xx-du`'s treemap maths and draws with block characters.
+
+### E6 — Multi-machine tools · P2
+
+Ordered by priority. Every tool here reads `hosts.toml` (XC-HOSTS) and uses ssh unless stated.
+
+#### E6.1 — xq, the job queue · first · L
+
+`xq` queues long commands and runs them in the background, surviving logout, reboot and crashes.
+It starts as a local queue (pueue) on `xdis-ledger`, then dispatches to other machines through the
+xdis worker model, so that it becomes "xdis for arbitrary commands, one at a time".
+
+**XQ-1 — Queue a command.** M
+*As a user, I want `xq add -- ffmpeg -i in.mkv out.mp4`, so that long jobs run one after another
+without me babysitting a terminal.*
+- AC: a per-user daemon (systemd user service, socket-activated) runs jobs; the queue is a SQLite
+  ledger (WAL) built on `xdis-ledger`.
+- AC: jobs keep their working directory and environment from the moment they were added.
+- AC: `xq` alone shows the queue: ID, state, command, start, duration.
+
+**XQ-2 — Follow and inspect.** S
+*As a user, I want `xq log ID -f`, so that I can see a job's output live or after it finished.*
+- AC: stdout and stderr are kept per job, capped by size with the tail preserved.
+
+**XQ-3 — Control.** S
+*As a user, I want `xq pause`, `resume`, `kill`, `restart ID`, `remove ID`, so that I can steer the
+queue.*
+- AC: pause stops starting new jobs; `pause ID` sends SIGSTOP to a running one.
+
+**XQ-4 — Parallel slots and groups.** S
+*As a user, I want `xq -j 4` and named groups (`xq add -g encode …`), so that unrelated jobs do not
+wait behind each other.*
+- AC: each group has its own slot count.
+
+**XQ-5 — Dependencies.** S
+*As a user, I want `xq add --after 12 -- cmd`, so that a job waits for another to succeed.*
+- AC: a failed dependency marks dependents as `blocked`; `--after-any` runs regardless.
+
+**XQ-6 — Crash and reboot safety.** S
+*As a user, I want jobs to survive a reboot, so that a power cut does not lose the queue.*
+- AC: on restart, jobs that were running are marked `interrupted` and requeued only with
+  `--retry-interrupted` set on the job.
+
+**XQ-7 — Run on other machines.** M
+*As a user, I want `xq add --on apollo -- cmd` and `--on any`, so that the queue uses every machine
+I own.*
+- AC: uses xdis's worker protocol over ssh; inputs and outputs move with `xs-engine`.
+- AC: `--on any` picks the least loaded host with a free slot.
+
+**XQ-8 — Scheduled jobs.** S
+*As a user, I want `xq add --at 02:00 -- cmd`, so that queueing and timing work together.*
+- AC: uses `x-time`; equivalent to `xt --detach 02:00 -x xq add -- cmd`.
+
+#### E6.2 — xsend and xrecv, file transfer between your machines · second · M
+
+**XSEND-1 — Pair once.** S
+*As a user, I want to pair two machines with a four-digit PIN, so that later transfers need no
+confirmation and no account.*
+- AC: reuses xv's pairing (key exchange, PIN, stored peer keys); a machine paired for xv is paired
+  for xsend.
+
+**XSEND-2 — Send.** M
+*As a user, I want `xsend file.mkv studio` and `xsend -r folder/ studio`, so that I can move files to
+another machine without setting up ssh paths.*
+- AC: discovers peers on the LAN with mDNS (as `xv list` does) and by name in `hosts.toml`.
+- AC: transport is xs-rs's iroh path (direct on a LAN, hole-punched otherwise), with xs's blocks,
+  compression and verified-prefix resume.
+- AC: the receiver writes to `~/Downloads/xsend/` by default and publishes files only when
+  complete and verified.
+
+**XSEND-3 — Receive.** S
+*As a user, I want `xrecv` to accept a transfer explicitly from an unpaired machine, so that I can
+receive from a friend's laptop.*
+- AC: `xrecv` shows a one-time code; `xsend --code CODE file` uses it (magic-wormhole style).
+
+**XSEND-4 — Clipboard and text.** S · P3
+*As a user, I want `xsend --clip studio`, so that I can move a clipboard between machines.*
+- AC: text and images; on Wayland through `wl-clipboard-rs`, as xxplorer does.
+
+#### E6.3 — xon, run a command on many hosts · M
+
+**XON-1 — Run everywhere.** S
+*As a user, I want `xon all -- uptime`, so that I can check or change every machine at once.*
+- AC: runs in parallel over the shared ControlMaster connections; host selectors as XC-HOSTS.
+- AC: default output groups each host's output under a header; `--prefix` interleaves lines
+  prefixed by host; `--progress=json` emits events.
+- AC: a summary of exit codes per host; the exit code is the worst host's.
+
+**XON-2 — Copy and run.** S
+*As a user, I want `xon @lan --put script.sh -- ./script.sh`, so that I can run a local script on
+every host.*
+- AC: files move with `xs-engine` to a per-run scratch directory that is removed afterward.
+
+**XON-3 — Fingerprint check.** S
+*As a user, I want `xon all --check tool1 tool2`, so that I can see which hosts have which versions.*
+- AC: reuses xdis's fingerprint and doctor code.
+
+#### E6.4 — xsum, hash and compare trees · M
+
+**XSUM-1 — Hash a tree.** S
+*As a user, I want `xsum -r dir/ > MANIFEST`, so that I can record exactly what a tree contains.*
+- AC: hashes on all cores with BLAKE3 by default (`--algo xxh3|sha256` too).
+- AC: the manifest format is the one xxbackup uses (`b3sum`-compatible lines), so either tool
+  verifies the other's manifests.
+
+**XSUM-2 — Verify.** S
+*As a user, I want `xsum -c MANIFEST`, so that I can prove a copy or a backup is intact.*
+- AC: reports missing, extra and changed files; exit code 1 on any difference.
+
+**XSUM-3 — Compare two trees, local or remote.** M
+*As a user, I want `xsum diff src/ apollo:/backup/src/`, so that I can know a copy succeeded
+without trusting the tool that made it.*
+- AC: the remote side hashes locally and sends only hashes over xs's wire protocol.
+- AC: `--quick` compares size and mtime first and hashes only candidates.
+
+#### E6.5 — xtop on other machines · M
+
+**XTOP-H1 — One remote host.** M
+*As a user, I want `xtop --host apollo`, so that I can watch another machine without ssh-ing into
+a terminal there.*
+- AC: a small sampler runs on the host over ssh and streams samples; xtop draws them locally.
+- AC: reuses xdis's per-machine sampling (per-core load, clocks, temperatures, memory, network,
+  disk).
+
+**XTOP-H2 — Overview of all hosts.** M
+*As a user, I want `xtop --hosts all`, so that I can see every machine at once.*
+- AC: one compact panel per host, as xdis's live view draws them; Enter opens a host full screen.
+
+### E7 — xrm, delete to the trash · P3 · S
+
+**XRM-1 — Trash instead of delete.** S
+*As a user, I want `xrm file` to move files to the trash, so that a mistyped `rm` is undoable.*
+- AC: uses the freedesktop trash through `xx-ops`, shared with xxplorer and Dolphin.
+- AC: accepts `rm`'s common options (`-r`, `-f`, `-i`, `-v`); `-r` is implied for directories.
+
+**XRM-2 — Undo and empty.** S
+*As a user, I want `xrm --undo` and `xrm --list`, so that I can restore what I just deleted.*
+- AC: `--undo` restores the last `xrm` invocation's files to their original paths, refusing to
+  overwrite.
+- AC: `xrm --empty --older-than 30d` empties the trash, after confirmation.
+
+### E8 — Desktop apps · ongoing
+
+The desktop apps keep their own plans. The suite-level work is:
+
+| Story | What |
+|---|---|
+| GUI-1 | Adopt BLACKBIRD (E1) in xxplorer, xxtract, then xxbackup. |
+| GUI-2 | xxdu ships as its own app id per `xxplorer/plan-ncdu.md`, sharing `xx-du` with `xdu`. |
+| GUI-3 | xxtract's archive engine is `xc-core` from the workspace (MONO-3). |
+| GUI-4 | xxbackup builds on `xc-core`, `xs-engine` and `xsum`'s manifest format. |
+| GUI-5 | xxplorer's Disk Imager uses the same engine as `xs --write-devices` (XS-DD). |
+| GUI-6 | xxplorer's "Send to…" menu uses `xsend` to send files to paired machines. |
+
+### E9 — Per-project roadmaps
+
+Existing tools keep their roadmaps where they are: `xc/plan.md` and backlogs, `xdo/plan.md`,
+`backlog-parallel.md` and `backlog-ffmpeg.md`, `xv/plan.md`, `xtop/plan.md`,
+`xxplorer/plan.md` (M6 current), `xxtract/plan.md` (M4), `xxbackup/plan.md`. When one of them needs
+something from another project, it is written here as a story, not in both plans.
+
+---
+
+## 7. Dependencies between epics
+
+```
+MONO-1 ─► XS-LIB ─► XQ-7, XSEND-2, XON-2, XSUM-3, GUI-4
+MONO-2 ─► MONO-3 ─► GUI-3, GUI-4
+XC-TERM ─► CONTRACT-1 ─► every new tool's 1.0
+XC-HOSTS ─► XQ-7, XSEND-2, XON-1, XDU-4, XTOP-H1
+XC-TIME ─► XT-*, XQ-8
+xx-watch (exists) ─► XT-6
+xx-du (exists) ─► XDU-*, GUI-2
+xx-image (exists) ─► XS-DD, GUI-5
+xdis-ledger (exists) ─► XQ-1
+xv pairing (exists) ─► XSEND-1
+```
+
+---
+
+## 8. Milestones
+
+| Milestone | Contents | Exit criteria |
+|---|---|---|
+| **X0 — Foundation** ← current | MONO-1, MONO-2, MONO-3, MONO-5, MONO-6, XC-CONFIG | `cargo build` at the root builds every Rust tool; xs-rs is in the tree; no `fetch-xc.sh` remains. |
+| X1 — Contract and first new tools | XC-TERM, XC-TIME, XC-HOSTS, XT-1..9, XDU-1..3, CONTRACT-2 | `xt` and `xdu` released; xs and xc on `x-term`. |
+| X2 — xs grows | XS-LIB, XS-GET, XS-DD, MONO-4 | `xs https://…` and `xs --write-devices` released; xdis uses the library. |
+| X3 — xq | XQ-1..8 | Local queue in daily use; jobs dispatched to a second machine. |
+| X4 — xsend | XSEND-1..3 | A paired transfer and a code transfer both work across the LAN and over the internet. |
+| X5 — Fleet | XON-1..3, XSUM-1..3, XTOP-H1..2, XDU-4 | Every tool that reaches other machines reads one `hosts.toml`. |
+| X6 — Clean-up | MONO-7, MONO-8, MONO-9, XRM-1..2, CONTRACT-1, CONTRACT-3, BLACKBIRD | One `xs`; `.pre-xcalibur` archived; every tool emits the shared events. |
+
+The desktop apps follow their own milestones in parallel; E8's stories land when their
+dependencies do.
+
+---
+
+## 9. Decision log
+
+| Date | Decision |
+|---|---|
+| 2026-12-09 | One monorepo, `xcalibur`, published as `s4njee/xcaliburv2`. |
+| 2026-12-09 | Projects imported as snapshots of their working trees, uncommitted work included, without history. Originals kept in `~/Projects/.pre-xcalibur/`. |
+| 2026-12-09 | `~/Projects/<name>` become symlinks into `xcalibur/`. |
+| 2026-12-09 | xxplorer, previously private, is published with the suite. |
+| 2026-12-09 | `xw` becomes part of `xt`; `xget` and `xdd` become part of `xs`. |
+| 2026-12-09 | New tools: `xdu` (P1), then multi-machine tools in the order xq, xsend, xon, xsum, xtop hosts. |
+| 2026-12-09 | Naming rules of §2.1; `xdo` retired as a name. |
+| 2026-12-09 | Official logo: `assets/xcalibur-logo.jpg` ("xc" with a crimson sword). |
+
+### Open questions
+
+1. Suite license: MIT, or MIT OR Apache-2.0 (MONO-5)?
+2. Where benchmark results and the built xs site live (MONO-8).
+3. Does the multi-call binary (CONTRACT-3) earn its keep, given the tools' different dependencies?
+4. Should `xq`'s daemon and xdis's coordinator become one process once XQ-7 lands?

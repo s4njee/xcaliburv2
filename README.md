@@ -1,0 +1,244 @@
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/xcalibur-logo-dark.png">
+  <img src="assets/xcalibur-logo-light.png" alt="xcalibur logo: the letters xc with a crimson sword" width="180" height="180">
+</picture>
+
+# xcalibur
+
+**Fast, safe system utilities for Linux and macOS.**<br>
+A coreutils-style suite of small programs that share one set of engines:
+parallel sync, archives, distributed batch runs, remote desktop, monitoring, and the desktop apps built on them.
+
+[![Platform](https://img.shields.io/badge/platform-Linux%20%C2%B7%20macOS-555?style=flat-square&logo=linux&logoColor=white)](#building)
+[![Rust](https://img.shields.io/badge/Rust-2024%20edition-b7410e?style=flat-square&logo=rust&logoColor=white)](plan.md#33-target-layout)
+[![C++20](https://img.shields.io/badge/C%2B%2B-20%20(xs%20legacy)-00599C?style=flat-square&logo=cplusplus&logoColor=white)](xsyncv4/)
+[![GUI](https://img.shields.io/badge/GUI-GPUI%20%C2%B7%20Wayland-DC143C?style=flat-square)](xxplorer/)
+[![Tools](https://img.shields.io/badge/tools-9%20today%20%C2%B7%2010%20planned-DC143C?style=flat-square)](#the-suite)
+[![License](https://img.shields.io/badge/license-per%20project-blue?style=flat-square)](#license)
+<br>
+[![rsync compatible](https://img.shields.io/badge/xs-rsync%20compatible-e67e22?style=flat-square)](xsyncv4/)
+[![GNU tar compatible](https://img.shields.io/badge/xct-GNU%20tar%20compatible-e67e22?style=flat-square)](xc/)
+[![fd -x compatible](https://img.shields.io/badge/xd-fd%20--x%20compatible-e67e22?style=flat-square)](xdo/)
+[![NO_COLOR](https://img.shields.io/badge/NO__COLOR-respected-555?style=flat-square)](https://no-color.org/)
+[![Last commit](https://img.shields.io/github/last-commit/s4njee/xcaliburv2?style=flat-square&color=2ea44f)](https://github.com/s4njee/xcaliburv2/commits/main)
+[![Repo size](https://img.shields.io/github/repo-size/s4njee/xcaliburv2?style=flat-square&color=555)](https://github.com/s4njee/xcaliburv2)
+
+[The suite](#the-suite) ·
+[Highlights](#highlights) ·
+[Principles](#principles) ·
+[Repository](#repository) ·
+[Building](#building) ·
+[Roadmap](#roadmap) ·
+[Plan](plan.md)
+
+</div>
+
+---
+
+## Why
+
+The Unix toolbox was designed for one core, one disk and one machine. Today's machines have dozens
+of cores and fast SSDs, and many people own several machines on one network. Most classic tools use
+almost none of that.
+
+xcalibur keeps the command lines people already know and replaces what is underneath:
+
+- **A familiar front, a new engine.** `xs` takes rsync's options, `xct` takes GNU tar's, `xd` takes
+  `fd -x`'s. Your scripts and muscle memory keep working.
+- **Parallel by default.** Scanning, hashing, compressing and transferring use every core.
+- **Safe by default.** Nothing is half-written under its real name, extraction stays inside its
+  destination, and destructive operations are undoable or confirmed.
+- **Honest progress.** A live display that counts real bytes and never shows 100% early, or
+  machine-readable JSON for scripts.
+- **All your machines.** Tools that reach other hosts use plain ssh: no daemon, no open port, no
+  account.
+
+## The suite
+
+### Command-line and terminal tools
+
+| Tool | What it does | Works like | Status |
+|---|---|---|---|
+| [**`xs`**](xsyncv4/) | Parallel file sync and copy with a pipelined wire protocol | `rsync` | ![stable](https://img.shields.io/badge/-in%20daily%20use-2ea44f?style=flat-square) |
+| [**`xc`**](xc/) | One archiver for tar, ZIP, 7z and RAR, with a live progress view | `tar` + `zip` + `7z` + `unrar` | ![0.1.0](https://img.shields.io/badge/-0.1.0-2ea44f?style=flat-square) |
+| [**`xct`**](xc/) | A Rust port of the GNU tar command line | GNU `tar` 1.35 | ![preview](https://img.shields.io/badge/-preview-e6a700?style=flat-square) |
+| [**`xdis`**](xdo/) | Distributed, resumable batch runs across your machines over ssh | GNU `parallel`, across hosts | ![production](https://img.shields.io/badge/-in%20production-2ea44f?style=flat-square) |
+| [**`xd`**](xdo/) | `fd -x`, with the commands spread over xdis's workers | `fd -x` | ![working](https://img.shields.io/badge/-working-2ea44f?style=flat-square) |
+| [**`xv`**](xv/) | Private, peer-to-peer remote desktop with hardware video, driven from the terminal | Parsec, RustDesk | ![early](https://img.shields.io/badge/-early%20development-e6a700?style=flat-square) |
+| [**`xtop`**](xtop/) | Terminal resource monitor with CPU and GPU panels side by side | `btop` | ![M3](https://img.shields.io/badge/-M1--M3%20done-2ea44f?style=flat-square) |
+
+### Desktop apps
+
+| App | What it does | Works like | Status |
+|---|---|---|---|
+| [**xxplorer**](xxplorer/) | Finder-style file manager for KDE Plasma on Wayland | Dolphin, Finder | ![M6](https://img.shields.io/badge/-M6%20in%20progress-e6a700?style=flat-square) |
+| [**xxtract**](xxtract/) | Archive manager on the xc engine | Ark, 7-Zip, WinRAR | ![M4](https://img.shields.io/badge/-M4%20in%20progress-e6a700?style=flat-square) |
+| [**xxbackup**](xxbackup/) | Backups stored as plain multipart tar with BLAKE3 manifests, restorable with stock tools | restic, borg | ![planned](https://img.shields.io/badge/-planned-8b949e?style=flat-square) |
+
+### Planned
+
+| Tool | What it will do | Works like | Priority |
+|---|---|---|---|
+| **`xt`** | Run a command at a time, after a duration, on a schedule or when files change; also a stopwatch | `at`, `sleep`, `timeout`, `watch`, `entr` | Next |
+| **`xdu`** | Parallel disk-usage scanner and browser in the terminal | `ncdu` | Next |
+| **`xs https://…`** | Parallel, resumable, verified downloads, built into xs | `aria2`, `wget` | Next |
+| **`xs --write-devices`** | Safe disk-image writing with on-the-fly decompression and verification, built into xs | `dd`, Etcher | Next |
+| **`xq`** | A job queue that survives reboots and can dispatch to other machines | `pueue` | Multi-machine, 1st |
+| **`xsend`** / **`xrecv`** | Send files between your paired machines, LAN or internet | LocalSend, magic-wormhole | Multi-machine, 2nd |
+| **`xon`** | Run a command on many hosts at once | `pssh`, `pdsh` | Multi-machine |
+| **`xsum`** | Parallel tree hashing, manifests, and local-to-remote tree comparison | `b3sum`, `hashdeep` | Multi-machine |
+| **`xtop --host`** | Watch one or all of your machines from one terminal | `btop` over ssh | Multi-machine |
+| **`xrm`** | Delete to the freedesktop trash, with undo | `trash-cli` | Later |
+| **xxdu** | Disk-usage treemap app, sibling of `xdu` | Filelight, WinDirStat | With xxplorer |
+
+A taste of `xt`, the first new tool:
+
+```bash
+xt 00:00 -x make release         # at the next midnight
+xt 25m -x notify-send tea        # after 25 minutes
+xt -k 2h -- long-job             # stop it after two hours
+xt every 2s --diff -- df -h      # watch, with changes highlighted
+xt on src/ -x cargo test         # rerun when files change
+xt --detach 02:00 -x backup      # survives logout and reboot
+```
+
+## Highlights
+
+### xs: rsync's command line, a multi-threaded engine
+
+<img src="xsyncv4/docs/assets/xs-demo.gif" alt="Terminal recording: rsync -az copies a 77,423-file tree in 8.2 s; xs -az copies the same tree in 1.1 s with a live progress display" width="100%">
+
+| Scenario (77,423 files, 2 GB, Ryzen 9 7950X) | rsync 3.5.2 | xs | Speed-up |
+|---|---:|---:|---:|
+| Local copy, `-a`, fresh | 3.12 s | **0.36 s** | **8.7×** |
+| Local copy, `-a`, nothing changed | 0.47 s | **0.05 s** | **9.4×** |
+| Remote protocol, `-az`, fresh | 6.96 s | **0.90 s** | **7.7×** |
+| Remote protocol, `-az`, nothing changed | 0.46 s | **0.12 s** | **3.7×** |
+
+Thread-pool scanning, parallel per-directory transfer, ~1 MB blocks that pack many small files,
+adaptive multi-threaded zstd, verified-prefix resume, reflinks and `copy_file_range` for local
+copies, and receiver paths anchored to directory descriptors. 231 of 231 rsync parity scenarios
+pass. Unsupported options fall back to the real rsync. [More →](xsyncv4/)
+
+### xdis: every machine you own, one batch job
+
+<img src="xdo/assets/demo.gif" alt="The xdis live view: a run's progress and a btop-like panel per machine with per-core load, clocks, temperatures, memory, network and disk" width="100%">
+
+A coordinator holds the files and a SQLite ledger; workers on every machine, reached over plain
+ssh, do the work. Runs stop and resume at any moment, no input is ever left half-replaced, and
+output is byte-identical whichever machine produced it. xdis is converting a 28,858-archive comic
+library to AVIF across two machines. [More →](xdo/)
+
+### xc: one archiver, every format
+
+<img src="xc/docs/assets/xc-demo.gif" alt="Terminal recording: xc creates a tar.gz with a live progress bar, creates a seekable tar.zst, reads one file with xc cat and extracts it" width="100%">
+
+`xc create`, `list`, `info`, `cat` and `extract` for tar (gzip, bzip2, xz, zstd), ZIP, 7z and RAR.
+The output name picks the format; reading detects it from the bytes. Extraction is confined to its
+destination and keeps existing files unless asked. Seekable `tar.zst` lets `xc cat` read one file
+without decompressing the rest. [More →](xc/)
+
+### xxplorer: a Finder-style file manager for Plasma
+
+<img src="xxplorer/docs/screens/m5-icons-thumbnails.png" alt="xxplorer in dark mode: a sidebar of places and devices, and an icon view with thumbnails for photos, an image, a video, source files and a font" width="100%">
+
+GPUI on Wayland, with Dolphin's trash, thumbnail cache, tags and service menus, so switching back
+and forth costs nothing. File operations survive cancellation, crashes and power loss without
+leaving half-written files under their real names, and 100,000-entry folders scroll at frame rate.
+[More →](xxplorer/)
+
+### xv: remote desktop from the terminal
+
+<img src="xv/docs/media/demo.gif" alt="A KDE Plasma desktop runs xv mbp and a window opens showing a MacBook's desktop live" width="100%">
+
+`xv server` on one machine, `xv HOST` on another. Hardware video encode and decode on both ends,
+peer to peer, paired once with a four-digit PIN. No accounts, no cloud. [More →](xv/)
+
+## Principles
+
+These rules make separate binaries feel like one suite. The full contract is in
+[plan.md §5](plan.md#5-the-suite-contract).
+
+| | |
+|---|---|
+| **Naming** | `x` + a few letters is a command-line tool (`xs`, `xt`). `xx` + a word is a desktop app (`xxplorer`). `x-` + a word is a shared library. |
+| **Engines are libraries** | Every engine is a headless, tested crate. CLIs and GUIs are thin layers over it. Only desktop apps depend on GPUI. |
+| **One progress contract** | `--progress=auto\|always\|never\|json` everywhere, with one NDJSON event schema. |
+| **One exit-code table** | 0 success, 1 partial failure, 2 usage, 3 refused for safety, 20 interrupted. Compatible fronts keep their classic tool's codes. |
+| **One config home** | `~/.config/xcalibur/`, with one `hosts.toml` describing your machines for every multi-machine tool. |
+| **Plain ssh** | Remote features need ssh access only. Peer-to-peer is an option, never a requirement. |
+
+## Repository
+
+```
+xcalibur/
+├── assets/      suite logo
+├── plan.md      the suite plan: epics, user stories, milestones
+├── xsyncv4/     xs (C++ engine, docs, benchmarks; the Rust port joins in milestone X0)
+├── xc/          xc, xct and the xc-core archive engine
+├── xdo/         xdis, xd and the xdis-* crates
+├── xv/          xv
+├── xtop/        xtop
+├── xxplorer/    xxplorer and its headless xx-* engine crates
+├── xxtract/     xxtract
+└── xxbackup/    xxbackup plan and design
+```
+
+Each project folder was imported on 2026-12-09 as a snapshot of its working tree, and each still
+builds on its own. The first milestone moves them into one Cargo workspace, layered as
+`crates/engine`, `crates/common`, `crates/cli` and `crates/gui` ([plan.md §3.3](plan.md#33-target-layout)).
+Earlier history is in the original repositories: [xsyncv4](https://github.com/s4njee/xsyncv4),
+[xc](https://github.com/s4njee/xc), [xdis](https://github.com/s4njee/xdis) and
+[xv](https://github.com/s4njee/xv).
+
+## Building
+
+Until the workspace is unified, build each project in its folder. Linux x86-64 is the reference
+platform; xs, xdis, xv and xtop also build on macOS.
+
+```bash
+cd xc && cargo build --release --locked              # xc, xct
+cd xdo && cargo build --release                      # xdis, xd
+cd xv && cargo build --release                       # xv
+cd xtop && cargo build --release --locked            # xtop
+cd xsyncv4 && cmake --preset release-static && cmake --build build-release   # xs (C++)
+```
+
+The desktop apps need the pinned GPUI and mkit sources first, plus the usual Wayland, Vulkan,
+xkbcommon and fontconfig development packages:
+
+```bash
+cd xxplorer && ./scripts/fetch-mkit.sh && ./scripts/patch-gpui.sh && cargo run -p xxplorer
+cd xxtract && ./scripts/fetch-mkit.sh && ./scripts/fetch-xc.sh && cargo run -p xxtract
+```
+
+Each project's README lists its exact requirements.
+
+## Roadmap
+
+| Milestone | What lands |
+|---|---|
+| **X0 — Foundation** (current) | The Rust xs joins the tree; one Cargo workspace; sibling fetch scripts retired; one license; `xdo/` → `xdis/`, `xsyncv4/` → `xs/`. |
+| **X1 — Contract and first new tools** | Shared progress, events, exit codes, hosts and time parsing; **`xt`** and **`xdu`** released. |
+| **X2 — xs grows** | xs as a library; **downloads** and **device images** built into xs. |
+| **X3 — xq** | A reboot-proof job queue, then dispatch to other machines. |
+| **X4 — xsend** | Paired and one-time-code file transfer between machines. |
+| **X5 — Fleet** | **`xon`**, **`xsum`** and **`xtop --host`** on one shared `hosts.toml`. |
+| **X6 — Clean-up** | One Rust xs, every tool on the shared contract, **`xrm`**. |
+
+Every epic, user story and acceptance criterion is in [plan.md](plan.md).
+
+## License
+
+Each project keeps its license until the suite settles on one ([plan.md](plan.md), MONO-5):
+
+| Project | License |
+|---|---|
+| xc, xdis | MIT |
+| xv | MIT OR Apache-2.0 |
+| xxplorer | Apache-2.0 |
+| xs, xtop, xxtract, xxbackup | Not yet stated |
+
+Bundled third-party code keeps its own license; see each project's `third_party/` folder.
