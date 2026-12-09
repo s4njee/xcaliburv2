@@ -4,6 +4,10 @@ What each machine needs before xdis can use it (plan.md E0.2 and E0.3). Once a w
 `xdis doctor` checks it: it connects, compares fingerprints against the first worker, and round-trips 64 KiB
 over xs-rs. The manual checks below come first, for a worker that is not set up yet.
 
+The workers are listed in the suite's `~/.config/xcalibur/hosts.toml` (the hosts with role `xdis`; see
+`../../docs/hosts.example.toml`). Its ssh connections are the suite's: one control master per host, shared
+with every other xcalibur tool, its sockets in `$XDG_RUNTIME_DIR/xcalibur-ssh`.
+
 ## Coordinator: this box
 
 CachyOS on a Ryzen 9 7950X (32 threads). It owns the data (`tank` at `/mnt/raid6`).

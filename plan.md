@@ -469,6 +469,24 @@ all know them.*
 - AC: owns ssh ControlMaster setup and `BatchMode=yes` (today in xdis), so every tool reuses one
   connection per host.
 - AC: host selectors: a name, a group (`@lan`), `all`, and exclusions (`all,-apollo`).
+- Done: `crates/common/x-hosts` reads `hosts.toml` (or `$XCAL_HOSTS`): `[[host]]` entries with a
+  name, an `ssh` destination (none for this machine), groups, roles, slots, `ssh_options`, and a
+  table per tool (`[host.xdis]`). Parsing is strict and reports every problem with its field.
+  Selectors read left to right; one that starts with an exclusion starts from every host, and an
+  unknown name or group is an error. `docs/hosts.example.toml` is the documented example, parsed by
+  a test.
+- Done: `x_hosts::ssh` owns the private ssh config (`BatchMode`, strict host keys, keepalives,
+  `ControlMaster auto`, `ControlPersist 60`); the sockets are in one folder for the suite
+  (`$XDG_RUNTIME_DIR/xcalibur-ssh`, private), so every tool shares one master per destination. The
+  hosts' `ssh_options` are written there as `Host` blocks that each config includes before
+  `~/.ssh/config`.
+- Done: xdis's workers are the hosts with role `xdis`. Its first run without a hosts.toml copies
+  xdis.toml's `[[worker]]` list there (created, never replaced) and leaves xdis.toml as it was; it
+  says so, and says again only if the two lists later differ. `--config`/`XDIS_CONFIG` keeps
+  reading its own list and never touches hosts.toml, so the tests stay off the owner's files.
+  xdis's ssh is `x_hosts::ssh`; its control sockets moved from its state folder to the suite's.
+- Left: no other tool reads hosts.toml yet (xs, xv and xtop do in XQ-7, XSEND-2, XON-1, XDU-4,
+  XTOP-H1), and xdis has no selector option yet: `--worker NAME` still names one worker at a time.
 
 **XC-TIME — `x-time`.** S
 *As a user, I want every tool to read times and durations the same way, so that `25m`, `1h30m`,

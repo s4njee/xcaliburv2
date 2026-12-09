@@ -2,12 +2,11 @@
 //! (E11.1).
 //!
 //! Every ssh connection to a worker host (the probe, the deploy, the worker channel and each xs-rs
-//! transfer) goes through `ssh -F <private config>`. That config sets `BatchMode`, strict host key
-//! checking and keepalives, and shares one control master per host (`ControlMaster auto` with
-//! `ControlPersist 60`): the first connection becomes the master, a master that died is replaced
-//! by the next connection, and a master left behind by a killed coordinator exits a minute after
-//! its last use. Settings from `~/.ssh/config` (`HostName`, `User`, keys) still apply, after
-//! these.
+//! transfer) goes through the suite's `x_hosts::ssh`: `ssh -F <private config>` with `BatchMode`,
+//! strict host key checking, keepalives and one control master per host, shared with every other
+//! xcalibur tool that reaches it. A master left behind by a killed coordinator exits a minute
+//! after its last use. hosts.toml's `ssh_options`, then `~/.ssh/config` (`HostName`, `User`,
+//! keys), still apply, after these.
 //!
 //! Deploying: the worker runs `<scratch>/bin/xdis-<version>-<hash>`, never an `xdis` from `PATH`
 //! (which may be another build, or an unrelated program of the same name). A worker with the coordinator's OS and CPU gets
@@ -18,23 +17,20 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use xdis_jobs::process::{self, ToolError};
 use xdis_jobs::CancelToken;
 use xdis_transport::{Outcome, XsRsTransport};
 
-/// The ssh client: `$XDIS_SSH` (tests use a stand-in), otherwise `ssh` from `PATH`.
+/// The ssh client: `$XDIS_SSH` (tests use a stand-in), otherwise the suite's (`$XCAL_SSH`, or
+/// `ssh` from `PATH`).
 pub fn ssh_program() -> PathBuf {
     std::env::var_os("XDIS_SSH")
         .map(PathBuf::from)
-        .unwrap_or_else(|| "ssh".into())
+        .unwrap_or_else(x_hosts::ssh::program)
 }
 
-/// Quotes `s` as one word for a POSIX shell.
-pub fn sh_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', r#"'\''"#))
-}
+pub use x_hosts::ssh::sh_quote;
 
 /// A path for the worker's shell: `~/x` becomes `"$HOME"/'x'`, anything else is quoted.
 pub fn sh_path(path: &str) -> String {
@@ -44,78 +40,27 @@ pub fn sh_path(path: &str) -> String {
     }
 }
 
-/// Where ssh's control sockets go: `dir`, unless the socket paths would pass the 104-byte limit of
-/// a Unix socket path (`%C` is 40 characters, and ssh adds a 17-character suffix while it binds).
-/// Then a short folder of this user's: `$XDG_RUNTIME_DIR/xdis-ssh` or `/tmp/xdis-ssh-$USER`.
-fn socket_dir(dir: &Path) -> io::Result<PathBuf> {
-    const SOCKET_NAME: usize = 1 + 40 + 17;
-    if dir.as_os_str().len() + SOCKET_NAME < 104 {
-        return Ok(dir.to_path_buf());
+/// One ssh worker host: the suite's [`x_hosts::ssh::Ssh`], run under xdis's cancellation.
+#[derive(Debug, Clone)]
+pub struct Ssh(x_hosts::ssh::Ssh);
+
+impl std::ops::Deref for Ssh {
+    type Target = x_hosts::ssh::Ssh;
+    fn deref(&self) -> &Self::Target {
+        &self.0
     }
-    let short = match std::env::var_os("XDG_RUNTIME_DIR") {
-        Some(run) => PathBuf::from(run).join("xdis-ssh"),
-        None => PathBuf::from(format!(
-            "/tmp/xdis-ssh-{}",
-            std::env::var("USER").unwrap_or_else(|_| "user".into())
-        )),
-    };
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-    fs::DirBuilder::new().recursive(true).mode(0o700).create(&short)?;
-    fs::set_permissions(&short, fs::Permissions::from_mode(0o700))?;
-    Ok(short)
 }
 
-/// One ssh worker host, reached through xdis's private ssh config.
-#[derive(Debug, Clone)]
-pub struct Ssh {
-    pub program: PathBuf,
-    pub config: PathBuf,
-    pub host: String,
+impl std::ops::DerefMut for Ssh {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
 }
 
 impl Ssh {
     /// Writes the private config for worker `name` into `dir`.
     pub fn new(dir: &Path, name: &str, host: &str) -> io::Result<Ssh> {
-        fs::create_dir_all(dir)?;
-        let config = dir.join(format!("{name}.conf"));
-        let sockets = socket_dir(dir)?;
-        let text = format!(
-            "# Written by xdis for worker {name}; rewritten on every run.\n\
-             Host *\n  \
-             ControlMaster auto\n  \
-             ControlPath \"{}/%C\"\n  \
-             ControlPersist 60\n  \
-             BatchMode yes\n  \
-             StrictHostKeyChecking yes\n  \
-             ServerAliveInterval 5\n  \
-             ServerAliveCountMax 3\n  \
-             ConnectTimeout 10\n\
-             Include ~/.ssh/config\n",
-            sockets.display()
-        );
-        fs::write(&config, text)?;
-        Ok(Ssh {
-            program: ssh_program(),
-            config,
-            host: host.to_string(),
-        })
-    }
-
-    /// The remote shell for xs-rs's `-e`.
-    pub fn rsh(&self) -> String {
-        format!("{} -F {}", self.program.display(), self.config.display())
-    }
-
-    /// Runs `script` with `/bin/sh` on the worker host (its login shell may be anything).
-    pub fn command(&self, script: &str) -> Command {
-        let mut cmd = Command::new(&self.program);
-        cmd.arg("-F")
-            .arg(&self.config)
-            .arg("-T")
-            .arg("--")
-            .arg(&self.host)
-            .arg(format!("/bin/sh -c {}", sh_quote(script)));
-        cmd
+        x_hosts::ssh::Ssh::with_program(ssh_program(), dir, name, host).map(Ssh)
     }
 
     /// Runs `script` and returns its stdout.
@@ -125,19 +70,6 @@ impl Ssh {
             Err(ToolError::Cancelled) => Err("cancelled".into()),
             Err(e) => Err(format!("ssh {}: {}", self.host, e.to_string().trim())),
         }
-    }
-
-    /// Stops the shared control master, if one is running.
-    pub fn stop_master(&self) {
-        let _ = Command::new(&self.program)
-            .arg("-F")
-            .arg(&self.config)
-            .args(["-O", "exit", "--"])
-            .arg(&self.host)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
     }
 }
 
@@ -388,17 +320,6 @@ fn tree_hash(root: &Path, files: &[PathBuf]) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn control_sockets_fit_a_unix_socket_path() {
-        let short = Path::new("/home/u/.local/state/xdis/ssh");
-        assert_eq!(socket_dir(short).unwrap(), short);
-        let long = PathBuf::from(format!("/home/u/{}/state/xdis/ssh", "x".repeat(60)));
-        let used = socket_dir(&long).unwrap();
-        assert_ne!(used, long);
-        assert!(used.as_os_str().len() + 58 < 104, "{}", used.display());
-        assert!(used.is_dir());
-    }
 
     #[test]
     fn shell_quoting() {

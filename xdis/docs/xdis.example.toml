@@ -1,5 +1,10 @@
 # Example ~/.config/xdis/xdis.toml (plan.md E0.4). Copy it there and adjust.
 # Without a config file, xdis uses one local worker with automatic slots.
+#
+# The workers now live in the suite's ~/.config/xcalibur/hosts.toml (../../docs/hosts.example.toml): the
+# hosts with role "xdis", with these fields as `ssh`, `slots` and [host.xdis]'s `scratch` and `xs_rs_path`.
+# The first run without a hosts.toml copies the [[worker]] list below there and leaves this file as it
+# is; from then on the list is not read. `--config` (or XDIS_CONFIG) still reads it, and never hosts.toml.
 
 [coordinator]
 # The pinned xs-rs build on this host (../xs/plan-xdo.md, XDO-01).

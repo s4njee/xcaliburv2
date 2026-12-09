@@ -1,0 +1,36 @@
+# Example ~/.config/xcalibur/hosts.toml: the owner's machines, described once for every xcalibur tool
+# (plan.md §5.4, XC-HOSTS). `XCAL_HOSTS` points the tools at another file.
+#
+# Each [[host]] has a name (1-32 of A-Z a-z 0-9 - _ ., not "all"). A host without `ssh` is the machine
+# reading this file; at most one may leave it out.
+#
+# Tools pick hosts with selectors: a name, a group (`@lan`), `all`, and exclusions (`all,-apollo`),
+# read left to right; a list that starts with an exclusion starts from every host.
+#
+# Every tool reaches a host through one shared ssh connection (ControlMaster, sockets in
+# $XDG_RUNTIME_DIR/xcalibur-ssh), with BatchMode, strict host key checking and keepalives. After those
+# come `ssh_options` below, then ~/.ssh/config (HostName, User, keys).
+
+[[host]]
+name = "local"
+groups = ["lan"]
+roles = ["xdis"]          # xdis gives work to the hosts with role "xdis"
+slots = 30                # jobs at once; omit to let each tool decide
+
+[[host]]
+name = "mac"
+ssh = "192.168.2.1"       # an address, user@address, or an ~/.ssh/config alias
+groups = ["lan", "arm"]
+roles = ["xdis"]
+
+# A tool's own settings for the host above.
+[host.xdis]
+scratch = "~/.cache/xdis"         # absolute, or ~/ on that host
+xs_rs_path = "~/.local/bin/xs-rs"
+
+[[host]]
+name = "apollo"
+ssh = "apollo"
+groups = ["lan"]
+slots = 24
+ssh_options = { Port = 2222 }     # any ssh_config setting but ControlMaster and ControlPath

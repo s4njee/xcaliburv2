@@ -13078,6 +13078,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "x-hosts"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "toml 1.2.3+spec-1.1.0",
+]
+
+[[package]]
 name = "x-term"
 version = "0.1.0"
 dependencies = [
@@ -13275,6 +13283,7 @@ dependencies = [
  "terminal_size",
  "thiserror 2.0.21",
  "toml 1.2.3+spec-1.1.0",
+ "x-hosts",
  "xdis-jobs",
  "xdis-ledger",
  "xdis-media",

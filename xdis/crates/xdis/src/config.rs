@@ -1,5 +1,11 @@
 //! `xdis.toml`, the description of the workers (plan.md E0.4).
 //!
+//! The workers themselves now live in the suite's `hosts.toml` (xcalibur plan.md, XC-HOSTS): the
+//! hosts with role `xdis`, each with its own `[host.xdis]` settings (`scratch`, `xs_rs_path`). On
+//! the first run without a hosts.toml, the `[[worker]]` list of xdis.toml is copied there, and
+//! xdis.toml is left as it was. An explicit `--config` (or `XDIS_CONFIG`) keeps using its own
+//! `[[worker]]` list, and never reads or writes hosts.toml.
+//!
 //! Parsing is strict: unknown keys are errors, and every validation error names the field it is
 //! about. All problems are reported together, not just the first one.
 
@@ -164,7 +170,14 @@ pub enum ConfigError {
     Parse { path: String, message: String },
     #[error("config {path} is invalid:\n{}", .problems.iter().map(|p| format!("  - {p}")).collect::<Vec<_>>().join("\n"))]
     Invalid { path: String, problems: Vec<String> },
+    #[error(transparent)]
+    Hosts(#[from] x_hosts::Error),
+    #[error("cannot write {}", path.display())]
+    Write { path: PathBuf, source: std::io::Error },
 }
+
+/// The role that makes a host in hosts.toml an xdis worker.
+pub const ROLE: &str = "xdis";
 
 impl Config {
     /// Only a local worker, with automatic slots: what xdis uses when no config file exists.
@@ -185,9 +198,83 @@ impl Config {
         }
     }
 
-    /// Loads `explicit` if given (it must exist). Otherwise loads the default path if a file is
-    /// there, or falls back to [`builtin_default`](Self::builtin_default).
+    /// Loads `explicit` if given (it must exist): its `[[worker]]` list is used. Otherwise loads the
+    /// default path if a file is there, or falls back to [`builtin_default`](Self::builtin_default),
+    /// and takes the workers from hosts.toml ([`with_hosts`](Self::with_hosts)).
     pub fn load(explicit: Option<&Path>) -> Result<Self, ConfigError> {
+        if explicit.is_some() {
+            return Self::load_file(explicit);
+        }
+        let config = Self::load_file(None)?;
+        match x_hosts::default_path() {
+            Some(hosts) => {
+                let (config, notes) = config.with_hosts(&hosts)?;
+                for note in notes {
+                    eprintln!("xdis: {note}");
+                }
+                // Every tool's ssh config includes the hosts' ssh_options from the shared folder.
+                if let Ok(hosts) = x_hosts::Hosts::load_from(&hosts) {
+                    if let Err(e) = x_hosts::ssh::write_host_options(&hosts) {
+                        eprintln!("xdis: cannot write the hosts' ssh options: {e}");
+                    }
+                }
+                Ok(config)
+            }
+            None => Ok(config),
+        }
+    }
+
+    /// The workers from the hosts.toml at `path`: its hosts with role `xdis`. Without that file,
+    /// this config's own `[[worker]]` list is copied there first (the file is created, never
+    /// replaced). Returns notes for the user: what was copied, and what is no longer read.
+    pub fn with_hosts(mut self, path: &Path) -> Result<(Self, Vec<String>), ConfigError> {
+        let mut notes = Vec::new();
+        let from_file = self.source.is_some() && self.workers != Self::builtin_default().workers;
+        let listed = self.workers.clone();
+        if !path.exists() {
+            if !from_file {
+                return Ok((self, notes));
+            }
+            let hosts = hosts_from_workers(&self.workers)?;
+            if x_hosts::create(path, &hosts.to_toml())
+                .map_err(|source| ConfigError::Write { path: path.to_path_buf(), source })?
+            {
+                notes.push(format!(
+                    "copied the {} workers of {} to {}, the suite's list of machines; {} is unchanged, and its [[worker]] list is no longer read",
+                    self.workers.len(),
+                    self.source.as_ref().map_or_else(String::new, |p| p.display().to_string()),
+                    path.display(),
+                    self.source.as_ref().and_then(|p| p.file_name()).map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+                ));
+            }
+        }
+        let hosts = x_hosts::Hosts::load_from(path)?;
+        match workers_from_hosts(&hosts, &path.display().to_string())? {
+            Some(workers) => {
+                // Said only when it matters: an xdis.toml edited since its workers were copied.
+                if from_file && workers != listed {
+                    notes.push(format!(
+                        "the [[worker]] list of {} is not read: the workers are the hosts with role \"xdis\" in {}",
+                        self.source.as_ref().map_or_else(String::new, |p| p.display().to_string()),
+                        path.display()
+                    ));
+                }
+                self.workers = workers;
+            }
+            None => {
+                notes.push(format!(
+                    "no host in {} has role \"xdis\"; using this machine alone",
+                    path.display()
+                ));
+                self.workers = Self::builtin_default().workers;
+            }
+        }
+        Ok((self, notes))
+    }
+
+    /// Loads `explicit` if given (it must exist). Otherwise loads the default path if a file is
+    /// there, or falls back to [`builtin_default`](Self::builtin_default). Never reads hosts.toml.
+    fn load_file(explicit: Option<&Path>) -> Result<Self, ConfigError> {
         let path = match explicit {
             Some(p) => p.to_path_buf(),
             None => match default_path() {
@@ -361,6 +448,88 @@ impl Config {
     }
 }
 
+/// xdis's workers as hosts, each with role `xdis` and its `[host.xdis]` settings.
+pub fn hosts_from_workers(workers: &[Worker]) -> Result<x_hosts::Hosts, ConfigError> {
+    let hosts = workers
+        .iter()
+        .map(|w| {
+            let mut host = match &w.kind {
+                WorkerKind::Local => x_hosts::Host::new(&w.name, None),
+                WorkerKind::Ssh { host, scratch, xs_rs_path } => {
+                    let mut h = x_hosts::Host::new(&w.name, Some(host.clone()));
+                    let mut table = toml::Table::new();
+                    table.insert("scratch".into(), scratch.as_str().into());
+                    table.insert("xs_rs_path".into(), xs_rs_path.as_str().into());
+                    h.tools.insert(ROLE.into(), table);
+                    h
+                }
+            };
+            host.roles.push(ROLE.into());
+            host.slots = match w.slots {
+                Slots::Fixed(n) => Some(n),
+                Slots::Auto => None,
+            };
+            host
+        })
+        .collect();
+    Ok(x_hosts::Hosts::from_hosts(hosts)?)
+}
+
+/// The hosts with role `xdis` as workers, in file order; `None` if there are none. `origin` names
+/// the file in errors.
+pub fn workers_from_hosts(hosts: &x_hosts::Hosts, origin: &str) -> Result<Option<Vec<Worker>>, ConfigError> {
+    let mut errors = Vec::new();
+    let mut workers = Vec::new();
+    for host in hosts.with_role(ROLE) {
+        let label = format!("host {:?}", host.name);
+        let slots = match host.slots {
+            None => Slots::Auto,
+            Some(n) if n <= MAX_SLOTS => Slots::Fixed(n),
+            Some(n) => {
+                errors.push(format!("{label}.slots: xdis takes at most {MAX_SLOTS} (got {n})"));
+                Slots::Auto
+            }
+        };
+        let settings = host.tool(ROLE).cloned().unwrap_or_default();
+        let mut text = |key: &str, default: &str| -> Option<HostPath> {
+            match settings.get(key) {
+                None => HostPath::parse(&format!("{label}.xdis.{key}"), default, &mut errors),
+                Some(toml::Value::String(v)) => HostPath::parse(&format!("{label}.xdis.{key}"), v, &mut errors),
+                Some(_) => {
+                    errors.push(format!("{label}.xdis.{key}: must be a string"));
+                    None
+                }
+            }
+        };
+        let scratch = text("scratch", DEFAULT_SCRATCH);
+        let xs_rs_path = text("xs_rs_path", DEFAULT_XS_RS);
+        for key in settings.keys().filter(|k| !matches!(k.as_str(), "scratch" | "xs_rs_path")) {
+            errors.push(format!("{label}.xdis.{key}: unknown key (xdis reads scratch and xs_rs_path)"));
+        }
+        let kind = match &host.ssh {
+            None => {
+                if host.tool(ROLE).is_some() {
+                    errors.push(format!(
+                        "{label}.xdis: only applies to a host with `ssh` (this machine uses [coordinator] and staging)"
+                    ));
+                }
+                Some(WorkerKind::Local)
+            }
+            Some(dest) => match (scratch, xs_rs_path) {
+                (Some(scratch), Some(xs_rs_path)) => Some(WorkerKind::Ssh { host: dest.clone(), scratch, xs_rs_path }),
+                _ => None,
+            },
+        };
+        if let Some(kind) = kind {
+            workers.push(Worker { name: host.name.clone(), slots, kind });
+        }
+    }
+    if !errors.is_empty() {
+        return Err(ConfigError::Invalid { path: origin.to_string(), problems: errors });
+    }
+    Ok((!workers.is_empty()).then_some(workers))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -507,6 +676,83 @@ mod tests {
         assert!(HostPath::parse("f", "~user/x", &mut errors).is_none());
         assert!(HostPath::parse("f", "/a\nb", &mut errors).is_none());
         assert_eq!(errors.len(), 3);
+    }
+
+    #[test]
+    fn workers_move_to_hosts_toml_once_and_read_back_the_same() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::parse(include_str!("../../../docs/xdis.example.toml"), "example").unwrap();
+        config.source = Some(dir.path().join("xdis.toml"));
+        let hosts = dir.path().join("xcalibur/hosts.toml");
+        let (moved, notes) = config.clone().with_hosts(&hosts).unwrap();
+        assert_eq!(moved.workers, config.workers);
+        assert!(notes[0].starts_with("copied the 2 workers of"), "{notes:?}");
+        let text = std::fs::read_to_string(&hosts).unwrap();
+        assert!(text.contains("name = \"mac\"\nssh = \"192.168.2.1\"\nroles = [\"xdis\"]"), "{text}");
+        assert!(text.contains("[host.xdis]\nscratch = \"~/.cache/xdis\""), "{text}");
+        // The second run reads it and copies nothing; the file's own list wins.
+        std::fs::write(
+            &hosts,
+            text.replace("name = \"mac\"", "name = \"mac\"\ngroups = [\"lan\"]") + "\n[[host]]\nname = \"nas\"\nssh = \"nas\"\n",
+        )
+        .unwrap();
+        let (again, notes) = config.clone().with_hosts(&hosts).unwrap();
+        assert_eq!(again.workers, moved.workers, "nas has no xdis role");
+        assert!(notes.is_empty(), "the lists agree: {notes:?}");
+        // Once they differ, xdis says which one it reads.
+        config.workers.pop();
+        let (_, notes) = config.with_hosts(&hosts).unwrap();
+        assert!(notes[0].contains("is not read"), "{notes:?}");
+    }
+
+    #[test]
+    fn without_a_worker_list_nothing_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let hosts = dir.path().join("hosts.toml");
+        let (config, notes) = Config::builtin_default().with_hosts(&hosts).unwrap();
+        assert_eq!(config, Config::builtin_default());
+        assert!(notes.is_empty() && !hosts.exists());
+        std::fs::write(&hosts, "[[host]]\nname = \"nas\"\nssh = \"nas\"\n").unwrap();
+        let (config, notes) = Config::builtin_default().with_hosts(&hosts).unwrap();
+        assert_eq!(config.workers, Config::builtin_default().workers);
+        assert!(notes[0].contains("no host"), "{notes:?}");
+    }
+
+    #[test]
+    fn host_settings_are_checked_like_worker_fields() {
+        let hosts = x_hosts::Hosts::parse(
+            r#"
+            [[host]]
+            name = "here"
+            roles = ["xdis"]
+            [host.xdis]
+            scratch = "/x"
+
+            [[host]]
+            name = "m"
+            ssh = "m"
+            roles = ["xdis"]
+            slots = 900
+            [host.xdis]
+            scratch = "tmp"
+            xs_rs = "/x"
+            "#,
+            "t",
+        )
+        .unwrap();
+        let Err(ConfigError::Invalid { problems, .. }) = workers_from_hosts(&hosts, "t") else {
+            panic!()
+        };
+        let expect = [
+            "host \"here\".xdis: only applies to a host with `ssh`",
+            "host \"m\".slots: xdis takes at most 256 (got 900)",
+            "host \"m\".xdis.scratch: must be an absolute path",
+            "host \"m\".xdis.xs_rs: unknown key",
+        ];
+        for e in expect {
+            assert!(problems.iter().any(|p| p.starts_with(e)), "missing {e:?} in {problems:#?}");
+        }
+        assert_eq!(problems.len(), expect.len(), "{problems:#?}");
     }
 
     #[test]
