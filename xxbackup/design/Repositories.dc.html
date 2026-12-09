@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>xxbackup — Repositories</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="theme/blackbird-indigo.css">
+<link rel="stylesheet" href="ds/blackbird/components/bundle.css">
+<script src="ds/blackbird/components/bundle.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0b0c0d}
+a{color:#a5b0fb}a:hover{color:#c7cdfd}
+</style>
+</helmet>
+<div style="min-height: 900px; display: flex; flex-direction: column; background: var(--bg-app); color: var(--text-body); font-family: var(--font-sans); font-size: 12px; font-variant-numeric: tabular-nums; border: 1px solid var(--border-window); box-sizing: border-box">
+
+  <header style="min-height: 52px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 12px; background: var(--bg-toolbar); border-bottom: 1px solid var(--border-default)">
+    <div style="display: flex; align-items: center; gap: 8px; padding-right: 6px">
+      <span aria-hidden="true" style="width: 12px; height: 12px; border: 2px solid var(--accent); border-radius: 2px"></span>
+      <span style="font-size: 13px; font-weight: 600; letter-spacing: 0.04em; color: var(--text-primary)">xxbackup</span>
+    </div>
+    <div style="display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border: 1px solid var(--border-control); border-radius: 7px; background: var(--bg-control)">
+      <x-import component-from-global-scope="Blackbird.StatusDot" state="connected" label="Connected"></x-import>
+      <span style="color: var(--text-secondary)">xxbackupd</span><span style="color: var(--text-dim)">· local · root</span>
+    </div>
+    <x-import component-from-global-scope="Blackbird.TextField" glyph="⌕" placeholder="Search all snapshots — name, path or BLAKE3…" aria-label="Search all snapshots" style="flex: 1 1 300px; max-width: 560px"></x-import>
+    <div style="flex: 1 1 0"></div>
+    <x-import component-from-global-scope="Blackbird.Button" glyph="▶" size="lg">Back up now</x-import>
+    <x-import component-from-global-scope="Blackbird.Button" variant="primary" size="lg">Restore…</x-import>
+    <div style="display: flex; gap: 4px; padding-left: 6px">
+      <x-import component-from-global-scope="Blackbird.IconButton" label="Minimize">–</x-import>
+      <x-import component-from-global-scope="Blackbird.IconButton" label="Maximize">□</x-import>
+      <x-import component-from-global-scope="Blackbird.IconButton" label="Close">✕</x-import>
+    </div>
+  </header>
+
+  <div style="flex: 1 1 auto; display: flex; flex-wrap: wrap; min-height: 0">
+    <nav aria-label="Sections" style="flex: 1 0 220px; max-width: 260px; background: var(--bg-sidebar); border-right: 1px solid var(--border-default); padding: 14px 0; display: flex; flex-direction: column; gap: 2px; box-sizing: border-box">
+      <div class="bb-caption">Protect</div>
+      <x-import component-from-global-scope="Blackbird.SidebarItem" label="Overview"></x-import>
+      <x-import component-from-global-scope="Blackbird.SidebarItem" label="Plans" count="6"></x-import>
+      <x-import component-from-global-scope="Blackbird.SidebarItem" label="Snapshots" count="1,284"></x-import>
+      <x-import component-from-global-scope="Blackbird.SidebarItem" label="Restore"></x-import>
+      <div class="bb-caption" style="margin-top: 14px">Storage</div>
+      <x-import component-from-global-scope="Blackbird.SidebarItem" label="Repositories" active="{{ yes }}" count="4" dot="warn"></x-import>
+      <x-import component-from-global-scope="Blackbird.SidebarItem" label="Jobs" count="1 running" dot="downloading"></x-import>
+      <div class="bb-caption" style="margin-top: 14px">Fleet</div>
+      <x-import component-from-global-scope="Blackbird.SidebarItem" label="Hosts" count="38"></x-import>
+      <x-import component-from-global-scope="Blackbird.SidebarItem" label="Reports"></x-import>
+      <x-import component-from-global-scope="Blackbird.SidebarItem" label="Settings"></x-import>
+      <div style="flex: 1 1 auto"></div>
+      <div style="margin: 12px; padding: 12px; border: 1px solid var(--border-default); border-radius: 4px; background: var(--bg-chrome); display: flex; flex-direction: column; gap: 8px">
+        <div style="display: flex; justify-content: space-between; align-items: baseline">
+          <span style="font-size: 10.5px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-dim)">3-2-1-1-0</span>
+          <span style="font-size: 18px; font-weight: 600; color: var(--text-primary)">4<span style="font-size: 12px; color: var(--text-dim)"> / 5</span></span>
+        </div>
+        <x-import component-from-global-scope="Blackbird.ProgressBar" value="{{ score }}" state="complete" thin="{{ yes }}"></x-import>
+        <span style="font-size: 11px; color: var(--status-warn)">0 errors: 1 drill mismatch</span>
+      </div>
+    </nav>
+
+    <main style="flex: 999 1 560px; min-width: 0; padding: 18px 20px 20px; display: flex; flex-direction: column; gap: 16px; box-sizing: border-box">
+      <div style="display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px">
+        <div style="flex: 1 1 320px">
+          <h1 style="margin: 0; font-size: 18px; font-weight: 600; color: var(--text-primary)">Repositories</h1>
+          <p style="margin: 4px 0 0; color: var(--text-dim)">Every repository is pax tar parts with BLAKE3 manifests. Names are the BLAKE3 of each part, so storage can be checked without keys.</p>
+        </div>
+        <x-import component-from-global-scope="Blackbird.Button" size="lg">Check all</x-import>
+        <x-import component-from-global-scope="Blackbird.Button" size="lg">Replicate…</x-import>
+        <x-import component-from-global-scope="Blackbird.Button" variant="primary" size="lg">Add repository…</x-import>
+      </div>
+
+      <section aria-label="Repository list" style="border: 1px solid var(--border-default); border-radius: 4px; overflow-x: auto">
+        <div style="min-width: 1060px">
+          <div style="height: 28px; display: grid; grid-template-columns: 130px 150px minmax(180px, 1fr) 130px 130px 150px 80px 120px 130px; gap: 10px; align-items: center; padding: 0 14px; background: var(--bg-chrome); font-size: 10.5px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-dim)">
+            <span>Name</span><span>Backend</span><span>Location</span><span>Role</span><span>Encryption</span><span>Immutability</span><span style="text-align: right">Stored</span><span>Last check</span><span>Health</span>
+          </div>
+          <sc-for list="{{ repos }}" as="r" hint-placeholder-count="5">
+            <div style="height: 30px; display: grid; grid-template-columns: 130px 150px minmax(180px, 1fr) 130px 130px 150px 80px 120px 130px; gap: 10px; align-items: center; padding: 0 14px; border-top: 1px solid var(--border-row); background: {{ r.bg }}; box-shadow: {{ r.bar }}">
+              <span style="color: var(--text-name); font-weight: 500">{{ r.name }}</span>
+              <span style="color: var(--text-muted)">{{ r.backend }}</span>
+              <span style="font-family: var(--font-mono); font-size: 11.5px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ r.loc }}</span>
+              <span><x-import component-from-global-scope="Blackbird.LabelChip" tone="{{ r.roleTone }}">{{ r.role }}</x-import></span>
+              <span style="color: var(--text-muted)">{{ r.enc }}</span>
+              <span style="color: var(--text-muted)">{{ r.lock }}</span>
+              <span style="text-align: right; color: var(--text-secondary)">{{ r.size }}</span>
+              <span style="color: var(--text-muted)">{{ r.check }}</span>
+              <span style="display: flex; align-items: center; gap: 6px; color: var(--text-secondary)"><x-import component-from-global-scope="Blackbird.StatusDot" state="{{ r.dot }}" label="{{ r.health }}"></x-import>{{ r.health }}</span>
+            </div>
+          </sc-for>
+        </div>
+      </section>
+
+      <div style="display: flex; align-items: center; gap: 10px">
+        <h2 style="margin: 0; font-size: 14px; font-weight: 600; color: var(--text-primary)">s3-eu-central</h2>
+        <x-import component-from-global-scope="Blackbird.LabelChip" tone="apps">Object Lock · compliance · 30 d</x-import>
+        <x-import component-from-global-scope="Blackbird.LabelChip" tone="cyan">Restorable with stock tools</x-import>
+        <span style="flex: 1 1 auto"></span>
+        <x-import component-from-global-scope="Blackbird.Button">Check now</x-import>
+        <x-import component-from-global-scope="Blackbird.Button">Prune…</x-import>
+        <x-import component-from-global-scope="Blackbird.Button" variant="ghost">Unlock</x-import>
+      </div>
+
+      <div style="display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-start">
+        <section aria-label="Integrity" style="flex: 1 1 300px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px">
+          <x-import component-from-global-scope="Blackbird.StatCard" label="Parts" value="3,214" sub="128 MiB · tar.zst.age"></x-import>
+          <x-import component-from-global-scope="Blackbird.StatCard" label="Snapshots" value="1,284" sub="6 plans · 2 hosts"></x-import>
+          <x-import component-from-global-scope="Blackbird.StatCard" label="Last full read" value="9 d ago" sub="rolling scrub 1/12 per day"></x-import>
+          <x-import component-from-global-scope="Blackbird.StatCard" label="Unused space" value="6.2%" sub="repack at 10% · 41 deferred deletes"></x-import>
+          <div style="grid-column: 1 / -1">
+            <x-import component-from-global-scope="Blackbird.VolumeMeter" path="s3://acme-backup-fra/ws-0417" detail="398 GB stored · 1.42 TB logical · 3.6× dedup" pct="{{ pct }}" tone="up"></x-import>
+          </div>
+        </section>
+
+        <section aria-labelledby="hkeys" style="flex: 1 1 320px; border: 1px solid var(--border-default); border-radius: 4px; background: var(--bg-panel)">
+          <div style="height: 32px; display: flex; align-items: center; padding: 0 12px; border-bottom: 1px solid var(--border-default); background: var(--bg-chrome)">
+            <h3 id="hkeys" style="margin: 0; font-size: 12px; font-weight: 600; color: var(--text-primary)">Keys that unlock the repository identity</h3>
+          </div>
+          <sc-for list="{{ keys }}" as="k" hint-placeholder-count="4">
+            <div style="display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: center; min-height: 40px; padding: 4px 12px; border-bottom: 1px solid var(--border-row)">
+              <span style="display: flex; flex-direction: column; gap: 2px">
+                <span style="color: var(--text-primary)">{{ k.name }}</span>
+                <span style="font-size: 11px; color: var(--text-dim)">{{ k.kind }}</span>
+              </span>
+              <x-import component-from-global-scope="Blackbird.LabelChip" tone="{{ k.tone }}">{{ k.tag }}</x-import>
+            </div>
+          </sc-for>
+          <div style="display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 12px">
+            <x-import component-from-global-scope="Blackbird.Button">Add key…</x-import>
+            <x-import component-from-global-scope="Blackbird.Button">Print recovery kit</x-import>
+            <x-import component-from-global-scope="Blackbird.Button" variant="ghost">Rotate…</x-import>
+          </div>
+        </section>
+
+        <section aria-labelledby="hstock" style="flex: 1 1 380px; border: 1px solid var(--border-default); border-radius: 4px; background: var(--bg-panel)">
+          <div style="height: 32px; display: flex; align-items: center; justify-content: space-between; padding: 0 12px; border-bottom: 1px solid var(--border-default); background: var(--bg-chrome)">
+            <h3 id="hstock" style="margin: 0; font-size: 12px; font-weight: 600; color: var(--text-primary)">Restore without xxbackup</h3>
+            <span style="color: var(--text-dim)">from RECOVERY.md</span>
+          </div>
+          <pre style="margin: 0; padding: 12px; font-family: var(--font-mono); font-size: 11.5px; line-height: 1.6; color: var(--text-secondary); white-space: pre-wrap; word-break: break-all"><span style="color: var(--text-dim)"># storage integrity, no keys needed</span>
+b3sum --check snapshots/$SNAP/parts.b3
+<span style="color: var(--text-dim)"># unpack the restore kit with the paper key</span>
+age -d -i recovery.key snapshots/$SNAP/restore-kit.tar.age | tar -x
+sh restore.sh --identity recovery.key /restore
+<span style="color: var(--text-dim)"># every file, verified</span>
+cd /restore &amp;&amp; b3sum --check files.b3</pre>
+          <div style="display: flex; flex-wrap: wrap; gap: 6px; padding: 0 12px 12px">
+            <x-import component-from-global-scope="Blackbird.LabelChip">Drill: GNU tar 1.35 · passed 6 Dec</x-import>
+            <x-import component-from-global-scope="Blackbird.LabelChip">bsdtar 3.7 · passed 6 Dec</x-import>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <footer style="min-height: 28px; display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 4px 14px; background: var(--bg-toolbar); border-top: 1px solid var(--border-default); font-size: 11.5px; color: var(--text-dim)">
+    <span>xxbackupd 0.1.0 · format v1 · xc e176e70 · xs-rs</span>
+    <span>Next: db-hourly at 14:00</span>
+    <x-import component-from-global-scope="Blackbird.LabelChip" tone="apps">Object Lock 30 d</x-import>
+    <span style="flex: 1 1 auto"></span>
+    <x-import component-from-global-scope="Blackbird.Rate" direction="up" value="182" unit="MB/s"></x-import>
+    <x-import component-from-global-scope="Blackbird.Rate" direction="down" value="—" unit=""></x-import>
+  </footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const z = (i) => (i % 2 ? 'var(--bg-row-zebra)' : 'var(--bg-app)');
+    const repos = [
+      { name: 'nas-local', backend: 'Local filesystem', loc: '/mnt/nas/xxbackup', role: 'Primary', roleTone: 'neutral', enc: 'age · 3 keys', lock: 'append-only mount', size: '412 GB', check: '2 h ago', dot: 'seeding', health: 'Healthy' },
+      { name: 's3-eu-central', backend: 'S3 (OpenDAL)', loc: 's3://acme-backup-fra/ws-0417', role: 'Offsite · WORM', roleTone: 'apps', enc: 'age · 4 keys', lock: 'Object Lock 30 d', size: '398 GB', check: '9 d full · 5% today', dot: 'seeding', health: 'Healthy' },
+      { name: 'office-serve', backend: 'xxbackup serve · iroh', loc: 'node 7c2e9d…a91f:/srv/repos/ws', role: 'Offsite', roleTone: 'cyan', enc: 'age · 3 keys', lock: 'append-only server', size: '1.1 TB', check: '2 d ago', dot: 'warn', health: 'Drill mismatch' },
+      { name: 'lto-vault', backend: 'LTO-9 tape (xc)', loc: '/dev/nst0 · label XXB-0042', role: 'Offline', roleTone: 'neutral', enc: 'age · 2 keys', lock: 'write-protect tab', size: '2.3 TB', check: 'Nov 30 export', dot: 'seeding', health: 'Healthy' },
+      { name: 'deep-archive', backend: 'S3 Glacier Deep Archive', loc: 's3://acme-cold/ws-0417', role: 'Yearly', roleTone: 'neutral', enc: 'age · 4 keys', lock: 'Object Lock 7 y', size: '1.8 TB', check: 'thaw 12 h to read', dot: 'stopped', health: 'Cold' },
+    ].map((r, i) => ({ ...r, bg: r.name === 's3-eu-central' ? 'var(--accent-tint-strong)' : z(i), bar: r.name === 's3-eu-central' ? 'inset 3px 0 0 var(--accent)' : 'none' }));
+    const keys = [
+      { name: 'alice', kind: 'Passphrase · scrypt, 1 s work factor', tag: 'User', tone: 'neutral' },
+      { name: 'ops-yubikey-2', kind: 'age-plugin-yubikey · PIV slot 1', tag: 'Hardware', tone: 'accent' },
+      { name: 'vault-transit', kind: 'HashiCorp Vault Transit · unattended daemon', tag: 'KMS', tone: 'cyan' },
+      { name: 'recovery-paper', kind: 'X25519 · printed 2 Nov, in the safe', tag: 'Break-glass', tone: 'warn' },
+    ];
+    return { yes: true, score: 80, pct: 62, repos, keys };
+  }
+}
+</script>
+</body>
+</html>

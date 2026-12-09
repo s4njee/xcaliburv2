@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>xxbackup — Overview</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="theme/blackbird-indigo.css">
+<link rel="stylesheet" href="ds/blackbird/components/bundle.css">
+<script src="ds/blackbird/components/bundle.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0b0c0d}
+a{color:#a5b0fb}a:hover{color:#c7cdfd}
+</style>
+</helmet>
+<div style="min-height: 900px; display: flex; flex-direction: column; background: var(--bg-app); color: var(--text-body); font-family: var(--font-sans); font-size: 12px; font-variant-numeric: tabular-nums; border: 1px solid var(--border-window); box-sizing: border-box">
+
+  <header style="min-height: 52px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 12px; background: var(--bg-toolbar); border-bottom: 1px solid var(--border-default)">
+    <div style="display: flex; align-items: center; gap: 8px; padding-right: 6px">
+      <span aria-hidden="true" style="width: 12px; height: 12px; border: 2px solid var(--accent); border-radius: 2px"></span>
+      <span style="font-size: 13px; font-weight: 600; letter-spacing: 0.04em; color: var(--text-primary)">xxbackup</span>
+    </div>
+    <div style="display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border: 1px solid var(--border-control); border-radius: 7px; background: var(--bg-control)">
+      <x-import component-from-global-scope="Blackbird.StatusDot" state="connected" label="Connected"></x-import>
+      <span style="color: var(--text-secondary)">xxbackupd</span><span style="color: var(--text-dim)">· local · root</span>
+    </div>
+    <x-import component-from-global-scope="Blackbird.TextField" glyph="⌕" placeholder="Search all snapshots — name, path or BLAKE3…" aria-label="Search all snapshots" style="flex: 1 1 300px; max-width: 560px"></x-import>
+    <div style="flex: 1 1 0"></div>
+    <x-import component-from-global-scope="Blackbird.Button" glyph="▶" size="lg">Back up now</x-import>
+    <x-import component-from-global-scope="Blackbird.Button" variant="primary" size="lg">Restore…</x-import>
+    <div style="display: flex; gap: 4px; padding-left: 6px">
+      <x-import component-from-global-scope="Blackbird.IconButton" label="Minimize">–</x-import>
+      <x-import component-from-global-scope="Blackbird.IconButton" label="Maximize">□</x-import>
+      <x-import component-from-global-scope="Blackbird.IconButton" label="Close">✕</x-import>
+    </div>
+  </header>
+
+  <div style="flex: 1 1 auto; display: flex; flex-wrap: wrap; min-height: 0">
+    <nav aria-label="Sections" style="flex: 1 0 220px; max-width: 260px; background: var(--bg-sidebar); border-right: 1px solid var(--border-default); padding: 14px 0; display: flex; flex-direction: column; gap: 2px; box-sizing: border-box">
+      <div class="bb-caption">Protect</div>
+      <x-import component-from-global-scope="Blackbird.SidebarItem" label="Overview" active="{{ yes }}"></x-import>
+      <x-import component-from-global-scope="Blackbird.SidebarItem" label="Plans" count="6"></x-import>
+      <x-import component-from-global-scope="Blackbird.SidebarItem" label="Snapshots" count="1,284"></x-import>
+      <x-import component-from-global-scope="Blackbird.SidebarItem" label="Restore"></x-import>
+      <div class="bb-caption" style="margin-top: 14px">Storage</div>
+      <x-import component-from-global-scope="Blackbird.SidebarItem" label="Repositories" count="4" dot="warn"></x-import>
+      <x-import component-from-global-scope="Blackbird.SidebarItem" label="Jobs" count="1 running" dot="downloading"></x-import>
+      <div class="bb-caption" style="margin-top: 14px">Fleet</div>
+      <x-import component-from-global-scope="Blackbird.SidebarItem" label="Hosts" count="38"></x-import>
+      <x-import component-from-global-scope="Blackbird.SidebarItem" label="Reports"></x-import>
+      <x-import component-from-global-scope="Blackbird.SidebarItem" label="Settings"></x-import>
+      <div style="flex: 1 1 auto"></div>
+      <div style="margin: 12px; padding: 12px; border: 1px solid var(--border-default); border-radius: 4px; background: var(--bg-chrome); display: flex; flex-direction: column; gap: 8px">
+        <div style="display: flex; justify-content: space-between; align-items: baseline">
+          <span style="font-size: 10.5px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-dim)">3-2-1-1-0</span>
+          <span style="font-size: 18px; font-weight: 600; color: var(--text-primary)">4<span style="font-size: 12px; color: var(--text-dim)"> / 5</span></span>
+        </div>
+        <x-import component-from-global-scope="Blackbird.ProgressBar" value="{{ score }}" state="complete" thin="{{ yes }}"></x-import>
+        <span style="font-size: 11px; color: var(--status-warn)">0 errors: 1 drill mismatch</span>
+      </div>
+    </nav>
+
+    <main style="flex: 999 1 560px; min-width: 0; padding: 18px 20px 20px; display: flex; flex-direction: column; gap: 16px; box-sizing: border-box">
+      <div style="display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px">
+        <div style="flex: 1 1 320px">
+          <h1 style="margin: 0; font-size: 18px; font-weight: 600; color: var(--text-primary)">Overview</h1>
+          <p style="margin: 4px 0 0; color: var(--text-dim)">ws-0417 · 6 plans to 4 repositories · last check 2 h ago · all repositories restorable with stock tools</p>
+        </div>
+        <x-import component-from-global-scope="Blackbird.SegmentedControl" options="{{ ranges }}" value="24 h" label="Time range"></x-import>
+      </div>
+
+      <div style="display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px">
+        <x-import component-from-global-scope="Blackbird.StatCard" label="Protected data" value="2.41 TB" sub="1.18 M files · 6 plans"></x-import>
+        <x-import component-from-global-scope="Blackbird.StatCard" label="Last success" value="12 min ago" sub="home-daily → nas-local"></x-import>
+        <x-import component-from-global-scope="Blackbird.StatCard" label="Stored" value="684 GB" sub="3.6× dedup · 1.4× zstd"></x-import>
+        <x-import component-from-global-scope="Blackbird.StatCard" label="Uploading" value="182 MB/s" sub="photos-weekly → office-serve" tone="up"></x-import>
+        <x-import component-from-global-scope="Blackbird.StatCard" label="Next run" value="14:00" sub="db-hourly · in 18 min"></x-import>
+      </div>
+
+      <div style="display: flex; flex-wrap: wrap; gap: 14px">
+        <section aria-labelledby="h321" style="flex: 1 1 380px; border: 1px solid var(--border-default); border-radius: 4px; background: var(--bg-panel)">
+          <div style="height: 32px; display: flex; align-items: center; justify-content: space-between; padding: 0 12px; border-bottom: 1px solid var(--border-default); background: var(--bg-chrome)">
+            <h2 id="h321" style="margin: 0; font-size: 12px; font-weight: 600; color: var(--text-primary)">Protection rule 3-2-1-1-0</h2>
+            <span style="color: var(--text-dim)">all plans</span>
+          </div>
+          <sc-for list="{{ rules }}" as="r" hint-placeholder-count="5">
+            <div style="display: grid; grid-template-columns: 30px 1fr auto; align-items: center; gap: 10px; min-height: 40px; padding: 6px 12px; border-bottom: 1px solid var(--border-row)">
+              <span style="font-size: 16px; font-weight: 600; color: var(--text-primary); text-align: center">{{ r.n }}</span>
+              <div style="display: flex; flex-direction: column; gap: 2px; min-width: 0">
+                <span style="color: var(--text-primary)">{{ r.title }}</span>
+                <span style="font-size: 11px; color: var(--text-dim)">{{ r.detail }}</span>
+              </div>
+              <x-import component-from-global-scope="Blackbird.LabelChip" tone="{{ r.tone }}">{{ r.state }}</x-import>
+            </div>
+          </sc-for>
+          <div style="display: flex; gap: 8px; padding: 10px 12px">
+            <x-import component-from-global-scope="Blackbird.Button">Open drill report</x-import>
+            <x-import component-from-global-scope="Blackbird.Button" variant="ghost">Run check on office-serve</x-import>
+          </div>
+        </section>
+        <div style="flex: 1.4 1 460px; min-width: 0">
+          <x-import component-from-global-scope="Blackbird.ThroughputChart" title="Backup and restore traffic · 24 h" peak="214 MB/s" height="{{ chartH }}" down="{{ restore }}" up="{{ upload }}"></x-import>
+        </div>
+      </div>
+
+      <section aria-labelledby="hplans" style="border: 1px solid var(--border-default); border-radius: 4px; overflow-x: auto">
+        <div style="min-width: 980px">
+          <div style="height: 28px; display: grid; grid-template-columns: 160px minmax(180px,1fr) 150px 210px 100px 140px 120px; align-items: center; gap: 10px; padding: 0 14px; background: var(--bg-chrome); font-size: 10.5px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-dim)">
+            <span id="hplans">Plan</span><span>Sources</span><span>Schedule</span><span>Destinations</span><span style="text-align: right">Last success</span><span>RPO</span><span>Status</span>
+          </div>
+          <sc-for list="{{ plans }}" as="p" hint-placeholder-count="6">
+            <div style="height: 30px; display: grid; grid-template-columns: 160px minmax(180px,1fr) 150px 210px 100px 140px 120px; align-items: center; gap: 10px; padding: 0 14px; border-top: 1px solid var(--border-row); background: {{ p.bg }}">
+              <span style="color: var(--text-name); font-weight: 500">{{ p.name }}</span>
+              <span style="font-family: var(--font-mono); font-size: 11.5px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ p.src }}</span>
+              <span style="color: var(--text-muted)">{{ p.sched }}</span>
+              <span style="color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ p.dest }}</span>
+              <span style="text-align: right; color: var(--text-muted)">{{ p.last }}</span>
+              <x-import component-from-global-scope="Blackbird.ProgressBar" value="{{ p.rpo }}" state="{{ p.rpoState }}" show-label="{{ yes }}" label="{{ p.rpoLabel }}"></x-import>
+              <span style="display: flex; align-items: center; gap: 6px; color: var(--text-secondary)"><x-import component-from-global-scope="Blackbird.StatusDot" state="{{ p.dot }}" label="{{ p.status }}"></x-import>{{ p.status }}</span>
+            </div>
+          </sc-for>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <footer style="min-height: 28px; display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 4px 14px; background: var(--bg-toolbar); border-top: 1px solid var(--border-default); font-size: 11.5px; color: var(--text-dim)">
+    <span>xxbackupd 0.1.0 · format v1 · xc e176e70 · xs-rs</span>
+    <span>Next: db-hourly at 14:00</span>
+    <x-import component-from-global-scope="Blackbird.LabelChip" tone="apps">Object Lock 30 d</x-import>
+    <span style="flex: 1 1 auto"></span>
+    <x-import component-from-global-scope="Blackbird.Rate" direction="up" value="182" unit="MB/s"></x-import>
+    <x-import component-from-global-scope="Blackbird.Rate" direction="down" value="—" unit=""></x-import>
+  </footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const zebra = (i) => (i % 2 ? 'var(--bg-row-zebra)' : 'var(--bg-app)');
+    const plans = [
+      { name: 'home-daily', src: '/home', sched: 'hourly · 02:00 full', dest: 'nas-local, s3-eu-central', last: '12 min', rpo: 20, rpoState: 'complete', rpoLabel: '12 m / 1 h', dot: 'seeding', status: 'Protected' },
+      { name: 'etc-config', src: '/etc /root /var/spool/cron', sched: 'daily 01:30', dest: 'nas-local, s3-eu-central', last: '11 h', rpo: 46, rpoState: 'complete', rpoLabel: '11 h / 24 h', dot: 'seeding', status: 'Protected' },
+      { name: 'db-hourly', src: 'postgres · pg_basebackup', sched: 'hourly', dest: 'nas-local, s3-eu-central (locked)', last: '42 min', rpo: 70, rpoState: 'complete', rpoLabel: '42 m / 1 h', dot: 'seeding', status: 'Protected' },
+      { name: 'photos-weekly', src: '/srv/photos', sched: 'Sun 03:00', dest: 'nas-local, office-serve, LTO-9', last: '6 d', rpo: 64, rpoState: 'active', rpoLabel: 'running 64%', dot: 'downloading', status: 'Backing up' },
+      { name: 'vm-images', src: '/var/lib/libvirt (btrfs snap)', sched: 'daily 23:00', dest: 'nas-local', last: '26 h', rpo: 100, rpoState: 'error', rpoLabel: '26 h / 24 h', dot: 'warn', status: 'Late' },
+      { name: 'mail', src: '/var/vmail', sched: 'every 4 h', dest: 's3-eu-central', last: '9 h', rpo: 100, rpoState: 'error', rpoLabel: '9 h / 8 h', dot: 'error', status: 'Failed · 403' },
+    ].map((p, i) => ({ ...p, bg: zebra(i) }));
+    const rules = [
+      { n: '3', title: 'Copies', detail: 'nas-local · s3-eu-central · office-serve', state: 'Met', tone: 'accent' },
+      { n: '2', title: 'Media', detail: 'local disk array + object storage + LTO-9 tape', state: 'Met', tone: 'accent' },
+      { n: '1', title: 'Offsite', detail: 's3-eu-central (Frankfurt), office-serve over iroh', state: 'Met', tone: 'accent' },
+      { n: '1', title: 'Immutable', detail: 'S3 Object Lock, compliance mode, 30 days', state: 'Met', tone: 'apps' },
+      { n: '0', title: 'Errors on verification', detail: 'Drill 2 d ago: 1 file mismatch on office-serve', state: '1 issue', tone: 'warn' },
+    ];
+    const upload = [4,3,3,2,2,2,3,40,96,120,88,30,12,8,9,14,22,18,12,10,9,8,30,64,140,182,170,150,120,96,60,40,32,28,22,18,14,12,10,9,8,8,12,40,90,160,182,176];
+    const restore = upload.map((v, i) => (i > 30 && i < 36 ? 60 : 2));
+    return { yes: true, score: 80, chartH: 214, ranges: ['24 h', '7 d', '30 d'], plans, rules, upload, restore };
+  }
+}
+</script>
+</body>
+</html>

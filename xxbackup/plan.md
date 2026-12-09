@@ -1,0 +1,1306 @@
+# xxbackup — plan
+
+An enterprise backup system for Linux, written in Rust, at feature parity with **restic** and
+**borg**, with one rule neither of them keeps: **every backup is stored as plain, multipart tar
+archives with BLAKE3 manifests, so it can be restored with stock tools (`tar`, `zstd`, `age`,
+`b3sum`) long after this program stops being maintained.**
+
+It is built on the owner's two engines, **xc** (archive engine: tar records, codecs, confined
+extraction, jobs/events/questions) and **xs** (parallel rsync work-alike: fast tree scanning, a
+pipelined wire protocol, ssh/iroh/UDP transports), and its desktop app is a GPUI app in the
+**Blackbird** design system, a sister to **xxplorer** and **xxtract**.
+
+> **For agents.** This file is the single source of truth for scope, architecture and order of
+> work. It is written to be usable with no other context. Start with §0, then work the milestone
+> marked current in §11. Each story in §10 says what to build, what to reuse, which engine calls
+> it needs, and when it is done. **The repository format (§4) is the product.** Everything else
+> can be rewritten; a format mistake that ships is forever.
+
+---
+
+## 0. Quick start for any agent
+
+| What | Where (repo root is `/home/sanjee/Projects/xxbackup` on the owner's machine) |
+|---|---|
+| This plan | `plan.md` |
+| Repository format spec (written by FMT-1) | `docs/format.md`, copied into every repository as `XXBACKUP-FORMAT.md` |
+| UI design (source of truth for look) | `design/` — read `design/README.md` first (§5) |
+| Design tokens | `design/theme/blackbird-indigo.css` (the variant xxbackup uses), `design/ds/blackbird/tokens.json`; component metrics in `design/ds/blackbird/components/bundle.css` |
+| The archive engine (`xc-core`) | `third_party/xc/` after `scripts/fetch-xc.sh`; upstream `https://github.com/s4njee/xc` |
+| xc contract docs | `third_party/xc/docs/integration.md`, `jobs.md`, `events.md`, `errors.md`, `worker.md`, `api-stability.md`, `adr/` |
+| The sync engine (`xs`, `xs-rs`, `xs-wire`, `xs-helper`, `xs-blast`) | `third_party/xs/` after `scripts/fetch-xs.sh`; upstream `https://github.com/s4njee/xsyncv4` (`rs/` holds the Rust port) |
+| xxtract plan (sister app: conventions, port map, Blackbird → GPUI mapping) | `~/Projects/xxtract/plan.md` |
+| xxplorer (code to port: theme, CSD, widgets, list view, job UI) | `third_party/xxplorer/` after `scripts/fetch-xxplorer.sh` |
+| mkit (GPUI component kit) | `third_party/mkit/` after `scripts/fetch-mkit.sh` |
+| restic / borg parity matrix | §2 |
+| Engine gaps (what xc and xs must grow) | §7 |
+| Epics and user stories | §10 |
+| Milestones | §11 |
+| Open questions / decision log | §12 / §13 |
+
+Bootstrap on a fresh checkout (after FD-1 creates the scripts):
+
+```bash
+./scripts/fetch-mkit.sh && ./scripts/fetch-xc.sh && ./scripts/fetch-xs.sh && ./scripts/fetch-xxplorer.sh
+```
+
+```bash
+cargo build --workspace && cargo test --workspace
+```
+
+Host: CachyOS (Arch), Linux 7.3, KDE Plasma on Wayland, Rust 1.98.0 (edition 2024).
+
+### 0.1 Working agreement (applies to every story)
+
+- Work the current milestone (§11). Ideas outside it go to §12, not into code.
+- **The format is frozen by tests, not by intent.** Any change that alters bytes written to a
+  repository needs a format-version decision in §13, an updated `docs/format.md`, and new golden
+  repositories (FMT-7). The doomsday suite (FMT-6) must stay green on every commit.
+- **Every object in a repository is write-once.** Nothing is ever modified in place; deletion
+  happens only in prune (RET-2). This is what makes append-only servers and S3 Object Lock work.
+- **Only `xb-ui` and `xxbackup-desktop` may depend on GPUI/mkit.** Every other crate is headless
+  and tested.
+- **The engine decides, the GUI asks** (xc backlog rule, applied here too). The GUI and CLI are
+  thin frontends over `xb-core` jobs; neither reimplements backup, restore or retention logic.
+- **Archive behaviour belongs to xc, transport behaviour to xs.** If xxbackup needs a tar, codec
+  or extraction feature, it is an xc story (§7.1); a scanning or wire feature is an xs story
+  (§7.2). Interim code that stands in for one lives behind a trait and is tagged
+  `// interim until xc <ID>` or `// interim until xs <ID>`.
+- Filenames are bytes (`OsStr`/`PathBuf`, raw bytes in the format); never `to_str().unwrap()`.
+- Secrets (passphrases, repository keys, cloud credentials) travel only as a `Secret` type that
+  zeroizes on drop and has no `Debug`/`Display`; never in argv, env dumps, logs or crash reports.
+- Exact (`=`) pins on the GPUI family; mkit, xc and xs by git `rev`, matching the fetch scripts.
+  Bump a pin in its own change.
+- Code ported from xxplorer/xxtract starts with a provenance line:
+  `// Ported from xxplorer crates/xx-ui/src/csd.rs @ <rev>; keep in step.`
+- Before claiming done: `cargo fmt --check`,
+  `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, and for
+  format-touching stories `scripts/doomsday.sh`. For UI stories also compare a screenshot against
+  the artboard (§9.4). Report what you ran and what you could not check.
+- Record decisions in §13 with a date.
+
+---
+
+## 1. Product definition
+
+### 1.1 Goal
+
+Back up servers and workstations to any mix of local disks, SSH hosts and object storage, with
+deduplication, compression, encryption, immutability and verified restores, managed from a
+desktop app or a fleet console, and **leave behind repositories that a stranger with GNU tar can
+restore in 2046**.
+
+### 1.2 Principles (the backup best practices this product enforces, not just allows)
+
+1. **3-2-1-1-0.** Three copies, two media, one offsite, one immutable or offline, zero errors on
+   the last verification. The dashboard scores every plan against it (GUI-2) and the onboarding
+   wizard sets it up by default (GUI-9).
+2. **Recoverable without us.** Open formats only: POSIX pax tar, Zstandard (RFC 8878), age
+   (age-encryption.org/v1), BLAKE3, JSON Lines, minisign. Every repository carries its own spec
+   and recovery guide. CI proves stock-tool recovery on every commit (FMT-6).
+3. **A backup is not done until it is verified.** Content hashes end to end; scheduled `check`
+   with data reads; scheduled restore drills that actually extract and compare (RES-8).
+4. **Assume the client is compromised.** Backup clients get append-only credentials; deletion
+   and prune run from a separate trusted role (SEC-5); object lock makes history immutable for a
+   retention window (STO-3).
+5. **Encrypt by default, escrow by policy.** Client-side encryption on every non-local
+   repository; recovery keys printed at setup and escrowed per organisation policy (SEC-2).
+6. **Consistent, not just copied.** Filesystem snapshots (btrfs, ZFS, LVM) and application hooks
+   (databases) so a backup is a point in time (BAK-9, BAK-10).
+7. **Silence is a failure.** A plan that has not succeeded within its RPO raises an alert, even
+   if nothing ran (DMN-8).
+8. **Least surprise in restore.** Restore never writes outside its destination (xc's confined
+   extraction), never overwrites without a policy, and can always dry-run.
+
+### 1.3 Users and entry points
+
+| User | Entry point |
+|---|---|
+| Workstation owner | `xxbackup-desktop`: onboarding wizard, dashboard, browse and restore |
+| Sysadmin | `xxbackup` CLI (restic-like command set, `--json` everywhere), `xxbackupd` daemon, TOML plans |
+| Backup operator (enterprise) | Desktop app connected to the fleet console: hosts, policies, alerts, reports |
+| Auditor | Read-only console role, audit log, compliance reports, signed snapshot manifests |
+| Future stranger | `XXBACKUP-FORMAT.md` and `RECOVERY.md` in the repository, stock tools |
+
+### 1.4 Non-goals (v1)
+
+- Windows and macOS agents (Linux first, as xc; the format is OS-neutral, so they are additive).
+- Bare-metal / disk-image backup and boot media (block devices can be backed up as files with
+  `--read-special`, BAK-7; full system imaging is §12).
+- A web console (the fleet console's UI is the GPUI desktop app; a web UI is §12).
+- Backing up SaaS (M365, Google Workspace), hypervisor-level VM snapshots (vSphere CBT,
+  Proxmox): §12.
+- Reading restic or borg repositories (import is through `borg export-tar` / `restic dump`
+  piped into `xxbackup import-tar`, FMT-8).
+
+---
+
+## 2. Feature parity matrix (restic 0.18 / borg 1.4 & 2.0 → xxbackup)
+
+✓ = parity story, ★ = beyond both. "Story" is the §10 ID that delivers it.
+
+| Capability | restic | borg | xxbackup | Story |
+|---|---|---|---|---|
+| Init repository, config, format version | `init` | `init`/`rcreate` | `init` | FMT-4, STO-1 |
+| Content-defined chunking, dedup across hosts and snapshots | ✓ | ✓ | ✓ FastCDC for large files, whole-file dedup below the threshold | BAK-2 |
+| Compression (off/auto/max), per-repo levels | ✓ zstd | ✓ lz4/zstd/zlib/lzma, auto | ✓ seekable zstd, auto skip of incompressible data | FMT-3 |
+| Client-side authenticated encryption | ✓ AES-256 + Poly1305 | ✓ AES-OCB / ChaCha20-Poly1305 | ✓ age (X25519 / scrypt / plugins) | SEC-1 |
+| Multiple keys, add/remove/passwd | `key` | `key` | `key` | SEC-2 |
+| Paper/QR key export | — | `key export --paper/--qr-html` | ✓ recovery kit PDF + QR | SEC-2, GUI-9 |
+| Hardware keys (YubiKey/TPM), KMS | — | — | ★ age plugins, Vault/KMS | SEC-2, SEC-8 |
+| Backup files, stdin, `--files-from`, command output | ✓ | ✓ `--content-from-command` | ✓ | BAK-6, BAK-8 |
+| Excludes: patterns, file of patterns, caches, if-present, larger-than, one-file-system | ✓ | ✓ (+ pattern styles `sh:`/`re:`/`pp:`) | ✓ gitignore syntax + `re:` | BAK-6 |
+| Metadata: xattrs, ACLs, SELinux, sparse, hardlinks, devices, numeric ids | partial | ✓ | ✓ (via xc's tar records) | BAK-7 |
+| Files cache (skip unchanged by inode/ctime/size/mtime) | ✓ | ✓ modes | ✓ modes | BAK-1 |
+| Parallel scanning | partial | — | ★ xs's getdents64/statx thread pool | BAK-1, XS-1 |
+| Checkpoints / resumable backup | implicit | checkpoint archives | ✓ checkpoint manifests | BAK-5 |
+| Dry run, estimate | `--dry-run` | `--dry-run` | ✓ with size/dedup estimate | BAK-11 |
+| Tags, host, parent selection | ✓ | archive names/comments | ✓ | BAK-12 |
+| List snapshots, filter by host/tag/path/time | `snapshots` | `list`/`rlist` | `snapshots` | RES-1 |
+| `ls`, `find` across snapshots | ✓ | `list`, — | ✓ backed by a catalog | RES-2 |
+| `diff` two snapshots | ✓ | ✓ | ✓ | RES-3 |
+| Restore with include/exclude, verify, sparse, overwrite policies, delete extras | ✓ | `extract` | ✓ through xc's confined extractor | RES-4 |
+| `dump` file or directory (as tar/zip) | ✓ | `export-tar` | ✓ tar/zip/7z/tar.zst via xc | RES-5 |
+| FUSE mount with per-snapshot and per-file-version views | ✓ | ✓ | ✓ | RES-6 |
+| Stats (restore size, raw size, dedup ratio) | ✓ | `info` | ✓ | RET-6 |
+| Forget/retention policy (last/hourly/daily/weekly/monthly/yearly/within/tags, group-by) | ✓ | `prune` | ✓ | RET-1 |
+| Prune with repack thresholds | ✓ `--max-unused` | `compact` | ✓ two-phase, object-lock aware | RET-2 |
+| Check structure / read data / data subset | ✓ | ✓ `--verify-data` | ✓ + scheduled scrubbing | RET-3 |
+| Repair index / snapshots / packs | ✓ | `check --repair` | ✓ self-describing parts make index rebuild exact | RET-4 |
+| Copy snapshots between repositories | `copy` | `transfer` | `copy` + continuous replication | RET-5, XS-4 |
+| Rewrite snapshots to drop files | `rewrite` | `recreate` | ✓ | RET-7 |
+| Locks, stale lock removal | `unlock` | `break-lock`, `with-lock` | ✓ | RET-8 |
+| Backends: local, SFTP, REST server, S3, B2, Azure, GCS, Swift, rclone | ✓ | local, ssh (`borg serve`) | ✓ via OpenDAL + `xxbackup serve` | STO-* |
+| Append-only server, restrict-to-path | rest-server `--append-only` | `serve --append-only --restrict-to-path` | ✓ | STO-5, SEC-5 |
+| S3 Object Lock / immutable retention | — | — | ★ | STO-3 |
+| Cold storage classes (Glacier, Archive tiers) | partial | — | ★ with restore requests | STO-8 |
+| Bandwidth limits, retries, backoff | ✓ | ✓ `--upload-ratelimit` | ✓ | STO-8 |
+| NAT-traversing peer-to-peer repository access | — | — | ★ iroh via xs-helper | XS-3 |
+| Import/export tar | `dump --archive tar` | `import-tar`/`export-tar` | ★ native: the repository *is* tar | FMT-8 |
+| JSON output for every command | ✓ | ✓ `--json`/`--log-json` | ✓ | FD-7 |
+| Repository format readable without the program | — | — | ★ the headline | FMT-1..7 |
+| Signed snapshots (tamper evidence) | — | — | ★ minisign | SEC-4 |
+| Scheduler, daemon, notifications, RPO alerts | — (external) | — (borgmatic) | ★ built in | DMN-* |
+| Restore drills (automatic test restores) | — | — | ★ | RES-8 |
+| Desktop GUI | third-party | Vorta | ★ GPUI, Blackbird | GUI-* |
+| Fleet console, RBAC, SSO, audit, reports | — | — | ★ | FLT-* |
+| Tape (LTO) export | — | — | ★ via xc's Linux tape support | STO-9 |
+
+---
+
+## 3. Technology decisions
+
+### 3.1 Stack
+
+| Layer | Choice | Why |
+|---|---|---|
+| Language | **Rust 2024**, toolchain 1.98.0, MSRV 1.92 | Same as xxtract/xxplorer; memory safety for a program that parses untrusted repositories |
+| Tar records, codecs, confined extraction, job model | **xc-core** (git rev) | Owner's engine; GNU/PAX/sparse/xattr/ACL/SELinux records, cap-std confined extraction, typed events, worker process |
+| Tree scanning, wire framing, transports | **xs-rs / xs-wire / xs-helper / xs-blast** (git rev) | Owner's engine; parallel getdents64 + statx walker, pipelined framing, iroh NAT traversal, rate-based UDP |
+| Hashing | **`blake3`** (SIMD, `rayon` for large files) | ~6 GB/s/core with AVX-512; tree mode parallelises big files; stock `b3sum` verifies |
+| Chunking | **`fastcdc`** (FastCDC 2020, normalised chunking) | The current best CDC; same family as restic/borg's rolling-hash chunkers but faster |
+| Compression | **`zstd`** with the zstd **seekable format** (independent frames + seek table in a skippable frame) | Stock `zstd -d` decodes it; xxbackup seeks to one file without reading the whole part |
+| Encryption | **`age`** (rage) with X25519, scrypt and plugin recipients | Public spec, multiple independent implementations (Go `age`, Rust `rage`), STREAM chunking allows seeking |
+| Signatures | **minisign** format (`minisign` crate) | Stock `minisign -V` verifies snapshot manifests |
+| Storage | **Apache OpenDAL** (S3 & compatibles, Azure Blob, GCS, B2, SFTP, WebDAV, fs) + own local-fs and `xxbackup serve` backends | One maintained abstraction over every backend restic supports |
+| Async | **Threads in the engine** (xc ADR 0004); **tokio only inside `xb-store`, the daemon's IPC and the console** | Pipeline stays simple and testable; network clients get async where they need it |
+| Local catalog / cache | **SQLite** (`rusqlite`, bundled, WAL) | Snapshot catalog for find/browse/GUI; always derived, always rebuildable from the repository |
+| Excludes | **`ignore`** / `globset` (ripgrep's crates) | gitignore semantics everyone knows |
+| FUSE | **`fuser`** | Mount snapshots |
+| GUI | **gpui-pre =0.3.5 + mkit**, Blackbird theme | Sister apps' stack (xxtract §2.1) |
+| Daemon IPC | JSON Lines over a Unix socket, versioned, polkit for privileged actions | Same framing style as xc's worker protocol; trivially scriptable |
+| Fleet console | **axum** + **PostgreSQL** (`sqlx`), OIDC (`openidconnect`), agents over iroh or mTLS | Boring, proven server stack |
+| Secrets on the desktop | **`oo7`** (Secret Service) | Same as xxtract §10 Q7 |
+| Observability | **`tracing`**, OpenTelemetry OTLP, Prometheus text endpoint | Standard |
+| CLI | **`clap`** v4 + completions/man (`clap_mangen`) | Same as xc |
+| Testing | `proptest`, `cargo-fuzz`, `insta`, `nextest`, Docker images with stock tar/zstd/age/b3sum | Format correctness is proven with independent tools, like xc's GNU tar oracle |
+| Supply chain | `cargo-deny`, `cargo-vet`, `cargo-auditable`, CycloneDX SBOM, reproducible release builds, minisign-signed releases | An enterprise backup tool is a high-value target |
+
+### 3.2 Pins
+
+```toml
+[workspace.package]
+edition = "2024"
+rust-version = "1.92"
+
+[workspace.dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.5" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.5", features = ["wayland", "x11"] }
+mkit = { git = "https://github.com/s4njee/mkit", rev = "11a9106e88f2b4979603526e38d9b86aa1f0f77b", default-features = false }
+xc-core = { git = "https://github.com/s4njee/xc", rev = "<XC_REV>", default-features = false }
+xs-wire = { git = "https://github.com/s4njee/xsyncv4", rev = "<XS_REV>" }
+# xs-scan does not exist yet: XS-1 / xs LIB-1 extracts it from xs-rs.
+```
+
+- `XC_REV` starts at `e176e70` (API-10, 2026-12-06) or later; pin only commits on `origin`.
+- `XS_REV` must be a commit whose `rs/` contains `xs-wire` and `xs-rs`. The iroh helper and
+  xs-blast currently live in the owner's lab copy (`~/Projects/xsyncv4-rs-iroh`, from
+  `rs/` @ `b933b37f`); XS-3/XS-5 wait until they are pushed upstream.
+- While developing against unreleased engine work use a gitignored `.cargo/config.toml` with
+  `[patch."https://github.com/s4njee/xc"]` / `[patch."https://github.com/s4njee/xsyncv4"]` path
+  overrides, exactly as xxtract §2.1.
+
+### 3.3 Vendored sources (fetched, gitignored)
+
+| Script | Clones | Pinned by |
+|---|---|---|
+| `scripts/fetch-mkit.sh` | `s4njee/mkit` → `third_party/mkit` | `MKIT_REV` = Cargo `rev` |
+| `scripts/fetch-xc.sh` | `s4njee/xc` → `third_party/xc` | `XC_REV` |
+| `scripts/fetch-xs.sh` | `s4njee/xsyncv4` → `third_party/xs` | `XS_REV` |
+| `scripts/fetch-xxplorer.sh` | `s4njee/xxplorer` → `third_party/xxplorer` | `XXPLORER_REV` (reference only) |
+
+---
+
+## 4. Repository format (v1)
+
+This section is the design; `docs/format.md` (FMT-1) is the normative spec, written for a reader
+who has never heard of xxbackup. Where they disagree, fix this section.
+
+### 4.1 Design goals, in priority order
+
+1. **Recoverable with stock tools.** POSIX `sh`, GNU tar ≥ 1.30 or bsdtar ≥ 3.5, `zstd`, `age` or
+   `rage`, `b3sum`, `cat`, `cp`. No xxbackup code is needed to get every byte back.
+2. **Verifiable with stock tools.** `b3sum --check` proves storage integrity (without keys) and
+   restored-file integrity (after decryption).
+3. **Deduplicated and incremental** like restic/borg, with every snapshot logically complete.
+4. **Write-once objects** (append-only servers, Object Lock, WORM media).
+5. **Fast for xxbackup**: random access to one file without reading a whole part; index rebuild
+   without downloading data.
+
+### 4.2 Layout
+
+```text
+<repo>/
+  XXBACKUP-FORMAT.md                  the spec (plain text, never encrypted)
+  RECOVERY.md                         step-by-step stock-tool recovery for THIS repo's settings
+  config.json                         {format:1, repo_id, created, compression, encryption,
+                                       chunking:{algo:"fastcdc-2020", min, avg, max, threshold},
+                                       part_target_size, id_hash:"blake3"|"blake3-keyed"}
+  keys/<key-id>.age                   the repository identity, wrapped for one recipient (§4.7)
+  parts/<xx>/<part-id>.tar[.zst][.age]      data: one self-contained tar per object
+  parts/<xx>/<part-id>.idx[.zst][.age]      sidecar copy of the part's trailer index
+  snapshots/<snap-id>/
+      snapshot.json[.age]             metadata: time, host, user, paths, tags, parent, program
+                                      version, stats, the parts it needs with their BLAKE3
+      manifest.jsonl.zst[.age]        one line per entry: path, metadata, BLAKE3, location
+      files.b3[.age]                  `b3sum --check` list for the restored tree
+      parts.b3                        `b3sum --check` list for the stored part objects (never encrypted)
+      restore-kit.tar[.age]           restore.sh + NUL-separated member lists (§4.6)
+      snapshot.sig                    minisign signature of snapshot.json (optional, SEC-4)
+  locks/<lock-id>.json
+  pending-deletes/<prune-id>.json     two-phase prune ledger (RET-2)
+```
+
+- `<part-id>` is the lowercase hex BLAKE3 of the object's stored bytes, so `b3sum` of any part
+  equals its name: every part is self-verifying without keys. `<xx>` is its first two hex digits.
+- `<snap-id>` is `YYYYMMDDTHHMMSSZ-<16 hex random>`: sortable, and a human can find "the backup
+  from Tuesday" by listing a directory.
+- Writes go parts → idx → snapshot files → `snapshot.json` last. A snapshot exists only once
+  `snapshot.json` exists (the commit point). Readers ignore incomplete snapshot directories;
+  `check` reports them and prune removes them after the grace period.
+
+### 4.3 Parts
+
+- A part is one **POSIX pax tar** stream (xc's pax writer), capped at `part_target_size`
+  (default 128 MiB, range 16 MiB–4 GiB; §12 Q5). Members never span parts. A part is complete
+  and extractable on its own (`tar -xf part.tar`).
+- **Whole-file members**: files below the chunking threshold (default 8 MiB) are stored as one
+  member **under their real relative path** (`home/alice/report.odt`) with their real metadata
+  (mode, uid/gid and names, mtime ns, xattrs as `SCHILY.xattr.*`, POSIX ACLs as `SCHILY.acl.*`,
+  sparse maps as GNU sparse 1.0, symlinks, hardlinks within the part, devices, fifos). A plain
+  `tar -xpf` of a part gives back real, usable files.
+- **Chunked members**: files at or above the threshold are cut by FastCDC (min 512 KiB, avg
+  2 MiB, max 8 MiB) and each chunk is a member named `.xxb/c/<id>`. Reassembly is `cat` of the
+  chunks in manifest order (restore kit does it).
+- Every member carries a pax record `XXBACKUP.b3=<hex>` with the BLAKE3 of its content (stock tar
+  ignores unknown pax keywords).
+- The **last member** of every part is `.xxb/part.json`: the part's index (member name, header
+  offset, data offset, length, b3, id). The `.idx` object is a byte-identical sidecar so an index
+  rebuild never downloads data.
+- **Directories** are written as members only when their metadata changed since the parent
+  snapshot (the manifest always has all of them).
+
+### 4.4 Layers on a part
+
+Each layer is independently decodable by a stock tool, outermost last:
+
+| Layer | Default | Stock tool | Notes |
+|---|---|---|---|
+| tar (pax) | always | `tar` | |
+| zstd seekable | on (level 3, auto-skip incompressible) | `zstd -d` | frames every 1 MiB of input; seek table in a skippable frame that stock zstd ignores |
+| age | on for every non-local repository | `age -d` / `rage -d` | STREAM 64 KiB chunks keep random access possible |
+
+A repository may be created "purist" (`--compression=off --encryption=off`): parts are then
+literal `.tar` files.
+
+### 4.5 Manifest and BLAKE3 lists
+
+- `manifest.jsonl.zst`: one JSON object per entry, sorted by raw path bytes. Paths are UTF-8
+  strings when valid, otherwise `{"b64": …}`. Fields: type, mode, uid/gid, uname/gname, mtime
+  (ns), size, xattrs, ACLs, link target, hardlink group, device numbers, sparse map, `b3`
+  (plain BLAKE3 of the file content), and `loc`: either `{part, member}` or `{chunks:[id…]}`.
+  First line is a header object with the format version and snapshot id.
+- `files.b3`: exactly `b3sum`'s output format for every regular file, paths relative to the
+  restore root, with b3sum's backslash escaping for names containing `\` or newline.
+  After any restore: `cd restored && b3sum --check ../files.b3`.
+- `parts.b3`: `b3sum` lines for every stored part object (ciphertext if encrypted), paths
+  relative to the repository root. Anyone with read access can run
+  `cd repo && b3sum --check snapshots/<id>/parts.b3` without keys.
+- `snapshot.json` records the BLAKE3 of `manifest.jsonl.zst`, `files.b3` and `restore-kit.tar`,
+  so a signature over `snapshot.json` covers the whole snapshot (Merkle-style).
+
+### 4.6 Restore kit and recovery guarantees
+
+`restore-kit.tar` holds `restore.sh` (POSIX sh, no bashisms, shellcheck-clean) and:
+
+```text
+parts.txt                   part objects in extraction order
+members/<part-id>.lst0      NUL-separated member names to extract from each part (tar --null -T)
+copies.lst0                 NUL-separated (stored path, snapshot path) pairs for content
+                            deduplicated from an earlier file name
+chunked.lst0                for each large file: target path, its chunk members, empty record
+fixups.lst0                 entries whose metadata changed without a content change
+                            (mode, owner, mtime to the second; xattrs/ACLs via setfattr/setfacl when present)
+```
+
+`restore.sh [--repo DIR] [--identity FILE] TARGET` checks the tools exist, verifies parts with
+`b3sum --check parts.b3`, decrypts/decompresses each part through a pipe, extracts only its listed
+members into a staging dir, applies copies, chunk reassembly and fixups, moves into `TARGET`, and
+finishes with `b3sum --check files.b3`.
+
+| Guarantee | Normal snapshot | Standalone snapshot (`--standalone`, FMT-8) |
+|---|---|---|
+| Every file's bytes, verified by BLAKE3, with stock tools | ✓ | ✓ |
+| Paths, types, symlinks, hardlinks | ✓ | ✓ |
+| Mode, owner, mtime | ✓ (fixups to 1 s for metadata-only changes) | ✓ exact |
+| xattrs, ACLs, SELinux labels | ✓ when `setfattr`/`setfacl` exist, else via xxbackup | ✓ exact with `tar --xattrs --acls --selinux` |
+| Restore with **just** `for p in parts; do tar -x; done` | — (needs the kit) | ✓ |
+
+`RECOVERY.md` explains all of it in plain language with copy-paste commands for this repository's
+exact layers, and is regenerated whenever settings change.
+
+### 4.7 Keys and identifiers
+
+- **Encrypted repositories** have one **repository identity** (an age X25519 key). Each object is
+  encrypted to its public key. `keys/<key-id>.age` holds the identity encrypted to one user
+  recipient: a passphrase (age scrypt), an X25519/SSH public key, a plugin recipient
+  (YubiKey, TPM) or a KMS/Vault wrapper (SEC-8). Adding a user adds a file; nothing is re-encrypted.
+- **Chunk and dedup ids** are keyed BLAKE3 (`blake3::keyed_hash`, key derived from the
+  repository identity) in encrypted repositories, so storage cannot confirm a known file by its
+  hash (the attack borg's id-key and restic's MAC address). Unencrypted repositories use plain
+  BLAKE3. The `b3` field in the (encrypted) manifest and `files.b3` are always plain BLAKE3 so
+  stock `b3sum` verifies restores.
+- **Rotation** (SEC-7) creates a new identity for new objects; old keys stay readable until
+  `xxbackup key rotate --rewrite` re-encrypts history.
+
+### 4.8 Why not …
+
+- **GNU multi-volume tar** (one logical tar split with continuation headers, which xc supports):
+  dedup requires parts shared between snapshots; continuation headers are GNU-specific; a damaged
+  volume corrupts the members after it. Independent parts fail independently.
+- **restic/borg-style opaque packs**: the whole point is that a part is a tar.
+- **One tar per snapshot**: no dedup, and a 10 TB full every night.
+
+### 4.9 Compatibility promise
+
+Format v1 readers ship in every future release. A new version is introduced only with a
+`migrate` command and a spec diff; the golden repositories (FMT-7) of every released version are
+restored in CI forever.
+
+---
+
+## 5. Design specification
+
+### 5.1 Sources
+
+`design/` holds the canvas copy; `design/README.md` lists every file and links the canvas
+(`https://claude.ai/artifact/UjYvZxfTHLnXe9LKpHb5ZV`).
+**Inline styles are the spec**, resolved through `design/theme/blackbird-indigo.css`. Where this
+section and a mockup disagree, the mockup wins and this section gets fixed.
+
+### 5.2 Global look
+
+- Theme: Blackbird, **indigo accent** (`--accent #818cf8`, `--accent-text #c7cdfd`,
+  `--accent-tint rgba(129,140,248,0.10)`, `--on-accent #0b0c0d`) so the three sister apps are
+  told apart at a glance: xxplorer amber, xxtract red, xxbackup indigo (§12 Q1). Every other token
+  is Blackbird's.
+- Dark only in v1. Dense: 26 px rows, 12–13 px UI text, tabular numbers everywhere.
+- Fonts: IBM Plex Sans (UI), IBM Plex Mono (paths, hashes, snapshot ids, sizes, logs).
+- Radii: chip 2, control 3, card 4, panel 6, native control 7, window 11. Focus ring 2 px accent.
+- Icons: 16 px stroke icons (stroke 1.75, round caps), extracted from the mockups' inline SVG.
+- Status colours carry meaning consistently: `--progress-complete` = protected/succeeded,
+  `--status-warn` = degraded/late, `--status-error` = failed/at risk, `--progress-active` =
+  running, `--rate-up` = upload/replication, `--label-apps` (violet) = immutable/locked.
+
+### 5.3 Window and navigation
+
+CSD window (as xxtract §3.3): title bar 52 px with the app mark, a global **search across
+snapshots** field, a connection chip (Local daemon / Console host) and window controls. Left
+**sidebar** (220 px, `--bg-sidebar`): *Overview, Plans, Snapshots, Restore, Repositories, Jobs,
+Hosts* (fleet only), *Reports* (fleet only), *Settings*, each a Blackbird `SidebarItem` with a
+count or status dot; below it a "Protection" mini-card with the 3-2-1-1-0 score. Status bar
+28 px: daemon state, next scheduled run, live upload rate.
+
+### 5.4 Screens and dialogs (artboards)
+
+| Artboard | Content |
+|---|---|
+| `Main.dc.html` — Overview (1440×900) | Stat cards (protected data, last success, dedup ratio, storage used), 3-2-1-1-0 checklist, plans table with status dots and RPO bars, backup and restore traffic chart (storage growth chart and recent alerts still to draw) |
+| `Snapshots.dc.html` (1440×900) | Timeline of snapshots (per plan/host), file tree of the selected snapshot, versions panel for the selected file, Restore / Mount / Diff / Download actions |
+| `PlanEditor.dc.html` (1100×800) | Tabs Sources / Schedule / Retention / Destinations / Hooks / Advanced; destinations show the 3-2-1-1-0 role of each repository |
+| `JobProgress.dc.html` (820×640) | Running backup: phase, stat grid (scanned, new, changed, unchanged, deduplicated, uploaded), upload sparkline, per-part upload rows, live log |
+| `Restore.dc.html` (880×680) | Restore wizard: what (selection summary), where (original / other folder / download as archive), conflicts policy, verify, dry-run result |
+| `Repositories.dc.html` (1440×900) | Repository list with backend, encryption, immutability window, size, last check, health; detail with keys and recovery-kit actions |
+
+Component mapping (Blackbird → GPUI) is xxtract plan §3.5 unchanged; port its `bb::` wrappers.
+
+---
+
+## 6. Architecture
+
+### 6.1 Workspace
+
+```text
+xxbackup/
+  Cargo.toml  rust-toolchain.toml  rustfmt.toml  deny.toml  plan.md  AGENTS.md  CLAUDE.md (→ AGENTS.md)
+  docs/       format.md (normative), threat-model.md, adr/, runbooks/
+  design/     design reference (§5)
+  assets/     icons, fonts, desktop file, metainfo, systemd units, polkit policy
+  scripts/    fetch-*.sh, doomsday.sh, bench/, release/
+  tests/      doomsday/ (Dockerfiles with stock tools), golden/ (frozen repositories), e2e/
+  crates/
+    xb-format/   the format in code: part writer/reader, manifest, b3 lists, restore kit,
+                 snapshot.json. Depends on xc-core, blake3, zstd, age. Small and paranoid.
+    xb-store/    Backend trait + local fs, OpenDAL (S3, Azure, GCS, B2, SFTP, WebDAV), xxbackup
+                 serve client, rclone. Blocking API over an internal tokio runtime.
+    xb-core/     The engine: scan, files cache, chunk, dedup index, pipeline, backup, restore,
+                 forget/prune, check/repair, copy, catalog, locks, jobs/events/questions.
+    xb-proto/    Serde types: daemon IPC, server protocol, console API. Versioned.
+    xxbackup/    CLI (restic-shaped), also `xxbackup serve`.
+    xxbackupd/   Daemon: scheduler, job queue, IPC server, notifications, metrics, console agent.
+    xb-ui/       GPUI views. Depends on xb-proto (talks to the daemon), gpui, mkit.
+    xxbackup-desktop/  GUI binary.
+    xb-console/  Fleet console server (axum + Postgres). M5.
+    xb-fuse/     FUSE mount (fuser). Optional feature.
+```
+
+Dependency direction: `xxbackup-desktop → xb-ui → xb-proto`; `xxbackupd, xxbackup → xb-core →
+xb-format, xb-store`; `xb-format → xc-core`; `xb-core → xs-scan` (XS-1); `xb-store → xs-wire`.
+
+**The GUI never links the engine.** It talks to `xxbackupd` over IPC (or to the console), so a
+backup keeps running when the window closes, privileged backups run as root without a root GUI,
+and the same UI manages a remote fleet.
+
+### 6.2 Backup pipeline (threads, bounded channels)
+
+```text
+scan (xs walker, N threads) → change detect (files cache) → read (M threads, O_NOATIME,
+posix_fadvise) → hash (BLAKE3 + keyed id) → [chunk ≥ threshold: FastCDC] → dedup lookup
+(index) → part writer (xc pax records, K parallel parts) → zstd seekable → age → spool file →
+upload (xb-store, P concurrent, retry) → index commit → manifest/kit/snapshot.json
+```
+
+- Every stage is a thread pool joined by bounded `crossbeam` channels; memory is bounded by
+  channel capacity × item size (budget §8.1), never by repository size.
+- The dedup index is an on-disk hash table (SQLite or a sorted, mmapped table rebuilt from
+  `.idx` files) plus an in-memory filter; 10M chunks must not need 10 GB of RAM (restic's known
+  weak spot).
+- Events follow xc's model (`Totals`, `Phase`, `EntryStarted`, `Bytes`, `EntryFinished`,
+  `Warning`, `Question`, `Finished`) extended with `PartSealed`, `PartUploaded`, `Dedup`; the CLI,
+  daemon and GUI are consumers.
+
+### 6.3 Restore pipeline
+
+Select entries from the manifest → plan part ranges (seek table + age STREAM offsets) → fetch
+ranges (parallel, range GETs) → decrypt → decompress frames → hand members to **xc's confined
+extractor** (cap-std, conflict policies and questions from xc API-6) → verify BLAKE3 → apply
+metadata. Restores of repositories the user does not fully trust run through `xc worker`
+(xc API-9).
+
+### 6.4 State and persistence
+
+| Data | Where |
+|---|---|
+| Plans (policy as code) | `/etc/xxbackup/plans/*.toml` (system) or `$XDG_CONFIG_HOME/xxbackup/plans/` |
+| Repository definitions, credentials references | `.../repositories/*.toml`; secrets in the keyring, a root-only file, or a systemd credential |
+| Files cache, dedup index cache, snapshot catalog | `/var/cache/xxbackup/<repo-id>/` (SQLite, rebuildable) |
+| Spool for parts in flight | `/var/cache/xxbackup/spool/` (bounded, cleaned at start) |
+| Job history and logs | `/var/lib/xxbackup/jobs/` (JSON + log, rotated) |
+| Daemon socket | `/run/xxbackup/daemon.sock` (system) or `$XDG_RUNTIME_DIR/xxbackup/daemon.sock` |
+| GUI settings | `$XDG_CONFIG_HOME/xxbackup/desktop.toml` |
+
+### 6.5 Security posture (summary; `docs/threat-model.md` is SEC-3)
+
+- Repositories are untrusted input: every parser is fuzzed; every restore goes through confined
+  extraction; manifests are verified against `snapshot.json` hashes and signatures.
+- Storage is untrusted: encryption and keyed ids hide content and file identity; BLAKE3 detects
+  corruption; signatures detect substitution or rollback of snapshots.
+- Clients are partially trusted: append-only credentials, no delete permission, immutable
+  retention on the bucket.
+- The daemon runs as root (system plans) with a minimal systemd sandbox (`ProtectSystem=strict`,
+  read-only bind of sources, `CAP_DAC_READ_SEARCH` instead of full root where possible).
+
+---
+
+## 7. Engine dependency map
+
+### 7.1 xc (status at plan time: `e176e70`, 2026-12-06 — API-6 questions, API-9 worker, API-10 stable API)
+
+What xxbackup uses as is: `job::Engine` / `Request::Extract` for restores into a destination,
+`questions` (conflict policies), `worker` (untrusted restores), `progress` event types,
+`error::ErrorKind`, `capabilities`, `Request::Create` for `dump --archive zip|7z|tar.*`.
+
+Gaps — to be filed in xc's backlog under a new **BKP** prefix (proposed IDs; the xc owner assigns
+the real ones). Until they land, `xb-format` uses `interim` code behind traits:
+
+| Proposed xc story | Needed by | What |
+|---|---|---|
+| **BKP-1 Streaming pax writer API** | FMT-2 | Supported (not `doc(hidden)`) writer: append a member from a reader with full metadata and **custom pax records**, report header and data offsets, flush on a size cap. Today `tarball`/`entry` are frontend-only (api-stability.md). |
+| **BKP-2 Member reader at offset** | RES-7 | Read one member's header + data given an offset into an uncompressed tar stream. |
+| **BKP-3 Seekable zstd** | FMT-3 | Writer emitting independent frames + seek table; reader seeking by uncompressed offset. Pairs with xc's planned multi-threaded codecs. |
+| **BKP-4 Extract from member streams** | RES-4 | Confined extraction where members come from the caller (many parts), not one archive path, keeping conflict policies, questions, metadata restore and delayed directory attributes. |
+| **BKP-5 Metadata capture API** | BAK-7 | Read xattrs, ACLs, SELinux label, sparse map of a source file the same way xc's tar writer would, so manifest and member agree. |
+
+### 7.2 xs (status at plan time: C++ `8f2ed238`, Rust port in `rs/`, iroh lab copy @ `b933b37f`)
+
+| Proposed xs story | Needed by | What |
+|---|---|---|
+| **LIB-1 `xs-scan` crate** | XS-1, BAK-1 | Extract xs-rs's parallel walker (getdents64 + statx, thread pool, per-directory batches, one-file-system, symlink policy) into a library with a callback/iterator API. |
+| **LIB-2 `xs-wire` stable framing** | XS-2 | Document the frame header/LEB128/string codec as a reusable framing layer with a protocol-id in HELLO, so `xxbackup serve` can speak its own frame types over it. |
+| **LIB-3 `xs-helper` as a library** | XS-3, FLT-2 | Dial/listen by iroh node id from Rust (not only as a remote-shell program), with the allow-list. |
+| **LIB-4 xs-blast as a library** | XS-5 | Rate-based UDP stream with a Rust API, for high-BDP replication. |
+| **LIB-5 Immutable-object sync mode** | XS-4 | Fast path for trees of write-once, content-named files: compare names only, never mtimes or contents, verify BLAKE3 at the end. |
+
+---
+
+## 8. Quality bars
+
+### 8.1 Performance (release build, 16-core Ryzen 9 7950X, NVMe, local repository unless noted)
+
+Compared against the latest restic and borg releases on the same machine and corpora (QA-1).
+
+| Scenario | Budget |
+|---|---|
+| Initial backup, 100 GiB mixed corpus, zstd-3, encrypted | ≥ 1.0 GiB/s, and ≥ 1.5× restic |
+| No-change backup of 1M files (warm cache) | ≤ 10 s, and ≤ 0.5× restic |
+| Incremental, 1% of files changed, 1M files | ≤ 20 s |
+| Peak RSS, 10M files / 5M chunks repository | ≤ 512 MiB |
+| Restore throughput (full snapshot, local) | ≥ 1.0 GiB/s |
+| Single 1 MiB file from a 1 TiB S3 repository | ≤ 2 s + network transfer of ≤ 2 parts' worth of range reads |
+| `check --read-data` | storage-bound (≥ 90% of sequential read speed) |
+| Index rebuild, 1 TiB repository on S3 | downloads only `.idx` objects (≤ 0.1% of data) |
+| GUI: first paint | < 300 ms; snapshot tree of 1M entries browsable in < 200 ms (catalog) |
+
+### 8.2 Reliability
+
+- Crash at any point (kill -9, power loss emulated with `dm-log-writes`/fsync fault injection,
+  ENOSPC, network partition) leaves the repository consistent: no committed snapshot references a
+  missing or partial object (QA-3).
+- Local writes: write to temp, `fsync` file, rename, `fsync` directory.
+- Remote writes: content-addressed names make retries idempotent; uploads verified by checksum
+  headers where the backend supports them (S3 `x-amz-checksum-*`).
+
+### 8.3 Accessibility
+
+As xxtract §6.2: keyboard reachable, 2 px focus ring, AccessKit roles/labels, colour never the
+only signal (status dots always paired with a word), 4.5:1 contrast test on the indigo variant.
+
+---
+
+## 9. Testing
+
+### 9.1 Doomsday suite (the format's proof)
+
+`scripts/doomsday.sh` builds repositories with xxbackup, then restores them in Docker images that
+contain **no xxbackup code**: Debian stable (GNU tar, zstd, age, b3sum), Alpine (bsdtar via
+libarchive-tools, rage), and FreeBSD-in-QEMU nightly (base bsdtar). It runs `restore.sh` and the
+`RECOVERY.md` commands verbatim, then `b3sum --check files.b3`, and compares metadata against the
+source tree. Runs on every commit (Debian) and nightly (all).
+
+### 9.2 Engine
+
+Property tests (random trees ↔ backup ↔ restore ↔ equality, including weird names, sparse files,
+hardlink sets, xattrs); `cargo-fuzz` targets for manifest, `part.json`, `.idx`, `snapshot.json`,
+tar member reader, IPC and server frames; deterministic fault-injection backends (QA-3).
+
+### 9.3 Interop and regression
+
+Golden repositories for every released format version restored in CI forever (FMT-7). restic and
+borg comparison corpora for performance (QA-1).
+
+### 9.4 UI
+
+GPUI `test-support` tests for views and actions against a fake daemon; screenshot comparison to
+artboards as xxtract §7.3 (`spectacle -b -n -a -o /tmp/shot.png`).
+
+---
+
+## 10. Epics and user stories
+
+Story format: **ID — title** · milestone · size (S ≤ 2 days, M ≤ 1 week, L > 1 week) ·
+depends on. Then the story and **Done when** (acceptance criteria). A story is done only when its
+criteria hold and §0.1's checks pass.
+
+### Epic FD — Foundations
+
+**FD-1 — Repository and workspace** · M0 · M · —
+As a developer, I want the workspace of §6.1 so every later story has a home.
+- `git init`; Cargo workspace with §3.2 pins and xxplorer's `[workspace.lints]`; toolchain,
+  rustfmt, `deny.toml`; `.gitignore` (`target/`, `third_party/`, `.cargo/config.toml`);
+  `AGENTS.md` = §0.1 condensed, `CLAUDE.md` → `@AGENTS.md`; fetch scripts (§3.3).
+- CI: fmt, clippy `-D warnings`, nextest, cargo-deny, doomsday (Debian) once FMT-6 exists.
+**Done when:** clean clone + fetch scripts + `cargo build --workspace` succeeds; CI green;
+`cargo tree -p xb-core` shows no gpui.
+
+**FD-2 — Errors, events and jobs** · M0 · M · FD-1
+As a frontend author, I want one job model for every long operation.
+- `xb-core::job`: `Request` (serde, tagged `op`), `JobHandle`, `JobControl`, `Event` (xc's set
+  plus `PartSealed`, `PartUploaded`, `Dedup`, `SnapshotCommitted`), `Question`/`Answer`,
+  `JobResult`, `ErrorKind` with stable codes. Mirror xc's semantics (non-blocking event queue,
+  never-dropped `Question`/`Finished`), reuse xc's types where they fit.
+**Done when:** a fake job drives a test consumer through every event; types are `Send + Sync`
+(compile test); JSON round-trips are snapshot-tested with `insta`.
+
+**FD-3 — Blackbird-indigo theme and palette** · M3 · M · FD-1
+Port xxtract's theme work (XF-2) with the indigo accent; contrast test; CSS↔Palette parity test
+against `design/theme/blackbird-indigo.css`.
+**Done when:** both tests pass; no colour literal outside `theme.rs`.
+
+**FD-4 — Fonts, icons, assets** · M3 · S · FD-1
+IBM Plex Sans/Mono, icons extracted from `design/*.dc.html` into `assets/icons/`, app icon
+placeholder, desktop file `dev.xxbackup.Xxbackup.desktop`, metainfo.
+**Done when:** icon validity test passes; every sidebar entry and toolbar command has an icon.
+
+**FD-5 — Window, CSD and bootstrap** · M3 · M · FD-3, FD-4
+Port xxtract XF-4 (CSD, drag area, resize edges, `app_id`), min size 960×600, default 1440×900.
+**Done when:** the empty shell matches `Main.dc.html`'s frame on KWin at scale 1.0 and 1.5.
+
+**FD-6 — Widgets and component gallery** · M3 · M · FD-3
+Port `bb::{button, chip, status_dot, stat_card, progress, sparkline}` and a `--gallery` window.
+**Done when:** gallery matches `bundle.css` metrics within 1 px.
+
+**FD-7 — CLI skeleton and JSON output** · M1 · S · FD-2
+`xxbackup` with clap, global `--repo`, `--password-file`, `--password-command`, `--json`,
+`--quiet`, `-v`, exit codes documented (0 ok, 1 fatal, 3 partial — restic-compatible meanings),
+completions and man pages.
+**Done when:** `xxbackup --help` lists every §2 command (stubs say "not yet"); `--json` emits one
+event per line for a fake job.
+
+### Epic FMT — Repository format
+
+**FMT-1 — Normative format spec** · M0 · M · —
+As a future stranger, I want a document that lets me restore a repository with no other help.
+- `docs/format.md` from §4: layout, every JSON schema (JSON Schema files under
+  `docs/schema/`), pax keywords, part trailer, BLAKE3 list formats, key wrapping, write order,
+  commit point, prune ledger, versioning. Written at the level of a file-format RFC, with
+  worked examples (hex dumps of a tiny part).
+- `RECOVERY.md` template with per-layer commands.
+**Done when:** an engineer who has not read this plan restores a sample repository from the spec
+alone (owner or a fresh agent session with only `docs/format.md`), and notes nothing missing.
+
+**FMT-2 — Part writer and reader** · M0 · L · FD-1, xc BKP-1 (interim allowed)
+As the engine, I want to write and read self-contained pax tar parts.
+- Writer: append whole-file and chunk members with full metadata and `XXBACKUP.b3`; roll over at
+  `part_target_size`; append `.xxb/part.json`; produce the `.idx` sidecar; return offsets.
+- Reader: parse `part.json` from the tail (or scan if damaged), read a member at an offset.
+**Done when:** GNU tar and bsdtar list and extract every generated part without warnings; random
+trees round-trip through writer → reader byte-exactly (proptest); `part.json` agrees with a
+`tar -tvR` scan.
+
+**FMT-3 — Compression and encryption layers** · M1 · M · FMT-2, xc BKP-3 (interim allowed)
+- zstd seekable framing (1 MiB frames, seek table skippable frame); auto mode skips frames whose
+  ratio is worse than 0.97.
+- age layer with STREAM; seek in both layers by uncompressed offset.
+**Done when:** stock `zstd -d` and `age -d` / `rage -d` decode every part; seeking to a random
+member reads ≤ 2 frames; doomsday passes with both layers on.
+
+**FMT-4 — Snapshot objects** · M0 · M · FMT-2
+`config.json`, `snapshot.json`, `manifest.jsonl.zst`, `files.b3`, `parts.b3`, write order and
+commit point.
+**Done when:** `b3sum --check` passes on both lists for generated snapshots including names with
+newlines, backslashes and invalid UTF-8; a snapshot without `snapshot.json` is invisible to
+readers.
+
+**FMT-5 — Restore kit** · M0 · M · FMT-4
+Generate `restore.sh` and the lists of §4.6.
+**Done when:** shellcheck clean (POSIX mode); dash, busybox ash and bash run it; restores are
+byte-exact and pass `files.b3` in every doomsday image.
+
+**FMT-6 — Doomsday suite** · M0 · M · FMT-5
+§9.1, in CI.
+**Done when:** CI runs it per commit (Debian) and nightly (Debian, Alpine, FreeBSD); breaking
+any list or the kit makes it fail (mutation check).
+
+**FMT-7 — Golden repositories and compatibility** · M2 · S · FMT-6
+Freeze small repositories per format version (plain, zstd, age, chunked, standalone) under
+`tests/golden/`; CI restores each with the current binary and with stock tools.
+**Done when:** the suite exists and a deliberate format change fails it.
+
+**FMT-8 — Standalone snapshots, export and import** · M2 · M · FMT-5
+- `backup --standalone` and `export SNAPSHOT --standalone DEST` write every member fresh so plain
+  `tar -x` of all parts in order restores exactly (cold archive, legal hold, tape).
+- `import-tar FILE|-` turns any tar (e.g. `borg export-tar`, `restic dump`) into a snapshot.
+**Done when:** a standalone snapshot restores with only `tar -xpf` per part and passes
+`files.b3`; importing a `borg export-tar` stream and restoring it is byte-exact.
+
+### Epic BAK — Backup engine
+
+**BAK-1 — Scan and change detection** · M1 · M · XS-1
+As an admin, I want unchanged files skipped without being read.
+- Parallel scan via `xs-scan`; files cache per repository and source keyed by path with
+  (inode, device, size, mtime ns, ctime ns); modes `ctime,size,inode` (default),
+  `mtime,size,inode`, `size` (borg's `--files-cache` options); a file changed during reading is
+  re-read once, then recorded with a warning.
+**Done when:** no-change backup of 1M files meets §8.1; changing only ctime triggers a
+metadata-only update; a file modified mid-read produces a warning, not a corrupt entry.
+
+**BAK-2 — Content pipeline and dedup** · M1 · L · FMT-2, BAK-1, BAK-3
+§6.2 pipeline: read, BLAKE3 + keyed id, FastCDC for large files, dedup lookup, part writers.
+**Done when:** a second backup of the same tree writes no data parts; moving a 1 GiB file to
+another path writes no data; inserting 1 byte at the start of a large file rewrites ≤ 2 chunks;
+throughput budget met.
+
+**BAK-3 — Dedup index** · M1 · M · FMT-2
+On-disk index of id → (part, offset, length), loaded lazily, rebuilt from `.idx` objects;
+concurrent writers from different hosts merge safely (index is a cache; parts are truth).
+**Done when:** 5M-chunk index stays within the RSS budget; deleting the cache and rebuilding gives
+identical results.
+
+**BAK-4 — Upload pipeline** · M2 · M · STO-1
+Spool sealed parts, upload with P concurrent workers, exponential backoff with jitter, bandwidth
+limits (`--limit-upload`), backpressure when the spool is full.
+**Done when:** a flaky fault-injection backend (30% errors) still completes with identical results;
+spool never exceeds its configured size.
+
+**BAK-5 — Checkpoints and resume** · M2 · M · BAK-4
+Every N minutes or GiB, write a checkpoint manifest (`snapshots/<id>.checkpoint`) listing
+uploaded parts and finished files; an interrupted backup resumes without re-reading finished files.
+**Done when:** killing a 50 GiB backup at random points and re-running finishes with ≤ 1 part of
+repeated upload; prune removes stale checkpoints after the grace period.
+
+**BAK-6 — Selection and excludes** · M1 · M · BAK-1
+`--exclude`, `--iexclude`, `--exclude-file` (gitignore syntax, `re:` prefix for regex),
+`--exclude-caches` (CACHEDIR.TAG), `--exclude-if-present`, `--exclude-larger-than`,
+`--one-file-system`, `--files-from` / `--files-from-raw` (NUL), per-plan default excludes for
+common junk (caches, trash, `node_modules` opt-in).
+**Done when:** a table-driven test covers every option against restic's documented behaviour.
+
+**BAK-7 — Metadata fidelity** · M1 · M · FMT-2, xc BKP-5
+xattrs, POSIX ACLs, SELinux labels, file capabilities, sparse files, hardlinks (within and across
+parts), devices, fifos, sockets (skipped with a note), `--numeric-ids`, `--read-special` (block
+devices as file content), `O_NOATIME`.
+**Done when:** a fixture tree with every kind restores identically (compared with `getfattr`,
+`getfacl`, `stat`), including through stock tar for standalone snapshots.
+
+**BAK-8 — Stdin and command sources** · M2 · S · BAK-2
+`--stdin --stdin-filename NAME` and `--stdin-from-command -- CMD…` (fails the snapshot if the
+command fails, as restic).
+**Done when:** a failing `pg_dump` produces no snapshot and a clear error.
+
+**BAK-9 — Filesystem snapshots and hooks** · M2 · M · BAK-2
+Per-source snapshot providers: btrfs (`subvolume snapshot -r`), ZFS (`zfs snapshot`), LVM thin;
+pre/post/on-error hooks with timeouts and environment (`XXB_PLAN`, `XXB_SNAPSHOT_ID`, …); paths
+recorded as the original paths.
+**Done when:** backing up a btrfs subvolume while a writer runs yields a consistent snapshot and
+cleans up its fs snapshot on success, failure and cancel.
+
+**BAK-10 — Application integrations** · M4 · M · BAK-8, BAK-9
+Built-in recipes: PostgreSQL (`pg_basebackup` or `pg_dump -Fc` per DB), MySQL/MariaDB
+(`mariadb-backup` or `mysqldump --single-transaction`), SQLite (`.backup`), container volumes
+(podman/docker: pause or snapshot).
+**Done when:** each recipe has an e2e test restoring into a fresh server and comparing a checksum
+query.
+
+**BAK-11 — Dry run and estimates** · M2 · S · BAK-2
+`--dry-run` reports files and bytes that would be read, new data estimate, and dedup ratio, writing
+nothing.
+**Done when:** estimate is within 5% of a real run on the test corpora.
+
+**BAK-12 — Snapshot identity** · M1 · S · FMT-4
+`--host`, `--tag`, `--parent`, `--time`, description; group-by host/paths/tags for parent choice.
+**Done when:** parent selection matches restic's rules in a table test.
+
+### Epic RES — Restore and browse
+
+**RES-1 — Snapshots listing** · M1 · S · FMT-4
+`snapshots` with filters (host, tag, path, time range, latest N per group), `--json`, compact and
+grouped output.
+**Done when:** filters are table-tested; 10k snapshots list in < 1 s from the catalog.
+
+**RES-2 — Catalog, `ls` and `find`** · M2 · M · RES-1
+Local SQLite catalog of manifests (lazy per snapshot, rebuildable); `ls SNAP [PATH]`,
+`find PATTERN` across snapshots with time/size filters, `find --hash B3`.
+**Done when:** `find '*.odt'` over 365 snapshots of 1M files answers in < 2 s warm.
+
+**RES-3 — Diff** · M2 · S · RES-2
+`diff A B [PATH]`: added, removed, modified (content vs metadata), with sizes; `--json`.
+**Done when:** diffs are correct on a scripted change set including renames-as-remove+add.
+
+**RES-4 — Restore** · M1 · L · FMT-3, xc BKP-4
+`restore SNAP[:PATH] --target DIR` with `--include/--exclude`, `--overwrite always|if-changed|if-newer|never`,
+`--delete` (remove extras in target), `--verify` (BLAKE3 every file), `--sparse`, `--dry-run`,
+ownership only as root, parallel range fetch, all writes through xc's confined extractor.
+**Done when:** malicious manifests (`../`, absolute paths, symlink-then-file tricks) cannot write
+outside the target (fuzzed); restore throughput budget met; interrupted restore can be resumed with
+`--overwrite if-changed`.
+
+**RES-5 — Dump** · M2 · S · RES-4
+`dump SNAP PATH` streams one file; for directories `--archive tar|tar.zst|zip|7z` via xc
+`Request::Create` streaming to stdout.
+**Done when:** dumps open in 7-Zip and GNU tar; one file dumps without fetching unrelated parts.
+
+**RES-6 — FUSE mount** · M4 · M · RES-2
+`mount DIR` with `snapshots/<id>/`, `hosts/<host>/<time>/`, `tags/…`, `latest/`, and
+`versions/<path>/` (every distinct version of a file, borg/restic parity); read-only, lazy,
+cached range reads.
+**Done when:** `rsync -a` out of the mount equals `restore`; `ls` of a 100k-entry directory in
+< 1 s.
+
+**RES-7 — Remote partial restore** · M2 · M · FMT-3, STO-2
+Range reads planned from the seek table and age STREAM offsets; coalesce nearby ranges; cold
+storage aware (STO-8).
+**Done when:** single-file budget of §8.1 is met against MinIO with emulated 40 ms RTT.
+
+**RES-8 — Restore drills** · M4 · M · RES-4, DMN-3
+Scheduled verification: per plan, restore a random sample (N files / X GiB) or a full snapshot to a
+scratch location, compare against `files.b3`, optionally run a user script (e.g. start the DB),
+report pass/fail and time-to-restore (measured RTO).
+**Done when:** a drill on a deliberately corrupted repository fails loudly and alerts; drill
+results feed the "0 errors" of 3-2-1-1-0.
+
+### Epic STO — Storage backends
+
+**STO-1 — Backend trait and local filesystem** · M1 · M · FD-1
+`Backend`: `put_once` (fails if exists), `get`, `get_range`, `list(prefix)`, `delete`,
+`stat`, capabilities (atomic create, range read, object lock, storage classes). Local fs with
+temp+fsync+rename+dir fsync, `O_EXCL`.
+**Done when:** a conformance test suite runs against every backend; crash tests pass on local.
+
+**STO-2 — S3 and compatibles (OpenDAL)** · M2 · M · STO-1
+AWS S3, MinIO, Ceph RGW, Wasabi, Cloudflare R2, Backblaze B2 S3; `If-None-Match: *` for
+write-once, checksum headers, multipart for big parts, IAM role/profile/static credentials,
+custom endpoints, path-style.
+**Done when:** conformance suite passes on MinIO in CI and on AWS in a manual run.
+
+**STO-3 — Immutability (Object Lock / WORM)** · M2 · M · STO-2
+`init --object-lock governance|compliance --retain 30d`: every object written with a retention
+date; prune skips locked objects and records them in the deferred-delete ledger.
+**Done when:** a client with full credentials cannot delete or overwrite a locked part (tested
+on MinIO); prune completes correctly with deferred deletes.
+
+**STO-4 — SFTP** · M2 · S · STO-1
+Via OpenDAL or `russh-sftp`, with known-hosts checking and ssh-agent.
+**Done when:** conformance suite passes against OpenSSH in CI.
+
+**STO-5 — `xxbackup serve` repository server** · M2 · L · STO-1, XS-2
+Server over ssh stdio (`command=` in `authorized_keys`, like `borg serve`), iroh (XS-3) and
+HTTPS (rest-server-like); options `--append-only`, `--restrict-to-path`, per-key quotas,
+storage checks on upload (BLAKE3 of part = name), Prometheus metrics.
+**Done when:** an append-only client cannot delete or overwrite (tests); a part whose bytes do
+not hash to its name is rejected.
+
+**STO-6 — Azure, GCS, B2 native, WebDAV, Swift** · M4 · M · STO-1
+Via OpenDAL with the same conformance suite.
+**Done when:** suite passes on each emulator available (Azurite, fake-gcs-server).
+
+**STO-7 — rclone backend** · M4 · S · STO-1
+Spawn `rclone serve restic`-style or `rclone rcat`/`cat` for anything else.
+**Done when:** conformance suite passes through rclone to a local remote.
+
+**STO-8 — Cost-aware and cold storage** · M4 · M · STO-2
+Storage class per object kind (metadata hot, parts cold: Glacier IR / Deep Archive / Azure
+Archive); restore requests and wait for thaw; retries, timeouts, `--limit-download`;
+request-count accounting.
+**Done when:** a restore from a cold-tier repository issues thaw requests only for needed parts and
+reports the expected wait.
+
+**STO-9 — Tape export** · M5 · M · FMT-8
+`export --standalone --to-tape /dev/nst0` using xc's Linux tape support, with a label and a
+catalog entry; restore from tape with stock `tar`.
+**Done when:** export and restore work against `mhvtl` in CI.
+
+### Epic SEC — Security and cryptography
+
+**SEC-1 — Encrypted repositories** · M2 · M · FMT-3
+age layer on all objects except `XXBACKUP-FORMAT.md`, `RECOVERY.md`, `config.json`, `parts.b3`
+and lock files; keyed BLAKE3 ids.
+**Done when:** grep of an encrypted repository finds no plaintext path or content from the corpus;
+a known-file test cannot locate a file by its plain BLAKE3.
+
+**SEC-2 — Key management and recovery kit** · M2 · M · SEC-1
+`key add|list|remove|passwd`, recipients: passphrase (scrypt, work factor tuned to 1 s), X25519,
+SSH keys, age plugins (YubiKey, TPM). Recovery kit: a printable PDF/HTML with the repository id,
+a paper key (age identity as text + QR), the restore commands and a checksum; generated at `init`
+and on demand.
+**Done when:** a repository is restorable from the printed paper key alone via stock `age` (in a
+doomsday test).
+
+**SEC-3 — Threat model** · M2 · S · SEC-1
+`docs/threat-model.md`: assets, adversaries (storage, network, compromised client, insider,
+ransomware), what each mechanism defends, known limits (size/timing leaks, compression oracles).
+**Done when:** reviewed by the owner; every mitigation names its story and test.
+
+**SEC-4 — Signed snapshots** · M2 · S · FMT-4
+Per-host minisign key; `snapshot.sig` over `snapshot.json`; `check --signatures` with a trust
+list; GUI shows signer.
+**Done when:** a tampered or re-signed-by-unknown snapshot fails `check`; stock `minisign -V`
+verifies a signature.
+
+**SEC-5 — Least-privilege roles** · M2 · M · STO-3, STO-5
+Documented and generated policies: backup role (put + get + list, no delete), maintenance role
+(prune/delete, run from a trusted host), read-only auditor; IAM policy JSON and `authorized_keys`
+lines generated by `xxbackup role print`.
+**Done when:** each generated policy is tested on MinIO / `serve` to allow exactly its role.
+
+**SEC-6 — Secret handling** · M1 · S · FD-7
+`Secret` type (zeroize, no Debug), `--password-file`, `--password-command`, env `XXB_PASSWORD_FILE`,
+systemd credentials (`LoadCredential=`), keyring for the desktop; no secrets in argv of child
+processes.
+**Done when:** a test greps logs, `/proc/<pid>/cmdline` of children and crash dumps for a canary
+secret and finds nothing.
+
+**SEC-7 — Key rotation** · M4 · M · SEC-2
+New repository identity for new objects; `--rewrite` re-encrypts old parts (repack) under the new
+key.
+**Done when:** after rotation and rewrite, the old identity decrypts nothing new and the doomsday
+suite passes with the new key.
+
+**SEC-8 — KMS and Vault** · M5 · M · SEC-2
+age plugin recipients wrapping the identity with AWS KMS, GCP KMS, Azure Key Vault, HashiCorp
+Vault Transit; documented break-glass procedure.
+**Done when:** daemon unattended start fetches the identity via Vault in an e2e test; revoking the
+Vault policy stops new backups with a clear error.
+
+**SEC-9 — Supply chain** · M5 · M · FD-1
+cargo-deny/vet in CI, `cargo-auditable` binaries, CycloneDX SBOM, reproducible builds verified by
+a second builder, minisign-signed releases.
+**Done when:** two independent builds of a tag are bit-identical; release artifacts verify.
+
+### Epic RET — Retention, integrity and replication
+
+**RET-1 — Forget policies** · M2 · M · RES-1
+`forget` with `--keep-last/-hourly/-daily/-weekly/-monthly/-yearly/-within/-tag`,
+`--group-by host,paths,tags`, `--dry-run`, explanation of why each snapshot is kept (restic
+parity).
+**Done when:** table tests reproduce restic's documented examples exactly.
+
+**RET-2 — Prune and repack** · M2 · L · RET-1, BAK-3
+Two-phase: mark unreferenced parts and parts below `--max-unused` live ratio, repack live members
+into new parts, write a `pending-deletes` ledger, delete after a grace period (default 24 h) once no
+lock or checkpoint references them; object-lock aware.
+**Done when:** a backup running concurrently with prune never loses data (randomised concurrency
+test); `--max-unused 10%` is honoured; prune is resumable after a crash.
+
+**RET-3 — Check and scrubbing** · M2 · M · FMT-4
+`check` (structure: every reference resolves, index agrees with `.idx`, signatures),
+`--read-data`, `--read-data-subset 1/12` or `5%` for rolling scrubs, keyless `check --storage`
+(`parts.b3` only).
+**Done when:** each injected corruption type (bit flip, truncated part, missing part, missing idx,
+bad manifest hash) is detected and named.
+
+**RET-4 — Repair** · M3 · M · RET-3
+`repair index` (from `.idx`, or by scanning parts' trailers, or by scanning tar headers),
+`repair snapshots` (drop or mark damaged files, write a new snapshot, keep the old), salvage report
+listing exactly which files are lost.
+**Done when:** after deleting one part and all idx files, repair yields restorable snapshots
+missing only that part's files, and reports them.
+
+**RET-5 — Copy and replication** · M3 · M · STO-1, XS-4
+`copy --from-repo A --to-repo B [snapshots]` (re-encrypts if keys differ, dedups against B);
+continuous replication of a repository to a second location (parts are immutable, so it is a
+name-diff + transfer, via xs for ssh/iroh targets).
+**Done when:** replicating 100 GiB to an xs target saturates a 1 Gb/s link; B passes `check
+--read-data` independently.
+
+**RET-6 — Stats** · M2 · S · RES-2
+`stats` modes: restore size, raw data, dedup ratio, compression ratio, per snapshot/host/plan;
+growth history for the GUI chart.
+**Done when:** numbers match a brute-force computation on test repositories.
+
+**RET-7 — Rewrite** · M4 · M · RET-2
+`rewrite SNAP --exclude …` writes new snapshots without the excluded files (secrets committed by
+accident, GDPR erasure), optionally forgetting the originals; prune then removes the data.
+**Done when:** after rewrite + prune, no part contains the excluded content (grep with plain
+BLAKE3 of the file).
+
+**RET-8 — Locks** · M1 · S · STO-1
+Shared (backup) and exclusive (prune) lock objects with host, pid, time, refreshed every 5 min,
+stale after 30 min; `unlock`, `unlock --remove-all`, `--retry-lock 10m`.
+**Done when:** concurrency tests show prune never runs with an active backup; stale locks are
+detected across hosts.
+
+### Epic XS — xs integration
+
+**XS-1 — Adopt the xs scanner** · M1 · M · xs LIB-1
+Use `xs-scan` for BAK-1; until it exists, `// interim until xs LIB-1` walker using `rustix`
+getdents64/statx in the same shape.
+**Done when:** scan of 1M files is within 10% of `xs -an` on the same tree.
+
+**XS-2 — Server protocol on xs-wire** · M2 · M · xs LIB-2
+`xxbackup serve` frame types on xs-wire framing over ssh stdio: HELLO with protocol id and feature
+bits, PUT_ONCE (streamed, BLAKE3 verified), GET/GET_RANGE, LIST, DELETE (refused when append-only),
+LOCK. Pipelined: many requests in flight, as xs does.
+**Done when:** conformance suite passes over a pipe with 40 ms injected RTT at ≥ 80% of line rate.
+
+**XS-3 — iroh transport** · M3 · M · XS-2, xs LIB-3
+Reach a `serve` instance by node id through NATs (relay then direct UDP, QUIC/TLS 1.3); allow-list
+of client node ids; used later by fleet agents (FLT-2).
+**Done when:** a laptop behind NAT backs up to a home server behind another NAT with no port
+forwarding.
+
+**XS-4 — Replication via xs** · M3 · S · RET-5, xs LIB-5
+RET-5's transfer step uses xs's engine to ssh/iroh targets (parallel, verified-prefix resume).
+**Done when:** an interrupted replication resumes without resending completed parts.
+
+**XS-5 — xs-blast for long fat links** · M5 · M · XS-4, xs LIB-4
+Optional UDP rate-based transport for replication over high-BDP WAN links.
+**Done when:** ≥ 3× TCP throughput at 100 ms RTT / 0.5% loss in the netem lab, with BLAKE3
+verification.
+
+### Epic DMN — Daemon and automation
+
+**DMN-1 — `xxbackupd` service** · M3 · M · FD-2
+System and user instances; systemd units with sandboxing (§6.5), `sd_notify`, watchdog, logind
+sleep inhibitor during jobs, graceful stop that checkpoints.
+**Done when:** `systemctl stop` during a backup leaves a resumable checkpoint; `systemd-analyze
+security` exposure ≤ 3.0.
+
+**DMN-2 — IPC protocol** · M3 · M · DMN-1
+JSON Lines over the Unix socket (`xb-proto`), versioned HELLO, subscribe to events, start/cancel
+jobs, CRUD plans/repositories, answer questions; polkit actions for system-level changes.
+**Done when:** the CLI's `xxbackup daemon …` subcommands and the GUI both use it; protocol fuzzed.
+
+**DMN-3 — Plans and scheduler** · M3 · M · DMN-2
+Plan TOML: sources, excludes, destinations (with role: primary/offsite/immutable), schedule (cron
+or interval, windows, jitter), conditions (on AC power, not metered, idle), retention, hooks,
+drills, RPO. Missed runs catch up after sleep/boot.
+**Done when:** a plan file round-trips through the GUI editor unchanged; catch-up and conditions
+are tested with a fake clock.
+
+**DMN-4 — Job queue** · M3 · S · DMN-3
+Per-repository serialisation, global concurrency, priorities (manual > scheduled), cancel, history
+with retention.
+**Done when:** two plans to the same repository never run prune concurrently with backup.
+
+**DMN-5 — Notifications** · M3 · M · DMN-4
+Desktop (freedesktop), email (SMTP via `lettre`), webhooks (JSON, Slack/Teams/Discord formats),
+ntfy, Healthchecks.io-style start/success/fail pings; per-plan rules (on failure, on warning,
+digest).
+**Done when:** each channel has an integration test against a local stub.
+
+**DMN-6 — Metrics and logs** · M4 · S · DMN-1
+Prometheus endpoint (last success time, duration, bytes, dedup, errors per plan), OTLP traces,
+JSON logs to journald with structured fields; Grafana dashboard JSON in `docs/`.
+**Done when:** the dashboard renders from a test Prometheus scrape.
+
+**DMN-7 — Policy as code** · M4 · S · DMN-3
+`xxbackup plan validate|import|export|diff`; schema published; works with config management
+(Ansible example).
+**Done when:** invalid plans fail validation with line/column errors.
+
+**DMN-8 — RPO monitoring** · M3 · S · DMN-3
+Each plan has an RPO; the daemon (and console) alert when the last successful snapshot is older,
+regardless of whether a job ran.
+**Done when:** stopping the scheduler for longer than the RPO raises an alert.
+
+### Epic GUI — Desktop app
+
+**GUI-1 — Shell and navigation** · M3 · M · FD-5, FD-6, DMN-2
+Sidebar, title bar search, status bar (§5.3), connection to the local daemon (or console),
+reconnect and "daemon not running" empty state with a start button (polkit).
+**Done when:** matches the frame of `Main.dc.html`; works with the daemon restarted under it.
+
+**GUI-2 — Overview dashboard** · M3 · M · GUI-1, RET-6
+Stat cards, 3-2-1-1-0 checklist per plan (copies, media, offsite, immutable, last verification),
+plans table with status/RPO, storage growth chart, recent activity.
+**Done when:** matches `Main.dc.html`; each checklist item links to what fixes it.
+
+**GUI-3 — Plans list and editor** · M3 · L · GUI-1, DMN-3
+Editor tabs Sources / Schedule / Retention / Destinations / Hooks / Advanced, with live
+validation, exclude preview (files matched), retention preview (which existing snapshots a policy
+keeps), schedule preview (next 5 runs).
+**Done when:** matches `PlanEditor.dc.html`; every plan TOML field is editable; round-trip test.
+
+**GUI-4 — Jobs and progress** · M3 · M · GUI-1
+Job list (running, queued, history) and a progress view: phase, stat grid, upload sparkline, part
+uploads, log with filters, cancel, "run in background".
+**Done when:** matches `JobProgress.dc.html`; UI updates ≤ once per frame; cancel reflects within
+250 ms.
+
+**GUI-5 — Snapshot browser** · M4 · L · GUI-1, RES-2
+Timeline (by plan/host, zoomable), tree of a snapshot from the catalog, file versions panel
+(every version of the selected file across snapshots), diff against previous, actions Restore /
+Mount / Download as archive / Copy path.
+**Done when:** matches `Snapshots.dc.html`; 1M-entry snapshot browsable within budget.
+
+**GUI-6 — Restore wizard** · M4 · M · GUI-5, RES-4
+What (selection), where (original location / other folder / download as archive), conflicts (xc
+policies), verify, dry-run summary, then progress (GUI-4). Questions from xc's conflict model
+appear as dialogs.
+**Done when:** matches `Restore.dc.html`; restore to original location requires an explicit
+confirmation naming how many files will be replaced.
+
+**GUI-7 — Repositories** · M4 · M · GUI-1, SEC-2
+List with backend, encryption, immutability window, size, dedup, last check, health; add/init
+wizard per backend with connection test; keys tab (add/remove, print recovery kit); actions
+check, prune, unlock, replicate.
+**Done when:** matches `Repositories.dc.html`; init wizard creates S3 + object lock on MinIO.
+
+**GUI-8 — Settings** · M4 · S · GUI-1
+Daemon, notifications, bandwidth, appearance (UI scale), about (versions of xc, xs, format).
+**Done when:** every setting persists and applies without restart where possible.
+
+**GUI-9 — Onboarding (3-2-1 in five minutes)** · M4 · M · GUI-3, GUI-7
+First run: pick what to protect (suggested: home, /etc, databases detected), pick a local disk and
+an offsite target, turn on encryption, print the recovery kit (cannot continue without confirming
+it was saved), run the first backup and a first drill.
+**Done when:** a new user reaches a scored 3-2-1-1-0 plan without leaving the wizard (usability
+test with the owner).
+
+**GUI-10 — Tray and notifications** · M4 · S · GUI-1, DMN-5
+StatusNotifierItem with state (ok/running/warning/failed), "Back up now", open app.
+**Done when:** works on KDE Plasma Wayland.
+
+**GUI-11 — Global search** · M4 · M · GUI-5, RES-2
+Title bar search across all snapshots (name, path, hash), results grouped by file with version
+count, open in browser or restore directly.
+**Done when:** search budget of RES-2 holds through the GUI.
+
+**GUI-12 — Accessibility and keyboard** · M4 · S · GUI-*
+§8.3 walkthrough; shortcuts sheet.
+**Done when:** every screen is usable by keyboard only; contrast test passes.
+
+### Epic FLT — Enterprise fleet
+
+**FLT-1 — Console server** · M5 · L · DMN-2
+`xb-console` (axum, Postgres): hosts, plans, repositories, jobs, alerts, reports; REST/OpenAPI;
+agents push state; console never holds repository keys unless escrow is configured.
+**Done when:** 1,000 simulated agents report every minute with p99 API latency < 100 ms.
+
+**FLT-2 — Agent enrollment** · M5 · M · FLT-1, XS-3
+`xxbackupd enroll --token …`; agents connect outbound over iroh (node id pinned) or mTLS; token
+expiry and revocation.
+**Done when:** a revoked agent is refused within one heartbeat.
+
+**FLT-3 — Central policies** · M5 · M · FLT-1, DMN-7
+Host groups (labels), policies assigned to groups, local overrides allowed/forbidden per policy,
+drift detection.
+**Done when:** changing a group policy reaches 1,000 agents in < 2 minutes.
+
+**FLT-4 — RBAC and SSO** · M5 · M · FLT-1
+OIDC (Keycloak, Entra ID, Okta, Google), roles (admin, operator, restore-only, auditor), scoped to
+host groups; restore requests can require approval (four-eyes).
+**Done when:** each role is enforced on every API route (generated test from the route table).
+
+**FLT-5 — Audit log** · M5 · M · FLT-1
+Append-only, hash-chained audit events (who restored what, key changes, policy changes, deletions),
+exportable to syslog/SIEM; the chain head is anchored in the repository periodically.
+**Done when:** tampering with any stored event breaks verification.
+
+**FLT-6 — Reports and compliance** · M5 · M · FLT-1, RES-8
+Per group/host: success rate, RPO compliance, 3-2-1-1-0 score, drill results with measured RTO,
+storage and growth; scheduled PDF/CSV.
+**Done when:** a report reproduces numbers from raw job history.
+
+**FLT-7 — Multi-tenancy and quotas** · M6 · M · FLT-4
+Tenants with separate keys, repositories and admins (MSP use); quotas and usage billing export.
+**Done when:** no API path returns another tenant's data (tested).
+
+**FLT-8 — Fleet views in the desktop app** · M5 · M · FLT-1, GUI-1
+Hosts and Reports sidebar sections, host detail (plans, last snapshots, alerts), console
+connection profile.
+**Done when:** matches the Hosts artboard (to be added to the canvas at M5).
+
+**FLT-9 — Console resilience** · M6 · S · FLT-1
+Console backs itself up with xxbackup; HA guidance (Postgres replication); agents keep running
+plans when the console is down.
+**Done when:** killing the console for a day loses no backups and the backlog syncs on return.
+
+### Epic QA — Quality and release
+
+**QA-1 — Benchmark lab** · M2 · M · BAK-2
+Reproducible corpora (kernel trees, photo library, VM image, maildir, 1M small files),
+`scripts/bench/` running xxbackup, restic and borg with hyperfine; results JSON and a markdown
+table; CI performance gate on a fixed runner.
+**Done when:** §8.1 is measured and published in `docs/performance.md`.
+
+**QA-2 — Fuzzing** · M2 · M · FMT-4, DMN-2
+cargo-fuzz targets (§9.2) with corpora; OSS-Fuzz-style nightly runs.
+**Done when:** each target runs 1 h nightly without crashes.
+
+**QA-3 — Crash and fault injection** · M2 · M · BAK-4
+Fault-injecting backend (errors, latency, partial writes, reordering, eventual list consistency),
+kill -9 loops, ENOSPC, fsync failure emulation.
+**Done when:** 1,000 randomised crash runs leave every repository passing `check --read-data`.
+
+**QA-4 — Documentation** · M4 · M · —
+User guide (docs site like Blackbird's), CLI reference, runbooks (restore a host, lost key,
+ransomware response, rotate keys, migrate repository), and "restore without xxbackup" guide.
+**Done when:** runbooks are exercised in a tabletop drill.
+
+**QA-5 — Packaging** · M4 · M · —
+Static musl CLI/daemon, AUR (`-git` and release), AppImage for the desktop, deb/rpm, container
+image for `serve` and the console, systemd units and polkit policy.
+**Done when:** fresh installs on Arch, Debian and Fedora VMs run a backup from the packaged files.
+
+**QA-6 — Format freeze and external review** · M6 · M · all FMT, SEC
+Third-party cryptography and format review; fix findings; declare format v1 frozen.
+**Done when:** review report is filed and every finding is resolved or accepted in §13.
+
+---
+
+## 11. Milestones
+
+Current: **M0**.
+
+| Milestone | Stories | Exit criteria |
+|---|---|---|
+| **M0 — Format first** (3 weeks) | FD-1, FD-2, FMT-1, FMT-2, FMT-4, FMT-5, FMT-6 | Hand-built snapshots from a test tree restore byte-exactly with stock tools in CI; spec reviewed by the owner. |
+| **M1 — Local backup and restore** (4 weeks) | FD-7, FMT-3, BAK-1..3, BAK-6, BAK-7, BAK-12, RES-1, RES-4, STO-1, RET-8, SEC-6, XS-1 | `xxbackup init/backup/snapshots/restore/check` against a local repository; dedup and metadata fidelity proven; performance within 2× of §8.1. |
+| **M2 — Remote, encrypted, retained** (6 weeks) | BAK-4, BAK-5, BAK-8, BAK-9, BAK-11, FMT-7, FMT-8, RES-2, RES-3, RES-5, RES-7, STO-2..5, SEC-1..5, RET-1..3, RET-6, XS-2, QA-1..3 | restic-parity CLI on S3 (object lock), SFTP and `serve`; prune safe under concurrency; §8.1 budgets met; fuzzing and crash suites green. |
+| **M3 — Daemon and GUI core** (5 weeks) | FD-3..6, DMN-1..5, DMN-8, GUI-1..4, RET-4, RET-5, XS-3, XS-4 | Scheduled plans with notifications and RPO alerts; desktop app shows overview, plans, jobs; replication to a second site. |
+| **M4 — Restore experience and polish** (5 weeks) | BAK-10, RES-6, RES-8, STO-6..8, SEC-7, DMN-6, DMN-7, GUI-5..12, RET-7, QA-4, QA-5 | Daily driver: browse/search/restore from the GUI, mount, drills, cold storage, packaged for Arch/Debian/Fedora. |
+| **M5 — Enterprise** (8 weeks) | FLT-1..6, FLT-8, SEC-8, SEC-9, STO-9, XS-5 | 1,000-agent fleet with SSO, RBAC, audit, reports, KMS. |
+| **M6 — 1.0** (4 weeks) | FLT-7, FLT-9, QA-6 | External review done, format v1 frozen, signed reproducible release. |
+
+Parallel slices: within M0, FMT-1 (spec) runs alongside FMT-2 (writer); in M1, BAK-6/BAK-7 vs
+RES-4 once FMT-3 exists; in M3, GUI (FD-3..6, GUI-1..4) vs daemon (DMN-*) once DMN-2's protocol
+types are agreed. xc BKP-* and xs LIB-* stories are filed in M0 so their owners can schedule them;
+interim code keeps xxbackup unblocked.
+
+---
+
+## 12. Open questions (owner to decide; defaults in **bold** apply until then)
+
+1. **Accent colour.** Default: **indigo `#818cf8`** to tell the sister apps apart. Alternative:
+   Blackbird's own amber.
+2. **Compression on by default?** "Plain tar" could mean literally `.tar`. Default: **zstd
+   seekable on** (stock `zstd` decodes it; storage costs drop 30–60%); `--compression=off` gives
+   literal `.tar` parts.
+3. **Chunking large files.** Chunk members (`.xxb/c/<id>`) need the restore kit's `cat` step.
+   Default: **on above 8 MiB** (VM images and databases otherwise re-upload whole on every change).
+   Alternative: whole-file only, purer but far larger incrementals.
+4. **Encryption scheme.** Default: **age** (stock tool exists, public spec). Alternative: none for
+   on-prem trusted storage only.
+5. **Part size.** Default: **128 MiB** (fewer objects than restic's 16 MiB, cheap repacks).
+6. **Name.** Default: **xxbackup** (binaries `xxbackup`, `xxbackupd`, `xxbackup-desktop`).
+7. **Web console** for the fleet in addition to the desktop app. Default: **no in v1**; revisit at M5
+   (Blackbird's SolidJS console is a template if yes).
+8. **Windows/macOS agents.** Default: **after 1.0**.
+9. **Licence.** Default: **MIT or Apache-2.0** to match the siblings; owner to confirm, since the
+   console might be a commercial product.
+10. **Signing on by default.** Default: **on** with a per-host key generated at enrollment.
+
+---
+
+## 13. Decision log
+
+| Date | Decision |
+|---|---|
+| 2026-12-06 | Plan created. xc at `e176e70` (API-10), xs C++ at `8f2ed238`, xs-rs iroh lab copy from `rs/` @ `b933b37f`, xxplorer at `c53afb2`, xxtract plan of 2026-12-06 as the convention reference. |
+| 2026-12-06 | Repository = independent pax tar parts + JSON Lines manifests + `b3sum`-format lists + a POSIX restore kit; stock-tool recovery proven in CI (FMT-6). |
+| 2026-12-06 | Independent parts, not GNU multi-volume tar (§4.8). |
+| 2026-12-06 | Part names are the BLAKE3 of their stored bytes; snapshots commit by writing `snapshot.json` last; every object write-once. |
+| 2026-12-06 | Engine on threads (xc ADR 0004); tokio confined to `xb-store`, daemon IPC and the console. |
+| 2026-12-06 | The GUI talks only to the daemon (or console), never links the engine. |
+| 2026-12-06 | Tar records, codecs and confined extraction come from xc; scanning and transports from xs; gaps filed as xc BKP-* and xs LIB-*, bridged by tagged interim code. |

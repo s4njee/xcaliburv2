@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>xxbackup — Edit plan</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="theme/blackbird-indigo.css">
+<link rel="stylesheet" href="ds/blackbird/components/bundle.css">
+<script src="ds/blackbird/components/bundle.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0b0c0d}
+a{color:#a5b0fb}a:hover{color:#c7cdfd}
+</style>
+</helmet>
+<div role="dialog" aria-labelledby="dlgtitle" style="width: 1100px; height: 800px; box-sizing: border-box; display: flex; flex-direction: column; background: var(--bg-app); color: var(--text-body); font-family: var(--font-sans); font-size: 12px; font-variant-numeric: tabular-nums; border: 1px solid var(--border-window); border-radius: 11px; overflow: hidden">
+  <div style="height: 42px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 8px 0 14px; background: var(--bg-toolbar); border-bottom: 1px solid var(--border-default)">
+    <span aria-hidden="true" style="width: 10px; height: 10px; border: 2px solid var(--accent); border-radius: 2px"></span>
+    <h1 id="dlgtitle" style="margin: 0; font-size: 13px; font-weight: 600; color: var(--text-primary)">Edit plan · home-daily</h1>
+    <span style="color: var(--text-dim)">/etc/xxbackup/plans/home-daily.toml</span>
+    <span style="flex: 1 1 auto"></span>
+    <x-import component-from-global-scope="Blackbird.IconButton" label="Close">✕</x-import>
+  </div>
+  <div role="tablist" style="height: 34px; flex: none; display: flex; gap: 2px; padding: 0 10px; background: var(--bg-sidebar); border-bottom: 1px solid var(--border-default)">
+    <sc-for list="{{ tabs }}" as="t" hint-placeholder-count="6">
+      <button type="button" role="tab" aria-selected="{{ t.sel }}" onClick="{{ t.pick }}" style="font: inherit; font-size: 12px; padding: 0 14px; border: none; background: transparent; color: {{ t.color }}; box-shadow: {{ t.line }}; cursor: pointer">{{ t.label }}</button>
+    </sc-for>
+  </div>
+
+  <div style="flex: 1 1 auto; min-height: 0; overflow: auto; padding: 18px 20px; box-sizing: border-box">
+    <sc-if value="{{ isSources }}" hint-placeholder-val="{{ true }}">
+      <div style="display: flex; gap: 20px">
+        <div style="flex: 1 1 0; display: flex; flex-direction: column; gap: 12px">
+          <div class="bb-fieldlabel">Back up these folders</div>
+          <div style="border: 1px solid var(--border-default); border-radius: 4px">
+            <sc-for list="{{ sources }}" as="s" hint-placeholder-count="3">
+              <div style="display: flex; align-items: center; gap: 10px; height: 30px; padding: 0 10px; border-bottom: 1px solid var(--border-row)">
+                <span style="flex: 1 1 auto; font-family: var(--font-mono); color: var(--text-primary)">{{ s.path }}</span>
+                <span style="color: var(--text-dim)">{{ s.size }}</span>
+                <x-import component-from-global-scope="Blackbird.IconButton" label="Remove source">✕</x-import>
+              </div>
+            </sc-for>
+            <div style="display: flex; gap: 8px; padding: 8px 10px">
+              <x-import component-from-global-scope="Blackbird.Button" glyph="+">Add folder…</x-import>
+              <x-import component-from-global-scope="Blackbird.Button" variant="ghost">Add database…</x-import>
+              <x-import component-from-global-scope="Blackbird.Button" variant="ghost">Add command output…</x-import>
+            </div>
+          </div>
+          <x-import component-from-global-scope="Blackbird.Toggle" label="Take a read-only btrfs snapshot of /home first (consistent point in time)" checked="{{ yes }}"></x-import>
+          <div class="bb-fieldlabel" style="margin-top: 6px">Exclude (gitignore syntax, re: for regex)</div>
+          <pre style="margin: 0; padding: 10px 12px; min-height: 120px; border: 1px solid var(--border-control); border-radius: 3px; background: var(--bg-panel); font-family: var(--font-mono); font-size: 11.5px; line-height: 1.6; color: var(--text-body)">**/node_modules/
+**/.cache/
+**/target/
+/home/*/Downloads/*.iso
+*.tmp
+re:^/home/[^/]+/\.local/share/Trash/</pre>
+          <div style="display: flex; flex-wrap: wrap; gap: 14px">
+            <x-import component-from-global-scope="Blackbird.Checkbox" label="Skip folders with CACHEDIR.TAG" checked="{{ yes }}"></x-import>
+            <x-import component-from-global-scope="Blackbird.Checkbox" label="Stay on one filesystem" checked="{{ yes }}"></x-import>
+            <x-import component-from-global-scope="Blackbird.Checkbox" label="Skip files larger than 20 GB"></x-import>
+          </div>
+        </div>
+        <aside style="flex: 0 0 340px; display: flex; flex-direction: column; gap: 10px">
+          <div class="bb-fieldlabel">Exclude preview</div>
+          <div style="border: 1px solid var(--border-default); border-radius: 4px; background: var(--bg-panel)">
+            <sc-for list="{{ excluded }}" as="e" hint-placeholder-count="5">
+              <div style="display: grid; grid-template-columns: 1fr auto; gap: 8px; padding: 7px 10px; border-bottom: 1px solid var(--border-row)">
+                <span style="font-family: var(--font-mono); font-size: 11.5px; color: var(--text-secondary)">{{ e.rule }}</span>
+                <span style="color: var(--text-dim)">{{ e.hit }}</span>
+              </div>
+            </sc-for>
+          </div>
+          <x-import component-from-global-scope="Blackbird.StatCard" label="Will protect" value="412,908 files" sub="318 GB · ~4 GB new per day"></x-import>
+        </aside>
+      </div>
+    </sc-if>
+
+    <sc-if value="{{ isSchedule }}" hint-placeholder-val="{{ false }}">
+      <div style="display: flex; gap: 24px">
+        <div style="flex: 1 1 0; display: flex; flex-direction: column; gap: 14px">
+          <x-import component-from-global-scope="Blackbird.SegmentedControl" options="{{ schedKinds }}" value="Interval" label="Schedule type"></x-import>
+          <x-import component-from-global-scope="Blackbird.SettingsRow" label="Run every" hint="interval = 1h">
+            <x-import component-from-global-scope="Blackbird.TextField" value="1 hour" aria-label="Interval" style="width: 140px"></x-import>
+          </x-import>
+          <x-import component-from-global-scope="Blackbird.SettingsRow" label="Full scan at" hint="ignore files cache once a day">
+            <x-import component-from-global-scope="Blackbird.TextField" value="02:00" aria-label="Full scan time" style="width: 140px"></x-import>
+          </x-import>
+          <x-import component-from-global-scope="Blackbird.SettingsRow" label="Random delay up to" hint="jitter = 5m">
+            <x-import component-from-global-scope="Blackbird.TextField" value="5 min" aria-label="Jitter" style="width: 140px"></x-import>
+          </x-import>
+          <x-import component-from-global-scope="Blackbird.SettingsRow" label="Alert if no success for" hint="rpo = 1h · alerts even if nothing ran">
+            <x-import component-from-global-scope="Blackbird.TextField" value="1 hour" aria-label="RPO" style="width: 140px"></x-import>
+          </x-import>
+          <div class="bb-fieldlabel" style="margin-top: 6px">Conditions</div>
+          <x-import component-from-global-scope="Blackbird.Toggle" label="Only on AC power" checked="{{ yes }}"></x-import>
+          <x-import component-from-global-scope="Blackbird.Toggle" label="Not on metered networks" checked="{{ yes }}"></x-import>
+          <x-import component-from-global-scope="Blackbird.Toggle" label="Catch up missed runs after sleep or boot" checked="{{ yes }}"></x-import>
+        </div>
+        <aside style="flex: 0 0 300px; display: flex; flex-direction: column; gap: 8px">
+          <div class="bb-fieldlabel">Next runs</div>
+          <sc-for list="{{ nextRuns }}" as="n" hint-placeholder-count="5">
+            <div style="display: flex; justify-content: space-between; height: 28px; align-items: center; padding: 0 10px; border: 1px solid var(--border-default); border-radius: 3px; background: var(--bg-panel)">
+              <span style="color: var(--text-primary)">{{ n.when }}</span><span style="color: var(--text-dim)">{{ n.kind }}</span>
+            </div>
+          </sc-for>
+        </aside>
+      </div>
+    </sc-if>
+
+    <sc-if value="{{ isRetention }}" hint-placeholder-val="{{ false }}">
+      <div style="display: flex; gap: 24px">
+        <div style="flex: 1 1 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 20px; align-content: start">
+          <sc-for list="{{ keep }}" as="k" hint-placeholder-count="7">
+            <x-import component-from-global-scope="Blackbird.TextField" label="{{ k.label }}" value="{{ k.value }}"></x-import>
+          </sc-for>
+          <div style="grid-column: 1 / -1">
+            <x-import component-from-global-scope="Blackbird.Banner" tone="ok">Prune runs from the maintenance role on nas-local, never from this client: this host can only append.</x-import>
+          </div>
+        </div>
+        <aside style="flex: 0 0 320px; display: flex; flex-direction: column; gap: 10px">
+          <x-import component-from-global-scope="Blackbird.StatCard" label="Kept after forget" value="61 of 1,284" sub="frees ~38 GB at the next prune"></x-import>
+          <div class="bb-fieldlabel">Why each is kept</div>
+          <sc-for list="{{ why }}" as="w" hint-placeholder-count="5">
+            <div style="display: flex; justify-content: space-between; color: var(--text-secondary)"><span>{{ w.a }}</span><span style="color: var(--text-dim)">{{ w.b }}</span></div>
+          </sc-for>
+        </aside>
+      </div>
+    </sc-if>
+
+    <sc-if value="{{ isDest }}" hint-placeholder-val="{{ false }}">
+      <div style="display: flex; gap: 20px">
+        <div style="flex: 1 1 0; display: flex; flex-direction: column; gap: 10px">
+          <sc-for list="{{ dests }}" as="d" hint-placeholder-count="4">
+            <div style="display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; padding: 12px; border: 1px solid var(--border-default); border-radius: 4px; background: var(--bg-panel)">
+              <span style="display: flex; align-items: center; gap: 8px"><span style="font-weight: 600; color: var(--text-primary)">{{ d.name }}</span><x-import component-from-global-scope="Blackbird.LabelChip" tone="{{ d.tone }}">{{ d.role }}</x-import></span>
+              <x-import component-from-global-scope="Blackbird.Toggle" label="Enabled" checked="{{ d.on }}"></x-import>
+              <span style="grid-column: 1 / -1; color: var(--text-dim)">{{ d.how }}</span>
+            </div>
+          </sc-for>
+          <div><x-import component-from-global-scope="Blackbird.Button" glyph="+">Add destination…</x-import></div>
+        </div>
+        <aside style="flex: 0 0 300px; display: flex; flex-direction: column; gap: 8px">
+          <div class="bb-fieldlabel">This plan against 3-2-1-1-0</div>
+          <sc-for list="{{ rule }}" as="r" hint-placeholder-count="5">
+            <div style="display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; border: 1px solid var(--border-default); border-radius: 3px">
+              <x-import component-from-global-scope="Blackbird.StatusDot" state="{{ r.dot }}" label="{{ r.state }}"></x-import>
+              <span style="flex: 1 1 auto; color: var(--text-secondary)">{{ r.text }}</span>
+              <span style="color: var(--text-dim)">{{ r.state }}</span>
+            </div>
+          </sc-for>
+        </aside>
+      </div>
+    </sc-if>
+
+    <sc-if value="{{ isHooks }}" hint-placeholder-val="{{ false }}">
+      <div style="display: flex; flex-direction: column; gap: 14px; max-width: 720px">
+        <x-import component-from-global-scope="Blackbird.TextField" label="Before backup" mono="{{ yes }}" value="/usr/local/bin/pause-sync.sh"></x-import>
+        <x-import component-from-global-scope="Blackbird.TextField" label="After success" mono="{{ yes }}" value="curl -fsS https://hc.example.internal/ping/home-daily"></x-import>
+        <x-import component-from-global-scope="Blackbird.TextField" label="On failure" mono="{{ yes }}" value="/usr/local/bin/page-oncall.sh home-daily"></x-import>
+        <x-import component-from-global-scope="Blackbird.SettingsRow" label="Hook timeout" hint="hooks.timeout = 5m">
+          <x-import component-from-global-scope="Blackbird.TextField" value="5 min" aria-label="Hook timeout" style="width: 120px"></x-import>
+        </x-import>
+        <x-import component-from-global-scope="Blackbird.Toggle" label="Run a restore drill weekly: 2 GB random sample, compared with files.b3" checked="{{ yes }}"></x-import>
+      </div>
+    </sc-if>
+
+    <sc-if value="{{ isAdvanced }}" hint-placeholder-val="{{ false }}">
+      <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 24px; max-width: 900px">
+        <x-import component-from-global-scope="Blackbird.TextField" label="Compression" value="zstd 3 · seekable · auto-skip incompressible"></x-import>
+        <x-import component-from-global-scope="Blackbird.TextField" label="Chunk files larger than" value="8 MiB (FastCDC, avg 2 MiB)"></x-import>
+        <x-import component-from-global-scope="Blackbird.TextField" label="Part size" value="128 MiB"></x-import>
+        <x-import component-from-global-scope="Blackbird.TextField" label="Read threads" value="auto (16)"></x-import>
+        <x-import component-from-global-scope="Blackbird.TextField" label="Upload limit" value="no limit 08:00–18:00: 40 MB/s"></x-import>
+        <x-import component-from-global-scope="Blackbird.TextField" label="Files cache" value="ctime, size, inode"></x-import>
+        <x-import component-from-global-scope="Blackbird.Checkbox" label="Sign snapshots with this host's key (minisign)" checked="{{ yes }}"></x-import>
+        <x-import component-from-global-scope="Blackbird.Checkbox" label="Monthly standalone snapshot (plain tar -x restores it)" checked="{{ yes }}"></x-import>
+      </div>
+    </sc-if>
+  </div>
+
+  <div style="height: 56px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 16px; background: var(--bg-chrome); border-top: 1px solid var(--border-default)">
+    <x-import component-from-global-scope="Blackbird.Button" variant="ghost">View TOML</x-import>
+    <x-import component-from-global-scope="Blackbird.Button" variant="ghost">Dry run</x-import>
+    <span style="flex: 1 1 auto; text-align: right; color: var(--text-dim)">Valid · 2 changes</span>
+    <x-import component-from-global-scope="Blackbird.Button" size="lg">Cancel</x-import>
+    <x-import component-from-global-scope="Blackbird.Button" variant="primary" size="lg">Save plan</x-import>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1100,"height":800}}'>
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { tab: 'Sources' }; }
+  renderVals() {
+    const cur = this.state.tab;
+    const tabs = ['Sources', 'Schedule', 'Retention', 'Destinations', 'Hooks', 'Advanced'].map((label) => ({
+      label, sel: label === cur,
+      color: label === cur ? 'var(--text-primary)' : 'var(--text-muted)',
+      line: label === cur ? 'inset 0 -2px 0 var(--accent)' : 'none',
+      pick: () => this.setState({ tab: label }) }));
+    return {
+      yes: true, tabs,
+      isSources: cur === 'Sources', isSchedule: cur === 'Schedule', isRetention: cur === 'Retention',
+      isDest: cur === 'Destinations', isHooks: cur === 'Hooks', isAdvanced: cur === 'Advanced',
+      sources: [{ path: '/home', size: '341 GB' }, { path: '/srv/shared/projects', size: '22 GB' }, { path: '/opt/licenses', size: '18 MB' }],
+      excluded: [
+        { rule: '**/node_modules/', hit: '184,212 files · 3.1 GB' }, { rule: '**/.cache/', hit: '96,400 files · 14 GB' },
+        { rule: '**/target/', hit: '41,019 files · 22 GB' }, { rule: '*.iso', hit: '6 files · 18 GB' }, { rule: 'CACHEDIR.TAG', hit: '12 folders · 4 GB' }],
+      schedKinds: ['Interval', 'Cron', 'Weekly'],
+      nextRuns: [{ when: 'Today 14:00', kind: 'incremental' }, { when: 'Today 15:00', kind: 'incremental' }, { when: 'Today 16:00', kind: 'incremental' }, { when: 'Tomorrow 02:00', kind: 'full scan' }, { when: 'Sun 03:00', kind: 'drill' }],
+      keep: [{ label: 'Keep last', value: '24' }, { label: 'Hourly', value: '48' }, { label: 'Daily', value: '14' }, { label: 'Weekly', value: '8' }, { label: 'Monthly', value: '24' }, { label: 'Yearly', value: '10' }, { label: 'Keep everything within', value: '7 days' }, { label: 'Never forget tag', value: 'legal-hold' }],
+      why: [{ a: 'Today 13:42', b: 'last, hourly' }, { a: 'Today 02:00', b: 'daily' }, { a: 'Sun 29 Nov', b: 'weekly' }, { a: 'Mon 2 Nov', b: 'monthly' }, { a: '1 Jan', b: 'yearly' }],
+      dests: [
+        { name: 'nas-local', role: 'Primary', tone: 'neutral', on: true, how: 'Back up directly · local filesystem · append-only mount' },
+        { name: 's3-eu-central', role: 'Offsite · immutable', tone: 'apps', on: true, how: 'Back up directly · Object Lock 30 d compliance · backup role cannot delete' },
+        { name: 'office-serve', role: 'Offsite', tone: 'cyan', on: true, how: 'Replicate from nas-local nightly over iroh (xs) · parts verified by BLAKE3' },
+        { name: 'lto-vault', role: 'Offline', tone: 'neutral', on: false, how: 'Monthly standalone export to LTO-9 · restorable with plain tar' }],
+      rule: [{ dot: 'seeding', text: '3 copies', state: 'Met' }, { dot: 'seeding', text: '2 media', state: 'Met' }, { dot: 'seeding', text: '1 offsite', state: 'Met' }, { dot: 'seeding', text: '1 immutable', state: 'Met' }, { dot: 'warn', text: '0 errors (last drill)', state: '1 issue' }],
+    };
+  }
+}
+</script>
+</body>
+</html>

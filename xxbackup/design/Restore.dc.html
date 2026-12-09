@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>xxbackup — Restore</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="theme/blackbird-indigo.css">
+<link rel="stylesheet" href="ds/blackbird/components/bundle.css">
+<script src="ds/blackbird/components/bundle.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0b0c0d}
+</style>
+</helmet>
+<div role="dialog" aria-labelledby="rtitle" style="width: 880px; height: 680px; box-sizing: border-box; display: flex; flex-direction: column; background: var(--bg-app); color: var(--text-body); font-family: var(--font-sans); font-size: 12px; font-variant-numeric: tabular-nums; border: 1px solid var(--border-window); border-radius: 11px; overflow: hidden">
+  <div style="height: 42px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 8px 0 14px; background: var(--bg-toolbar); border-bottom: 1px solid var(--border-default)">
+    <span aria-hidden="true" style="width: 10px; height: 10px; border: 2px solid var(--accent); border-radius: 2px"></span>
+    <h1 id="rtitle" style="margin: 0; font-size: 13px; font-weight: 600; color: var(--text-primary)">Restore</h1>
+    <span style="color: var(--text-dim)">home-daily · 20261206T134200Z-4c1e</span>
+    <span style="flex: 1 1 auto"></span>
+    <x-import component-from-global-scope="Blackbird.IconButton" label="Close">✕</x-import>
+  </div>
+
+  <div style="flex: 1 1 auto; min-height: 0; padding: 16px 20px; display: flex; flex-direction: column; gap: 14px; box-sizing: border-box">
+    <section aria-labelledby="swhat" style="display: flex; flex-direction: column; gap: 6px">
+      <h2 id="swhat" class="bb-fieldlabel" style="margin: 0">1 · What</h2>
+      <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--border-default); border-radius: 4px; background: var(--bg-panel)">
+        <span style="font-family: var(--font-mono); color: var(--text-primary)">chapters/  thesis.tex  thesis.pdf</span>
+        <span style="color: var(--text-dim)">from /home/alice/projects/thesis · 9,412 files · 2.1 GB</span>
+        <span style="flex: 1 1 auto"></span>
+        <x-import component-from-global-scope="Blackbird.LabelChip" tone="accent">Signed · ws-0417</x-import>
+      </div>
+    </section>
+
+    <section aria-labelledby="swhere" style="display: flex; flex-direction: column; gap: 6px">
+      <h2 id="swhere" class="bb-fieldlabel" style="margin: 0">2 · Where</h2>
+      <sc-for list="{{ wheres }}" as="w" hint-placeholder-count="3">
+        <button type="button" aria-pressed="{{ w.sel }}" onClick="{{ w.pick }}" style="font: inherit; font-size: 12px; text-align: left; display: grid; grid-template-columns: 16px 1fr; gap: 4px 10px; align-items: center; padding: 9px 12px; border: 1px solid {{ w.border }}; border-radius: 4px; background: {{ w.bg }}; color: var(--text-body); cursor: pointer">
+          <span aria-hidden="true" style="width: 12px; height: 12px; border-radius: 9999px; border: 1px solid var(--border-check); box-shadow: {{ w.dot }}"></span>
+          <span style="color: var(--text-primary); font-weight: 500">{{ w.title }}</span>
+          <span></span>
+          <span style="color: var(--text-dim)">{{ w.detail }}</span>
+        </button>
+      </sc-for>
+    </section>
+
+    <section aria-labelledby="sconf" style="display: flex; flex-direction: column; gap: 8px">
+      <h2 id="sconf" class="bb-fieldlabel" style="margin: 0">3 · If a file already exists</h2>
+      <x-import component-from-global-scope="Blackbird.SegmentedControl" options="{{ policies }}" value="Replace if changed" label="Conflict policy"></x-import>
+      <div style="display: flex; flex-wrap: wrap; gap: 16px">
+        <x-import component-from-global-scope="Blackbird.Checkbox" label="Verify every file against BLAKE3" checked="{{ yes }}"></x-import>
+        <x-import component-from-global-scope="Blackbird.Checkbox" label="Restore owners, ACLs and xattrs" checked="{{ yes }}"></x-import>
+        <x-import component-from-global-scope="Blackbird.Checkbox" label="Delete files that are not in the snapshot"></x-import>
+      </div>
+    </section>
+
+    <section aria-labelledby="sdry" style="display: flex; flex-direction: column; gap: 6px">
+      <h2 id="sdry" class="bb-fieldlabel" style="margin: 0">4 · Dry run</h2>
+      <div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px">
+        <x-import component-from-global-scope="Blackbird.StatCard" label="Create" value="{{ dry.create }}" sub="new files"></x-import>
+        <x-import component-from-global-scope="Blackbird.StatCard" label="Replace" value="{{ dry.replace }}" sub="{{ dry.replaceSub }}"></x-import>
+        <x-import component-from-global-scope="Blackbird.StatCard" label="Fetch" value="19 parts" sub="2.4 GB from nas-local (nearest copy)"></x-import>
+        <x-import component-from-global-scope="Blackbird.StatCard" label="Space" value="2.1 GB" sub="410 GB free on /home"></x-import>
+      </div>
+    </section>
+  </div>
+
+  <div style="height: 56px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 16px; background: var(--bg-chrome); border-top: 1px solid var(--border-default)">
+    <span style="flex: 1 1 auto; color: var(--text-dim)">Writes go through xc's confined extractor: nothing lands outside the destination.</span>
+    <x-import component-from-global-scope="Blackbird.Button" size="lg">Cancel</x-import>
+    <x-import component-from-global-scope="Blackbird.Button" variant="{{ goVariant }}" size="lg">{{ goLabel }}</x-import>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":880,"height":680}}'>
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { where: 'other' }; }
+  renderVals() {
+    const cur = this.state.where;
+    const opts = [
+      { key: 'original', title: 'Original location', detail: '/home/alice/projects/thesis · replaces changed files there' },
+      { key: 'other', title: 'Another folder', detail: '/home/alice/restored/thesis-2026-12-06 · created if missing' },
+      { key: 'archive', title: 'Download as an archive', detail: 'thesis-20261206.tar.zst · made by xc, opens anywhere (also .zip, .7z)' },
+    ];
+    const wheres = opts.map((o) => ({ ...o, sel: o.key === cur,
+      border: o.key === cur ? 'var(--accent)' : 'var(--border-default)',
+      bg: o.key === cur ? 'var(--accent-tint)' : 'var(--bg-panel)',
+      dot: o.key === cur ? 'inset 0 0 0 3px var(--bg-app), inset 0 0 0 6px var(--accent)' : 'none',
+      pick: () => this.setState({ where: o.key }) }));
+    const original = cur === 'original';
+    const dry = original
+      ? { create: '12', replace: '214', replaceSub: '3 are newer on disk: skipped' }
+      : { create: '9,412', replace: '0', replaceSub: 'empty destination' };
+    const goLabel = original ? 'Replace 214 files…' : cur === 'archive' ? 'Save archive…' : 'Restore 9,412 files';
+    return { yes: true, wheres, dry, goLabel, goVariant: original ? 'danger' : 'primary',
+      policies: ['Ask each time', 'Keep newer', 'Replace if changed', 'Never replace'] };
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,24 @@
+{
+  "v": 3,
+  "createdOnFiles": { "v": 1, "at": "2026-12-06T17:03:00Z" },
+  "title": "xxbackup — enterprise backup · Blackbird, indigo accent",
+  "launch": { "view": "canvas" },
+  "pages": [],
+  "boards": {
+    "Main.dc.html": { "x": 0, "y": 0, "w": 1440, "h": 900, "title": "Overview (main window)", "expand": "fill" },
+    "Snapshots.dc.html": { "x": 1520, "y": 0, "w": 1440, "h": 900, "title": "Snapshots: browse and versions", "expand": "fill", "is_interactive": true },
+    "Repositories.dc.html": { "x": 3040, "y": 0, "w": 1440, "h": 900, "title": "Repositories", "expand": "fill" },
+    "PlanEditor.dc.html": { "x": 0, "y": 1300, "w": 1100, "h": 800, "title": "Plan editor (dialog)", "is_interactive": true },
+    "JobProgress.dc.html": { "x": 1180, "y": 1300, "w": 820, "h": 640, "title": "Backup in progress (dialog)" },
+    "Restore.dc.html": { "x": 2080, "y": 1300, "w": 880, "h": 680, "title": "Restore wizard (dialog)", "is_interactive": true }
+  },
+  "order": ["Main.dc.html", "Snapshots.dc.html", "Repositories.dc.html", "PlanEditor.dc.html", "JobProgress.dc.html", "Restore.dc.html"],
+  "notes": {
+    "titleWindows": { "x": 0, "y": -300, "text": "xxbackup — main window", "kind": "title1", "maxW": 4480 },
+    "titleDialogs": { "x": 0, "y": 1000, "text": "Dialogs", "kind": "title1", "maxW": 2960 },
+    "aboutFormat": { "x": 4560, "y": 0, "w": 360, "text": "Every snapshot is stored as plain pax tar parts + BLAKE3 manifests (b3sum format) + a POSIX restore kit. The UI surfaces that promise: \"Restorable with stock tools\" appears on repositories and snapshots. Spec: plan.md §4.", "fill": "blue" }
+  },
+  "designSystems": [
+    { "title": "Blackbird", "namespace": "blackbird", "artifact": "https://claude.ai/artifact/KVZcXekdSuWTvBH4DeMWnq", "version": "1796561116-5104", "copiedAt": "2026-12-06T17:02:00Z" }
+  ]
+}

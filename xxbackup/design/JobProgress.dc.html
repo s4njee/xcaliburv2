@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>xxbackup — Backup in progress</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="theme/blackbird-indigo.css">
+<link rel="stylesheet" href="ds/blackbird/components/bundle.css">
+<script src="ds/blackbird/components/bundle.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0b0c0d}
+</style>
+</helmet>
+<div role="dialog" aria-labelledby="jobtitle" style="width: 820px; height: 640px; box-sizing: border-box; display: flex; flex-direction: column; background: var(--bg-app); color: var(--text-body); font-family: var(--font-sans); font-size: 12px; font-variant-numeric: tabular-nums; border: 1px solid var(--border-window); border-radius: 11px; overflow: hidden">
+  <div style="height: 42px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 8px 0 14px; background: var(--bg-toolbar); border-bottom: 1px solid var(--border-default)">
+    <x-import component-from-global-scope="Blackbird.StatusDot" state="downloading" label="Running"></x-import>
+    <h1 id="jobtitle" style="margin: 0; font-size: 13px; font-weight: 600; color: var(--text-primary)">Backing up photos-weekly</h1>
+    <span style="color: var(--text-dim)">/srv/photos → office-serve · started 13:04</span>
+    <span style="flex: 1 1 auto"></span>
+    <x-import component-from-global-scope="Blackbird.IconButton" label="Close">✕</x-import>
+  </div>
+
+  <div style="flex: 1 1 auto; min-height: 0; padding: 16px 20px; display: flex; flex-direction: column; gap: 12px; box-sizing: border-box">
+    <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px">
+      <sc-for list="{{ phases }}" as="p" hint-placeholder-count="6">
+        <x-import component-from-global-scope="Blackbird.LabelChip" tone="{{ p.tone }}" pill="{{ yes }}">{{ p.label }}</x-import>
+      </sc-for>
+    </div>
+    <div style="display: flex; align-items: center; gap: 12px">
+      <div style="flex: 1 1 auto"><x-import component-from-global-scope="Blackbird.ProgressBar" value="{{ pct }}" show-label="{{ yes }}" label="64% · 137 of 214 GB new data"></x-import></div>
+      <x-import component-from-global-scope="Blackbird.Rate" direction="up" value="182" unit="MB/s"></x-import>
+      <span style="color: var(--text-secondary)">ETA 7 min</span>
+    </div>
+    <div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px">
+      <x-import component-from-global-scope="Blackbird.StatCard" label="Scanned" value="1.92 M" sub="files in 41 s · xs walker"></x-import>
+      <x-import component-from-global-scope="Blackbird.StatCard" label="New or changed" value="18,204" sub="214 GB to read"></x-import>
+      <x-import component-from-global-scope="Blackbird.StatCard" label="Deduplicated" value="61%" sub="131 GB already stored"></x-import>
+      <x-import component-from-global-scope="Blackbird.StatCard" label="Uploaded" value="82.4 GB" sub="zstd 1.3× · 643 parts" tone="up"></x-import>
+    </div>
+    <div style="display: flex; gap: 12px">
+      <div style="flex: 0 0 260px; display: flex; flex-direction: column; gap: 6px">
+        <div class="bb-fieldlabel">Upload · last 5 min</div>
+        <x-import component-from-global-scope="Blackbird.Sparkline" up="{{ spark }}" width="{{ sw }}" height="{{ sh }}" label="Upload rate"></x-import>
+      </div>
+      <div style="flex: 1 1 auto; display: flex; flex-direction: column; gap: 6px; min-width: 0">
+        <div class="bb-fieldlabel">Parts in flight · 4 of 4 slots</div>
+        <sc-for list="{{ parts }}" as="p" hint-placeholder-count="4">
+          <div style="display: grid; grid-template-columns: 1fr 70px 120px; gap: 10px; align-items: center; height: 20px">
+            <span style="font-family: var(--font-mono); font-size: 11px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ p.id }}</span>
+            <span style="text-align: right; color: var(--text-dim)">{{ p.size }}</span>
+            <x-import component-from-global-scope="Blackbird.ProgressBar" value="{{ p.pct }}" thin="{{ yes }}"></x-import>
+          </div>
+        </sc-for>
+      </div>
+    </div>
+    <div style="flex: 1 1 auto; min-height: 90px; overflow: hidden; border: 1px solid var(--border-default); border-radius: 4px; background: var(--bg-panel); padding: 8px 10px; font-family: var(--font-mono); font-size: 11px; line-height: 1.65">
+      <sc-for list="{{ log }}" as="l" hint-placeholder-count="5">
+        <div style="display: flex; gap: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis"><span style="color: var(--text-dim)">{{ l.t }}</span><span style="color: {{ l.c }}; width: 52px">{{ l.tag }}</span><span style="color: var(--text-secondary)">{{ l.msg }}</span></div>
+      </sc-for>
+    </div>
+  </div>
+
+  <div style="height: 56px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 16px; background: var(--bg-chrome); border-top: 1px solid var(--border-default)">
+    <span style="flex: 1 1 auto; color: var(--text-dim)">Checkpoint every 5 min · cancelling keeps uploaded parts and resumes next run</span>
+    <x-import component-from-global-scope="Blackbird.Button" variant="danger" size="lg">Cancel backup</x-import>
+    <x-import component-from-global-scope="Blackbird.Button" variant="primary" size="lg">Run in background</x-import>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":820,"height":640}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const phases = [
+      { label: '✓ btrfs snapshot', tone: 'neutral' }, { label: '✓ Scan', tone: 'neutral' }, { label: '▸ Read · hash · dedup', tone: 'accent' },
+      { label: '▸ Upload', tone: 'cyan' }, { label: 'Commit snapshot', tone: 'skip' }, { label: 'Verify parts.b3', tone: 'skip' }];
+    const parts = [
+      { id: 'parts/3e/3e91c0…a7d2.tar.zst.age', size: '128 MiB', pct: 88 },
+      { id: 'parts/b0/b0477f…19ce.tar.zst.age', size: '128 MiB', pct: 61 },
+      { id: 'parts/5a/5a02d1…e4f0.tar.zst.age', size: '128 MiB', pct: 34 },
+      { id: 'sealing · 97 MiB of 128', size: 'spool', pct: 76 }];
+    const log = [
+      { t: '13:25:41', tag: 'part', c: 'var(--rate-up-text)', msg: 'uploaded 9f12…0b3c · 128 MiB · BLAKE3 ok · 0.7 s' },
+      { t: '13:25:40', tag: 'dedup', c: 'var(--accent-ink)', msg: '2026/11/RAW/IMG_8812.CR3 · 3 of 21 chunks new' },
+      { t: '13:25:38', tag: 'warn', c: 'var(--status-warn)', msg: '2026/11/edit/session.lrcat changed while reading · re-read ok' },
+      { t: '13:25:37', tag: 'file', c: 'var(--text-muted)', msg: '2026/11/RAW/IMG_8811.CR3 · 61.8 MB · new' },
+      { t: '13:25:35', tag: 'ckpt', c: 'var(--label-apps-text)', msg: 'checkpoint 4 · 639 parts · 17,881 files committed' }];
+    const spark = [120,140,150,170,160,182,175,190,186,170,178,182,165,176,184,190,182,180,176,182];
+    return { yes: true, pct: 64, phases, parts, log, spark, sw: 258, sh: 64 };
+  }
+}
+</script>
+</body>
+</html>
