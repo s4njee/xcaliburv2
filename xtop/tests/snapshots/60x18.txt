@@ -1,0 +1,19 @@
+# cell styles: 85a83934fe27622f
+ xtop  t:xtop   / filter  ? help  q quit       FIXTURE DATA
+ CPU 42.6%  GPU 67%
+ MEM 18.4/32 GiB   tab / z detail
+╭ processes / all ─────────────────────────────────────────╮
+│ [c CPU↓] [m MEM] [d I/O] [r order/top]                   │
+│  Name                               PID   CPU %       RSS│
+│> cargo                             4281   178.3   864 MiB│
+│  WindowServer                       312    39.1   421 MiB│
+│  Safari Web Content                7712    18.4  1.23 GiB│
+│  Zed                               2931    12.8   642 MiB│
+│  kernel_task                          0     8.6   284 MiB│
+│  Safari                            7680     7.2   382 MiB│
+│  mds_stores                         541     6.5   193 MiB│
+│  Terminal                          1892     4.1   108 MiB│
+│  Finder                             691     2.8   184 MiB│
+│  coreaudiod                         442     1.9    36 MiB│
+╰──────────────────────────────────────────────────────────╯
+ 28 fixtures  |  tab focus  |  c/m/d sort

@@ -1,0 +1,41 @@
+# cell styles: c7459a13b8f7c9aa
+ xtop  t:xtop   / filter  ? help  enter inspect  q quit                                                    FIXTURE DATA
+╭ 1 cpu ───────────────────────────────── 8 logical cores ╮ ╭ 5 gpu ──────────────────────────────────────── Apple GPU ╮
+│ total 42.6%                 0 ━━━━─  81% 5 ━────  28%   │ │ utilization 67%                                          │
+│                             1 ━━━──  68% 6 ━────  18%   │ │ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━────────────────── │
+│              ⣀ ⢀⣤⡀          2 ━━━──  53% 7 ━────  13%   │ │          ⢰⠒⠒⢲                            ⢰⠒⠒⡆            │
+│            ⣀⡴⠋⢳⡞ ⠳⢶⣠⡄⣀⢀⡀    3 ━━───  44%                │ │ ⣀⡀      ⢀⣸  ⢸       ⣀⣤⣀       ⣀⣀⡤⣄⡀      ⢸  ⣇⡀      ⢀⣠⢤⣀ │
+│ · · · · ·⣠⠟⠋⠁ · · · ⠙⠋⠛⠳⠼⠓  4 ━━───  36%                │ │ ·⠉⠧⡄· ·⣸⠉ · ⠘⢲⡀ · ⡤⠏⠁ ⠈⠙⢲⢸⢹⣸⣇⡖⠃ · ⠉⢧· ·⢠⠼⠉· ·⠓⣆⡀· ⢠⠼⠉ ·  │
+│       ⣀⡴⠾⠁                                              │ │    ⠉⣇⡀⡖⠃      ⠓⡆⣀⡏⠁     ⠈⠉         ⠈⢹⣀⢰⠚       ⠓⡆⡼⠉      │
+│ ⠚⠓⠛⠋⠛⠉⠁                     user 36.5% sys 6.1%         │ │      ⠉⠁        ⠉⠁                    ⠈⠉         ⠉⠁       │
+│ -60s / 0-100%          now  idle 57.4% io --            │ │ -60s / 0-100%                                        now │
+╰─────────────────────────────────────────────────────────╯ ╰──────────────────────────────────────────────────────────╯
+╭ 2 memory ──────────────────╮ ╭ processes / all ──────────────────────────────────────────────────────────────────────╮
+│ used           18.4/32 GiB │ │ [c CPU↓] [m MEM] [d I/O] [r order/top]                                                │
+│ ━━━━━━━━━━━━━━━─────────── │ │  Name                                                    PID   CPU %       RSS Threads│
+│                            │ │> cargo                                                  4281   178.3   864 MiB      19│
+│ wired             3.10 GiB │ │  WindowServer                                            312    39.1   421 MiB      24│
+│ compressed        1.60 GiB │ │  Safari Web Content                                     7712    18.4  1.23 GiB      16│
+│ app resident     12.00 GiB │ │  Zed                                                    2931    12.8   642 MiB      38│
+│ cached            2.00 GiB │ │  kernel_task                                               0     8.6   284 MiB     220│
+│ swap    512 MiB / 8.00 GiB │ │  Safari                                                 7680     7.2   382 MiB      23│
+│ ━━──────────────────────── │ │  mds_stores                                              541     6.5   193 MiB      12│
+╰ NORMAL ────────────────────╯ │  Terminal                                               1892     4.1   108 MiB       9│
+╭ 3 disk / all physical disks╮ │  Finder                                                  691     2.8   184 MiB       7│
+│ read            24.8 MiB/s │ │  coreaudiod                                              442     1.9    36 MiB      10│
+│ ⠤⠤⠤⢤⣀⣠⠴⠒⠦⣄⣠⠤⠤⢤⡤⠤⠤⠤⠤⣄⣠⠴⠒⠦⣄⣠ │ │  photolibraryd                                          1138     1.2   242 MiB      14│
+│ write            8.2 MiB/s │ │  xtop                                                   9042     0.7    78 MiB       8│
+│ ⠤⠤⢤⣀⣠⠴⠲⣄⣀⣠⠤⠤⠤⣤⣤⠤⠤⣄⣀⣠⠖⠲⢤⣀⣠⠴ │ │  Dock                                                    685     0.4    67 MiB       5│
+│                            │ │  bluetoothd                                              364     0.3    22 MiB       6│
+│ /                 50% used │ │  sharingd                                                801     0.2    31 MiB       5│
+╰ D next / z detail ─────────╯ │  解析サービス — very long Unicode process name          8801     0.2    43 MiB       4│
+╭ 4 network / en0 ───────────╮ │  launchd                                                   1     0.1    14 MiB       4│
+│ receive          3.4 MiB/s │ │  distnoted                                               609     0.1    12 MiB       4│
+│   ⢠⢤             ⡤⢤        │ │  cfprefsd                                                621     0.1    17 MiB       3│
+│ ⠤⠞⠉⠈⠳⠤⠞⠉⠉⠛⠛⠓⠋⠉⠳⠤⠞⠁⠈⠹⣤⠖⠋⠉⠛⠙ │ │  logd                                                    324     0.0    38 MiB       4│
+│ send           148.0 KiB/s │ │  notifyd                                                 339     0.0     8 MiB       2│
+│  ⣀⣀             ⣀⡀         │ │  securityd                                               360     0.0    19 MiB       4│
+│ ⠚⠁⠘⢲⡴⠒⠋⠙⠒⠒⠚⠉⠙⢦⣠⠖⠃⠙⠲⠴⠒⠋⠙⠛⠲⠖ │ │  opendirectoryd                                          381     0.0    22 MiB       5│
+│                            │ │  runningboardd                                           401     0.0    27 MiB       6│
+╰ b/n interface / z detail ──╯ ╰───────────────────────────────────────────────────────────────────────────────────────╯
+ 28 fixture processes  |  static sample  |  60s histories  |  tab focus  1-5 panels  c/m/d sort

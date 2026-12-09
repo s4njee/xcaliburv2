@@ -1,0 +1,489 @@
+use crate::theme::ThemeCatalog;
+use serde::{Deserialize, Serialize};
+use std::{env, path::PathBuf, time::Duration};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColorMode {
+    Rgb,
+    Indexed,
+    Mono,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LayoutPreset {
+    #[default]
+    Auto,
+    Compact,
+    Processes,
+}
+impl LayoutPreset {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Compact => "compact",
+            Self::Processes => "processes",
+        }
+    }
+    pub fn next(self) -> Self {
+        match self {
+            Self::Auto => Self::Compact,
+            Self::Compact => Self::Processes,
+            Self::Processes => Self::Auto,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GraphSymbol {
+    #[default]
+    Braille,
+    Block,
+    Tty,
+}
+impl GraphSymbol {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Braille => Self::Block,
+            Self::Block => Self::Tty,
+            Self::Tty => Self::Braille,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Braille => "braille",
+            Self::Block => "block",
+            Self::Tty => "tty",
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FilterMode {
+    #[default]
+    Literal,
+    Fuzzy,
+    Regex,
+}
+impl FilterMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Literal => Self::Fuzzy,
+            Self::Fuzzy => Self::Regex,
+            Self::Regex => Self::Literal,
+        }
+    }
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ViewOptions {
+    pub boxes: [bool; 5],
+    pub cores: bool,
+    pub all_gpus: bool,
+    pub total_cpu: bool,
+    pub tree_context: bool,
+    pub sparklines: bool,
+    pub filter: FilterMode,
+    pub graphs: [GraphSymbol; 5],
+}
+impl Default for ViewOptions {
+    fn default() -> Self {
+        Self {
+            boxes: [true; 5],
+            cores: false,
+            all_gpus: false,
+            total_cpu: false,
+            tree_context: true,
+            sparklines: false,
+            filter: FilterMode::Literal,
+            graphs: [GraphSymbol::Braille; 5],
+        }
+    }
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct NamedLayout {
+    pub layout: LayoutPreset,
+    pub boxes: [bool; 5],
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Columns {
+    pub pid: bool,
+    pub owner: bool,
+    pub io: bool,
+    pub threads: bool,
+    pub memory_percent: bool,
+    pub state: bool,
+    pub elapsed: bool,
+    pub command: bool,
+    pub gpu: bool,
+}
+impl Default for Columns {
+    fn default() -> Self {
+        Self {
+            pid: true,
+            owner: true,
+            io: false,
+            threads: true,
+            memory_percent: false,
+            state: false,
+            elapsed: false,
+            command: false,
+            gpu: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub color: ColorMode,
+    pub ascii: bool,
+    pub mouse: bool,
+    pub interval: Duration,
+    pub interface: Option<String>,
+    pub fixture: bool,
+    pub themes: ThemeCatalog,
+    pub layout: LayoutPreset,
+    pub columns: Columns,
+    pub view: ViewOptions,
+    pub presets: std::collections::BTreeMap<String, NamedLayout>,
+    pub btop_theme: Option<PathBuf>,
+    pub preferences_path: Option<PathBuf>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        let term = env::var("TERM").unwrap_or_default();
+        let color = if env::var_os("NO_COLOR").is_some() || term == "dumb" {
+            ColorMode::Mono
+        } else if env::var("COLORTERM").is_ok_and(|v| v == "truecolor" || v == "24bit") {
+            ColorMode::Rgb
+        } else {
+            ColorMode::Indexed
+        };
+        Self {
+            color,
+            ascii: term == "dumb",
+            mouse: true,
+            interval: Duration::from_secs(1),
+            interface: None,
+            fixture: false,
+            themes: ThemeCatalog::default(),
+            layout: LayoutPreset::Auto,
+            columns: Columns::default(),
+            view: ViewOptions::default(),
+            presets: std::collections::BTreeMap::new(),
+            btop_theme: None,
+            preferences_path: default_theme_config().map(|path| preferences_path(&path)),
+        }
+    }
+}
+
+pub enum Command {
+    Run(Config),
+    Help,
+    Version,
+    Themes(ThemeCatalog),
+}
+
+impl Config {
+    pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
+        let mut config = Self::default();
+        let mut config_path = None;
+        let mut theme_name = None;
+        let mut interval_override = None;
+        let mut layout_override = None;
+        let mut list_themes = false;
+        let mut btop_theme = None;
+        let mut args = args.into_iter();
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "-h" | "--help" => return Ok(Command::Help),
+                "-V" | "--version" => return Ok(Command::Version),
+                "--ascii" => config.ascii = true,
+                "--no-mouse" => config.mouse = false,
+                "--fixture" => config.fixture = true,
+                "--list-themes" => list_themes = true,
+                "--config" => {
+                    config_path = Some(PathBuf::from(
+                        args.next().ok_or("--config requires a YAML path")?,
+                    ))
+                }
+                "--btop-theme" => {
+                    btop_theme = Some(PathBuf::from(
+                        args.next().ok_or("--btop-theme requires a path")?,
+                    ))
+                }
+                "--theme" => theme_name = Some(args.next().ok_or("--theme requires a theme name")?),
+                "--layout" => {
+                    layout_override = Some(parse_layout(
+                        &args
+                            .next()
+                            .ok_or("--layout requires auto, compact, or processes")?,
+                    )?)
+                }
+                _ if arg.starts_with("--layout=") => {
+                    layout_override = Some(parse_layout(&arg[9..])?)
+                }
+                _ if arg.starts_with("--config=") => config_path = Some(PathBuf::from(&arg[9..])),
+                _ if arg.starts_with("--theme=") => theme_name = Some(arg[8..].to_owned()),
+                "--interval" => {
+                    interval_override = Some(parse_interval(
+                        &args
+                            .next()
+                            .ok_or("--interval requires 0.5, 1, 2, or 5 seconds")?,
+                    )?);
+                }
+                "--interface" => {
+                    let name = args
+                        .next()
+                        .ok_or("--interface requires a network interface name")?;
+                    if name.is_empty() || name.chars().any(char::is_control) {
+                        return Err("invalid network interface name".into());
+                    }
+                    config.interface = Some(name);
+                }
+                _ if arg.starts_with("--interval=") => {
+                    interval_override = Some(parse_interval(&arg[11..])?)
+                }
+                "--color" => {
+                    let value = args
+                        .next()
+                        .ok_or("--color requires auto, rgb, indexed, or never")?;
+                    config.color = parse_color(&value)?;
+                }
+                _ if arg.starts_with("--color=") => config.color = parse_color(&arg[8..])?,
+                _ => return Err(format!("unknown option: {arg}\nUse --help for usage.")),
+            }
+        }
+        let explicit = config_path.is_some();
+        if let Some(path) = config_path.or_else(default_theme_config) {
+            config.preferences_path = Some(preferences_path(&path));
+            match std::fs::metadata(&path) {
+                Ok(_) => config.apply_file(&path)?,
+                Err(error) if !explicit && error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(format!("{}: {error}", path.display())),
+            }
+            let saved = config.preferences_path.clone().unwrap();
+            match std::fs::metadata(&saved) {
+                Ok(_) => config.apply_file(&saved)?,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(format!("{}: {error}", saved.display())),
+            }
+        }
+        if let Some(path) = btop_theme {
+            config.import_btop(path)?;
+        }
+        if let Some(name) = theme_name {
+            config.themes.select(&name)?;
+        }
+        if let Some(interval) = interval_override {
+            config.interval = interval;
+        }
+        if let Some(layout) = layout_override {
+            config.layout = layout;
+        }
+        if list_themes {
+            return Ok(Command::Themes(config.themes));
+        }
+        Ok(Command::Run(config))
+    }
+
+    fn apply_file(&mut self, path: &std::path::Path) -> Result<(), String> {
+        let yaml = crate::theme::read_yaml(path)?;
+        let values: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str(&yaml).map_err(|e| e.to_string())?;
+        if let Some(theme) = values.get("btop_theme").and_then(|v| v.as_str()) {
+            let theme = PathBuf::from(theme);
+            let theme = if theme.is_absolute() {
+                theme
+            } else {
+                path.parent()
+                    .unwrap_or_else(|| std::path::Path::new("."))
+                    .join(theme)
+            };
+            self.import_btop(theme)?;
+        }
+        type FileOverrides = (
+            ThemeCatalog,
+            Option<Duration>,
+            Option<LayoutPreset>,
+            Option<Columns>,
+        );
+        let apply = || -> Result<FileOverrides, String> {
+            let themes = self.themes.clone().with_yaml(&yaml)?;
+            let values: serde_yaml_ng::Value =
+                serde_yaml_ng::from_str(&yaml).map_err(|e| e.to_string())?;
+            let interval = values
+                .get("interval")
+                .and_then(|v| v.as_f64())
+                .map(|v| parse_interval(&v.to_string()))
+                .transpose()?;
+            let layout = values
+                .get("layout")
+                .filter(|v| !v.is_null())
+                .map(|v| serde_yaml_ng::from_value(v.clone()).map_err(|e| e.to_string()))
+                .transpose()?;
+            let columns = values
+                .get("columns")
+                .filter(|v| !v.is_null())
+                .map(|v| serde_yaml_ng::from_value(v.clone()).map_err(|e| e.to_string()))
+                .transpose()?;
+            Ok((themes, interval, layout, columns))
+        };
+        let (themes, interval, layout, columns) =
+            apply().map_err(|e| format!("{}: {e}", path.display()))?;
+        let values: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str(&yaml).map_err(|e| e.to_string())?;
+        if let Some(value) = values.get("view") {
+            self.view = serde_yaml_ng::from_value(value.clone()).map_err(|e| e.to_string())?;
+        }
+        if let Some(value) = values.get("presets") {
+            self.presets = serde_yaml_ng::from_value(value.clone()).map_err(|e| e.to_string())?;
+        }
+        self.themes = themes;
+        if let Some(value) = interval {
+            self.interval = value;
+        }
+        if let Some(value) = layout {
+            self.layout = value;
+        }
+        if let Some(value) = columns {
+            self.columns = value;
+        }
+        Ok(())
+    }
+
+    fn import_btop(&mut self, path: PathBuf) -> Result<(), String> {
+        let text = crate::theme::read_yaml(&path)?;
+        self.themes = self.themes.clone().with_btop(&text)?;
+        self.btop_theme = Some(std::fs::canonicalize(&path).map_err(|e| e.to_string())?);
+        Ok(())
+    }
+
+    pub fn cycle_interval(&mut self, backwards: bool) {
+        let intervals = [
+            Duration::from_millis(500),
+            Duration::from_secs(1),
+            Duration::from_secs(2),
+            Duration::from_secs(5),
+        ];
+        let index = intervals
+            .iter()
+            .position(|value| *value == self.interval)
+            .unwrap_or(1);
+        self.interval = intervals[(index + if backwards { 3 } else { 1 }) % 4];
+    }
+
+    pub fn save_preferences(&self) -> Result<String, String> {
+        #[derive(Serialize)]
+        struct Preferences<'a> {
+            theme: &'a str,
+            interval: f64,
+            layout: LayoutPreset,
+            columns: &'a Columns,
+            view: &'a ViewOptions,
+            presets: &'a std::collections::BTreeMap<String, NamedLayout>,
+            btop_theme: &'a Option<PathBuf>,
+        }
+        let path = self
+            .preferences_path
+            .as_ref()
+            .ok_or("No config directory; use --config PATH")?;
+        let content = serde_yaml_ng::to_string(&Preferences {
+            theme: self.themes.name(),
+            interval: self.interval.as_secs_f64(),
+            layout: self.layout,
+            columns: &self.columns,
+            view: &self.view,
+            presets: &self.presets,
+            btop_theme: &self.btop_theme,
+        })
+        .map_err(|e| e.to_string())?;
+        let parent = path.parent().ok_or("Invalid preferences path")?;
+        let temp = path.with_file_name(format!(
+            ".{}.{}.tmp",
+            path.file_name().unwrap().to_string_lossy(),
+            std::process::id()
+        ));
+        let save = || -> std::io::Result<()> {
+            use std::io::Write;
+            std::fs::create_dir_all(if parent.as_os_str().is_empty() {
+                std::path::Path::new(".")
+            } else {
+                parent
+            })?;
+            let mut options = std::fs::OpenOptions::new();
+            options.create_new(true).write(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = options.open(&temp)?;
+            let result = (|| {
+                file.write_all(content.as_bytes())?;
+                file.sync_all()?;
+                std::fs::rename(&temp, path)
+            })();
+            if result.is_err() {
+                let _ = std::fs::remove_file(&temp);
+            }
+            result
+        };
+        save().map_err(|e| format!("Could not save {}: {e}", path.display()))?;
+        Ok(format!("Saved preferences to {}", path.display()))
+    }
+}
+
+fn preferences_path(path: &std::path::Path) -> PathBuf {
+    if path.file_name().is_some_and(|name| name == "config.yaml") {
+        path.with_file_name("preferences.yaml")
+    } else {
+        path.with_extension("preferences.yaml")
+    }
+}
+
+fn parse_layout(value: &str) -> Result<LayoutPreset, String> {
+    match value {
+        "auto" => Ok(LayoutPreset::Auto),
+        "compact" => Ok(LayoutPreset::Compact),
+        "processes" => Ok(LayoutPreset::Processes),
+        _ => Err("invalid layout: choose auto, compact, or processes".into()),
+    }
+}
+
+fn default_theme_config() -> Option<PathBuf> {
+    env::var_os("XDG_CONFIG_HOME")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+        .map(|root| root.join("xtop/config.yaml"))
+}
+
+pub(crate) fn parse_interval(value: &str) -> Result<Duration, String> {
+    match value {
+        "0.5" => Ok(Duration::from_millis(500)),
+        "1" => Ok(Duration::from_secs(1)),
+        "2" => Ok(Duration::from_secs(2)),
+        "5" => Ok(Duration::from_secs(5)),
+        _ => Err("invalid interval: choose 0.5, 1, 2, or 5 seconds".into()),
+    }
+}
+
+fn parse_color(value: &str) -> Result<ColorMode, String> {
+    match value {
+        "auto" => Ok(Config::default().color),
+        "rgb" => Ok(ColorMode::Rgb),
+        "indexed" => Ok(ColorMode::Indexed),
+        "never" => Ok(ColorMode::Mono),
+        _ => Err(format!(
+            "invalid color mode: {value}; choose auto, rgb, indexed, or never"
+        )),
+    }
+}
+
+pub const HELP: &str = "xtop — compact terminal resource monitor\n\nUsage: xtop [OPTIONS]\n\n  --interval SEC Sampling interval: 0.5, 1, 2, or 5 (default: 1)\n  --interface IF Network interface (default: automatic selection)\n  --fixture      Display deterministic sample data instead of live metrics\n  --btop-theme PATH  Import a btop .theme file\n  --theme NAME   Initial theme (default: xtop, or YAML preference)\n  --config PATH  Settings/theme YAML (default: $XDG_CONFIG_HOME/xtop/config.yaml\n                 or ~/.config/xtop/config.yaml)\n  --list-themes  List bundled and configured themes\n  --layout MODE  auto, compact, or processes (default: auto)\n  --color MODE   auto, rgb, indexed, or never (default: auto)\n  --ascii        Use ASCII borders, meters, and graphs\n  --no-mouse     Keep the terminal's normal mouse behavior\n  -h, --help     Show this help\n  -V, --version  Show version\n\nUse t / T to cycle themes, q or Ctrl+C to quit, ? for keys,\narrows/j/k to select, and Enter for detail.\n";

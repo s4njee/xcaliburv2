@@ -1,0 +1,51 @@
+# cell styles: 413bfb06e99a8c73
+ xtop t:xtop [1 cpu] [2 mem] [3 disk] [4 net] [5 gpu] [-][+] 1.0s  12:34:56  ? help q quit                                                         FIXTURE DATA
+╭ 1 cpu ───────────────────────────────────────────────────── 8 logical cores ╮ ╭ 5 gpu ──────────────────────────────────────────────────────────── Apple GPU ╮
+│ total 42.6%  range 0-100%             0 ━━━━━━━━──  81% 6 ━━────────  18%   │ │ utilization 67%                                                              │
+│                                       1 ━━━━━━━───  68% 7 ━─────────  13%   │ │ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━───────────────────────── │
+│                       ⢀⡀              2 ━━━━━─────  53%                     │ │              ⡖⠒⠲⢤                                       ⡖⠒⠒⠒⡆                │
+│                  ⣤⡏⢳⣠⠖⠾⠹⡄⣀            3 ━━━━──────  44%                     │ │              ⡇  ⢸                                       ⡇   ⡇                │
+│ · · · · · · · ⣤⡖⠾⠉⠁ ⠛ · ⠉⠙⠶⠋⢧⡶⡄⣰⣆ ⣤⡀  4 ━━━━──────  36%                     │ │ ⠉⠹⠤⡄      ⢠⠴⠒⠃  ⠸⠤⡄      ⢰⠒⠋⠉⠉⠙⠒⣆⡀⢠⢤ ⡖⡆⢀⣀⡖⠋⠉⠉⠉⠧⡄      ⢠⠤⠇   ⠓⣆⣀       ⡖⠋⠉⠉⠉⠉ │
+│            ⢀⡤⠼⠁               ⠉⠁⠘⠋⠁⠉  5 ━━━───────  28%                     │ │ · ·⠉⣇⣀· ·⡖⠚ · · · ⠓⡆· ·⣀⣸⠉· · · ·⠧⠼⠘⠒⠃⠓⠚· · · ·⠉⢹⣀· ⣀⣸⠉ · · · ⠘⢲· ·⢠⠼⠉⠁ · ·  │
+│   ⢀⡀⣀ ⣀⣀⣀⡤⠼⠉                                                                │ │      ⠸⢤⣀⡏⠁         ⠉⢹⣀⡤⠇                         ⠸⠤⣄⡇          ⠈⠉⡇⡖⠚         │
+│ ⠉⠉⠛⠉⠉⠉⠁                               user 36.5% sys 6.1%                   │ │                                                                  ⠉⠁          │
+│ -60s / 0-100%                    now  idle 57.4% io --                      │ │ -60s / 0-100%                                                            now │
+╰─────────────────────────────────────────────────────────────────────────────╯ ╰──────────────────────────────────────────────────────────────────────────────╯
+╭ 2 memory ──────────────────────╮ ╭ processes / all ──────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ used               18.4/32 GiB │ │ [c CPU↓] [m MEM] [d I/O] [r order/top]                                                                                    │
+│ ━━━━━━━━━━━━━━━━━───────────── │ │  Name                                                                             PID User         CPU %       RSS Threads│
+│                                │ │> cargo                                                                           4281 sanjee       178.3   864 MiB      19│
+│ wired                 3.10 GiB │ │  WindowServer                                                                     312 _windowse…    39.1   421 MiB      24│
+│ compressed            1.60 GiB │ │  Safari Web Content                                                              7712 sanjee        18.4  1.23 GiB      16│
+│ app resident         12.00 GiB │ │  Zed                                                                             2931 sanjee        12.8   642 MiB      38│
+│ cached                2.00 GiB │ │  kernel_task                                                                        0 root           8.6   284 MiB     220│
+│ swap        512 MiB / 8.00 GiB │ │  Safari                                                                          7680 sanjee         7.2   382 MiB      23│
+│ ━━──────────────────────────── │ │  mds_stores                                                                       541 root           6.5   193 MiB      12│
+│                                │ │  Terminal                                                                        1892 sanjee         4.1   108 MiB       9│
+│     ⣀⣀               ⣀⣀        │ │  Finder                                                                           691 sanjee         2.8   184 MiB       7│
+│ ⠉⠉⠉⠉⠁⠈⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠁⠈⠉⠉⠉⠉⠉⠉⠉ │ │  coreaudiod                                                                       442 _coreaudi…     1.9    36 MiB      10│
+╰ NORMAL ────────────────────────╯ │  photolibraryd                                                                   1138 sanjee         1.2   242 MiB      14│
+╭ 3 disk / all physical disks ───╮ │  xtop                                                                            9042 sanjee         0.7    78 MiB       8│
+│ read                24.8 MiB/s │ │  Dock                                                                             685 sanjee         0.4    67 MiB       5│
+│        ⢀⣀⡀              ⢀⣀⡀    │ │  bluetoothd                                                                       364 root           0.3    22 MiB       6│
+│ ⢲⡤⠶⢤⡀ ⣀⡼·⣇· ⣠⠴⠦⣄⣀⣤⣠⠖⠦⣄·⢀⣸ ⢧⡀·⢰ │ │  sharingd                                                                         801 sanjee         0.2    31 MiB       5│
+│     ⠹⠼⠁  ⠈⠳⠞⠁  ⠈⠉⠉⠁  ⠈⠧⠏   ⠙⠶⠋ │ │  解析サービス — very long Unicode process name                                   8801 sanjee         0.2    43 MiB       4│
+│ write                8.2 MiB/s │ │  launchd                                                                            1 root           0.1    14 MiB       4│
+│                              ⢠ │ │  distnoted                                                                        609 sanjee         0.1    12 MiB       4│
+│ ⠤⢤⣀ ·⣠⠏⢹⡀ ⢀⣠⠤⢤⣀⣀⣀⡤⠤⣄· ⢀⡏⠹⣄· ⣀⡼ │ │  cfprefsd                                                                         621 sanjee         0.1    17 MiB       3│
+│   ⠈⠧⠞⠁  ⠙⠶⠋   ⠉⠉⠉  ⠈⠳⠴⠋  ⠈⠳⠞⠁  │ │  logd                                                                             324 root           0.0    38 MiB       4│
+│ /                     50% used │ │  notifyd                                                                          339 root           0.0     8 MiB       2│
+╰ D next / z detail ─────────────╯ │  securityd                                                                        360 root           0.0    19 MiB       4│
+╭ 4 network / en0 ───────────────╮ │  opendirectoryd                                                                   381 root           0.0    22 MiB       5│
+│ receive              3.4 MiB/s │ │  runningboardd                                                                    401 root           0.0    27 MiB       6│
+│                                │ │  powerd                                                                           403 root           0.0    14 MiB       3│
+│   ⢸⠉⡇   ⢀⡀    ⣀⡀   ⢸⠉⡇    ⣀ ⣀  │ │  trustd                                                                           484 _trustd        0.0    28 MiB       3│
+│ ⢀⡴⠋ ⠳⡄⢀⡞⠉⠉⢳⡶⠿⠞⠁⠉⢧⡀⣠⠞·⠙⢦ ⣰⠋⠉⠙⠛⢦ │ │  sandboxed-helper                                                                9321 other            —         —       —│
+│ scale               40.0 MiB/s │ │  unavailable-service                                                             9344 root             —         —       —│
+│ send               148.0 KiB/s │ │                                                                                                                           │
+│                                │ │                                                                                                                           │
+│  ⡖⢲               ⡖⢲           │ │                                                                                                                           │
+│ ⠚⠁⠘⣆·⣰⠚⠉⠙⣶⣶⣶⠋⠉⢳⡀·⣰⠃⠈⢳⡀⢀⡖⠋⠙⠚⢳⣀⣶ │ │                                                                                                                           │
+│ scale               10.0 MiB/s │ │                                                                                                                           │
+╰ b/n interface / z detail ──────╯ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ 28 fixture processes  |  static sample  |  60s histories  |  tab focus  1-5 panels  c/m/d sort

@@ -1,0 +1,41 @@
+# cell styles: 26397f71c2d3c907
+ xtop  t:xtop   / filter  ? help  enter inspect  q quit                                                    FIXTURE DATA
+╭ 1 cpu ───────────────────────────────── 8 logical cores ╮ ╭ 5 gpu ──────────────────────────────────────── Apple GPU ╮
+│ total 42.6%                 0 ━━━━─  81% 5 ━────  28%   │ │ utilization 67%                                          │
+│                             1 ━━━──  68% 6 ━────  18%   │ │ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━────────────────── │
+│              ⣀ ⢀⣤⡀          2 ━━━──  53% 7 ━────  13%   │ │          ⢰⠒⠒⢲                            ⢰⠒⠒⡆            │
+│            ⣀⡴⠋⢳⡞ ⠳⢶⣠⡄⣀⢀⡀    3 ━━───  44%                │ │ ⣀⡀      ⢀⣸  ⢸       ⣀⣤⣀       ⣀⣀⡤⣄⡀      ⢸  ⣇⡀      ⢀⣠⢤⣀ │
+│ · · · · ·⣠⠟⠋⠁ · · · ⠙⠋⠛⠳⠼⠓  4 ━━───  36%                │ │ ·⠉⠧⡄· ·⣸⠉ · ⠘⢲⡀ · ⡤⠏⠁ ⠈⠙⢲⢸⢹⣸⣇⡖⠃ · ⠉⢧· ·⢠⠼⠉· ·⠓⣆⡀· ⢠⠼⠉ ·  │
+│       ⣀⡴⠾⠁          ╭ process / up down text / x action / esc ─────────────────────────────────╮⢹⣀⢰⠚       ⠓⡆⡼⠉      │
+│ ⠚⠓⠛⠋⠛⠉⠁             │ cargo                                                                    │ ⠈⠉         ⠉⠁       │
+│ -60s / 0-100%       │ PID 4281 / owner sanjee                                                  │                 now │
+╰─────────────────────│ parent 9042 / Running                                                    │─────────────────────╯
+╭ 2 memory ───────────│ start identity 1700000000                                                │─────────────────────╮
+│ used           18.4/│ CPU 178.3% / RSS 864 MiB                                                 │                     │
+│ ━━━━━━━━━━━━━━━─────│ I/O 4.70 MiB/s / threads 19                                              │U %       RSS Threads│
+│                     │ CPU 22.3% of total / 8 cores / nice --                                   │8.3   864 MiB      19│
+│ wired             3.│ CPU history / 60s / 0-267%                                               │9.1   421 MiB      24│
+│ compressed        1.│   ⢀⣀⡀               ⢰⠒⠒⠒⡆                                    ⢰⠚⠉⠓⡆       │8.4  1.23 GiB      16│
+│ app resident     12.│ ⣀⣰⠚ ⠓⠋⠉⠉⠉⠉⠓⠦⣄⣀· ·⡤⠖⠚⠉ · ⠓⠲⢤ · ⣀⣠⠴⠒⠋⠉⠉⠙⠲⠤⣄⡖⠦⠴⢲⣀⡖⠋⠉⠉⠉⠉⠓⠦⣄⣀· ·⡤⠖⠚· ·⠉⠓⢲⣀ ·  │2.8   642 MiB      38│
+│ cached            2.│              ⠘⠒⠒⠋⠁        ⠈⠉⠓⠒⠃                        ⠘⠒⠒⠋⠁        ⠈⠉⠧⠖ │8.6   284 MiB     220│
+│ swap    512 MiB / 8.│ RSS history / 60s / 0-864 MiB                                            │7.2   382 MiB      23│
+│ ━━──────────────────│ ⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉ │6.5   193 MiB      12│
+╰ NORMAL ─────────────│ · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · ·  │4.1   108 MiB       9│
+╭ 3 disk / all physica│                                                                          │2.8   184 MiB       7│
+│ read            24.8│ Name: cargo                                                              │1.9    36 MiB      10│
+│ ⠤⠤⠤⢤⣀⣠⠴⠒⠦⣄⣠⠤⠤⢤⡤⠤⠤⠤⠤⣄│ Executable: /Applications/cargo.app/Contents/MacOS/cargo                 │1.2   242 MiB      14│
+│ write            8.2│ Command: cargo                                                           │0.7    78 MiB       8│
+│ ⠤⠤⢤⣀⣠⠴⠲⣄⣀⣠⠤⠤⠤⣤⣤⠤⠤⣄⣀⣠│ GPU: -- engine utilization / allocations —                               │0.4    67 MiB       5│
+│                     │ Elapsed: 01:00:00                                                        │0.3    22 MiB       6│
+│ /                 50│ UID: 501                                                                 │0.2    31 MiB       5│
+╰ D next / z detail ──│                                                                          │0.2    43 MiB       4│
+╭ 4 network / en0 ────│                                                                          │0.1    14 MiB       4│
+│ receive          3.4│                                                                          │0.1    12 MiB       4│
+│   ⢠⢤             ⡤⢤ ╰──────────────────────────────────────────────────────────────────────────╯0.1    17 MiB       3│
+│ ⠤⠞⠉⠈⠳⠤⠞⠉⠉⠛⠛⠓⠋⠉⠳⠤⠞⠁⠈⠹⣤⠖⠋⠉⠛⠙ │ │  logd                                                    324     0.0    38 MiB       4│
+│ send           148.0 KiB/s │ │  notifyd                                                 339     0.0     8 MiB       2│
+│  ⣀⣀             ⣀⡀         │ │  securityd                                               360     0.0    19 MiB       4│
+│ ⠚⠁⠘⢲⡴⠒⠋⠙⠒⠒⠚⠉⠙⢦⣠⠖⠃⠙⠲⠴⠒⠋⠙⠛⠲⠖ │ │  opendirectoryd                                          381     0.0    22 MiB       5│
+│                            │ │  runningboardd                                           401     0.0    27 MiB       6│
+╰ b/n interface / z detail ──╯ ╰───────────────────────────────────────────────────────────────────────────────────────╯
+ 28 fixture processes  |  static sample  |  60s histories  |  tab focus  1-5 panels  c/m/d sort

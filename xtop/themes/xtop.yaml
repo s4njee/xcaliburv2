@@ -1,0 +1,24 @@
+# Original xtop design tokens. Indexed values preserve the original 256-color palette.
+themes:
+  xtop:
+    colors:
+      background: {rgb: "#0f141b", indexed: 233}
+      text: {rgb: "#dbe5ef", indexed: 253}
+      muted: {rgb: "#8b9db3", indexed: 246}
+      cpu: {rgb: "#6fd6e6", indexed: 80}
+      gpu: {rgb: "#ef90b1", indexed: 211}
+      memory: {rgb: "#b792e9", indexed: 141}
+      disk: {rgb: "#e3b26d", indexed: 180}
+      network: {rgb: "#87d09e", indexed: 115}
+      border: {rgb: "#3f5067", indexed: 60}
+      focused_border: {rgb: "#dbe5ef", indexed: 253}
+      selected: {rgb: "#203545", indexed: 24}
+      selected_text: {rgb: "#dbe5ef", indexed: 253}
+      grid: {rgb: "#233040", indexed: 237}
+    border: rounded
+    emphasis: true
+    glyphs:
+      meter_full: "━"
+      meter_empty: "─"
+      graph_grid: "·"
+      selection: ">"

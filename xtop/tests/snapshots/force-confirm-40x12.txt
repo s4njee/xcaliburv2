@@ -1,0 +1,13 @@
+# cell styles: 738c3b359fd55c1f
+ xtop  t:xtop  q quit          FIXTURES
+ ╭ confirm exact process / n cancel ──╮
+ │ cargo                              │
+╭│ PID 4281 / owner sanjee            │╮
+││ start identity 1700000000          ││
+││ [ ] Quit (SIGTERM)                 ││
+││ [x] Force Quit (SIGKILL)           ││
+││ y confirm / n cancel               ││
+││ Fixture data: preview only; no sig ││
+││ Only this PID; identity and owner  ││
+╰╰────────────────────────────────────╯╯
+ 28 fixtures  |  tab focus  |  c/m/d sor

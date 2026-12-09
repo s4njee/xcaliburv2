@@ -1,0 +1,25 @@
+# cell styles: 53c632d6cbe39479
+ xtop  t:xtop   / filter  ? help  enter inspect  q quit            FIXTURE DATA
+╭ ╭ settings / w save / P name layout / Esc close ───────────────────────────╮ ╮
+│ │ Up/down select / left/right change                                       │ │
+│ │ > Theme       xtop                                                       │ │
+│ │   Interval    1.0s                                                       │ │
+│ │   Layout      auto                                                       │ │
+╰─│   PID column  on                                                         │─╯
+╭ │   User column on                                                         │─╮
+│ │   I/O column  off                                                        │ │
+│ │   Threads     on                                                         │S│
+│ │   Memory %    off                                                        │B│
+│ │   State       off                                                        │B│
+╰ │   Elapsed     off                                                        │B│
+╭ │   Command     off                                                        │B│
+│ │   GPU column  off                                                        │B│
+│ │   CPU % total off                                                        │B│
+│ │   Core graphs off                                                        │B│
+╰ │   All GPUs    off                                                        │B│
+╭ │   Filter      Literal                                                    │B│
+│ │   Tree context on                                                        │B│
+│ │                                                                          │B│
+│ │ Changes apply now. w saves for future launches.                          │B│
+╰ ╰──────────────────────────────────────────────────────────────────────────╯─╯
+ 28 fixtures  |  tab focus  |  c/m/d sort

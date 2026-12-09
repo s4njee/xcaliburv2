@@ -1,0 +1,19 @@
+# Copy to ~/.config/xtop/config.yaml, or pass --config themes/config.example.yaml.
+# Quoted hex colors automatically get a nearest xterm 256-color fallback.
+theme: midnight
+themes:
+  midnight:
+    extends: md7-tokyo-night
+    colors:
+      cpu: "#7dcfff"
+      gpu: "#ff9eaf"
+      selected: "#283457"
+      selected_text: "#c0caf5"
+      focused_border: "#c0caf5"
+    border: rounded
+    emphasis: true
+    glyphs:
+      meter_full: "━"
+      meter_empty: "─"
+      graph_grid: "·"
+      selection: ">"

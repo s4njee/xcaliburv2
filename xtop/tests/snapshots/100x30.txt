@@ -1,0 +1,31 @@
+# cell styles: 99a48dceb27c377f
+ xtop  t:xtop   / filter  ? help  enter inspect  q quit                                FIXTURE DATA
+╭ 1 cpu ─────────────────────── 8 logical cores ╮ ╭ 5 gpu ────────────────────────────── Apple GPU ╮
+│ total 42.6%            user   36.5%           │ │ utilization 67%                                │
+│          ⢀⣠⣄⣀⣤⣀⡀⣀      system 6.1%            │ │ ⣀⣀⡀   ⢀⣀⡖⠒⡆    ⢀⣀⣀⣀⣀ ⣀⢀⡀ ⣀⣀⣀⣀    ⣀⡖⠒⢲⡀    ⢀⣀⣀⣀ │
+│ ⣀⣠⢤⣠⠤⠤⠴⠒⠋⠉· · ·⠉⠉⠉⠉⠛⠉  idle   57.4%           │ │ · ⠙⠲⠤⠞⠉ · ⠉⠙⠲⠤⠖⠋· ·⠈⠓⠋⠉⠉⠉⠁· ⠈⠙⠦⠴⠚⠁· ·⠉⠙⠲⠤⠞⠉ ·  │
+│ -60s / 0-100%     now                         │ │ -60s / 0-100%                              now │
+╰───────────────────────────────────────────────╯ ╰────────────────────────────────────────────────╯
+╭ 2 memory ─────────────╮ ╭ processes / all ───────────────────────────────────────────────────────╮
+│ used      18.4/32 GiB │ │ [c CPU↓] [m MEM] [d I/O] [r order/top]                                 │
+│ ━━━━━━━━━━━━───────── │ │  Name                                             PID   CPU %       RSS│
+│ s… 512 MiB / 8.00 GiB │ │> cargo                                           4281   178.3   864 MiB│
+│ ━──────────────────── │ │  WindowServer                                     312    39.1   421 MiB│
+│                       │ │  Safari Web Content                              7712    18.4  1.23 GiB│
+│                       │ │  Zed                                             2931    12.8   642 MiB│
+╰ NORMAL ───────────────╯ │  kernel_task                                        0     8.6   284 MiB│
+╭ 3 disk / all physical ╮ │  Safari                                          7680     7.2   382 MiB│
+│ read       24.8 MiB/s │ │  mds_stores                                       541     6.5   193 MiB│
+│ ⠤⠤⠤⣄⣠⠴⠲⣄⣠⠤⠤⣤⠤⠤⠤⢤⣠⠖⠲⢤⣠ │ │  Terminal                                        1892     4.1   108 MiB│
+│ write       8.2 MiB/s │ │  Finder                                           691     2.8   184 MiB│
+│ ⠤⠤⣄⣠⠴⠲⣄⣠⠤⠤⢤⡤⠤⠤⣄⣀⡖⠲⣄⣠⠴ │ │  coreaudiod                                       442     1.9    36 MiB│
+│ /            50% used │ │  photolibraryd                                   1138     1.2   242 MiB│
+╰ D next / z detail ────╯ │  xtop                                            9042     0.7    78 MiB│
+╭ 4 network / en0 ──────╮ │  Dock                                             685     0.4    67 MiB│
+│ receive     3.4 MiB/s │ │  bluetoothd                                       364     0.3    22 MiB│
+│ ⣀⡤⠖⢦⣀⡤⠤⢤⡤⠤⠤⠤⣄⡴⠒⠦⣄⡤⠤⠤⠤ │ │  sharingd                                         801     0.2    31 MiB│
+│ send      148.0 KiB/s │ │  解析サービス — very long Unicode process name   8801     0.2    43 MiB│
+│ ⠤⠖⢦⣀⡤⠤⠤⣤⠤⠤⢤⣀⣰⠒⢦⣀⡤⠤⠤⢤⣠ │ │  launchd                                            1     0.1    14 MiB│
+│                       │ │  distnoted                                        609     0.1    12 MiB│
+╰ b/n interface / z deta╯ ╰────────────────────────────────────────────────────────────────────────╯
+ 28 fixture processes  |  static sample  |  60s histories  |  tab focus  1-5 panels  c/m/d sort

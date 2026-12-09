@@ -1,0 +1,25 @@
+# cell styles: fa543fde1191ceff
+ xtop  t:xtop   / filter  ? help  enter inspect  q quit            FIXTURE DATA
+╭ 1 cpu ───────────── 8 logical cores ╮ ╭ 5 gpu ──────────────────── Apple GPU ╮
+│ total 42.6%       user   36.5%      │ │ utilization 67%                      │
+│        ⣀⣤⣀⣤⣀⣀     system 6.1%       │ │ ⣀⣀   ⣀⡖⠒⡆   ⣀⣀⣀⡀⢀⣀⡀⢀⣀⣀⣀   ⣰⠒⢲⡀   ⣀⣀⣀ │
+│ ⣀⡤⣤⠤⠤⠖⠋⠁· ·⠈⠉⠉⠉⠉  idle   57.4%      │ │ ·⠈⠳⠤⠞⠁· ⠉⠓⠦⠞⠁ ·⠉⠛⠉⠉⠉· ⠈⠳⠤⠞⠁ ·⠉⠓⠦⠞⠁·  │
+│ -60s         now                    │ │ -60s / 0-100%                    now │
+╰─────────────────────────────────────╯ ╰──────────────────────────────────────╯
+╭ 2 memory ─────────────╮ ╭ processes / all ───────────────────────────────────╮
+│ used      18.4/32 GiB │ │ [c CPU↓] [m MEM] [d I/O] [r order/top]             │
+│ ━━━━━━━━━━━━───────── │ │  Name                               CPU %       RSS│
+│ s… 512 MiB / 8.00 GiB │ │> cargo                              178.3   864 MiB│
+│ ━──────────────────── │ │  WindowServer                        39.1   421 MiB│
+╰ NORMAL ───────────────╯ │  Safari Web Content                  18.4  1.23 GiB│
+╭ 3 disk / all physical ╮ │  Zed                                 12.8   642 MiB│
+│ read       24.8 MiB/s │ │  kernel_task                          8.6   284 MiB│
+│ write       8.2 MiB/s │ │  Safari                               7.2   382 MiB│
+│                       │ │  mds_stores                           6.5   193 MiB│
+╰ D next / z detail ────╯ │  Terminal                             4.1   108 MiB│
+╭ 4 network / en0 ──────╮ │  Finder                               2.8   184 MiB│
+│ receive     3.4 MiB/s │ │  coreaudiod                           1.9    36 MiB│
+│ send      148.0 KiB/s │ │  photolibraryd                        1.2   242 MiB│
+│                       │ │  xtop                                 0.7    78 MiB│
+╰ b/n interface / z deta╯ ╰────────────────────────────────────────────────────╯
+ 28 fixtures  |  tab focus  |  c/m/d sort

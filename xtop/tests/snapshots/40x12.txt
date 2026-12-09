@@ -1,0 +1,13 @@
+# cell styles: 30d8e7edd6630723
+ xtop  t:xtop  q quit          FIXTURES
+ CPU 42.6%  GPU 67%
+ MEM 18.4/32 GiB   tab / z detail
+╭ processes / all ─────────────────────╮
+│ [c CPU↓] [m MEM] [d I/O] [r top]     │
+│  Name                 CPU %       RSS│
+│> cargo                178.3   864 MiB│
+│  WindowServer          39.1   421 MiB│
+│  Safari Web Content    18.4  1.23 GiB│
+│  Zed                   12.8   642 MiB│
+╰──────────────────────────────────────╯
+ 28 fixtures  |  tab focus  |  c/m/d sor
