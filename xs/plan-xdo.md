@@ -2,7 +2,7 @@
 
 ## Product boundary
 
-[xdo](../xdo/plan.md) is a distributed batch runner written in Rust. One coordinator runs on the host that owns
+[xdo](../xdis/plan.md) is a distributed batch runner written in Rust. One coordinator runs on the host that owns
 the data (the ZFS box, `tank` at `/mnt/raid6`). Workers run on that host and on `apollo` (192.168.1.115). The first
 job converts CBZ pages to AVIF. Later jobs run ffmpeg. The coordinator splits each archive into chunks of pages,
 pushes chunks to workers, pulls encoded results back, and publishes the finished archive.

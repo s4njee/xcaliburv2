@@ -21,9 +21,9 @@ and honest about its progress.
 | This plan | `plan.md` |
 | Front page | `README.md` |
 | Suite logo | `assets/xcalibur-logo-light.png`, `assets/xcalibur-logo-dark.png`, source `assets/xcalibur-logo.jpg` |
-| xs (rsync work-alike) | `xsyncv4/` — `README.md`, `backlog*.md`, `plan-xdo.md`, `plan-sftp.md`; the Rust port in `xsyncv4/rs/` (`README.md`, `HANDOFF.md`, `backlog*.md`) |
+| xs (rsync work-alike) | `xs/` — `README.md`, `backlog*.md`, `plan-xdo.md`, `plan-sftp.md`; the Rust port in `xs/rs/` (`README.md`, `HANDOFF.md`, `backlog*.md`) |
 | xc, xct (archiver, GNU tar port) | `xc/` — `plan.md`, `plan-library.md`, `backlog*.md` (`backlog-xs.md`: what xs needs from xc) |
-| xdis, xd (distributed batch runner) | `xdo/` — `plan.md`, `backlog-parallel.md`, `backlog-ffmpeg.md`, `plan-windows.md` |
+| xdis, xd (distributed batch runner) | `xdis/` — `plan.md`, `backlog-parallel.md`, `backlog-ffmpeg.md`, `plan-windows.md` |
 | xv (remote desktop) | `xv/` — `plan.md`, `backlog*.md` |
 | xtop (resource monitor) | `xtop/` — `plan.md`, `backlog.md` |
 | xxplorer (file manager) | `xxplorer/` — `plan.md`, `plan-ncdu.md` (xxdu), `plan-extract.md`, `plan-imager.md`, `docs/` |
@@ -101,11 +101,11 @@ xcalibur/
   assets/      suite logo
   plan.md      this file
   README.md
-  xsyncv4/     xs: C++ engine (deprecated), docs, benchmarks and site
+  xs/          xs: C++ engine (deprecated), docs, benchmarks and site
     rs/        xs-rs, the maintained Rust port: xs-wire, xs-rs, xs-helper, xs-blast
                (from xsyncv4 origin/main at f8759509, MONO-1)
   xc/          xc, xct, xc-core
-  xdo/         xdis, xd and the xdis-* crates
+  xdis/        xdis, xd and the xdis-* crates
   xv/          xv and its crates
   xtop/        xtop
   xxplorer/    xxplorer and its 15 headless xx-* crates
@@ -119,7 +119,7 @@ same from either side.
 
 ### 3.2 What the snapshot left behind
 
-The exception is `xsyncv4/rs/`: xsyncv4's checked-out branch (`docs/readme-overhaul`, 219
+The exception is `xs/rs/`: xsyncv4's checked-out branch (`docs/readme-overhaul`, 219
 commits behind `main`) had no `rs/`, so it was added afterward from `origin/main` at `f8759509`,
 the commit the installed `xs-rs` on the coordinator was built from (MONO-1).
 
@@ -134,7 +134,7 @@ were repaired to point at the new location. They hold:
   `mount/serve-fs` and the `codex/*` branches; xc's `seekable-tar-zst` (the snapshot is of this
   branch); xxplorer's `codex/windows-port`.
 - **One untracked file too large for GitHub:**
-  `xsyncv4/benchmarks/results/lab/E3g-output/20261014T220728Z-E3g-output/samples.jsonl` (142 MB).
+  `.pre-xcalibur/xsyncv4/benchmarks/results/lab/E3g-output/20261014T220728Z-E3g-output/samples.jsonl` (142 MB).
 
 MONO-9 decides, branch by branch, what is ported and when `.pre-xcalibur` can be archived.
 
@@ -168,11 +168,11 @@ CI enforces this with `cargo deny` bans or a small check of `cargo metadata`.
 
 | Tool | Folder | Works like | Language | State |
 |---|---|---|---|---|
-| `xs` | `xsyncv4/` | rsync | C++20 (deprecated); Rust port `xs-rs` in `xsyncv4/rs/` | 231/231 rsync parity scenarios (C++); xs-rs carries xdis's transfers |
+| `xs` | `xs/` | rsync | C++20 (deprecated); Rust port `xs-rs` in `xs/rs/` | 231/231 rsync parity scenarios (C++); xs-rs carries xdis's transfers |
 | `xc` | `xc/` | tar + zip + 7z + unrar, one command | Rust | 0.1.0, 333 tests |
 | `xct` | `xc/` | GNU tar 1.35 | Rust | preview, tested against GNU tar |
-| `xdis` | `xdo/` | GNU parallel across machines | Rust | in production (28,858-archive AVIF conversion) |
-| `xd` | `xdo/` | `fd -x`, distributed | Rust | working |
+| `xdis` | `xdis/` | GNU parallel across machines | Rust | in production (28,858-archive AVIF conversion) |
+| `xd` | `xdis/` | `fd -x`, distributed | Rust | working |
 | `xv` | `xv/` | remote desktop (Parsec, RustDesk) | Rust | early development |
 | `xtop` | `xtop/` | btop | Rust | M1–M3 done |
 | `xxplorer` | `xxplorer/` | Dolphin with a Finder look | Rust, GPUI | M6 current |
@@ -257,9 +257,9 @@ sibling checkout.
 **MONO-1 — Bring the Rust xs into xcalibur.** S · **done 2026-12-09**
 *As a user, I want the maintained Rust `xs` in the monorepo, so that the suite's sync engine is not
 missing from it.*
-- AC: `xsyncv4/rs/` (crates `xs-wire`, `xs-rs`, `xs-helper`, `xs-blast`) is imported from xsyncv4's
+- AC: `xs/rs/` (crates `xs-wire`, `xs-rs`, `xs-helper`, `xs-blast`) is imported from xsyncv4's
   `origin/main` at a named commit, recorded in the commit message. ✔ `f8759509`.
-- AC: `cargo build --release --locked` in `xsyncv4/rs/` succeeds. ✔ (22 s on the owner's machine).
+- AC: `cargo build --release --locked` in `xs/rs/` succeeds. ✔ (22 s on the owner's machine).
 - AC: the unmerged `rs/*` branches listed in §3.2 are tracked in MONO-9, not lost. ✔ they stay in
   `.pre-xcalibur/xsyncv4`.
 - Finding: `xs-rs --version` stamps the git commit of the repository it is built in, so a build
@@ -274,7 +274,7 @@ missing from it.*
 **MONO-10 — A version stamp that survives the move.** S
 *As a user, I want `xs-rs --version` to name the xs source it was built from, so that xdis's
 cross-host version check means the same thing inside and outside the monorepo.*
-- AC: the stamp is the latest commit that touched `xsyncv4/rs/` (`git log -1 --format=%h -- .`),
+- AC: the stamp is the latest commit that touched `xs/rs/` (`git log -1 --format=%h -- .`),
   plus `-dirty` when that folder has uncommitted changes.
 - AC: xdis compares the protocol version and this stamp, and documents both.
 
@@ -333,7 +333,7 @@ repo builds which program.*
 
 **MONO-8 — Repository hygiene.** S
 *As a user, I want a lean checkout, so that cloning the suite is fast.*
-- AC: generated output (`xsyncv4/sites/xsync/dist/`, 3,784 benchmark result files) moves to a
+- AC: generated output (`xs/sites/xsync/dist/`, 3,784 benchmark result files) moves to a
   `benchmarks` branch, GitHub Releases or Git LFS; the decision is recorded in §9.
 - AC: no file over 10 MB in the main tree.
 
@@ -424,7 +424,7 @@ after an interruption and verify the file, so that I do not need a separate down
 - AC: `--checksum=sha256:<hex>` (also `blake3:`, `sha512:`) verifies before the file is published
   under its real name.
 - AC: several URLs in one command are fetched concurrently with one live display.
-- AC: ports what `xsyncv4/src/http_download.cpp` does today.
+- AC: ports what `xs/src/http_download.cpp` does today.
 
 **XS-DD — Device images (was `xdd`).** M
 *As a user, I want `xs --write-devices image.iso.xz /dev/sdX` to write a disk image safely, so that
@@ -436,7 +436,7 @@ I can flash a USB stick without fearing I picked the wrong disk.*
 - AC: decompresses `.xz`, `.zst`, `.gz` and `.bz2` images on the fly through `xc-core`.
 - AC: reads back and verifies after writing, unless `--no-verify`.
 - AC: the reverse, `xs /dev/sdX backup.img.zst`, images a device into a compressed file.
-- AC: built on `xx-image` (xxplorer's Disk Imager engine) and what `xsyncv4/src/dd.cpp` does; the
+- AC: built on `xx-image` (xxplorer's Disk Imager engine) and what `xs/src/dd.cpp` does; the
   xxplorer Disk Imager and `xs` share one engine.
 
 ### E4 — xt, the timer and watcher · P1 · M
@@ -706,7 +706,7 @@ The desktop apps keep their own plans. The suite-level work is:
 
 ### E9 — Per-project roadmaps
 
-Existing tools keep their roadmaps where they are: `xc/plan.md` and backlogs, `xdo/plan.md`,
+Existing tools keep their roadmaps where they are: `xc/plan.md` and backlogs, `xdis/plan.md`,
 `backlog-parallel.md` and `backlog-ffmpeg.md`, `xv/plan.md`, `xtop/plan.md`,
 `xxplorer/plan.md` (M6 current), `xxtract/plan.md` (M4), `xxbackup/plan.md`. When one of them needs
 something from another project, it is written here as a story, not in both plans.
@@ -759,7 +759,7 @@ dependencies do.
 | 2026-12-09 | New tools: `xdu` (P1), then multi-machine tools in the order xq, xsend, xon, xsum, xtop hosts. |
 | 2026-12-09 | Naming rules of §2.1; `xdo` retired as a name. |
 | 2026-12-09 | Official logo: `assets/xcalibur-logo.jpg` ("xc" with a crimson sword). |
-| 2026-12-09 | `xsyncv4/rs/` (xs-rs) added from xsyncv4 `origin/main` at `f8759509` (MONO-1). |
+| 2026-12-09 | `xs/rs/` (xs-rs) added from xsyncv4 `origin/main` at `f8759509` (MONO-1). |
 
 ### Open questions
 

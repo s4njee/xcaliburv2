@@ -6,6 +6,6 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
-ExecStart=%h/Projects/xdo/scripts/windows-cpu auto
+ExecStart=%h/Projects/xdis/scripts/windows-cpu auto
 Restart=on-failure
 RestartSec=60

@@ -11,7 +11,7 @@ CachyOS on a Ryzen 9 7950X (32 threads). It owns the data (`tank` at `/mnt/raid6
 - Already present: `avifenc`, `avifdec`, `magick`, `fd`, `cargo`.
 - **xs-rs:** the copy in `~/.local/bin/xs-rs` is `0.1.0 (protocol 4, git e4bb9f3747dd)`, built from
   `rs/usb-progress`. Replace it with the pinned build once XDO-01 picks one (see
-  `../xsyncv4/plan-xdo.md`).
+  `../xs/plan-xdo.md`).
 
 ## Test remote: `mac`, 192.168.2.1
 

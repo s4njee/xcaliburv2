@@ -5,7 +5,7 @@ across two machines. It is also built to run other batch jobs, starting with per
 single-host tool [`czbtoavif.rs`](czbtoavif.rs) and must keep that tool's output rules (see E2).
 
 **Renamed from xdo (2026-12-08).** The project, crates, binary (`xdis`; `xd` keeps its name) and
-environment variables (`XDIS_*`) were renamed; the folder is still `~/Projects/xdo`. State from before the
+environment variables (`XDIS_*`) were renamed; the folder is `xcalibur/xdis` (`~/Projects/xdis`; `~/Projects/xdo` remains as a symlink). State from before the
 rename keeps working, so runs started as xdo resume:
 - A tree with a `.xdo` directory and no `.xdis` keeps using `.xdo`. Its lock is the same file, so an old build
   and a new one never run on one tree at once. Scans skip both names.
@@ -13,7 +13,7 @@ rename keeps working, so runs started as xdo resume:
   logs sit beside it. The config is `~/.config/xdis/xdis.toml`, or `~/.config/xdo/xdo.toml` likewise.
 - Each `XDO_*` variable is read as `XDIS_*` unless that is set too (`xdis::legacy_env`).
 - New default scratch on ssh workers is `~/.cache/xdis`; old `~/.cache/xdo` folders can be removed by hand.
-- `XDO-nn` story IDs and `plan-xdo.md` belong to xs-rs (`../xsyncv4`) and keep their names.
+- `XDO-nn` story IDs and `plan-xdo.md` belong to xs-rs (`../xs`) and keep their names.
 
 This plan is written so that an agent with no prior context can implement it. Read **Context**, **Decisions** and
 **Architecture** before starting any epic. Every story has acceptance criteria. A story is done only when they pass.
@@ -53,11 +53,11 @@ worker must build and run on macOS (`flock`, `statvfs` and process groups all ex
 - [`czbtoavif.rs`](czbtoavif.rs) is the single-host tool. It is the **behavioral reference** for the comics job:
   member safety, naming, encoder arguments, verification, packing and publication. Keep the file in the repo for
   reference. Do not build it as part of the workspace.
-- **xs-rs** is the Rust rsync work-alike in `../xsyncv4/rs/`: the maintained implementation, with the integration
+- **xs-rs** is the Rust rsync work-alike in `../xs/rs/`: the maintained implementation, with the integration
   line on `main`. xdis runs it as a subprocess for every byte that crosses the network, using the rsync-style CLI
-  with `--files-from`, `--progress=json` and `--no-fallback`. The deprecated C++ `xs` in `../xsyncv4/src/` and its
+  with `--files-from`, `--progress=json` and `--no-fallback`. The deprecated C++ `xs` in `../xs/src/` and its
   `--app` protocol are **not** used. `~/Projects/xsyncv4-rs*` are stale copies; ignore them. The changes xdis needs
-  from xs-rs are planned in `../xsyncv4/plan-xdo.md` (stories `XDO-nn`).
+  from xs-rs are planned in `../xs/plan-xdo.md` (stories `XDO-nn`).
 
 ## 2. Decisions already made
 
