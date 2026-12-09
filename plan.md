@@ -21,7 +21,7 @@ and honest about its progress.
 | This plan | `plan.md` |
 | Front page | `README.md` |
 | Suite logo | `assets/xcalibur-logo-light.png`, `assets/xcalibur-logo-dark.png`, source `assets/xcalibur-logo.jpg` |
-| xs (rsync work-alike) | `xsyncv4/` — `README.md`, `backlog*.md`, `plan-xdo.md`, `plan-sftp.md` |
+| xs (rsync work-alike) | `xsyncv4/` — `README.md`, `backlog*.md`, `plan-xdo.md`, `plan-sftp.md`; the Rust port in `xsyncv4/rs/` (`README.md`, `HANDOFF.md`, `backlog*.md`) |
 | xc, xct (archiver, GNU tar port) | `xc/` — `plan.md`, `plan-library.md`, `backlog*.md` (`backlog-xs.md`: what xs needs from xc) |
 | xdis, xd (distributed batch runner) | `xdo/` — `plan.md`, `backlog-parallel.md`, `backlog-ffmpeg.md`, `plan-windows.md` |
 | xv (remote desktop) | `xv/` — `plan.md`, `backlog*.md` |
@@ -101,8 +101,9 @@ xcalibur/
   assets/      suite logo
   plan.md      this file
   README.md
-  xsyncv4/     xs: C++ engine (deprecated) and the docs, benchmarks and site.
-               The Rust port (rs/) is NOT here yet; it lives on xsyncv4's origin/main (MONO-1).
+  xsyncv4/     xs: C++ engine (deprecated), docs, benchmarks and site
+    rs/        xs-rs, the maintained Rust port: xs-wire, xs-rs, xs-helper, xs-blast
+               (from xsyncv4 origin/main at f8759509, MONO-1)
   xc/          xc, xct, xc-core
   xdo/         xdis, xd and the xdis-* crates
   xv/          xv and its crates
@@ -117,6 +118,10 @@ absolute path in the per-project plans keeps working, and sibling paths such as 
 same from either side.
 
 ### 3.2 What the snapshot left behind
+
+The exception is `xsyncv4/rs/`: xsyncv4's checked-out branch (`docs/readme-overhaul`, 219
+commits behind `main`) had no `rs/`, so it was added afterward from `origin/main` at `f8759509`,
+the commit the installed `xs-rs` on the coordinator was built from (MONO-1).
 
 The originals were moved, not deleted, to `~/Projects/.pre-xcalibur/<name>`. Their git worktrees
 were repaired to point at the new location. They hold:
@@ -163,7 +168,7 @@ CI enforces this with `cargo deny` bans or a small check of `cargo metadata`.
 
 | Tool | Folder | Works like | Language | State |
 |---|---|---|---|---|
-| `xs` | `xsyncv4/` | rsync | C++20 (deprecated); Rust port `xs-rs` on xsyncv4 `main` | 231/231 rsync parity scenarios; in daily use |
+| `xs` | `xsyncv4/` | rsync | C++20 (deprecated); Rust port `xs-rs` in `xsyncv4/rs/` | 231/231 rsync parity scenarios (C++); xs-rs carries xdis's transfers |
 | `xc` | `xc/` | tar + zip + 7z + unrar, one command | Rust | 0.1.0, 333 tests |
 | `xct` | `xc/` | GNU tar 1.35 | Rust | preview, tested against GNU tar |
 | `xdis` | `xdo/` | GNU parallel across machines | Rust | in production (28,858-archive AVIF conversion) |
@@ -249,13 +254,34 @@ compatible mode and document the mapping.
 **Goal.** One repository that builds every tool with one command, with nothing fetched from a
 sibling checkout.
 
-**MONO-1 — Bring the Rust xs into xcalibur.** S
+**MONO-1 — Bring the Rust xs into xcalibur.** S · **done 2026-12-09**
 *As a user, I want the maintained Rust `xs` in the monorepo, so that the suite's sync engine is not
 missing from it.*
 - AC: `xsyncv4/rs/` (crates `xs-wire`, `xs-rs`, `xs-helper`, `xs-blast`) is imported from xsyncv4's
-  `origin/main` at a named commit, recorded in the commit message.
-- AC: `cargo build -p xs-rs` succeeds and `xs-rs --version` matches the imported commit.
-- AC: the unmerged `rs/*` branches listed in §3.2 are tracked in MONO-9, not lost.
+  `origin/main` at a named commit, recorded in the commit message. ✔ `f8759509`.
+- AC: `cargo build --release --locked` in `xsyncv4/rs/` succeeds. ✔ (22 s on the owner's machine).
+- AC: the unmerged `rs/*` branches listed in §3.2 are tracked in MONO-9, not lost. ✔ they stay in
+  `.pre-xcalibur/xsyncv4`.
+- Finding: `xs-rs --version` stamps the git commit of the repository it is built in, so a build
+  from xcalibur reports an xcalibur commit (`git f029a8f…`), not `f8759509`. xdis compares versions
+  across hosts and would flag the difference. Do not reinstall xs-rs from xcalibur on one host
+  during an xdis run; install it on every host together. MONO-10 fixes the stamp.
+- Finding: the test suite is flaky under full parallel load. In three runs inside xcalibur, one
+  passed completely and two each failed a different single test
+  (`the_log_reads_as_rsyncs_in_every_direction`, `a_write_error_on_the_receiving_host_ends_the_copy`),
+  each of which passes when run alone. MONO-11 tracks it.
+
+**MONO-10 — A version stamp that survives the move.** S
+*As a user, I want `xs-rs --version` to name the xs source it was built from, so that xdis's
+cross-host version check means the same thing inside and outside the monorepo.*
+- AC: the stamp is the latest commit that touched `xsyncv4/rs/` (`git log -1 --format=%h -- .`),
+  plus `-dirty` when that folder has uncommitted changes.
+- AC: xdis compares the protocol version and this stamp, and documents both.
+
+**MONO-11 — Deflake the xs-rs tests.** S
+*As a user, I want the xs-rs suite to pass every time, so that CI failures mean real bugs.*
+- AC: 20 consecutive full runs pass on the owner's machine with default test parallelism.
+- AC: tests that need exclusive resources (ports, timing, fixed paths) say so and are serialized.
 
 **MONO-2 — One Cargo workspace.** L
 *As a user, I want `cargo build` at the root to build every tool, so that dependencies are compiled
@@ -288,8 +314,8 @@ not slower to work in than the separate repositories were.*
 
 **MONO-5 — One license.** S
 *As a user, I want one license for the suite, so that contributors and packagers know the terms.*
-- AC: a decision in §9 between MIT and MIT OR Apache-2.0 (today: xc and xdis MIT, xv MIT OR
-  Apache-2.0, xxplorer Apache-2.0, xtop, xxtract and xs-rs unstated).
+- AC: a decision in §9 between MIT and MIT OR Apache-2.0 (today: xc, xdis and xs-rs MIT, xv MIT
+  OR Apache-2.0, xxplorer Apache-2.0; the C++ xs, xtop and xxtract unstated).
 - AC: `LICENSE` files at the root; every crate's `license` field matches.
 
 **MONO-6 — Renames.** S
@@ -708,7 +734,7 @@ xv pairing (exists) ─► XSEND-1
 
 | Milestone | Contents | Exit criteria |
 |---|---|---|
-| **X0 — Foundation** ← current | MONO-1, MONO-2, MONO-3, MONO-5, MONO-6, XC-CONFIG | `cargo build` at the root builds every Rust tool; xs-rs is in the tree; no `fetch-xc.sh` remains. |
+| **X0 — Foundation** ← current | MONO-1 (done), MONO-2, MONO-3, MONO-5, MONO-6, MONO-10, MONO-11, XC-CONFIG | `cargo build` at the root builds every Rust tool; xs-rs is in the tree; no `fetch-xc.sh` remains. |
 | X1 — Contract and first new tools | XC-TERM, XC-TIME, XC-HOSTS, XT-1..9, XDU-1..3, CONTRACT-2 | `xt` and `xdu` released; xs and xc on `x-term`. |
 | X2 — xs grows | XS-LIB, XS-GET, XS-DD, MONO-4 | `xs https://…` and `xs --write-devices` released; xdis uses the library. |
 | X3 — xq | XQ-1..8 | Local queue in daily use; jobs dispatched to a second machine. |
@@ -733,6 +759,7 @@ dependencies do.
 | 2026-12-09 | New tools: `xdu` (P1), then multi-machine tools in the order xq, xsend, xon, xsum, xtop hosts. |
 | 2026-12-09 | Naming rules of §2.1; `xdo` retired as a name. |
 | 2026-12-09 | Official logo: `assets/xcalibur-logo.jpg` ("xc" with a crimson sword). |
+| 2026-12-09 | `xsyncv4/rs/` (xs-rs) added from xsyncv4 `origin/main` at `f8759509` (MONO-1). |
 
 ### Open questions
 

@@ -176,7 +176,8 @@ These rules make separate binaries feel like one suite. The full contract is in
 xcalibur/
 ├── assets/      suite logo
 ├── plan.md      the suite plan: epics, user stories, milestones
-├── xsyncv4/     xs (C++ engine, docs, benchmarks; the Rust port joins in milestone X0)
+├── xsyncv4/     xs: C++ engine (legacy), docs, benchmarks
+│   └── rs/      xs-rs, the maintained Rust engine (xs-wire, xs-rs, xs-helper, xs-blast)
 ├── xc/          xc, xct and the xc-core archive engine
 ├── xdo/         xdis, xd and the xdis-* crates
 ├── xv/          xv
@@ -203,7 +204,8 @@ cd xc && cargo build --release --locked              # xc, xct
 cd xdo && cargo build --release                      # xdis, xd
 cd xv && cargo build --release                       # xv
 cd xtop && cargo build --release --locked            # xtop
-cd xsyncv4 && cmake --preset release-static && cmake --build build-release   # xs (C++)
+cd xsyncv4/rs && cargo build --release --locked      # xs-rs (Rust)
+cd xsyncv4 && cmake --preset release-static && cmake --build build-release   # xs (C++, legacy)
 ```
 
 The desktop apps need the pinned GPUI and mkit sources first, plus the usual Wayland, Vulkan,
@@ -220,7 +222,7 @@ Each project's README lists its exact requirements.
 
 | Milestone | What lands |
 |---|---|
-| **X0 — Foundation** (current) | The Rust xs joins the tree; one Cargo workspace; sibling fetch scripts retired; one license; `xdo/` → `xdis/`, `xsyncv4/` → `xs/`. |
+| **X0 — Foundation** (current) | The Rust xs joins the tree (done); one Cargo workspace; sibling fetch scripts retired; one license; `xdo/` → `xdis/`, `xsyncv4/` → `xs/`. |
 | **X1 — Contract and first new tools** | Shared progress, events, exit codes, hosts and time parsing; **`xt`** and **`xdu`** released. |
 | **X2 — xs grows** | xs as a library; **downloads** and **device images** built into xs. |
 | **X3 — xq** | A reboot-proof job queue, then dispatch to other machines. |
@@ -236,9 +238,9 @@ Each project keeps its license until the suite settles on one ([plan.md](plan.md
 
 | Project | License |
 |---|---|
-| xc, xdis | MIT |
+| xc, xdis, xs-rs | MIT |
 | xv | MIT OR Apache-2.0 |
 | xxplorer | Apache-2.0 |
-| xs, xtop, xxtract, xxbackup | Not yet stated |
+| xs (C++), xtop, xxtract, xxbackup | Not yet stated |
 
 Bundled third-party code keeps its own license; see each project's `third_party/` folder.
