@@ -1,0 +1,16 @@
+[package]
+name = "xv-ctl"
+description = "The local control socket between `xv server` and the `xv server ...` subcommands"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(not(unix))'.dependencies]
+getrandom = "0.3"
+
+[dev-dependencies]
+tempfile.workspace = true

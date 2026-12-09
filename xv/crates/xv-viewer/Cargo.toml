@@ -1,0 +1,21 @@
+[package]
+name = "xv-viewer"
+description = "The xv viewer: window, decode, render, input capture and audio out"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+streetlight-client-core.workspace = true
+xv-keymap.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+serde_json.workspace = true
+winit.workspace = true
+wgpu.workspace = true
+pollster.workspace = true
+bytemuck.workspace = true
+cpal.workspace = true
+opus.workspace = true
+ffmpeg-sys-next.workspace = true
+libc.workspace = true

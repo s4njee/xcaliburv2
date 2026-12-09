@@ -1,0 +1,43 @@
+[package]
+name = "xv"
+description = "A simple remote desktop for Linux, macOS and Windows, built on Streetlight"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "build.rs"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "xv"
+path = "src/main.rs"
+
+[features]
+default = ["linux-server"]
+# Capture this desktop on Linux (KDE) with Streetlight's host. Viewer-only builds (for example on a
+# Raspberry Pi) can leave it out: --no-default-features.
+linux-server = ["xv-server/streetlight-linux"]
+
+[dependencies]
+streetlight-proto.workspace = true
+xv-server.workspace = true
+xv-viewer.workspace = true
+xv-ctl.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+toml.workspace = true
+clap.workspace = true
+clap_complete.workspace = true
+directories.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+serde_json.workspace = true
+ctrlc.workspace = true
+gethostname.workspace = true
+clap_mangen.workspace = true
+if-addrs.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

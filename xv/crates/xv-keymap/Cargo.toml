@@ -1,0 +1,12 @@
+[package]
+name = "xv-keymap"
+description = "Key code tables between evdev and each platform's keyboard codes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+winit = { workspace = true, optional = true }
+
+[features]
+default = ["winit"]
