@@ -1,0 +1,25 @@
+{
+  "revision": "98b250569c6925484ee5479dc86b247c655b94f4",
+  "rev12": "98b250569c69",
+  "git": "98b250569c69",
+  "tunables": false,
+  "artifacts": {
+    "xs-darwin-arm64": {
+      "sha256": "d8437219ce66fd33f8e88664963da434894b1ad99e6bba6ff52f05fba73d5e82",
+      "bytes": 3103392,
+      "version": "xs  version 0.1.0  protocol version 4  git 98b250569c69"
+    },
+    "xs-linux-amd64": {
+      "sha256": "a147b787e26b065132e35a95e488b72ac9d59143cd6628e221c1e9dbfb049ce3",
+      "bytes": 6697944,
+      "version": "xs  version 0.1.0  protocol version 4  git 98b250569c69"
+    },
+    "xs-linux-arm64": {
+      "sha256": "7805021fb62c082498a6102c1347efc0708c6a596e6c16fdae06b39d707fa635",
+      "bytes": 6293192,
+      "version": "xs  version 0.1.0  protocol version 4  git 98b250569c69"
+    }
+  },
+  "dockerfile_sha256": "0b14af3ffa5a3c30391f680e43ff2379e98d4f56f8a58f4675ad661c06479f3c",
+  "utc": "2026-10-18T14:46:04+00:00"
+}

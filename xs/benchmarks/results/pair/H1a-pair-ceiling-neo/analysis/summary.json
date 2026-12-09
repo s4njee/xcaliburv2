@@ -1,0 +1,19 @@
+{
+  "experiment": "H1a-pair-ceiling-neo",
+  "kind": "screening",
+  "hypothesis": "The Pi creates small files locally much faster than xs delivers them from mars.",
+  "primary": "durable_s",
+  "control": "xs-z-best",
+  "delta": 0.03,
+  "level": 0.95,
+  "looks": 1,
+  "runs": [
+    "20261017T121633Z-H1a-pair-ceiling-neo"
+  ],
+  "spec_sha256": [
+    "83027d5d93f40afa5e49b7e7771e17e60910fb4648e6ae51a3e5e952fc4d6823"
+  ],
+  "valid_blocks": 24,
+  "void_attempts": 0,
+  "void_reasons": []
+}

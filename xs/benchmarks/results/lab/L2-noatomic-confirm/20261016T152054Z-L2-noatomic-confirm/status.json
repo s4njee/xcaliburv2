@@ -1,0 +1,1 @@
+{"state": "failed", "detail": "RuntimeError: freya: `python3 /mnt/nvme/xsbench/lib/fb2053825ef1/probe.py route --peer neo.local --pings 10` exited 255: ssh: connect to host freya.local port 22: Connection refused", "utc": "2026-10-17T01:10:34.227+00:00", "pid": 535437, "samples_done": 18, "samples_planned": 192}

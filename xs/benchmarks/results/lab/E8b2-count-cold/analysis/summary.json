@@ -1,0 +1,19 @@
+{
+  "experiment": "E8b2-count-cold",
+  "kind": "screening",
+  "hypothesis": "Descriptive: the xs to rsync ratio as a smooth function of the swept variable, each point with its interval.",
+  "primary": "durable_s",
+  "control": "rsync",
+  "delta": 0.03,
+  "level": 0.95,
+  "looks": 1,
+  "runs": [
+    "20261014T220943Z-E8b2-count-cold"
+  ],
+  "spec_sha256": [
+    "9457bb8f526f755de9644fb36a6aa534b4f8037a0e813a382f00324e5c0166c3"
+  ],
+  "valid_blocks": 112,
+  "void_attempts": 0,
+  "void_reasons": []
+}

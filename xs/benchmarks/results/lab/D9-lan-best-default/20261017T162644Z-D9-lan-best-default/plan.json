@@ -1,0 +1,1271 @@
+{
+ "schema": 1,
+ "experiment": "D9-lan-best-default",
+ "spec_sha256": "c9ed5805870c664b917e57754d1635751c0eff06771bba380b890b54c70efe2e",
+ "kind": "screening",
+ "bundle": "b135cedd700c",
+ "writes": {
+  "neo": 77196623328,
+  "freya": 77196623328
+ },
+ "hypothesis": "xs's best small-file setting is no slower than its default on mixed trees, either way.",
+ "primary": "durable_s",
+ "delta": 0.03,
+ "control": "xs",
+ "seed": 63539,
+ "run_id": "20261017T162644Z-D9-lan-best-default",
+ "driver": "neo",
+ "sample_timeout_s": 3600,
+ "results": "lab",
+ "background": false,
+ "eager_cleanup": true,
+ "hours": null,
+ "hosts": {
+  "neo": {
+   "ssh": "sanjee@neo.local",
+   "name": "neo.local",
+   "hostname": "neo",
+   "root": "/home/sanjee/benchmarks/xsyncv4/lab",
+   "interface": "eth0",
+   "helper": true,
+   "gates": {},
+   "local": false,
+   "system": "Linux"
+  },
+  "freya": {
+   "ssh": "sanjee@freya.local",
+   "name": "freya.local",
+   "hostname": "freya",
+   "root": "/mnt/nvme/xsbench",
+   "interface": "enp10s0",
+   "helper": true,
+   "gates": {},
+   "local": false,
+   "system": "Linux"
+  }
+ },
+ "links": {
+  "lan": {
+   "hosts": [
+    "neo",
+    "freya"
+   ],
+   "medium": "wired",
+   "min_speed_mbps": 1000,
+   "max_rtt_ms": 2.0
+  }
+ },
+ "arms": [
+  {
+   "name": "xs",
+   "tool": "xs",
+   "flags": [
+    "-a"
+   ],
+   "rev": "453704a64528-tune",
+   "metrics": true,
+   "binary": {
+    "neo": "/home/sanjee/benchmarks/xsyncv4/lab/bin/xs-453704a64528-tune",
+    "freya": "/mnt/nvme/xsbench/bin/xs-453704a64528-tune"
+   },
+   "sha256": {
+    "neo": "c2ef264df77b44f64b2bb2b1949e10231814b6ad2e804cc11614ad24d71e7cd2",
+    "freya": "21b844fd6d0f556ad2a01fff0eb979df5854569d8b31bf0bcc15976f53fc47c9"
+   },
+   "artifacts": {
+    "xs-darwin-arm64": "cdd545a62a7721607c23dd7014fc436e0f513d049a939ae1fd28cab34e97fcf2",
+    "xs-linux-amd64": "21b844fd6d0f556ad2a01fff0eb979df5854569d8b31bf0bcc15976f53fc47c9",
+    "xs-linux-arm64": "c2ef264df77b44f64b2bb2b1949e10231814b6ad2e804cc11614ad24d71e7cd2"
+   }
+  },
+  {
+   "name": "xs-best",
+   "tool": "xs",
+   "flags": [
+    "-a",
+    "--no-atomic"
+   ],
+   "rev": "453704a64528-tune",
+   "tune": {
+    "receiver": "jobs=4"
+   },
+   "metrics": true,
+   "binary": {
+    "neo": "/home/sanjee/benchmarks/xsyncv4/lab/bin/xs-453704a64528-tune",
+    "freya": "/mnt/nvme/xsbench/bin/xs-453704a64528-tune"
+   },
+   "sha256": {
+    "neo": "c2ef264df77b44f64b2bb2b1949e10231814b6ad2e804cc11614ad24d71e7cd2",
+    "freya": "21b844fd6d0f556ad2a01fff0eb979df5854569d8b31bf0bcc15976f53fc47c9"
+   },
+   "artifacts": {
+    "xs-darwin-arm64": "cdd545a62a7721607c23dd7014fc436e0f513d049a939ae1fd28cab34e97fcf2",
+    "xs-linux-amd64": "21b844fd6d0f556ad2a01fff0eb979df5854569d8b31bf0bcc15976f53fc47c9",
+    "xs-linux-arm64": "c2ef264df77b44f64b2bb2b1949e10231814b6ad2e804cc11614ad24d71e7cd2"
+   }
+  },
+  {
+   "name": "rsync",
+   "tool": "rsync",
+   "flags": [
+    "-a"
+   ],
+   "binary": {
+    "neo": "rsync",
+    "freya": "rsync"
+   }
+  }
+ ],
+ "cells": [
+  {
+   "id": "mixed-bimodal.fresh.neo-freya.sender.warm",
+   "corpus": "mixed-bimodal",
+   "scenario": "fresh",
+   "sender": "neo",
+   "receiver": "freya",
+   "client": "sender",
+   "link": "lan",
+   "cache": "warm"
+  },
+  {
+   "id": "mixed-bimodal.fresh.freya-neo.sender.warm",
+   "corpus": "mixed-bimodal",
+   "scenario": "fresh",
+   "sender": "freya",
+   "receiver": "neo",
+   "client": "sender",
+   "link": "lan",
+   "cache": "warm"
+  },
+  {
+   "id": "mixed-threshold.fresh.neo-freya.sender.warm",
+   "corpus": "mixed-threshold",
+   "scenario": "fresh",
+   "sender": "neo",
+   "receiver": "freya",
+   "client": "sender",
+   "link": "lan",
+   "cache": "warm"
+  },
+  {
+   "id": "mixed-threshold.fresh.freya-neo.sender.warm",
+   "corpus": "mixed-threshold",
+   "scenario": "fresh",
+   "sender": "freya",
+   "receiver": "neo",
+   "client": "sender",
+   "link": "lan",
+   "cache": "warm"
+  },
+  {
+   "id": "small-opaque.fresh.neo-freya.sender.warm",
+   "corpus": "small-opaque",
+   "scenario": "fresh",
+   "sender": "neo",
+   "receiver": "freya",
+   "client": "sender",
+   "link": "lan",
+   "cache": "warm"
+  },
+  {
+   "id": "small-opaque.fresh.freya-neo.sender.warm",
+   "corpus": "small-opaque",
+   "scenario": "fresh",
+   "sender": "freya",
+   "receiver": "neo",
+   "client": "sender",
+   "link": "lan",
+   "cache": "warm"
+  }
+ ],
+ "corpora": {
+  "mixed-bimodal": {
+   "files": 20000,
+   "directories": 420,
+   "bytes": 1395127076,
+   "digest": "e9071fb7ad3b0375ffe9fab58f740bfd22d545f7678e163a6c745504cc7aa16b",
+   "quick_digest": "31af6dbe5d38a32f5f0acf560703fa557304d3936e59f7b395d13cf8d0dec7fb"
+  },
+  "mixed-threshold": {
+   "files": 1500,
+   "directories": 72,
+   "bytes": 1502174819,
+   "digest": "d3070e0dc3befde555186110544966357a2c32a1db72c20e30d464e4cea9e048",
+   "quick_digest": "1f974c87ddf6c48409178d39b34889d699e7079283dcd212889a0ea3ac6c38f2"
+  },
+  "small-opaque": {
+   "files": 100000,
+   "directories": 100,
+   "bytes": 319224077,
+   "digest": "7b291eb520e784dea5a94bfdef3e842c75f2e4e193ab736217566ba1ce28c63e",
+   "quick_digest": "0614d31bdac509e673b100a3adb8d0fa28f2f372c3c5f4eb476e634b54f711b5"
+  }
+ },
+ "blocks": [
+  {
+   "cell": "mixed-bimodal.fresh.freya-neo.sender.warm",
+   "block": 0,
+   "verify_full": true,
+   "orders": [
+    [
+     "xs",
+     "rsync",
+     "xs-best"
+    ],
+    [
+     "xs",
+     "rsync",
+     "xs-best"
+    ],
+    [
+     "xs-best",
+     "rsync",
+     "xs"
+    ]
+   ]
+  },
+  {
+   "cell": "small-opaque.fresh.freya-neo.sender.warm",
+   "block": 0,
+   "verify_full": true,
+   "orders": [
+    [
+     "rsync",
+     "xs",
+     "xs-best"
+    ],
+    [
+     "xs-best",
+     "xs",
+     "rsync"
+    ],
+    [
+     "rsync",
+     "xs",
+     "xs-best"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-threshold.fresh.neo-freya.sender.warm",
+   "block": 0,
+   "verify_full": true,
+   "orders": [
+    [
+     "xs-best",
+     "xs",
+     "rsync"
+    ],
+    [
+     "xs",
+     "rsync",
+     "xs-best"
+    ],
+    [
+     "xs",
+     "xs-best",
+     "rsync"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.fresh.neo-freya.sender.warm",
+   "block": 0,
+   "verify_full": true,
+   "orders": [
+    [
+     "xs",
+     "xs-best",
+     "rsync"
+    ],
+    [
+     "xs",
+     "xs-best",
+     "rsync"
+    ],
+    [
+     "xs-best",
+     "rsync",
+     "xs"
+    ]
+   ]
+  },
+  {
+   "cell": "small-opaque.fresh.neo-freya.sender.warm",
+   "block": 0,
+   "verify_full": true,
+   "orders": [
+    [
+     "xs",
+     "rsync",
+     "xs-best"
+    ],
+    [
+     "xs",
+     "xs-best",
+     "rsync"
+    ],
+    [
+     "xs-best",
+     "rsync",
+     "xs"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-threshold.fresh.freya-neo.sender.warm",
+   "block": 0,
+   "verify_full": true,
+   "orders": [
+    [
+     "xs",
+     "xs-best",
+     "rsync"
+    ],
+    [
+     "rsync",
+     "xs",
+     "xs-best"
+    ],
+    [
+     "rsync",
+     "xs",
+     "xs-best"
+    ]
+   ]
+  },
+  {
+   "cell": "small-opaque.fresh.neo-freya.sender.warm",
+   "block": 1,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs",
+     "xs-best",
+     "rsync"
+    ],
+    [
+     "xs-best",
+     "xs",
+     "rsync"
+    ],
+    [
+     "xs",
+     "rsync",
+     "xs-best"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.fresh.freya-neo.sender.warm",
+   "block": 1,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-best",
+     "rsync",
+     "xs"
+    ],
+    [
+     "xs",
+     "xs-best",
+     "rsync"
+    ],
+    [
+     "xs-best",
+     "xs",
+     "rsync"
+    ]
+   ]
+  },
+  {
+   "cell": "small-opaque.fresh.freya-neo.sender.warm",
+   "block": 1,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs",
+     "xs-best",
+     "rsync"
+    ],
+    [
+     "xs-best",
+     "rsync",
+     "xs"
+    ],
+    [
+     "rsync",
+     "xs",
+     "xs-best"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-threshold.fresh.neo-freya.sender.warm",
+   "block": 1,
+   "verify_full": false,
+   "orders": [
+    [
+     "rsync",
+     "xs",
+     "xs-best"
+    ],
+    [
+     "xs",
+     "rsync",
+     "xs-best"
+    ],
+    [
+     "rsync",
+     "xs-best",
+     "xs"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-threshold.fresh.freya-neo.sender.warm",
+   "block": 1,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-best",
+     "rsync",
+     "xs"
+    ],
+    [
+     "xs-best",
+     "xs",
+     "rsync"
+    ],
+    [
+     "rsync",
+     "xs-best",
+     "xs"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.fresh.neo-freya.sender.warm",
+   "block": 1,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-best",
+     "xs",
+     "rsync"
+    ],
+    [
+     "xs-best",
+     "xs",
+     "rsync"
+    ],
+    [
+     "xs-best",
+     "rsync",
+     "xs"
+    ]
+   ]
+  },
+  {
+   "cell": "small-opaque.fresh.freya-neo.sender.warm",
+   "block": 2,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-best",
+     "xs",
+     "rsync"
+    ],
+    [
+     "xs",
+     "xs-best",
+     "rsync"
+    ],
+    [
+     "rsync",
+     "xs",
+     "xs-best"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.fresh.freya-neo.sender.warm",
+   "block": 2,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs",
+     "xs-best",
+     "rsync"
+    ],
+    [
+     "rsync",
+     "xs-best",
+     "xs"
+    ],
+    [
+     "xs-best",
+     "rsync",
+     "xs"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-threshold.fresh.freya-neo.sender.warm",
+   "block": 2,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-best",
+     "xs",
+     "rsync"
+    ],
+    [
+     "xs",
+     "xs-best",
+     "rsync"
+    ],
+    [
+     "xs-best",
+     "rsync",
+     "xs"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-threshold.fresh.neo-freya.sender.warm",
+   "block": 2,
+   "verify_full": false,
+   "orders": [
+    [
+     "rsync",
+     "xs-best",
+     "xs"
+    ],
+    [
+     "xs-best",
+     "rsync",
+     "xs"
+    ],
+    [
+     "xs-best",
+     "xs",
+     "rsync"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.fresh.neo-freya.sender.warm",
+   "block": 2,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs",
+     "rsync",
+     "xs-best"
+    ],
+    [
+     "xs-best",
+     "rsync",
+     "xs"
+    ],
+    [
+     "xs",
+     "xs-best",
+     "rsync"
+    ]
+   ]
+  },
+  {
+   "cell": "small-opaque.fresh.neo-freya.sender.warm",
+   "block": 2,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs",
+     "xs-best",
+     "rsync"
+    ],
+    [
+     "rsync",
+     "xs-best",
+     "xs"
+    ],
+    [
+     "xs",
+     "xs-best",
+     "rsync"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-threshold.fresh.freya-neo.sender.warm",
+   "block": 3,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-best",
+     "rsync",
+     "xs"
+    ],
+    [
+     "xs-best",
+     "xs",
+     "rsync"
+    ],
+    [
+     "rsync",
+     "xs-best",
+     "xs"
+    ]
+   ]
+  },
+  {
+   "cell": "small-opaque.fresh.neo-freya.sender.warm",
+   "block": 3,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs",
+     "xs-best",
+     "rsync"
+    ],
+    [
+     "xs",
+     "xs-best",
+     "rsync"
+    ],
+    [
+     "xs",
+     "xs-best",
+     "rsync"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-threshold.fresh.neo-freya.sender.warm",
+   "block": 3,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-best",
+     "rsync",
+     "xs"
+    ],
+    [
+     "xs-best",
+     "xs",
+     "rsync"
+    ],
+    [
+     "xs-best",
+     "xs",
+     "rsync"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.fresh.freya-neo.sender.warm",
+   "block": 3,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-best",
+     "xs",
+     "rsync"
+    ],
+    [
+     "rsync",
+     "xs-best",
+     "xs"
+    ],
+    [
+     "xs-best",
+     "rsync",
+     "xs"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.fresh.neo-freya.sender.warm",
+   "block": 3,
+   "verify_full": false,
+   "orders": [
+    [
+     "rsync",
+     "xs-best",
+     "xs"
+    ],
+    [
+     "xs",
+     "xs-best",
+     "rsync"
+    ],
+    [
+     "xs",
+     "xs-best",
+     "rsync"
+    ]
+   ]
+  },
+  {
+   "cell": "small-opaque.fresh.freya-neo.sender.warm",
+   "block": 3,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs",
+     "xs-best",
+     "rsync"
+    ],
+    [
+     "xs-best",
+     "xs",
+     "rsync"
+    ],
+    [
+     "xs",
+     "xs-best",
+     "rsync"
+    ]
+   ]
+  },
+  {
+   "cell": "small-opaque.fresh.neo-freya.sender.warm",
+   "block": 4,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs",
+     "rsync",
+     "xs-best"
+    ],
+    [
+     "rsync",
+     "xs",
+     "xs-best"
+    ],
+    [
+     "rsync",
+     "xs-best",
+     "xs"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.fresh.freya-neo.sender.warm",
+   "block": 4,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-best",
+     "rsync",
+     "xs"
+    ],
+    [
+     "xs-best",
+     "rsync",
+     "xs"
+    ],
+    [
+     "xs-best",
+     "rsync",
+     "xs"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.fresh.neo-freya.sender.warm",
+   "block": 4,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs",
+     "rsync",
+     "xs-best"
+    ],
+    [
+     "xs-best",
+     "rsync",
+     "xs"
+    ],
+    [
+     "xs",
+     "rsync",
+     "xs-best"
+    ]
+   ]
+  },
+  {
+   "cell": "small-opaque.fresh.freya-neo.sender.warm",
+   "block": 4,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs",
+     "rsync",
+     "xs-best"
+    ],
+    [
+     "rsync",
+     "xs",
+     "xs-best"
+    ],
+    [
+     "xs",
+     "rsync",
+     "xs-best"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-threshold.fresh.freya-neo.sender.warm",
+   "block": 4,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs",
+     "xs-best",
+     "rsync"
+    ],
+    [
+     "xs-best",
+     "rsync",
+     "xs"
+    ],
+    [
+     "xs",
+     "rsync",
+     "xs-best"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-threshold.fresh.neo-freya.sender.warm",
+   "block": 4,
+   "verify_full": false,
+   "orders": [
+    [
+     "rsync",
+     "xs-best",
+     "xs"
+    ],
+    [
+     "xs",
+     "xs-best",
+     "rsync"
+    ],
+    [
+     "rsync",
+     "xs",
+     "xs-best"
+    ]
+   ]
+  },
+  {
+   "cell": "small-opaque.fresh.neo-freya.sender.warm",
+   "block": 5,
+   "verify_full": false,
+   "orders": [
+    [
+     "rsync",
+     "xs",
+     "xs-best"
+    ],
+    [
+     "xs",
+     "rsync",
+     "xs-best"
+    ],
+    [
+     "xs",
+     "xs-best",
+     "rsync"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-threshold.fresh.neo-freya.sender.warm",
+   "block": 5,
+   "verify_full": false,
+   "orders": [
+    [
+     "rsync",
+     "xs",
+     "xs-best"
+    ],
+    [
+     "xs",
+     "xs-best",
+     "rsync"
+    ],
+    [
+     "xs-best",
+     "rsync",
+     "xs"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.fresh.neo-freya.sender.warm",
+   "block": 5,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-best",
+     "xs",
+     "rsync"
+    ],
+    [
+     "xs-best",
+     "xs",
+     "rsync"
+    ],
+    [
+     "xs",
+     "rsync",
+     "xs-best"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-threshold.fresh.freya-neo.sender.warm",
+   "block": 5,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs",
+     "xs-best",
+     "rsync"
+    ],
+    [
+     "rsync",
+     "xs-best",
+     "xs"
+    ],
+    [
+     "xs-best",
+     "rsync",
+     "xs"
+    ]
+   ]
+  },
+  {
+   "cell": "small-opaque.fresh.freya-neo.sender.warm",
+   "block": 5,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs",
+     "xs-best",
+     "rsync"
+    ],
+    [
+     "xs-best",
+     "xs",
+     "rsync"
+    ],
+    [
+     "xs",
+     "xs-best",
+     "rsync"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.fresh.freya-neo.sender.warm",
+   "block": 5,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-best",
+     "xs",
+     "rsync"
+    ],
+    [
+     "xs",
+     "rsync",
+     "xs-best"
+    ],
+    [
+     "rsync",
+     "xs-best",
+     "xs"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.fresh.neo-freya.sender.warm",
+   "block": 6,
+   "verify_full": false,
+   "orders": [
+    [
+     "rsync",
+     "xs",
+     "xs-best"
+    ],
+    [
+     "rsync",
+     "xs",
+     "xs-best"
+    ],
+    [
+     "xs",
+     "xs-best",
+     "rsync"
+    ]
+   ]
+  },
+  {
+   "cell": "small-opaque.fresh.freya-neo.sender.warm",
+   "block": 6,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs",
+     "rsync",
+     "xs-best"
+    ],
+    [
+     "rsync",
+     "xs",
+     "xs-best"
+    ],
+    [
+     "xs-best",
+     "rsync",
+     "xs"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-threshold.fresh.neo-freya.sender.warm",
+   "block": 6,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs",
+     "rsync",
+     "xs-best"
+    ],
+    [
+     "rsync",
+     "xs-best",
+     "xs"
+    ],
+    [
+     "rsync",
+     "xs-best",
+     "xs"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-threshold.fresh.freya-neo.sender.warm",
+   "block": 6,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-best",
+     "rsync",
+     "xs"
+    ],
+    [
+     "xs-best",
+     "xs",
+     "rsync"
+    ],
+    [
+     "xs-best",
+     "xs",
+     "rsync"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.fresh.freya-neo.sender.warm",
+   "block": 6,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs",
+     "rsync",
+     "xs-best"
+    ],
+    [
+     "xs",
+     "xs-best",
+     "rsync"
+    ],
+    [
+     "xs-best",
+     "xs",
+     "rsync"
+    ]
+   ]
+  },
+  {
+   "cell": "small-opaque.fresh.neo-freya.sender.warm",
+   "block": 6,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs",
+     "rsync",
+     "xs-best"
+    ],
+    [
+     "rsync",
+     "xs",
+     "xs-best"
+    ],
+    [
+     "rsync",
+     "xs-best",
+     "xs"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.fresh.freya-neo.sender.warm",
+   "block": 7,
+   "verify_full": true,
+   "orders": [
+    [
+     "xs-best",
+     "rsync",
+     "xs"
+    ],
+    [
+     "xs-best",
+     "rsync",
+     "xs"
+    ],
+    [
+     "xs-best",
+     "rsync",
+     "xs"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-threshold.fresh.freya-neo.sender.warm",
+   "block": 7,
+   "verify_full": true,
+   "orders": [
+    [
+     "xs-best",
+     "rsync",
+     "xs"
+    ],
+    [
+     "rsync",
+     "xs",
+     "xs-best"
+    ],
+    [
+     "xs-best",
+     "rsync",
+     "xs"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-threshold.fresh.neo-freya.sender.warm",
+   "block": 7,
+   "verify_full": true,
+   "orders": [
+    [
+     "xs-best",
+     "xs",
+     "rsync"
+    ],
+    [
+     "xs",
+     "xs-best",
+     "rsync"
+    ],
+    [
+     "xs-best",
+     "xs",
+     "rsync"
+    ]
+   ]
+  },
+  {
+   "cell": "small-opaque.fresh.neo-freya.sender.warm",
+   "block": 7,
+   "verify_full": true,
+   "orders": [
+    [
+     "xs",
+     "xs-best",
+     "rsync"
+    ],
+    [
+     "xs",
+     "rsync",
+     "xs-best"
+    ],
+    [
+     "xs-best",
+     "rsync",
+     "xs"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.fresh.neo-freya.sender.warm",
+   "block": 7,
+   "verify_full": true,
+   "orders": [
+    [
+     "xs-best",
+     "rsync",
+     "xs"
+    ],
+    [
+     "xs-best",
+     "xs",
+     "rsync"
+    ],
+    [
+     "rsync",
+     "xs-best",
+     "xs"
+    ]
+   ]
+  },
+  {
+   "cell": "small-opaque.fresh.freya-neo.sender.warm",
+   "block": 7,
+   "verify_full": true,
+   "orders": [
+    [
+     "xs",
+     "rsync",
+     "xs-best"
+    ],
+    [
+     "xs",
+     "rsync",
+     "xs-best"
+    ],
+    [
+     "xs",
+     "xs-best",
+     "rsync"
+    ]
+   ]
+  }
+ ],
+ "scripts": {
+  "probe.py": "f1c65a4e27657e4622416a43e86041663e6906f685d8f5f6a26b4e8df3d7eecb",
+  "corpus.py": "437a096aebc91b67f66f47803a39ca196cc8eaeaa7877d74588edf847aa2aa0a",
+  "corpora.json": "ebf2b1a93129ade1b3330046c447d2fd5a3080b77e2b0d4454e6b1de512d043e",
+  "agent.py": "a13f43607c885c9929b6e5d8a8db8247c13f0023c6544c745cd1edf1b148c4cb",
+  "runner.py": "cce71fee149764ad1a5c913061f19620a8ff44f792d23d55f7a290d59a9e20ff",
+  "xspipe.py": "94b3fccfc6e994d227077c453f90323ab55337fd8a98231d16a10696e8ebab6b",
+  "measure.py": "5065310f480ff1cabfa7c645f0db342624a02f9a081b96069d50d52b3d224777"
+ }
+}
