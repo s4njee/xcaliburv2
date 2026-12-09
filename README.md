@@ -178,6 +178,7 @@ xcalibur/
 ├── Cargo.toml   one workspace for every Rust crate; one Cargo.lock
 ├── rust-toolchain.toml  Rust 1.100.1
 ├── assets/      suite logo
+├── crates/common/x-config where the tools keep config, state and cache; XCAL_<TOOL>_<SETTING>
 ├── crates/common/x-hosts the suite's machines: hosts.toml, host selectors, shared ssh connections
 ├── crates/common/x-term  the suite's terminal look: colours, live rows, NDJSON events, exit codes
 ├── crates/common/x-time  the suite's times: durations, clock times, dates, `every`, ETAs
@@ -241,7 +242,7 @@ cd xs && cmake --preset release-static && cmake --build build-release
 
 | Milestone | What lands |
 |---|---|
-| **X0 — Foundation** (current) | Done: the Rust xs in the tree, one Cargo workspace on Rust 1.100, one CI, one license, `xdo/` → `xdis/` and `xsyncv4/` → `xs/`. Left: xv back in the workspace build (MONO-12) and mkit's serde_json pin (MONO-13). |
+| **X0 — Foundation** (current) | Done: the Rust xs in the tree, one Cargo workspace on Rust 1.100, one CI, one license, `xdo/` → `xdis/` and `xsyncv4/` → `xs/`, and the suite's config, state and cache folders (`x-config`). Left: xv back in the workspace build (MONO-12) and mkit's serde_json pin (MONO-13). |
 | **X1 — Contract and first new tools** | Shared progress, events, exit codes, hosts and time parsing; **`xt`** and **`xdu`** released. Started: `x-term`, with xc and xs on it; `x-hosts` and `x-time`, with xdis on them. |
 | **X2 — xs grows** | xs as a library; **downloads** and **device images** built into xs. |
 | **X3 — xq** | A reboot-proof job queue, then dispatch to other machines. |

@@ -14,17 +14,17 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-/// Where the config is looked for when `--config` is not given: `xdis/xdis.toml`, or `xdo/xdo.toml`,
-/// its name before the project was called xdis, when only that one exists.
+/// Where the config is looked for when `--config` is not given: the suite's
+/// `~/.config/xcalibur/xdis.toml` (plan.md §5.4). Until that exists, a file where xdis kept it
+/// before is read: `~/.config/xdis/xdis.toml`, or `xdo/xdo.toml` from before the project was
+/// called xdis. Nothing is moved.
 pub fn default_path() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(crate::guard::legacy_or(
-        base.join("xdis/xdis.toml"),
-        base.join("xdo/xdo.toml"),
-    ))
+    let dirs = x_config::Dirs::new()?;
+    Some(x_config::prefer_existing(&[
+        dirs.config_file("xdis"),
+        dirs.config_home.join("xdis/xdis.toml"),
+        dirs.config_home.join("xdo/xdo.toml"),
+    ]))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

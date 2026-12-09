@@ -8,7 +8,7 @@ step works on copies.
 
 `tank` must be otherwise quiet: no scrub (`zpool status tank`), no czbtoavif, and no other heavy jobs.
 On 2026-12-08 a scrub plus czbtoavif held ZFS writes to about 12 MB/s, and the run could not finish.
-Keep the ledger off `tank` (the default, `~/.local/state/xdis`, is on `/home`).
+Keep the ledger off `tank` (the default, `~/.local/state/xcalibur/xdis` or the earlier `~/.local/state/xdis`, is on `/home`).
 
 ```bash
 xdis doctor

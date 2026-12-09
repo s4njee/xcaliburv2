@@ -456,12 +456,19 @@ fn parse_layout(value: &str) -> Result<LayoutPreset, String> {
     }
 }
 
+/// The suite's `~/.config/xcalibur/xtop.yaml` (plan.md §5.4), with its saved preferences in
+/// `xtop.preferences.yaml` beside it. While neither exists and xtop's earlier folder has a
+/// `config.yaml` or saved `preferences.yaml`, that folder is used instead; nothing is moved.
 fn default_theme_config() -> Option<PathBuf> {
-    env::var_os("XDG_CONFIG_HOME")
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-        .map(|root| root.join("xtop/config.yaml"))
+    default_theme_config_in(&x_config::Dirs::new()?)
+}
+
+fn default_theme_config_in(dirs: &x_config::Dirs) -> Option<PathBuf> {
+    let new = dirs.config().join("xtop.yaml");
+    let old = dirs.config_home.join("xtop/config.yaml");
+    let new_in_use = new.exists() || preferences_path(&new).exists();
+    let old_in_use = old.exists() || preferences_path(&old).exists();
+    Some(if old_in_use && !new_in_use { old } else { new })
 }
 
 pub(crate) fn parse_interval(value: &str) -> Result<Duration, String> {
@@ -486,4 +493,31 @@ fn parse_color(value: &str) -> Result<ColorMode, String> {
     }
 }
 
-pub const HELP: &str = "xtop — compact terminal resource monitor\n\nUsage: xtop [OPTIONS]\n\n  --interval SEC Sampling interval: 0.5, 1, 2, or 5 (default: 1)\n  --interface IF Network interface (default: automatic selection)\n  --fixture      Display deterministic sample data instead of live metrics\n  --btop-theme PATH  Import a btop .theme file\n  --theme NAME   Initial theme (default: xtop, or YAML preference)\n  --config PATH  Settings/theme YAML (default: $XDG_CONFIG_HOME/xtop/config.yaml\n                 or ~/.config/xtop/config.yaml)\n  --list-themes  List bundled and configured themes\n  --layout MODE  auto, compact, or processes (default: auto)\n  --color MODE   auto, rgb, indexed, or never (default: auto)\n  --ascii        Use ASCII borders, meters, and graphs\n  --no-mouse     Keep the terminal's normal mouse behavior\n  -h, --help     Show this help\n  -V, --version  Show version\n\nUse t / T to cycle themes, q or Ctrl+C to quit, ? for keys,\narrows/j/k to select, and Enter for detail.\n";
+pub const HELP: &str = "xtop — compact terminal resource monitor\n\nUsage: xtop [OPTIONS]\n\n  --interval SEC Sampling interval: 0.5, 1, 2, or 5 (default: 1)\n  --interface IF Network interface (default: automatic selection)\n  --fixture      Display deterministic sample data instead of live metrics\n  --btop-theme PATH  Import a btop .theme file\n  --theme NAME   Initial theme (default: xtop, or YAML preference)\n  --config PATH  Settings/theme YAML (default: ~/.config/xcalibur/xtop.yaml, or\n                 ~/.config/xtop/config.yaml while only that exists)\n  --list-themes  List bundled and configured themes\n  --layout MODE  auto, compact, or processes (default: auto)\n  --color MODE   auto, rgb, indexed, or never (default: auto)\n  --ascii        Use ASCII borders, meters, and graphs\n  --no-mouse     Keep the terminal's normal mouse behavior\n  -h, --help     Show this help\n  -V, --version  Show version\n\nUse t / T to cycle themes, q or Ctrl+C to quit, ? for keys,\narrows/j/k to select, and Enter for detail.\n";
+
+#[cfg(test)]
+mod default_path_tests {
+    use super::*;
+
+    #[test]
+    fn the_config_moves_to_the_suite_folder_without_losing_saved_preferences() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().as_os_str().to_owned();
+        let dirs = x_config::Dirs::with_env(&|k| (k == "HOME").then(|| home.clone())).unwrap();
+        let new = dir.path().join(".config/xcalibur/xtop.yaml");
+        let old = dir.path().join(".config/xtop/config.yaml");
+        assert_eq!(default_theme_config_in(&dirs), Some(new.clone()));
+        assert_eq!(
+            preferences_path(&new),
+            dir.path().join(".config/xcalibur/xtop.preferences.yaml")
+        );
+        // Only saved preferences in the old folder: still read from there.
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::write(preferences_path(&old), "theme: xtop\n").unwrap();
+        assert_eq!(default_theme_config_in(&dirs), Some(old));
+        // Once the suite's folder has a file, it wins.
+        std::fs::create_dir_all(new.parent().unwrap()).unwrap();
+        std::fs::write(&new, "").unwrap();
+        assert_eq!(default_theme_config_in(&dirs), Some(new));
+    }
+}

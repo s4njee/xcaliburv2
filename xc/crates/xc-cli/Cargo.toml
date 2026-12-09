@@ -23,6 +23,7 @@ experimental-bzip3 = ["xc-core/experimental-bzip3", "xct/experimental-bzip3"]
 tape = ["xct/tape"]
 
 [dependencies]
+x-config.workspace = true
 xc-core.workspace = true
 x-term.workspace = true
 xct.workspace = true

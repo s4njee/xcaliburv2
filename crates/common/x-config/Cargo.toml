@@ -1,0 +1,17 @@
+[package]
+name = "x-config"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/s4njee/xcaliburv2"
+description = "Where the xcalibur tools keep config, state and cache, and what their environment variables are called"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

@@ -257,18 +257,17 @@ pub enum Mode {
 
 impl Mode {
     /// Full screen when stderr is a terminal (`xd`, whose commands' output must stay readable:
-    /// live); `XDIS_DISPLAY=tui`, `live` or `lines` decides instead, and `XDIS_STATUS_INTERVAL`
+    /// live); `XCAL_XDIS_DISPLAY=tui`, `live` or `lines` decides instead, and `XCAL_XDIS_STATUS_INTERVAL`
     /// (seconds) sets how often a summary line is printed.
     pub fn from_env(quiet: bool) -> Mode {
-        let every = std::env::var("XDIS_STATUS_INTERVAL")
-            .ok()
+        let every = crate::cli::env_string("status_interval")
             .and_then(|s| s.parse::<f64>().ok())
             .filter(|s| s.is_finite() && *s > 0.0)
             .map_or(SUMMARY_EVERY, Duration::from_secs_f64);
-        match std::env::var("XDIS_DISPLAY").as_deref() {
-            Ok("tui") => Mode::Tui,
-            Ok("live") => Mode::Live,
-            Ok("lines") => Mode::Lines { every },
+        match crate::cli::env_string("display").as_deref() {
+            Some("tui") => Mode::Tui,
+            Some("live") => Mode::Live,
+            Some("lines") => Mode::Lines { every },
             _ if io::stderr().is_terminal() && !quiet => Mode::Tui,
             _ if io::stderr().is_terminal() => Mode::Live,
             _ if quiet => Mode::Off,

@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 # formatting; xdis and xs-rs were never rustfmt-clean, and reformatting them would conflict with
 # their open branches (docs/migration.md), so they are checked once those land.
 PROJECTS = {
-    # The suite's shared crates (crates/common): x-term, x-hosts, x-time. Every tool that uses one is checked
+    # The suite's shared crates (crates/common): x-config, x-hosts, x-term, x-time. Every tool that uses one is checked
     # when it changes, through the path dependencies below.
     "crates": {"run": None, "deny": True, "fmt": True, "apt": "base"},
     "xc": {"run": "-p xc-cli --bin xc", "deny": True, "fmt": True, "apt": "archive"},

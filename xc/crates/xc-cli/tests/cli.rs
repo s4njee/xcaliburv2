@@ -15394,7 +15394,7 @@ fn cat_writes_one_member_of_any_archive() {
         );
         assert!(!cat(name, &["src/sub"]).status.success(), "{name}");
     }
-    assert!(cache.join("xc/index").is_dir());
+    assert!(cache.join("xcalibur/xc/index").is_dir());
 
     // The seekable tar.zst is still an ordinary one for zstd and GNU tar.
     let info = String::from_utf8(ok(root, XC, &["info", "x.tar.zst"], None).stdout).unwrap();

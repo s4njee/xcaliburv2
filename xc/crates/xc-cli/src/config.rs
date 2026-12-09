@@ -205,7 +205,7 @@ pub enum Origin {
         path: PathBuf,
         line: usize,
     },
-    Env(&'static str),
+    Env(String),
     Flag(&'static str),
 }
 
@@ -213,7 +213,8 @@ impl std::fmt::Display for Origin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Default => f.write_str("default"),
-            Self::Tool(name) | Self::Env(name) | Self::Flag(name) => f.write_str(name),
+            Self::Tool(name) | Self::Flag(name) => f.write_str(name),
+            Self::Env(name) => f.write_str(name),
             Self::File { path, line } => write!(f, "{}:{line}", tilde(path)),
         }
     }
@@ -254,17 +255,27 @@ pub fn install(settings: Settings) {
     let _ = SETTINGS.set(settings);
 }
 
-/// Where the configuration file lives: `XC_CONFIG`, else
-/// `$XDG_CONFIG_HOME/xc/config.toml`, else `~/.config/xc/config.toml`.
+/// Where the configuration file lives: `XCAL_XC_CONFIG` or `XC_CONFIG`, else the suite's
+/// `~/.config/xcalibur/xc.toml` (plan.md §5.4), under `$XDG_CONFIG_HOME` when that is set. Until
+/// that file exists, an earlier `~/.config/xc/config.toml` is read instead; nothing is moved.
 pub fn path(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    if let Some(path) = env("XC_CONFIG") {
+    if let Some((_, path)) = var(env, "XC_CONFIG") {
         return Some(PathBuf::from(path));
     }
-    let base = env("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| env("HOME").map(|home| Path::new(&home).join(".config")))?;
-    Some(base.join("xc").join("config.toml"))
+    let home = x_config::config_home_in(&|name| env(name).map(Into::into))?;
+    Some(x_config::prefer_existing(&[
+        home.join(x_config::SUITE).join("xc.toml"),
+        home.join("xc").join("config.toml"),
+    ]))
+}
+
+/// The variable for xc's setting `name` (`XC_LEVEL_XZ`): the suite's `XCAL_XC_LEVEL_XZ` (plan.md
+/// §5.4), else `name` itself. Returns the name it was read from, and the value.
+fn var(env: &dyn Fn(&str) -> Option<String>, name: &str) -> Option<(String, String)> {
+    let suite = format!("XCAL_{name}");
+    [suite.as_str(), name]
+        .into_iter()
+        .find_map(|n| env(n).map(|value| (n.to_owned(), value)))
 }
 
 fn tilde(path: &Path) -> String {
@@ -305,7 +316,7 @@ impl Settings {
         let mut settings = Self::empty();
         settings.read_tools(env);
         settings.path = path(env);
-        settings.file = if no_config || env_flag(env("XC_NO_CONFIG")) {
+        settings.file = if no_config || env_flag(var(env, "XC_NO_CONFIG").map(|v| v.1)) {
             FileState::Ignored
         } else {
             match &settings.path {
@@ -318,7 +329,7 @@ impl Settings {
                     }
                     Err(error)
                         if error.kind() == std::io::ErrorKind::NotFound
-                            && env("XC_CONFIG").is_none() =>
+                            && var(env, "XC_CONFIG").is_none() =>
                     {
                         FileState::Missing
                     }
@@ -338,16 +349,16 @@ impl Settings {
             }
         };
         for (index, key) in KEYS.iter().enumerate() {
-            if let Some(text) = env(key.env) {
+            if let Some((name, text)) = var(env, key.env) {
                 let text = check(key, &text).map_err(|reason| {
                     invalid(
-                        format!("{} is not a valid {}: {reason}", key.env, key.about),
+                        format!("{name} is not a valid {}: {reason}", key.about),
                         None,
                     )
                 })?;
                 settings.values[index] = Some(Value {
                     text,
-                    origin: Origin::Env(key.env),
+                    origin: Origin::Env(name),
                 });
             }
         }
@@ -753,8 +764,14 @@ mod tests {
             row("level.zstd").origin,
             Origin::File { line: 3, .. }
         ));
-        assert_eq!(row("level.xz").origin, Origin::Env("XC_LEVEL_XZ"));
+        assert_eq!(row("level.xz").origin, Origin::Env("XC_LEVEL_XZ".into()));
         assert_eq!(row("color").origin, Origin::Default);
+        // The suite's name for it wins, and is the one named.
+        let settings = load(&[("XC_LEVEL_XZ", "2"), ("XCAL_XC_LEVEL_XZ", "3")], None).unwrap();
+        assert_eq!(settings.level(ArchiveFormat::Tar(Filter::Xz)), Some(3));
+        let rows = settings.rows();
+        let xz = rows.iter().find(|row| row.name == "level.xz").unwrap();
+        assert_eq!(xz.origin, Origin::Env("XCAL_XC_LEVEL_XZ".into()));
     }
 
     #[test]
@@ -846,13 +863,25 @@ mod tests {
     fn the_file_is_found_the_xdg_way() {
         let vars: HashMap<&str, &str> = [("HOME", "/home/a")].into();
         let env = |name: &str| vars.get(name).map(|v| (*v).to_owned());
-        assert_eq!(path(&env), Some("/home/a/.config/xc/config.toml".into()));
+        assert_eq!(path(&env), Some("/home/a/.config/xcalibur/xc.toml".into()));
         let vars: HashMap<&str, &str> = [("HOME", "/home/a"), ("XDG_CONFIG_HOME", "/cfg")].into();
         let env = |name: &str| vars.get(name).map(|v| (*v).to_owned());
-        assert_eq!(path(&env), Some("/cfg/xc/config.toml".into()));
+        assert_eq!(path(&env), Some("/cfg/xcalibur/xc.toml".into()));
         let vars: HashMap<&str, &str> = [("HOME", "/home/a"), ("XDG_CONFIG_HOME", "rel")].into();
         let env = |name: &str| vars.get(name).map(|v| (*v).to_owned());
-        assert_eq!(path(&env), Some("/home/a/.config/xc/config.toml".into()));
+        assert_eq!(path(&env), Some("/home/a/.config/xcalibur/xc.toml".into()));
+        // An earlier file is read until the suite's exists.
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().to_str().unwrap().to_owned();
+        let env = |name: &str| (name == "XDG_CONFIG_HOME").then(|| cfg.clone());
+        std::fs::create_dir_all(dir.path().join("xc")).unwrap();
+        std::fs::write(dir.path().join("xc/config.toml"), "").unwrap();
+        assert_eq!(path(&env), Some(dir.path().join("xc/config.toml")));
+        std::fs::create_dir_all(dir.path().join("xcalibur")).unwrap();
+        std::fs::write(dir.path().join("xcalibur/xc.toml"), "").unwrap();
+        assert_eq!(path(&env), Some(dir.path().join("xcalibur/xc.toml")));
+        let env = |name: &str| (name == "XCAL_XC_CONFIG").then(|| "/x.toml".to_owned());
+        assert_eq!(path(&env), Some("/x.toml".into()));
     }
 
     #[test]

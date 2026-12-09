@@ -13079,11 +13079,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "x-config"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
 name = "x-hosts"
 version = "0.1.0"
 dependencies = [
  "tempfile",
  "toml 1.2.3+spec-1.1.0",
+ "x-config",
 ]
 
 [[package]]
@@ -13207,6 +13215,7 @@ dependencies = [
  "tempfile",
  "toml 1.2.3+spec-1.1.0",
  "ureq",
+ "x-config",
  "x-term",
  "xattr",
  "xc-core",
@@ -13234,6 +13243,7 @@ dependencies = [
  "serde_json",
  "tar",
  "tempfile",
+ "x-config",
  "xattr",
  "xz2",
  "zstd 0.13.6",
@@ -13292,6 +13302,7 @@ dependencies = [
  "terminal_size",
  "thiserror 2.0.21",
  "toml 1.2.3+spec-1.1.0",
+ "x-config",
  "x-hosts",
  "x-time",
  "xdis-jobs",
@@ -13325,6 +13336,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "x-config",
  "xxhash-rust",
 ]
 
@@ -13545,9 +13557,11 @@ dependencies = [
  "serde_yaml_ng",
  "signal-hook 0.4.6",
  "sysinfo 0.37.2",
+ "tempfile",
  "unicode-segmentation",
  "unicode-width",
  "vt100",
+ "x-config",
 ]
 
 [[package]]

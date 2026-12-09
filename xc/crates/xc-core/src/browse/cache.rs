@@ -40,14 +40,12 @@ impl IndexCache {
         Self { dir: dir.into() }
     }
 
-    /// The usual place: `$XDG_CACHE_HOME/xc/index`, or
-    /// `~/.cache/xc/index`. None without either variable.
+    /// The usual place: the suite's `~/.cache/xcalibur/xc/index` (plan.md §5.4), under
+    /// `$XDG_CACHE_HOME` when that is set. None without either variable. An index left in the
+    /// earlier `~/.cache/xc/index` is not read: it is rebuilt here when needed.
     pub fn default_location() -> Option<PathBuf> {
-        let base = std::env::var_os("XDG_CACHE_HOME")
-            .filter(|dir| Path::new(dir).is_absolute())
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".cache")))?;
-        Some(base.join("xc").join("index"))
+        let base = x_config::cache_home_in(&x_config::process_env)?;
+        Some(base.join(x_config::SUITE).join("xc").join("index"))
     }
 
     /// The cache's directory.

@@ -264,8 +264,9 @@ outside UTF-8 locales.
 
 ### Configuration
 
-Defaults live in `~/.config/xc/config.toml`. Each setting can be overridden by its `XC_*`
-variable, and both by flags:
+Defaults live in `~/.config/xcalibur/xc.toml`, the suite's settings folder (an existing
+`~/.config/xc/config.toml` is read until that file exists). Each setting can be overridden by its
+`XCAL_XC_*` variable (or the older `XC_*` name), and both by flags:
 
 ```toml
 [create]

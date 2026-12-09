@@ -17,6 +17,7 @@ rar-create = ["libarchive"]
 experimental-bzip3 = ["dep:pkg-config"]
 
 [dependencies]
+x-config.workspace = true
 anyhow.workspace = true
 bzip2.workspace = true
 cap-std.workspace = true

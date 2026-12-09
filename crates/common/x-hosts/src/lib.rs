@@ -35,14 +35,10 @@ pub const ENV: &str = "XCAL_HOSTS";
 
 /// `$XCAL_HOSTS`, else `$XDG_CONFIG_HOME/xcalibur/hosts.toml` (`~/.config/xcalibur/hosts.toml`).
 pub fn default_path() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os(ENV).filter(|p| !p.is_empty()) {
+    if let Some(path) = x_config::var("", "hosts", &[]) {
         return Some(PathBuf::from(path));
     }
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("xcalibur/hosts.toml"))
+    Some(x_config::Dirs::new()?.config().join("hosts.toml"))
 }
 
 /// One machine.

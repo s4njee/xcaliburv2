@@ -123,7 +123,7 @@ presets:
 
 Graph symbols are independently configurable as `braille`, `block`, or `tty`; `--ascii` remains a global override. Settings scroll to keep the selected option visible.
 
-Press `w` inside settings to save theme, interval, columns, view options, named layouts, and layout. Saves are atomic and leave the source theme YAML/comments intact. The default saved file is `~/.config/xtop/preferences.yaml` (or `$XDG_CONFIG_HOME/xtop/preferences.yaml`). With `--config PATH`, a `config.yaml` uses a sibling `preferences.yaml`; other filenames use `<stem>.preferences.yaml`. Startup precedence is defaults → main YAML → saved preferences → explicit CLI flags. Failed saves appear in the footer and leave the app usable. Preferences are only written on `w`; pause, scope, tree expansion, the search query, resource selection and process selection are session state.
+Press `w` inside settings to save theme, interval, columns, view options, named layouts, and layout. Saves are atomic and leave the source theme YAML/comments intact. The default saved file is `~/.config/xcalibur/xtop.preferences.yaml` (under `$XDG_CONFIG_HOME` when set), or `~/.config/xtop/preferences.yaml` while xtop's earlier folder is the only one in use. With `--config PATH`, a `config.yaml` uses a sibling `preferences.yaml`; other filenames use `<stem>.preferences.yaml`. Startup precedence is defaults → main YAML → saved preferences → explicit CLI flags. Failed saves appear in the footer and leave the app usable. Preferences are only written on `w`; pause, scope, tree expansion, the search query, resource selection and process selection are session state.
 
 ## Themes
 
@@ -137,7 +137,7 @@ cargo run --locked -- --list-themes
 cargo run --locked -- --config themes/config.example.yaml
 ```
 
-Save your theme preference and custom tokens in `~/.config/xtop/config.yaml` (or `$XDG_CONFIG_HOME/xtop/config.yaml`). `--config PATH` uses an explicit file; `--theme NAME` overrides its startup preference. For example:
+Save your theme preference and custom tokens in `~/.config/xcalibur/xtop.yaml` (under `$XDG_CONFIG_HOME` when set). An existing `~/.config/xtop/config.yaml` keeps being read until the new file exists. `--config PATH` uses an explicit file; `--theme NAME` overrides its startup preference. For example:
 
 ```yaml
 theme: personal

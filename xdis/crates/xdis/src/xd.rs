@@ -401,7 +401,7 @@ fn run(xa: XdArgs) -> anyhow::Result<u8> {
         print!("{HELP}");
         return Ok(exit::OK);
     }
-    let config = Config::load(std::env::var_os("XDIS_CONFIG").as_deref().map(Path::new))?;
+    let config = Config::load(crate::cli::env_var("config").as_deref().map(Path::new))?;
     // Before fd or any worker starts, so that everything xd runs here inherits it.
     if let Some(n) = config.coordinator.cores {
         crate::cpus::limit_to_cores(n as usize)?;
@@ -454,10 +454,10 @@ fn run(xa: XdArgs) -> anyhow::Result<u8> {
         env,
         apply_deletes: xa.apply_deletes,
     };
-    let db = std::env::var_os("XDIS_DB")
+    let db = crate::cli::env_var("db")
         .map(PathBuf::from)
         .or_else(Ledger::default_path)
-        .context("cannot find the ledger: set XDG_STATE_HOME or HOME, or XDIS_DB")?;
+        .context("cannot find the ledger: set XDG_STATE_HOME or HOME, or XCAL_XDIS_DB")?;
     let mut workers = crate::cli::worker_specs(&config, &[], None)?;
     split(&mut workers, xa.threads, xa.hosts.as_deref())?;
     let opts = comics::Options {

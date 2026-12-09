@@ -19,9 +19,7 @@ use crate::{Host, Hosts};
 
 /// The ssh client: `$XCAL_SSH` (tests use a stand-in), otherwise `ssh` from `PATH`.
 pub fn program() -> PathBuf {
-    std::env::var_os("XCAL_SSH")
-        .filter(|p| !p.is_empty())
-        .map_or_else(|| "ssh".into(), PathBuf::from)
+    x_config::var("", "ssh", &[]).map_or_else(|| "ssh".into(), PathBuf::from)
 }
 
 /// Quotes `s` as one word for a POSIX shell.

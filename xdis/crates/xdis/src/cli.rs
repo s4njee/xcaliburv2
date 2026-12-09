@@ -38,13 +38,13 @@ struct UsageError(String);
     about = "Distributed, resumable batch runs over several machines"
 )]
 pub struct Cli {
-    /// Config file [default: $XDG_CONFIG_HOME/xdis/xdis.toml, or built-in local-only settings]
-    #[arg(long, global = true, env = "XDIS_CONFIG", value_name = "FILE")]
+    /// Config file (also XDIS_CONFIG) [default: ~/.config/xcalibur/xdis.toml, or ~/.config/xdis/xdis.toml while only that exists, or built-in local-only settings]
+    #[arg(long, global = true, env = "XCAL_XDIS_CONFIG", value_name = "FILE")]
     config: Option<PathBuf>,
-    /// Ledger database [default: $XDG_STATE_HOME/xdis/xdis.db]
-    #[arg(long, global = true, env = "XDIS_DB", value_name = "FILE")]
+    /// Ledger database (also XDIS_DB) [default: ~/.local/state/xcalibur/xdis/xdis.db, or ~/.local/state/xdis/xdis.db while only that exists]
+    #[arg(long, global = true, env = "XCAL_XDIS_DB", value_name = "FILE")]
     db: Option<PathBuf>,
-    /// Debug detail in the run log (~/.local/state/xdis/logs/RUN.log)
+    /// Debug detail in the run log (logs/RUN.log beside the ledger)
     #[arg(short, long, global = true)]
     verbose: bool,
     #[command(subcommand)]
@@ -299,6 +299,18 @@ pub fn main() -> ExitCode {
     }
 }
 
+/// xdis's setting `name` from the environment: `XCAL_XDIS_<NAME>` (plan.md §5.4), else the older
+/// `XDIS_<NAME>`.
+pub fn env_var(name: &str) -> Option<std::ffi::OsString> {
+    let older = format!("XDIS_{}", name.to_ascii_uppercase());
+    x_config::var("xdis", name, &[&older])
+}
+
+/// [`env_var`] as text.
+pub fn env_string(name: &str) -> Option<String> {
+    env_var(name).and_then(|v| v.into_string().ok())
+}
+
 fn run(cli: Cli) -> anyhow::Result<u8> {
     if let Command::Worker(w) = &cli.command {
         let slots = w
@@ -312,8 +324,8 @@ fn run(cli: Cli) -> anyhow::Result<u8> {
             tools: w.tools.clone(),
         });
     }
-    let config = Config::load(cli.config.as_deref())?;
-    let db = match cli.db {
+    let config = Config::load(cli.config.or_else(|| env_var("config").map(PathBuf::from)).as_deref())?;
+    let db = match cli.db.or_else(|| env_var("db").map(PathBuf::from)) {
         Some(db) => db,
         None => Ledger::default_path()
             .context("cannot find the ledger: set XDG_STATE_HOME or HOME, or pass --db")?,

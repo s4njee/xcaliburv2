@@ -77,15 +77,17 @@ pub struct Ledger {
 }
 
 impl Ledger {
-    /// `$XDG_STATE_HOME/xdis/xdis.db`, or `~/.local/state/xdis/xdis.db`; or `xdo/xdo.db` there,
-    /// its name before the project was called xdis, when only that one exists.
+    /// The suite's `~/.local/state/xcalibur/xdis/xdis.db` (plan.md §5.4). Until that exists, a
+    /// ledger where xdis kept it before is used: `~/.local/state/xdis/xdis.db`, or `xdo/xdo.db`
+    /// from before the project was called xdis. Nothing is moved: a run in progress keeps its
+    /// ledger, and so does every later run, until the owner moves the folder.
     pub fn default_path() -> Option<PathBuf> {
-        let state = std::env::var_os("XDG_STATE_HOME")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
-        let (new, old) = (state.join("xdis/xdis.db"), state.join("xdo/xdo.db"));
-        Some(if !new.exists() && old.exists() { old } else { new })
+        let dirs = x_config::Dirs::new()?;
+        Some(x_config::prefer_existing(&[
+            dirs.state("xdis").join("xdis.db"),
+            dirs.state_home.join("xdis/xdis.db"),
+            dirs.state_home.join("xdo/xdo.db"),
+        ]))
     }
 
     /// Opens (creating it and its directory if needed) and migrates the ledger at `path`.

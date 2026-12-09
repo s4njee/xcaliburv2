@@ -39,11 +39,10 @@ pub struct WorkerArgs {
     pub tools: Vec<String>,
 }
 
-/// How often the worker checks whether its fingerprint changed (E8.5): `$XDIS_FINGERPRINT_INTERVAL`
+/// How often the worker checks whether its fingerprint changed (E8.5): `$XCAL_XDIS_FINGERPRINT_INTERVAL`
 /// seconds, or 10 minutes.
 fn fingerprint_interval() -> Duration {
-    let secs = std::env::var("XDIS_FINGERPRINT_INTERVAL")
-        .ok()
+    let secs = crate::cli::env_string("fingerprint_interval")
         .and_then(|v| v.parse::<f64>().ok())
         .filter(|s| *s > 0.0)
         .unwrap_or(600.0);

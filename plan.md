@@ -515,6 +515,26 @@ all know them.*
 **XC-CONFIG — `x-config`.** S
 *As a user, I want config, state and cache paths to follow XDG, so that the suite is tidy.*
 - AC: implements §5.4 paths and the `XCAL_<TOOL>_<SETTING>` environment convention.
+- Done: `crates/common/x-config` resolves the XDG folders (an unset, empty or relative `XDG_*`
+  falls back to `$HOME`, as the spec says) and names the suite's places: `~/.config/xcalibur/`
+  with `<tool>.toml` and `hosts.toml`, `~/.local/state/xcalibur/<tool>/`,
+  `~/.cache/xcalibur/<tool>/`. `var_name` and `var` read `XCAL_<TOOL>_<SETTING>` first and a
+  tool's older names after it; suite-wide settings are `XCAL_<SETTING>` (`XCAL_COLORS`,
+  `XCAL_HOSTS`, `XCAL_SSH`).
+- Done: nothing is moved. A file that had another home is found with `prefer_existing`: the old
+  one is read while it is the only one, the new place once anything is there or nothing was.
+  So xdis's ledger stays where a running job has it open, until the owner moves the folder.
+- Done: on it: x-hosts (`hosts.toml`, `XCAL_HOSTS`, `XCAL_SSH`); xdis (`xdis.toml`, the ledger
+  and its state folder, `XCAL_XDIS_CONFIG`, `_DB`, `_SSH`, `_SOURCE_DIR`, `_DEPLOY`, `_DISPLAY`,
+  `_STATUS_INTERVAL`, `_FINGERPRINT_INTERVAL`, each with its `XDIS_` name still read); xtop
+  (`xtop.yaml`, and `xtop.preferences.yaml` beside it; the old folder stays in use while it holds
+  either file); xc (`xc.toml`, every `XCAL_XC_*` setting before its `XC_*` name, which `xc config`
+  reports by the name it was read from; the archive index cache moved to
+  `~/.cache/xcalibur/xc/index` and the old one is simply rebuilt).
+- Left: xs-rs keeps `~/.cache/xs-rs/` (its destination records are read on other hosts by older
+  builds) and its `XS_*` names; xv keeps its per-OS folder, which holds pairing identities; the
+  desktop apps (xxplorer, xxtract) keep theirs until BLACKBIRD. Test hooks (`XDIS_TEST_*`,
+  `XC_BLESS`) are not settings and keep their names.
 
 **BLACKBIRD — the shared GUI kit.** L
 *As a user, I want xxplorer, xxtract, xxbackup and xxdu to share one theme and one widget set, so
@@ -873,7 +893,7 @@ xv pairing (exists) ─► XSEND-1
 
 | Milestone | Contents | Exit criteria |
 |---|---|---|
-| **X0 — Foundation** ← current | MONO-1..6, MONO-8, MONO-10, MONO-11 (done); MONO-12, MONO-13, XC-CONFIG | `cargo build` at the root builds every Rust tool; xs-rs is in the tree; no `fetch-xc.sh` remains. |
+| **X0 — Foundation** ← current | MONO-1..6, MONO-8, MONO-10, MONO-11, XC-CONFIG (done); MONO-12, MONO-13 | `cargo build` at the root builds every Rust tool; xs-rs is in the tree; no `fetch-xc.sh` remains. |
 | X1 — Contract and first new tools | XC-TERM, XC-TIME, XC-HOSTS, XT-1..9, XDU-1..3, CONTRACT-2 | `xt` and `xdu` released; xs and xc on `x-term`. |
 | X2 — xs grows | XS-LIB, XS-GET, XS-DD | `xs https://…` and `xs --write-devices` released; xdis uses the library. |
 | X3 — xq | XQ-1..8 | Local queue in daily use; jobs dispatched to a second machine. |

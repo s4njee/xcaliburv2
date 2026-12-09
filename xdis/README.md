@@ -114,7 +114,7 @@ The machines are listed in one config file. Two machines or ten, it works the sa
 `[[worker]]` block.
 
 ```toml
-# ~/.config/xdis/xdis.toml
+# ~/.config/xcalibur/xdis.toml (an existing ~/.config/xdis/xdis.toml is read until this exists)
 [coordinator]
 xs_rs_path = "~/.local/bin/xs-rs"
 cores = 8                 # keep xdis to 8 physical cores here; the rest stays free for you
@@ -202,7 +202,8 @@ packing and transfers move too. Running encodes are not stopped when slots shrin
 lasts for this invocation, and is given again to a worker that reconnects. Ctrl-C still drains.
 
 On a pipe or under systemd, it prints one summary line every 10 s instead. Every run also writes a
-timestamped log to `~/.local/state/xdis/logs/`.
+timestamped log to `logs/` beside the ledger (`~/.local/state/xcalibur/xdis/logs/`, or
+`~/.local/state/xdis/logs/` while the ledger is still there).
 
 ## Quick start
 

@@ -22,10 +22,10 @@ use xdis_jobs::process::{self, ToolError};
 use xdis_jobs::CancelToken;
 use xdis_transport::{Outcome, XsRsTransport};
 
-/// The ssh client: `$XDIS_SSH` (tests use a stand-in), otherwise the suite's (`$XCAL_SSH`, or
+/// The ssh client: `$XCAL_XDIS_SSH` (tests use a stand-in), otherwise the suite's (`$XCAL_SSH`, or
 /// `ssh` from `PATH`).
 pub fn ssh_program() -> PathBuf {
-    std::env::var_os("XDIS_SSH")
+    crate::cli::env_var("ssh")
         .map(PathBuf::from)
         .unwrap_or_else(x_hosts::ssh::program)
 }
@@ -102,7 +102,7 @@ pub struct Deployed {
 pub struct DeploySource {
     /// The executable to copy to workers like this host.
     pub exe: PathBuf,
-    /// The source tree for other macOS workers: `$XDIS_SOURCE_DIR`, or the tree this build came
+    /// The source tree for other macOS workers: `$XCAL_XDIS_SOURCE_DIR`, or the tree this build came
     /// from if it is still there.
     pub source_dir: Option<PathBuf>,
     /// Copies and build trees are prepared here.
@@ -111,7 +111,7 @@ pub struct DeploySource {
 
 impl DeploySource {
     pub fn from_env(cache: PathBuf) -> io::Result<DeploySource> {
-        let source_dir = std::env::var_os("XDIS_SOURCE_DIR")
+        let source_dir = crate::cli::env_var("source_dir")
             .map(PathBuf::from)
             .or_else(|| {
                 Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -173,7 +173,7 @@ pub fn deploy(
     };
     let abs = abs.to_string();
     let present: Vec<&str> = lines.collect();
-    let force_source = std::env::var("XDIS_DEPLOY").is_ok_and(|v| v == "source");
+    let force_source = crate::cli::env_string("deploy").is_some_and(|v| v == "source");
     let bin = format!("{abs}/bin");
     if uname == local_uname() && !force_source {
         let (_, hash) =
@@ -221,7 +221,7 @@ pub fn deploy(
     }
     let Some(source_dir) = &from.source_dir else {
         return Err(format!(
-            "{} runs {uname}, which needs xdis built there from source: set XDIS_SOURCE_DIR to the xdis \
+            "{} runs {uname}, which needs xdis built there from source: set XCAL_XDIS_SOURCE_DIR to the xdis \
              source tree",
             ssh.host
         ));

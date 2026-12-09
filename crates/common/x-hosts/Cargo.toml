@@ -8,6 +8,7 @@ repository = "https://github.com/s4njee/xcaliburv2"
 description = "The xcalibur suite's machines: hosts.toml, host selectors and shared ssh connections"
 
 [dependencies]
+x-config.workspace = true
 toml = { workspace = true, features = ["default"] }
 
 [dev-dependencies]

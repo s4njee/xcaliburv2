@@ -252,7 +252,8 @@ Each file is keyed by the archive's canonical path, size, modification time,
 device and inode. A cached index is used only while all of them match;
 otherwise the archive is read again and the cache file replaced. A damaged
 cache file is ignored. `IndexCache::default_location()` is
-`$XDG_CACHE_HOME/xc/index` or `~/.cache/xc/index`. Nothing removes old
+`$XDG_CACHE_HOME/xcalibur/xc/index` or `~/.cache/xcalibur/xc/index` (before the suite's
+layout it was `~/.cache/xc/index`, which can be deleted). Nothing removes old
 entries, so clear the directory now and then.
 
 The 1,000,000-entry index above loads from the cache in about 30 ms in a
