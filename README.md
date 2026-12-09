@@ -148,7 +148,8 @@ without decompressing the rest. [More →](xc/)
 GPUI on Wayland, with Dolphin's trash, thumbnail cache, tags and service menus, so switching back
 and forth costs nothing. File operations survive cancellation, crashes and power loss without
 leaving half-written files under their real names, and 100,000-entry folders scroll at frame rate.
-[More →](xxplorer/)
+It and xxtract share one set of themes, Blackbird and mkit, each dark and light:
+[see them](docs/themes.md). [More →](xxplorer/)
 
 ### xv: remote desktop from the terminal
 
@@ -183,7 +184,7 @@ xcalibur/
 ├── crates/common/x-term  the suite's terminal look: colours, live rows, NDJSON events, exit codes
 ├── crates/common/x-time  the suite's times: durations, clock times, dates, `every`, ETAs
 ├── crates/gui/blackbird  the GUI kit: Blackbird and mkit themes, dark and light; decorations, widgets
-├── docs/        suite docs (migration.md: what is left in the old repositories)
+├── docs/        suite docs (migration.md: what is left in the old repositories; themes.md)
 ├── plan.md      the suite plan: epics, user stories, milestones
 ├── xs/          xs: C++ engine (legacy), docs, benchmarks
 │   └── rs/      xs-rs, the maintained Rust engine (xs-wire, xs-rs, xs-helper, xs-blast)

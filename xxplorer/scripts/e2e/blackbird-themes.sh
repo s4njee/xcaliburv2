@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
 # The suite's five themes (BLACKBIRD, 2026-12-09) in xxplorer and xxtract, on a private
 # headless labwc and private bus: Blackbird dark and light, mkit dark (Dark), Metal Light
-# (Light) and high contrast. For each it opens the app with the theme picked by its variable,
-# checks the window's background is the theme's, and captures it (OUT_DIR/<app>-<theme>.png).
+# (Light) and high contrast. For each it opens the apps with the theme picked by their
+# variables, checks xxplorer's listing is the theme's background, and captures:
+#   OUT_DIR/xxplorer-<theme>.png  a folder, on a 1280x360 screen: the sidebar shows Places and
+#                                  Recent but not Devices, which come from the machine's mounts
+#   OUT_DIR/xxtract-<theme>.png   a sample archive open
+#   OUT_DIR/xxtract-gallery-<theme>.png  the component gallery (`xxtract --gallery`)
+# docs/themes.md shows them.
 # Needs labwc, grim, magick and target/debug/{xxplorer,xxtract,spike-set-scale}.
 #   scripts/e2e/blackbird-themes.sh OUT_DIR
 set -euo pipefail
@@ -30,22 +35,26 @@ if [[ "${1:-}" == --nested ]]; then
         awk -v a="$1" -v b="$2" -v t="$3" 'BEGIN { split(a, x, ","); split(b, y, ",");
             for (i = 1; i <= 3; i++) { d = x[i] - y[i]; if (d < 0) d = -d; if (d > t) exit 1 } }'
     }
-    "$bin/spike-set-scale" 1 1280 800 >/dev/null
     for entry in "${themes[@]}"; do
         read -r theme bg <<<"$entry"
+        "$bin/spike-set-scale" 1 1280 360 >/dev/null
         XXPLORER_THEME=$theme "$bin/xxplorer" "$H" >"$W/xxplorer-$theme.log" 2>&1 &
         app=$!
         sleep 3
         grim "$out/xxplorer-$theme.png"
         kill "$app"; wait "$app" 2>/dev/null || :
-        near "$(px "$out/xxplorer-$theme.png" 900 600)" "$bg" 3 ||
-            fail "xxplorer $theme: the listing is $bg ($(px "$out/xxplorer-$theme.png" 900 600))"
+        near "$(px "$out/xxplorer-$theme.png" 900 250)" "$bg" 3 ||
+            fail "xxplorer $theme: the listing is $bg ($(px "$out/xxplorer-$theme.png" 900 250))"
         pass "xxplorer $theme"
-        XCAL_XXTRACT_THEME=$theme "$bin/xxtract" >"$W/xxtract-$theme.log" 2>&1 &
-        app=$!
-        sleep 3
-        grim "$out/xxtract-$theme.png"
-        kill "$app"; wait "$app" 2>/dev/null || :
+        "$bin/spike-set-scale" 1 1280 800 >/dev/null
+        for run in "xxtract $H/photos.zip" "xxtract-gallery --gallery"; do
+            read -r name arg <<<"$run"
+            XCAL_XXTRACT_THEME=$theme "$bin/xxtract" "$arg" >"$W/$name-$theme.log" 2>&1 &
+            app=$!
+            sleep 3
+            grim "$out/$name-$theme.png"
+            kill "$app"; wait "$app" 2>/dev/null || :
+        done
         pass "xxtract $theme (captured)"
     done
     echo 0 > "$W/result"
@@ -55,9 +64,20 @@ out=$(mkdir -p "$1" && cd "$1" && pwd)
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
 H="$W/home"
-mkdir -p "$H/Documents" "$H/Projects" "$W/config" "$W/runtime" "$W/xdg/"{cache,state,data,config}
+mkdir -p "$H/Documents" "$H/Music" "$H/Pictures" "$H/Projects" "$W/config" "$W/runtime" "$W/xdg/"{cache,state,data,config}
 chmod 700 "$W/runtime"
 echo notes > "$H/notes.txt"
+printf '# Plan\n' > "$H/plan.md"
+magick -size 640x480 gradient:steelblue-orange "$H/photo.png"
+python3 -I - "$H/photos.zip" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
+    for i, name in enumerate(["beach.jpg", "city.jpg", "forest.jpg", "harbour.jpg"]):
+        z.writestr(name, bytes(range(256)) * (400 * (i + 1)))
+    z.writestr("README.txt", "Holiday photos\n" * 40)
+    z.writestr("notes/list.md", "- pack\n" * 30)
+    z.writestr("notes/route.txt", "north\n" * 30)
+PY
 cat > "$W/config/rc.xml" <<'XML'
 <?xml version="1.0"?>
 <labwc_config>
@@ -74,7 +94,7 @@ export XDG_RUNTIME_DIR="$W/runtime" XDG_CACHE_HOME="$W/xdg/cache" XDG_STATE_HOME
 unset WAYLAND_DISPLAY DISPLAY XXPLORER_FILEMANAGER1 XXPLORER_MULTI_INSTANCE XXPLORER_THEME \
     XCAL_XXTRACT_THEME XXTRACT_THEME
 printf -v startup '%q --nested %q' "$0" "$out"
-timeout 120s dbus-run-session --config-file="$root/scripts/e2e/session.conf" -- \
+timeout 240s dbus-run-session --config-file="$root/scripts/e2e/session.conf" -- \
     labwc -C "$W/config" -S "$startup" >"$W/labwc.log" 2>&1 || :
 cat "$W/report" 2>/dev/null || :
 [[ "$(cat "$W/result" 2>/dev/null)" == 0 ]] || { echo "FAIL (labwc log: $(tail -3 "$W/labwc.log"))" >&2; exit 1; }
