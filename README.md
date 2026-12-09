@@ -12,7 +12,8 @@ A coreutils-style suite of small programs that share one set of engines:
 parallel sync, archives, distributed batch runs, remote desktop, monitoring, and the desktop apps built on them.
 
 [![Platform](https://img.shields.io/badge/platform-Linux%20%C2%B7%20macOS-555?style=flat-square&logo=linux&logoColor=white)](#building)
-[![Rust](https://img.shields.io/badge/Rust-2024%20edition-b7410e?style=flat-square&logo=rust&logoColor=white)](plan.md#33-target-layout)
+[![CI](https://img.shields.io/github/actions/workflow/status/s4njee/xcaliburv2/ci.yml?branch=main&style=flat-square&logo=github&label=CI)](https://github.com/s4njee/xcaliburv2/actions/workflows/ci.yml)
+[![Rust](https://img.shields.io/badge/Rust-1.100%20%C2%B7%202024%20edition-b7410e?style=flat-square&logo=rust&logoColor=white)](rust-toolchain.toml)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20%20(xs%20legacy)-00599C?style=flat-square&logo=cplusplus&logoColor=white)](xs/)
 [![GUI](https://img.shields.io/badge/GUI-GPUI%20%C2%B7%20Wayland-DC143C?style=flat-square)](xxplorer/)
 [![Tools](https://img.shields.io/badge/tools-9%20today%20%C2%B7%2010%20planned-DC143C?style=flat-square)](#the-suite)
@@ -174,12 +175,15 @@ These rules make separate binaries feel like one suite. The full contract is in
 
 ```
 xcalibur/
+├── Cargo.toml   one workspace for every Rust crate; one Cargo.lock
+├── rust-toolchain.toml  Rust 1.100.1
 ├── assets/      suite logo
+├── docs/        suite docs (migration.md: what is left in the old repositories)
 ├── plan.md      the suite plan: epics, user stories, milestones
-├── xs/         xs: C++ engine (legacy), docs, benchmarks
+├── xs/          xs: C++ engine (legacy), docs, benchmarks
 │   └── rs/      xs-rs, the maintained Rust engine (xs-wire, xs-rs, xs-helper, xs-blast)
 ├── xc/          xc, xct and the xc-core archive engine
-├── xdis/       xdis, xd and the xdis-* crates
+├── xdis/        xdis, xd and the xdis-* crates
 ├── xv/          xv
 ├── xtop/        xtop
 ├── xxplorer/    xxplorer and its headless xx-* engine crates
@@ -187,42 +191,54 @@ xcalibur/
 └── xxbackup/    xxbackup plan and design
 ```
 
-Each project folder was imported on 2026-12-09 as a snapshot of its working tree, and each still
-builds on its own. The first milestone moves them into one Cargo workspace, layered as
-`crates/engine`, `crates/common`, `crates/cli` and `crates/gui` ([plan.md §3.3](plan.md#33-target-layout)).
+Each project folder was imported on 2026-12-09 as a snapshot of its working tree. They now share
+one Cargo workspace; a later milestone layers the crates as `crates/engine`, `crates/common`,
+`crates/cli` and `crates/gui` ([plan.md §3.3](plan.md#33-target-layout)). Benchmark results and
+the built xs site live on the [`bench-data`](https://github.com/s4njee/xcaliburv2/tree/bench-data) branch.
 Earlier history is in the original repositories: [xsyncv4](https://github.com/s4njee/xsyncv4),
 [xc](https://github.com/s4njee/xc), [xdis](https://github.com/s4njee/xdis) and
 [xv](https://github.com/s4njee/xv).
 
 ## Building
 
-Until the workspace is unified, build each project in its folder. Linux x86-64 is the reference
+One Cargo workspace builds every Rust tool. The toolchain is pinned to Rust 1.100.1 in
+`rust-toolchain.toml`, which rustup installs on first use. Linux x86-64 is the reference
 platform; xs, xdis, xv and xtop also build on macOS.
 
 ```bash
-cd xc && cargo build --release --locked              # xc, xct
-cd xdo && cargo build --release                      # xdis, xd
-cd xv && cargo build --release                       # xv
-cd xtop && cargo build --release --locked            # xtop
-cd xs/rs && cargo build --release --locked      # xs-rs (Rust)
-cd xsyncv4 && cmake --preset release-static && cmake --build build-release   # xs (C++, legacy)
+cargo build --release --locked            # every tool in the default set
+cargo test --locked                       # and their tests
 ```
 
-The desktop apps need the pinned GPUI and mkit sources first, plus the usual Wayland, Vulkan,
-xkbcommon and fontconfig development packages:
+Each project folder has a `justfile` that passes `-p` for that project's crates, so inside a
+folder `just build`, `just test`, `just check` (fmt and clippy) and `just run` touch only that project:
 
 ```bash
-cd xxplorer && ./scripts/fetch-mkit.sh && ./scripts/patch-gpui.sh && cargo run -p xxplorer
-cd xxtract && ./scripts/fetch-mkit.sh && ./scripts/fetch-xc.sh && cargo run -p xxtract
+cd xc && just build                       # xc, xct
+cd xs && just test                        # xs-rs and its crates
 ```
 
-Each project's README lists its exact requirements.
+A few crates sit outside the default set and are built with `-p`:
+
+- `xs-helper` (it pulls in iroh) and the throwaway prototypes.
+- `xv` and `xv-server`: Streetlight and GPUI ask for conflicting async backends of `ashpd`.
+
+The desktop apps also need the usual Wayland, Vulkan, xkbcommon and fontconfig development
+packages; the [CI workflow](.github/workflows/ci.yml) lists every system package per project.
+mkit comes from a pinned git revision, and xxplorer's patched GPUI crate is committed under
+`xxplorer/vendor/`, so there is nothing to fetch first.
+
+The C++ xs (legacy) still builds with CMake:
+
+```bash
+cd xs && cmake --preset release-static && cmake --build build-release
+```
 
 ## Roadmap
 
 | Milestone | What lands |
 |---|---|
-| **X0 — Foundation** (current) | The Rust xs joins the tree (done); one Cargo workspace; sibling fetch scripts retired; one license; `xdo/` → `xdis/`, `xsyncv4/` → `xs/`. |
+| **X0 — Foundation** (current) | Done: the Rust xs in the tree, one Cargo workspace on Rust 1.100, one CI, one license, `xdo/` → `xdis/` and `xsyncv4/` → `xs/`. Left: xv back in the workspace build (MONO-12) and mkit's serde_json pin (MONO-13). |
 | **X1 — Contract and first new tools** | Shared progress, events, exit codes, hosts and time parsing; **`xt`** and **`xdu`** released. |
 | **X2 — xs grows** | xs as a library; **downloads** and **device images** built into xs. |
 | **X3 — xq** | A reboot-proof job queue, then dispatch to other machines. |

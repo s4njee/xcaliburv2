@@ -93,12 +93,19 @@ A name that collides with a binary installed by default on a major distribution 
 ### 3.1 Today (2026-12-09)
 
 Each project was imported as a **snapshot of its working tree**, uncommitted work included, one
-commit per project. Every project folder is still its own build: its own Cargo workspace (or CMake
-project for the C++ `xs`), its own `rust-toolchain.toml` and `target/`.
+commit per project. Since E0, every Rust crate is a member of **one Cargo workspace** at the root,
+with one `Cargo.lock`, one `target/` and one toolchain (Rust 1.100.1, `rust-toolchain.toml`). The
+C++ `xs` is still a CMake project in `xs/`.
 
 ```
 xcalibur/
+  Cargo.toml   the workspace: members, [workspace.dependencies], profiles, [patch]
+  Cargo.lock
+  rust-toolchain.toml
+  deny.toml    cargo-deny: licenses, advisories, sources
+  .github/     CI (ci.yml) and xs's C++ workflows (xs-*.yml)
   assets/      suite logo
+  docs/        migration.md (MONO-9)
   plan.md      this file
   README.md
   xs/          xs: C++ engine (deprecated), docs, benchmarks and site
@@ -271,19 +278,34 @@ missing from it.*
   (`the_log_reads_as_rsyncs_in_every_direction`, `a_write_error_on_the_receiving_host_ends_the_copy`),
   each of which passes when run alone. MONO-11 tracks it.
 
-**MONO-10 — A version stamp that survives the move.** S
+**MONO-10 — A version stamp that survives the move.** S · **done 2026-12-09**
 *As a user, I want `xs-rs --version` to name the xs source it was built from, so that xdis's
 cross-host version check means the same thing inside and outside the monorepo.*
 - AC: the stamp is the latest commit that touched `xs/rs/` (`git log -1 --format=%h -- .`),
   plus `-dirty` when that folder has uncommitted changes.
 - AC: xdis compares the protocol version and this stamp, and documents both.
+- Done: `xs/rs/xs-rs/build.rs` stamps `git log -1 -- xs/rs` (`XS_RS_GIT_HASH` still overrides it);
+  `xdis/docs/hosts.md` says what the check compares and that an xsyncv4 build stamps differently.
 
-**MONO-11 — Deflake the xs-rs tests.** S
+**MONO-11 — Deflake the xs-rs tests.** S · **done 2026-12-09**
 *As a user, I want the xs-rs suite to pass every time, so that CI failures mean real bugs.*
 - AC: 20 consecutive full runs pass on the owner's machine with default test parallelism.
 - AC: tests that need exclusive resources (ports, timing, fixed paths) say so and are serialized.
+- Done: 20 consecutive release-mode runs of the whole suite passed, under competing build load,
+  and left no fixtures in `/tmp`. The causes were:
+  - A `--direct` push printed the sender's own "Connection reset by peer" after the receiver's
+    error. The sender now holds a reset or broken data stream, as it already held a stopped control
+    writer, and prints it only if the receiver says nothing (`transfer/sender.rs`).
+  - The log-file test failed whenever it crossed a second boundary, because writing a file moved
+    the destination folder's mtime. The test now restores that mtime.
+  - The I/O-error test leaked a mode-0 `locked` directory, copied to the destination, on every run
+    (506 left in `/tmp`). A drop guard now restores the permissions and removes the fixture, even
+    when an assertion fails.
+- Also found: run on a ZFS `TMPDIR` (non-UTF-8 names refused) or with the fixtures and a full
+  build in one tmpfs, the suites fail for reasons that are not bugs. Keep `TMPDIR` on a tmpfs
+  with room to spare.
 
-**MONO-2 — One Cargo workspace.** L
+**MONO-2 — One Cargo workspace.** L · **done 2026-12-09**
 *As a user, I want `cargo build` at the root to build every tool, so that dependencies are compiled
 once and versions cannot drift between projects.*
 - AC: the root `Cargo.toml` lists every crate; per-project `[workspace]` tables are gone.
@@ -294,8 +316,24 @@ once and versions cannot drift between projects.*
   xc → xs-rs → xdis → xtop → xv → xxtract → xxplorer.
 - AC: each project folder gains a `justfile` whose `build`, `test` and `run` recipes pass `-p` for
   that project's crates, so `cd ~/Projects/xc && just build` builds only xc.
+- Done, with these differences from the ACs:
+  - All projects moved in one commit, not one per project: a crate cannot leave its project's
+    workspace without the root workspace existing, so the intermediate states did not build.
+  - The owner asked on the same day for Rust 1.100 and one version of every dependency. The
+    toolchain is pinned to 1.100.1 at the root, every crate says `rust-version = "1.100"`, and each
+    dependency has one version (the newest any project used, so ratatui 0.30, toml 1, zip 9).
+    Exact pins were relaxed except where a crate needs an exact
+    version (GPUI, iroh, noq, rustls, aws-lc-rs, raptorq, socket2, ring).
+  - mkit is pinned to its `main` (`7843ec5`), which merged the PRs xxplorer had stacked locally.
+  - xxplorer's patched `gpui-pre-linux` is committed at `xxplorer/vendor/gpui-pre-linux-0.3.5` and
+    patched in from the root `Cargo.toml`, as xs-rs's `netwatch` is, so CI builds what runs here.
+  - Not in a plain `cargo build` (`default-members`): `xs-helper` (iroh), the spikes, `xsv5-noop`,
+    and `xv`/`xv-server`, which cannot build in the same graph as GPUI yet (MONO-12).
+  - Lints stay per crate (`[lints]` copied from each project), so xc and xv still deny warnings and
+    the projects that had no CI do not.
+  - `just` is not installed on the owner's machine; the justfiles are untested.
 
-**MONO-3 — Retire the fetch scripts.** M
+**MONO-3 — Retire the fetch scripts.** M · **done 2026-12-09**
 *As a user, I want sibling crates referenced by path, so that no build depends on a snapshot
 checked out into `third_party/`.*
 - AC: `xxtract/scripts/fetch-xc.sh` and `fetch-xxplorer.sh` are removed; `xc-core` and the ported
@@ -303,27 +341,48 @@ checked out into `third_party/`.*
 - AC: xxbackup's planned `fetch-xc.sh`, `fetch-xs.sh` and `fetch-xxplorer.sh` are never written;
   its plan is updated to use workspace paths.
 - AC: `fetch-mkit.sh` stays (mkit is an external repository) and is shared at the root.
+- Done: the fetch-xc and fetch-xxplorer scripts are gone, and xxtract and xxbackup's plans use
+  `../xc`, `../xs` and `../xxplorer`. The builds need no `fetch-mkit.sh` any more (mkit comes from its
+  git pin), so its two copies stay in xxplorer and xxtract only for working on mkit locally.
 
-**MONO-4 — One CI.** M
+**MONO-4 — One CI.** M · **done 2026-12-09**
 *As a user, I want CI at the root that builds and tests only what changed, so that the monorepo is
 not slower to work in than the separate repositories were.*
 - AC: the per-project `.github/workflows` move to the root with path filters.
 - AC: a change to an `engine/` or `common/` crate runs the tests of everything that depends on it.
 - AC: xs's nightly build and performance gate keep working.
 - AC: the README's CI badge points at the root workflow.
+- Done:
+  - `.github/workflows/ci.yml`: a `changes` job runs `.github/scripts/changed-projects.py`, which picks
+    the projects a push touches plus their path dependents (xc → xxtract) and everything on a
+    change to `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` or `.github/`. Each project then runs
+    fmt (not for xdis and xs-rs, never rustfmt-clean: formatting them waits until their open
+    branches land), clippy (denying warnings for xc and xxtract, as their own CI did), build, test and a
+    `--version` smoke test. One `cargo deny` job covers the workspace with the root `deny.toml`.
+  - xs's nightly, performance gate and app-helper workflows are `xs-*.yml` at the root, running in
+    `xs/`. The nightly now builds `main` (the newest commit touching `xs/`) and publishes the
+    `xs-nightly` prerelease. The gate fetches its pinned reference commit from xsyncv4, whose history
+    xcalibur does not carry.
+  - Not carried over: xs's `experimental.yml` (the lab's auto-merge branch, MONO-9 decides it), xc's
+    semver check (it needs `v*` release tags), xv's macOS and Windows matrix (xv is out of CI until
+    MONO-12).
 
-**MONO-5 — One license.** S
+**MONO-5 — One license.** S · **done 2026-12-09**
 *As a user, I want one license for the suite, so that contributors and packagers know the terms.*
 - AC: a decision in §9 between MIT and MIT OR Apache-2.0 (today: xc, xdis and xs-rs MIT, xv MIT
   OR Apache-2.0, xxplorer Apache-2.0; the C++ xs, xtop and xxtract unstated).
 - AC: `LICENSE` files at the root; every crate's `license` field matches.
+- Done: MIT OR Apache-2.0 (owner's choice); `LICENSE-MIT` and `LICENSE-APACHE` at the root, every
+  crate's `license` says so, and the project READMEs point at them.
 
-**MONO-6 — Renames.** S
+**MONO-6 — Renames.** S · **done 2026-12-09**
 *As a user, I want folders and binaries to share one name, so that I never have to remember which
 repo builds which program.*
 - AC: `xdo/` → `xdis/` and `xsyncv4/` → `xs/`, with `~/Projects/xdo` and `~/Projects/xsyncv4` kept
   as symlinks during a transition.
 - AC: no code, script, systemd unit or doc refers to the old folder names, except changelogs.
+- Done: folders renamed, references updated (xdis's systemd unit included), and
+  `~/Projects/xdo` and `~/Projects/xsyncv4` point at the new folders.
 
 **MONO-7 — Retire the C++ xs.** M
 *As a user, I want one `xs`, so that there is one engine to maintain and benchmark.*
@@ -331,13 +390,18 @@ repo builds which program.*
 - AC: the benchmark harness compares xs-rs against rsync and the last C++ release.
 - AC: after one release with both, `legacy/` is deleted; it remains in history.
 
-**MONO-8 — Repository hygiene.** S
+**MONO-8 — Repository hygiene.** S · **done 2026-12-09**
 *As a user, I want a lean checkout, so that cloning the suite is fast.*
 - AC: generated output (`xs/sites/xsync/dist/`, 3,784 benchmark result files) moves to a
   `benchmarks` branch, GitHub Releases or Git LFS; the decision is recorded in §9.
 - AC: no file over 10 MB in the main tree.
+- Done: the results (3,434 files) and the built site (84 files) are on the orphan `bench-data`
+  branch at the same paths, and ignored on `main`. To get them back in a checkout:
+  `git restore --source=bench-data --worktree -- xs/benchmarks/results xs/sites/xsync/dist`.
+  They remain in `main`'s first commits, so a clone is no smaller until history is rewritten,
+  which needs a force push and is the owner's call.
 
-**MONO-9 — Land or close in-flight work.** M
+**MONO-9 — Land or close in-flight work.** M · **table written, decisions open**
 *As a user, I want every branch left in `.pre-xcalibur` either ported or closed, so that no work is
 stranded in an archive I will forget about.*
 - AC: a table in `docs/migration.md` lists each branch and worktree from §3.2 with a decision:
@@ -345,6 +409,31 @@ stranded in an archive I will forget about.*
 - AC: once every row is decided and ported branches are merged, `.pre-xcalibur` is archived
   (tarred to backup storage) and the old GitHub repositories are archived with a pointer to
   xcalibur.
+- Progress: `docs/migration.md` lists 24 open branches with a proposed decision each, plus 37
+  merged branches to delete. Each row waits on the owner's decision.
+
+**MONO-12 — xv in the workspace graph.** M
+*As a user, I want xv to build with everything else, so that `cargo build` at the root covers it.*
+- Today xv builds only with `-p xv`, and only against the owner's local Streetlight checkout:
+  - xv's snapshot uses Streetlight API that is not on Streetlight's `master` yet
+    (`client_core::probe`, `Status::client_fingerprint`), uncommitted in `~/Projects/streetlight`.
+  - `streetlight-host` turns on ashpd's `tokio` backend and GPUI its `async-io` backend; ashpd
+    refuses both in one build, which feature unification makes the case whenever xv and a GUI
+    crate are built together.
+- AC: the Streetlight changes are on its `master`, and the root pin moves to that commit.
+- AC: Streetlight uses ashpd's `async-io` backend (or none), so xv is back in `default-members` and in CI.
+- AC: Streetlight's spake2 moves to curve25519-dalek 5.1 (RUSTSEC-2026-0620), and its ignore
+  in `deny.toml` is removed.
+- AC: the chrono advisory (RUSTSEC-2026-0543, through GPUI) is ignored in `deny.toml` until
+  `gpui-pre` drops chrono.
+
+**MONO-13 — mkit's exact serde_json pin.** S
+*As a user, I want serde_json free to update, so that security fixes reach every tool.*
+- Today mkit pins `serde_json = "=1.0.151"`, which holds the whole workspace there, below the fixes
+  for RUSTSEC-2026-0649, -0650 and -0659 (in 1.0.156 and 1.0.157).
+- AC: mkit relaxes the pin to `"1"`, xcalibur moves to that mkit commit, and serde_json resolves to
+  1.0.157 or newer.
+- AC: the three ignores in `deny.toml` are removed.
 
 ### E1 — Shared crates · P0 · M
 
@@ -734,13 +823,13 @@ xv pairing (exists) ─► XSEND-1
 
 | Milestone | Contents | Exit criteria |
 |---|---|---|
-| **X0 — Foundation** ← current | MONO-1 (done), MONO-2, MONO-3, MONO-5, MONO-6, MONO-10, MONO-11, XC-CONFIG | `cargo build` at the root builds every Rust tool; xs-rs is in the tree; no `fetch-xc.sh` remains. |
+| **X0 — Foundation** ← current | MONO-1..6, MONO-8, MONO-10, MONO-11 (done); MONO-12, MONO-13, XC-CONFIG | `cargo build` at the root builds every Rust tool; xs-rs is in the tree; no `fetch-xc.sh` remains. |
 | X1 — Contract and first new tools | XC-TERM, XC-TIME, XC-HOSTS, XT-1..9, XDU-1..3, CONTRACT-2 | `xt` and `xdu` released; xs and xc on `x-term`. |
-| X2 — xs grows | XS-LIB, XS-GET, XS-DD, MONO-4 | `xs https://…` and `xs --write-devices` released; xdis uses the library. |
+| X2 — xs grows | XS-LIB, XS-GET, XS-DD | `xs https://…` and `xs --write-devices` released; xdis uses the library. |
 | X3 — xq | XQ-1..8 | Local queue in daily use; jobs dispatched to a second machine. |
 | X4 — xsend | XSEND-1..3 | A paired transfer and a code transfer both work across the LAN and over the internet. |
 | X5 — Fleet | XON-1..3, XSUM-1..3, XTOP-H1..2, XDU-4 | Every tool that reaches other machines reads one `hosts.toml`. |
-| X6 — Clean-up | MONO-7, MONO-8, MONO-9, XRM-1..2, CONTRACT-1, CONTRACT-3, BLACKBIRD | One `xs`; `.pre-xcalibur` archived; every tool emits the shared events. |
+| X6 — Clean-up | MONO-7, MONO-9, XRM-1..2, CONTRACT-1, CONTRACT-3, BLACKBIRD | One `xs`; `.pre-xcalibur` archived; every tool emits the shared events. |
 
 The desktop apps follow their own milestones in parallel; E8's stories land when their
 dependencies do.
@@ -760,10 +849,15 @@ dependencies do.
 | 2026-12-09 | Naming rules of §2.1; `xdo` retired as a name. |
 | 2026-12-09 | Official logo: `assets/xcalibur-logo.jpg` ("xc" with a crimson sword). |
 | 2026-12-09 | `xs/rs/` (xs-rs) added from xsyncv4 `origin/main` at `f8759509` (MONO-1). |
+| 2026-12-09 | License: MIT OR Apache-2.0 for the whole suite (MONO-5). |
+| 2026-12-09 | Benchmark results and the built xs site move to the orphan `bench-data` branch (MONO-8). |
+| 2026-12-09 | One toolchain, Rust 1.100.1, and one version of every dependency across the suite (MONO-2). |
+| 2026-12-09 | xxplorer's GPUI patches ship as a committed vendored crate, not a local override (MONO-2). |
+| 2026-12-09 | mkit follows its `main`; its exact serde_json pin is a follow-up (MONO-13). |
+| 2026-12-09 | Known advisories are ignored in `deny.toml` only with the story that removes them (MONO-12, MONO-13). |
+| 2026-12-09 | One CI workflow picks the projects a change touches, plus their path dependents (MONO-4). |
 
 ### Open questions
 
-1. Suite license: MIT, or MIT OR Apache-2.0 (MONO-5)?
-2. Where benchmark results and the built xs site live (MONO-8).
-3. Does the multi-call binary (CONTRACT-3) earn its keep, given the tools' different dependencies?
-4. Should `xq`'s daemon and xdis's coordinator become one process once XQ-7 lands?
+1. Does the multi-call binary (CONTRACT-3) earn its keep, given the tools' different dependencies?
+2. Should `xq`'s daemon and xdis's coordinator become one process once XQ-7 lands?
