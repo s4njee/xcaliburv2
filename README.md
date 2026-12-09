@@ -182,6 +182,7 @@ xcalibur/
 ├── crates/common/x-hosts the suite's machines: hosts.toml, host selectors, shared ssh connections
 ├── crates/common/x-term  the suite's terminal look: colours, live rows, NDJSON events, exit codes
 ├── crates/common/x-time  the suite's times: durations, clock times, dates, `every`, ETAs
+├── crates/gui/blackbird  the GUI kit: Blackbird and mkit themes, dark and light; decorations, widgets
 ├── docs/        suite docs (migration.md: what is left in the old repositories)
 ├── plan.md      the suite plan: epics, user stories, milestones
 ├── xs/          xs: C++ engine (legacy), docs, benchmarks

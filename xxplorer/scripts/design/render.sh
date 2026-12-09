@@ -13,7 +13,7 @@ site="$out/site"
 rm -rf "$site" && mkdir -p "$site/fonts"
 cp "$here"/design/*.dc.html "$site/"
 cp "$here/scripts/design/support.js" "$site/"
-cp "$here"/crates/xx-ui/assets/fonts/*.ttf "$site/fonts/"
+cp "$here"/../crates/gui/blackbird/assets/fonts/*.ttf "$site/fonts/"
 python3 -I - "$site" "$here/design/mkit-tokens.json" <<'PY'
 import json, pathlib, re, sys
 site = pathlib.Path(sys.argv[1])

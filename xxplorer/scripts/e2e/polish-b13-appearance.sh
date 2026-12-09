@@ -91,7 +91,7 @@ if [[ "${1:-}" == --nested ]]; then
     sleep 0.5
     keys escape
     # The theme's own bar: metal light (System's light theme) selects in its own blue.
-    expect_bar 43,108,212 "choosing the theme's accent goes back to its own colours"
+    expect_bar 37,99,196 "choosing the theme's accent goes back to its own colours"
     grep -q '^accent = "theme"$' "$C" || fail "the accent choice is saved ($(tr '\n' '|' < "$C" 2>/dev/null))"
     pass "B13 the accent can be switched back to the theme's, and is saved"
     echo 0 > "$W/result"

@@ -1,8 +1,8 @@
-// Ported from xxplorer crates/xx-ui/src/assets.rs @ c53afb29f2a7d11389812b5275e2858875dc9576; keep in step.
+//! xxtract's icons. Fonts come from the Blackbird kit.
 
 use std::borrow::Cow;
 
-use gpui::{App, AssetSource, Result, SharedString};
+use gpui::{AssetSource, Result, SharedString};
 
 macro_rules! icons {
     ($($name:literal),* $(,)?) => {
@@ -40,17 +40,6 @@ const ICONS: &[(&str, &[u8])] = icons!(
     "view",
 );
 
-const FONTS: &[&[u8]] = &[
-    include_bytes!("../../../assets/fonts/IBMPlexSans-Regular.ttf"),
-    include_bytes!("../../../assets/fonts/IBMPlexSans-Medium.ttf"),
-    include_bytes!("../../../assets/fonts/IBMPlexSans-SemiBold.ttf"),
-    include_bytes!("../../../assets/fonts/IBMPlexMono-Regular.ttf"),
-    include_bytes!("../../../assets/fonts/IBMPlexMono-Medium.ttf"),
-];
-
-pub const SANS: &str = "IBM Plex Sans";
-pub const MONO: &str = "IBM Plex Mono";
-
 pub struct Assets;
 
 impl AssetSource for Assets {
@@ -67,15 +56,6 @@ impl AssetSource for Assets {
             .filter(|(key, _)| key.starts_with(prefix))
             .map(|(key, _)| (*key).into())
             .collect())
-    }
-}
-
-pub fn load_fonts(cx: &mut App) {
-    if let Err(error) = cx
-        .text_system()
-        .add_fonts(FONTS.iter().copied().map(Cow::Borrowed).collect())
-    {
-        tracing::warn!(%error, "could not load bundled IBM Plex fonts");
     }
 }
 

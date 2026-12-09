@@ -1,0 +1,22 @@
+[package]
+name = "blackbird"
+description = "The suite's GUI kit: the Blackbird and mkit themes, window decorations and widgets"
+license = "MIT OR Apache-2.0"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[dependencies]
+gpui.workspace = true
+mkit = { workspace = true, features = ["tooltip", "key-hint"] }
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"

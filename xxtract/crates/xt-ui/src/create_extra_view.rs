@@ -4,7 +4,6 @@ use gpui::{AnyElement, Context, Div, IntoElement, Role, div, prelude::*};
 use xt_core::engine::questions::Secret;
 
 use crate::{
-    assets,
     bb::{self, Button, Progress, ProgressStyle},
     browser::Browser,
     create_ui::{AddPage, ProfileName},
@@ -53,7 +52,7 @@ impl Browser {
                 .child(section("PROFILE NAME", p).child(div().id("create-profile-name")
                     .debug_selector(|| "create-profile-name".into()).child(d.field.clone())))
                 .when_some(d.error.as_deref(), |view, error| view.child(div().id("profile-save-error")
-                    .debug_selector(|| "profile-save-error".into()).role(Role::Alert).text_color(p.error_text()).child(error.to_owned()))))
+                    .debug_selector(|| "profile-save-error".into()).role(Role::Alert).text_color(p.error_text).child(error.to_owned()))))
             .child(footer(p).child(div().flex_1()).child(button("profile-cancel", "Cancel", Button::Default, true, p, cx,
                 |this, w, cx| this.dismiss_modal(w, cx)))
                 .child(if d.saving {
@@ -154,7 +153,7 @@ fn blocked_text(
             .border_color(p.border_default)
             .bg(p.bg_panel)
             .text_color(p.text_dim)
-            .font_family(assets::MONO)
+            .font_family(p.mono)
             .child("—"),
     )
     .into_any_element()

@@ -1099,6 +1099,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "blackbird"
+version = "0.1.0"
+dependencies = [
+ "gpui-pre",
+ "mkit",
+]
+
+[[package]]
 name = "blake2"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -13526,6 +13534,7 @@ dependencies = [
  "ashpd",
  "async-channel",
  "async-io",
+ "blackbird",
  "futures-lite",
  "gpui-pre",
  "image",
@@ -13539,6 +13548,7 @@ dependencies = [
  "url",
  "wayland-client",
  "wayland-protocols",
+ "x-config",
  "xt-core",
  "zbus 5.19.0",
 ]
@@ -13884,6 +13894,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "async-channel",
+ "blackbird",
  "gpui-pre",
  "image",
  "jiff 0.2.46",

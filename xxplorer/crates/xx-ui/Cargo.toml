@@ -7,6 +7,7 @@ rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 publish = false
 [dependencies]
+blackbird.workspace = true
 jiff.workspace = true
 xx-gallery.workspace = true
 xx-meta.workspace = true

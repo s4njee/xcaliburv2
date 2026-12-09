@@ -70,51 +70,59 @@ use crate::hidden::{HiddenFolders, HiddenPrefs, Remember};
 /// The colour theme (B27). `System` follows the desktop's light or dark setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Theme {
+    /// mkit dark when the desktop is dark, Metal Light when it is light.
     #[default]
     System,
-    Light,
-    Dark,
-    /// Dark sidebar, header, tabs and status bar around light file views.
-    DarkChrome,
-    HighContrast,
     /// The Blackbird design system: dark, dense, one amber accent (2026-12-03).
     Blackbird,
+    /// Blackbird's light version (BLACKBIRD, 2026-12-09).
+    BlackbirdLight,
+    /// mkit's shadcn dark.
+    Dark,
+    /// Metal Light: Finder's grey metal round white content.
+    Light,
+    HighContrast,
 }
 
 impl Theme {
     pub const ALL: [Theme; 6] = [
         Theme::System,
-        Theme::Light,
-        Theme::Dark,
-        Theme::DarkChrome,
-        Theme::HighContrast,
         Theme::Blackbird,
+        Theme::BlackbirdLight,
+        Theme::Dark,
+        Theme::Light,
+        Theme::HighContrast,
     ];
 
     /// The value written in `config.toml`.
     pub fn token(self) -> &'static str {
         match self {
             Theme::System => "system",
-            Theme::Light => "light",
-            Theme::Dark => "dark",
-            Theme::DarkChrome => "dark-chrome",
-            Theme::HighContrast => "high-contrast",
             Theme::Blackbird => "blackbird",
+            Theme::BlackbirdLight => "blackbird-light",
+            Theme::Dark => "dark",
+            Theme::Light => "light",
+            Theme::HighContrast => "high-contrast",
         }
     }
 
+    /// A value from `config.toml`. "dark-chrome" (dark round light file views), dropped with
+    /// BLACKBIRD (2026-12-09), reads as its nearest theme left, dark.
     pub fn from_token(token: &str) -> Option<Theme> {
+        if token == "dark-chrome" {
+            return Some(Theme::Dark);
+        }
         Theme::ALL.into_iter().find(|t| t.token() == token)
     }
 
     pub fn label(self) -> &'static str {
         match self {
             Theme::System => "System",
-            Theme::Light => "Light",
-            Theme::Dark => "Dark",
-            Theme::DarkChrome => "Dark with light files",
-            Theme::HighContrast => "High contrast",
             Theme::Blackbird => "Blackbird",
+            Theme::BlackbirdLight => "Blackbird light",
+            Theme::Dark => "Dark",
+            Theme::Light => "Light",
+            Theme::HighContrast => "High contrast",
         }
     }
 }
@@ -1703,13 +1711,21 @@ mod tests {
     }
 
     #[test]
+    fn the_dropped_dark_chrome_theme_reads_as_dark() {
+        assert_eq!(Theme::from_token("dark-chrome"), Some(Theme::Dark));
+        for theme in Theme::ALL {
+            assert_eq!(Theme::from_token(theme.token()), Some(theme));
+        }
+    }
+
+    #[test]
     fn saving_keeps_comments_and_unknown_keys() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("xxplorer/config.toml");
         Config::save_theme(&file, Theme::Dark).unwrap();
         assert_eq!(Config::load(&file).0.theme, Theme::Dark);
-        Config::save_theme(&file, Theme::DarkChrome).unwrap();
-        assert_eq!(Config::load(&file).0.theme, Theme::DarkChrome);
+        Config::save_theme(&file, Theme::BlackbirdLight).unwrap();
+        assert_eq!(Config::load(&file).0.theme, Theme::BlackbirdLight);
         Config::save_theme(&file, Theme::Dark).unwrap();
 
         let hand = "# my settings\n[appearance]\ntheme = \"dark\" # night owl\nfuture = 3\n\n[other]\nx = 1\n";

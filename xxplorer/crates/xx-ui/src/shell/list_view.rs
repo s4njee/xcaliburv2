@@ -117,7 +117,7 @@ struct DraggedColumn(Column);
 
 impl Render for DraggedColumn {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = crate::theme::content_palette(cx);
+        let p = crate::theme::palette(cx);
         div()
             .bg(p.surface)
             .text_color(p.text)

@@ -475,7 +475,7 @@ mod tests {
     ) -> (Entity<Shell>, &'a mut gpui::VisualTestContext) {
         cx.update(|cx| {
             crate::theme::apply(
-                crate::theme::ThemeChoice::ShadcnDark,
+                crate::theme::ThemeChoice::Dark,
                 gpui::WindowAppearance::Dark,
                 cx,
             );

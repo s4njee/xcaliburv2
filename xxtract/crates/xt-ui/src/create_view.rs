@@ -1,7 +1,6 @@
 //! Blackbird Add to archive artboard and the overwrite confirmation.
 
 use crate::{
-    assets,
     bb::{self, Button},
     browser::Browser,
     create_ui::{AddPage, CreateDialog, PendingCreate},
@@ -72,7 +71,7 @@ impl Browser {
                         .child("An archive already exists at this path. Replace it?")
                         .child(
                             div()
-                                .font_family(assets::MONO)
+                                .font_family(p.mono)
                                 .text_color(p.text_secondary)
                                 .overflow_hidden()
                                 .whitespace_nowrap()
@@ -207,7 +206,7 @@ impl Browser {
                                     .on_action(cx.listener(|this, _: &SubmitCreate, w, cx| {
                                         this.submit_create(w, cx)
                                     }))
-                                    .font_family(assets::MONO)
+                                    .font_family(p.mono)
                                     .child(d.field.clone()),
                             ),
                     )
@@ -305,7 +304,7 @@ impl Browser {
                             .id("create-error")
                             .mt(px(10.))
                             .role(Role::Alert)
-                            .text_color(p.error_text())
+                            .text_color(p.error_text)
                             .child(error.to_owned()),
                     )
                 },

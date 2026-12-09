@@ -1,17 +1,20 @@
-// Ported from xxplorer crates/xx-ui/src/widgets.rs @ c53afb29f2a7d11389812b5275e2858875dc9576; keep in step.
+//! Blackbird's small element builders. The colour-only ones ([`icon`], [`top_bar`],
+//! [`inset_bar`]) serve every theme; the rest paint from the [`Palette`] global.
 
 use crate::{scale::px, theme::Palette};
 use gpui::{
-    App, Div, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Rgba,
-    Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Svg, Window, div, prelude::*,
-    svg,
+    App, BoxShadow, Div, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, Rgba, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Svg,
+    Window, div, point, prelude::*, svg,
 };
 
+/// Mouse-down handler that keeps the click from reaching a header's window-drag handler.
 pub fn stop(_: &MouseDownEvent, _: &mut Window, cx: &mut App) {
     cx.stop_propagation();
 }
 
-pub fn icon(name: &str, size: f32, color: Rgba) -> Svg {
+/// An icon from the app's assets, `icons/<name>.svg`.
+pub fn icon(name: &str, size: f32, color: impl Into<Hsla>) -> Svg {
     svg()
         .path(SharedString::from(format!("icons/{name}.svg")))
         .size(px(size))
@@ -187,18 +190,19 @@ pub fn empty_state(text: &'static str, p: Palette) -> impl IntoElement {
         )
 }
 
-/// An inset accent rule, used by selected rows and active tabs.
-pub fn top_bar(p: Palette) -> gpui::BoxShadow {
-    selection_bar(p, gpui::point(px(0.), px(2.)))
+/// A 2 px rule along an element's top edge (an active tab).
+pub fn top_bar(color: impl Into<Hsla>) -> BoxShadow {
+    selection_bar(color.into(), point(px(0.), px(2.)))
 }
 
-pub fn inset_bar(p: Palette) -> gpui::BoxShadow {
-    selection_bar(p, gpui::point(px(2.), px(0.)))
+/// A 2 px rule along an element's left edge (a selected or active row).
+pub fn inset_bar(color: impl Into<Hsla>) -> BoxShadow {
+    selection_bar(color.into(), point(px(2.), px(0.)))
 }
 
-fn selection_bar(p: Palette, offset: gpui::Point<gpui::Pixels>) -> gpui::BoxShadow {
-    gpui::BoxShadow {
-        color: p.accent.into(),
+fn selection_bar(color: Hsla, offset: gpui::Point<gpui::Pixels>) -> BoxShadow {
+    BoxShadow {
+        color,
         offset,
         blur_radius: px(0.),
         spread_radius: px(0.),
@@ -233,7 +237,7 @@ pub fn sidebar_row(
         .when(current, |d| {
             d.bg(p.accent_tint)
                 .text_color(p.text_primary)
-                .shadow(vec![inset_bar(p)])
+                .shadow(vec![inset_bar(p.accent)])
         })
         .when_some(swatch, |d, color| {
             d.child(

@@ -720,7 +720,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         cx.update(|cx| {
             crate::theme::apply(
-                crate::theme::ThemeChoice::ShadcnDark,
+                crate::theme::ThemeChoice::Dark,
                 gpui::WindowAppearance::Dark,
                 cx,
             );
@@ -751,7 +751,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         cx.update(|cx| {
             crate::theme::apply(
-                crate::theme::ThemeChoice::ShadcnDark,
+                crate::theme::ThemeChoice::Dark,
                 gpui::WindowAppearance::Dark,
                 cx,
             );
@@ -795,7 +795,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         cx.update(|cx| {
             crate::theme::apply(
-                crate::theme::ThemeChoice::ShadcnDark,
+                crate::theme::ThemeChoice::Dark,
                 gpui::WindowAppearance::Dark,
                 cx,
             );

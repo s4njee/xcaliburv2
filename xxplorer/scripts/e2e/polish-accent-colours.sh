@@ -45,7 +45,7 @@ if [[ "${1:-}" == --nested ]]; then
     sleep 3
     ptr move 300 101 click
     ptr move 1100 600
-    expect_bar 43,108,212 "metal light's own accent is blue"
+    expect_bar 37,99,196 "metal light's own accent is blue"
     settings
     grim "$out/accent-settings.png"
     if "${ACCENT_PROBE:-false}"; then
@@ -74,7 +74,7 @@ if [[ "${1:-}" == --nested ]]; then
     sleep 0.3
     ptr move "${ACCENT_SELECT_X:-795}" "${ACCENT_THEME_Y:-461}" click
     close
-    expect_bar 43,108,212 "Theme goes back to the theme's own blue"
+    expect_bar 37,99,196 "Theme goes back to the theme's own blue"
     pass "accent: Theme goes back to the theme's colour"
     echo 0 > "$W/result"
     exit

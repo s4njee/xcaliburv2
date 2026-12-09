@@ -1,4 +1,5 @@
-//! Blackbird component metrics from design/theme/bundle.css.
+//! Blackbird's components: buttons, chips, progress bars, status dots and stat cards, with
+//! the metrics of xxtract's `design/theme/bundle.css`.
 
 use crate::{scale::px, theme::Palette};
 use gpui::{
@@ -97,10 +98,10 @@ pub fn chip(
     let (bg, fg) = match tone {
         Tone::Default => (p.bg_track, p.text_muted),
         Tone::Accent => (p.accent_tint, p.accent_text),
-        Tone::Error => (p.error_tint(), p.error_text()),
-        Tone::Warn => (p.warn_tint(), p.status_warn),
+        Tone::Error => (p.error_tint, p.error_text),
+        Tone::Warn => (p.warn_tint, p.status_warn),
         Tone::Cyan => (p.rate_up_tint, p.rate_up_text),
-        Tone::Apps => (p.apps_tint(), p.label_apps_text),
+        Tone::Apps => (p.apps_tint, p.label_apps_text),
         Tone::Skip => (p.bg_track_dim, p.text_muted),
     };
     div()

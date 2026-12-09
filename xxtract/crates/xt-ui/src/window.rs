@@ -1,8 +1,7 @@
 // Window bootstrap modeled on xxplorer crates/xx-ui/src/lib.rs @ c53afb29f2a7d11389812b5275e2858875dc9576.
 
 use crate::{
-    assets, browser::Browser, browser_view::BrowserFrame, csd, gallery, scale::px, theme::Palette,
-    widgets,
+    browser::Browser, browser_view::BrowserFrame, csd, gallery, scale::px, theme::Palette, widgets,
 };
 use gpui::{
     AnyElement, App, Bounds, Context, Entity, FocusHandle, FontWeight, InteractiveElement,
@@ -57,6 +56,7 @@ pub fn open_window(
         ..Default::default()
     };
     cx.open_window(options, |window, cx| -> Entity<MainWindow> {
+        crate::look::watch_appearance(window, cx);
         cx.new(|cx| MainWindow::new(gallery, args, window, cx))
     })
 }
@@ -91,6 +91,7 @@ pub fn open_desktop_window(
         ..Default::default()
     };
     cx.open_window(options, |window, cx| {
+        crate::look::watch_appearance(window, cx);
         cx.new(|cx| {
             let focus = cx.focus_handle();
             let browser = cx.new(|cx| Browser::new_without_session(window, cx));
@@ -151,7 +152,7 @@ impl Render for MainWindow {
             .flex()
             .flex_col()
             .bg(p.bg_app)
-            .font_family(assets::SANS)
+            .font_family(p.font)
             .text_size(px(12.))
             .text_color(p.text_body)
             .track_focus(&self.focus)
@@ -171,7 +172,7 @@ impl Render for MainWindow {
                 d.child(titlebar(window, None, p))
                     .child(gallery::gallery(p))
             });
-        csd::decorate(content.into_any_element(), p, window, cx)
+        csd::decorate(content.into_any_element(), csd::Frame::of(&p), window, cx)
     }
 }
 

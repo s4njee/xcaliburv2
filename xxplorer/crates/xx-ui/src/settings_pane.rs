@@ -2286,7 +2286,7 @@ mod tests {
         cx.update(|cx| {
             crate::settings::install(xx_core::config::Config::default(), cx);
             crate::theme::apply(
-                crate::theme::ThemeChoice::ShadcnDark,
+                crate::theme::ThemeChoice::Dark,
                 gpui::WindowAppearance::Dark,
                 cx,
             );
@@ -2294,10 +2294,10 @@ mod tests {
         let (pane, visual) = cx.add_window_view(|_, cx| SettingsPane::new(cx));
         pick_second(visual, "settings-theme");
         visual.read(|cx| {
-            assert_eq!(crate::settings::get(cx).config.theme, Theme::Light);
+            assert_eq!(crate::settings::get(cx).config.theme, Theme::Blackbird);
             assert!(
-                !crate::theme::palette(cx).dark,
-                "every window repaints light"
+                crate::theme::palette(cx).dense,
+                "every window repaints in Blackbird"
             );
         });
         pick_second(visual, "settings-accent");
@@ -2313,7 +2313,7 @@ mod tests {
         cx.update(|cx| {
             crate::settings::install(xx_core::config::Config::default(), cx);
             crate::theme::apply(
-                crate::theme::ThemeChoice::ShadcnDark,
+                crate::theme::ThemeChoice::Dark,
                 gpui::WindowAppearance::Dark,
                 cx,
             );
@@ -2347,7 +2347,7 @@ mod tests {
         cx.update(|cx| {
             crate::settings::install(xx_core::config::Config::default(), cx);
             crate::theme::apply(
-                crate::theme::ThemeChoice::ShadcnDark,
+                crate::theme::ThemeChoice::Dark,
                 gpui::WindowAppearance::Dark,
                 cx,
             );

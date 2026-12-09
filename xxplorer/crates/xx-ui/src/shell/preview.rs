@@ -174,9 +174,9 @@ impl Shell {
         let (path, len, is_dir) = (e.path.clone(), e.size, e.is_dir);
         let name = e.display_name.clone();
         let markdown = e.mime.as_deref() == Some("text/markdown");
-        let dark = crate::theme::content_palette(cx).dark;
+        let dark = crate::theme::palette(cx).dark;
         let media = is_media(e.mime.as_deref());
-        let item = super::rich_preview::Item::new(&e, is_text, &crate::theme::content_palette(cx));
+        let item = super::rich_preview::Item::new(&e, is_text, &crate::theme::palette(cx));
         let task = cx.background_spawn(async move {
             let created = std::fs::metadata(&path).and_then(|m| m.created()).ok();
             let text = is_text

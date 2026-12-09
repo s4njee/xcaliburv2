@@ -24,6 +24,8 @@ PROJECTS = {
     # The suite's shared crates (crates/common): x-config, x-hosts, x-term, x-time. Every tool that uses one is checked
     # when it changes, through the path dependencies below.
     "crates": {"run": None, "deny": True, "fmt": True, "apt": "base"},
+    # The GUI kit (crates/gui): Blackbird. Its own job, for GPUI's system libraries.
+    "crates/gui": {"run": None, "deny": True, "fmt": True, "apt": "gui"},
     "xc": {"run": "-p xc-cli --bin xc", "deny": True, "fmt": True, "apt": "archive"},
     "xdis": {"run": "-p xdis --bin xdis", "deny": False, "fmt": False, "apt": "base"},
     "xs": {"run": "-p xs-rs --bin xs-rs", "deny": False, "fmt": False, "apt": "xs"},
@@ -38,6 +40,11 @@ PROJECTS = {
 WORKSPACE_FILES = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".github/")
 # Crates kept out of CI's default build (heavy or throwaway), matching the workspace's default-members.
 SKIP_CRATES = {"xs-helper", "xx-spikes", "xsv5"}
+
+
+def project_for(path):
+    """The project a file or workspace member belongs to: its top folder, or crates/gui."""
+    return "crates/gui" if path.startswith("crates/gui/") else path.split("/")[0]
 
 
 def members():
@@ -69,7 +76,7 @@ def main():
     base = sys.argv[1] if len(sys.argv) > 1 else ""
     head = sys.argv[2] if len(sys.argv) > 2 else "HEAD"
     ws, mem = members()
-    project_of = {m: m.split("/")[0] for m in mem}
+    project_of = {m: project_for(m) for m in mem}
     everything = not base or set(base) == {"0"}
     changed = set()
     if not everything:
@@ -81,7 +88,7 @@ def main():
             for f in diff.stdout.split():
                 if f.startswith(WORKSPACE_FILES):
                     everything = True
-                top = f.split("/")[0]
+                top = project_for(f)
                 if top in PROJECTS:
                     changed.add(top)
     if everything:

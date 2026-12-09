@@ -245,7 +245,7 @@ fn main() {
             if let Some(name) = child {
                 cx.open_window(opts, move |window, cx| {
                     xx_ui::theme::apply(
-                        xx_ui::theme::ThemeChoice::ShadcnDark,
+                        xx_ui::theme::ThemeChoice::Dark,
                         window.appearance(),
                         cx,
                     );
@@ -266,7 +266,7 @@ fn main() {
                 let file = file.unwrap();
                 cx.open_window(opts, move |window, cx| {
                     xx_ui::theme::apply(
-                        xx_ui::theme::ThemeChoice::ShadcnDark,
+                        xx_ui::theme::ThemeChoice::Dark,
                         window.appearance(),
                         cx,
                     );

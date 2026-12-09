@@ -50,7 +50,7 @@ struct MapStyle {
 }
 
 fn map_style(cx: &App) -> MapStyle {
-    let p = crate::theme::content_palette(cx);
+    let p = crate::theme::palette(cx);
     let c = gpui::Rgba::from(p.background);
     let bg = [c.r, c.g, c.b].map(|v| (v * 255.).round() as u8);
     let prefs = crate::settings::disk_usage(cx);
@@ -1838,7 +1838,7 @@ fn files_label(count: String, n: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use crate::theme::{Palette, ThemeChoice, resolve, resolve_content};
+    use crate::theme::ThemeChoice;
     use gpui::WindowAppearance;
     use xx_du::Class;
     use xx_du::treemap::MapPalette;
@@ -1876,19 +1876,9 @@ mod tests {
 
     #[test]
     fn map_colours_pass_contrast_in_every_theme() {
-        for choice in [
-            ThemeChoice::System,
-            ThemeChoice::ShadcnDark,
-            ThemeChoice::ShadcnLight,
-            ThemeChoice::MetalLight,
-            ThemeChoice::Dark,
-            ThemeChoice::Light,
-            ThemeChoice::HighContrast,
-            ThemeChoice::DarkChrome,
-        ] {
+        for choice in ThemeChoice::ALL {
             for appearance in [WindowAppearance::Light, WindowAppearance::Dark] {
-                let theme = resolve_content(choice).unwrap_or_else(|| resolve(choice, appearance));
-                let p = Palette::for_theme(&theme);
+                let p = crate::theme::palette_for(choice, appearance);
                 let c = gpui::Rgba::from(p.background);
                 let bg = [c.r, c.g, c.b].map(|v| (v * 255.).round() as u8);
                 let map = MapPalette::new(p.dark, bg);

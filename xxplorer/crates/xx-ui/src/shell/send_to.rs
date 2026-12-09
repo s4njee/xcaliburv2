@@ -191,7 +191,7 @@ mod tests {
         let desktop = home.join("Desktop");
         cx.update(|cx| {
             crate::theme::apply(
-                crate::theme::ThemeChoice::ShadcnDark,
+                crate::theme::ThemeChoice::Dark,
                 gpui::WindowAppearance::Dark,
                 cx,
             );

@@ -1,5 +1,4 @@
-//! Bundled assets: Geist and IBM Plex Sans fonts (OFL, `assets/fonts/LICENSE.txt` and
-//! `IBMPlex-LICENSE.txt`), the design's line icons (path data copied from `design/*.dc.html`)
+//! Bundled assets: the design's line icons (path data copied from `design/*.dc.html`)
 //! and the Flat paper, Soft 3D, Sonoma and Graphite kind icon sets (`assets/kind-icons`, embedded by `build.rs`;
 //! plan §6.2).
 
@@ -83,21 +82,8 @@ pub fn kind_icon(set: &str, name: &str, size: f32) -> SharedString {
     format!("kind-icons/{set}/{px}/{name}.png").into()
 }
 
-const FONTS: &[&[u8]] = &[
-    include_bytes!("../assets/fonts/Geist-Regular.ttf"),
-    include_bytes!("../assets/fonts/Geist-Medium.ttf"),
-    include_bytes!("../assets/fonts/Geist-SemiBold.ttf"),
-    include_bytes!("../assets/fonts/GeistMono-Regular.ttf"),
-    include_bytes!("../assets/fonts/GeistMono-Medium.ttf"),
-    include_bytes!("../assets/fonts/IBMPlexSans-Regular.ttf"),
-    include_bytes!("../assets/fonts/IBMPlexSans-Medium.ttf"),
-    include_bytes!("../assets/fonts/IBMPlexSans-SemiBold.ttf"),
-];
-
-pub const SANS: &str = "Geist";
-/// The Blackbird theme's font (OFL, `assets/fonts/IBMPlex-LICENSE.txt`).
-pub const PLEX_SANS: &str = "IBM Plex Sans";
-pub const MONO: &str = "Geist Mono";
+/// The fonts, bundled by the Blackbird kit: Geist, and IBM Plex Sans in Blackbird.
+pub use blackbird::fonts::{MONO, PLEX_SANS, SANS};
 
 pub struct Assets;
 
@@ -129,8 +115,7 @@ impl AssetSource for Assets {
 }
 
 pub fn load_fonts(cx: &mut App) {
-    let fonts = FONTS.iter().map(|b| Cow::Borrowed(*b)).collect();
-    if let Err(e) = cx.text_system().add_fonts(fonts) {
+    if let Err(e) = blackbird::fonts::load(cx) {
         eprintln!("xxplorer: loading bundled fonts failed: {e}");
     }
 }

@@ -1,7 +1,6 @@
 //! Live archive jobs and their in-window progress and question surfaces.
 
 use crate::{
-    assets,
     bb::{self, Button, Progress, ProgressStyle},
     browser::Browser,
     desktop_jobs::{self, Tracker},
@@ -991,7 +990,7 @@ impl Browser {
                         .flex()
                         .flex_col()
                         .gap(px(6.))
-                        .font_family(assets::MONO)
+                        .font_family(p.mono)
                         .text_color(p.text_secondary)
                         .children(
                             sources
@@ -1423,7 +1422,7 @@ impl Browser {
                     .child(
                         div()
                             .min_w_0()
-                            .font_family(assets::MONO)
+                            .font_family(p.mono)
                             .text_color(p.text_secondary)
                             .overflow_hidden()
                             .text_ellipsis()
@@ -1482,7 +1481,7 @@ impl Browser {
                         .rounded(px(p.radius_card))
                         .p(px(10.))
                         .bg(p.bg_canvas)
-                        .font_family(assets::MONO)
+                        .font_family(p.mono)
                         .text_size(px(11.5))
                         .child(
                             uniform_list(
@@ -1530,7 +1529,7 @@ impl Browser {
                         div()
                             .id("extract-result-error")
                             .debug_selector(|| "extract-result-error".into())
-                            .text_color(p.error_text())
+                            .text_color(p.error_text)
                             .child(message.body)
                             .when(status == Some(Status::Failed), |d| {
                                 d.role(gpui::Role::Alert)
@@ -1540,7 +1539,7 @@ impl Browser {
                 },
             )
             .when_some(card.error.as_ref(), |d, error| {
-                d.child(div().text_color(p.error_text()).child(error.clone()))
+                d.child(div().text_color(p.error_text).child(error.clone()))
             })
             .when(matches!(card.trash, JobTrash::Moving), |d| {
                 d.child("Moving the original archive to Trash…")
@@ -1896,7 +1895,7 @@ impl Browser {
                             },
                         ))
                         .when_some(card.error.as_ref(), |d, error| {
-                            d.child(div().text_color(p.error_text()).child(error.clone()))
+                            d.child(div().text_color(p.error_text).child(error.clone()))
                         })
                         .child(div().flex_1())
                         .child(choices)
@@ -1973,7 +1972,7 @@ fn trash_original(path: &Path) -> std::io::Result<()> {
 fn log_row(line: &LogLine, p: Palette) -> Div {
     let (tag, color) = match line.tag {
         LogTag::Ok => ("ok", p.progress_complete),
-        LogTag::Error => ("error", p.error_text()),
+        LogTag::Error => ("error", p.error_text),
         LogTag::Warn => ("warn", p.status_warn),
         LogTag::Skip => ("skip", p.status_warn),
         LogTag::Info => ("info", p.text_muted),
@@ -2046,7 +2045,7 @@ fn file_card(conflict: &Conflict, target: &std::path::Path, incoming: bool, p: P
                 .items_end()
                 .justify_center()
                 .pb(px(6.))
-                .font_family(assets::MONO)
+                .font_family(p.mono)
                 .text_size(px(9.))
                 .text_color(if incoming { p.accent_text } else { p.text_dim })
                 .bg(p.bg_panel)
@@ -2094,7 +2093,7 @@ fn file_card(conflict: &Conflict, target: &std::path::Path, incoming: bool, p: P
                     d.child(
                         div()
                             .text_size(px(11.))
-                            .font_family(assets::MONO)
+                            .font_family(p.mono)
                             .text_color(p.text_dim)
                             .whitespace_nowrap()
                             .overflow_hidden()

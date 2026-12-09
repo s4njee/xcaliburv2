@@ -1,7 +1,6 @@
 //! The six Blackbird browser regions. Business logic and I/O live outside render.
 
 use crate::{
-    assets,
     bb::{self, Button, Progress, ProgressStyle, Tone},
     browser::*,
     scale::{self, px},
@@ -374,7 +373,7 @@ impl Browser {
             .border_1()
             .border_color(p.border_control)
             .bg(p.bg_panel)
-            .font_family(assets::SANS)
+            .font_family(p.font)
             .text_size(px(13.))
             .child(widgets::icon("archive", 13., p.accent))
             .child(
@@ -411,7 +410,7 @@ impl Browser {
                     &path[index].label
                 };
                 let active = index + 1 == path.len();
-                let mut font = gpui::font(assets::SANS);
+                let mut font = gpui::font(p.font);
                 if active {
                     font.weight = FontWeight::SEMIBOLD;
                 }
@@ -640,7 +639,7 @@ impl Browser {
                     .when(active, |d| {
                         d.bg(p.bg_app)
                             .text_color(p.text_primary)
-                            .shadow(vec![widgets::top_bar(p)])
+                            .shadow(vec![widgets::top_bar(p.accent)])
                     })
                     .when(!active, |d| {
                         d.text_color(p.text_dim).hover(move |s| s.bg(p.bg_control))
@@ -1110,7 +1109,7 @@ impl Browser {
             .when(active, |d| {
                 d.bg(p.accent_tint)
                     .text_color(p.text_primary)
-                    .shadow(vec![widgets::inset_bar(p)])
+                    .shadow(vec![widgets::inset_bar(p.accent)])
             })
             .when(!active, |d| {
                 d.text_color(p.text_secondary)
@@ -1338,7 +1337,7 @@ impl Browser {
         })
         .text_color(
             if row.unsafe_name.is_some() || member_damage(tab, row).is_some() {
-                p.error_text()
+                p.error_text
             } else {
                 p.text_primary
             },
@@ -1539,7 +1538,7 @@ impl Browser {
                                     })
                                     .text_color(
                                         if damage.is_some() || row.unsafe_name.is_some() {
-                                            p.error_text()
+                                            p.error_text
                                         } else {
                                             p.text_primary
                                         },
@@ -1569,7 +1568,7 @@ impl Browser {
                             _ => cell
                                 .text_color(p.text_secondary)
                                 .when(matches!(column, Column::Attr | Column::Crc), |d| {
-                                    d.font_family(assets::MONO).text_size(px(11.))
+                                    d.font_family(p.mono).text_size(px(11.))
                                 })
                                 .child(text(value(row, column))),
                         };
@@ -1606,7 +1605,7 @@ impl Browser {
             .when(selected, |d| {
                 d.bg(p.accent.opacity(0.13))
                     .text_color(p.text_primary)
-                    .shadow(vec![widgets::inset_bar(p)])
+                    .shadow(vec![widgets::inset_bar(p.accent)])
             })
             .when(!selected, |d| d.hover(move |s| s.bg(p.bg_chrome)))
             .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
@@ -2084,7 +2083,7 @@ fn property(title: &'static str, value: String, p: Palette) -> Div {
                 .flex_1()
                 .text_color(p.text_body)
                 .when(matches!(title, "CRC32" | "Path"), |d| {
-                    d.font_family(assets::MONO).text_size(px(11.5))
+                    d.font_family(p.mono).text_size(px(11.5))
                 })
                 .child(value),
         )
@@ -2110,7 +2109,7 @@ fn entry_badge(row: &EntryRow, large: bool, p: Palette) -> Div {
         .justify_center()
         .rounded(px(p.radius_chip))
         .bg(p.bg_track)
-        .font_family(assets::MONO)
+        .font_family(p.mono)
         .text_size(px(if large { 10. } else { 8.5 }))
         .text_color(p.text_dim)
         .when(large, |d| {
@@ -2977,7 +2976,10 @@ impl Browser {
             }
             let el = div()
                 .id(item.label.clone())
-                .w(px(64.))
+                // At least the design's 64: a wider font (Geist, in the mkit themes) widens a
+                // long label rather than wrapping it.
+                .min_w(px(64.))
+                .px(px(2.))
                 .h(px(50.))
                 .flex_none()
                 .flex()
@@ -2989,7 +2991,7 @@ impl Browser {
                 .text_size(px(11.))
                 .text_color(p.text_secondary)
                 .child(widgets::icon(icon, 20., p.text_muted))
-                .child(item.label.clone());
+                .child(div().whitespace_nowrap().child(item.label.clone()));
             toolbar = if let Some(reason) = item.reason {
                 toolbar.child(widgets::command_tip(
                     item.label.clone(),

@@ -600,7 +600,7 @@ impl Shell {
                 let mesh = mesh.clone();
                 let style = model::Style {
                     background: [0, 0, 0, 0],
-                    surface: surface(&crate::theme::content_palette(cx)),
+                    surface: surface(&crate::theme::palette(cx)),
                 };
                 let version = self.preview.wanted.clone();
                 let task = cx.background_spawn(async move {

@@ -280,7 +280,9 @@ pub fn get(cx: &App) -> &Settings {
 /// The theme to paint with: `XXPLORER_THEME` if set, else the setting.
 pub fn theme_choice(cx: &App) -> ThemeChoice {
     match cx.try_global::<Settings>() {
-        Some(s) => s.env_theme.unwrap_or_else(|| s.config.theme.into()),
+        Some(s) => s
+            .env_theme
+            .unwrap_or_else(|| crate::theme::choice_of(s.config.theme)),
         None => crate::theme::choice_from_env().unwrap_or_default(),
     }
 }
@@ -292,7 +294,7 @@ pub fn accent(cx: &App) -> Option<[u8; 3]> {
         Some(Accent::Custom(colour)) => Some(colour),
         Some(Accent::Theme) => None,
         // Blackbird's amber is the theme: Plasma's colour doesn't replace it (a hand pick does).
-        _ if theme_choice(cx) == ThemeChoice::Blackbird => None,
+        _ if theme_choice(cx).is_blackbird() => None,
         Some(Accent::Plasma) | None => crate::plasma::accent(cx),
     }
 }

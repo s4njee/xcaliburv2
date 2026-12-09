@@ -21,7 +21,7 @@ const fonts = [
   ["IBM Plex Mono", 500, "IBMPlexMono-Medium.ttf"],
 ].map(([family, weight, filename]) =>
   '@font-face {font-family:"' + family + '";font-weight:' + weight +
-  ';src:url(data:font/ttf;base64,' + readFileSync(resolve(root, "assets/fonts", filename)).toString("base64") +
+  ';src:url(data:font/ttf;base64,' + readFileSync(resolve(root, "../crates/gui/blackbird/assets/fonts", filename)).toString("base64") +
   ') format("truetype");}'
 ).join("\n");
 

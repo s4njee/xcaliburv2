@@ -1462,7 +1462,7 @@ impl Render for Workspace {
                     )
                 })
                 .into_any_element(),
-            p.border,
+            crate::theme::frame(p.border),
             window,
             cx,
         )

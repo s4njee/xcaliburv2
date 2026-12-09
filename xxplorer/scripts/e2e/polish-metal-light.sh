@@ -43,7 +43,7 @@ if [[ "${1:-}" == --nested ]]; then
     ptr move 300 101 click
     ptr move 1100 600
     grim "$out/metal-selected.png"
-    near "$(px "$out/metal-selected.png" 229 101)" 43,108,212 20 ||
+    near "$(px "$out/metal-selected.png" 229 101)" 37,99,196 20 ||
         fail "a selected row's bar is the accent blue ($(px "$out/metal-selected.png" 229 101))"
     pass "metal: selections in the accent colour"
     keys ctrl-2

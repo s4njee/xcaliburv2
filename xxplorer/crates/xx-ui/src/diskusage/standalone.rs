@@ -174,7 +174,7 @@ impl Render for DiskUsageWindow {
             .child(header)
             .child(div().flex_1().min_h_0().child(self.view.clone()))
             .into_any_element();
-        crate::csd::decorate(content, p.chrome_edge, window, cx)
+        crate::csd::decorate(content, crate::theme::frame(p.chrome_edge), window, cx)
     }
 }
 

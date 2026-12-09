@@ -11,6 +11,8 @@ unsafe_op_in_unsafe_fn = "deny"
 dbg_macro = "warn"
 todo = "warn"
 [dependencies]
+blackbird.workspace = true
+x-config.workspace = true
 ashpd = { workspace = true, features = ["async-io", "file_chooser", "trash"] }
 async-channel.workspace = true
 async-io.workspace = true

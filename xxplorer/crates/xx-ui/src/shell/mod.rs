@@ -3998,7 +3998,7 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         // The file views' own palette: light inside dark chrome (theme "dark-chrome").
-        let content = crate::theme::content_palette(cx);
+        let content = crate::theme::palette(cx);
         // Scrolling doesn't go through `publish`; notice it here (B19).
         if self.visible
             && !self.listing.loading
@@ -4142,7 +4142,7 @@ impl Render for Shell {
         if self.attached {
             root
         } else {
-            csd::decorate(root, p.border, window, cx)
+            csd::decorate(root, crate::theme::frame(p.border), window, cx)
         }
     }
 }
@@ -4269,7 +4269,7 @@ mod tests {
         std::fs::write(home.join("notes.txt"), b"x").unwrap();
         cx.update(|cx| {
             crate::theme::apply(
-                crate::theme::ThemeChoice::ShadcnDark,
+                crate::theme::ThemeChoice::Dark,
                 gpui::WindowAppearance::Dark,
                 cx,
             );
@@ -4351,7 +4351,7 @@ mod tests {
         }
         cx.update(|cx| {
             crate::theme::apply(
-                crate::theme::ThemeChoice::ShadcnDark,
+                crate::theme::ThemeChoice::Dark,
                 gpui::WindowAppearance::Dark,
                 cx,
             );
@@ -4425,7 +4425,7 @@ mod tests {
         std::fs::write(path.join("notes.txt"), b"x").unwrap();
         cx.update(|cx| {
             crate::theme::apply(
-                crate::theme::ThemeChoice::ShadcnDark,
+                crate::theme::ThemeChoice::Dark,
                 gpui::WindowAppearance::Dark,
                 cx,
             );
@@ -4479,7 +4479,7 @@ mod tests {
         let path = dir.path().to_path_buf();
         cx.update(|cx| {
             crate::theme::apply(
-                crate::theme::ThemeChoice::ShadcnDark,
+                crate::theme::ThemeChoice::Dark,
                 gpui::WindowAppearance::Dark,
                 cx,
             );

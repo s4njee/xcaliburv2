@@ -563,7 +563,7 @@ impl Browser {
                                     .items_center()
                                     .gap(px(8.))
                                     .text_size(px(12.))
-                                    .text_color(p.error_text())
+                                    .text_color(p.error_text)
                                     .child(bb::status_dot(
                                         "password-error-dot",
                                         "Password rejected",
@@ -576,7 +576,7 @@ impl Browser {
                             )
                         })
                         .when_some(card.error.as_ref(), |d, error| {
-                            d.child(div().text_color(p.error_text()).child(error.clone()))
+                            d.child(div().text_color(p.error_text).child(error.clone()))
                         })
                         .child(
                             div()

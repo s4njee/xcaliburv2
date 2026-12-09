@@ -3,7 +3,6 @@
 use gpui::{Div, FontWeight, IntoElement, ParentElement, Styled, div, prelude::*};
 
 use crate::{
-    assets,
     bb::{self, Button, Dot, Progress, ProgressStyle, Rate, Tone},
     scale::px,
     theme::Palette,
@@ -40,14 +39,10 @@ pub fn gallery(p: Palette) -> impl IntoElement {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("Plex Sans 600"),
                 )
+                .child(div().font_family(p.mono).child("Plex Mono 0123456789"))
                 .child(
                     div()
-                        .font_family(assets::MONO)
-                        .child("Plex Mono 0123456789"),
-                )
-                .child(
-                    div()
-                        .font_family(assets::MONO)
+                        .font_family(p.mono)
                         .font_weight(FontWeight::MEDIUM)
                         .child("Plex Mono 500"),
                 ),

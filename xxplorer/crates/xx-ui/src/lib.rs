@@ -3,7 +3,7 @@
 mod about;
 pub mod assets;
 mod convert;
-pub mod csd;
+pub use blackbird::csd;
 pub mod diskusage;
 mod doctor;
 pub mod extract;
@@ -254,7 +254,7 @@ pub fn init(cx: &mut App) {
         .ok()
         .and_then(|v| xx_core::IconStyle::from_token(&v))
         .unwrap_or(cx.global::<Views>().0.icon_style);
-    set_icon_style(style, theme::content_palette(cx).dark, cx);
+    set_icon_style(style, theme::palette(cx).dark, cx);
 }
 
 /// Apply an icon style picked in the UI and remember it with the view properties.
@@ -267,7 +267,7 @@ pub fn choose_icon_style(style: xx_core::IconStyle, cx: &mut App) {
             }
         });
     }
-    set_icon_style(style, theme::content_palette(cx).dark, cx);
+    set_icon_style(style, theme::palette(cx).dark, cx);
 }
 
 /// Serve D-Bus requests from `rx` (see `xx_sys::dbus`), and publish window locations into

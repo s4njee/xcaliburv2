@@ -12,7 +12,6 @@ use xt_core::{
 };
 
 use crate::{
-    assets,
     bb::{self, Button, Progress, ProgressStyle, Tone},
     browser::{Browser, Tab},
     extract_view::{action, button, caption, modal_frame, title_bar},
@@ -77,8 +76,8 @@ impl Browser {
                                         .rounded(px(p.radius_chip))
                                         .px(px(6.))
                                         .text_size(px(10.5))
-                                        .bg(p.error_tint())
-                                        .text_color(p.error_text())
+                                        .bg(p.error_tint)
+                                        .text_color(p.error_text)
                                         .child(format!(
                                             "{errors} {}",
                                             if errors == 1 { "error" } else { "errors" }
@@ -150,7 +149,7 @@ impl Browser {
         let result = dialog
             .reference_error
             .as_deref()
-            .map(|error| (error.to_owned(), p.error_text()))
+            .map(|error| (error.to_owned(), p.error_text))
             .or_else(|| {
                 let hashes = ready?;
                 (!dialog.reference_value.trim().is_empty()).then(|| {
@@ -161,7 +160,7 @@ impl Browser {
                         ),
                         Comparison::Mismatch => (
                             "The checksum does not match this archive.".into(),
-                            p.error_text(),
+                            p.error_text,
                         ),
                         Comparison::Invalid => (
                             "Enter a CRC32, SHA-256, or BLAKE3 checksum.".into(),
@@ -268,12 +267,7 @@ impl Browser {
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_color(p.error_text())
-                                .child(error.clone()),
-                        )
+                        .child(div().flex_1().text_color(p.error_text).child(error.clone()))
                         .child(button(
                             "checksum-retry",
                             "Try again",
@@ -313,7 +307,7 @@ impl Browser {
                                 div()
                                     .min_w_0()
                                     .flex_1()
-                                    .font_family(assets::MONO)
+                                    .font_family(p.mono)
                                     .text_size(px(12.))
                                     .child(
                                         ready
@@ -361,7 +355,7 @@ impl Browser {
                         div()
                             .id("checksum-reference")
                             .debug_selector(|| "checksum-reference".into())
-                            .font_family(assets::MONO)
+                            .font_family(p.mono)
                             .child(dialog.reference.clone()),
                     ),
             )
@@ -451,10 +445,10 @@ impl Browser {
                     .items_center()
                     .gap(px(14.))
                     .p(px(14.))
-                    .bg(if flagged { p.error_tint() } else { p.bg_chrome })
+                    .bg(if flagged { p.error_tint } else { p.bg_chrome })
                     .border_1()
                     .border_color(if flagged {
-                        p.error_text().opacity(0.35)
+                        p.error_text.opacity(0.35)
                     } else {
                         p.border_default
                     })
@@ -639,7 +633,7 @@ fn info_summary(info: &ArchiveInfo, p: Palette) -> impl IntoElement {
                     d.child(caption("COMMENT", p))
                         .child(div().id("info-comment").debug_selector(|| "info-comment".into())
                             .flex().flex_col().gap(px(2.)).p(px(10.)).rounded(px(p.radius_card))
-                            .border_1().border_color(p.border_subtle).bg(p.bg_panel).font_family(assets::MONO)
+                            .border_1().border_color(p.border_subtle).bg(p.bg_panel).font_family(p.mono)
                             .children(comment.lines().map(|line| div().child(if line.is_empty() { " ".into() } else { fmt::label(line) })))))))
 }
 
@@ -743,10 +737,10 @@ fn test_table(report: &TestReport, problems_only: bool, p: Palette) -> impl Into
                                 .role(Role::Cell)
                                 .min_w_0()
                                 .flex_1()
-                                .font_family(assets::MONO)
+                                .font_family(p.mono)
                                 .text_size(px(11.5))
                                 .text_color(if entry.kind == ResultKind::Error {
-                                    p.error_text()
+                                    p.error_text
                                 } else {
                                     p.text_body
                                 })

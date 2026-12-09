@@ -4,7 +4,6 @@ use gpui::{AnyElement, Context, IntoElement, Role, div, prelude::*};
 use xt_core::{archive_output::suffix, caps::unavailable_reason, compression::CompressionPreset};
 
 use crate::{
-    assets,
     bb::{self, Button},
     browser::Browser,
     create_view::{section, segment, segments},
@@ -38,7 +37,7 @@ impl Browser {
         );
         let path_text = |path| {
             div()
-                .font_family(assets::MONO)
+                .font_family(p.mono)
                 .text_color(p.text_secondary)
                 .overflow_hidden()
                 .whitespace_nowrap()
@@ -199,7 +198,7 @@ impl Browser {
                                     div()
                                         .id("convert-path")
                                         .debug_selector(|| "convert-path".into())
-                                        .font_family(assets::MONO)
+                                        .font_family(p.mono)
                                         .child(d.field.clone()),
                                 ),
                             )
@@ -210,7 +209,7 @@ impl Browser {
                             .id("convert-error")
                             .debug_selector(|| "convert-error".into())
                             .role(Role::Status)
-                            .text_color(p.error_text())
+                            .text_color(p.error_text)
                             .child(error.to_owned())
                             .into_any_element()
                     } else {

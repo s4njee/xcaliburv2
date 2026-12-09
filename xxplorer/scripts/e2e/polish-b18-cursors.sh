@@ -37,7 +37,7 @@ if [[ "${1:-}" == --nested ]]; then
     }
     STRIP_X=${B18_STRIP_X:-750} STRIP_Y=${B18_STRIP_Y:-53}
     strip() { # IMAGE: is the busy strip showing?
-        near "$(px "$1" "$STRIP_X" "$STRIP_Y")" 43,108,212 30
+        near "$(px "$1" "$STRIP_X" "$STRIP_Y")" 37,99,196 30
     }
     # Glide from (X, Y) to (TX, TY) in small steps, as pointer commands.
     glide() {

@@ -548,6 +548,23 @@ that fixing a widget fixes it everywhere.*
   `gui/blackbird`; xxtract's copied code is deleted in favor of it.
 - AC: the accent is a per-app parameter (xxbackup uses the indigo variant).
 - AC: no app keeps a private copy of a component that exists in Blackbird.
+- Done (2026-12-09): `crates/gui/blackbird` holds one token set (`theme::Palette`) painted five
+  ways: Blackbird dark (the design's, checked against `xxtract/design/theme/blackbird-*.css`),
+  a new Blackbird light, mkit dark (shadcn dark), mkit light (xxplorer's Metal Light) and high
+  contrast. Every theme and accent keeps WCAG AA on its surfaces (a test). The accent is
+  `theme::Accent`: amber (xxplorer), red (xxtract), indigo (xxbackup). The kit also holds the
+  fonts (Geist, IBM Plex), the UI scale, the client-side decorations (xxtract's later fixes:
+  capture-phase edge resize, tiling) and Blackbird's widgets and components (`widgets`, `bb`).
+  xxtract's copies of the theme, decorations, scale, widgets, components and fonts are deleted;
+  xxplorer's palette is now a view of the kit's. Both apps offer the five themes plus System:
+  xxplorer in Settings (`dark-chrome` reads as dark, `shadcn-*` and `metal-light` as dark and
+  light), xxtract with `XCAL_XXTRACT_THEME`. `xxplorer/scripts/e2e/blackbird-themes.sh`
+  captures both apps in each theme.
+- Left: the list view and the job UI. xxplorer's listing and xxtract's member table, and
+  xxplorer's job rows and xxtract's progress views, were written apart rather than copied, so
+  moving them means merging two designs first. xxplorer's mkit-style sidebar rows, section
+  labels and icon buttons stay its own (Blackbird's are in the kit). xxbackup and xxdu adopt
+  the kit when they get windows (GUI-1).
 
 ### E2 — Adopt the contract · P1 · M
 
@@ -904,7 +921,7 @@ xv pairing (exists) ─► XSEND-1
 | X3 — xq | XQ-1..8 | Local queue in daily use; jobs dispatched to a second machine. |
 | X4 — xsend | XSEND-1..3 | A paired transfer and a code transfer both work across the LAN and over the internet. |
 | X5 — Fleet | XON-1..3, XSUM-1..3, XTOP-H1..2, XDU-4 | Every tool that reaches other machines reads one `hosts.toml`. |
-| X6 — Clean-up | MONO-7, MONO-9, XRM-1..2, CONTRACT-1, CONTRACT-3, BLACKBIRD | One `xs`; `.pre-xcalibur` archived; every tool emits the shared events. |
+| X6 — Clean-up | MONO-7, MONO-9, XRM-1..2, CONTRACT-1, CONTRACT-3, BLACKBIRD (themes, decorations and widgets done) | One `xs`; `.pre-xcalibur` archived; every tool emits the shared events. |
 
 The desktop apps follow their own milestones in parallel; E8's stories land when their
 dependencies do.

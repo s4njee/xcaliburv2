@@ -290,7 +290,7 @@ fn main() {
             });
             cx.open_window(opts, move |window, cx| {
                 xx_ui::theme::apply(
-                    xx_ui::theme::ThemeChoice::ShadcnDark,
+                    xx_ui::theme::ThemeChoice::Dark,
                     window.appearance(),
                     cx,
                 );

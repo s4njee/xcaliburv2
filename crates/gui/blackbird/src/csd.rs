@@ -1,16 +1,34 @@
-// Ported from xxplorer crates/xx-ui/src/csd.rs @ c53afb29f2a7d11389812b5275e2858875dc9576; keep in step.
-
-//! Client-side decorations (plan §2.2, §3.2): KWin gets `WindowDecorations::Client`, so we draw
-//! the window edge, rounding and shadow, and handle edge-resize ourselves. The header bar is the
-//! drag area and carries the window controls.
+//! Client-side decorations: KWin gets `WindowDecorations::Client`, so we draw the window edge,
+//! rounding and shadow, and handle edge-resize ourselves. Each app's header bar is the drag area
+//! and carries the window controls.
 
 use gpui::{
-    AnyElement, App, Bounds, CursorStyle, Decorations, Global, Hitbox, HitboxBehavior, IntoElement,
-    MouseButton, ParentElement, Pixels, Point, ResizeEdge, Size, Styled, Tiling, Window, canvas,
-    div, point, prelude::*, px, transparent_black,
+    AnyElement, App, Bounds, BoxShadow, CursorStyle, Decorations, Global, Hitbox, HitboxBehavior,
+    Hsla, IntoElement, MouseButton, ParentElement, Pixels, Point, ResizeEdge, Size, Styled, Tiling,
+    Window, canvas, div, point, prelude::*, px, transparent_black,
 };
 
 use crate::theme::{Palette, box_shadow};
+
+/// How a floating window's edge is drawn.
+#[derive(Clone, Debug)]
+pub struct Frame {
+    pub border: Hsla,
+    /// Corner radius, already scaled.
+    pub radius: Pixels,
+    pub shadow: BoxShadow,
+}
+
+impl Frame {
+    /// The palette's window edge, corners and shadow.
+    pub fn of(palette: &Palette) -> Frame {
+        Frame {
+            border: palette.border_window.into(),
+            radius: crate::scale::px(palette.radius_native_window),
+            shadow: box_shadow(palette.shadow_window),
+        }
+    }
+}
 
 /// Room around the window for the shadow and resize handles.
 pub const SHADOW: Pixels = px(10.0);
@@ -20,11 +38,11 @@ impl Global for GlobalResizeEdge {}
 
 pub fn decorate(
     content: AnyElement,
-    palette: Palette,
+    frame: Frame,
     window: &mut Window,
     _cx: &mut App,
 ) -> AnyElement {
-    let rounding = crate::scale::px(palette.radius_native_window);
+    let rounding = frame.radius;
     let tiling = match window.window_decorations() {
         Decorations::Client { tiling } => {
             // GPUI excludes the inset on tiled edges itself. Keep this value fixed so its
@@ -71,15 +89,13 @@ pub fn decorate(
                 .cursor(CursorStyle::Arrow)
                 .size_full()
                 .overflow_hidden()
-                .border_color(palette.border_window)
+                .border_color(frame.border)
                 .when(floating, |d| d.rounded(rounding))
                 .when(!tiling.top, |d| d.border_t_1())
                 .when(!tiling.bottom, |d| d.border_b_1())
                 .when(!tiling.left, |d| d.border_l_1())
                 .when(!tiling.right, |d| d.border_r_1())
-                .when(floating, |d| {
-                    d.shadow(vec![box_shadow(palette.shadow_window)])
-                })
+                .when(floating, |d| d.shadow(vec![frame.shadow]))
                 .on_mouse_move(|_, _, cx| cx.stop_propagation())
                 .child(content),
         )

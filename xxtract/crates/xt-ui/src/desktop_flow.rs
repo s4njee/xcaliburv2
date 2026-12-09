@@ -319,7 +319,7 @@ impl Browser {
                     .flex_1()
                     .p(px(18.))
                     .text_color(if failure.is_some() {
-                        p.error_text()
+                        p.error_text
                     } else {
                         p.text_secondary
                     })

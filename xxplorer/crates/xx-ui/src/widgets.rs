@@ -2,48 +2,15 @@
 
 use crate::scale::px;
 use gpui::{
-    App, BoxShadow, Div, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, SharedString, Stateful, Styled, Svg, Window, div, point,
-    prelude::*, svg,
+    Div, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    SharedString, Stateful, Styled, div, prelude::*,
 };
 use xx_core::EntryKind;
 
 use crate::theme::Palette;
 
-/// Mouse-down handler that keeps the click from reaching the header's window-drag handler.
-pub fn stop(_: &MouseDownEvent, _: &mut Window, cx: &mut App) {
-    cx.stop_propagation();
-}
-
-pub fn icon(name: &str, size: f32, color: Hsla) -> Svg {
-    svg()
-        .path(SharedString::from(format!("icons/{name}.svg")))
-        .size(px(size))
-        .flex_none()
-        .text_color(color)
-}
-
-/// The design's 2 px selection bar on the left edge of active rows.
-/// A 2px line along an element's top edge (Blackbird's active tab).
-pub fn top_bar(color: Hsla) -> BoxShadow {
-    BoxShadow {
-        color,
-        offset: point(px(0.), px(2.)),
-        blur_radius: px(0.),
-        spread_radius: px(0.),
-        inset: true,
-    }
-}
-
-pub fn inset_bar(color: Hsla) -> BoxShadow {
-    BoxShadow {
-        color,
-        offset: point(px(2.), px(0.)),
-        blur_radius: px(0.),
-        spread_radius: px(0.),
-        inset: true,
-    }
-}
+/// The kit's colour-only builders, which every theme shares.
+pub use blackbird::widgets::{icon, inset_bar, stop, top_bar};
 
 pub fn section_label(
     text: impl Into<SharedString>,

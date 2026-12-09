@@ -2,7 +2,6 @@
 //! and panel padding, so this thin frame supplies the design's exact chrome.
 
 use crate::{
-    assets,
     bb::{self, Button, Progress, ProgressStyle},
     browser::Browser,
     extract_ui::{DismissModal, NextModalControl, POLICIES, PreviousModalControl, display_path},
@@ -348,7 +347,7 @@ impl Browser {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .font_family(assets::MONO)
+                    .font_family(p.mono)
                     .child(d.field.clone()),
             )
             .child(button(
@@ -403,7 +402,7 @@ impl Browser {
             .gap(px(10.))
             .child(caption("DESTINATION", p))
             .when(locked, |left| {
-                left.child(line_text(display_path(&d.destination)).font_family(assets::MONO))
+                left.child(line_text(display_path(&d.destination)).font_family(p.mono))
                     .child(
                         div()
                             .text_color(p.text_secondary)
@@ -486,7 +485,7 @@ impl Browser {
             })
             .child(space_card(d, p))
             .when_some(d.error.as_ref(), |el, error| {
-                el.child(div().text_color(p.error_text()).child(error.clone()))
+                el.child(div().text_color(p.error_text).child(error.clone()))
             });
         let right = div()
             .id("extract-options-column")
@@ -764,7 +763,7 @@ impl Browser {
                     .child(div().flex_1())
                     .child(
                         line_text(format!("→ {}", display_path(preview)))
-                            .font_family(assets::MONO)
+                            .font_family(p.mono)
                             .text_color(p.text_dim),
                     )
                     .child(button(
