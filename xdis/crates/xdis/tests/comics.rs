@@ -2490,7 +2490,12 @@ fn only_the_signal_thread_takes_ctrl_c() {
         "--chunk-pages",
         "2",
     ];
-    let child = env.start(&args, &[SLOW[0], ("XDIS_FAKE_LOG", log_s)]);
+    // Encodes slow enough that the first Ctrl-C's drain is still waiting on them when the second
+    // comes 200 ms later, however loaded the machine (with 0.2 s ones it could finish first).
+    let child = env.start(
+        &args,
+        &[("XDIS_FAKE_SLEEP", "2"), ("XDIS_FAKE_LOG", log_s)],
+    );
     while encodes(&log) < 2 {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
