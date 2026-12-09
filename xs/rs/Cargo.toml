@@ -18,7 +18,7 @@ resolver = "2"
 
 [workspace.package]
 edition = "2021"
-license = "MIT"
+license = "MIT OR Apache-2.0"
 publish = false
 
 # xs-helper's experiment with Apple's batched UDP path (vendor/netwatch-0.19.3/src/udp.rs).
