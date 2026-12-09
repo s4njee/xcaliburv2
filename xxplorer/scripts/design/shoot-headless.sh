@@ -7,11 +7,13 @@
 # grim, wayland-scanner, cc and target/debug/spike-set-scale (cargo build -p xx-spikes).
 set -euo pipefail
 here=$(cd "$(dirname "$0")/../.." && pwd)
+# Builds land in the suite workspace's target folder (or CARGO_TARGET_DIR).
+cargo_target=$(realpath -m "${CARGO_TARGET_DIR:-$here/../target}")
 if [[ "${1:-}" == --nested ]]; then
     shift
     fix=$1 view=$2 theme=$3 out=$4 select=$5
     shift 5
-    "$here/target/debug/spike-set-scale" 1 1280 800 >/dev/null
+    "$cargo_target/debug/spike-set-scale" 1 1280 800 >/dev/null
     SELECT=$select "$here/scripts/design/run.sh" "$fix" "$view" "$theme" >"$fix/headless-app.log" 2>&1 &
     sleep 3.5
     [[ $# -gt 0 ]] && "$SHOOT_INPUT" "$@"

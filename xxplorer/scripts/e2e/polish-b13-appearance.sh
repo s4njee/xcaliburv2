@@ -12,6 +12,8 @@
 #   scripts/e2e/polish-b13-appearance.sh OUT_DIR
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+# Builds land in the suite workspace's target folder (or CARGO_TARGET_DIR).
+cargo_target=$(realpath -m "${CARGO_TARGET_DIR:-$root/../target}")
 if [[ "${1:-}" == --nested ]]; then
     out=$2
     H="$W/home"
@@ -54,11 +56,11 @@ if [[ "${1:-}" == --nested ]]; then
         fail "$3 (background $s)"
     }
     mkfifo "$W/portal.in"
-    "$root/target/debug/examples/fake_portal" < "$W/portal.in" > "$W/portal.log" 2>&1 &
+    "$cargo_target/debug/examples/fake_portal" < "$W/portal.in" > "$W/portal.log" 2>&1 &
     exec 3> "$W/portal.in"
     for _ in {1..30}; do grep -q ready "$W/portal.log" && break; sleep 0.1; done
-    "$root/target/debug/spike-set-scale" 1 1280 800 >/dev/null
-    "$root/target/debug/xxplorer" "$H" >"$W/app.log" 2>&1 &
+    "$cargo_target/debug/spike-set-scale" 1 1280 800 >/dev/null
+    "$cargo_target/debug/xxplorer" "$H" >"$W/app.log" 2>&1 &
     sleep 3
     grim "$out/b13-start.png"
     expect_shade "<" 0.15 "the portal's dark preference applies at startup"

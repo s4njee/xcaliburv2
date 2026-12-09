@@ -10,6 +10,8 @@
 #   scripts/e2e/polish-b16-dates.sh OUT_DIR
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+# Builds land in the suite workspace's target folder (or CARGO_TARGET_DIR).
+cargo_target=$(realpath -m "${CARGO_TARGET_DIR:-$root/../target}")
 if [[ "${1:-}" == --nested ]]; then
     out=$2
     H="$W/home"
@@ -39,12 +41,12 @@ if [[ "${1:-}" == --nested ]]; then
         done
     }
     launch() { # LOCALE
-        LC_ALL=$1 "$root/target/debug/xxplorer" "$H" >"$W/app.log" 2>&1 &
+        LC_ALL=$1 "$cargo_target/debug/xxplorer" "$H" >"$W/app.log" 2>&1 &
         app=$!
         sleep 3
         ptr move 1200 700
     }
-    "$root/target/debug/spike-set-scale" 1 1280 800 >/dev/null
+    "$cargo_target/debug/spike-set-scale" 1 1280 800 >/dev/null
     launch C
     # Files sort by name: old.txt, today.txt, yesterday.txt.
     expect_dates c "relative dates in the C locale" \

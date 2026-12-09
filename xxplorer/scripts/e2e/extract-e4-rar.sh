@@ -10,6 +10,8 @@
 #   scripts/e2e/extract-e4-rar.sh OUT_DIR
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+# Builds land in the suite workspace's target folder (or CARGO_TARGET_DIR).
+cargo_target=$(realpath -m "${CARGO_TARGET_DIR:-$root/../target}")
 if [[ "${1:-}" == --nested ]]; then
     out=$2
     h="$W/home"
@@ -47,13 +49,13 @@ if [[ "${1:-}" == --nested ]]; then
         r=$(grep -m1 -E "^$2[|.,:;!]*"$'\t' "$W/$1.words" | cut -f2,3 | tr '\t' ' ')
         [[ -n "$r" ]] && echo "$r"
     }
-    "$root/target/debug/spike-set-scale" 1 1280 800 >/dev/null
-    "$root/target/debug/xxplorer" "$h" >"$W/app.log" 2>&1 &
+    "$cargo_target/debug/spike-set-scale" 1 1280 800 >/dev/null
+    "$cargo_target/debug/xxplorer" "$h" >"$W/app.log" 2>&1 &
     app=$!
     sleep 3
     wait_for items 7 || fail "the archives are listed ($(items))"
     here() { # ARCHIVE: select it, Shift+F10, Extract Here
-        "$root/target/debug/xxplorer" --select "$h/$1" >/dev/null 2>&1
+        "$cargo_target/debug/xxplorer" --select "$h/$1" >/dev/null 2>&1
         sleep 0.8
         keys shift-f10
         sleep 0.5

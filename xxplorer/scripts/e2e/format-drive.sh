@@ -12,6 +12,8 @@
 # target/debug/{xxplorer,spike-set-scale}.
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+# Builds land in the suite workspace's target folder (or CARGO_TARGET_DIR).
+cargo_target=$(realpath -m "${CARGO_TARGET_DIR:-$root/../target}")
 serial=${XX_FORMAT_SERIAL:?set XX_FORMAT_SERIAL to the serial of a drive that may be erased}
 disk=$(readlink -f /dev/disk/by-id/usb-*_"$serial"-0:0 2>/dev/null || :)
 [[ -b "$disk" ]] || { echo "no USB drive with serial $serial" >&2; exit 1; }
@@ -65,8 +67,8 @@ if [[ "${1:-}" == --nested ]]; then
         return 1
     }
     # Tall: the Devices list (every ZFS dataset) pushes the stick below 800 px.
-    "$root/target/debug/spike-set-scale" 1 1280 1600 >/dev/null
-    "$root/target/debug/xxplorer" "$h" >"$W/app.log" 2>&1 &
+    "$cargo_target/debug/spike-set-scale" 1 1280 1600 >/dev/null
+    "$cargo_target/debug/xxplorer" "$h" >"$W/app.log" 2>&1 &
     app=$!
     sleep 3
     # The label's longest word, matched whole (a dataset called "xxx" mustn't match "XX").

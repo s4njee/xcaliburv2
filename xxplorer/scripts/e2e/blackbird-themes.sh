@@ -12,7 +12,9 @@
 #   scripts/e2e/blackbird-themes.sh OUT_DIR
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-bin="$root/../target/debug"
+# Builds land in the suite workspace's target folder (or CARGO_TARGET_DIR).
+cargo_target=$(realpath -m "${CARGO_TARGET_DIR:-$root/../target}")
+bin="$cargo_target/debug"
 # theme  bg-app of xxplorer's listing  bg of xxtract's window
 themes=(
     "blackbird 16,18,20"

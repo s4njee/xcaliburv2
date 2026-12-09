@@ -13,6 +13,8 @@
 #   scripts/e2e/polish-b18-cursors.sh OUT_DIR
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+# Builds land in the suite workspace's target folder (or CARGO_TARGET_DIR).
+cargo_target=$(realpath -m "${CARGO_TARGET_DIR:-$root/../target}")
 if [[ "${1:-}" == --nested ]]; then
     out=$2
     H="$W/home"
@@ -55,10 +57,10 @@ if [[ "${1:-}" == --nested ]]; then
         dark=$(magick "$W/cursor-$1.png" -colorspace gray -format '%[fx:int(100*minima)]' info:)
         [[ "$dark" -lt 50 ]] || fail "a $1 cursor shows at the pointer (darkest $dark %)"
     }
-    "$root/target/debug/spike-set-scale" 1 1280 800 >/dev/null
+    "$cargo_target/debug/spike-set-scale" 1 1280 800 >/dev/null
     strace -f -qq -o /dev/null -P "$H/big" -e trace=getdents64 \
         -e inject=getdents64:delay_enter=250000 \
-        "$root/target/debug/xxplorer" "$H" >"$W/app.log" 2>&1 &
+        "$cargo_target/debug/xxplorer" "$H" >"$W/app.log" 2>&1 &
     sleep 3
     # Rows: big y 101, docs 133, a.txt 165.
 

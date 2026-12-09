@@ -5,6 +5,8 @@
 #     scripts/e2e/m6-properties.sh > /tmp/m6-properties.log 2>&1
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+# Builds land in the suite workspace's target folder (or CARGO_TARGET_DIR).
+cargo_target=$(realpath -m "${CARGO_TARGET_DIR:-$root/../target}")
 work=$(mktemp -d)
 echo "Fixture and screenshots: $work"
 : "${XXPLORER_KWIN_BUS:?Set XXPLORER_KWIN_BUS before starting the private bus}"
@@ -92,7 +94,7 @@ shift
 exec "$@"
 SH
 chmod 700 "$work/bin/systemd-run"
-env PATH="$work/bin:$PATH" "$root/target/debug/xxplorer" --claim-file-manager1 --select "$file" > "$work/app.log" 2>&1 &
+env PATH="$work/bin:$PATH" "$cargo_target/debug/xxplorer" --claim-file-manager1 --select "$file" > "$work/app.log" 2>&1 &
 app=$!
 trap 'kill "$app" 2>/dev/null || :; wait "$app" 2>/dev/null || :' EXIT
 for _ in {1..70}; do
@@ -114,7 +116,7 @@ frame_x=$(awk '/^x:/ { print $2 }' "$work/window.txt")
 frame_y=$(awk '/^y:/ { print $2 }' "$work/window.txt")
 [[ -n "$frame_x" && -n "$frame_y" ]]
 # Window inspection consumes the pointer click. Return to the selected fixture file.
-"$root/target/debug/xxplorer" --select "$file"
+"$cargo_target/debug/xxplorer" --select "$file"
 drive keys alt+enter
 capture properties
 word properties Properties >/dev/null
@@ -185,7 +187,7 @@ done
 cmp "$file" "$work/result/example.txt"
 echo 'PASS an executable KDE service menu runs on the selected file'
 
-"$root/target/debug/xxplorer" --select "$nested"
+"$cargo_target/debug/xxplorer" --select "$nested"
 for _ in {1..40}; do
     [[ "$(locations || :)" == "$folder"$'\t2\t'"$nested" ]] && break
     sleep .1

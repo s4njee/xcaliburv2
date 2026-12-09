@@ -16,6 +16,8 @@
 #   scripts/e2e/m7-settings-p1.sh OUT_DIR
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+# Builds land in the suite workspace's target folder (or CARGO_TARGET_DIR).
+cargo_target=$(realpath -m "${CARGO_TARGET_DIR:-$root/../target}")
 if [[ "${1:-}" == --nested ]]; then
     out=$2
     h="$W/home"
@@ -59,8 +61,8 @@ if [[ "${1:-}" == --nested ]]; then
     }
     base=('[files]' 'extensions = "hide-all"' '[general]' 'external_open = "tab"'
         'split_close = "active"' '[confirm]' 'trash = true' 'close_tabs = true')
-    "$root/target/debug/spike-set-scale" 1 1280 800 >/dev/null
-    "$root/target/debug/xxplorer" "$a" >"$W/app.log" 2>&1 &
+    "$cargo_target/debug/spike-set-scale" 1 1280 800 >/dev/null
+    "$cargo_target/debug/xxplorer" "$a" >"$W/app.log" 2>&1 &
     app=$!
     sleep 2.5
     wait_lines "^$a"$'\t'"5$" 1 || fail "A lists its 5 items ($(locations | tr '\n' '|'))"
@@ -106,7 +108,7 @@ if [[ "${1:-}" == --nested ]]; then
     wait_lines "^$a"$'\t'"3$" 1 || fail "the next Delete trashes at once ($(locations | tr '\n' '|'))"
     pass "confirm trash: asks, Don't ask again turns it off, then Delete trashes at once"
 
-    "$root/target/debug/xxplorer" "$a/sub" >>"$W/app.log" 2>&1
+    "$cargo_target/debug/xxplorer" "$a/sub" >>"$W/app.log" 2>&1
     wait_lines "^$a/sub"$'\t'"0$" 1 || fail "a second launch opens a tab in this window ($(locations | tr '\n' '|'))"
     pass "external_open = tab: a second launch opens a tab"
 
@@ -128,7 +130,7 @@ if [[ "${1:-}" == --nested ]]; then
     pass "split_close = active: ending split view closes the active pane"
 
     config '[general]' 'external_open = "window"' '[confirm]' 'run_executables = "ask"'
-    "$root/target/debug/xxplorer" "$h" >>"$W/app.log" 2>&1
+    "$cargo_target/debug/xxplorer" "$h" >>"$W/app.log" 2>&1
     for _ in {1..50}; do [[ $(locations | grep -c .) == 2 ]] && break; sleep 0.1; done
     [[ $(locations | grep -c .) == 2 ]] || fail "external_open = window opens a second window ($(locations | tr '\n' '|'))"
     pass "external_open = window: a second launch opens a window"

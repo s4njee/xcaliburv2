@@ -15,6 +15,8 @@
 #   scripts/e2e/my-computer.sh OUT_DIR
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+# Builds land in the suite workspace's target folder (or CARGO_TARGET_DIR).
+cargo_target=$(realpath -m "${CARGO_TARGET_DIR:-$root/../target}")
 if [[ "${1:-}" == --nested ]]; then
     out=$2
     h="$W/home"
@@ -71,8 +73,8 @@ if [[ "${1:-}" == --nested ]]; then
         echo "$missing"
         return 1
     }
-    "$root/target/debug/spike-set-scale" 1 1280 800 >/dev/null
-    "$root/target/debug/xxplorer" "$h" >"$W/app.log" 2>&1 &
+    "$cargo_target/debug/spike-set-scale" 1 1280 800 >/dev/null
+    "$cargo_target/debug/xxplorer" "$h" >"$W/app.log" 2>&1 &
     app=$!
     sleep 2.5
     wait_line "^$h"$'\t'"4$" || fail "home lists its 4 items ($(locations))"

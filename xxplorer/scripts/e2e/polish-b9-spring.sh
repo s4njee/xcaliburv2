@@ -15,6 +15,8 @@
 #   scripts/e2e/polish-b9-spring.sh OUT_DIR
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+# Builds land in the suite workspace's target folder (or CARGO_TARGET_DIR).
+cargo_target=$(realpath -m "${CARGO_TARGET_DIR:-$root/../target}")
 if [[ "${1:-}" == --nested ]]; then
     out=$2
     H="$W/home"
@@ -51,8 +53,8 @@ if [[ "${1:-}" == --nested ]]; then
     # is down): `drag CMD...` with glide output and waits spliced in.
     drag() { ptr "$@" & dragging=$!; }
     drag_done() { wait "$dragging" 2>/dev/null || :; sleep 0.4; }
-    "$root/target/debug/spike-set-scale" 1 1280 800 >/dev/null
-    "$root/target/debug/xxplorer" "$H" >"$W/app.log" 2>&1 &
+    "$cargo_target/debug/spike-set-scale" 1 1280 800 >/dev/null
+    "$cargo_target/debug/xxplorer" "$H" >"$W/app.log" 2>&1 &
     app=$!
     sleep 3
     expect "$H" "the app opened the fixture"
@@ -109,9 +111,9 @@ if [[ "${1:-}" == --nested ]]; then
 
     # 5. Two processes side by side: src (left) and dst (right), a real Wayland drag between
     #    them. dst's rows are 640 px further right.
-    XXPLORER_MULTI_INSTANCE=1 "$root/target/debug/xxplorer" "$H/src" >"$W/app-src.log" 2>&1 &
+    XXPLORER_MULTI_INSTANCE=1 "$cargo_target/debug/xxplorer" "$H/src" >"$W/app-src.log" 2>&1 &
     sleep 2.5
-    XXPLORER_MULTI_INSTANCE=1 "$root/target/debug/xxplorer" "$H/dst" >"$W/app-dst.log" 2>&1 &
+    XXPLORER_MULTI_INSTANCE=1 "$cargo_target/debug/xxplorer" "$H/dst" >"$W/app-dst.log" 2>&1 &
     sleep 3
     expect_title "dst — xxplorer" "the second window opened"
     grim "$out/b9-two-windows.png"

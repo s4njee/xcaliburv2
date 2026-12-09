@@ -2,6 +2,8 @@
 # Run through spikes/m6-network/loopback.sh --kwin with the fixture's private session bus.
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+# Builds land in the suite workspace's target folder (or CARGO_TARGET_DIR).
+cargo_target=$(realpath -m "${CARGO_TARGET_DIR:-$root/../target}")
 : "${XXPLORER_SFTP_FIXTURE:?Start the M6 loopback fixture}"
 : "${XXPLORER_KWIN_BUS:?The KWin check needs a desktop session}"
 work="$XXPLORER_SFTP_FIXTURE/gui"
@@ -52,7 +54,7 @@ click_word() {
     drive click "$((x + frame_x - 10))" "$((y + frame_y - 10))"
 }
 
-"$root/target/debug/xxplorer" --select "$work/files/local.txt" > "$work/app.log" 2>&1 &
+"$cargo_target/debug/xxplorer" --select "$work/files/local.txt" > "$work/app.log" 2>&1 &
 app=$!
 cleanup() {
     kill "$app" 2>/dev/null || true

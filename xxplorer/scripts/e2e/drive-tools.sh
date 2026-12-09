@@ -11,6 +11,8 @@
 #   scripts/e2e/drive-tools.sh OUT_DIR
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+# Builds land in the suite workspace's target folder (or CARGO_TARGET_DIR).
+cargo_target=$(realpath -m "${CARGO_TARGET_DIR:-$root/../target}")
 if [[ "${1:-}" == --nested ]]; then
     out=$2
     h="$W/home"
@@ -56,13 +58,13 @@ if [[ "${1:-}" == --nested ]]; then
         done
         return 1
     }
-    "$root/target/debug/spike-set-scale" 1 1280 1000 >/dev/null
+    "$cargo_target/debug/spike-set-scale" 1 1280 1000 >/dev/null
     pool=${DRIVE_TOOLS_POOL_MOUNT:-/mnt/raid6}
     dialog_kind() { # SHOT: "x y" of the dialog's "Kind" row (not the list's Kind column)
         awk -F '\t' '$1 == "Kind" && $3 > 200 { print $2, $3; exit }' "$W/$1.words"
     }
     drive_tab() { # NAME PATH: open Properties on PATH and its Drive tab
-        "$root/target/debug/xxplorer" --select "$2" >"$W/app-$1.log" 2>&1 &
+        "$cargo_target/debug/xxplorer" --select "$2" >"$W/app-$1.log" 2>&1 &
         app=$!
         sleep 2.5
         keys alt-enter
@@ -105,7 +107,7 @@ if [[ "${1:-}" == --nested ]]; then
     close
 
     mkdir -p "$h/plain"
-    "$root/target/debug/xxplorer" --select "$h/plain" >"$W/app-plain.log" 2>&1 &
+    "$cargo_target/debug/xxplorer" --select "$h/plain" >"$W/app-plain.log" 2>&1 &
     app=$!
     sleep 2.5
     keys alt-enter

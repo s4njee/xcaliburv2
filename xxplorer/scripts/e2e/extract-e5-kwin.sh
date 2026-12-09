@@ -10,7 +10,9 @@
 #     scripts/e2e/extract-e5-kwin.sh ARCHIVE1 ARCHIVE2 > LOG 2>&1
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-bin="$root/target/debug/xxplorer"
+# Builds land in the suite workspace's target folder (or CARGO_TARGET_DIR).
+cargo_target=$(realpath -m "${CARGO_TARGET_DIR:-$root/../target}")
+bin="$cargo_target/debug/xxplorer"
 : "${XXPLORER_KWIN_BUS:?Set XXPLORER_KWIN_BUS before starting the private bus}"
 [[ $# == 2 ]] || { echo "usage: $0 ARCHIVE1 ARCHIVE2" >&2; exit 2; }
 work=$(mktemp -d)

@@ -12,6 +12,8 @@
 #   scripts/e2e/polish-b27-settings.sh OUT_DIR
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+# Builds land in the suite workspace's target folder (or CARGO_TARGET_DIR).
+cargo_target=$(realpath -m "${CARGO_TARGET_DIR:-$root/../target}")
 if [[ "${1:-}" == --nested ]]; then
     out=$2
     H="$W/home"
@@ -43,11 +45,11 @@ if [[ "${1:-}" == --nested ]]; then
         done
         fail "$3 (window a $a, window b $b)"
     }
-    "$root/target/debug/spike-set-scale" 1 1280 800 >/dev/null
-    "$root/target/debug/xxplorer" "$H/a" >"$W/app.log" 2>&1 &
+    "$cargo_target/debug/spike-set-scale" 1 1280 800 >/dev/null
+    "$cargo_target/debug/xxplorer" "$H/a" >"$W/app.log" 2>&1 &
     sleep 3
     # A second launch opens a window in the running process.
-    "$root/target/debug/xxplorer" --new-window "$H/b" >>"$W/app.log" 2>&1 || :
+    "$cargo_target/debug/xxplorer" --new-window "$H/b" >>"$W/app.log" 2>&1 || :
     sleep 2
     grim "$out/b27-start.png"
     expect_shade "<" 0.15 "config.toml's dark theme applies at startup"

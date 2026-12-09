@@ -4,6 +4,8 @@
 #   scripts/e2e/m4-clipboard.sh > /tmp/m4-clipboard.log 2>&1
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+# Builds land in the suite workspace's target folder (or CARGO_TARGET_DIR).
+cargo_target=$(realpath -m "${CARGO_TARGET_DIR:-$root/../target}")
 
 if [[ "${1:-}" == --nested ]]; then
     cd "${XXPLORER_M4_FIXTURE:?}"
@@ -18,7 +20,7 @@ if [[ "${1:-}" == --nested ]]; then
         done
     }
     trap cleanup EXIT
-    "$root/target/debug/xxplorer" --select "$PWD/source/travel.txt" > xxplorer.log 2>&1 &
+    "$cargo_target/debug/xxplorer" --select "$PWD/source/travel.txt" > xxplorer.log 2>&1 &
     app=$!
     out=
     for _ in {1..80}; do

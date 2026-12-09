@@ -3,6 +3,8 @@
 # Requires the debug xxplorer and spike-set-scale binaries, ffmpeg, vips and OCR/input tools.
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+# Builds land in the suite workspace's target folder (or CARGO_TARGET_DIR).
+cargo_target=$(realpath -m "${CARGO_TARGET_DIR:-$root/../target}")
 request=${1:-}
 case "$request" in
     image|video) mode=$request ;;
@@ -17,10 +19,10 @@ if [[ ${2:-} == --nested ]]; then
     if [[ $request == queue || $request == inhibit ]]; then export PATH="$W/queue-tools:$PATH"; fi
     if [[ $request == notice ]]; then export PATH="$W/notice-tools:$PATH"; fi
     fail() { echo "FAIL $*" >> "$W/report"; grim "$out/convert-$mode-failed.png" || :; exit 1; }
-    "$root/target/debug/spike-set-scale" 1 1280 800 >/dev/null
+    "$cargo_target/debug/spike-set-scale" 1 1280 800 >/dev/null
     if [[ $request == notice ]]; then
         : > "$out/notices.log"
-        "$root/target/debug/examples/fake_plasma" --invoke-notifications --log "$out/notices.log" \
+        "$cargo_target/debug/examples/fake_plasma" --invoke-notifications --log "$out/notices.log" \
             > "$out/notice-server.log" 2>&1 &
         fake=$!
         for _ in {1..50}; do
@@ -32,7 +34,7 @@ if [[ ${2:-} == --nested ]]; then
     if [[ $request == inhibit ]]; then
         # Keep both the app and systemd-inhibit on the private bus, never the host logind.
         export DBUS_SYSTEM_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:?}"
-        "$root/target/debug/examples/fake_logind" >"$out/logind.log" 2>&1 &
+        "$cargo_target/debug/examples/fake_logind" >"$out/logind.log" 2>&1 &
         fake=$!
         for _ in {1..50}; do
             rg -q '^ready' "$out/logind.log" && break
@@ -40,7 +42,7 @@ if [[ ${2:-} == --nested ]]; then
         done
         rg -q '^ready' "$out/logind.log" || fail "private logind did not start"
     fi
-    "$root/target/debug/xxplorer" "$HOME/media" > "$out/convert-$mode-app.log" 2>&1 &
+    "$cargo_target/debug/xxplorer" "$HOME/media" > "$out/convert-$mode-app.log" 2>&1 &
     app=$!
     drag_app=
     trap 'kill "$app" ${drag_app:+"$drag_app"} ${fake:+"$fake"} 2>/dev/null || :' EXIT
@@ -55,7 +57,7 @@ if [[ ${2:-} == --nested ]]; then
     sleep 3
     select_media_source() {
         local selected="$HOME/media/$1"
-        "$root/target/debug/xxplorer" --select "$selected" >/dev/null 2>&1
+        "$cargo_target/debug/xxplorer" --select "$selected" >/dev/null 2>&1
         for _ in {1..35}; do
             [[ $(locations) == *"$selected"* ]] && return
             sleep .1
@@ -285,7 +287,7 @@ PYDURATION
         "$W/toplevel" minimize dev.xxplorer.Xxplorer
         touch "$W/release-failed"
         for _ in {1..50}; do
-            timeout .7s "$root/target/debug/examples/fake_plasma" --paste-text > "$out/copied-details.txt" 2>/dev/null || :
+            timeout .7s "$cargo_target/debug/examples/fake_plasma" --paste-text > "$out/copied-details.txt" 2>/dev/null || :
             rg -q 'cannot encode <private> & photos' "$out/copied-details.txt" && break
             sleep .1
         done
@@ -360,7 +362,7 @@ PYQUEUED
             sleep .1
         done
         [[ -z $child_state || $child_state == Z* ]] || fail "the interrupted encode did not stop"
-        "$root/target/debug/xxplorer" "$HOME/media" > "$out/queue-restart-app.log" 2>&1 &
+        "$cargo_target/debug/xxplorer" "$HOME/media" > "$out/queue-restart-app.log" 2>&1 &
         app=$!
         for _ in {1..60}; do [[ $(locations) == "$HOME/media"$'\t'* ]] && break; sleep .1; done
         [[ $(locations) == "$HOME/media"$'\t'* ]] || fail "restart did not open the original folder"
@@ -823,7 +825,7 @@ PYPRODUCER
         [[ -n $point ]] || fail "Convert action not visible with Audio tab open"
     elif [[ $request == image-drop ]]; then
         # A second window from the same xxplorer instance provides actual file drag data.
-        "$root/target/debug/xxplorer" --new-window "$HOME/incoming" > "$out/convert-drop-image-producer.log" 2>&1
+        "$cargo_target/debug/xxplorer" --new-window "$HOME/incoming" > "$out/convert-drop-image-producer.log" 2>&1
         for _ in {1..80}; do
             [[ $(locations) == *"$HOME/incoming"$'\t'* ]] && break
             sleep .1
@@ -1378,7 +1380,7 @@ PYEXPORTEDCROP
             fi
             kill "$app"
             wait "$app" || :
-            "$root/target/debug/xxplorer" --select "$HOME/media/clip.mp4" > "$out/convert-video-restart.log" 2>&1 &
+            "$cargo_target/debug/xxplorer" --select "$HOME/media/clip.mp4" > "$out/convert-video-restart.log" 2>&1 &
             app=$!
             for _ in {1..80}; do
                 [[ $(locations) == *"$HOME/media/clip.mp4"* ]] && break

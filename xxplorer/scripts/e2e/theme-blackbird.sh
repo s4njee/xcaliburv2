@@ -11,6 +11,8 @@
 #   scripts/e2e/theme-blackbird.sh OUT_DIR
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+# Builds land in the suite workspace's target folder (or CARGO_TARGET_DIR).
+cargo_target=$(realpath -m "${CARGO_TARGET_DIR:-$root/../target}")
 if [[ "${1:-}" == --nested ]]; then
     out=$2
     h="$W/home"
@@ -41,8 +43,8 @@ if [[ "${1:-}" == --nested ]]; then
             > "$W/$1.words"
     }
     pixel() { magick "$out/$1.png" -format "%[fx:int(255*r)] %[fx:int(255*g)] %[fx:int(255*b)]" -crop "1x1+$2+$3" info:; }
-    "$root/target/debug/spike-set-scale" 1 1280 800 >/dev/null
-    "$root/target/debug/xxplorer" "$p" >"$W/app.log" 2>&1 &
+    "$cargo_target/debug/spike-set-scale" 1 1280 800 >/dev/null
+    "$cargo_target/debug/xxplorer" "$p" >"$W/app.log" 2>&1 &
     app=$!
     sleep 2.5
     wait_line "^$p"$'\t'"6$" || fail "Pictures lists its 6 items ($(locations | tr '\n' '|'))"

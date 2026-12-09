@@ -7,6 +7,8 @@
 # the real home, its settings and other processes are untouched.
 set -euo pipefail
 here=$(cd "$(dirname "$0")/../.." && pwd)
+# Builds land in the suite workspace's target folder (or CARGO_TARGET_DIR).
+cargo_target=$(realpath -m "${CARGO_TARGET_DIR:-$here/../target}")
 fix=$(cd "$1" && pwd)
 view=$2
 theme=$3
@@ -17,7 +19,7 @@ printf '%s name asc folders-first z2 l0 cols=modified,size,kind\t%s/Projects\n' 
   > "$fix/home/.local/state/xxplorer/views"
 # Bind the executable into the fixture before hiding the repo with the home mount.
 mkdir -p "$fix/bin"
-binary=$(realpath "${XXPLORER_BIN:-$here/target/debug/xxplorer}")
+binary=$(realpath "${XXPLORER_BIN:-$cargo_target/debug/xxplorer}")
 [ -x "$binary" ]
 touch "$fix/bin/xxplorer"
 cp "$here/scripts/e2e/session.conf" "$fix/bin/session.conf"

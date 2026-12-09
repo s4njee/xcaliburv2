@@ -11,6 +11,8 @@
 #   scripts/e2e/polish-b11-menus.sh OUT_DIR
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+# Builds land in the suite workspace's target folder (or CARGO_TARGET_DIR).
+cargo_target=$(realpath -m "${CARGO_TARGET_DIR:-$root/../target}")
 if [[ "${1:-}" == --nested ]]; then
     out=$2
     H="$W/home"
@@ -28,8 +30,8 @@ if [[ "${1:-}" == --nested ]]; then
         for _ in {1..30}; do "$@" && return 0; sleep 0.1; done
         return 1
     }
-    "$root/target/debug/spike-set-scale" 1 1280 800 >/dev/null
-    "$root/target/debug/xxplorer" "$H" >"$W/app.log" 2>&1 &
+    "$cargo_target/debug/spike-set-scale" 1 1280 800 >/dev/null
+    "$cargo_target/debug/xxplorer" "$H" >"$W/app.log" 2>&1 &
     sleep 3
     # Rows: docs y 101, a.txt 133.
     if "${B11_PROBE:-false}"; then

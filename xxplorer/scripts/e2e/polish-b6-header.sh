@@ -11,6 +11,8 @@
 #   scripts/e2e/polish-b6-header.sh OUT_DIR
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+# Builds land in the suite workspace's target folder (or CARGO_TARGET_DIR).
+cargo_target=$(realpath -m "${CARGO_TARGET_DIR:-$root/../target}")
 deep=Documents/Projects/2026/clients/acme-corporation/quarterly-reports/final
 if [[ "${1:-}" == --nested ]]; then
     out=$2
@@ -36,8 +38,8 @@ if [[ "${1:-}" == --nested ]]; then
             awk -F'[ ,:]+' 'NR > 1 { gsub(/[()]/, "", $3); if ($3 + 0 > 0) run = 0; else if (++run > best) best = run } END { print best + 0 }'
     }
     launch() {
-        "$root/target/debug/spike-set-scale" 1 "$1" 600 >/dev/null
-        "$root/target/debug/xxplorer" "$W/home/$deep" >"$W/app-$1.log" 2>&1 &
+        "$cargo_target/debug/spike-set-scale" 1 "$1" 600 >/dev/null
+        "$cargo_target/debug/xxplorer" "$W/home/$deep" >"$W/app-$1.log" 2>&1 &
         app=$!
         sleep 2.5
     }

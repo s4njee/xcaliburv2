@@ -13,6 +13,8 @@
 #   scripts/e2e/polish-b5-jobs.sh OUT_DIR
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+# Builds land in the suite workspace's target folder (or CARGO_TARGET_DIR).
+cargo_target=$(realpath -m "${CARGO_TARGET_DIR:-$root/../target}")
 files=${B5_FILES:-6000}
 if [[ "${1:-}" == --nested ]]; then
     out=$2
@@ -33,14 +35,14 @@ if [[ "${1:-}" == --nested ]]; then
         return 1
     }
     plasma() {
-        "$root/target/debug/examples/fake_plasma" --log "$W/plasma.log" "$@" >"$W/fake.log" 2>&1 &
+        "$cargo_target/debug/examples/fake_plasma" --log "$W/plasma.log" "$@" >"$W/fake.log" 2>&1 &
         fake=$!
         for _ in {1..40}; do grep -q ready "$W/fake.log" 2>/dev/null && return; sleep 0.05; done
         fail "the fake plasmashell did not start: $(cat "$W/fake.log")"
     }
     plasma --script 300:suspendRequested,900:resumeRequested,950:suspendRequested,1600:cancelRequested
-    "$root/target/debug/spike-set-scale" 1 1280 800 >/dev/null
-    "$root/target/debug/xxplorer" "$D/files" >"$W/app.log" 2>&1 &
+    "$cargo_target/debug/spike-set-scale" 1 1280 800 >/dev/null
+    "$cargo_target/debug/xxplorer" "$D/files" >"$W/app.log" 2>&1 &
     sleep 3
 
     # 1. A long copy reaches the tray, and the tray steers it.
@@ -102,8 +104,8 @@ if [[ "${1:-}" == --nested ]]; then
 fi
 out=$(mkdir -p "$1" && cd "$1" && pwd)
 W=$(mktemp -d)
-mkdir -p "$root/target"
-D=$(mktemp -d "$root/target/e2e-b5.XXXXXX")
+mkdir -p "$cargo_target"
+D=$(mktemp -d "$cargo_target/e2e-b5.XXXXXX")
 trap 'rm -rf "$W" "$D"' EXIT
 mkdir -p "$D/files/many" "$D/files/dest" "$D/files/dest2" "$W/config" "$W/runtime" \
     "$W/xdg/"{cache,data,config}

@@ -5,7 +5,9 @@
 #     scripts/e2e/m6-archives.sh > /tmp/m6-archives.log 2>&1
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-bin="$root/target/debug/xxplorer"
+# Builds land in the suite workspace's target folder (or CARGO_TARGET_DIR).
+cargo_target=$(realpath -m "${CARGO_TARGET_DIR:-$root/../target}")
+bin="$cargo_target/debug/xxplorer"
 work=$(mktemp -d)
 echo "Fixture and screenshots: $work"
 : "${XXPLORER_KWIN_BUS:?Set XXPLORER_KWIN_BUS before starting the private bus}"

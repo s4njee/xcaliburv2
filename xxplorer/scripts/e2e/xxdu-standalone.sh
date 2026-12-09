@@ -12,6 +12,8 @@
 #   scripts/e2e/xxdu-standalone.sh OUT_DIR
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+# Builds land in the suite workspace's target folder (or CARGO_TARGET_DIR).
+cargo_target=$(realpath -m "${CARGO_TARGET_DIR:-$root/../target}")
 if [[ "${1:-}" == --nested ]]; then
     out=$2
     h="$W/home"
@@ -49,17 +51,17 @@ if [[ "${1:-}" == --nested ]]; then
         r=$(grep -m1 -E "^$2[|.,:;!]*"$'\t' "$W/$1.words" | cut -f2,3 | tr '\t' ' ')
         [[ -n "$r" ]] && echo "$r"
     }
-    "$root/target/debug/spike-set-scale" 1 1280 800 >/dev/null
-    "$root/target/debug/xxplorer" "$h" >"$W/app.log" 2>&1 &
+    "$cargo_target/debug/spike-set-scale" 1 1280 800 >/dev/null
+    "$cargo_target/debug/xxplorer" "$h" >"$W/app.log" 2>&1 &
     app=$!
     sleep 2.5
-    "$root/target/debug/xxplorer" --service --claim-file-manager1 >>"$W/app.log" 2>&1
+    "$cargo_target/debug/xxplorer" --service --claim-file-manager1 >>"$W/app.log" 2>&1
     sleep 0.5
     owner=$(busctl --user status org.freedesktop.FileManager1 2>/dev/null | sed -n 's/^Comm=//p')
     [[ "$owner" == xxplorer ]] || fail "xxplorer owns FileManager1 on the private bus ($owner)"
 
     du_lines() { qdbus6 dev.xxplorer.DiskUsage /dev/xxplorer/DiskUsage dev.xxplorer.DiskUsage1.Locations 2>/dev/null || :; }
-    "$root/target/debug/xxdu" "$h/data" >"$W/xxdu.log" 2>&1 &
+    "$cargo_target/debug/xxdu" "$h/data" >"$W/xxdu.log" 2>&1 &
     xxdu=$!
     for _ in {1..80}; do du_lines | grep -q "^du"$'\t'"$h/data"$'\t'done && break; sleep 0.1; done
     du_lines | grep -q "^du"$'\t'"$h/data"$'\t'done || fail "xxdu's scan finishes ($(du_lines))"
@@ -85,15 +87,15 @@ if [[ "${1:-}" == --nested ]]; then
     pass "Show in file manager reaches xxplorer through FileManager1, film.mkv selected"
 
     # A second launch: handed to the running instance, which opens a second window.
-    timeout 10 "$root/target/debug/xxdu" "$h/data/music" >>"$W/xxdu.log" 2>&1 ||
+    timeout 10 "$cargo_target/debug/xxdu" "$h/data/music" >>"$W/xxdu.log" 2>&1 ||
         fail "the second xxdu launch exits after handing its folder over"
     for _ in {1..60}; do [[ $(du_lines | grep -c "^du") == 2 ]] && break; sleep 0.1; done
     du_lines | grep -q "^du"$'\t'"$h/data/music"$'\t' || fail "the running instance opened music ($(du_lines | tr '\n' '|'))"
     pass "a second launch opens its window in the running instance"
 
     # --import: an ncdu export in a window, no scan.
-    "$root/target/debug/xxdu" --export "$W/data.json" "$h/data" 2>>"$W/xxdu.log" || fail "xxdu --export"
-    "$root/target/debug/xxdu" --import "$W/data.json" >>"$W/xxdu.log" 2>&1 &
+    "$cargo_target/debug/xxdu" --export "$W/data.json" "$h/data" 2>>"$W/xxdu.log" || fail "xxdu --export"
+    "$cargo_target/debug/xxdu" --import "$W/data.json" >>"$W/xxdu.log" 2>&1 &
     imp=$!
     for _ in {1..60}; do [[ $("$W/titles" | grep -c "^dev.xxplorer.DiskUsage") == 3 ]] && break; sleep 0.1; done
     [[ $("$W/titles" | grep -c "^dev.xxplorer.DiskUsage") == 3 ]] || fail "--import opens a window"

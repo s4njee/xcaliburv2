@@ -16,6 +16,8 @@
 #   scripts/e2e/search-index.sh OUT_DIR
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+# Builds land in the suite workspace's target folder (or CARGO_TARGET_DIR).
+cargo_target=$(realpath -m "${CARGO_TARGET_DIR:-$root/../target}")
 if [[ "${1:-}" == --nested ]]; then
     out=$2
     h="$W/home"
@@ -79,8 +81,8 @@ if [[ "${1:-}" == --nested ]]; then
     done
     [[ "$(baloosearch6 report 2>/dev/null | grep -c '^/')" == 3 ]] || fail "Baloo indexed the fixture"
 
-    "$root/target/debug/spike-set-scale" 1 1280 800 >/dev/null
-    "$root/target/debug/xxplorer" "$h" >"$W/app.log" 2>&1 &
+    "$cargo_target/debug/spike-set-scale" 1 1280 800 >/dev/null
+    "$cargo_target/debug/xxplorer" "$h" >"$W/app.log" 2>&1 &
     app=$!
     sleep 2.5
     wait_count "$h" 2 || fail "home lists its 2 items ($(locations))"
@@ -127,8 +129,8 @@ fi
 command -v baloosearch6 >/dev/null && [[ -x /usr/lib/kf6/baloo_file ]] || { echo "SKIP: Baloo isn't installed"; exit 0; }
 command -v updatedb >/dev/null && [[ -e /var/lib/plocate/plocate.db ]] || { echo "SKIP: plocate isn't set up"; exit 0; }
 out=$(mkdir -p "$1" && cd "$1" && pwd)
-mkdir -p "$root/target"
-W=$(mktemp -d -p "$root/target" e2e-search-index.XXXXXX)
+mkdir -p "$cargo_target"
+W=$(mktemp -d -p "$cargo_target" e2e-search-index.XXXXXX)
 trap '[[ -f "$W/baloo.pid" ]] && kill "$(cat "$W/baloo.pid")" 2>/dev/null; rm -rf "$W"' EXIT
 h="$W/home"
 mkdir -p "$h/docs" "$W/config" "$W/runtime" "$W/xdg/"{cache,state,data,config/xxplorer}

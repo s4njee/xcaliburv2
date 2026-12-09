@@ -12,6 +12,8 @@
 #   scripts/e2e/polish-b10-emblems.sh OUT_DIR
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+# Builds land in the suite workspace's target folder (or CARGO_TARGET_DIR).
+cargo_target=$(realpath -m "${CARGO_TARGET_DIR:-$root/../target}")
 if [[ "${1:-}" == --nested ]]; then
     out=$2
     H="$W/home"
@@ -22,8 +24,8 @@ if [[ "${1:-}" == --nested ]]; then
         cp "$W/app.log" "$out/" 2>/dev/null
         exit 1
     }
-    "$root/target/debug/spike-set-scale" 1 1280 800 >/dev/null
-    "$root/target/debug/xxplorer" "$H/files" >"$W/app.log" 2>&1 &
+    "$cargo_target/debug/spike-set-scale" 1 1280 800 >/dev/null
+    "$cargo_target/debug/xxplorer" "$H/files" >"$W/app.log" 2>&1 &
     sleep 3
     keys ctrl-h
     sleep 0.5

@@ -7,7 +7,9 @@
 # Clicks assume the window is placed at 200,150 1280×800 (as below) at scale 1.
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-bin="$root/target/debug/xxplorer"
+# Builds land in the suite workspace's target folder (or CARGO_TARGET_DIR).
+cargo_target=$(realpath -m "${CARGO_TARGET_DIR:-$root/../target}")
+bin="$cargo_target/debug/xxplorer"
 work=$(mktemp -d)
 app=
 cleanup() {

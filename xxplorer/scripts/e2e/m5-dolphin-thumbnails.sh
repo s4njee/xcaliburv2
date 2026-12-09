@@ -5,11 +5,13 @@
 #   scripts/e2e/m5-dolphin-thumbnails.sh
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+# Builds land in the suite workspace's target folder (or CARGO_TARGET_DIR).
+cargo_target=$(realpath -m "${CARGO_TARGET_DIR:-$root/../target}")
 if [[ "${1:-}" == --nested ]]; then
     cd "$DT_WORK"
     for f in media/a.jpg media/b.png; do
         for flavor in normal large x-large; do
-            "$root/target/debug/xxplorer-thumbnailer" "$XDG_CACHE_HOME/thumbnails" "$flavor" \
+            "$cargo_target/debug/xxplorer-thumbnailer" "$XDG_CACHE_HOME/thumbnails" "$flavor" \
                 "$( [[ $f == *.jpg ]] && echo image/jpeg || echo image/png )" "$PWD/$f"
         done
     done
@@ -64,7 +66,7 @@ PY
 # And the other way: xxplorer's helper must accept Dolphin's thumbnail (KIO omits Thumb::URI).
 made=$(cat "$work/dolphin-made")
 inode=$(stat -c %i "$made")
-XDG_CACHE_HOME="$work/cache" "$root/target/debug/xxplorer-thumbnailer" "$work/cache/thumbnails"     normal image/png "$work/media/control.png"
+XDG_CACHE_HOME="$work/cache" "$cargo_target/debug/xxplorer-thumbnailer" "$work/cache/thumbnails"     normal image/png "$work/media/control.png"
 if [[ "$(stat -c %i "$made")" == "$inode" ]]; then
     echo "PASS xxplorer reused Dolphin's thumbnail (same inode)"
 else

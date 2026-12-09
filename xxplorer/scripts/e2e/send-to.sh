@@ -13,6 +13,8 @@
 #   scripts/e2e/send-to.sh OUT_DIR
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+# Builds land in the suite workspace's target folder (or CARGO_TARGET_DIR).
+cargo_target=$(realpath -m "${CARGO_TARGET_DIR:-$root/../target}")
 if [[ "${1:-}" == --nested ]]; then
     out=$2
     h="$W/home"
@@ -69,8 +71,8 @@ if [[ "${1:-}" == --nested ]]; then
         sleep 0.8
         shot "send-to-$1"
     }
-    "$root/target/debug/spike-set-scale" 1 1280 800 >/dev/null
-    "$root/target/debug/xxplorer" "$h/docs" >"$W/app.log" 2>&1 &
+    "$cargo_target/debug/spike-set-scale" 1 1280 800 >/dev/null
+    "$cargo_target/debug/xxplorer" "$h/docs" >"$W/app.log" 2>&1 &
     app=$!
     sleep 3
     wait_for items 2 || fail "photos/ and the report are listed ($(items))"

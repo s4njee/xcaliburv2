@@ -8,7 +8,9 @@
 # Needs a Wayland session (windows appear briefly). Exit status is the number of failures.
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-X="$ROOT/target/debug/xxplorer"
+# Builds land in the suite workspace's target folder (or CARGO_TARGET_DIR).
+cargo_target=$(realpath -m "${CARGO_TARGET_DIR:-$ROOT/../target}")
+X="$cargo_target/debug/xxplorer"
 W="$(mktemp -d)"
 export XDG_STATE_HOME="$W/state"
 fails=0

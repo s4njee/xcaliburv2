@@ -13,6 +13,8 @@
 # default again in System Settings → Default Applications → File manager.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Builds land in the suite workspace's target folder (or CARGO_TARGET_DIR).
+cargo_target=$(realpath -m "${CARGO_TARGET_DIR:-$ROOT/../target}")
 BIN="${XDG_BIN_HOME:-$HOME/.local/bin}"
 DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
 CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}"
@@ -40,11 +42,11 @@ if [ "${1:-}" = "--uninstall" ]; then
 fi
 
 (cd "$ROOT" && cargo build --release -p xxplorer)
-install -Dm755 "$ROOT/target/release/xxplorer" "$BIN/xxplorer"
+install -Dm755 "$cargo_target/release/xxplorer" "$BIN/xxplorer"
 # Thumbnail helper: looked up next to the main binary.
-install -Dm755 "$ROOT/target/release/xxplorer-thumbnailer" "$BIN/xxplorer-thumbnailer"
+install -Dm755 "$cargo_target/release/xxplorer-thumbnailer" "$BIN/xxplorer-thumbnailer"
 # Disk Usage, its own app (plan-ncdu.md §9.2).
-install -Dm755 "$ROOT/target/release/xxdu" "$BIN/xxdu"
+install -Dm755 "$cargo_target/release/xxdu" "$BIN/xxdu"
 install -Dm644 "$ROOT/assets/$DESKTOP" "$APPS/$DESKTOP"
 sed -i "s|^Exec=xxplorer|Exec=$BIN/xxplorer|" "$APPS/$DESKTOP"
 install -Dm644 "$ROOT/assets/$DU_DESKTOP" "$APPS/$DU_DESKTOP"

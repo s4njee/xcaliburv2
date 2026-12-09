@@ -8,6 +8,8 @@
 #   scripts/e2e/kind-icons.sh OUT_DIR
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+# Builds land in the suite workspace's target folder (or CARGO_TARGET_DIR).
+cargo_target=$(realpath -m "${CARGO_TARGET_DIR:-$root/../target}")
 if [[ "${1:-}" == --nested ]]; then
     out=$2
     keys() { "$W/keyboard" "$@"; sleep 0.6; }
@@ -21,9 +23,9 @@ if [[ "${1:-}" == --nested ]]; then
             \( -clone 0 -crop 880x60+380+484 \) -delete 0 -append \
             -colorspace HCL -channel G -separate -threshold 25% -format '%[fx:int(mean*1000)]' info:
     }
-    "$root/target/debug/spike-set-scale" 1 1280 800 >/dev/null
+    "$cargo_target/debug/spike-set-scale" 1 1280 800 >/dev/null
     for style in line flat soft3d sonoma graphite; do
-        XXPLORER_ICONS=$style "$root/target/debug/xxplorer" "$W/home" >"$W/app-$style.log" 2>&1 &
+        XXPLORER_ICONS=$style "$cargo_target/debug/xxplorer" "$W/home" >"$W/app-$style.log" 2>&1 &
         app=$!
         sleep 2.5
         keys ctrl-2

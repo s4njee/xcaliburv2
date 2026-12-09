@@ -12,6 +12,8 @@
 #   scripts/e2e/polish-b19-b21.sh OUT_DIR
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+# Builds land in the suite workspace's target folder (or CARGO_TARGET_DIR).
+cargo_target=$(realpath -m "${CARGO_TARGET_DIR:-$root/../target}")
 # Folder names in "big": dir + two letters (diraa … direp), so the virtual keyboard can type
 # them and OCR reads them.
 name() { printf 'dir%b%b' "\\x$(printf %x $((97 + $1 / 26)))" "\\x$(printf %x $((97 + $1 % 26)))"; }
@@ -41,13 +43,13 @@ if [[ "${1:-}" == --nested ]]; then
     seen() { grep -q "^$2"$'\t' "$W/$1.words"; }
     at() { grep -m1 "^$2"$'\t' "$W/$1.words" | cut -f2,3 | tr '\t' ' '; }
     launch() {
-        "$root/target/debug/xxplorer" "$@" >>"$W/app.log" 2>&1 &
+        "$cargo_target/debug/xxplorer" "$@" >>"$W/app.log" 2>&1 &
         app=$!
         sleep 2.5
     }
     big="$W/home/big"
     first=$(name 0) last=$(name 119) mid=$(name 110)
-    "$root/target/debug/spike-set-scale" 1 1280 800 >/dev/null
+    "$cargo_target/debug/spike-set-scale" 1 1280 800 >/dev/null
 
     # --- B19 -------------------------------------------------------------------------------
     launch "$big"

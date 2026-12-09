@@ -17,6 +17,8 @@
 #   scripts/e2e/share-nfs.sh OUT_DIR
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+# Builds land in the suite workspace's target folder (or CARGO_TARGET_DIR).
+cargo_target=$(realpath -m "${CARGO_TARGET_DIR:-$root/../target}")
 if [[ "${1:-}" == --nested ]]; then
     out=$2
     h="$W/home"
@@ -56,11 +58,11 @@ if [[ "${1:-}" == --nested ]]; then
         [[ -n "$r" ]] && echo "$r"
     }
     words() { cut -f1 "$W/$1.words" | tr '\n' ' '; }
-    xx() { "$root/target/debug/xxplorer" "$@" >>"$W/app-handoff.log" 2>&1; }
+    xx() { "$cargo_target/debug/xxplorer" "$@" >>"$W/app-handoff.log" 2>&1; }
 
     /usr/lib/gvfsd >"$W/gvfsd.log" 2>&1 &
-    "$root/target/debug/spike-set-scale" 1 1280 800 >/dev/null
-    "$root/target/debug/xxplorer" "$h" >"$W/app.log" 2>&1 &
+    "$cargo_target/debug/spike-set-scale" 1 1280 800 >/dev/null
+    "$cargo_target/debug/xxplorer" "$h" >"$W/app.log" 2>&1 &
     app=$!
     wait_location "^$h	" || fail "the window opens at home ($(locations))"
     sleep 1.5

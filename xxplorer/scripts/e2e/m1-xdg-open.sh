@@ -6,7 +6,9 @@
 #   cargo build -p xxplorer && dbus-run-session --config-file=scripts/e2e/session.conf -- scripts/e2e/m1-xdg-open.sh > /tmp/m1x.log 2>&1
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-X="$ROOT/target/debug/xxplorer"
+# Builds land in the suite workspace's target folder (or CARGO_TARGET_DIR).
+cargo_target=$(realpath -m "${CARGO_TARGET_DIR:-$ROOT/../target}")
+X="$cargo_target/debug/xxplorer"
 W="$(mktemp -d)"
 fails=0
 export XDG_DATA_HOME=$W/data XDG_CONFIG_HOME=$W/config XDG_CACHE_HOME=$W/cache XDG_STATE_HOME=$W/state
