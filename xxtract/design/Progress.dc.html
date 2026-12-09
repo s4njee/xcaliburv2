@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>xxtract — Extracting</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="theme/blackbird-red.css">
+<link rel="stylesheet" href="theme/bundle.css">
+<script src="theme/bundle.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0b0c0d}
+select{color-scheme:dark}
+select:focus-visible,button:focus-visible{outline:2px solid #ef4444;outline-offset:1px}
+</style>
+</helmet>
+<div role="dialog" aria-labelledby="pg-title" style="width: 720px; height: 580px; box-sizing: border-box; display: flex; flex-direction: column; background: var(--bg-app); border: 1px solid var(--border-window); border-radius: 11px; overflow: hidden; font-family: var(--font-sans); color: var(--text-body); font-variant-numeric: tabular-nums;">
+
+  <header style="height: 42px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 8px 0 14px; background: var(--bg-toolbar); border-bottom: 1px solid var(--border-default);">
+    <x-import component-from-global-scope="Blackbird.StatusDot" state="{{dot}}"></x-import>
+    <h1 id="pg-title" style="margin: 0; font-size: 13px; font-weight: 600; color: var(--text-primary);">{{headline}} “Holiday Photos.part1.rar”</h1>
+    <span style="flex: 1;"></span>
+    <x-import component-from-global-scope="Blackbird.IconButton" label="Minimize to tray">–</x-import>
+  </header>
+
+  <div style="flex: 1; min-height: 0; padding: 16px 18px; display: flex; flex-direction: column; gap: 14px;">
+    <div style="font-size: 12px; color: var(--text-dim);">to <span style="font-family: var(--font-mono); color: var(--text-secondary);">~/Downloads/Holiday Photos/</span></div>
+
+    <div style="display: flex; flex-direction: column; gap: 6px;">
+      <div style="display: flex; justify-content: space-between; font-size: 12px;"><span style="color: var(--text-secondary);">1.9 GB of 3.1 GB</span><span style="color: var(--text-muted);">{{speed}}</span></div>
+      <x-import component-from-global-scope="Blackbird.ProgressBar" value="{{pct}}" state="{{barState}}" show-label="{{yes}}" label="Overall progress"></x-import>
+    </div>
+    <div style="display: flex; align-items: center; gap: 10px; font-size: 11.5px; color: var(--text-dim);">
+      <span style="width: 118px;">Volume 2 of 3</span>
+      <x-import component-from-global-scope="Blackbird.ProgressBar" value="{{volPct}}" state="{{barState}}" thin="{{yes}}" label="Current volume" style="flex: 1;"></x-import>
+      <span style="width: 64px; text-align: right; font-family: var(--font-mono);">part2.rar</span>
+    </div>
+
+    <div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; background: var(--border-default); border: 1px solid var(--border-default); border-radius: 4px; overflow: hidden;">
+      <div style="background: var(--bg-chrome); padding: 9px 12px;"><div style="font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-dim);">Elapsed</div><div style="font-size: 15px; font-weight: 600; color: var(--text-primary); margin-top: 3px;">0:41</div></div>
+      <div style="background: var(--bg-chrome); padding: 9px 12px;"><div style="font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-dim);">Remaining</div><div style="font-size: 15px; font-weight: 600; color: var(--text-primary); margin-top: 3px;">{{remain}}</div></div>
+      <div style="background: var(--bg-chrome); padding: 9px 12px;"><div style="font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-dim);">Items</div><div style="font-size: 15px; font-weight: 600; color: var(--text-primary); margin-top: 3px;">214 <span style="font-size: 12px; font-weight: 400; color: var(--text-dim);">/ 340</span></div></div>
+      <div style="background: var(--bg-chrome); padding: 9px 12px;"><div style="font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-dim);">Problems</div><div style="font-size: 15px; font-weight: 600; color: #efa595; margin-top: 3px;">1 <span style="font-size: 12px; font-weight: 400; color: var(--status-warn);">· 2 warnings</span></div></div>
+    </div>
+
+    <div style="display: flex; align-items: center; gap: 8px; font-size: 12px; min-width: 0;">
+      <span style="color: var(--text-dim); flex: none;">Now</span>
+      <span style="font-family: var(--font-mono); font-size: 11.5px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">DCIM/2026-08 Yosemite/panorama_halfdome.tif</span>
+      <span style="flex: 1;"></span>
+      <button onClick="{{toggleLog}}" aria-expanded="{{logOpen}}" style="font: inherit; font-size: 12px; border: none; background: transparent; color: var(--accent-text); cursor: pointer; padding: 2px 0; flex: none;">{{logLabel}}</button>
+    </div>
+
+    <sc-if value="{{showLog}}" hint-placeholder-val="{{ true }}">
+      <div role="log" aria-label="Extraction log" style="flex: 1; min-height: 0; overflow: hidden; background: var(--bg-canvas); border: 1px solid var(--border-subtle); border-radius: 4px; padding: 8px 10px; font-family: var(--font-mono); font-size: 11.5px; line-height: 18px; color: var(--text-body); position: relative;">
+        <div style="color: var(--text-dim);">info  RAR5 · solid · AES-256 · 340 items, 3.1 GB · 16 threads</div>
+        <div style="display: flex; gap: 8px;"><span style="color: var(--progress-complete);">ok   </span><span style="flex: 1;">DCIM/2026-08 Yosemite/IMG_4470.CR3</span><span style="color: var(--text-dim);">23.8 MB</span></div>
+        <div style="display: flex; gap: 8px;"><span style="color: var(--progress-complete);">ok   </span><span style="flex: 1;">DCIM/2026-08 Yosemite/IMG_4471.CR3</span><span style="color: var(--text-dim);">25.0 MB</span></div>
+        <div style="display: flex; gap: 8px; background: rgba(224,112,90,0.14); margin: 0 -10px; padding: 0 10px;"><span style="color: #efa595;">error</span><span style="flex: 1; color: #efa595;">DCIM/2026-08 Yosemite/IMG_4472.CR3 — CRC mismatch, kept as .broken</span></div>
+        <div style="display: flex; gap: 8px;"><span style="color: var(--status-warn);">warn </span><span style="flex: 1;">DCIM/.thumbs/x.db — time out of range, set to now</span></div>
+        <div style="display: flex; gap: 8px;"><span style="color: var(--progress-complete);">ok   </span><span style="flex: 1;">DCIM/2026-08 Yosemite/IMG_4467.jpg</span><span style="color: var(--text-dim);">6.2 MB</span></div>
+        <div style="display: flex; gap: 8px;"><span style="color: var(--rate-up-text);">vol  </span><span style="flex: 1;">part1.rar done → opening part2.rar</span></div>
+        <div style="display: flex; gap: 8px;"><span style="color: var(--status-warn);">skip </span><span style="flex: 1;">dev/console — device files aren’t extracted</span></div>
+        <div style="display: flex; gap: 8px;"><span style="color: var(--progress-complete);">ok   </span><span style="flex: 1;">DCIM/2026-08 Yosemite/route.gpx</span><span style="color: var(--text-dim);">182 KB</span></div>
+        <div style="display: flex; gap: 8px; color: var(--text-primary);"><span style="color: var(--accent);">…    </span><span style="flex: 1;">DCIM/2026-08 Yosemite/panorama_halfdome.tif</span><span style="color: var(--text-dim);">{{tifDone}}</span></div>
+      </div>
+    </sc-if>
+  </div>
+
+  <footer style="height: 56px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 16px; background: var(--bg-chrome); border-top: 1px solid var(--border-default);">
+    <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-dim);">Priority
+      <select style="font: inherit; font-size: 12px; height: 24px; padding: 0 6px; border: 1px solid var(--border-control); border-radius: 3px; background: var(--bg-panel); color: var(--text-body);"><option>Normal</option><option>Low</option><option>Background</option></select></label>
+    <x-import component-from-global-scope="Blackbird.Checkbox" label="Close when done"></x-import>
+    <span style="flex: 1;"></span>
+    <x-import component-from-global-scope="Blackbird.Button" size="lg">Background</x-import>
+    <x-import component-from-global-scope="Blackbird.Button" size="lg" on-click="{{togglePause}}">{{pauseLabel}}</x-import>
+    <x-import component-from-global-scope="Blackbird.Button" variant="danger" size="lg">Cancel</x-import>
+  </footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":720,"height":580}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { paused: false, log: true };
+  }
+  renderVals() {
+    var self = this, p = this.state.paused;
+    return {
+      yes: true,
+      pct: 62,
+      volPct: 41,
+      headline: p ? 'Paused —' : 'Extracting',
+      dot: p ? 'stopped' : 'downloading',
+      barState: p ? 'stopped' : 'active',
+      speed: p ? 'paused' : '48.2 MB/s',
+      remain: p ? '—' : '≈ 0:25',
+      tifDone: p ? 'paused' : '74 / 188 MB',
+      pauseLabel: p ? 'Resume' : 'Pause',
+      togglePause: function () { self.setState({ paused: !p }); },
+      showLog: this.state.log,
+      logOpen: String(this.state.log),
+      logLabel: this.state.log ? 'Hide log' : 'Show log',
+      toggleLog: function () { self.setState({ log: !self.state.log }); }
+    };
+  }
+}
+</script>
+</body>
+</html>

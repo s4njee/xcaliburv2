@@ -1,0 +1,32 @@
+[package]
+name = "xt-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "file_chooser", "trash"] }
+async-channel = "2"
+async-io = "2"
+futures-lite = "2"
+url = "2"
+gpui.workspace = true
+image = { version = "=0.25.10", default-features = false }
+mkit = { workspace = true, features = ["button", "checkbox", "select", "segmented-control", "text-field", "text-area", "progress", "dialog", "tabs", "menu-bar", "dropdown-menu", "context-menu", "tooltip", "key-hint", "radio-group", "split-pane", "inline-alert", "toast"] }
+oo7 = { version = "=0.6.0", default-features = false, features = ["async-std", "native_crypto"] }
+tracing.workspace = true
+xt-core.workspace = true
+zbus = { version = "=5.19.0", default-features = false, features = ["async-io"] }
+raw-window-handle = "0.6"
+wayland-client = { version = "0.31", features = ["system"] }
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+
+[dev-dependencies]
+tempfile = "3"
+tar = "0.4"
+gpui = { workspace = true, features = ["test-support"] }
+roxmltree = "0.20"

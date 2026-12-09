@@ -1,0 +1,150 @@
+{
+  "v": 3,
+  "attachments": {},
+  "boards": {
+    "AddToArchive.dc.html": {
+      "h": 720,
+      "is_interactive": true,
+      "radius": 11,
+      "title": "Add to archive · General / Advanced / Encryption / Comment",
+      "w": 880,
+      "x": 0,
+      "y": 1180
+    },
+    "Extract.dc.html": {
+      "h": 660,
+      "is_interactive": true,
+      "radius": 11,
+      "title": "Extract to… · destination, paths, overwrite",
+      "w": 880,
+      "x": 960,
+      "y": 1180
+    },
+    "Info.dc.html": {
+      "h": 640,
+      "is_interactive": true,
+      "radius": 11,
+      "title": "Archive info · test results",
+      "w": 820,
+      "x": 1320,
+      "y": 2020
+    },
+    "Main.dc.html": {
+      "expand": "fill",
+      "h": 900,
+      "is_interactive": true,
+      "radius": 11,
+      "title": "Archive window · browse, select, inspect",
+      "w": 1360,
+      "x": 0,
+      "y": 0
+    },
+    "Overwrite.dc.html": {
+      "h": 420,
+      "radius": 11,
+      "title": "Confirm file replace",
+      "w": 640,
+      "x": 0,
+      "y": 2020
+    },
+    "Password.dc.html": {
+      "h": 360,
+      "is_interactive": true,
+      "radius": 11,
+      "title": "Enter password",
+      "w": 520,
+      "x": 720,
+      "y": 2020
+    },
+    "Progress.dc.html": {
+      "h": 580,
+      "is_interactive": true,
+      "radius": 11,
+      "title": "Progress · extracting with live log",
+      "w": 720,
+      "x": 1920,
+      "y": 1180
+    }
+  },
+  "createdOnFiles": {
+    "at": "2026-12-06T14:58:00Z",
+    "v": 1
+  },
+  "designSystems": [],
+  "launch": {
+    "view": "canvas"
+  },
+  "noteOrder": [
+    "title",
+    "dialogs",
+    "note-agqc1x",
+    "note-rtukf9",
+    "note-n8mtn8",
+    "note-45up7s"
+  ],
+  "notes": {
+    "dialogs": {
+      "kind": "title1",
+      "maxW": 2640,
+      "text": "Dialogs",
+      "w": 240,
+      "x": 0,
+      "y": 940
+    },
+    "note-45up7s": {
+      "bold": false,
+      "kind": "title1",
+      "size": 24,
+      "text": "phanteks case fan",
+      "w": 240,
+      "x": 1129,
+      "y": 1915
+    },
+    "note-agqc1x": {
+      "bold": false,
+      "kind": "title1",
+      "size": 24,
+      "text": "IRC client mockup",
+      "w": 240,
+      "x": 1374,
+      "y": 736
+    },
+    "note-n8mtn8": {
+      "bold": false,
+      "kind": "title1",
+      "size": 24,
+      "text": "phanteks case fan",
+      "w": 240,
+      "x": 1104,
+      "y": 1897
+    },
+    "note-rtukf9": {
+      "bold": false,
+      "kind": "title1",
+      "size": 24,
+      "text": "phanteks case fan",
+      "w": 240,
+      "x": 1071,
+      "y": 2480
+    },
+    "title": {
+      "kind": "title1",
+      "maxW": 2640,
+      "text": "xxtract — 7-Zip / WinRAR-class archive manager · Blackbird, red accent",
+      "w": 240,
+      "x": 0,
+      "y": -300
+    }
+  },
+  "order": [
+    "Main.dc.html",
+    "AddToArchive.dc.html",
+    "Extract.dc.html",
+    "Progress.dc.html",
+    "Overwrite.dc.html",
+    "Password.dc.html",
+    "Info.dc.html"
+  ],
+  "pages": [],
+  "title": "xxtract — archive manager"
+}

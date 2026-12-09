@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>xxtract — Archive info</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="theme/blackbird-red.css">
+<link rel="stylesheet" href="theme/bundle.css">
+<script src="theme/bundle.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0b0c0d}
+button:focus-visible{outline:2px solid #ef4444;outline-offset:1px}
+</style>
+</helmet>
+<div role="dialog" aria-labelledby="in-title" style="width: 820px; height: 640px; box-sizing: border-box; display: flex; flex-direction: column; background: var(--bg-app); border: 1px solid var(--border-window); border-radius: 11px; overflow: hidden; font-family: var(--font-sans); color: var(--text-body); font-variant-numeric: tabular-nums;">
+
+  <header style="height: 42px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 8px 0 14px; background: var(--bg-toolbar); border-bottom: 1px solid var(--border-default);">
+    <span aria-hidden="true" style="width: 10px; height: 10px; border: 2px solid var(--accent); border-radius: 2px; box-sizing: border-box;"></span>
+    <h1 id="in-title" style="margin: 0; font-size: 13px; font-weight: 600; color: var(--text-primary);">Holiday Photos.part1.rar</h1>
+    <span style="font-size: 12px; color: var(--text-dim);">Archive info</span>
+    <span style="flex: 1;"></span>
+    <x-import component-from-global-scope="Blackbird.IconButton" label="Close">✕</x-import>
+  </header>
+
+  <div role="tablist" aria-label="Info sections" style="height: 34px; flex: none; display: flex; align-items: stretch; gap: 2px; padding: 0 14px; background: var(--bg-sidebar); border-bottom: 1px solid var(--border-default);">
+    <sc-for list="{{tabs}}" as="t" hint-placeholder-count="3">
+      <button role="tab" aria-selected="{{t.sel}}" onClick="{{t.pick}}" style="font: inherit; font-size: 12px; border: none; background: transparent; color: {{t.color}}; padding: 0 14px; cursor: pointer; box-shadow: {{t.line}}; display: flex; align-items: center; gap: 8px;">{{t.label}}<sc-if value="{{t.badge}}" hint-placeholder-val="{{ false }}"><x-import component-from-global-scope="Blackbird.LabelChip" tone="error">1 error</x-import></sc-if></button>
+    </sc-for>
+  </div>
+
+  <div style="flex: 1; min-height: 0; padding: 18px 20px; overflow: auto;">
+
+  <sc-if value="{{isSummary}}" hint-placeholder-val="{{ true }}">
+    <div style="display: flex; flex-direction: column; gap: 18px;">
+      <div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px;">
+        <x-import component-from-global-scope="Blackbird.StatCard" label="Items" value="340" sub="322 files · 18 folders"></x-import>
+        <x-import component-from-global-scope="Blackbird.StatCard" label="Unpacked" value="3.1 GB" sub="3,328,450,560 bytes"></x-import>
+        <x-import component-from-global-scope="Blackbird.StatCard" label="Packed" value="2.8 GB" sub="across 3 volumes"></x-import>
+        <x-import component-from-global-scope="Blackbird.StatCard" tone="down" label="Ratio" value="90%" sub="photos barely shrink"></x-import>
+      </div>
+
+      <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px;">
+        <section aria-labelledby="fmt-h">
+          <h2 id="fmt-h" style="margin: 0 0 10px; font-size: 10px; font-weight: 500; letter-spacing: 0.14em; text-transform: uppercase; color: var(--text-dim);">Format</h2>
+          <dl style="margin: 0; display: grid; grid-template-columns: 120px 1fr; row-gap: 8px; column-gap: 12px; font-size: 12.5px;">
+            <dt style="color: var(--text-dim);">Type</dt><dd style="margin: 0;">RAR 5.0</dd>
+            <dt style="color: var(--text-dim);">Method</dt><dd style="margin: 0;">Normal (m3)</dd>
+            <dt style="color: var(--text-dim);">Dictionary</dt><dd style="margin: 0;">32 MB</dd>
+            <dt style="color: var(--text-dim);">Solid</dt><dd style="margin: 0;">Yes</dd>
+            <dt style="color: var(--text-dim);">Encryption</dt><dd style="margin: 0;">AES-256 · names visible</dd>
+            <dt style="color: var(--text-dim);">Recovery record</dt><dd style="margin: 0;">3% · can fix ≈ 84 MB</dd>
+            <dt style="color: var(--text-dim);">Locked</dt><dd style="margin: 0;">No</dd>
+            <dt style="color: var(--text-dim);">Self-extracting</dt><dd style="margin: 0;">No</dd>
+            <dt style="color: var(--text-dim);">Created on</dt><dd style="margin: 0;">Windows · 2026-09-28</dd>
+          </dl>
+        </section>
+        <section aria-labelledby="vol-h" style="display: flex; flex-direction: column; gap: 10px;">
+          <h2 id="vol-h" style="margin: 0; font-size: 10px; font-weight: 500; letter-spacing: 0.14em; text-transform: uppercase; color: var(--text-dim);">Volumes</h2>
+          <div style="border: 1px solid var(--border-default); border-radius: 4px; overflow: hidden;">
+            <div style="height: 30px; display: flex; align-items: center; gap: 10px; padding: 0 12px; font-size: 12px; background: var(--bg-app); border-bottom: 1px solid var(--border-row);"><x-import component-from-global-scope="Blackbird.StatusDot" state="seeding" label="Present"></x-import><span style="flex: 1; font-family: var(--font-mono); font-size: 11.5px;">Holiday Photos.part1.rar</span><span style="color: var(--text-muted);">1.0 GB</span></div>
+            <div style="height: 30px; display: flex; align-items: center; gap: 10px; padding: 0 12px; font-size: 12px; background: var(--bg-row-alt); border-bottom: 1px solid var(--border-row);"><x-import component-from-global-scope="Blackbird.StatusDot" state="seeding" label="Present"></x-import><span style="flex: 1; font-family: var(--font-mono); font-size: 11.5px;">Holiday Photos.part2.rar</span><span style="color: var(--text-muted);">1.0 GB</span></div>
+            <div style="height: 30px; display: flex; align-items: center; gap: 10px; padding: 0 12px; font-size: 12px; background: var(--bg-app);"><x-import component-from-global-scope="Blackbird.StatusDot" state="seeding" label="Present"></x-import><span style="flex: 1; font-family: var(--font-mono); font-size: 11.5px;">Holiday Photos.part3.rar</span><span style="color: var(--text-muted);">812 MB</span></div>
+          </div>
+          <h2 style="margin: 8px 0 0; font-size: 10px; font-weight: 500; letter-spacing: 0.14em; text-transform: uppercase; color: var(--text-dim);">Comment</h2>
+          <div style="padding: 10px 12px; background: var(--bg-panel); border: 1px solid var(--border-subtle); border-radius: 4px; font-family: var(--font-mono); font-size: 12px; line-height: 18px; color: var(--text-secondary); white-space: pre-line;">Yosemite + Big Sur, Aug–Sep 2026
+RAW originals, edits and 4K clips.</div>
+        </section>
+      </div>
+    </div>
+  </sc-if>
+
+  <sc-if value="{{isTest}}" hint-placeholder-val="{{ false }}">
+    <div style="display: flex; flex-direction: column; gap: 16px;">
+      <div style="display: flex; align-items: center; gap: 14px; padding: 14px; background: rgba(224,112,90,0.10); border: 1px solid rgba(224,112,90,0.35); border-radius: 4px;">
+        <div style="flex: 1; display: flex; flex-direction: column; gap: 4px;">
+          <div style="font-size: 14px; font-weight: 600; color: var(--text-primary);">339 of 340 items OK · 1 damaged</div>
+          <div style="font-size: 12px; color: var(--text-secondary);">Tested 2026-12-06 09:02 in 52 s. The recovery record can rebuild the damaged file.</div>
+        </div>
+        <x-import component-from-global-scope="Blackbird.Button" variant="primary" size="lg">Repair archive…</x-import>
+      </div>
+      <x-import component-from-global-scope="Blackbird.ProgressBar" value="{{okPct}}" state="complete" thin="{{yes}}" label="99.7% of items passed"></x-import>
+      <div role="table" aria-label="Test results" style="border: 1px solid var(--border-default); border-radius: 4px; overflow: hidden;">
+        <div role="row" style="height: 28px; display: grid; grid-template-columns: 80px minmax(0, 1fr) 90px 120px; gap: 10px; align-items: center; padding: 0 12px; background: var(--bg-chrome); font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-dim);"><span role="columnheader">Result</span><span role="columnheader">File</span><span role="columnheader" style="text-align: right;">Size</span><span role="columnheader">Detail</span></div>
+        <sc-for list="{{results}}" as="r" hint-placeholder-count="7">
+          <div role="row" style="height: 28px; display: grid; grid-template-columns: 80px minmax(0, 1fr) 90px 120px; gap: 10px; align-items: center; padding: 0 12px; font-size: 12px; border-top: 1px solid var(--border-row); background: {{r.bg}};">
+            <span role="cell"><x-import component-from-global-scope="Blackbird.LabelChip" tone="{{r.tone}}">{{r.res}}</x-import></span>
+            <span role="cell" style="font-family: var(--font-mono); font-size: 11.5px; color: {{r.color}}; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{{r.file}}</span>
+            <span role="cell" style="text-align: right; color: var(--text-muted);">{{r.size}}</span>
+            <span role="cell" style="color: var(--text-dim);">{{r.detail}}</span>
+          </div>
+        </sc-for>
+      </div>
+      <div style="display: flex; gap: 8px;">
+        <x-import component-from-global-scope="Blackbird.Button">Show only problems</x-import>
+        <x-import component-from-global-scope="Blackbird.Button" variant="ghost">Copy report</x-import>
+        <span style="flex: 1;"></span>
+        <x-import component-from-global-scope="Blackbird.Button">Test again</x-import>
+      </div>
+    </div>
+  </sc-if>
+
+  <sc-if value="{{isChecksums}}" hint-placeholder-val="{{ false }}">
+    <div style="display: flex; flex-direction: column; gap: 14px;">
+      <div style="display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--text-secondary);">Checksum of
+        <x-import component-from-global-scope="Blackbird.SegmentedControl" label="Checksum scope" options="{{scopes}}"></x-import>
+      </div>
+      <dl style="margin: 0; display: grid; grid-template-columns: 110px 1fr auto; row-gap: 10px; column-gap: 12px; align-items: center; font-size: 12.5px;">
+        <dt style="color: var(--text-dim);">CRC32</dt><dd style="margin: 0; font-family: var(--font-mono); font-size: 12px;">3E91A0C4</dd><x-import component-from-global-scope="Blackbird.Button" variant="ghost">Copy</x-import>
+        <dt style="color: var(--text-dim);">SHA-256</dt><dd style="margin: 0; font-family: var(--font-mono); font-size: 12px; overflow-wrap: anywhere;">9b2f4c6e0a7d1e83c5f6b2d4a9e07c31 58ad2e4f7b9c0d61e3a5f8b2c4d6e0f1</dd><x-import component-from-global-scope="Blackbird.Button" variant="ghost">Copy</x-import>
+        <dt style="color: var(--text-dim);">BLAKE3</dt><dd style="margin: 0; font-family: var(--font-mono); font-size: 12px; overflow-wrap: anywhere;">c41e7a0b9d2f5e83a6c1b4d7e0f29a58 3b6e9c2d5f8a1b4e7c0d3f6a9b2e5c8d</dd><x-import component-from-global-scope="Blackbird.Button" variant="ghost">Copy</x-import>
+      </dl>
+      <x-import component-from-global-scope="Blackbird.TextField" label="Compare with" mono="{{yes}}" placeholder="Paste a hash, or drop a .sha256 file"></x-import>
+    </div>
+  </sc-if>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":820,"height":640}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { tab: 'Summary' };
+  }
+  renderVals() {
+    var self = this, cur = this.state.tab;
+    var tabs = ['Summary', 'Test results', 'Checksums'].map(function (l) {
+      var on = l === cur;
+      return {
+        label: l, sel: String(on), badge: l === 'Test results',
+        color: on ? 'var(--text-primary)' : 'var(--text-dim)',
+        line: on ? 'inset 0 -2px 0 var(--accent)' : 'none',
+        pick: function () { self.setState({ tab: l }); }
+      };
+    });
+    var raw = [
+      { res: 'error', file: 'DCIM/2026-08 Yosemite/IMG_4472.CR3', size: '24.8 MB', detail: 'CRC mismatch' },
+      { res: 'warn', file: 'DCIM/.thumbs/x.db', size: '1.2 MB', detail: 'bad timestamp' },
+      { res: 'ok', file: 'DCIM/2026-08 Yosemite/IMG_4471.CR3', size: '25.0 MB', detail: '7B44F09A' },
+      { res: 'ok', file: 'DCIM/2026-08 Yosemite/IMG_4467.jpg', size: '6.2 MB', detail: 'D2275A0E' },
+      { res: 'ok', file: 'DCIM/2026-08 Yosemite/panorama_halfdome.tif', size: '188 MB', detail: '4A6C9912' },
+      { res: 'ok', file: 'DCIM/2026-08 Yosemite/VID_0042.mp4', size: '412.6 MB', detail: '93B1D7E8' },
+      { res: 'ok', file: 'Documents/permits.pdf', size: '840 KB', detail: '6D3E8F50' }
+    ];
+    var results = raw.map(function (r, i) {
+      return Object.assign({}, r, {
+        tone: r.res === 'error' ? 'error' : (r.res === 'warn' ? 'warn' : 'skip'),
+        color: r.res === 'error' ? '#efa595' : 'var(--text-body)',
+        bg: i % 2 ? 'var(--bg-row-alt)' : 'var(--bg-app)'
+      });
+    });
+    return {
+      yes: true,
+      tabs: tabs,
+      isSummary: cur === 'Summary',
+      isTest: cur === 'Test results',
+      isChecksums: cur === 'Checksums',
+      results: results,
+      okPct: 99.7,
+      scopes: ['Archive file', 'Selected item', 'Every item']
+    };
+  }
+}
+</script>
+</body>
+</html>

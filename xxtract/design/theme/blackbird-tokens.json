@@ -1,0 +1,533 @@
+{
+ "name": "Blackbird",
+ "version": 1,
+ "meta": {
+  "source": "rtorrent frontend design (Claude Design project): rTorrent Console + rTorrent Desktop pages and the console handoff README"
+ },
+ "color": {
+  "themes": [
+   {
+    "id": "dark",
+    "name": "Dark"
+   }
+  ],
+  "tokens": [
+   {
+    "name": "bg-canvas",
+    "value": "#0b0c0d",
+    "usage": "Backdrop outside the app window; also the text color on accent fills (see on-accent)."
+   },
+   {
+    "name": "bg-app",
+    "value": "#101214",
+    "usage": "App window base and odd table rows. The default reading surface: every text token's ratio is quoted against it."
+   },
+   {
+    "name": "bg-row-alt",
+    "value": "#121417",
+    "usage": "Alternating (even) table rows and the action toolbar."
+   },
+   {
+    "name": "bg-panel",
+    "value": "#0e1012",
+    "usage": "Sidebar, detail panel, stat sub-panels and input wells."
+   },
+   {
+    "name": "bg-chrome",
+    "value": "#15181b",
+    "usage": "Top bar, table header, tab strip, status bar and stat cards."
+   },
+   {
+    "name": "bg-elevated",
+    "value": "#1a1e22",
+    "usage": "Context menus and popovers. text-faint drops to 4.3:1 here; use text-dim or lighter for text."
+   },
+   {
+    "name": "bg-control",
+    "value": "#1b1f23",
+    "usage": "Toolbar buttons and segmented-control troughs."
+   },
+   {
+    "name": "bg-control-active",
+    "value": "#1f2429",
+    "usage": "The selected segment of a segmented control (web)."
+   },
+   {
+    "name": "bg-control-selected",
+    "value": "#3a3f45",
+    "usage": "The selected segment of a native (desktop) segmented control; also notification buttons."
+   },
+   {
+    "name": "bg-track",
+    "value": "#1e2226",
+    "usage": "Progress-bar troughs and neutral chips."
+   },
+   {
+    "name": "bg-track-dim",
+    "value": "#191c20",
+    "usage": "Skipped-file chips."
+   },
+   {
+    "name": "bg-sidebar",
+    "value": "#16191c",
+    "usage": "Desktop: source-list sidebar and preference-window chrome."
+   },
+   {
+    "name": "bg-toolbar",
+    "value": "#131619",
+    "usage": "Desktop: unified title-bar toolbar and status bar."
+   },
+   {
+    "name": "border-strong",
+    "value": "#33383e",
+    "usage": "Modal and popover borders, dashed dropzone, native input borders."
+   },
+   {
+    "name": "border-default",
+    "value": "#26292e",
+    "usage": "Panel and section dividers; 3:1 is not required for dividers."
+   },
+   {
+    "name": "border-control",
+    "value": "#2c3035",
+    "usage": "Button and input borders on the web console."
+   },
+   {
+    "name": "border-subtle",
+    "value": "#1c1f23",
+    "usage": "Table column dividers."
+   },
+   {
+    "name": "border-row",
+    "value": "#191c20",
+    "usage": "Main table row separators."
+   },
+   {
+    "name": "border-row-dim",
+    "value": "#17191c",
+    "usage": "Detail and peer table row separators."
+   },
+   {
+    "name": "border-window",
+    "value": "#2e3237",
+    "usage": "Desktop: window outline."
+   },
+   {
+    "name": "text-primary",
+    "value": "#e8eaed",
+    "usage": "Headings, emphasized values, focused names. 15.6:1 on bg-app."
+   },
+   {
+    "name": "text-body",
+    "value": "#d6d9dd",
+    "usage": "Default body text and table cells. 13.3:1 on bg-app."
+   },
+   {
+    "name": "text-secondary",
+    "value": "#b6bbc1",
+    "usage": "Sidebar items and secondary labels. 9.7:1 on bg-app."
+   },
+   {
+    "name": "text-muted",
+    "value": "#9aa0a7",
+    "usage": "Numeric cells and column values. 7.1:1 on bg-app."
+   },
+   {
+    "name": "text-dim",
+    "value": "#8b9199",
+    "usage": "Inactive tabs, column headers, captions. 5.9:1 on bg-app, 5.3:1 on bg-elevated: the lightest grey safe for small text everywhere."
+   },
+   {
+    "name": "text-faint",
+    "value": "#7c828a",
+    "usage": "Meta text and stopped status. 4.8:1 on bg-app, 4.6:1 on bg-chrome; FAILS on bg-elevated (4.3:1)."
+   },
+   {
+    "name": "text-fainter",
+    "value": "#6b7178",
+    "usage": "From the source: hints, timestamps, tracker column. FAILS 4.5:1 (3.8:1 on bg-app): use only for text ≥24px or non-essential decoration; prefer text-dim."
+   },
+   {
+    "name": "text-ghost",
+    "value": "#5d6369",
+    "usage": "From the source: section captions and placeholders. FAILS 4.5:1 (3.1:1): placeholder or decorative glyphs only; prefer text-dim for captions."
+   },
+   {
+    "name": "state-disabled",
+    "value": "#4b5158",
+    "usage": "Idle em-dash cells, stopped bar fills, disabled glyphs. Not for readable text (2.3:1)."
+   },
+   {
+    "name": "accent",
+    "value": "#f59e0b",
+    "usage": "The single brand color: primary action, active filter, download rate, active status, focus ring. Never progress. 8.7:1 on bg-app."
+   },
+   {
+    "name": "accent-tint",
+    "value": "rgba(245,158,11,0.10)",
+    "usage": "Selected row, active sidebar item, accent chips, graph fill (source range 0.09–0.12)."
+   },
+   {
+    "name": "accent-text",
+    "value": "#f8c777",
+    "usage": "Accent text on accent-tint chips and link hover. 12:1 on bg-app."
+   },
+   {
+    "name": "on-accent",
+    "value": "{bg-canvas}",
+    "usage": "Text on accent fills (primary buttons). 9.1:1 on accent; never white."
+   },
+   {
+    "name": "rate-up",
+    "value": "#22d3ee",
+    "usage": "Upload rate, peer 'have' bars, DHT/PEX rows. 10.4:1 on bg-app."
+   },
+   {
+    "name": "rate-up-tint",
+    "value": "rgba(34,211,238,0.12)",
+    "usage": "Background of cyan (kernel) chips."
+   },
+   {
+    "name": "rate-up-text",
+    "value": "#8ae4ef",
+    "usage": "Cyan text on rate-up-tint chips."
+   },
+   {
+    "name": "progress-active",
+    "value": "#2f9dff",
+    "usage": "Progress fills below 100%. Distinct from progress-complete in lightness too."
+   },
+   {
+    "name": "progress-complete",
+    "value": "#3fb950",
+    "usage": "Progress fills at 100%; connected-status dot on desktop."
+   },
+   {
+    "name": "status-error",
+    "value": "#e0705a",
+    "usage": "Tracker errors, destructive menu items, near-full volumes. 5.9:1 on bg-app."
+   },
+   {
+    "name": "status-warn",
+    "value": "#c9a86a",
+    "usage": "Timed-out tracker and the archive label. 8.3:1 on bg-app."
+   },
+   {
+    "name": "label-apps",
+    "value": "#a78bfa",
+    "usage": "The apps label swatch."
+   },
+   {
+    "name": "label-apps-text",
+    "value": "#c4b5fd",
+    "usage": "Apps chip text on its 14% tint."
+   }
+  ]
+ },
+ "type": {
+  "fonts": [],
+  "families": {
+   "sans": "\"IBM Plex Sans\", system-ui, sans-serif",
+   "native": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"IBM Plex Sans\", system-ui, sans-serif",
+   "mono": "\"IBM Plex Mono\", ui-monospace, monospace"
+  },
+  "groups": [
+   {
+    "name": "Console",
+    "family": "sans",
+    "styles": [
+     {
+      "name": "stat-value",
+      "fontSize": "22px",
+      "lineHeight": 1.1,
+      "fontWeight": 600,
+      "sample": "41.2 MB/s",
+      "usage": "Stat card values. Always tabular-nums."
+     },
+     {
+      "name": "section-title",
+      "fontSize": "14px",
+      "lineHeight": "20px",
+      "fontWeight": 600,
+      "sample": "Connection & bandwidth",
+      "usage": "Settings and panel titles."
+     },
+     {
+      "name": "app-title",
+      "fontSize": "13px",
+      "lineHeight": "18px",
+      "fontWeight": 600,
+      "letterSpacing": "0.04em",
+      "sample": "rTorrent",
+      "usage": "Wordmark and modal titles."
+     },
+     {
+      "name": "table",
+      "fontSize": "12.5px",
+      "lineHeight": "18px",
+      "fontWeight": 400,
+      "sample": "debian-13.1.0-amd64-DVD-1.iso",
+      "usage": "Table cells and sidebar items."
+     },
+     {
+      "name": "control",
+      "fontSize": "12px",
+      "lineHeight": "16px",
+      "fontWeight": 400,
+      "sample": "Force recheck",
+      "usage": "Buttons, inputs, tabs, detail cells."
+     },
+     {
+      "name": "detail",
+      "fontSize": "11.5px",
+      "lineHeight": "16px",
+      "fontWeight": 400,
+      "sample": "Downloaded  2.30 GB of 3.74 GB",
+      "usage": "Detail facts and tracker rows."
+     },
+     {
+      "name": "column-header",
+      "fontSize": "11px",
+      "lineHeight": "14px",
+      "fontWeight": 500,
+      "letterSpacing": "0.05em",
+      "sample": "SEEDS/PEERS",
+      "usage": "Table column headers; set text-transform: uppercase."
+     },
+     {
+      "name": "meta",
+      "fontSize": "11px",
+      "lineHeight": "14px",
+      "fontWeight": 400,
+      "sample": "DHT 1,204 nodes · Port 51413 open",
+      "usage": "Status bar, hints, counts."
+     },
+     {
+      "name": "chip",
+      "fontSize": "10.5px",
+      "lineHeight": "16px",
+      "fontWeight": 400,
+      "sample": "archive",
+      "usage": "Label and priority chips."
+     },
+     {
+      "name": "caption",
+      "fontSize": "10px",
+      "lineHeight": "14px",
+      "fontWeight": 400,
+      "letterSpacing": "0.14em",
+      "sample": "TRACKERS",
+      "usage": "Sidebar and card captions; uppercase."
+     },
+     {
+      "name": "bar-label",
+      "fontSize": "9.5px",
+      "lineHeight": "12px",
+      "fontWeight": 400,
+      "letterSpacing": "0.02em",
+      "sample": "61.4%",
+      "usage": "Percent centered over a 12px progress bar."
+     }
+    ]
+   },
+   {
+    "name": "Desktop",
+    "family": "native",
+    "styles": [
+     {
+      "name": "native-title",
+      "fontSize": "13.5px",
+      "lineHeight": "18px",
+      "fontWeight": 600,
+      "sample": "Downloading",
+      "usage": "Toolbar title and inspector headings."
+     },
+     {
+      "name": "native-body",
+      "fontSize": "13px",
+      "lineHeight": "18px",
+      "fontWeight": 400,
+      "sample": "seedbox.local",
+      "usage": "Sidebar items, dialog fields."
+     },
+     {
+      "name": "native-row",
+      "fontSize": "12px",
+      "lineHeight": "16px",
+      "fontWeight": 400,
+      "sample": "ubuntu-26.04-desktop-amd64.iso",
+      "usage": "Compact 26px torrent rows."
+     },
+     {
+      "name": "native-section",
+      "fontSize": "11px",
+      "lineHeight": "14px",
+      "fontWeight": 600,
+      "sample": "Servers",
+      "usage": "Source-list section headers (sentence case, not uppercase)."
+     }
+    ]
+   },
+   {
+    "name": "Code",
+    "family": "mono",
+    "styles": [
+     {
+      "name": "path",
+      "fontSize": "12.5px",
+      "lineHeight": "18px",
+      "fontWeight": 400,
+      "sample": "/home/sanjee/.rtorrent/rpc.socket",
+      "usage": "Hosts, socket paths and URLs in connection fields."
+     }
+    ]
+   }
+  ]
+ },
+ "spacing": {
+  "tokens": [
+   {
+    "name": "space-4",
+    "value": "4px",
+    "usage": "Toolbar button gap, menu padding."
+   },
+   {
+    "name": "space-6",
+    "value": "6px",
+    "usage": "Glyph-to-label gap, field caption gap."
+   },
+   {
+    "name": "space-8",
+    "value": "8px",
+    "usage": "Main-table cell padding (0 8px), sidebar row gap."
+   },
+   {
+    "name": "space-10",
+    "value": "10px",
+    "usage": "Peer-table cell padding, sidebar group dividers."
+   },
+   {
+    "name": "space-12",
+    "value": "12px",
+    "usage": "Panel padding, card padding, grid gaps."
+   },
+   {
+    "name": "space-14",
+    "value": "14px",
+    "usage": "Modal padding, tab padding."
+   },
+   {
+    "name": "space-16",
+    "value": "16px",
+    "usage": "Section gaps, desktop row padding."
+   },
+   {
+    "name": "space-18",
+    "value": "18px",
+    "usage": "Status-bar item gap, large panel padding."
+   },
+   {
+    "name": "space-20",
+    "value": "20px",
+    "usage": "Settings content padding."
+   }
+  ]
+ },
+ "radius": {
+  "tokens": [
+   {
+    "name": "radius-chip",
+    "value": "2px",
+    "usage": "Chips, progress bars, color squares."
+   },
+   {
+    "name": "radius-control",
+    "value": "3px",
+    "usage": "Web buttons, inputs, menu items."
+   },
+   {
+    "name": "radius-card",
+    "value": "4px",
+    "usage": "Cards, dropzone, popovers."
+   },
+   {
+    "name": "radius-panel",
+    "value": "6px",
+    "usage": "App window and large web panels; desktop dialog buttons."
+   },
+   {
+    "name": "radius-native",
+    "value": "7px",
+    "usage": "Desktop toolbar controls and segmented controls."
+   },
+   {
+    "name": "radius-native-window",
+    "value": "11px",
+    "usage": "Desktop window corners."
+   },
+   {
+    "name": "radius-full",
+    "value": "9999px",
+    "usage": "Status dots, pill chips, toggles."
+   }
+  ]
+ },
+ "shadow": {
+  "tokens": [
+   {
+    "name": "shadow-window",
+    "value": "0 24px 60px rgba(0,0,0,0.5)",
+    "usage": "App window."
+   },
+   {
+    "name": "shadow-modal",
+    "value": "0 24px 60px rgba(0,0,0,0.6)",
+    "usage": "Modals and sheets."
+   },
+   {
+    "name": "shadow-menu",
+    "value": "0 18px 40px rgba(0,0,0,0.6)",
+    "usage": "Context menus and popovers."
+   }
+  ]
+ },
+ "size": {
+  "tokens": [
+   {
+    "name": "h-topbar",
+    "value": "44px",
+    "usage": "Web top bar."
+   },
+   {
+    "name": "h-toolbar",
+    "value": "36px",
+    "usage": "Web action toolbar."
+   },
+   {
+    "name": "h-native-toolbar",
+    "value": "52px",
+    "usage": "Desktop unified title bar."
+   },
+   {
+    "name": "h-row",
+    "value": "30px",
+    "usage": "Web torrent table row."
+   },
+   {
+    "name": "h-row-compact",
+    "value": "26px",
+    "usage": "Desktop torrent row, sidebar items, file rows, status bar."
+   },
+   {
+    "name": "h-header",
+    "value": "28px",
+    "usage": "Table header, large controls."
+   },
+   {
+    "name": "h-control",
+    "value": "24px",
+    "usage": "Small toolbar buttons."
+   }
+  ]
+ }
+}

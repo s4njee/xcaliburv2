@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>xxtract — Replace file?</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="theme/blackbird-red.css">
+<link rel="stylesheet" href="theme/bundle.css">
+<script src="theme/bundle.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0b0c0d}
+</style>
+</helmet>
+<div role="alertdialog" aria-labelledby="ow-title" aria-describedby="ow-desc" style="width: 640px; height: 420px; box-sizing: border-box; display: flex; flex-direction: column; background: var(--bg-app); border: 1px solid var(--border-window); border-radius: 11px; overflow: hidden; font-family: var(--font-sans); color: var(--text-body); font-variant-numeric: tabular-nums;">
+
+  <header style="height: 42px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 8px 0 14px; background: var(--bg-toolbar); border-bottom: 1px solid var(--border-default);">
+    <x-import component-from-global-scope="Blackbird.StatusDot" state="warn"></x-import>
+    <h1 id="ow-title" style="margin: 0; font-size: 13px; font-weight: 600; color: var(--text-primary);">Replace file?</h1>
+    <span style="font-size: 12px; color: var(--text-dim);">conflict 1 of 14</span>
+    <span style="flex: 1;"></span>
+    <x-import component-from-global-scope="Blackbird.IconButton" label="Close">✕</x-import>
+  </header>
+
+  <div style="flex: 1; padding: 18px 20px; display: flex; flex-direction: column; gap: 14px;">
+    <p id="ow-desc" style="margin: 0; font-size: 13px; line-height: 19px; color: var(--text-secondary);">The folder already has <span style="font-family: var(--font-mono); font-size: 12.5px; color: var(--text-primary);">IMG_4471.CR3</span>. Which one do you want to keep?</p>
+
+    <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px;">
+      <section aria-labelledby="ow-old" style="padding: 12px; background: var(--bg-chrome); border: 1px solid var(--border-default); border-radius: 4px; display: flex; gap: 12px;">
+        <div aria-hidden="true" style="width: 40px; height: 48px; flex: none; border: 1px solid var(--border-strong); border-radius: 3px; background: var(--bg-panel); display: flex; align-items: flex-end; justify-content: center; padding-bottom: 6px; box-sizing: border-box; font-family: var(--font-mono); font-size: 9px; color: var(--text-dim);">CR3</div>
+        <div style="min-width: 0; display: flex; flex-direction: column; gap: 4px; font-size: 12px;">
+          <h2 id="ow-old" style="margin: 0 0 2px; font-size: 10px; font-weight: 500; letter-spacing: 0.14em; text-transform: uppercase; color: var(--text-dim);">In the folder</h2>
+          <span style="color: var(--text-primary);">24.1 MB</span>
+          <span style="color: var(--text-muted);">Modified 2026-08-14 09:41</span>
+          <span style="color: var(--text-dim); font-size: 11px; font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">~/Downloads/Holiday Photos/DCIM/…</span>
+        </div>
+      </section>
+      <section aria-labelledby="ow-new" style="padding: 12px; background: var(--accent-tint); border: 1px solid rgba(239,68,68,0.35); border-radius: 4px; display: flex; gap: 12px;">
+        <div aria-hidden="true" style="width: 40px; height: 48px; flex: none; border: 1px solid rgba(239,68,68,0.5); border-radius: 3px; background: var(--bg-panel); display: flex; align-items: flex-end; justify-content: center; padding-bottom: 6px; box-sizing: border-box; font-family: var(--font-mono); font-size: 9px; color: var(--accent-text);">CR3</div>
+        <div style="min-width: 0; display: flex; flex-direction: column; gap: 4px; font-size: 12px;">
+          <h2 id="ow-new" style="margin: 0 0 2px; font-size: 10px; font-weight: 500; letter-spacing: 0.14em; text-transform: uppercase; color: var(--accent-text);">From the archive</h2>
+          <span style="color: var(--text-primary);">25.0 MB <span style="color: var(--text-dim);">· larger</span></span>
+          <span style="color: var(--text-muted);">Modified 2026-08-14 09:41</span>
+          <span><x-import component-from-global-scope="Blackbird.LabelChip" tone="cyan">same date, different size</x-import></span>
+        </div>
+      </section>
+    </div>
+
+    <x-import component-from-global-scope="Blackbird.Checkbox" label="Do this for the other 13 conflicts"></x-import>
+    <span style="flex: 1;"></span>
+    <div style="display: flex; flex-wrap: wrap; gap: 8px;">
+      <x-import component-from-global-scope="Blackbird.Button" variant="primary" size="lg">Replace</x-import>
+      <x-import component-from-global-scope="Blackbird.Button" size="lg">Skip</x-import>
+      <x-import component-from-global-scope="Blackbird.Button" size="lg">Keep both</x-import>
+      <x-import component-from-global-scope="Blackbird.Button" size="lg">Replace if newer</x-import>
+      <span style="flex: 1;"></span>
+      <x-import component-from-global-scope="Blackbird.Button" variant="danger" size="lg">Stop extracting</x-import>
+    </div>
+    <div style="font-size: 11px; color: var(--text-dim);">Keep both saves the new one as <span style="font-family: var(--font-mono); color: var(--text-muted);">IMG_4471 (1).CR3</span></div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":640,"height":420}}'>
+class Component extends DCLogic {
+  renderVals() { return { yes: true }; }
+}
+</script>
+</body>
+</html>

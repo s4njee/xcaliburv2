@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>xxtract — Extract to</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="theme/blackbird-red.css">
+<link rel="stylesheet" href="theme/bundle.css">
+<script src="theme/bundle.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0b0c0d}
+select{color-scheme:dark}
+input[type=radio]{accent-color:#ef4444;margin:0;width:13px;height:13px}
+.dir:hover{background:#15181b}
+select:focus-visible,button:focus-visible,input:focus-visible{outline:2px solid #ef4444;outline-offset:1px}
+svg.ic{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none}
+</style>
+</helmet>
+<div role="dialog" aria-labelledby="ex-title" style="width: 880px; height: 660px; box-sizing: border-box; display: flex; flex-direction: column; background: var(--bg-app); border: 1px solid var(--border-window); border-radius: 11px; overflow: hidden; font-family: var(--font-sans); color: var(--text-body); font-variant-numeric: tabular-nums;">
+
+  <header style="height: 42px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 8px 0 14px; background: var(--bg-toolbar); border-bottom: 1px solid var(--border-default);">
+    <span aria-hidden="true" style="width: 10px; height: 10px; border: 2px solid var(--accent); border-radius: 2px; box-sizing: border-box;"></span>
+    <h1 id="ex-title" style="margin: 0; font-size: 13px; font-weight: 600; color: var(--text-primary);">Extract “Holiday Photos.part1.rar”</h1>
+    <span style="font-size: 12px; color: var(--text-dim);">RAR5 · 3 volumes · 340 items · 3.1 GB</span>
+    <span style="flex: 1;"></span>
+    <x-import component-from-global-scope="Blackbird.IconButton" label="Close">✕</x-import>
+  </header>
+
+  <div style="flex: 1; min-height: 0; display: flex; gap: 22px; padding: 18px 20px; box-sizing: border-box;">
+
+    <!-- Destination -->
+    <section aria-labelledby="dest-h" style="flex: 1.1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 10px;">
+      <h2 id="dest-h" style="margin: 0; font-size: 10px; font-weight: 500; letter-spacing: 0.14em; text-transform: uppercase; color: var(--text-dim);">Destination</h2>
+      <div style="display: flex; gap: 8px;">
+        <x-import component-from-global-scope="Blackbird.TextField" mono="{{yes}}" placeholder="Destination folder" value="{{destPath}}" on-change="{{noop}}" style="flex: 1;"></x-import>
+        <x-import component-from-global-scope="Blackbird.Button" size="lg">Browse…</x-import>
+      </div>
+      <div role="tree" aria-label="Folders" style="flex: 1; min-height: 0; overflow: auto; padding: 6px; background: var(--bg-panel); border: 1px solid var(--border-control); border-radius: 4px; display: flex; flex-direction: column; gap: 1px;">
+        <sc-for list="{{dirs}}" as="d" hint-placeholder-count="12">
+          <button class="dir" role="treeitem" aria-selected="{{d.sel}}" onClick="{{d.pick}}" style="font: inherit; height: 26px; flex: none; display: flex; align-items: center; gap: 6px; padding: 0 8px 0 {{d.indent}}; border: none; border-radius: 3px; background: {{d.bg}}; box-shadow: {{d.shadow}}; color: {{d.color}}; font-size: 12.5px; text-align: left; cursor: pointer;">
+            <span aria-hidden="true" style="width: 10px; font-size: 9px; color: var(--text-dim);">{{d.caret}}</span>
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true" style="color: {{d.iconColor}};"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+            <span style="flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{{d.name}}</span>
+            <sc-if value="{{d.isNew}}" hint-placeholder-val="{{ false }}"><x-import component-from-global-scope="Blackbird.LabelChip" tone="accent">new</x-import></sc-if>
+            <span style="font-size: 11px; color: var(--text-dim);">{{d.free}}</span>
+          </button>
+        </sc-for>
+      </div>
+      <div style="display: flex; flex-wrap: wrap; gap: 8px;">
+        <x-import component-from-global-scope="Blackbird.Button" glyph="+">New folder</x-import>
+        <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-dim); margin-left: auto;">Recent
+          <select style="font: inherit; font-size: 12px; height: 24px; padding: 0 6px; border: 1px solid var(--border-control); border-radius: 3px; background: var(--bg-panel); color: var(--text-body); max-width: 200px;"><option>~/Downloads</option><option>/mnt/raid6/photos</option><option>~/Pictures/Imports</option></select></label>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; background: var(--bg-chrome); border: 1px solid var(--border-default); border-radius: 4px;">
+        <div style="display: flex; justify-content: space-between; font-size: 12px;"><span style="color: var(--text-secondary);">Root · 337 GB free</span><span style="color: var(--text-dim);">needs 3.1 GB</span></div>
+        <x-import component-from-global-scope="Blackbird.ProgressBar" value="{{diskUsed}}" state="stopped" thin="{{yes}}" label="Root disk 66% used"></x-import>
+      </div>
+    </section>
+
+    <!-- Options -->
+    <section aria-label="Options" style="flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 16px; overflow: auto;">
+      <div style="display: flex; flex-direction: column; gap: 6px;">
+        <span style="font-size: 10px; font-weight: 500; letter-spacing: 0.14em; text-transform: uppercase; color: var(--text-dim);">Extract</span>
+        <x-import component-from-global-scope="Blackbird.SegmentedControl" label="Which files" options="{{which}}"></x-import>
+      </div>
+
+      <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px;">
+        <fieldset style="margin: 0; padding: 0; border: none; display: flex; flex-direction: column; gap: 8px; font-size: 12px; color: var(--text-secondary);">
+          <legend style="padding: 0 0 8px; font-size: 10px; font-weight: 500; letter-spacing: 0.14em; text-transform: uppercase; color: var(--text-dim);">Paths</legend>
+          <label style="display: flex; align-items: center; gap: 8px;"><input type="radio" name="paths" checked=""> Keep folder paths</label>
+          <label style="display: flex; align-items: center; gap: 8px;"><input type="radio" name="paths"> Flatten (no paths)</label>
+          <label style="display: flex; align-items: center; gap: 8px;"><input type="radio" name="paths"> Absolute paths</label>
+        </fieldset>
+        <fieldset style="margin: 0; padding: 0; border: none; display: flex; flex-direction: column; gap: 8px; font-size: 12px; color: var(--text-secondary);">
+          <legend style="padding: 0 0 8px; font-size: 10px; font-weight: 500; letter-spacing: 0.14em; text-transform: uppercase; color: var(--text-dim);">If a file exists</legend>
+          <label style="display: flex; align-items: center; gap: 8px;"><input type="radio" name="ow" checked=""> Ask me</label>
+          <label style="display: flex; align-items: center; gap: 8px;"><input type="radio" name="ow"> Replace</label>
+          <label style="display: flex; align-items: center; gap: 8px;"><input type="radio" name="ow"> Replace if newer</label>
+          <label style="display: flex; align-items: center; gap: 8px;"><input type="radio" name="ow"> Skip</label>
+          <label style="display: flex; align-items: center; gap: 8px;"><input type="radio" name="ow"> Keep both (rename new)</label>
+          <label style="display: flex; align-items: center; gap: 8px;"><input type="radio" name="ow"> Rename existing</label>
+        </fieldset>
+      </div>
+
+      <fieldset style="margin: 0; padding: 0; border: none; display: flex; flex-direction: column; gap: 9px;">
+        <legend style="padding: 0 0 8px; font-size: 10px; font-weight: 500; letter-spacing: 0.14em; text-transform: uppercase; color: var(--text-dim);">Options</legend>
+        <x-import component-from-global-scope="Blackbird.Checkbox" label="Put in a folder named after the archive" default-checked="{{yes}}"></x-import>
+        <x-import component-from-global-scope="Blackbird.Checkbox" label="Drop a duplicate top folder" default-checked="{{yes}}"></x-import>
+        <x-import component-from-global-scope="Blackbird.Checkbox" label="Keep broken files"></x-import>
+        <x-import component-from-global-scope="Blackbird.Checkbox" label="Restore permissions and timestamps" default-checked="{{yes}}"></x-import>
+        <label style="display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--text-secondary);">Delete archive afterwards
+          <select style="font: inherit; font-size: 12px; height: 24px; padding: 0 6px; border: 1px solid var(--border-control); border-radius: 3px; background: var(--bg-panel); color: var(--text-body);"><option>Never</option><option>Ask</option><option>Always (to Trash)</option></select></label>
+      </fieldset>
+
+      <div style="display: flex; flex-direction: column; gap: 8px; padding: 12px; background: var(--accent-tint); border: 1px solid rgba(239,68,68,0.35); border-radius: 4px;">
+        <div style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-primary);">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true" style="color: var(--accent);"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+          This archive is encrypted
+        </div>
+        <x-import component-from-global-scope="Blackbird.TextField" type="password" placeholder="Password" label="Password"></x-import>
+      </div>
+    </section>
+  </div>
+
+  <footer style="height: 56px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 16px; background: var(--bg-chrome); border-top: 1px solid var(--border-default);">
+    <x-import component-from-global-scope="Blackbird.Checkbox" label="Open the folder when done" default-checked="{{yes}}"></x-import>
+    <span style="flex: 1;"></span>
+    <span style="font-size: 12px; color: var(--text-dim); margin-right: 6px;">→ <span style="font-family: var(--font-mono); color: var(--text-secondary);">{{destPath}}</span></span>
+    <x-import component-from-global-scope="Blackbird.Button" size="lg">Cancel</x-import>
+    <x-import component-from-global-scope="Blackbird.Button" variant="primary" size="lg">Extract</x-import>
+  </footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":880,"height":660}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { sel: 3 };
+  }
+  renderVals() {
+    var raw = [
+      { name: 'sanjee', path: '~', depth: 0, caret: '▾' },
+      { name: 'Desktop', path: '~/Desktop', depth: 1, caret: '▸' },
+      { name: 'Downloads', path: '~/Downloads', depth: 1, caret: '▾' },
+      { name: 'Holiday Photos', path: '~/Downloads/Holiday Photos', depth: 2, caret: '', isNew: true },
+      { name: 'iso', path: '~/Downloads/iso', depth: 2, caret: '▸' },
+      { name: 'Pictures', path: '~/Pictures', depth: 1, caret: '▸' },
+      { name: 'Projects', path: '~/Projects', depth: 1, caret: '▸' },
+      { name: 'Videos', path: '~/Videos', depth: 1, caret: '▸' },
+      { name: 'raid6', path: '/mnt/raid6', depth: 0, caret: '▸', free: '8.5 TB free' },
+      { name: 'SanDisk Ultra', path: '/run/media/sanjee/SanDisk Ultra', depth: 0, caret: '▸', free: '57 GB free' },
+      { name: 'mars:/srv/backups', path: 'sftp://mars/srv/backups', depth: 0, caret: '▸', free: 'network' }
+    ];
+    var self = this, sel = this.state.sel;
+    var dirs = raw.map(function (d, i) {
+      var on = i === sel;
+      return Object.assign({ free: '', isNew: false }, d, {
+        sel: String(on),
+        indent: (8 + d.depth * 16) + 'px',
+        bg: on ? 'rgba(239,68,68,0.13)' : 'transparent',
+        shadow: on ? 'inset 2px 0 0 var(--accent)' : 'none',
+        color: on ? 'var(--text-primary)' : 'var(--text-secondary)',
+        iconColor: on ? 'var(--accent-text)' : 'var(--text-muted)',
+        pick: function () { self.setState({ sel: i }); }
+      });
+    });
+    return {
+      yes: true,
+      noop: function () {},
+      dirs: dirs,
+      destPath: raw[sel].path + '/',
+      which: ['All 340 items', 'Selected (1)'],
+      diskUsed: 66
+    };
+  }
+}
+</script>
+</body>
+</html>

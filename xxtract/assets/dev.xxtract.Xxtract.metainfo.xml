@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.xxtract.Xxtract</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <name>xxtract</name>
+  <summary>Browse, extract, create, and verify archives</summary>
+  <description>
+    <p>Browse the contents of archives before extracting them. Open archives in tabs, search for members, check archive integrity, and create or convert archives using the xc engine.</p>
+  </description>
+  <launchable type="desktop-id">dev.xxtract.Xxtract.desktop</launchable>
+  <developer id="dev.xxtract"><name>xxtract contributors</name></developer>
+  <content_rating type="oars-1.1"/>
+  <provides><binary>xxtract</binary></provides>
+</component>

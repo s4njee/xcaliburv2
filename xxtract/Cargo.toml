@@ -1,0 +1,32 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+exclude = ["third_party", "third_party/mkit", "third_party/xc", "third_party/xxplorer"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.92"
+publish = false
+
+[workspace.dependencies]
+# Use this name because GPUI's Action derive refers to gpui::.
+gpui = { package = "gpui-pre", version = "=0.3.5" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.5", features = ["wayland", "x11"] }
+mkit = { git = "https://github.com/s4njee/mkit", rev = "11a9106e88f2b4979603526e38d9b86aa1f0f77b", default-features = false }
+# Temporary sibling checkout via scripts/fetch-xc.sh until xc-core is on origin.
+xc-core = { path = "third_party/xc/crates/xc-core", default-features = false, features = ["libarchive", "rar-create"] }
+xt-core = { path = "crates/xt-core" }
+xt-ui = { path = "crates/xt-ui" }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+
+[profile.release]
+debug = "line-tables-only"

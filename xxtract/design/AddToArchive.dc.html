@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>xxtract — Add to archive</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="theme/blackbird-red.css">
+<link rel="stylesheet" href="theme/bundle.css">
+<script src="theme/bundle.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0b0c0d}
+select,textarea{color-scheme:dark}
+select:focus-visible,textarea:focus-visible,button:focus-visible{outline:2px solid #ef4444;outline-offset:1px}
+</style>
+</helmet>
+<div role="dialog" aria-labelledby="dlg-title" style="width: 880px; height: 720px; box-sizing: border-box; display: flex; flex-direction: column; background: var(--bg-app); border: 1px solid var(--border-window); border-radius: 11px; overflow: hidden; font-family: var(--font-sans); color: var(--text-body); font-variant-numeric: tabular-nums;">
+
+  <header style="height: 42px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 8px 0 14px; background: var(--bg-toolbar); border-bottom: 1px solid var(--border-default);">
+    <span aria-hidden="true" style="width: 10px; height: 10px; border: 2px solid var(--accent); border-radius: 2px; box-sizing: border-box;"></span>
+    <h1 id="dlg-title" style="margin: 0; font-size: 13px; font-weight: 600; color: var(--text-primary);">Add to archive</h1>
+    <span style="font-size: 12px; color: var(--text-dim);">2 folders, 1,206 files · 18.4 GB</span>
+    <span style="flex: 1;"></span>
+    <x-import component-from-global-scope="Blackbird.IconButton" label="Close">✕</x-import>
+  </header>
+
+  <div role="tablist" aria-label="Archive options" style="height: 34px; flex: none; display: flex; align-items: stretch; gap: 2px; padding: 0 14px; background: var(--bg-sidebar); border-bottom: 1px solid var(--border-default);">
+    <sc-for list="{{tabs}}" as="t" hint-placeholder-count="4">
+      <button role="tab" aria-selected="{{t.sel}}" onClick="{{t.pick}}" style="font: inherit; font-size: 12px; border: none; background: transparent; color: {{t.color}}; padding: 0 14px; cursor: pointer; box-shadow: {{t.line}};">{{t.label}}</button>
+    </sc-for>
+  </div>
+
+  <div style="flex: 1; min-height: 0; padding: 18px 20px; box-sizing: border-box; overflow: auto;">
+
+  <!-- GENERAL -->
+  <sc-if value="{{isGeneral}}" hint-placeholder-val="{{ true }}">
+    <div style="display: flex; flex-direction: column; gap: 16px;">
+      <div style="display: flex; gap: 8px; align-items: flex-end;">
+        <x-import component-from-global-scope="Blackbird.TextField" label="Archive" mono="{{yes}}" default-value="~/Backups/Holiday Photos 2026.7z" style="flex: 1;"></x-import>
+        <x-import component-from-global-scope="Blackbird.Button" size="lg">Browse…</x-import>
+      </div>
+
+      <div style="display: flex; flex-wrap: wrap; gap: 20px;">
+        <div style="display: flex; flex-direction: column; gap: 6px;">
+          <span id="fmt-l" style="font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-dim);">Format</span>
+          <x-import component-from-global-scope="Blackbird.SegmentedControl" label="Format" options="{{formats}}"></x-import>
+        </div>
+        <div style="display: flex; flex-direction: column; gap: 6px;">
+          <span style="font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-dim);">Compression level</span>
+          <x-import component-from-global-scope="Blackbird.SegmentedControl" label="Compression level" options="{{levels}}" value="Maximum"></x-import>
+        </div>
+      </div>
+
+      <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px;">
+        <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 12px; align-content: start;">
+          <label style="display: flex; flex-direction: column; gap: 6px; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-dim);">Method
+            <select style="font: inherit; font-size: 12px; letter-spacing: 0; text-transform: none; height: 26px; padding: 0 6px; border: 1px solid var(--border-control); border-radius: 3px; background: var(--bg-panel); color: var(--text-body);"><option>LZMA2</option><option>LZMA</option><option>PPMd</option><option>BZip2</option><option>Zstandard</option><option>Deflate</option></select></label>
+          <label style="display: flex; flex-direction: column; gap: 6px; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-dim);">Dictionary
+            <select style="font: inherit; font-size: 12px; letter-spacing: 0; text-transform: none; height: 26px; padding: 0 6px; border: 1px solid var(--border-control); border-radius: 3px; background: var(--bg-panel); color: var(--text-body);"><option>16 MB</option><option>32 MB</option><option selected>64 MB</option><option>256 MB</option><option>1536 MB</option></select></label>
+          <label style="display: flex; flex-direction: column; gap: 6px; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-dim);">Word size
+            <select style="font: inherit; font-size: 12px; letter-spacing: 0; text-transform: none; height: 26px; padding: 0 6px; border: 1px solid var(--border-control); border-radius: 3px; background: var(--bg-panel); color: var(--text-body);"><option>32</option><option selected>64</option><option>128</option><option>273</option></select></label>
+          <label style="display: flex; flex-direction: column; gap: 6px; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-dim);">Solid block
+            <select style="font: inherit; font-size: 12px; letter-spacing: 0; text-transform: none; height: 26px; padding: 0 6px; border: 1px solid var(--border-control); border-radius: 3px; background: var(--bg-panel); color: var(--text-body);"><option>Non-solid</option><option>1 GB</option><option selected>4 GB</option><option>Solid</option></select></label>
+          <label style="display: flex; flex-direction: column; gap: 6px; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-dim);">CPU threads
+            <select style="font: inherit; font-size: 12px; letter-spacing: 0; text-transform: none; height: 26px; padding: 0 6px; border: 1px solid var(--border-control); border-radius: 3px; background: var(--bg-panel); color: var(--text-body);"><option>8 of 32</option><option selected>16 of 32</option><option>32 of 32</option></select></label>
+          <label style="display: flex; flex-direction: column; gap: 6px; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-dim);">Split into volumes
+            <select style="font: inherit; font-size: 12px; letter-spacing: 0; text-transform: none; height: 26px; padding: 0 6px; border: 1px solid var(--border-control); border-radius: 3px; background: var(--bg-panel); color: var(--text-body);"><option>Don’t split</option><option>4 GB — FAT32</option><option>25 GB — Blu-ray</option><option>Custom…</option></select></label>
+          <label style="display: flex; flex-direction: column; gap: 6px; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-dim);">Update mode
+            <select style="font: inherit; font-size: 12px; letter-spacing: 0; text-transform: none; height: 26px; padding: 0 6px; border: 1px solid var(--border-control); border-radius: 3px; background: var(--bg-panel); color: var(--text-body);"><option>Add and replace</option><option>Update and add</option><option>Freshen existing</option><option>Synchronize</option></select></label>
+          <label style="display: flex; flex-direction: column; gap: 6px; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-dim);">Paths
+            <select style="font: inherit; font-size: 12px; letter-spacing: 0; text-transform: none; height: 26px; padding: 0 6px; border: 1px solid var(--border-control); border-radius: 3px; background: var(--bg-panel); color: var(--text-body);"><option>Relative</option><option>Full paths</option><option>Absolute</option><option>No paths</option></select></label>
+        </div>
+
+        <div style="display: flex; flex-direction: column; gap: 14px;">
+          <fieldset style="margin: 0; padding: 0; border: none; display: flex; flex-direction: column; gap: 9px;">
+            <legend style="padding: 0 0 8px; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-dim);">Options</legend>
+            <x-import component-from-global-scope="Blackbird.Checkbox" label="Test archive after compressing" default-checked="{{yes}}"></x-import>
+            <x-import component-from-global-scope="Blackbird.Checkbox" label="Store symbolic links as links" default-checked="{{yes}}"></x-import>
+            <x-import component-from-global-scope="Blackbird.Checkbox" label="Store owner and permissions" default-checked="{{yes}}"></x-import>
+            <x-import component-from-global-scope="Blackbird.Checkbox" label="Keep created and accessed times"></x-import>
+            <x-import component-from-global-scope="Blackbird.Checkbox" label="Compress files open in other apps"></x-import>
+            <x-import component-from-global-scope="Blackbird.Checkbox" label="Create self-extracting archive (SFX)"></x-import>
+            <x-import component-from-global-scope="Blackbird.Checkbox" label="Move originals to Trash when done"></x-import>
+          </fieldset>
+
+          <section aria-label="Memory" style="padding: 12px; background: var(--bg-chrome); border: 1px solid var(--border-default); border-radius: 4px; display: flex; flex-direction: column; gap: 8px;">
+            <div style="display: flex; justify-content: space-between; font-size: 12px;"><span style="color: var(--text-dim);">Memory to compress</span><span style="color: var(--text-primary);">6.9 GB <span style="color: var(--text-dim);">of 64 GB</span></span></div>
+            <x-import component-from-global-scope="Blackbird.ProgressBar" value="{{memPct}}" thin="{{yes}}" label="Memory to compress: 11% of RAM"></x-import>
+            <div style="display: flex; justify-content: space-between; font-size: 12px;"><span style="color: var(--text-dim);">Memory to extract</span><span style="color: var(--text-body);">66 MB</span></div>
+          </section>
+
+          <section aria-label="Estimate" style="padding: 12px; background: var(--bg-chrome); border: 1px solid var(--border-default); border-radius: 4px; display: flex; align-items: baseline; gap: 10px; font-size: 12px;">
+            <span style="color: var(--text-dim);">Estimate</span>
+            <span style="font-size: 16px; font-weight: 600; color: var(--text-primary);">≈ 15.1 GB</span>
+            <span style="color: var(--text-dim);">· about 3 min</span>
+          </section>
+        </div>
+      </div>
+    </div>
+  </sc-if>
+
+  <!-- ADVANCED -->
+  <sc-if value="{{isAdvanced}}" hint-placeholder-val="{{ false }}">
+    <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px;">
+      <div style="display: flex; flex-direction: column; gap: 16px;">
+        <section style="padding: 14px; background: var(--bg-chrome); border: 1px solid var(--border-default); border-radius: 4px; display: flex; flex-direction: column; gap: 10px;">
+          <h2 style="margin: 0; font-size: 10px; font-weight: 500; letter-spacing: 0.14em; text-transform: uppercase; color: var(--text-dim);">Recovery</h2>
+          <x-import component-from-global-scope="Blackbird.Checkbox" label="Add recovery data (PAR2)" default-checked="{{yes}}"></x-import>
+          <label style="display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--text-secondary);">Redundancy
+            <select style="font: inherit; font-size: 12px; height: 26px; padding: 0 6px; border: 1px solid var(--border-control); border-radius: 3px; background: var(--bg-panel); color: var(--text-body);"><option>1%</option><option selected>3%</option><option>5%</option><option>10%</option></select></label>
+          <div style="font-size: 11px; line-height: 16px; color: var(--text-dim);">Repairs up to 3% damaged or missing data, adds about 450 MB.</div>
+        </section>
+        <section style="padding: 14px; background: var(--bg-chrome); border: 1px solid var(--border-default); border-radius: 4px; display: flex; flex-direction: column; gap: 10px;">
+          <h2 style="margin: 0; font-size: 10px; font-weight: 500; letter-spacing: 0.14em; text-transform: uppercase; color: var(--text-dim);">Filters</h2>
+          <x-import component-from-global-scope="Blackbird.TextField" label="Exclude" mono="{{yes}}" default-value="*.tmp; .DS_Store; Thumbs.db; node_modules/"></x-import>
+          <x-import component-from-global-scope="Blackbird.TextField" label="Store without compressing" mono="{{yes}}" default-value="*.jpg; *.mp4; *.zip; *.7z"></x-import>
+        </section>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 16px;">
+        <section style="padding: 14px; background: var(--bg-chrome); border: 1px solid var(--border-default); border-radius: 4px; display: flex; flex-direction: column; gap: 10px;">
+          <h2 style="margin: 0; font-size: 10px; font-weight: 500; letter-spacing: 0.14em; text-transform: uppercase; color: var(--text-dim);">Archive</h2>
+          <x-import component-from-global-scope="Blackbird.Checkbox" label="Set archive time to newest file"></x-import>
+          <x-import component-from-global-scope="Blackbird.Checkbox" label="Lock archive against changes"></x-import>
+          <x-import component-from-global-scope="Blackbird.Checkbox" label="Name volumes .7z.001, .7z.002…" default-checked="{{yes}}"></x-import>
+        </section>
+        <section style="padding: 14px; background: var(--bg-chrome); border: 1px solid var(--border-default); border-radius: 4px; display: flex; flex-direction: column; gap: 10px;">
+          <h2 style="margin: 0; font-size: 10px; font-weight: 500; letter-spacing: 0.14em; text-transform: uppercase; color: var(--text-dim);">Running</h2>
+          <label style="display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--text-secondary);">Priority
+            <select style="font: inherit; font-size: 12px; height: 26px; padding: 0 6px; border: 1px solid var(--border-control); border-radius: 3px; background: var(--bg-panel); color: var(--text-body);"><option>Normal</option><option>Low</option><option>Background (idle)</option></select></label>
+          <label style="display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--text-secondary);">When done
+            <select style="font: inherit; font-size: 12px; height: 26px; padding: 0 6px; border: 1px solid var(--border-control); border-radius: 3px; background: var(--bg-panel); color: var(--text-body);"><option>Show in folder</option><option>Do nothing</option><option>Notify only</option><option>Suspend</option></select></label>
+        </section>
+      </div>
+    </div>
+  </sc-if>
+
+  <!-- ENCRYPTION -->
+  <sc-if value="{{isEncryption}}" hint-placeholder-val="{{ false }}">
+    <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px;">
+      <div style="display: flex; flex-direction: column; gap: 14px;">
+        <x-import component-from-global-scope="Blackbird.TextField" label="Password" type="password" default-value="correct-horse-battery"></x-import>
+        <x-import component-from-global-scope="Blackbird.TextField" label="Confirm password" type="password" default-value="correct-horse-battery"></x-import>
+        <div style="display: flex; flex-direction: column; gap: 6px;">
+          <div style="display: flex; justify-content: space-between; font-size: 12px;"><span style="color: var(--text-dim);">Strength</span><span style="color: var(--progress-complete);">Strong · passwords match</span></div>
+          <x-import component-from-global-scope="Blackbird.ProgressBar" value="{{strength}}" state="complete" thin="{{yes}}" label="Password strength: strong"></x-import>
+        </div>
+        <x-import component-from-global-scope="Blackbird.Checkbox" label="Show password"></x-import>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 14px;">
+        <label style="display: flex; flex-direction: column; gap: 6px; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-dim);">Method
+          <select style="font: inherit; font-size: 12px; letter-spacing: 0; text-transform: none; height: 26px; padding: 0 6px; border: 1px solid var(--border-control); border-radius: 3px; background: var(--bg-panel); color: var(--text-body);"><option>AES-256</option></select></label>
+        <x-import component-from-global-scope="Blackbird.Checkbox" label="Encrypt file names" default-checked="{{yes}}"></x-import>
+        <x-import component-from-global-scope="Blackbird.Checkbox" label="Save password to keyring"></x-import>
+        <div style="padding: 12px; background: var(--bg-chrome); border: 1px solid var(--border-default); border-radius: 4px; font-size: 12px; line-height: 18px; color: var(--text-secondary);">With file names encrypted, nobody can list the archive without the password. zip can’t hide names, and tar formats can’t be encrypted at all.</div>
+      </div>
+    </div>
+  </sc-if>
+
+  <!-- COMMENT -->
+  <sc-if value="{{isComment}}" hint-placeholder-val="{{ false }}">
+    <div style="display: flex; flex-direction: column; gap: 10px; height: 100%;">
+      <label for="cmt" style="font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-dim);">Archive comment</label>
+      <textarea id="cmt" style="height: 360px; resize: none; padding: 10px 12px; border: 1px solid var(--border-control); border-radius: 3px; background: var(--bg-panel); color: var(--text-body); font-family: var(--font-mono); font-size: 12px; line-height: 18px;">Yosemite + Big Sur, Aug–Sep 2026
+RAW originals, edits and 4K clips.</textarea>
+      <div style="display: flex; gap: 8px;">
+        <x-import component-from-global-scope="Blackbird.Button">Load from file…</x-import>
+        <x-import component-from-global-scope="Blackbird.Button" variant="ghost">Clear</x-import>
+      </div>
+    </div>
+  </sc-if>
+  </div>
+
+  <footer style="height: 56px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 16px; background: var(--bg-chrome); border-top: 1px solid var(--border-default);">
+    <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-dim);">Profile
+      <select style="font: inherit; font-size: 12px; height: 26px; padding: 0 6px; border: 1px solid var(--border-control); border-radius: 3px; background: var(--bg-panel); color: var(--text-body);"><option>Photo backup</option><option>Default</option><option>Fast zip for sharing</option><option>Max 7z</option></select></label>
+    <x-import component-from-global-scope="Blackbird.Button" variant="ghost">Save as profile…</x-import>
+    <span style="flex: 1;"></span>
+    <x-import component-from-global-scope="Blackbird.Button" size="lg">Cancel</x-import>
+    <x-import component-from-global-scope="Blackbird.Button" variant="primary" size="lg">Create archive</x-import>
+  </footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":880,"height":720}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { tab: 'General' };
+  }
+  renderVals() {
+    var self = this, cur = this.state.tab;
+    var tabs = ['General', 'Advanced', 'Encryption', 'Comment'].map(function (l) {
+      var on = l === cur;
+      return {
+        label: l, sel: String(on),
+        color: on ? 'var(--text-primary)' : 'var(--text-dim)',
+        line: on ? 'inset 0 -2px 0 var(--accent)' : 'none',
+        pick: function () { self.setState({ tab: l }); }
+      };
+    });
+    return {
+      yes: true,
+      tabs: tabs,
+      isGeneral: cur === 'General',
+      isAdvanced: cur === 'Advanced',
+      isEncryption: cur === 'Encryption',
+      isComment: cur === 'Comment',
+      formats: ['7z', 'zip', 'tar.zst', 'tar.xz', 'tar.gz', 'wim'],
+      levels: ['Store', 'Fastest', 'Fast', 'Normal', 'Maximum', 'Ultra'],
+      memPct: 11,
+      strength: 82
+    };
+  }
+}
+</script>
+</body>
+</html>

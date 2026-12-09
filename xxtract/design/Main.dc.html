@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>xxtract — archive window</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="theme/blackbird-red.css">
+<link rel="stylesheet" href="theme/bundle.css">
+<script src="theme/bundle.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0b0c0d}
+a{color:#f9a8a8}a:hover{color:#ef4444}
+svg.ic{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none}
+svg.lg{width:20px;height:20px}
+svg.sm{width:13px;height:13px}
+.cmd:hover{background:#1b1f23;color:#e8eaed}
+.menu:hover{background:#1b1f23;color:#e8eaed}
+.tree:hover{background:#15181b}
+.frow:hover{background:#15181b}
+button:focus-visible{outline:2px solid #ef4444;outline-offset:-2px}
+</style>
+</helmet>
+<div style="box-sizing: border-box; width: 100%; min-height: 900px; padding: 24px; background: var(--bg-canvas); font-family: var(--font-sans); color: var(--text-body); font-variant-numeric: tabular-nums;">
+<div style="max-width: 1440px; margin: 0 auto; min-height: 852px; display: flex; flex-direction: column; background: var(--bg-app); border: 1px solid var(--border-window); border-radius: 11px; box-shadow: var(--shadow-window); overflow: hidden;">
+
+<!-- Title / location bar -->
+<header style="min-height: 52px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; box-sizing: border-box; background: var(--bg-toolbar); border-bottom: 1px solid var(--border-default);">
+  <div style="display: flex; align-items: center; gap: 8px; flex: none;">
+    <span aria-hidden="true" style="width: 12px; height: 12px; border: 2px solid var(--accent); border-radius: 2px; display: inline-block; box-sizing: border-box;"></span>
+    <span style="font-size: 13px; font-weight: 600; letter-spacing: 0.04em; color: var(--text-primary);">xxtract</span>
+  </div>
+  <div style="display: flex; gap: 4px; margin-left: 8px;">
+    <x-import component-from-global-scope="Blackbird.IconButton" native="{{yes}}" label="Back">‹</x-import>
+    <x-import component-from-global-scope="Blackbird.IconButton" native="{{yes}}" label="Forward" disabled="{{yes}}">›</x-import>
+    <x-import component-from-global-scope="Blackbird.IconButton" native="{{yes}}" label="Up one level">↑</x-import>
+  </div>
+  <nav aria-label="Location in archive" style="display: flex; align-items: center; gap: 6px; font-size: 13px; padding: 0 10px; height: 30px; min-width: 0; flex: 1 1 260px; background: var(--bg-panel); border: 1px solid var(--border-control); border-radius: 7px;">
+    <svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true" style="color: var(--accent);"><path d="M21 8v13H3V8"/><path d="M1 3h22v5H1z"/><path d="M10 12h4"/></svg>
+    <span style="color: var(--text-secondary); white-space: nowrap;">Holiday Photos.part1.rar</span>
+    <svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true" style="color: var(--text-faint);"><path d="m9 18 6-6-6-6"/></svg>
+    <span style="color: var(--text-secondary);">DCIM</span>
+    <svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true" style="color: var(--text-faint);"><path d="m9 18 6-6-6-6"/></svg>
+    <span aria-current="location" style="color: var(--text-primary); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">2026-08 Yosemite</span>
+  </nav>
+  <x-import component-from-global-scope="Blackbird.TextField" glyph="⌕" placeholder="Find in archive" style="width: 220px;"></x-import>
+  <div style="display: flex; gap: 4px; margin-left: 6px; padding-left: 10px; border-left: 1px solid var(--border-default);">
+    <x-import component-from-global-scope="Blackbird.IconButton" label="Minimize">–</x-import>
+    <x-import component-from-global-scope="Blackbird.IconButton" label="Maximize">▢</x-import>
+    <x-import component-from-global-scope="Blackbird.IconButton" label="Close window">✕</x-import>
+  </div>
+</header>
+
+<!-- Menu bar -->
+<nav aria-label="Menu" style="display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 2px 8px; background: var(--bg-toolbar); border-bottom: 1px solid var(--border-default); font-size: 12px;">
+  <button class="menu" style="font: inherit; height: 24px; padding: 0 9px; border: none; border-radius: 3px; background: transparent; color: var(--text-secondary); cursor: pointer;">File</button>
+  <button class="menu" style="font: inherit; height: 24px; padding: 0 9px; border: none; border-radius: 3px; background: transparent; color: var(--text-secondary); cursor: pointer;">Edit</button>
+  <button class="menu" style="font: inherit; height: 24px; padding: 0 9px; border: none; border-radius: 3px; background: transparent; color: var(--text-secondary); cursor: pointer;">View</button>
+  <button class="menu" style="font: inherit; height: 24px; padding: 0 9px; border: none; border-radius: 3px; background: transparent; color: var(--text-secondary); cursor: pointer;">Commands</button>
+  <button class="menu" style="font: inherit; height: 24px; padding: 0 9px; border: none; border-radius: 3px; background: transparent; color: var(--text-secondary); cursor: pointer;">Favorites</button>
+  <button class="menu" style="font: inherit; height: 24px; padding: 0 9px; border: none; border-radius: 3px; background: transparent; color: var(--text-secondary); cursor: pointer;">Tools</button>
+  <button class="menu" style="font: inherit; height: 24px; padding: 0 9px; border: none; border-radius: 3px; background: transparent; color: var(--text-secondary); cursor: pointer;">Help</button>
+</nav>
+
+<!-- Archive tabs -->
+<div role="tablist" aria-label="Open archives" style="height: 30px; display: flex; align-items: stretch; background: var(--bg-sidebar); border-bottom: 1px solid var(--border-default); padding: 0 8px; overflow-x: auto;">
+  <button role="tab" aria-selected="true" style="font: inherit; font-size: 12px; border: none; background: var(--bg-app); color: var(--text-primary); padding: 0 14px; min-width: 210px; text-align: left; box-shadow: inset 0 2px 0 var(--accent); display: flex; align-items: center; justify-content: space-between; gap: 12px; cursor: pointer;">Holiday Photos.part1.rar <span aria-hidden="true" style="color: var(--text-dim); font-size: 10px;">✕</span></button>
+  <button role="tab" aria-selected="false" style="font: inherit; font-size: 12px; border: none; background: transparent; color: var(--text-dim); padding: 0 14px; min-width: 170px; text-align: left; cursor: pointer;">linux-6.18.tar.zst</button>
+  <button role="tab" aria-selected="false" style="font: inherit; font-size: 12px; border: none; background: transparent; color: var(--text-dim); padding: 0 14px; min-width: 150px; text-align: left; cursor: pointer;">dotfiles-backup.7z</button>
+  <button aria-label="Open archive" style="font: inherit; font-size: 14px; border: none; background: transparent; color: var(--text-dim); padding: 0 12px; cursor: pointer;">+</button>
+</div>
+
+<!-- Command toolbar -->
+<div role="toolbar" aria-label="Commands" style="display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 6px 10px; background: var(--bg-app); border-bottom: 1px solid var(--border-default);">
+  <button class="cmd" style="font: inherit; width: 64px; height: 50px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; border: none; border-radius: 4px; background: transparent; color: var(--text-secondary); font-size: 11px; cursor: pointer;"><svg class="ic lg" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 8v13H3V8"/><path d="M1 3h22v5H1z"/><path d="M12 11v6M9 14h6"/></svg>Add</button>
+  <button class="cmd" style="font: inherit; width: 64px; height: 50px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; border: none; border-radius: 4px; background: var(--accent-tint); color: var(--text-primary); font-size: 11px; cursor: pointer;"><svg class="ic lg" viewBox="0 0 24 24" aria-hidden="true" style="color: var(--accent);"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9L9.6 3.9A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z"/><path d="M12 10v6M9 13l3 3 3-3"/></svg>Extract To</button>
+  <button class="cmd" style="font: inherit; width: 64px; height: 50px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; border: none; border-radius: 4px; background: transparent; color: var(--text-secondary); font-size: 11px; cursor: pointer;"><svg class="ic lg" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>Extract Here</button>
+  <button class="cmd" style="font: inherit; width: 64px; height: 50px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; border: none; border-radius: 4px; background: transparent; color: var(--text-secondary); font-size: 11px; cursor: pointer;"><svg class="ic lg" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>Test</button>
+  <button class="cmd" style="font: inherit; width: 64px; height: 50px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; border: none; border-radius: 4px; background: transparent; color: var(--text-secondary); font-size: 11px; cursor: pointer;"><svg class="ic lg" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>View</button>
+  <button class="cmd" style="font: inherit; width: 64px; height: 50px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; border: none; border-radius: 4px; background: transparent; color: var(--text-secondary); font-size: 11px; cursor: pointer;"><svg class="ic lg" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>Delete</button>
+  <span aria-hidden="true" style="width: 1px; height: 34px; background: var(--border-default); margin: 0 6px;"></span>
+  <button class="cmd" style="font: inherit; width: 64px; height: 50px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; border: none; border-radius: 4px; background: transparent; color: var(--text-secondary); font-size: 11px; cursor: pointer;"><svg class="ic lg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>Find</button>
+  <button class="cmd" style="font: inherit; width: 64px; height: 50px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; border: none; border-radius: 4px; background: transparent; color: var(--text-secondary); font-size: 11px; cursor: pointer;"><svg class="ic lg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>Info</button>
+  <button class="cmd" style="font: inherit; width: 64px; height: 50px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; border: none; border-radius: 4px; background: transparent; color: var(--text-secondary); font-size: 11px; cursor: pointer;"><svg class="ic lg" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>Comment</button>
+  <span aria-hidden="true" style="width: 1px; height: 34px; background: var(--border-default); margin: 0 6px;"></span>
+  <button class="cmd" style="font: inherit; width: 64px; height: 50px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; border: none; border-radius: 4px; background: transparent; color: var(--text-secondary); font-size: 11px; cursor: pointer;"><svg class="ic lg" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>Protect</button>
+  <button class="cmd" style="font: inherit; width: 64px; height: 50px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; border: none; border-radius: 4px; background: transparent; color: var(--text-secondary); font-size: 11px; cursor: pointer;"><svg class="ic lg" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.8-3.8a6 6 0 0 1-7.9 7.9l-6.9 6.9a2.1 2.1 0 0 1-3-3l6.9-6.9a6 6 0 0 1 7.9-7.9z"/></svg>Repair</button>
+  <button class="cmd" style="font: inherit; width: 64px; height: 50px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; border: none; border-radius: 4px; background: transparent; color: var(--text-secondary); font-size: 11px; cursor: pointer;"><svg class="ic lg" viewBox="0 0 24 24" aria-hidden="true"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg>Convert</button>
+  <button class="cmd" style="font: inherit; width: 64px; height: 50px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; border: none; border-radius: 4px; background: transparent; color: var(--text-secondary); font-size: 11px; cursor: pointer;"><svg class="ic lg" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 3 14h9l-1 8 10-12h-9z"/></svg>SFX</button>
+  <span style="flex: 1;"></span>
+  <x-import component-from-global-scope="Blackbird.SegmentedControl" native="{{yes}}" label="View" options="{{views}}"></x-import>
+</div>
+
+<!-- Body: tree | list | details -->
+<div style="flex: 1; display: flex; flex-wrap: wrap; min-height: 0;">
+
+<aside aria-label="Archive folders" style="flex: 1 1 220px; max-width: 100%; box-sizing: border-box; background: var(--bg-sidebar); border-right: 1px solid var(--border-default); padding: 12px 8px 16px; display: flex; flex-direction: column; gap: 1px;">
+  <div style="font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--text-dim); padding: 0 8px 6px;">In this archive</div>
+  <button class="tree" style="font: inherit; height: 26px; display: flex; align-items: center; gap: 6px; padding: 0 8px; border: none; border-left: 2px solid transparent; background: transparent; color: var(--text-secondary); font-size: 12.5px; text-align: left; cursor: pointer;"><svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true" style="color: var(--text-dim);"><path d="m6 9 6 6 6-6"/></svg><svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true" style="color: var(--accent);"><path d="M21 8v13H3V8"/><path d="M1 3h22v5H1z"/><path d="M10 12h4"/></svg><span style="flex: 1;">Holiday Photos</span><span style="font-size: 11px; color: var(--text-dim);">340</span></button>
+  <button class="tree" style="font: inherit; height: 26px; display: flex; align-items: center; gap: 6px; padding: 0 8px 0 24px; border: none; border-left: 2px solid transparent; background: transparent; color: var(--text-secondary); font-size: 12.5px; text-align: left; cursor: pointer;"><svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true" style="color: var(--text-dim);"><path d="m6 9 6 6 6-6"/></svg><svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true" style="color: var(--text-muted);"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg><span style="flex: 1;">DCIM</span><span style="font-size: 11px; color: var(--text-dim);">268</span></button>
+  <button class="tree" aria-current="true" style="font: inherit; height: 26px; display: flex; align-items: center; gap: 6px; padding: 0 8px 0 40px; border: none; border-left: 2px solid var(--accent); background: var(--accent-tint); color: var(--text-primary); font-size: 12.5px; text-align: left; cursor: pointer;"><svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true" style="color: var(--text-dim);"><path d="m9 18 6-6-6-6"/></svg><svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true" style="color: var(--accent-text);"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg><span style="flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">2026-08 Yosemite</span><span style="font-size: 11px; color: var(--text-muted);">142</span></button>
+  <button class="tree" style="font: inherit; height: 26px; display: flex; align-items: center; gap: 6px; padding: 0 8px 0 40px; border: none; border-left: 2px solid transparent; background: transparent; color: var(--text-secondary); font-size: 12.5px; text-align: left; cursor: pointer;"><svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true" style="color: var(--text-dim);"><path d="m9 18 6-6-6-6"/></svg><svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true" style="color: var(--text-muted);"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg><span style="flex: 1;">2026-09 Big Sur</span><span style="font-size: 11px; color: var(--text-dim);">126</span></button>
+  <button class="tree" style="font: inherit; height: 26px; display: flex; align-items: center; gap: 6px; padding: 0 8px 0 24px; border: none; border-left: 2px solid transparent; background: transparent; color: var(--text-secondary); font-size: 12.5px; text-align: left; cursor: pointer;"><svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true" style="color: var(--text-dim);"><path d="m9 18 6-6-6-6"/></svg><svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true" style="color: var(--text-muted);"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg><span style="flex: 1;">Documents</span><span style="font-size: 11px; color: var(--text-dim);">41</span></button>
+  <button class="tree" style="font: inherit; height: 26px; display: flex; align-items: center; gap: 6px; padding: 0 8px 0 24px; border: none; border-left: 2px solid transparent; background: transparent; color: var(--text-secondary); font-size: 12.5px; text-align: left; cursor: pointer;"><svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true" style="color: var(--text-dim);"><path d="m9 18 6-6-6-6"/></svg><svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true" style="color: var(--text-muted);"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg><span style="flex: 1;">Videos</span><span style="font-size: 11px; color: var(--text-dim);">31</span></button>
+
+  <div style="font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--text-dim); padding: 18px 8px 6px;">Recent archives</div>
+  <x-import component-from-global-scope="Blackbird.SidebarItem" label="linux-6.18.tar.zst" count="148 MB"></x-import>
+  <x-import component-from-global-scope="Blackbird.SidebarItem" label="dotfiles-backup.7z" count="2.1 MB"></x-import>
+  <x-import component-from-global-scope="Blackbird.SidebarItem" label="SteamLibrary.wim" count="61 GB"></x-import>
+  <x-import component-from-global-scope="Blackbird.SidebarItem" label="firmware-ax6000.zip" count="38 MB"></x-import>
+
+  <div style="font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--text-dim); padding: 18px 8px 6px;">Favorites</div>
+  <x-import component-from-global-scope="Blackbird.SidebarItem" label="~/Downloads" swatch="#ef4444"></x-import>
+  <x-import component-from-global-scope="Blackbird.SidebarItem" label="/mnt/raid6/archive" swatch="#22d3ee"></x-import>
+  <x-import component-from-global-scope="Blackbird.SidebarItem" label="mars:/srv/backups" swatch="#a78bfa"></x-import>
+  <span style="flex: 1;"></span>
+  <div style="margin: 16px 8px 0; padding: 10px; border: 1px dashed var(--border-strong); border-radius: 4px; font-size: 11px; line-height: 16px; color: var(--text-dim); text-align: center;">Drop files here to add them to this archive</div>
+</aside>
+
+<main style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; background: var(--bg-app);">
+  <div style="flex: 1; overflow-x: auto;">
+    <div role="listbox" aria-label="Files in 2026-08 Yosemite" style="min-width: 820px;">
+      <div style="height: 28px; display: grid; grid-template-columns: 18px minmax(200px, 1fr) 84px 84px 52px 126px 36px 78px 92px; gap: 10px; align-items: center; padding: 0 14px; background: var(--bg-chrome); border-bottom: 1px solid var(--border-default); font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-dim); position: sticky; top: 0;">
+        <span aria-label="Encrypted"><svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>
+        <span style="color: var(--text-secondary);">Name ▲</span>
+        <span style="text-align: right;">Size</span>
+        <span style="text-align: right;">Packed</span>
+        <span style="text-align: right;">Ratio</span>
+        <span>Modified</span>
+        <span>Attr</span>
+        <span>CRC32</span>
+        <span>Method</span>
+      </div>
+      <sc-for list="{{files}}" as="f" hint-placeholder-count="12">
+        <button class="frow" role="option" aria-selected="{{f.sel}}" onClick="{{f.pick}}" style="font: inherit; width: 100%; height: 26px; display: grid; grid-template-columns: 18px minmax(200px, 1fr) 84px 84px 52px 126px 36px 78px 92px; gap: 10px; align-items: center; padding: 0 14px; border: none; border-bottom: 1px solid var(--border-row); background: {{f.bg}}; box-shadow: {{f.shadow}}; color: var(--text-muted); font-size: 12px; text-align: left; cursor: pointer;">
+          <span style="display: flex; color: var(--text-faint);"><sc-if value="{{f.enc}}" hint-placeholder-val="{{ true }}"><svg class="ic sm" viewBox="0 0 24 24" role="img" aria-label="Encrypted"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></sc-if></span>
+          <span style="display: flex; align-items: center; gap: 8px; min-width: 0;">
+            <sc-if value="{{f.folder}}" hint-placeholder-val="{{ false }}"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" style="color: var(--accent-text);"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg></sc-if>
+            <sc-if value="{{f.file}}" hint-placeholder-val="{{ true }}"><span aria-hidden="true" style="flex: none; width: 30px; height: 15px; display: inline-flex; align-items: center; justify-content: center; border-radius: 2px; background: var(--bg-track); color: var(--text-dim); font-family: var(--font-mono); font-size: 8.5px; letter-spacing: 0.04em;">{{f.ext}}</span></sc-if>
+            <span style="min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: {{f.nameColor}};">{{f.name}}</span>
+          </span>
+          <span style="text-align: right;">{{f.size}}</span>
+          <span style="text-align: right;">{{f.packed}}</span>
+          <span style="text-align: right;">{{f.ratio}}</span>
+          <span>{{f.mod}}</span>
+          <span style="font-family: var(--font-mono); font-size: 11px;">{{f.attr}}</span>
+          <span style="font-family: var(--font-mono); font-size: 11px; color: {{f.crcColor}};">{{f.crc}}</span>
+          <span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">{{f.method}}</span>
+        </button>
+      </sc-for>
+    </div>
+  </div>
+</main>
+
+<aside aria-label="Details" style="flex: 1 1 280px; max-width: 100%; box-sizing: border-box; background: var(--bg-panel); border-left: 1px solid var(--border-default); padding: 16px; display: flex; flex-direction: column; gap: 14px;">
+  <div style="display: flex; gap: 12px; align-items: center;">
+    <div aria-hidden="true" style="width: 48px; height: 56px; flex: none; border: 1px solid var(--border-strong); border-radius: 4px; background: var(--bg-chrome); display: flex; align-items: flex-end; justify-content: center; padding-bottom: 8px; box-sizing: border-box; font-family: var(--font-mono); font-size: 10px; color: var(--accent-text);">{{cur.ext}}</div>
+    <div style="min-width: 0;">
+      <div style="font-size: 13.5px; font-weight: 600; color: var(--text-primary); overflow-wrap: anywhere;">{{cur.name}}</div>
+      <div style="font-size: 11px; color: var(--text-dim); margin-top: 3px;">{{cur.kind}}</div>
+    </div>
+  </div>
+  <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+    <sc-if value="{{cur.enc}}" hint-placeholder-val="{{ true }}"><x-import component-from-global-scope="Blackbird.LabelChip" tone="accent">AES-256</x-import></sc-if>
+    <x-import component-from-global-scope="Blackbird.LabelChip">{{cur.volume}}</x-import>
+    <sc-if value="{{cur.bad}}" hint-placeholder-val="{{ false }}"><x-import component-from-global-scope="Blackbird.LabelChip" tone="error">CRC error</x-import></sc-if>
+  </div>
+  <div style="display: flex; flex-direction: column; gap: 6px;">
+    <div style="display: flex; justify-content: space-between; font-size: 11px; color: var(--text-dim);"><span>Compression</span><span style="color: var(--text-secondary);">{{cur.ratio}} of original</span></div>
+    <x-import component-from-global-scope="Blackbird.ProgressBar" value="{{cur.ratioNum}}" state="stopped" thin="{{yes}}" label="Packed size relative to original"></x-import>
+  </div>
+  <dl style="margin: 0; display: grid; grid-template-columns: 84px 1fr; row-gap: 7px; column-gap: 10px; font-size: 12px;">
+    <dt style="color: var(--text-dim);">Size</dt><dd style="margin: 0; color: var(--text-body);">{{cur.size}}</dd>
+    <dt style="color: var(--text-dim);">Packed</dt><dd style="margin: 0; color: var(--text-body);">{{cur.packed}}</dd>
+    <dt style="color: var(--text-dim);">Modified</dt><dd style="margin: 0; color: var(--text-body);">{{cur.mod}}</dd>
+    <dt style="color: var(--text-dim);">CRC32</dt><dd style="margin: 0; color: var(--text-body); font-family: var(--font-mono); font-size: 11.5px;">{{cur.crc}}</dd>
+    <dt style="color: var(--text-dim);">Method</dt><dd style="margin: 0; color: var(--text-body);">{{cur.method}}</dd>
+    <dt style="color: var(--text-dim);">Path</dt><dd style="margin: 0; color: var(--text-body); font-family: var(--font-mono); font-size: 11px; overflow-wrap: anywhere;">DCIM/2026-08 Yosemite/{{cur.name}}</dd>
+  </dl>
+  <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+    <x-import component-from-global-scope="Blackbird.Button" variant="primary">Extract…</x-import>
+    <x-import component-from-global-scope="Blackbird.Button">Open</x-import>
+    <x-import component-from-global-scope="Blackbird.Button" variant="ghost">Copy path</x-import>
+  </div>
+
+  <section aria-labelledby="arch-h" style="margin-top: 6px; padding: 12px; background: var(--bg-chrome); border: 1px solid var(--border-default); border-radius: 4px; display: flex; flex-direction: column; gap: 8px;">
+    <h2 id="arch-h" style="margin: 0; font-size: 10px; font-weight: 500; letter-spacing: 0.14em; text-transform: uppercase; color: var(--text-dim);">Archive</h2>
+    <dl style="margin: 0; display: grid; grid-template-columns: 84px 1fr; row-gap: 6px; column-gap: 10px; font-size: 12px;">
+      <dt style="color: var(--text-dim);">Format</dt><dd style="margin: 0; color: var(--text-body);">RAR5 · solid</dd>
+      <dt style="color: var(--text-dim);">Volumes</dt><dd style="margin: 0; color: var(--text-body);">3 of 3 present</dd>
+      <dt style="color: var(--text-dim);">Dictionary</dt><dd style="margin: 0; color: var(--text-body);">32 MB</dd>
+      <dt style="color: var(--text-dim);">Recovery</dt><dd style="margin: 0; color: var(--text-body);">3% record</dd>
+      <dt style="color: var(--text-dim);">Comment</dt><dd style="margin: 0; color: var(--text-body);">Yosemite + Big Sur, Aug–Sep 2026</dd>
+    </dl>
+  </section>
+</aside>
+</div>
+
+<!-- Status bar -->
+<footer style="min-height: 28px; display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 4px 14px; box-sizing: border-box; background: var(--bg-toolbar); border-top: 1px solid var(--border-default); font-size: 11.5px; color: var(--text-dim);">
+  <span style="color: var(--text-secondary);">{{status}}</span>
+  <span style="flex: 1;"></span>
+  <span style="display: flex; gap: 6px; align-items: center;">
+    <x-import component-from-global-scope="Blackbird.LabelChip">RAR5</x-import>
+    <x-import component-from-global-scope="Blackbird.LabelChip">Solid</x-import>
+    <x-import component-from-global-scope="Blackbird.LabelChip" tone="accent">AES-256</x-import>
+    <x-import component-from-global-scope="Blackbird.LabelChip" tone="cyan">Recovery 3%</x-import>
+    <x-import component-from-global-scope="Blackbird.LabelChip">3 volumes</x-import>
+  </span>
+  <span>340 items · 3.1 GB → 2.8 GB (90%)</span>
+</footer>
+
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1360,"height":900}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { sel: 3 };
+  }
+  renderVals() {
+    var raw = [
+      { name: 'Edited', folder: true, size: '1.4 GB', packed: '1.3 GB', ratio: '93%', mod: '2026-08-21 22:40', attr: 'D', crc: '', method: '', kind: 'Folder · 38 items', enc: true },
+      { name: 'RAW', folder: true, size: '1.1 GB', packed: '1.0 GB', ratio: '97%', mod: '2026-08-19 18:02', attr: 'D', crc: '', method: '', kind: 'Folder · 46 items', enc: true },
+      { name: 'IMG_4466.CR3', ext: 'CR3', size: '24.3 MB', packed: '23.9 MB', ratio: '98%', mod: '2026-08-14 07:12', attr: 'A', crc: '8F3A21C0', method: 'Normal · 32M', kind: 'Canon RAW image', enc: true },
+      { name: 'IMG_4467.CR3', ext: 'CR3', size: '24.0 MB', packed: '23.5 MB', ratio: '98%', mod: '2026-08-14 07:13', attr: 'A', crc: '1C09E4B7', method: 'Normal · 32M', kind: 'Canon RAW image', enc: true },
+      { name: 'IMG_4467.jpg', ext: 'JPG', size: '6.2 MB', packed: '6.2 MB', ratio: '100%', mod: '2026-08-14 07:13', attr: 'A', crc: 'D2275A0E', method: 'Normal · 32M', kind: 'JPEG image', enc: true },
+      { name: 'IMG_4471.CR3', ext: 'CR3', size: '25.0 MB', packed: '24.6 MB', ratio: '98%', mod: '2026-08-14 09:41', attr: 'A', crc: '7B44F09A', method: 'Normal · 32M', kind: 'Canon RAW image', enc: true },
+      { name: 'IMG_4472.CR3', ext: 'CR3', size: '24.8 MB', packed: '24.4 MB', ratio: '98%', mod: '2026-08-14 09:42', attr: 'A', crc: 'E0014C3D', method: 'Normal · 32M', kind: 'Canon RAW image', enc: true, bad: true },
+      { name: 'panorama_halfdome.tif', ext: 'TIF', size: '188 MB', packed: '121 MB', ratio: '64%', mod: '2026-08-15 20:18', attr: 'A', crc: '4A6C9912', method: 'Normal · 32M', kind: 'TIFF image, 16-bit', enc: true },
+      { name: 'VID_0042.mp4', ext: 'MP4', size: '412.6 MB', packed: '409.8 MB', ratio: '99%', mod: '2026-08-16 06:55', attr: 'A', crc: '93B1D7E8', method: 'Store', kind: 'MPEG-4 video, 4K', enc: true },
+      { name: 'route.gpx', ext: 'GPX', size: '182 KB', packed: '41 KB', ratio: '23%', mod: '2026-08-17 19:30', attr: 'A', crc: '05FE7A21', method: 'Normal · 32M', kind: 'GPS track', enc: true },
+      { name: 'notes.txt', ext: 'TXT', size: '3.1 KB', packed: '1.2 KB', ratio: '39%', mod: '2026-08-17 21:04', attr: 'A', crc: 'B7720C6F', method: 'Normal · 32M', kind: 'Plain text', enc: true },
+      { name: 'permits.pdf', ext: 'PDF', size: '840 KB', packed: '702 KB', ratio: '84%', mod: '2026-07-30 11:15', attr: 'AR', crc: '6D3E8F50', method: 'Normal · 32M', kind: 'PDF document', enc: true }
+    ];
+    var self = this, sel = this.state.sel;
+    var files = raw.map(function (f, i) {
+      var on = i === sel;
+      return Object.assign({}, f, {
+        file: !f.folder,
+        ext: f.ext || 'DIR',
+        sel: String(on),
+        bg: on ? 'rgba(239,68,68,0.13)' : (i % 2 ? 'var(--bg-row-alt)' : 'var(--bg-app)'),
+        shadow: on ? 'inset 3px 0 0 var(--accent)' : 'none',
+        nameColor: f.bad ? '#efa595' : (on ? 'var(--text-primary)' : 'var(--text-body)'),
+        crcColor: f.bad ? '#efa595' : 'inherit',
+        pick: function () { self.setState({ sel: i }); }
+      });
+    });
+    var c = files[sel];
+    var cur = Object.assign({}, c, {
+      ext: c.folder ? 'DIR' : c.ext,
+      crc: c.crc || '—',
+      method: c.method || '—',
+      volume: c.name === 'VID_0042.mp4' ? 'part2 → part3' : (sel > 6 ? 'in part2' : 'in part1'),
+      ratioNum: parseInt(c.ratio, 10),
+      bad: !!c.bad
+    });
+    return {
+      yes: true,
+      views: ['Details', 'List', 'Thumbnails'],
+      files: files,
+      cur: cur,
+      status: '1 of 12 selected · ' + c.size
+    };
+  }
+}
+</script>
+</body>
+</html>
