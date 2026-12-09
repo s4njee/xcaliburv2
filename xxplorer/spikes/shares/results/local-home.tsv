@@ -1,0 +1,37 @@
+statfs	ok	f_type=0x2fc12fc1 bsize=131072
+write+read	ok	read back 11 bytes, equal=true
+pwrite+fsync	ok	fsync 341.788µs, content "hello there"
+fsync new file	ok	fsync 289.788µs
+fsync dir	ok	succeeded
+ftruncate	ok	len 8
+O_EXCL existing	ok	EEXIST
+chmod 0640	ok	mode now 640
+set mtime (ns)	ok	mtime 1000000000.123456789
+owner	ok	uid 1000 gid 1000 (probe runs as 1000)
+inode across rename	ok	before 13827885 after 13827885 relisted 13827885 stable=true
+RENAME_NOREPLACE onto existing	ok	Os { code: 17, kind: AlreadyExists, message: "File exists" } (target kept: true)
+RENAME_NOREPLACE onto new	ok	succeeded
+RENAME_EXCHANGE	ok	succeeded
+rename replacing	ok	Ok(())
+link onto new	ok	Ok(())
+link onto existing	ok	Err(Os { code: 17, kind: AlreadyExists, message: "File exists" })
+symlink	ok	readlink "c.txt"
+user xattr	ok	succeeded
+O_TMPFILE	ok	succeeded
+fallocate	ok	len 1048576
+case sensitive	ok	yes
+name with :	ok	created and listed under the same name
+name with \	ok	created and listed under the same name
+name with ?	ok	created and listed under the same name
+trailing dot	ok	created and listed under the same name
+trailing space	ok	created and listed under the same name
+non-UTF-8 name	no	Invalid or incomplete multibyte or wide character (os error 84)
+255-byte name	ok	created and listed under the same name
+unlink while open	ok	read after unlink: Ok(10); hidden leftovers: []
+xx-ops copy job	ok	1 done, data equal=true, staging leftovers=0
+xx-ops copy again refuses	ok	1 conflict(s), nothing overwritten
+big write	ok	256 MiB in 0.05 s = 5676 MiB/s
+big read	ok	256 MiB in 0.01 s = 19939 MiB/s (may be cached)
+small create	ok	2000 × 4 KiB in 0.06 s = 32296 files/s
+small list+stat	ok	2000 entries in 0.003 s
+small delete	ok	0.07 s

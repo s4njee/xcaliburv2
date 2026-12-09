@@ -1,0 +1,22 @@
+[Desktop Entry]
+Type=Application
+Name=Disk Usage
+GenericName=Disk Usage Analyzer
+Comment=See what takes up space, as a treemap
+Exec=xxdu %f
+Icon=dev.xxplorer.DiskUsage
+Terminal=false
+Categories=Qt;System;Filesystem;
+Keywords=disk;space;usage;treemap;ncdu;windirstat;filelight;
+StartupNotify=true
+StartupWMClass=dev.xxplorer.DiskUsage
+X-DBUS-ServiceName=dev.xxplorer.DiskUsage
+Actions=analyze-home;analyze-root;
+
+[Desktop Action analyze-home]
+Name=Analyze Home
+Exec=xxdu
+
+[Desktop Action analyze-root]
+Name=Analyze Root
+Exec=xxdu /

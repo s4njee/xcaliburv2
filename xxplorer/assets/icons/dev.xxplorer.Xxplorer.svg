@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="8 8 112 112" role="img" aria-labelledby="title desc">
+<title id="title">Graphite — xxplorer</title>
+<desc id="desc">The original folder-and-arrow, refined</desc>
+<defs>
+  <linearGradient id="g" x2=".83" y2="1"><stop stop-color="#305A92"/><stop offset=".52" stop-color="#1B3766"/><stop offset="1" stop-color="#0A1A35"/></linearGradient>
+  <linearGradient id="f" x2="0" y2="1"><stop stop-color="#F3FBFF"/><stop offset="1" stop-color="#93C3F0"/></linearGradient>
+  <linearGradient id="a" x2=".67" y2="1"><stop stop-color="#F8FCFF"/><stop offset="1" stop-color="#84BDF1"/></linearGradient>
+  <linearGradient id="p" x2="0" y2="1"><stop stop-color="#193A6A"/><stop offset="1" stop-color="#0C2040"/></linearGradient>
+</defs>
+<rect x="8" y="8" width="112" height="112" rx="28" fill="#09162B"/>
+<rect x="8.5" y="8.5" width="111" height="107" rx="27.5" fill="url(#g)" stroke="#4773A7"/>
+<path d="M29 37a7 7 0 0 1 7-7h13l13 12h29a8 8 0 0 1 8 8v45H37a8 8 0 0 1-8-8Z" fill="url(#p)" stroke="#0A1B35" stroke-width="8" stroke-linejoin="round" transform="translate(0 3)"/>
+<path d="M29 37a7 7 0 0 1 7-7h13l13 12h29a8 8 0 0 1 8 8v45H37a8 8 0 0 1-8-8Z" fill="url(#p)" stroke="url(#f)" stroke-width="6.5" stroke-linejoin="round"/>
+<path d="M39 51h50" stroke="#8FC4F1" stroke-opacity=".28" stroke-width="1.5" stroke-linecap="round"/>
+<path d="M94 55 57 78l16 5 9 14Z" fill="url(#a)" stroke="#122D51" stroke-width="2.5" stroke-linejoin="round"/>
+<path d="m73 83 21-28" stroke="#204A79" stroke-width="2.6" stroke-linecap="round"/>
+</svg>

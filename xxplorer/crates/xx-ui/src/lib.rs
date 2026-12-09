@@ -1,0 +1,560 @@
+//! xxplorer's GPUI views. Only this crate and the binary depend on GPUI/mkit (plan §4.1).
+
+mod about;
+pub mod assets;
+mod convert;
+pub mod csd;
+pub mod diskusage;
+mod doctor;
+pub mod extract;
+pub mod gallery;
+pub mod hidden;
+pub mod image_lru;
+pub mod keymap;
+mod keymap_editor;
+mod operations;
+pub mod palette;
+pub mod pinned;
+pub mod places;
+pub mod plasma;
+pub mod scale;
+pub mod searches;
+pub mod send_to;
+mod session;
+pub mod settings;
+mod settings_pane;
+pub mod shell;
+pub mod sidebar_mode;
+mod spring;
+pub mod tags;
+pub mod theme;
+pub mod thumbnails;
+pub mod visits;
+pub mod volumes;
+pub mod widgets;
+pub mod workspace;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use crate::scale::px;
+use gpui::{
+    AnyWindowHandle, App, AppContext, Bounds, EntityId, Global, TitlebarOptions, WindowBounds,
+    WindowDecorations, WindowHandle, WindowId, WindowOptions, point, size,
+};
+use workspace::Workspace;
+use xx_core::ViewStore;
+use xx_core::session::{WindowMode, WindowState};
+use xx_desktop::apps::AppIndex;
+use xx_desktop::icons::IconTheme;
+use xx_desktop::mime::MimeDb;
+use xx_sys::dbus::{LocationsSnapshot, OpenTarget, Request};
+
+pub const APP_ID: &str = "dev.xxplorer.Xxplorer";
+
+/// Shared, read-mostly desktop data (plan §6.2), loaded once at startup.
+#[derive(Clone)]
+pub struct Desktop {
+    pub mime: Arc<MimeDb>,
+    pub apps: Arc<AppIndex>,
+}
+impl Global for Desktop {}
+
+/// Per-folder view properties shared by all windows (plan §5 "Views").
+pub struct Views(pub ViewStore);
+impl Global for Views {}
+
+/// Kind icons: the design's line glyphs (default), a bundled raster set, or the system icon
+/// theme (plan §6.2, §9 M2 Q3).
+#[derive(Default)]
+pub struct IconPrefs {
+    pub style: xx_core::IconStyle,
+    /// The desktop's icon theme, loaded in the background at startup: file icons in the System
+    /// style, and application icons in every style.
+    pub theme: Option<Arc<IconTheme>>,
+    pub loading: bool,
+    /// Home and the XDG user directories, which get their own folder icon in the bundled sets.
+    pub special_folders: Vec<(std::path::PathBuf, &'static str)>,
+}
+impl Global for IconPrefs {}
+
+/// Switch the icon style. The first call loads the icon theme's index off the UI thread and
+/// repaints every window when it's ready.
+pub fn set_icon_style(style: xx_core::IconStyle, dark: bool, cx: &mut App) {
+    let prefs = cx.default_global::<IconPrefs>();
+    prefs.style = style;
+    if prefs.theme.is_some() || prefs.loading {
+        cx.refresh_windows();
+        return;
+    }
+    prefs.loading = true;
+    let task = cx.background_spawn(async move {
+        let name = xx_desktop::icons::configured_theme(dark);
+        let t = IconTheme::load(&name);
+        tracing::info!(
+            "icon theme {name}: {}",
+            if t.is_empty() { "not found" } else { "loaded" }
+        );
+        Arc::new(t)
+    });
+    cx.spawn(async move |cx| {
+        let theme = task.await;
+        cx.update(|cx| {
+            let prefs = cx.default_global::<IconPrefs>();
+            prefs.theme = Some(theme);
+            prefs.loading = false;
+            cx.refresh_windows();
+        });
+    })
+    .detach();
+}
+
+/// An application's icon from its desktop entry's `Icon=`, else the theme's generic
+/// executable icon; `None` until the theme has loaded. `size` is the drawn size in logical
+/// pixels; the lookup asks for twice that so it stays sharp at 2× scale.
+pub fn app_icon(
+    entry: &xx_desktop::apps::DesktopEntry,
+    size: f32,
+    cx: &App,
+) -> Option<std::path::PathBuf> {
+    let theme = cx.try_global::<IconPrefs>()?.theme.as_ref()?;
+    let px = (size * 2.).round() as u32;
+    entry
+        .icon
+        .as_deref()
+        .and_then(|icon| theme.app_icon(icon, px))
+        .or_else(|| theme.lookup("application-x-executable", px))
+}
+
+/// Listing lines behind D-Bus `Locations`, selected tabs only, active pane first.
+#[derive(Default)]
+struct Published {
+    lines: BTreeMap<EntityId, String>,
+    visible: BTreeMap<WindowId, Vec<EntityId>>,
+    snapshot: Option<LocationsSnapshot>,
+}
+impl Global for Published {}
+
+impl Published {
+    fn flush(&self) {
+        if let Some(s) = &self.snapshot {
+            *s.lock().unwrap() = self
+                .visible
+                .values()
+                .flatten()
+                .filter_map(|pane| self.lines.get(pane))
+                .cloned()
+                .collect();
+        }
+    }
+}
+
+pub(crate) fn publish(id: EntityId, line: String, cx: &mut App) {
+    let p = cx.default_global::<Published>();
+    p.lines.insert(id, line);
+    p.flush();
+}
+
+pub(crate) fn unpublish(id: EntityId, cx: &mut App) {
+    let p = cx.default_global::<Published>();
+    p.lines.remove(&id);
+    p.flush();
+}
+
+/// Where `Locations` lines go when no xxplorer service is running (the standalone Disk Usage
+/// app serves them under its own name).
+pub(crate) fn set_locations_snapshot(snapshot: LocationsSnapshot, cx: &mut App) {
+    cx.default_global::<Published>().snapshot = Some(snapshot);
+}
+
+pub(crate) fn visible_panes(id: WindowId, panes: Vec<EntityId>, cx: &mut App) {
+    let published = cx.default_global::<Published>();
+    published.visible.insert(id, panes);
+    published.flush();
+}
+
+#[derive(Default)]
+struct RecentWindow(Option<AnyWindowHandle>);
+impl Global for RecentWindow {}
+
+pub(crate) fn remember_window(window: AnyWindowHandle, cx: &mut App) {
+    cx.default_global::<RecentWindow>().0 = Some(window);
+    session::activate(window.window_id(), cx);
+}
+
+pub fn workspace_closed(id: WindowId, cx: &mut App) {
+    let published = cx.default_global::<Published>();
+    published.visible.remove(&id);
+    published.flush();
+    session::close(id, cx);
+}
+
+pub fn init_session(cx: &mut App) {
+    session::init(cx);
+}
+
+/// Process-wide setup: fonts, key bindings, theme, desktop data. Call once inside
+/// `Application::run`.
+pub fn init(cx: &mut App) {
+    assets::load_fonts(cx);
+    // The built-in bindings with keymap.toml's preset and changes (plan §4.5).
+    keymap::init(cx);
+    // A theme must exist before the first frame; windows re-resolve it from the system
+    // appearance once they know it.
+    settings::init(cx);
+    hidden::init(cx);
+    plasma::init(cx);
+    // Relative dates (B16): "Today" turns into "Yesterday" at midnight without other changes.
+    cx.spawn(async |cx| {
+        loop {
+            let wait = xx_core::dates::until_midnight(&xx_core::dates::now());
+            cx.background_executor()
+                .timer(wait + std::time::Duration::from_secs(1))
+                .await;
+            cx.update(|cx| cx.refresh_windows());
+        }
+    })
+    .detach();
+    scale::set(settings::scale(cx));
+    theme::apply_with_accent(
+        settings::theme_choice(cx),
+        gpui::WindowAppearance::Dark,
+        settings::accent(cx),
+        cx,
+    );
+    cx.set_global(Desktop {
+        mime: Arc::new(MimeDb::load()),
+        apps: Arc::new(AppIndex::load()),
+    });
+    searches::init(cx);
+    pinned::init(cx);
+    tags::init(cx);
+    visits::init(cx);
+    cx.set_global(Views(ViewStore::load(
+        xx_desktop::xdg::state_home().join("xxplorer/views"),
+    )));
+    let home = xx_desktop::xdg::home();
+    let user_dirs =
+        std::fs::read_to_string(xx_desktop::xdg::config_home().join("user-dirs.dirs")).ok();
+    cx.set_global(IconPrefs {
+        special_folders: xx_desktop::kind_icons::special_folders(&home, user_dirs.as_deref()),
+        ..IconPrefs::default()
+    });
+    operations::init(cx);
+    convert::presets::init(cx);
+    thumbnails::init(cx);
+    volumes::init(cx);
+    shell::watch_wakes(cx);
+    places::init(cx);
+    sidebar_mode::init(cx);
+    send_to::init(cx);
+    shell::service_menus::init(cx);
+    let style = std::env::var("XXPLORER_ICONS")
+        .ok()
+        .and_then(|v| xx_core::IconStyle::from_token(&v))
+        .unwrap_or(cx.global::<Views>().0.icon_style);
+    set_icon_style(style, theme::content_palette(cx).dark, cx);
+}
+
+/// Apply an icon style picked in the UI and remember it with the view properties.
+pub fn choose_icon_style(style: xx_core::IconStyle, cx: &mut App) {
+    if cx.has_global::<Views>() {
+        gpui::BorrowAppContext::update_global::<Views, _>(cx, |v, _| {
+            v.0.icon_style = style;
+            if let Err(e) = v.0.save() {
+                tracing::warn!("saving icon style: {e}");
+            }
+        });
+    }
+    set_icon_style(style, theme::content_palette(cx).dark, cx);
+}
+
+/// Serve D-Bus requests from `rx` (see `xx_sys::dbus`), and publish window locations into
+/// `snapshot`.
+pub fn serve_requests(
+    rx: async_channel::Receiver<Request>,
+    snapshot: LocationsSnapshot,
+    cx: &mut App,
+) {
+    cx.default_global::<Published>().snapshot = Some(snapshot);
+    cx.spawn(async move |cx| {
+        while let Ok(req) = rx.recv().await {
+            cx.update(|cx| handle_request(req, cx));
+        }
+    })
+    .detach();
+}
+
+/// Split targets into (folder to show, items to select in it).
+fn targets(paths: &[PathBuf], select: bool) -> Vec<(PathBuf, Vec<PathBuf>)> {
+    let mut out: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
+    for p in paths {
+        let (dir, item) = if select || !p.is_dir() {
+            (
+                p.parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| "/".into()),
+                Some(p.clone()),
+            )
+        } else {
+            (p.clone(), None)
+        };
+        match out.iter_mut().find(|(d, _)| *d == dir) {
+            Some((_, items)) => items.extend(item),
+            None => out.push((dir, item.into_iter().collect())),
+        }
+    }
+    out
+}
+
+pub fn handle_request(req: Request, cx: &mut App) {
+    let properties = matches!(req, Request::Properties { .. });
+    let (mut paths, select, target) = match req {
+        Request::Connect { address, .. } => return connect_request(address, cx),
+        Request::Open {
+            paths,
+            select,
+            target,
+            ..
+        } => (paths, select, target),
+        Request::Properties { paths } => (paths, true, OpenTarget::Current),
+    };
+    if properties && paths.is_empty() {
+        return;
+    }
+    let windows = cx.windows();
+    let recent = cx.try_global::<RecentWindow>().and_then(|w| w.0);
+    let existing = cx
+        .active_window()
+        .into_iter()
+        .chain(recent)
+        .filter(|w| windows.contains(w))
+        .chain(windows.iter().copied())
+        .find_map(|w| w.downcast::<Workspace>());
+    // S12: another app (or `xxplorer PATH`) asking for a folder: this window, a tab or a
+    // window. `--tab` and `--new-window` say for themselves.
+    let target = if target == OpenTarget::Current && !paths.is_empty() && !properties {
+        match crate::settings::general(cx).external_open {
+            xx_core::config::ExternalOpen::Reuse => OpenTarget::Current,
+            xx_core::config::ExternalOpen::Tab => OpenTarget::Tab,
+            xx_core::config::ExternalOpen::Window => OpenTarget::Window,
+        }
+    } else {
+        target
+    };
+    if paths.is_empty() && !select && target == OpenTarget::Current {
+        if let Some(existing) = existing {
+            let _ = existing.update(cx, |_, window, _| window.activate_window());
+            return;
+        }
+        // S10: the last session, home, or a chosen folder. The session is saved either way.
+        match crate::settings::general(cx).startup {
+            xx_core::config::Startup::Session => {
+                if session::restore(cx) {
+                    return;
+                }
+            }
+            xx_core::config::Startup::Home => {}
+            xx_core::config::Startup::Folder(folder) => {
+                if folder.is_dir() {
+                    paths = vec![folder];
+                } else {
+                    // Home, with a bar that says why.
+                    match open_window(xx_desktop::xdg::home(), cx) {
+                        Ok(handle) => {
+                            let _ = handle.update(cx, |workspace, _, cx| {
+                                workspace.note_problem(
+                                    xx_core::problem::Problem::new(
+                                        xx_core::problem::Kind::StartupGone,
+                                        folder,
+                                    ),
+                                    cx,
+                                )
+                            });
+                        }
+                        Err(e) => tracing::warn!("opening a window: {e}"),
+                    }
+                    return;
+                }
+            }
+        }
+    }
+    let mut groups = targets(&paths, select);
+    if target == OpenTarget::Tab {
+        if let Some(existing) = existing {
+            let _ = existing.update(cx, |workspace, window, cx| {
+                workspace.open_tabs(groups, window, cx);
+                window.activate_window();
+            });
+        } else {
+            let mut groups = groups.into_iter();
+            let (first, selection) = groups
+                .next()
+                .unwrap_or_else(|| (xx_desktop::xdg::home(), Vec::new()));
+            match open_window_selecting(first, selection, cx) {
+                Ok(handle) => {
+                    if groups.len() != 0 {
+                        let _ = handle.update(cx, |workspace, window, cx| {
+                            workspace.add_background_tabs(groups, window, cx);
+                        });
+                    }
+                }
+                Err(e) => tracing::warn!("opening a window: {e}"),
+            }
+        }
+        return;
+    }
+    if groups.is_empty() {
+        groups.push((xx_desktop::xdg::home(), Vec::new()));
+    }
+    for (i, (dir, items)) in groups.into_iter().enumerate() {
+        let property_target = if properties {
+            items.first().cloned()
+        } else {
+            None
+        };
+        match existing.filter(|_| target == OpenTarget::Current && i == 0) {
+            Some(window) => {
+                let _ = window.update(cx, |workspace, window, cx| {
+                    workspace.reveal(dir, items, window, cx);
+                    if let Some(path) = property_target {
+                        workspace.show_properties(path, window, cx);
+                    }
+                });
+            }
+            None => match open_window_selecting(dir, items, cx) {
+                Ok(handle) => {
+                    if let Some(path) = property_target {
+                        let _ = handle.update(cx, |workspace, window, cx| {
+                            workspace.show_properties(path, window, cx);
+                        });
+                    }
+                }
+                Err(e) => tracing::warn!("opening a window: {e}"),
+            },
+        }
+    }
+}
+
+/// An `smb://` or `nfs://` link from another app, or `xxplorer smb://…` (share backlog N10):
+/// Connect to Server with that address in the most recent window, or a new one at Home.
+fn connect_request(address: String, cx: &mut App) {
+    let windows = cx.windows();
+    let recent = cx.try_global::<RecentWindow>().and_then(|w| w.0);
+    let existing = cx
+        .active_window()
+        .into_iter()
+        .chain(recent)
+        .filter(|w| windows.contains(w))
+        .chain(windows.iter().copied())
+        .find_map(|w| w.downcast::<Workspace>());
+    let window = match existing {
+        Some(window) => window,
+        None => match open_window(xx_desktop::xdg::home(), cx) {
+            Ok(window) => window,
+            Err(e) => return tracing::warn!("opening a window: {e}"),
+        },
+    };
+    let _ = window.update(cx, |workspace, window, cx| {
+        window.activate_window();
+        workspace.connect(&address, window, cx);
+    });
+}
+
+pub fn window_options(cx: &App) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            // The compositor's logical pixels; the minimum below grows with the UI scale.
+            size(gpui::px(1280.), gpui::px(800.)),
+            cx,
+        ))),
+        window_min_size: Some(size(px(640.), px(400.))),
+        titlebar: Some(TitlebarOptions {
+            // Replaced by "‹folder› — xxplorer" on the first render.
+            title: Some("xxplorer".into()),
+            ..Default::default()
+        }),
+        // KWin otherwise draws its own title bar above our header bar (plan §2.2).
+        window_decorations: Some(WindowDecorations::Client),
+        app_id: Some(APP_ID.into()),
+        ..Default::default()
+    }
+}
+
+pub fn open_window(location: PathBuf, cx: &mut App) -> anyhow::Result<WindowHandle<Workspace>> {
+    open_window_selecting(location, Vec::new(), cx)
+}
+
+pub fn open_window_selecting(
+    location: PathBuf,
+    select: Vec<PathBuf>,
+    cx: &mut App,
+) -> anyhow::Result<WindowHandle<Workspace>> {
+    let handle = open_workspace(WindowState::single(location), select, cx)?;
+    // S10: new windows (not restored ones) can begin in split view.
+    if crate::settings::general(cx).startup_split {
+        let _ = handle.update(cx, |workspace, window, cx| {
+            workspace.toggle_split(window, cx)
+        });
+    }
+    Ok(handle)
+}
+
+pub(crate) fn open_workspace(
+    state: WindowState,
+    select: Vec<PathBuf>,
+    cx: &mut App,
+) -> anyhow::Result<WindowHandle<Workspace>> {
+    let mut options = window_options(cx);
+    if let Some(g) = state.geometry {
+        let bounds = Bounds::new(
+            // The saved geometry is the compositor's logical pixels, not design units.
+            point(gpui::px(g.x as f32), gpui::px(g.y as f32)),
+            size(gpui::px(g.width as f32), gpui::px(g.height as f32)),
+        );
+        options.window_bounds = Some(match g.mode {
+            WindowMode::Normal => WindowBounds::Windowed(bounds),
+            WindowMode::Maximized => WindowBounds::Maximized(bounds),
+            WindowMode::Fullscreen => WindowBounds::Fullscreen(bounds),
+        });
+    }
+    let handle = cx.open_window(options, move |window, cx| {
+        theme::system_appearance(window.appearance(), cx);
+        window
+            .observe_window_appearance(|window, cx| {
+                theme::system_appearance(window.appearance(), cx)
+            })
+            .detach();
+        cx.new(|cx| Workspace::new(state, select, window, cx))
+    })?;
+    remember_window(*handle, cx);
+    Ok(handle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn targets_group_by_parent() {
+        let d = tempfile::tempdir().unwrap();
+        let a = d.path().join("a.txt");
+        let b = d.path().join("b.txt");
+        let sub = d.path().join("sub");
+        std::fs::write(&a, b"").unwrap();
+        std::fs::write(&b, b"").unwrap();
+        std::fs::create_dir(&sub).unwrap();
+        let t = targets(&[a.clone(), b.clone(), sub.clone()], false);
+        assert_eq!(
+            t,
+            vec![
+                (d.path().to_path_buf(), vec![a.clone(), b.clone()]),
+                (sub.clone(), vec![])
+            ]
+        );
+        let t = targets(std::slice::from_ref(&sub), true);
+        assert_eq!(t, vec![(d.path().to_path_buf(), vec![sub])]);
+    }
+}

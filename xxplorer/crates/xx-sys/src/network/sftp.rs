@@ -1,0 +1,341 @@
+//! SSH-authenticated SFTP sessions. An unknown server key is returned to the caller for review.
+
+use std::fs::File;
+use std::io::{self, BufReader};
+use std::os::unix::ffi::OsStringExt;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::{Context, ensure};
+use percent_encoding::percent_decode_str;
+use russh::client;
+use russh::keys::{
+    HashAlg, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate, agent::client::AgentClient,
+};
+use russh_sftp::client::SftpSession;
+use russh_sftp::protocol::SftpString;
+use ssh2_config::{HostParams, ParseRule, SshConfig};
+
+use super::{Authentication, Credentials, Protocol, Server};
+
+pub(super) mod filesystem;
+pub use filesystem::Mount;
+
+#[derive(Clone, Debug)]
+pub struct HostKey {
+    host: String,
+    port: u16,
+    key: PublicKey,
+}
+
+impl HostKey {
+    pub fn endpoint(&self) -> String {
+        if self.port == 22 {
+            self.host.clone()
+        } else if self.host.contains(':') {
+            format!("[{}]:{}", self.host, self.port)
+        } else {
+            format!("{}:{}", self.host, self.port)
+        }
+    }
+
+    pub fn fingerprint(&self) -> String {
+        self.key.fingerprint(HashAlg::Sha256).to_string()
+    }
+}
+
+pub enum Outcome {
+    Mounted(Mount),
+    Authentication(Authentication),
+    ReviewHost(HostKey),
+}
+
+pub struct Directories {
+    pub home: PathBuf,
+    pub data: PathBuf,
+    pub runtime: PathBuf,
+}
+
+struct Connection {
+    host: String,
+    port: u16,
+    user: String,
+    root: Vec<u8>,
+    home: PathBuf,
+    known_hosts: PathBuf,
+    config: HostParams,
+}
+
+impl Connection {
+    fn from_server(
+        server: &Server,
+        directories: &Directories,
+        credentials: Option<&Credentials>,
+    ) -> anyhow::Result<Self> {
+        let url = server.url();
+        let alias = url
+            .host_str()
+            .context("Missing SSH host")?
+            .trim_matches(['[', ']'])
+            .to_owned();
+        let config_path = directories.home.join(".ssh/config");
+        let config = match File::open(config_path) {
+            Ok(config) => SshConfig::default()
+                .parse(&mut BufReader::new(config), ParseRule::ALLOW_UNKNOWN_FIELDS)
+                .context("Reading SSH configuration")?
+                .query(&alias),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                SshConfig::default().query(&alias)
+            }
+            Err(error) => return Err(error).context("Reading SSH configuration"),
+        };
+        ensure!(
+            config.proxy_jump.as_ref().is_none_or(Vec::is_empty),
+            "This SSH alias uses ProxyJump. Connect directly or use an existing mount."
+        );
+        let host = config.host_name.as_deref().unwrap_or(&alias).to_owned();
+        let port = url.port().or(config.port).unwrap_or(22);
+        let from_url = percent_decode_str(url.username())
+            .decode_utf8()?
+            .into_owned();
+        let user = credentials
+            .map(|c| c.username.as_str())
+            .filter(|name| !name.is_empty())
+            .or_else(|| (!from_url.is_empty()).then_some(from_url.as_str()))
+            .or(config.user.as_deref())
+            .map(str::to_owned)
+            .or_else(|| std::env::var("USER").ok())
+            .context("Missing SSH username")?;
+        let root = if url.path().is_empty() {
+            b".".to_vec()
+        } else {
+            percent_decode_str(url.path()).collect()
+        };
+        ensure!(!root.contains(&0), "Remote path contains a NUL byte");
+        Ok(Self {
+            host,
+            port,
+            user,
+            root,
+            config,
+            home: directories.home.clone(),
+            known_hosts: directories.data.join("known_hosts"),
+        })
+    }
+
+    fn identities(&self) -> Vec<PathBuf> {
+        self.config
+            .identity_file
+            .clone()
+            .unwrap_or_else(|| {
+                ["id_ed25519", "id_ecdsa", "id_rsa"]
+                    .into_iter()
+                    .map(|name| self.home.join(".ssh").join(name))
+                    .collect()
+            })
+            .into_iter()
+            .map(|file| {
+                file.strip_prefix("~")
+                    .map_or_else(|_| file.clone(), |relative| self.home.join(relative))
+            })
+            .collect()
+    }
+}
+
+struct VerifyHost {
+    host: String,
+    port: u16,
+    files: Vec<PathBuf>,
+    review: Arc<Mutex<Option<HostKey>>>,
+    accepted: Option<HostKey>,
+    /// The server's SSH identification line, captured once a channel opens.
+    server_id: Arc<Mutex<Vec<u8>>>,
+}
+
+impl client::Handler for VerifyHost {
+    type Error = anyhow::Error;
+
+    async fn channel_open_confirmation(
+        &mut self,
+        _id: russh::ChannelId,
+        _max_packet_size: u32,
+        _window_size: u32,
+        session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        *self.server_id.lock().unwrap() = session.remote_sshid().to_vec();
+        Ok(())
+    }
+
+    async fn check_server_key(
+        &mut self,
+        key: &PublicKeyOrCertificate,
+    ) -> Result<bool, Self::Error> {
+        let PublicKeyOrCertificate::PublicKey { key, .. } = key else {
+            anyhow::bail!("SSH host certificates are unsupported");
+        };
+        let mut recognized = false;
+        for file in &self.files {
+            recognized |= russh::keys::check_known_hosts_path(&self.host, self.port, key, file)
+                .with_context(|| {
+                    format!("The SSH host key for {} could not be verified", self.host)
+                })?;
+        }
+        if recognized {
+            return Ok(true);
+        }
+        if let Some(accepted) = &self.accepted {
+            ensure!(
+                accepted.host == self.host && accepted.port == self.port && accepted.key == *key,
+                "The SSH host key changed after it was reviewed"
+            );
+            let path = self.files.last().context("Missing known-hosts file")?;
+            std::fs::create_dir_all(path.parent().context("Missing known-hosts folder")?)?;
+            russh::keys::known_hosts::learn_known_hosts_path(&self.host, self.port, key, path)?;
+            return Ok(true);
+        }
+        *self.review.lock().unwrap() = Some(HostKey {
+            host: self.host.clone(),
+            port: self.port,
+            key: key.clone(),
+        });
+        Ok(false)
+    }
+}
+
+async fn authenticate(
+    handle: &mut client::Handle<VerifyHost>,
+    connection: &Connection,
+    credentials: Option<Credentials>,
+) -> anyhow::Result<bool> {
+    let user = &connection.user;
+    if connection.config.pubkey_authentication != Some(false) {
+        let rsa = handle.best_supported_rsa_hash().await?.flatten();
+        if let Ok(mut agent) = AgentClient::connect_env().await
+            && let Ok(identities) = agent.request_identities().await
+        {
+            for identity in identities {
+                if handle
+                    .authenticate_publickey_with(
+                        user,
+                        identity.public_key().into_owned(),
+                        rsa,
+                        &mut agent,
+                    )
+                    .await
+                    .is_ok_and(|result| result.success())
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        for key in connection.identities() {
+            if let Ok(key) = russh::keys::load_secret_key(key, None)
+                && handle
+                    .authenticate_publickey(user, PrivateKeyWithHashAlg::new(Arc::new(key), rsa))
+                    .await?
+                    .success()
+            {
+                return Ok(true);
+            }
+        }
+    }
+    if let Some(credentials) = credentials {
+        return Ok(handle
+            .authenticate_password(user, credentials.password)
+            .await?
+            .success());
+    }
+    Ok(false)
+}
+
+pub fn connect(
+    server: &Server,
+    directories: Directories,
+    credentials: Option<Credentials>,
+    accepted: Option<HostKey>,
+) -> anyhow::Result<Outcome> {
+    ensure!(
+        server.protocol() == Protocol::Sftp,
+        "Expected an SFTP address"
+    );
+    let connection = Connection::from_server(server, &directories, credentials.as_ref())?;
+    // A password was supplied: if signing in still fails, the sheet says it was refused.
+    let tried = credentials
+        .as_ref()
+        .is_some_and(|credentials| !credentials.password.is_empty());
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    let review = Arc::new(Mutex::new(None));
+    let server_id = Arc::new(Mutex::new(Vec::new()));
+    let result = runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(25), async {
+            let handler = VerifyHost {
+                host: connection.host.clone(),
+                port: connection.port,
+                files: vec![
+                    connection.home.join(".ssh/known_hosts"),
+                    connection.known_hosts.clone(),
+                ],
+                review: review.clone(),
+                accepted,
+                server_id: server_id.clone(),
+            };
+            let config = Arc::new(client::Config {
+                inactivity_timeout: Some(Duration::from_secs(60)),
+                keepalive_interval: Some(Duration::from_secs(20)),
+                ..Default::default()
+            });
+            let mut handle =
+                client::connect(config, (connection.host.as_str(), connection.port), handler)
+                    .await?;
+            if !authenticate(&mut handle, &connection, credentials).await? {
+                return Ok(None);
+            }
+            let channel = handle.channel_open_session().await?;
+            channel.request_subsystem(true, "sftp").await?;
+            let sftp = SftpSession::new(channel.into_stream()).await?;
+            sftp.set_timeout(20);
+            let root: SftpString = sftp.canonicalize(connection.root.clone()).await?;
+            let root = PathBuf::from(std::ffi::OsString::from_vec(root.as_bytes().to_vec()));
+            ensure!(
+                root.is_absolute(),
+                "The server returned an invalid SFTP path"
+            );
+            ensure!(
+                sftp.metadata(root.as_os_str().as_encoded_bytes().to_vec())
+                    .await?
+                    .is_dir(),
+                "The SFTP path is not a folder"
+            );
+            Ok::<_, anyhow::Error>(Some((handle, sftp, root)))
+        })
+        .await
+    });
+    if let Some(host) = review.lock().unwrap().take() {
+        return Ok(Outcome::ReviewHost(host));
+    }
+    let result = result.context("SSH connection timed out")??;
+    let Some((ssh, sftp, root)) = result else {
+        return Ok(Outcome::Authentication(Authentication {
+            username: connection.user,
+            domain: String::new(),
+            guest_supported: false,
+            failed: tried,
+            // xxplorer's own SFTP client doesn't keep passwords; keys and the agent sign in.
+            saving_supported: false,
+        }));
+    };
+    let mounted = filesystem::mount(
+        runtime,
+        ssh,
+        sftp,
+        root,
+        filesystem::SymlinkOrder::for_server(&server_id.lock().unwrap()),
+        &server.label(),
+        &directories.runtime,
+    )?;
+    Ok(Outcome::Mounted(mounted))
+}

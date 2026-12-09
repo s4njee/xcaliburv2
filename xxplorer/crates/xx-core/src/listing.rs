@@ -1,0 +1,597 @@
+//! The model behind one open location (plan §4.3): sorted entries plus a selection keyed by
+//! path, so re-sorts, streamed batches, filtering and watcher updates never lose or shift the
+//! selection.
+//!
+//! `entries()` is what the view shows: the sorted entries that pass the filter. Entries the
+//! filter hides are kept aside (unsorted) and come back when the filter changes.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use crate::entry::Entry;
+use crate::fs::merge_sorted_by;
+use crate::view::SortSpec;
+
+#[derive(Debug, Default)]
+pub struct Listing {
+    entries: Vec<Entry>,
+    filtered_out: Vec<Entry>,
+    /// Lower-cased filter text; empty = no filter.
+    filter: String,
+    sort: SortSpec,
+    /// Hidden items after the others (settings backlog S1).
+    hidden_last: bool,
+    selected: HashSet<PathBuf>,
+    /// Anchor for shift-range selection.
+    anchor: Option<PathBuf>,
+    /// The keyboard cursor: where arrow keys move from (differs from the anchor while
+    /// shift-extending).
+    cursor: Option<PathBuf>,
+    /// Still receiving batches from the lister.
+    pub loading: bool,
+}
+
+/// How a rubber band combines with the selection it started from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BandMode {
+    /// Plain drag: the band is the selection.
+    Replace,
+    /// Shift-drag: add to the selection.
+    Add,
+    /// Ctrl-drag: toggle what the band covers.
+    Toggle,
+}
+
+impl Listing {
+    pub fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    /// Visible (filtered) count.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Everything listed, including what the filter hides.
+    pub fn total_len(&self) -> usize {
+        self.entries.len() + self.filtered_out.len()
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.filtered_out.clear();
+        self.selected.clear();
+        self.anchor = None;
+        self.cursor = None;
+    }
+
+    pub fn sort(&self) -> SortSpec {
+        self.sort
+    }
+
+    /// Re-sort in place (stable); selection is by path so it is unaffected.
+    pub fn set_sort(&mut self, sort: SortSpec) {
+        if sort != self.sort {
+            self.sort = sort;
+            self.resort();
+        }
+    }
+
+    /// Sort hidden items after the others (within folders first), or among them.
+    pub fn set_hidden_last(&mut self, on: bool) {
+        if on != self.hidden_last {
+            self.hidden_last = on;
+            self.resort();
+        }
+    }
+
+    /// The listing's order: the sort, with hidden items last if asked.
+    fn order(&self) -> impl Fn(&Entry, &Entry) -> std::cmp::Ordering + use<> {
+        let (sort, hidden_last) = (self.sort, self.hidden_last);
+        move |a, b| sort.cmp_hidden(a, b, hidden_last)
+    }
+
+    fn resort(&mut self) {
+        let order = self.order();
+        self.entries.sort_by(order);
+    }
+
+    pub fn filter(&self) -> &str {
+        &self.filter
+    }
+
+    fn passes(&self, e: &Entry) -> bool {
+        self.filter.is_empty() || e.display_name.to_lowercase().contains(&self.filter)
+    }
+
+    /// Filter-as-you-type: case-insensitive substring of the name. Hidden entries leave the
+    /// selection so actions never touch what the user can't see.
+    pub fn set_filter(&mut self, text: &str) {
+        let text = text.to_lowercase();
+        if text == self.filter {
+            return;
+        }
+        self.filter = text;
+        let mut all = std::mem::take(&mut self.entries);
+        all.append(&mut self.filtered_out);
+        let (shown, hidden): (Vec<Entry>, Vec<Entry>) = all.into_iter().partition(|e| {
+            self.filter.is_empty() || e.display_name.to_lowercase().contains(&self.filter)
+        });
+        for e in &hidden {
+            self.selected.remove(&e.path);
+        }
+        self.filtered_out = hidden;
+        self.entries = shown;
+        self.resort();
+        if self
+            .anchor
+            .as_ref()
+            .is_some_and(|a| self.index_of(a).is_none())
+        {
+            self.anchor = None;
+        }
+        if self
+            .cursor
+            .as_ref()
+            .is_some_and(|c| self.index_of(c).is_none())
+        {
+            self.cursor = None;
+        }
+    }
+
+    /// Merge a streamed batch (or a watcher batch of new entries).
+    pub fn add_batch(&mut self, batch: Vec<Entry>) {
+        let (shown, hidden): (Vec<Entry>, Vec<Entry>) =
+            batch.into_iter().partition(|e| self.passes(e));
+        self.filtered_out.extend(hidden);
+        let order = self.order();
+        merge_sorted_by(&mut self.entries, shown, order);
+    }
+
+    pub fn index_of(&self, path: &Path) -> Option<usize> {
+        // Paths are unique; a linear scan is only used for single lookups (watch events,
+        // selection anchor).
+        self.entries.iter().position(|e| e.path == path)
+    }
+
+    /// Insert or replace one entry (watcher create/modify).
+    pub fn upsert(&mut self, entry: Entry) {
+        self.take(&entry.path);
+        if !self.passes(&entry) {
+            self.selected.remove(&entry.path);
+            self.filtered_out.push(entry);
+            return;
+        }
+        let order = self.order();
+        let ix = self
+            .entries
+            .binary_search_by(|probe| order(probe, &entry))
+            .unwrap_or_else(|i| i);
+        self.entries.insert(ix, entry);
+    }
+
+    fn take(&mut self, path: &Path) -> Option<Entry> {
+        if let Some(ix) = self.index_of(path) {
+            return Some(self.entries.remove(ix));
+        }
+        let ix = self.filtered_out.iter().position(|e| e.path == path)?;
+        Some(self.filtered_out.swap_remove(ix))
+    }
+
+    /// Remove one entry (watcher delete / move-out). Drops it from the selection too.
+    pub fn remove(&mut self, path: &Path) -> bool {
+        self.selected.remove(path);
+        if self.anchor.as_deref() == Some(path) {
+            self.anchor = None;
+        }
+        if self.cursor.as_deref() == Some(path) {
+            self.cursor = None;
+        }
+        self.take(path).is_some()
+    }
+
+    /// Update entries in place by path (background child counts, type names). Re-sorts when
+    /// the update can change the order.
+    pub fn update_entries(&mut self, mut f: impl FnMut(&mut Entry) -> bool) {
+        let mut changed = false;
+        for e in self.entries.iter_mut().chain(self.filtered_out.iter_mut()) {
+            changed |= f(e);
+        }
+        if changed {
+            self.resort();
+        }
+    }
+
+    // --- selection ---------------------------------------------------------------------
+
+    pub fn is_selected(&self, path: &Path) -> bool {
+        self.selected.contains(path)
+    }
+
+    pub fn selection_len(&self) -> usize {
+        self.selected.len()
+    }
+
+    /// Selected entries in display order.
+    pub fn selected_entries(&self) -> Vec<&Entry> {
+        if self.selected.is_empty() {
+            return Vec::new();
+        }
+        self.entries
+            .iter()
+            .filter(|e| self.selected.contains(&e.path))
+            .collect()
+    }
+
+    pub fn selection(&self) -> &HashSet<PathBuf> {
+        &self.selected
+    }
+
+    pub fn anchor_index(&self) -> Option<usize> {
+        self.anchor.as_deref().and_then(|a| self.index_of(a))
+    }
+
+    pub fn is_cursor(&self, path: &Path) -> bool {
+        self.cursor.as_deref() == Some(path)
+    }
+
+    pub fn cursor_index(&self) -> Option<usize> {
+        self.cursor
+            .as_deref()
+            .and_then(|c| self.index_of(c))
+            .or_else(|| self.anchor_index())
+    }
+
+    pub fn select_only(&mut self, ix: usize) {
+        if let Some(e) = self.entries.get(ix) {
+            self.selected = HashSet::from([e.path.clone()]);
+            self.anchor = Some(e.path.clone());
+            self.cursor = Some(e.path.clone());
+        }
+    }
+
+    pub fn select_path(&mut self, path: &Path) -> Option<usize> {
+        let ix = self.index_of(path)?;
+        self.select_only(ix);
+        Some(ix)
+    }
+
+    pub fn toggle(&mut self, ix: usize) {
+        if let Some(e) = self.entries.get(ix) {
+            if !self.selected.remove(&e.path) {
+                self.selected.insert(e.path.clone());
+            }
+            self.anchor = Some(e.path.clone());
+            self.cursor = Some(e.path.clone());
+        }
+    }
+
+    /// Shift-click / shift-arrow: select anchor..=ix, moving the cursor but not the anchor.
+    pub fn select_range_to(&mut self, ix: usize) {
+        if self.entries.is_empty() {
+            return;
+        }
+        let ix = ix.min(self.entries.len() - 1);
+        let a = self.anchor_index().unwrap_or(ix);
+        if self.anchor_index().is_none() {
+            self.anchor = Some(self.entries[ix].path.clone());
+        }
+        let (lo, hi) = (a.min(ix), a.max(ix));
+        self.selected = self.entries[lo..=hi]
+            .iter()
+            .map(|e| e.path.clone())
+            .collect();
+        self.cursor = Some(self.entries[ix].path.clone());
+    }
+
+    pub fn select_all(&mut self) {
+        self.selected = self.entries.iter().map(|e| e.path.clone()).collect();
+    }
+
+    pub fn invert_selection(&mut self) {
+        self.selected = self
+            .entries
+            .iter()
+            .filter(|e| !self.selected.contains(&e.path))
+            .map(|e| e.path.clone())
+            .collect();
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selected.clear();
+        self.anchor = None;
+        self.cursor = None;
+    }
+
+    /// Rubber band: `hits` are the indices the band covers now; `base` is the selection when
+    /// the drag started.
+    pub fn band_select(
+        &mut self,
+        base: &HashSet<PathBuf>,
+        hits: impl IntoIterator<Item = usize>,
+        mode: BandMode,
+    ) {
+        let mut sel = match mode {
+            BandMode::Replace => HashSet::new(),
+            BandMode::Add | BandMode::Toggle => base.clone(),
+        };
+        let mut last = None;
+        for ix in hits {
+            let Some(e) = self.entries.get(ix) else {
+                continue;
+            };
+            if mode == BandMode::Toggle && base.contains(&e.path) {
+                sel.remove(&e.path);
+            } else {
+                sel.insert(e.path.clone());
+            }
+            last = Some(e.path.clone());
+        }
+        self.selected = sel;
+        if let Some(l) = last {
+            self.anchor = Some(l.clone());
+            self.cursor = Some(l);
+        }
+    }
+
+    /// Move the cursor by `delta` items (arrow keys; the icon view passes ±columns for
+    /// up/down). With `extend`, shift-select from the anchor. Returns the new index.
+    pub fn step(&mut self, delta: isize, extend: bool) -> Option<usize> {
+        if self.entries.is_empty() {
+            return None;
+        }
+        let next = match self.cursor_index() {
+            None if delta < 0 => self.entries.len() - 1,
+            None => 0,
+            Some(cur) => (cur as isize + delta).clamp(0, self.entries.len() as isize - 1) as usize,
+        };
+        self.go_to(next, extend);
+        Some(next)
+    }
+
+    /// Home/End/PageUp/PageDown: jump to `ix`, extending with shift.
+    pub fn go_to(&mut self, ix: usize, extend: bool) {
+        if extend {
+            self.select_range_to(ix);
+        } else {
+            self.select_only(ix);
+        }
+    }
+
+    /// Type-ahead: next entry from the cursor whose name starts with `prefix` (case-insensitive).
+    /// A repeated single letter cycles through matches, as in Dolphin.
+    pub fn find_prefix(&self, prefix: &str) -> Option<usize> {
+        let prefix = prefix.to_lowercase();
+        let n = self.entries.len();
+        if n == 0 {
+            return None;
+        }
+        let mut chars = prefix.chars();
+        let cycling = chars
+            .next()
+            .is_some_and(|c0| prefix.chars().count() > 1 && chars.all(|c| c == c0));
+        let (needle, skip) = if cycling {
+            (prefix.chars().next().unwrap().to_string(), 1)
+        } else {
+            (prefix.clone(), 0)
+        };
+        let start = self.cursor_index().map_or(0, |c| c + skip);
+        (0..n).map(|k| (start + k) % n).find(|&i| {
+            self.entries[i]
+                .display_name
+                .to_lowercase()
+                .starts_with(&needle)
+        })
+    }
+
+    /// Total size of selected files (folders count as 0 until sizes are computed).
+    pub fn selected_bytes(&self) -> u64 {
+        self.selected_entries()
+            .iter()
+            .filter(|e| !e.is_dir)
+            .map(|e| e.size)
+            .sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::view::{Column, SortKey};
+
+    fn e(name: &str, dir: bool) -> Entry {
+        Entry::new(PathBuf::from("/d").join(name), dir, 1, None)
+    }
+
+    fn names(l: &Listing) -> Vec<&str> {
+        l.entries()
+            .iter()
+            .map(|e| e.display_name.as_str())
+            .collect()
+    }
+
+    fn sel(l: &Listing) -> Vec<&str> {
+        l.selected_entries()
+            .iter()
+            .map(|e| e.display_name.as_str())
+            .collect()
+    }
+
+    fn abcd() -> Listing {
+        let mut l = Listing::default();
+        l.add_batch(["a", "b", "c", "d"].iter().map(|n| e(n, false)).collect());
+        l
+    }
+
+    #[test]
+    fn hidden_items_can_sort_last_within_folders_first() {
+        let entry = |name: &str, dir: bool| {
+            let mut e = Entry::new(PathBuf::from(format!("/d/{name}")), dir, 0, None);
+            e.hidden = name.starts_with('.');
+            e
+        };
+        let mut l = Listing::default();
+        l.add_batch(vec![
+            entry(".config", true),
+            entry("b", true),
+            entry(".a", false),
+            entry("z", false),
+            entry("c", false),
+        ]);
+        let names = |l: &Listing| {
+            l.entries()
+                .iter()
+                .map(|e| e.display_name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&l), [".config", "b", ".a", "c", "z"]);
+        l.set_hidden_last(true);
+        assert_eq!(names(&l), ["b", ".config", "c", "z", ".a"]);
+        // New entries land in the same order.
+        l.upsert(entry(".b", false));
+        l.upsert(entry("d", false));
+        assert_eq!(names(&l), ["b", ".config", "c", "d", "z", ".a", ".b"]);
+        // Descending keeps hidden items last, as folders stay first.
+        l.set_sort(SortSpec::default().clicked(SortKey::Name));
+        assert_eq!(names(&l), ["b", ".config", "z", "d", "c", ".b", ".a"]);
+    }
+
+    #[test]
+    fn batches_merge_in_order() {
+        let mut l = Listing::default();
+        l.add_batch(vec![e("b", false), e("z", true)]);
+        l.add_batch(vec![e("a", false), e("c", true)]);
+        assert_eq!(names(&l), ["c", "z", "a", "b"]);
+    }
+
+    #[test]
+    fn selection_survives_inserts_and_removals() {
+        let mut l = Listing::default();
+        l.add_batch(vec![e("a", false), e("c", false)]);
+        l.select_only(1); // c
+        l.upsert(e("b", false));
+        assert_eq!(l.selected_entries()[0].display_name, "c");
+        assert_eq!(l.anchor_index(), Some(2));
+        assert!(l.remove(Path::new("/d/c")));
+        assert_eq!(l.selection_len(), 0);
+        assert_eq!(l.anchor_index(), None);
+    }
+
+    #[test]
+    fn upsert_replaces_not_duplicates() {
+        let mut l = Listing::default();
+        l.add_batch(vec![e("a", false)]);
+        let mut changed = e("a", false);
+        changed.size = 99;
+        l.upsert(changed);
+        assert_eq!(l.len(), 1);
+        assert_eq!(l.entries()[0].size, 99);
+    }
+
+    #[test]
+    fn range_toggle_step_and_prefix() {
+        let mut l = abcd();
+        l.select_only(1);
+        l.select_range_to(3);
+        assert_eq!(l.selection_len(), 3);
+        l.toggle(0);
+        assert_eq!(l.selection_len(), 4);
+        assert_eq!(l.step(1, false), Some(1));
+        assert_eq!(l.step(-5, false), Some(0));
+        assert_eq!(l.find_prefix("C"), Some(2));
+        let mut empty = Listing::default();
+        assert_eq!(empty.step(1, false), None);
+    }
+
+    #[test]
+    fn shift_arrows_extend_from_anchor_and_shrink_back() {
+        let mut l = abcd();
+        l.select_only(1);
+        l.step(1, true);
+        l.step(1, true);
+        assert_eq!(sel(&l), ["b", "c", "d"]);
+        l.step(-1, true);
+        assert_eq!(sel(&l), ["b", "c"]);
+        l.step(-2, true);
+        assert_eq!(sel(&l), ["a", "b"]);
+        // A plain arrow collapses to the cursor's neighbour.
+        l.step(1, false);
+        assert_eq!(sel(&l), ["b"]);
+    }
+
+    #[test]
+    fn sort_change_keeps_selection() {
+        let mut l = abcd();
+        l.select_only(0);
+        l.set_sort(SortSpec::default().clicked(SortKey::Name));
+        assert_eq!(names(&l), ["d", "c", "b", "a"]);
+        assert_eq!(sel(&l), ["a"]);
+        assert_eq!(l.cursor_index(), Some(3));
+    }
+
+    #[test]
+    fn filter_hides_and_restores_and_routes_updates() {
+        let mut l = Listing::default();
+        l.add_batch(vec![e("Alpha", false), e("beta", false), e("alpine", true)]);
+        l.select_all();
+        l.set_filter("AL");
+        assert_eq!(names(&l), ["alpine", "Alpha"]);
+        assert_eq!(l.total_len(), 3);
+        assert_eq!(l.selection_len(), 2, "hidden entries leave the selection");
+        l.add_batch(vec![e("gamma", false), e("also", false)]);
+        assert_eq!(names(&l), ["alpine", "Alpha", "also"]);
+        l.upsert(e("beta", false)); // hidden one updated: stays hidden, no duplicate
+        assert!(l.remove(Path::new("/d/gamma")));
+        l.set_filter("");
+        assert_eq!(names(&l), ["alpine", "Alpha", "also", "beta"]);
+    }
+
+    #[test]
+    fn invert_and_band() {
+        let mut l = abcd();
+        l.select_only(0);
+        l.invert_selection();
+        assert_eq!(sel(&l), ["b", "c", "d"]);
+        let base = l.selection().clone();
+        l.band_select(&base, [0, 1], BandMode::Replace);
+        assert_eq!(sel(&l), ["a", "b"]);
+        l.band_select(&base, [0, 1], BandMode::Toggle);
+        assert_eq!(sel(&l), ["a", "c", "d"]);
+        l.band_select(&base, [0], BandMode::Add);
+        assert_eq!(sel(&l), ["a", "b", "c", "d"]);
+        l.band_select(&base, [], BandMode::Replace);
+        assert_eq!(l.selection_len(), 0);
+    }
+
+    #[test]
+    fn typeahead_cycles_on_repeated_letter() {
+        let mut l = Listing::default();
+        l.add_batch(
+            ["bar", "baz", "box", "cat"]
+                .iter()
+                .map(|n| e(n, false))
+                .collect(),
+        );
+        l.select_only(0);
+        assert_eq!(l.find_prefix("ba"), Some(0));
+        assert_eq!(l.find_prefix("bb"), Some(1));
+        l.select_only(2);
+        assert_eq!(l.find_prefix("bb"), Some(0), "wraps around");
+    }
+
+    #[test]
+    fn child_counts_resort_by_size() {
+        let mut l = Listing::default();
+        l.add_batch(vec![e("small", true), e("big", true)]);
+        l.set_sort(SortSpec::default().clicked(SortKey::Column(Column::Size)));
+        l.update_entries(|e| {
+            e.child_count = Some(if e.display_name == "big" { 10 } else { 1 });
+            true
+        });
+        assert_eq!(names(&l), ["big", "small"]);
+    }
+}

@@ -1,0 +1,9 @@
+//! Thumbnails (plan §6.3): the freedesktop cache shared with Dolphin, the decoders, and the
+//! external `.thumbnailer` registry. Headless; the decoders run in the helper process.
+
+pub mod cache;
+pub mod generate;
+pub mod helper;
+pub mod thumbnailers;
+
+pub use cache::{Flavor, Lookup, Source};

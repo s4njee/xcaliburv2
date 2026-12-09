@@ -1,0 +1,39 @@
+mount	ok	nfs4 rw,relatime,vers=4.2,rsize=1048576,wsize=1048576,namlen=255,soft,fatal_neterrors=none,proto=tcp,timeo=100,retrans=2,sec=sys,clientaddr=192.168.1.99,local_lock=none,addr=192.168.1.99
+statfs	ok	f_type=0x6969 bsize=1048576
+write+read	ok	read back 11 bytes, equal=true
+pwrite+fsync	ok	fsync 12.664302ms, content "hello there"
+fsync new file	ok	fsync 11.429089ms
+fsync dir	ok	succeeded
+ftruncate	ok	len 8
+O_EXCL existing	ok	EEXIST
+chmod 0640	ok	mode now 640
+set mtime (ns)	ok	mtime 1000000000.123456789
+owner	ok	uid 1000 gid 1000 (probe runs as 1000)
+inode across rename	ok	before 1251824 after 1251824 relisted 1251824 stable=true
+RENAME_NOREPLACE onto existing	ok	Os { code: 17, kind: AlreadyExists, message: "File exists" } (target kept: true)
+RENAME_NOREPLACE onto new	no	Os { code: 22, kind: InvalidInput, message: "Invalid argument" }
+RENAME_EXCHANGE	no	Os { code: 22, kind: InvalidInput, message: "Invalid argument" }
+rename replacing	ok	Ok(())
+link onto new	ok	Ok(())
+link onto existing	ok	Err(Os { code: 17, kind: AlreadyExists, message: "File exists" })
+symlink	ok	readlink "c.txt"
+user xattr	ok	succeeded
+O_TMPFILE	no	Os { code: 95, kind: Unsupported, message: "Operation not supported" }
+fallocate	ok	len 1048576
+case sensitive	ok	yes
+name with :	ok	created and listed under the same name
+name with \	ok	created and listed under the same name
+name with ?	ok	created and listed under the same name
+trailing dot	ok	created and listed under the same name
+trailing space	ok	created and listed under the same name
+non-UTF-8 name	ok	created and listed under the same name
+255-byte name	ok	created and listed under the same name
+unlink while open	ok	read after unlink: Ok(10); hidden leftovers: [".nfs0000000000131bed00000002"]
+xx-ops copy link	ok	published
+xx-ops copy job	ok	1 done, data equal=true, staging leftovers=0, permissions dropped=false
+xx-ops copy again refuses	ok	1 conflict(s), nothing overwritten
+big write	ok	256 MiB in 2.75 s = 93 MiB/s
+big read	ok	256 MiB in 0.02 s = 16960 MiB/s (may be cached)
+small create	ok	2000 × 4 KiB in 45.33 s = 44 files/s
+small list+stat	ok	2000 entries in 0.086 s
+small delete	ok	22.18 s

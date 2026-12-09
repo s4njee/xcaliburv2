@@ -1,0 +1,176 @@
+//! Capture live workspace state on the foreground and serialize writes on one worker.
+
+use std::collections::BTreeMap;
+use std::mem;
+use std::path::PathBuf;
+use std::thread;
+
+use async_channel::{Receiver, Sender};
+use gpui::{App, BorrowAppContext, Global, WindowId};
+use xx_core::session::{SessionStore, WindowState};
+
+enum Write {
+    Save(Vec<WindowState>),
+    Flush(Sender<()>),
+}
+
+struct Session {
+    live: BTreeMap<WindowId, WindowState>,
+    active: Option<WindowId>,
+    saved: Vec<WindowState>,
+    tx: Sender<Write>,
+    restoring: bool,
+}
+
+impl Global for Session {}
+
+pub(crate) fn database_path() -> PathBuf {
+    xx_desktop::xdg::state_home().join("xxplorer/state.sqlite")
+}
+
+pub(crate) fn init(cx: &mut App) {
+    if std::env::var_os("XXPLORER_MULTI_INSTANCE").is_some() {
+        return;
+    }
+    let path = database_path();
+    let store = match SessionStore::open(&path) {
+        Ok(store) => store,
+        Err(err) => {
+            tracing::warn!("opening saved workspace: {err}");
+            return;
+        }
+    };
+    let saved = match store.load() {
+        Ok(windows) => windows,
+        Err(err) => {
+            tracing::warn!("reading saved workspace: {err}");
+            return;
+        }
+    };
+    let (tx, rx) = async_channel::unbounded();
+    if let Err(err) = thread::Builder::new()
+        .name("xxplorer-session".into())
+        .spawn(move || save_loop(store, &rx))
+    {
+        tracing::warn!("starting session writer: {err}");
+        return;
+    }
+    cx.set_global(Session {
+        live: BTreeMap::new(),
+        active: None,
+        saved,
+        tx,
+        restoring: false,
+    });
+    cx.on_app_quit(|cx| {
+        let (done, wait) = async_channel::bounded(1);
+        let pending = cx
+            .try_global::<Session>()
+            .is_some_and(|session| session.tx.try_send(Write::Flush(done)).is_ok());
+        async move {
+            if pending {
+                let _ = wait.recv().await;
+            }
+        }
+    })
+    .detach();
+}
+
+fn save_loop(mut store: SessionStore, rx: &Receiver<Write>) {
+    while let Ok(first) = rx.recv_blocking() {
+        let mut snapshot = None;
+        for message in std::iter::once(first).chain(std::iter::from_fn(|| rx.try_recv().ok())) {
+            match message {
+                Write::Save(windows) => snapshot = Some(windows),
+                Write::Flush(done) => {
+                    write_pending(&mut store, &mut snapshot);
+                    let _ = done.try_send(());
+                }
+            }
+        }
+        write_pending(&mut store, &mut snapshot);
+    }
+}
+
+fn write_pending(store: &mut SessionStore, snapshot: &mut Option<Vec<WindowState>>) {
+    if let Some(windows) = snapshot.take()
+        && let Err(err) = store.save(&windows)
+    {
+        tracing::warn!("saving workspace: {err}");
+    }
+}
+
+pub(crate) fn restore(cx: &mut App) -> bool {
+    if !cx.has_global::<Session>() {
+        return false;
+    }
+    let saved = cx.update_global::<Session, _>(|session, _| {
+        session.restoring = true;
+        mem::take(&mut session.saved)
+    });
+    let mut opened = false;
+    for window in saved {
+        match crate::open_workspace(window, Vec::new(), cx) {
+            Ok(_) => opened = true,
+            Err(err) => tracing::warn!("restoring saved window: {err}"),
+        }
+    }
+    cx.update_global::<Session, _>(|session, _| {
+        session.restoring = false;
+        session.save();
+    });
+    opened
+}
+
+pub(crate) fn update(id: WindowId, state: WindowState, cx: &mut App) {
+    if cx.has_global::<Session>() {
+        cx.update_global::<Session, _>(|session, _| {
+            if session.live.get(&id) != Some(&state) {
+                session.live.insert(id, state);
+                session.save();
+            }
+        });
+    }
+}
+
+pub(crate) fn close(id: WindowId, cx: &mut App) {
+    if cx.has_global::<Session>() {
+        cx.update_global::<Session, _>(|session, _| {
+            if session.live.remove(&id).is_some() {
+                if session.active == Some(id) {
+                    session.active = None;
+                }
+                // Preserve the final window on disk when its closure exits the app.
+                session.save();
+            }
+        });
+    }
+}
+
+pub(crate) fn activate(id: WindowId, cx: &mut App) {
+    if cx.has_global::<Session>() {
+        cx.update_global::<Session, _>(|session, _| {
+            if session.active != Some(id) {
+                session.active = Some(id);
+                session.save();
+            }
+        });
+    }
+}
+
+impl Session {
+    fn save(&self) {
+        if !self.restoring && !self.live.is_empty() {
+            // The compositor normally focuses the last window opened during restore.
+            let windows = self
+                .live
+                .iter()
+                .filter(|(id, _)| Some(**id) != self.active)
+                .map(|(_, state)| state)
+                .chain(self.active.and_then(|id| self.live.get(&id)))
+                .cloned()
+                .collect();
+            let _ = self.tx.try_send(Write::Save(windows));
+        }
+    }
+}

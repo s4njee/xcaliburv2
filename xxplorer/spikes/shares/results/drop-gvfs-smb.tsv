@@ -1,0 +1,9 @@
+mount	ok	0.04 s
+fuse path	ok	gvfs/smb-share:port=41211,server=127.0.0.1,share=rw
+list while stopped	-	20.09 s, exit 2: ls: cannot access '/tmp/xxrt.neKdop/gvfs/smb-share:port=41211,server=127.0.0.1,share=rw/drop': Input/output error 
+stat while stopped	-	80.30 s, exit 1: stat: cannot statx '/tmp/xxrt.neKdop/gvfs/smb-share:port=41211,server=127.0.0.1,share=rw/drop/f1': Input/output error 
+copy while stopped	-	40.13 s, exit 1: cp: cannot stat '/tmp/xxrt.neKdop/gvfs/smb-share:port=41211,server=127.0.0.1,share=rw/drop/payload': Input/output error 
+list after resume	-	0.02 s, exit 0: 
+list after kill	-	0.00 s, exit 2: ls: cannot open directory '/tmp/xxrt.neKdop/gvfs/smb-share:port=41211,server=127.0.0.1,share=rw/drop': Input/output error 
+stat root after kill	-	0.00 s, exit 0: 
+gio info after kill	-	0.01 s, exit 2: gio: smb://127.0.0.1:41211/rw/: Connection refused 

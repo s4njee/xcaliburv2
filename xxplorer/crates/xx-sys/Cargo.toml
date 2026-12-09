@@ -1,0 +1,38 @@
+[package]
+name = "xx-sys"
+description = "System integration for xxplorer: D-Bus single instance and org.freedesktop.FileManager1, xdg-activation tokens (headless)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+jiff.workspace = true
+zbus.workspace = true
+async-channel.workspace = true
+url.workspace = true
+tracing.workspace = true
+anyhow.workspace = true
+futures-lite.workspace = true
+gio.workspace = true
+fuser.workspace = true
+percent-encoding.workspace = true
+russh.workspace = true
+russh-sftp.workspace = true
+ssh2-config.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+wayland-client.workspace = true
+wayland-protocols.workspace = true
+wl-clipboard-rs.workspace = true
+rustix = { workspace = true, features = ["event", "process"] }
+
+[dev-dependencies]
+# The fake udisks2 in tests/udisks_fake.rs talks over a socket pair.
+zbus = { workspace = true, features = ["p2p"] }
+# The loopback SFTP test copies onto the mount through the real job engine.
+xx-ops.workspace = true
+
+[lints]
+workspace = true

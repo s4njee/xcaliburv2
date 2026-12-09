@@ -1,0 +1,60 @@
+[package]
+name = "xx-spikes"
+description = "M0 risk spikes (plan §9). Each spike has spikes/<name>/RESULTS.md."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+xx-core.workspace = true
+xx-ui.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+mkit = { workspace = true, features = ["sidebar", "segmented-control", "breadcrumbs", "search-field", "context-menu", "data-table", "virtual-list", "key-hint"] }
+url.workspace = true
+anyhow.workspace = true
+wl-clipboard-rs.workspace = true
+wayland-client.workspace = true
+wayland-protocols.workspace = true
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+rustix = { workspace = true, features = ["fs"] }
+image.workspace = true
+zbus.workspace = true
+sha2.workspace = true
+
+[[bin]]
+name = "spike-big-list"
+path = "big-list/main.rs"
+
+[[bin]]
+name = "spike-mkit-components"
+path = "mkit-components/main.rs"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "spike-dnd"
+path = "dnd/main.rs"
+
+[[bin]]
+name = "spike-activation"
+path = "activation/main.rs"
+
+[[bin]]
+name = "spike-set-scale"
+path = "scale/main.rs"
+
+[[bin]]
+name = "spike-du-scan"
+path = "du-scan/main.rs"
+
+[[bin]]
+name = "spike-du-treemap"
+path = "du-treemap/main.rs"
+
+[[bin]]
+name = "spike-imager"
+path = "imager/main.rs"

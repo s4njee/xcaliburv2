@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>File browser — Linux, Projects folder</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0}
+a{color:#fafafa}a:hover{color:#a3a3a3}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0;cursor:pointer;text-align:left}
+button:focus-visible,input:focus-visible{outline:3px solid rgba(163,163,163,0.5);outline-offset:1px}
+svg.ic{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+svg.sm{width:14px;height:14px}
+input::placeholder{color:#a3a3a3}
+</style>
+</helmet>
+<div style="width: 100%; min-height: 800px; display: flex; flex-wrap: wrap; background: #0a0a0a; color: #fafafa; font-family: Geist, system-ui, -apple-system, 'Segoe UI', sans-serif; font-size: 14px; line-height: 20px; box-sizing: border-box">
+
+  <!-- Sidebar -->
+  <nav aria-label="Places" style="flex: 1 1 220px; max-width: 100%; background: #171717; border-right: 1px solid #404040; display: flex; flex-direction: column; box-sizing: border-box; padding: 0 8px 12px">
+    <div style="height: 48px; display: flex; align-items: center; justify-content: space-between; padding: 0 4px">
+      <span style="font-size: 14px; font-weight: 600; padding-left: 4px">Files</span>
+      <div style="display: flex; gap: 4px">
+        <button aria-label="New tab" title="New tab (Ctrl+T)" style="width: 28px; height: 28px; border-radius: 6px; display: flex; align-items: center; justify-content: center; color: #a3a3a3"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+        <button aria-label="Hide sidebar" title="Hide sidebar (F9)" style="width: 28px; height: 28px; border-radius: 6px; display: flex; align-items: center; justify-content: center; color: #a3a3a3"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg></button>
+      </div>
+    </div>
+
+    <div style="font-size: 12px; color: #a3a3a3; padding: 8px 8px 4px">Places</div>
+    <button style="height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 4px"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" style="color: #a3a3a3"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>Recent</button>
+    <button style="height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 4px"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" style="color: #a3a3a3"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>Home</button>
+    <button style="height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 4px"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" style="color: #a3a3a3"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>Desktop</button>
+    <button style="height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 4px"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" style="color: #a3a3a3"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4M8 13h8M8 17h5"/></svg>Documents</button>
+    <button style="height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 4px"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" style="color: #a3a3a3"><path d="M12 15V3M7 10l5 5 5-5M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/></svg>Downloads</button>
+    <button style="height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 4px"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" style="color: #a3a3a3"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg>Pictures</button>
+    <button style="height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 4px"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" style="color: #a3a3a3"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m10 9 5 3-5 3z"/></svg>Videos</button>
+    <button aria-current="page" style="height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 4px; background: #272727; font-weight: 500; box-shadow: inset 2px 0 0 #fafafa"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>Projects</button>
+    <button style="height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 4px"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" style="color: #a3a3a3"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>Trash</button>
+
+    <div style="font-size: 12px; color: #a3a3a3; padding: 16px 8px 4px">Devices</div>
+    <button style="display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px; border-radius: 4px">
+      <svg class="ic" viewBox="0 0 24 24" aria-hidden="true" style="color: #a3a3a3; margin-top: 2px"><path d="M22 12H2M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11zM6 16h.01M10 16h.01"/></svg>
+      <span style="display: flex; flex-direction: column; gap: 4px; flex: 1">
+        <span>Root</span>
+        <span style="height: 4px; border-radius: 999px; background: #272727; display: block"><span style="display: block; width: 59%; height: 4px; border-radius: 999px; background: #a3a3a3"></span></span>
+        <span style="font-size: 12px; line-height: 16px; color: #a3a3a3">412 GB free of 1 TB</span>
+      </span>
+    </button>
+    <button style="height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 4px"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" style="color: #a3a3a3"><path d="M22 12H2M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11zM6 16h.01M10 16h.01"/></svg><span style="flex: 1">media</span><svg class="ic sm" viewBox="0 0 24 24" aria-label="Eject media" role="img" style="color: #a3a3a3"><path d="M5 15h14L12 6zM5 19h14"/></svg></button>
+
+    <div style="font-size: 12px; color: #a3a3a3; padding: 16px 8px 4px">Network</div>
+    <button style="height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 4px"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" style="color: #a3a3a3"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>mars</button>
+    <button style="height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 4px; color: #a3a3a3"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15 15 0 0 1 0 20M12 2a15 15 0 0 0 0 20"/></svg>Connect to server…</button>
+  </nav>
+
+  <!-- Content -->
+  <main style="flex: 999 1 560px; min-width: 0; height: 800px; display: flex; flex-direction: column">
+
+    <!-- Header bar (client-side decorations) -->
+    <header style="min-height: 48px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 8px 6px 12px; border-bottom: 1px solid #404040; box-sizing: border-box">
+      <div style="display: flex; gap: 2px">
+        <button aria-label="Back" title="Back (Alt+Left)" style="width: 32px; height: 32px; border-radius: 6px; display: flex; align-items: center; justify-content: center"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg></button>
+        <button aria-label="Forward" title="Forward (Alt+Right)" disabled="" style="width: 32px; height: 32px; border-radius: 6px; display: flex; align-items: center; justify-content: center; color: #737373; cursor: default"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button>
+      </div>
+      <nav aria-label="Breadcrumb" style="display: flex; align-items: center; gap: 2px; min-width: 0; flex: 1 1 200px">
+        <button style="height: 28px; padding: 0 8px; border-radius: 4px; display: flex; align-items: center; gap: 6px; color: #a3a3a3"><svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>Home</button>
+        <svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true" style="color: #737373"><path d="m9 18 6-6-6-6"/></svg>
+        <button aria-current="location" style="height: 28px; padding: 0 8px; border-radius: 4px; font-weight: 600">Projects</button>
+      </nav>
+
+      <div role="group" aria-label="View" style="display: flex; gap: 2px; padding: 2px; background: #272727; border-radius: 6px">
+        <button aria-label="List view" title="List (Ctrl+1)" aria-pressed="{{isList}}" onClick="{{showList}}" style="{{listBtn}}"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg></button>
+        <button aria-label="Icon view" title="Icons (Ctrl+2)" aria-pressed="{{isIcons}}" onClick="{{showIcons}}" style="{{iconsBtn}}"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></button>
+        <button aria-label="Column view" title="Columns (Ctrl+3)" aria-pressed="{{isColumns}}" onClick="{{showColumns}}" style="{{columnsBtn}}"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18M15 3v18"/></svg></button>
+      </div>
+
+      <label style="height: 32px; width: 220px; max-width: 100%; display: flex; align-items: center; gap: 8px; padding: 0 10px; border: 1px solid #2e2e2e; border-radius: 6px; background: #0a0a0a; box-sizing: border-box; color: #a3a3a3; box-shadow: 0 1px 2px rgba(0,0,0,0.251)">
+        <svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <span style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0)">Search Projects</span>
+        <input type="search" placeholder="Search Projects" style="flex: 1; min-width: 0; background: none; border: 0; outline: none; color: #fafafa; font: inherit; font-size: 14px">
+        <span style="font-size: 12px; color: #a3a3a3">Ctrl+F</span>
+      </label>
+
+      <button aria-label="More options" title="More options" style="width: 32px; height: 32px; border-radius: 6px; display: flex; align-items: center; justify-content: center"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></button>
+
+      <div style="display: flex; gap: 8px; padding-left: 8px; border-left: 1px solid #404040; margin-left: 4px">
+        <button aria-label="Minimize" style="width: 24px; height: 24px; border-radius: 999px; background: #272727; display: flex; align-items: center; justify-content: center"><svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12"/></svg></button>
+        <button aria-label="Maximize" style="width: 24px; height: 24px; border-radius: 999px; background: #272727; display: flex; align-items: center; justify-content: center"><svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1"/></svg></button>
+        <button aria-label="Close" style="width: 24px; height: 24px; border-radius: 999px; background: #272727; display: flex; align-items: center; justify-content: center"><svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+      </div>
+    </header>
+
+    <!-- List view -->
+    <sc-if value="{{isList}}" hint-placeholder-val="{{ true }}">
+      <div style="flex: 1; min-height: 0; overflow: auto; padding: 4px 8px">
+        <div role="table" aria-label="Projects" style="min-width: 620px">
+          <div role="row" style="display: grid; grid-template-columns: minmax(0, 1fr) 190px 96px 150px; gap: 12px; height: 32px; align-items: center; padding: 0 12px; font-size: 12px; color: #a3a3a3; border-bottom: 1px solid #404040">
+            <button role="columnheader" style="display: flex; align-items: center; gap: 4px; color: #fafafa; font-weight: 500">Name<svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+            <span role="columnheader">Date modified</span>
+            <span role="columnheader" style="text-align: right">Size</span>
+            <span role="columnheader">Kind</span>
+          </div>
+          <sc-for list="{{items}}" as="f" hint-placeholder-count="10">
+            <button role="row" aria-selected="{{f.selected}}" onClick="{{f.pick}}" style="{{f.rowStyle}}">
+              <span role="cell" style="display: flex; align-items: center; gap: 8px; min-width: 0">
+                <sc-if value="{{f.isFolder}}" hint-placeholder-val="{{ true }}"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" style="color: #60a5fa"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg></sc-if>
+                <sc-if value="{{f.isCode}}" hint-placeholder-val="{{ false }}"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" style="color: #a3a3a3"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4M10 13l-2 2 2 2M14 17l2-2-2-2"/></svg></sc-if>
+                <sc-if value="{{f.isDoc}}" hint-placeholder-val="{{ false }}"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" style="color: #a3a3a3"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4M8 13h8M8 17h5"/></svg></sc-if>
+                <sc-if value="{{f.isImage}}" hint-placeholder-val="{{ false }}"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" style="color: #a3a3a3"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg></sc-if>
+                <sc-if value="{{f.isVideo}}" hint-placeholder-val="{{ false }}"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" style="color: #a3a3a3"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m10 9 5 3-5 3z"/></svg></sc-if>
+                <sc-if value="{{f.isArchive}}" hint-placeholder-val="{{ false }}"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" style="color: #a3a3a3"><rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8M10 12h4"/></svg></sc-if>
+                <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{f.name}}</span>
+              </span>
+              <span role="cell" style="color: #a3a3a3; white-space: nowrap">{{f.modified}}</span>
+              <span role="cell" style="color: #a3a3a3; text-align: right; font-family: 'Geist Mono', ui-monospace, monospace; font-size: 12px; font-variant-numeric: tabular-nums">{{f.size}}</span>
+              <span role="cell" style="color: #a3a3a3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{f.type}}</span>
+            </button>
+          </sc-for>
+        </div>
+      </div>
+    </sc-if>
+
+    <!-- Icon view -->
+    <sc-if value="{{isIcons}}" hint-placeholder-val="{{ false }}">
+      <div style="flex: 1; min-height: 0; overflow: auto; padding: 16px">
+        <div role="listbox" aria-label="Projects" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px">
+          <sc-for list="{{items}}" as="f" hint-placeholder-count="10">
+            <button role="option" aria-selected="{{f.selected}}" onClick="{{f.pick}}" style="{{f.tileStyle}}">
+              <span style="height: 64px; display: flex; align-items: center; justify-content: center">
+                <sc-if value="{{f.isFolder}}" hint-placeholder-val="{{ true }}"><svg viewBox="0 0 24 24" aria-hidden="true" style="width: 60px; height: 60px; fill: #3b82f6; stroke: #60a5fa; stroke-width: 1; stroke-linejoin: round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg></sc-if>
+                <sc-if value="{{f.isFile}}" hint-placeholder-val="{{ false }}"><span style="width: 44px; height: 56px; border-radius: 4px 12px 4px 4px; background: #262626; border: 1px solid #404040; box-sizing: border-box; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 6px; font-family: 'Geist Mono', ui-monospace, monospace; font-size: 10px; line-height: 12px; font-weight: 500; color: #a3a3a3">{{f.ext}}</span></sc-if>
+              </span>
+              <span style="{{f.labelStyle}}">{{f.name}}</span>
+              <span style="font-size: 12px; line-height: 16px; color: #a3a3a3">{{f.meta}}</span>
+            </button>
+          </sc-for>
+        </div>
+      </div>
+    </sc-if>
+
+    <!-- Column view -->
+    <sc-if value="{{isColumns}}" hint-placeholder-val="{{ false }}">
+      <div style="flex: 1; min-height: 0; display: flex; overflow-x: auto">
+        <div role="listbox" aria-label="Home" style="flex: 0 0 210px; border-right: 1px solid #404040; padding: 4px; overflow-y: auto">
+          <sc-for list="{{homeCol}}" as="h" hint-placeholder-count="7">
+            <div role="option" aria-selected="{{h.selected}}" style="{{h.style}}">
+              <svg class="ic" viewBox="0 0 24 24" aria-hidden="true" style="color: #60a5fa"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+              <span style="flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{h.name}}</span>
+              <svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true" style="color: #a3a3a3"><path d="m9 18 6-6-6-6"/></svg>
+            </div>
+          </sc-for>
+        </div>
+        <div role="listbox" aria-label="Projects" style="flex: 0 0 240px; border-right: 1px solid #404040; padding: 4px; overflow-y: auto">
+          <sc-for list="{{items}}" as="f" hint-placeholder-count="10">
+            <button role="option" aria-selected="{{f.selected}}" onClick="{{f.pick}}" style="{{f.colStyle}}">
+              <sc-if value="{{f.isFolder}}" hint-placeholder-val="{{ true }}"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" style="color: #60a5fa"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg></sc-if>
+              <sc-if value="{{f.isFile}}" hint-placeholder-val="{{ false }}"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" style="color: #a3a3a3"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/></svg></sc-if>
+              <span style="flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{f.name}}</span>
+              <sc-if value="{{f.isFolder}}" hint-placeholder-val="{{ true }}"><svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true" style="color: #a3a3a3"><path d="m9 18 6-6-6-6"/></svg></sc-if>
+            </button>
+          </sc-for>
+        </div>
+        <section aria-label="Preview" style="flex: 1 0 280px; display: flex; flex-direction: column; align-items: center; padding: 32px 24px; gap: 16px; overflow-y: auto">
+          <div style="height: 120px; display: flex; align-items: center; justify-content: center">
+            <sc-if value="{{sel.isFolder}}" hint-placeholder-val="{{ true }}"><svg viewBox="0 0 24 24" aria-hidden="true" style="width: 112px; height: 112px; fill: #3b82f6; stroke: #60a5fa; stroke-width: 0.75; stroke-linejoin: round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg></sc-if>
+            <sc-if value="{{sel.isFile}}" hint-placeholder-val="{{ false }}"><span style="width: 84px; height: 108px; border-radius: 6px 20px 6px 6px; background: #262626; border: 1px solid #404040; box-sizing: border-box; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 12px; font-family: 'Geist Mono', ui-monospace, monospace; font-size: 14px; font-weight: 500; color: #a3a3a3">{{sel.ext}}</span></sc-if>
+          </div>
+          <div style="text-align: center">
+            <div style="font-size: 16px; line-height: 24px; font-weight: 600; word-break: break-all">{{sel.name}}</div>
+            <div style="font-size: 12px; color: #a3a3a3">{{sel.type}} · {{sel.meta}}</div>
+          </div>
+          <dl style="margin: 0; width: 100%; max-width: 300px; display: grid; grid-template-columns: 96px minmax(0, 1fr); row-gap: 8px; column-gap: 12px; font-size: 12px; line-height: 16px; padding-top: 16px; border-top: 1px solid #404040">
+            <dt style="color: #a3a3a3">Kind</dt><dd style="margin: 0">{{sel.type}}</dd>
+            <dt style="color: #a3a3a3">Size</dt><dd style="margin: 0; font-family: 'Geist Mono', ui-monospace, monospace">{{sel.size}}</dd>
+            <dt style="color: #a3a3a3">Modified</dt><dd style="margin: 0">{{sel.modified}}</dd>
+            <dt style="color: #a3a3a3">Where</dt><dd style="margin: 0; font-family: 'Geist Mono', ui-monospace, monospace">/home/sanjee/Projects</dd>
+            <dt style="color: #a3a3a3">Permissions</dt><dd style="margin: 0; font-family: 'Geist Mono', ui-monospace, monospace">{{sel.perms}}</dd>
+          </dl>
+          <div style="display: flex; gap: 8px; flex-wrap: wrap; justify-content: center">
+            <button style="height: 32px; padding: 0 12px; border-radius: 6px; background: #fafafa; color: #171717; font-weight: 500; box-shadow: 0 1px 2px rgba(0,0,0,0.251)">Open</button>
+            <button style="height: 32px; padding: 0 12px; border-radius: 6px; background: #262626; font-weight: 500; display: flex; align-items: center; gap: 6px"><svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><path d="m4 17 6-6-6-6M12 19h8"/></svg>Open in terminal</button>
+          </div>
+        </section>
+      </div>
+    </sc-if>
+
+    <!-- Status / path bar -->
+    <footer style="min-height: 28px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 0 12px; border-top: 1px solid #404040; font-size: 12px; line-height: 16px; color: #a3a3a3; background: #171717">
+      <nav aria-label="Path" style="display: flex; align-items: center; gap: 4px; font-family: 'Geist Mono', ui-monospace, monospace">
+        <span>/</span><span aria-hidden="true">›</span><span>home</span><span aria-hidden="true">›</span><span>sanjee</span><span aria-hidden="true">›</span><span style="color: #fafafa">Projects</span>
+      </nav>
+      <span>{{status}}</span>
+    </footer>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+var FILES = [
+  { id: 'hearth', name: 'hearth', kind: 'folder', ext: '', modified: 'Nov 20, 2026, 21:14', size: '—', type: 'Folder', meta: '14 items', perms: 'drwxr-xr-x' },
+  { id: 'xsync', name: 'xsync', kind: 'folder', ext: '', modified: 'Nov 12, 2026, 09:02', size: '—', type: 'Folder', meta: '22 items', perms: 'drwxr-xr-x' },
+  { id: 'mkit', name: 'mkit', kind: 'folder', ext: '', modified: 'Oct 1, 2026, 17:40', size: '—', type: 'Folder', meta: '61 items', perms: 'drwxr-xr-x' },
+  { id: 'k8s', name: 'k8s-study', kind: 'folder', ext: '', modified: 'Sep 3, 2026, 11:26', size: '—', type: 'Folder', meta: '9 items', perms: 'drwxr-xr-x' },
+  { id: 'rover', name: 'rover-vlm', kind: 'folder', ext: '', modified: 'Aug 23, 2026, 19:05', size: '—', type: 'Folder', meta: '17 items', perms: 'drwxr-xr-x' },
+  { id: 'cargo', name: 'Cargo.toml', kind: 'code', ext: 'TOML', modified: 'Nov 21, 2026, 08:12', size: '1.2 KB', type: 'TOML document', meta: '1.2 KB', perms: '-rw-r--r--' },
+  { id: 'readme', name: 'README.md', kind: 'doc', ext: 'MD', modified: 'Nov 21, 2026, 08:15', size: '4.8 KB', type: 'Markdown document', meta: '4.8 KB', perms: '-rw-r--r--' },
+  { id: 'demo', name: 'hearth-demo.mp4', kind: 'video', ext: 'MP4', modified: 'Nov 18, 2026, 22:47', size: '182.4 MB', type: 'MPEG-4 video', meta: '182.4 MB', perms: '-rw-r--r--' },
+  { id: 'shot', name: 'sidebar-ref.png', kind: 'image', ext: 'PNG', modified: 'Nov 17, 2026, 14:03', size: '2.1 MB', type: 'PNG image', meta: '2.1 MB', perms: '-rw-r--r--' },
+  { id: 'backup', name: 'backup-2026-11.tar.zst', kind: 'archive', ext: 'ZST', modified: 'Nov 1, 2026, 03:00', size: '3.4 GB', type: 'Zstandard archive', meta: '3.4 GB', perms: '-rw-------' }
+];
+var HOME = ['Desktop', 'Documents', 'Downloads', 'Music', 'Pictures', 'Projects', 'Videos'];
+
+var SEG_BASE = 'width: 32px; height: 28px; border-radius: 4px; display: flex; align-items: center; justify-content: center; ';
+var SEG_ON = SEG_BASE + 'background: #0a0a0a; color: #fafafa; box-shadow: 0 1px 2px rgba(0,0,0,0.251)';
+var SEG_OFF = SEG_BASE + 'color: #a3a3a3';
+var SEL = 'background: #272727; box-shadow: inset 2px 0 0 #fafafa; ';
+
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { view: 'list', sel: 'hearth' };
+  }
+  renderVals() {
+    var self = this;
+    var view = this.state.view;
+    var selId = this.state.sel;
+    var items = FILES.map(function (f) {
+      var on = f.id === selId;
+      return Object.assign({}, f, {
+        selected: on,
+        isFolder: f.kind === 'folder',
+        isFile: f.kind !== 'folder',
+        isCode: f.kind === 'code',
+        isDoc: f.kind === 'doc',
+        isImage: f.kind === 'image',
+        isVideo: f.kind === 'video',
+        isArchive: f.kind === 'archive',
+        pick: function () { self.setState({ sel: f.id }); },
+        rowStyle: 'width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) 190px 96px 150px; gap: 12px; height: 32px; align-items: center; padding: 0 12px; border-radius: 4px; box-sizing: border-box; ' + (on ? SEL + 'font-weight: 500' : ''),
+        tileStyle: 'display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 10px 6px; border-radius: 6px; text-align: center; min-width: 0; ' + (on ? 'background: #272727; box-shadow: inset 0 0 0 1px #404040' : ''),
+        labelStyle: 'max-width: 100%; padding: 0 6px; border-radius: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; ' + (on ? 'background: #fafafa; color: #171717; font-weight: 500' : ''),
+        colStyle: 'width: 100%; height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 4px; box-sizing: border-box; ' + (on ? SEL + 'font-weight: 500' : '')
+      });
+    });
+    var sel = items.filter(function (i) { return i.selected; })[0] || items[0];
+    var homeCol = HOME.map(function (n) {
+      var on = n === 'Projects';
+      return { name: n, selected: on, style: 'height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 4px; ' + (on ? 'background: #262626; font-weight: 500' : '') };
+    });
+    return {
+      items: items,
+      sel: sel,
+      homeCol: homeCol,
+      isList: view === 'list',
+      isIcons: view === 'icons',
+      isColumns: view === 'columns',
+      listBtn: view === 'list' ? SEG_ON : SEG_OFF,
+      iconsBtn: view === 'icons' ? SEG_ON : SEG_OFF,
+      columnsBtn: view === 'columns' ? SEG_ON : SEG_OFF,
+      showList: function () { self.setState({ view: 'list' }); },
+      showIcons: function () { self.setState({ view: 'icons' }); },
+      showColumns: function () { self.setState({ view: 'columns' }); },
+      status: FILES.length + ' items, 1 selected (' + sel.name + ') · 412 GB free'
+    };
+  }
+}
+</script>
+</body>
+</html>

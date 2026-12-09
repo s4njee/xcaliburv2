@@ -1,0 +1,167 @@
+//! Saved searches (plan §6.8, M7): a name, the folder searched and the query, listed in the
+//! sidebar's Searches section like Finder's smart folders. Kept in
+//! `~/.local/share/xxplorer/searches.toml`:
+//!
+//! ```toml
+//! [[search]]
+//! name = "Big videos"
+//! folder = "/home/me"
+//! query = "kind:video size:>1GB"
+//! ```
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, value};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedSearch {
+    pub name: String,
+    pub folder: PathBuf,
+    pub query: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SavedSearches {
+    file: PathBuf,
+    pub list: Vec<SavedSearch>,
+}
+
+impl SavedSearches {
+    /// Read `file`; missing or unreadable entries are skipped, a missing file is an empty list.
+    pub fn load(file: PathBuf) -> Self {
+        let list = std::fs::read_to_string(&file)
+            .ok()
+            .and_then(|text| text.parse::<DocumentMut>().ok())
+            .map(|doc| parse(&doc))
+            .unwrap_or_default();
+        Self { file, list }
+    }
+
+    /// Save a search under `name`, replacing one with the same name (ignoring case).
+    pub fn add(&mut self, search: SavedSearch) {
+        match self
+            .list
+            .iter_mut()
+            .find(|have| have.name.eq_ignore_ascii_case(&search.name))
+        {
+            Some(have) => *have = search,
+            None => self.list.push(search),
+        }
+    }
+
+    pub fn remove(&mut self, name: &str) {
+        self.list.retain(|have| have.name != name);
+    }
+
+    /// Write the file atomically (a temporary next to it, then rename).
+    pub fn save(&self) -> io::Result<()> {
+        if let Some(dir) = self.file.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = self.file.with_extension("toml.tmp");
+        std::fs::write(&tmp, render(&self.list))?;
+        std::fs::rename(&tmp, &self.file)
+    }
+
+    pub fn file(&self) -> &Path {
+        &self.file
+    }
+}
+
+/// The default file: `$XDG_DATA_HOME/xxplorer/searches.toml`.
+pub fn default_file() -> PathBuf {
+    std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share")
+        })
+        .join("xxplorer/searches.toml")
+}
+
+fn parse(doc: &DocumentMut) -> Vec<SavedSearch> {
+    let Some(tables) = doc.get("search").and_then(Item::as_array_of_tables) else {
+        return Vec::new();
+    };
+    tables
+        .iter()
+        .filter_map(|table| {
+            let text = |key: &str| table.get(key)?.as_str().map(str::to_owned);
+            let search = SavedSearch {
+                name: text("name")?,
+                folder: PathBuf::from(text("folder")?),
+                query: text("query")?,
+            };
+            (!search.name.trim().is_empty() && search.folder.is_absolute()).then_some(search)
+        })
+        .collect()
+}
+
+fn render(list: &[SavedSearch]) -> String {
+    let mut doc = DocumentMut::new();
+    let mut tables = ArrayOfTables::new();
+    for search in list {
+        let mut table = Table::new();
+        table.insert("name", value(search.name.as_str()));
+        table.insert("folder", value(search.folder.to_string_lossy().as_ref()));
+        table.insert("query", value(search.query.as_str()));
+        tables.push(table);
+    }
+    doc.insert("search", Item::ArrayOfTables(tables));
+    doc.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn search(name: &str, query: &str) -> SavedSearch {
+        SavedSearch {
+            name: name.into(),
+            folder: PathBuf::from("/home/u"),
+            query: query.into(),
+        }
+    }
+
+    #[test]
+    fn round_trips_through_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("x/searches.toml");
+        let mut saved = SavedSearches::load(file.clone());
+        assert!(saved.list.is_empty());
+        saved.add(search("Big videos", "kind:video size:>1GB"));
+        saved.add(search("Invoices", "tag:invoice \"q3 report\""));
+        saved.save().unwrap();
+        let again = SavedSearches::load(file.clone());
+        assert_eq!(again.list, saved.list);
+        assert!(
+            std::fs::read_to_string(&file)
+                .unwrap()
+                .contains("[[search]]")
+        );
+    }
+
+    #[test]
+    fn same_name_replaces_and_remove_drops() {
+        let mut saved = SavedSearches::default();
+        saved.add(search("Big", "size:>1GB"));
+        saved.add(search("big", "size:>2GB"));
+        assert_eq!(saved.list.len(), 1);
+        assert_eq!(saved.list[0].query, "size:>2GB");
+        saved.remove("big");
+        assert!(saved.list.is_empty());
+    }
+
+    #[test]
+    fn bad_entries_are_skipped() {
+        let doc: DocumentMut = "[[search]]\nname = \"ok\"\nfolder = \"/x\"\nquery = \"a\"\n\
+            [[search]]\nname = \"relative\"\nfolder = \"x\"\nquery = \"a\"\n\
+            [[search]]\nname = \"no query\"\nfolder = \"/x\"\n"
+            .parse()
+            .unwrap();
+        let list = parse(&doc);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "ok");
+    }
+}

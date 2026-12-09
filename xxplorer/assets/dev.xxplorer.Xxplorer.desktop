@@ -1,0 +1,19 @@
+[Desktop Entry]
+Type=Application
+Name=xxplorer
+GenericName=File Manager
+Comment=Browse and organise files
+Exec=xxplorer %U
+Icon=dev.xxplorer.Xxplorer
+Terminal=false
+Categories=Qt;System;FileTools;FileManager;
+Keywords=files;folders;explorer;finder;
+MimeType=inode/directory;x-scheme-handler/smb;x-scheme-handler/nfs;
+StartupNotify=true
+StartupWMClass=dev.xxplorer.Xxplorer
+X-DBUS-ServiceName=dev.xxplorer.Xxplorer
+Actions=new-window;
+
+[Desktop Action new-window]
+Name=New Window
+Exec=xxplorer --new-window

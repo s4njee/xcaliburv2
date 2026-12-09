@@ -1,0 +1,2278 @@
+//! Window-independent operation progress and recovery. Worker threads own file I/O.
+
+mod conversion_notice;
+mod conversion_queue;
+mod conversion_sleep;
+
+use std::collections::{BTreeMap, VecDeque};
+use std::ffi::OsString;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use crate::scale::px;
+use gpui::{
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Global, IntoElement,
+    ParentElement, Render, Role, Styled, Subscription, Window, WindowId, div, prelude::*,
+};
+use mkit::button::{Button, Size, Variant};
+use mkit::checkbox::Checkbox;
+use mkit::dialog::{Dialog, OpenChanged};
+use mkit::progress::Progress;
+use xx_core::format_size;
+use xx_core::fs::format_modified;
+use xx_ops::archive::{self, Action as ArchiveAction, ArchiveJob, PendingArchive};
+use xx_ops::{
+    EntryDetails, Job, JobControl, JobError, JobOutcome, JobProgress, MergeRequest,
+    OverwritePermit, PendingJob, Transfer,
+};
+use xx_sys::jobview::{self, JobState, Outcome, Report, Request, Tracker};
+use xx_sys::notifications::Notice;
+
+use crate::theme::palette;
+
+pub(crate) struct JobUi(Entity<Operations>);
+impl Global for JobUi {}
+
+pub(crate) fn job_directory() -> PathBuf {
+    xx_desktop::xdg::state_home().join("xxplorer/jobs")
+}
+
+pub(crate) fn init(cx: &mut App) {
+    let dir = job_directory();
+    let operations = cx.new(|cx| {
+        let root = dir.clone();
+        let task = cx.background_spawn(async move {
+            (
+                xx_ops::pending_jobs(&root),
+                archive::pending_archives(&root),
+                xx_ops::pending_attribute_jobs(&root),
+                load_templates(),
+            )
+        });
+        cx.spawn(async move |this, cx| {
+            let (pending, archives, attributes, templates) = task.await;
+            let _ = this.update(cx, |this: &mut Operations, cx| {
+                this.templates = templates;
+                for job in pending {
+                    this.recover(job);
+                }
+                for job in archives {
+                    this.recover_archive(job);
+                }
+                for job in attributes {
+                    this.recover_attributes(job);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        let mut operations = Operations {
+            dir,
+            jobs: BTreeMap::new(),
+            next_id: 0,
+            undoable: None,
+            templates: Vec::new(),
+            conflict: None,
+            conversions: conversion_queue::Scheduler::default(),
+        };
+        operations.open_conversion_queue(cx);
+        operations
+    });
+    cx.set_global(JobUi(operations));
+}
+
+/// How long a cleanly finished transfer's card stays, with its Undo (B17).
+const FINISHED_CARD: std::time::Duration = std::time::Duration::from_secs(8);
+
+pub(crate) fn view(cx: &App) -> Option<Entity<Operations>> {
+    cx.try_global::<JobUi>().map(|ui| ui.0.clone())
+}
+
+/// How many running jobs read from or write to something inside `root` (a share about to be
+/// disconnected, share backlog N8).
+pub(crate) fn running_on(root: &Path, cx: &App) -> usize {
+    view(cx).map_or(0, |ui| {
+        ui.read(cx)
+            .jobs
+            .values()
+            .filter(|card| matches!(card.state, State::Running { .. }) && card.touches(root))
+            .count()
+    })
+}
+
+/// Cancel every running job on `root` (they stop at their next check and keep their journals,
+/// so each can be retried later).
+pub(crate) fn cancel_on(root: &Path, cx: &App) {
+    if let Some(ui) = view(cx) {
+        for card in ui.read(cx).jobs.values() {
+            if let State::Running { control, .. } = &card.state
+                && card.touches(root)
+            {
+                control.cancel();
+            }
+        }
+    }
+}
+
+pub(crate) fn conflict_dialog(window: &Window, cx: &App) -> Option<Entity<Dialog>> {
+    let operations = view(cx)?;
+    let prompt = operations.read(cx).conflict.as_ref()?;
+    (prompt.window == window.window_handle().window_id()).then(|| prompt.dialog.clone())
+}
+
+pub(crate) fn enqueue(
+    paths: Vec<PathBuf>,
+    destination: PathBuf,
+    operation: Transfer,
+    cx: &mut App,
+) {
+    if !paths.is_empty()
+        && let Some(ui) = view(cx)
+    {
+        ui.update(cx, |ui, cx| {
+            ui.start(paths, destination, operation, false, cx)
+        });
+    }
+}
+
+pub(crate) fn duplicate(paths: Vec<PathBuf>, destination: PathBuf, cx: &mut App) {
+    if !paths.is_empty()
+        && let Some(ui) = view(cx)
+    {
+        ui.update(cx, |ui, cx| {
+            ui.start(paths, destination, Transfer::Copy, true, cx)
+        });
+    }
+}
+
+pub(crate) fn rename(directory: PathBuf, mappings: Vec<(PathBuf, OsString)>, cx: &mut App) {
+    if !mappings.is_empty()
+        && let Some(ui) = view(cx)
+    {
+        ui.update(cx, |ui, cx| {
+            let control = JobControl::default();
+            let id = ui.insert(Card {
+                operation: CardOperation::Rename,
+                destination: directory.clone(),
+                sources: Vec::new(),
+                journal: None,
+                state: running(control.clone()),
+                cleanup: None,
+                merged: 0,
+                dialog: false,
+            });
+            ui.spawn(
+                id,
+                Work::Rename {
+                    directory,
+                    mappings,
+                },
+                control,
+                cx,
+            );
+        });
+    }
+}
+
+pub(crate) fn enqueue_conversion(job: xx_convert::Job, paths: Vec<PathBuf>, cx: &mut App) {
+    if let Some(ui) = view(cx) {
+        ui.update(cx, |ui, cx| {
+            ui.queue_conversion(xx_convert::ConversionRequest { job, paths }, cx);
+        });
+    }
+}
+
+pub(crate) fn enqueue_archive(action: ArchiveAction, output: PathBuf, cx: &mut App) {
+    if let Some(ui) = view(cx) {
+        ui.update(cx, |ui, cx| {
+            let control = JobControl::default();
+            let id = ui.insert(Card {
+                operation: CardOperation::Archive(action.completed()),
+                destination: output.clone(),
+                sources: match &action {
+                    ArchiveAction::Compress { sources, .. } => sources.clone(),
+                    ArchiveAction::Extract { source, .. } => vec![source.clone()],
+                },
+                journal: None,
+                cleanup: None,
+                merged: 0,
+                dialog: false,
+                state: running(control.clone()),
+            });
+            ui.spawn(
+                id,
+                Work::Archive {
+                    action,
+                    output,
+                    options: archive::ReadOptions::default(),
+                    trash_after: false,
+                    events: None,
+                    log: None,
+                },
+                control,
+                cx,
+            );
+        });
+    }
+}
+
+/// An extraction to start (plan-extract §2, §5).
+pub(crate) struct ExtractRequest {
+    pub source: PathBuf,
+    /// The requested output path: the folder name next to the archive, usually.
+    pub output: PathBuf,
+    pub placement: archive::Placement,
+    pub options: archive::ReadOptions,
+    pub trash_after: bool,
+    /// Receives every event, for the Extract dialog.
+    pub events: Option<async_channel::Sender<archive::Progress>>,
+    /// Where the worker writes the full log.
+    pub log: Option<PathBuf>,
+}
+
+/// Start an extraction as a journaled job with an operations card; returns its control, so
+/// a dialog can pause or cancel it.
+pub(crate) fn enqueue_extract(request: ExtractRequest, cx: &mut App) -> Option<JobControl> {
+    let ui = view(cx)?;
+    Some(ui.update(cx, |ui, cx| {
+        let control = JobControl::default();
+        let action = ArchiveAction::Extract {
+            source: request.source,
+            placement: request.placement,
+            only: request.options.only.clone(),
+        };
+        let id = ui.insert(Card {
+            operation: CardOperation::Archive(action.completed()),
+            destination: request.output.clone(),
+            sources: match &action {
+                ArchiveAction::Extract { source, .. } => vec![source.clone()],
+                ArchiveAction::Compress { sources, .. } => sources.clone(),
+            },
+            journal: None,
+            cleanup: None,
+            merged: 0,
+            dialog: request.events.is_some(),
+            state: running(control.clone()),
+        });
+        ui.spawn(
+            id,
+            Work::Archive {
+                action,
+                output: request.output,
+                options: request.options,
+                trash_after: request.trash_after,
+                events: request.events,
+                log: request.log,
+            },
+            control.clone(),
+            cx,
+        );
+        control
+    }))
+}
+
+/// Change permissions or ownership of a folder and everything in it as a journaled job:
+/// progress on a card, per-item Retry/Skip, and recovery after a restart.
+pub(crate) fn enqueue_attributes(
+    root: PathBuf,
+    expected: xx_ops::EntryAttributes,
+    edit: xx_ops::AttributeChange,
+    cx: &mut App,
+) {
+    if let Some(ui) = view(cx) {
+        ui.update(cx, |ui, cx| {
+            let control = JobControl::default();
+            let id = ui.insert(Card {
+                operation: CardOperation::Attributes,
+                destination: root.clone(),
+                sources: Vec::new(),
+                journal: None,
+                cleanup: None,
+                merged: 0,
+                dialog: false,
+                state: running(control.clone()),
+            });
+            ui.spawn(
+                id,
+                Work::Attributes {
+                    root,
+                    expected,
+                    edit,
+                },
+                control,
+                cx,
+            );
+        });
+    }
+}
+
+pub(crate) fn templates(cx: &App) -> Vec<PathBuf> {
+    view(cx).map_or_else(Vec::new, |ui| ui.read(cx).templates.clone())
+}
+
+fn load_templates() -> Vec<PathBuf> {
+    let home = xx_desktop::xdg::home();
+    let configured =
+        std::fs::read_to_string(xx_desktop::xdg::config_home().join("user-dirs.dirs")).ok();
+    let directory = configured
+        .as_deref()
+        .and_then(|contents| {
+            let value = contents
+                .lines()
+                .find_map(|line| line.strip_prefix("XDG_TEMPLATES_DIR="))?;
+            let value = value.trim_matches('"');
+            if value == "$HOME" {
+                return Some(home.clone());
+            }
+            if let Some(relative) = value.strip_prefix("$HOME/") {
+                return Some(home.join(relative));
+            }
+            let path = PathBuf::from(value);
+            path.is_absolute().then_some(path)
+        })
+        .unwrap_or_else(|| home.join("Templates"));
+    if directory == home {
+        return Vec::new();
+    }
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return Vec::new();
+    };
+    let mut templates: Vec<_> = entries
+        .flatten()
+        .filter(|entry| {
+            entry.file_type().is_ok_and(|ty| ty.is_file())
+                && !entry.file_name().as_encoded_bytes().starts_with(b".")
+        })
+        .map(|entry| entry.path())
+        .collect();
+    templates.sort();
+    templates
+}
+
+struct Card {
+    operation: CardOperation,
+    destination: PathBuf,
+    /// What the job reads from, where known, so Disconnect can find jobs on a share (N8).
+    sources: Vec<PathBuf>,
+    journal: Option<PathBuf>,
+    state: State,
+    /// A merged move's incoming folder: removed once the job leaves it empty.
+    cleanup: Option<PathBuf>,
+    /// Folder conflicts resolved by merging; the job counts them as skipped.
+    merged: usize,
+    /// The Extract dialog shows this job: when it stops without output (cancelled there, or
+    /// for a password), the dialog says so and the card goes.
+    dialog: bool,
+}
+
+impl Card {
+    fn touches(&self, root: &Path) -> bool {
+        self.destination.starts_with(root) || self.sources.iter().any(|s| s.starts_with(root))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum CardOperation {
+    Transfer(Transfer),
+    Archive(&'static str),
+    Convert,
+    /// Recursive permission or ownership change (journaled, per-item retry).
+    Attributes,
+    /// A rename (a same-folder move job). A clean finish removes its card at once, as Dolphin
+    /// shows nothing for one; conflicts and errors keep it.
+    Rename,
+}
+
+enum State {
+    ConversionQueued,
+    Running {
+        control: JobControl,
+        paused: bool,
+        status: String,
+        progress: TransferProgress,
+        /// Plasma's tray entry for the job (B5); set once the worker thread is up.
+        tracker: Option<Tracker>,
+        /// Published outputs from a successful conversion, in source selection order.
+        converted: Vec<PathBuf>,
+    },
+    Recoverable {
+        status: String,
+        errors: Vec<JobError>,
+    },
+    Complete(String),
+}
+
+#[derive(Default)]
+struct TransferProgress {
+    resolved: usize,
+    items: usize,
+    convert_fraction: Option<f32>,
+    planned_bytes: u64,
+    finished_bytes: u64,
+    current_bytes: u64,
+    samples: VecDeque<(Instant, u64)>,
+    /// Bytes per second over the last few seconds, once there is enough to measure.
+    speed: Option<u64>,
+}
+
+impl TransferProgress {
+    fn copying(&mut self, bytes: u64, now: Instant) -> String {
+        self.current_bytes = bytes;
+        let done = self.finished_bytes.saturating_add(bytes);
+        self.planned_bytes = self.planned_bytes.max(done);
+        if self
+            .samples
+            .back()
+            .is_some_and(|&(_, previous)| previous > done)
+        {
+            self.samples.clear();
+        }
+        self.samples.push_back((now, done));
+        let cutoff = now.checked_sub(Duration::from_secs(3)).unwrap_or(now);
+        while self.samples.get(1).is_some_and(|&(time, _)| time <= cutoff) {
+            self.samples.pop_front();
+        }
+        let (first_time, first_bytes) = self.samples[0];
+        let elapsed = now.duration_since(first_time);
+        if elapsed < Duration::from_millis(300) || done <= first_bytes {
+            self.speed = None;
+            return format!(
+                "{} / {}",
+                format_size(done),
+                format_size(self.planned_bytes)
+            );
+        }
+        let speed = (done - first_bytes) as f64 / elapsed.as_secs_f64();
+        self.speed = Some(speed as u64);
+        let remaining = self.planned_bytes.saturating_sub(done);
+        let eta = short_duration(Duration::from_secs((remaining as f64 / speed).ceil() as u64));
+        format!(
+            "{} / {} · {}/s · {eta} remaining",
+            format_size(done),
+            format_size(self.planned_bytes),
+            format_size(speed as u64),
+        )
+    }
+
+    fn finished(&mut self, bytes: u64, resolved: usize) {
+        self.finished_bytes = self
+            .finished_bytes
+            .saturating_add(bytes.max(self.current_bytes));
+        self.current_bytes = 0;
+        self.resolved = resolved;
+    }
+
+    fn bytes(&self) -> Option<(u64, u64)> {
+        (self.planned_bytes > 0).then(|| {
+            let done = self.finished_bytes.saturating_add(self.current_bytes);
+            (done.min(self.planned_bytes), self.planned_bytes)
+        })
+    }
+
+    fn fraction(&self) -> Option<f32> {
+        if self.convert_fraction.is_some() {
+            self.convert_fraction
+        } else if self.planned_bytes > 0 {
+            let done = self.finished_bytes.saturating_add(self.current_bytes);
+            Some((done as f32 / self.planned_bytes as f32).min(1.0))
+        } else if self.items > 0 {
+            Some(self.resolved as f32 / self.items as f32)
+        } else {
+            None
+        }
+    }
+}
+
+enum Work {
+    Convert {
+        request: xx_convert::ConversionRequest,
+        claim: Option<(conversion_queue::Store, xx_convert::QueueId)>,
+    },
+    New {
+        paths: Vec<PathBuf>,
+        destination: PathBuf,
+        operation: Transfer,
+        duplicate: bool,
+        cleanup: Option<PathBuf>,
+    },
+    Rename {
+        directory: PathBuf,
+        mappings: Vec<(PathBuf, OsString)>,
+    },
+    Existing {
+        journal: PathBuf,
+        resolution: Resolution,
+        cleanup: Option<PathBuf>,
+    },
+    Archive {
+        action: ArchiveAction,
+        output: PathBuf,
+        /// Password and zip charset (in memory only).
+        options: archive::ReadOptions,
+        /// Move the source archive to the Trash once the output is published.
+        trash_after: bool,
+        /// Every event, unthrottled, for the Extract dialog's console.
+        events: Option<async_channel::Sender<archive::Progress>>,
+        log: Option<PathBuf>,
+    },
+    ExistingArchive {
+        journal: PathBuf,
+        discard: bool,
+    },
+    Attributes {
+        root: PathBuf,
+        expected: xx_ops::EntryAttributes,
+        edit: xx_ops::AttributeChange,
+    },
+    ExistingAttributes {
+        journal: PathBuf,
+        resolution: Resolution,
+    },
+}
+
+enum Resolution {
+    Retry,
+    Duplicate,
+    Conflicts(Vec<ConflictChoice>),
+    Discard,
+}
+
+#[derive(Clone, Copy)]
+enum ConflictChoice {
+    KeepBoth(usize),
+    Skip(usize),
+    Overwrite(OverwritePermit),
+    Merge(usize),
+}
+
+enum Message {
+    Opened(PathBuf),
+    Merge(MergeRequest),
+    Progress(JobProgress),
+    ArchiveProgress(archive::Progress),
+    ConvertProgress(xx_convert::Progress),
+    Converted(Vec<PathBuf>),
+    Finished(anyhow::Result<Option<JobOutcome>>),
+}
+
+pub(crate) struct Operations {
+    dir: PathBuf,
+    jobs: BTreeMap<usize, Card>,
+    next_id: usize,
+    /// The newest cleanly finished transfer, whose card offers Undo (B17).
+    undoable: Option<usize>,
+    templates: Vec<PathBuf>,
+    conflict: Option<ConflictPrompt>,
+    conversions: conversion_queue::Scheduler,
+}
+
+pub(crate) struct ConflictDialogChanged(pub WindowId);
+impl EventEmitter<ConflictDialogChanged> for Operations {}
+
+struct ConflictPrompt {
+    window: WindowId,
+    dialog: Entity<Dialog>,
+    focus: Option<FocusHandle>,
+    _dismissed: Subscription,
+}
+
+impl Operations {
+    fn insert(&mut self, card: Card) -> usize {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.jobs.insert(id, card);
+        id
+    }
+
+    fn recover(&mut self, job: PendingJob) {
+        if self
+            .jobs
+            .values()
+            .any(|card| card.journal.as_ref() == Some(&job.journal))
+        {
+            return;
+        }
+        self.insert(Card {
+            operation: CardOperation::Transfer(job.operation),
+            destination: job.destination,
+            sources: Vec::new(),
+            journal: Some(job.journal),
+            cleanup: None,
+            merged: 0,
+            dialog: false,
+            state: State::Recoverable {
+                status: format!(
+                    "Interrupted transfer · {} of {} items finished",
+                    job.completed, job.items
+                ),
+                errors: Vec::new(),
+            },
+        });
+    }
+
+    fn recover_attributes(&mut self, job: xx_ops::PendingAttributeJob) {
+        if self
+            .jobs
+            .values()
+            .any(|card| card.journal.as_ref() == Some(&job.journal))
+        {
+            return;
+        }
+        self.insert(Card {
+            operation: CardOperation::Attributes,
+            destination: job.root,
+            sources: Vec::new(),
+            journal: Some(job.journal),
+            cleanup: None,
+            merged: 0,
+            dialog: false,
+            state: State::Recoverable {
+                status: format!(
+                    "Interrupted permission change · {} of {} items done",
+                    job.done, job.items
+                ),
+                errors: Vec::new(),
+            },
+        });
+    }
+
+    fn recover_archive(&mut self, job: PendingArchive) {
+        if self
+            .jobs
+            .values()
+            .any(|card| card.journal.as_ref() == Some(&job.journal))
+        {
+            return;
+        }
+        self.insert(Card {
+            operation: CardOperation::Archive(job.completed),
+            destination: job.output,
+            sources: Vec::new(),
+            journal: Some(job.journal),
+            cleanup: None,
+            merged: 0,
+            dialog: false,
+            state: State::Recoverable {
+                status: "Interrupted archive job".into(),
+                errors: Vec::new(),
+            },
+        });
+    }
+
+    fn start(
+        &mut self,
+        paths: Vec<PathBuf>,
+        destination: PathBuf,
+        operation: Transfer,
+        duplicate: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_with_cleanup(paths, destination, operation, duplicate, None, cx);
+    }
+
+    fn start_with_cleanup(
+        &mut self,
+        paths: Vec<PathBuf>,
+        destination: PathBuf,
+        operation: Transfer,
+        duplicate: bool,
+        cleanup: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        let control = JobControl::default();
+        let id = self.insert(Card {
+            operation: CardOperation::Transfer(operation),
+            destination: destination.clone(),
+            sources: paths.clone(),
+            journal: None,
+            state: running(control.clone()),
+            cleanup: cleanup.clone(),
+            merged: 0,
+            dialog: false,
+        });
+        self.spawn(
+            id,
+            Work::New {
+                paths,
+                destination,
+                operation,
+                duplicate,
+                cleanup,
+            },
+            control,
+            cx,
+        );
+    }
+
+    /// A merged folder conflict continues as its own job: the incoming folder's contents into
+    /// the existing folder, with their own conflicts, progress and undo.
+    fn start_merge(&mut self, request: MergeRequest, cx: &mut Context<Self>) {
+        if request.sources.is_empty() {
+            if let Some(folder) = &request.emptied_source {
+                // Nothing inside: only the empty incoming folder is left to remove.
+                let _ = std::fs::remove_dir(folder);
+            }
+            return;
+        }
+        self.start_with_cleanup(
+            request.sources,
+            request.destination,
+            request.operation,
+            false,
+            request.emptied_source,
+            cx,
+        );
+    }
+
+    fn resume(&mut self, id: usize, resolution: Resolution, cx: &mut Context<Self>) {
+        let Some(card) = self.jobs.get_mut(&id) else {
+            return;
+        };
+        let Some(journal) = card.journal.clone() else {
+            return;
+        };
+        if !matches!(card.state, State::Recoverable { .. }) {
+            return;
+        }
+        let control = JobControl::default();
+        card.state = running(control.clone());
+        let work = match card.operation {
+            CardOperation::Convert => return,
+            CardOperation::Attributes => Work::ExistingAttributes {
+                journal,
+                resolution,
+            },
+            CardOperation::Archive(_) => Work::ExistingArchive {
+                journal,
+                discard: matches!(resolution, Resolution::Discard),
+            },
+            CardOperation::Transfer(_) | CardOperation::Rename => Work::Existing {
+                journal,
+                resolution,
+                cleanup: card.cleanup.clone(),
+            },
+        };
+        self.spawn(id, work, control, cx);
+    }
+
+    fn show_conflict(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Card {
+            state: State::Recoverable { errors, .. },
+            ..
+        }) = self.jobs.get(&id)
+        else {
+            return;
+        };
+        let Some(first) = errors.first().filter(|error| error.conflict) else {
+            return;
+        };
+        let source = first.source.clone();
+        let destination = first.destination.clone();
+        let details = first.conflict_details;
+        let indexes: Vec<_> = errors
+            .iter()
+            .filter(|error| error.conflict)
+            .map(|error| error.index)
+            .collect();
+        let overwrites: Vec<_> = errors
+            .iter()
+            .filter_map(|error| error.conflict_details.and_then(|details| details.overwrite))
+            .collect();
+        let text_muted = palette(cx).text_muted;
+        let apply_all = (indexes.len() > 1)
+            .then(|| cx.new(|_| Checkbox::new("Apply to all compatible conflicts", false)));
+        let entity = cx.weak_entity();
+        let apply_all_value = apply_all.clone();
+        let choose = move |choices: Vec<ConflictChoice>| {
+            let entity = entity.clone();
+            let apply_all = apply_all_value.clone();
+            move |window: &mut Window, cx: &mut App| {
+                let all = apply_all
+                    .as_ref()
+                    .is_some_and(|checkbox| checkbox.read(cx).is_checked());
+                let chosen = if all { &choices[..] } else { &choices[..1] };
+                let _ = entity.update(cx, |this, cx| {
+                    this.close_conflict(window, cx);
+                    this.resume(id, Resolution::Conflicts(chosen.to_vec()), cx);
+                });
+            }
+        };
+        let keep_both = choose(
+            indexes
+                .iter()
+                .copied()
+                .map(ConflictChoice::KeepBoth)
+                .collect(),
+        );
+        let skip = choose(indexes.iter().copied().map(ConflictChoice::Skip).collect());
+        let both_folders = |details: Option<xx_ops::Conflict>| {
+            details.is_some_and(|d| d.source.size.is_none() && d.destination.size.is_none())
+        };
+        let merge = both_folders(details).then(|| {
+            choose(
+                errors
+                    .iter()
+                    .filter(|error| error.conflict && both_folders(error.conflict_details))
+                    .map(|error| ConflictChoice::Merge(error.index))
+                    .collect(),
+            )
+        });
+        let overwrite = details.and_then(|details| details.overwrite).map(|_| {
+            choose(
+                overwrites
+                    .into_iter()
+                    .map(ConflictChoice::Overwrite)
+                    .collect(),
+            )
+        });
+        let close = cx.weak_entity();
+        let dialog = cx.new(move |cx| {
+            let mut dialog = Dialog::with_content("File conflict", move || {
+                let close = close.clone();
+                let keep_both = keep_both.clone();
+                let skip = skip.clone();
+                div()
+                    .w(px(480.))
+                    .max_w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .child(conflict_entry(
+                        "Incoming",
+                        &source,
+                        details.map(|value| value.source),
+                        text_muted,
+                    ))
+                    .child(conflict_entry(
+                        "Existing",
+                        &destination,
+                        details.map(|value| value.destination),
+                        text_muted,
+                    ))
+                    .when(merge.is_some(), |d| {
+                        d.child(div().text_color(text_muted).child(
+                            "Merge adds the incoming folder's contents to the existing folder. \
+                             Items with the same name are asked about separately.",
+                        ))
+                    })
+                    .when(overwrite.is_some(), |d| {
+                        d.child(
+                            div()
+                                .text_color(text_muted)
+                                .child("Overwriting permanently replaces the existing item."),
+                        )
+                    })
+                    .children(apply_all.iter().cloned())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .justify_end()
+                            .gap(px(8.))
+                            .child(
+                                Button::new("Cancel")
+                                    .id(0)
+                                    .size(Size::Small)
+                                    .variant(Variant::Outline)
+                                    .on_activate(move |window, cx| {
+                                        let _ = close
+                                            .update(cx, |this, cx| this.close_conflict(window, cx));
+                                    }),
+                            )
+                            .child(
+                                Button::new("Skip")
+                                    .id(1)
+                                    .size(Size::Small)
+                                    .variant(Variant::Outline)
+                                    .on_activate(skip),
+                            )
+                            .child(
+                                Button::new("Keep both")
+                                    .id(2)
+                                    .size(Size::Small)
+                                    .variant(Variant::Outline)
+                                    .on_activate(keep_both),
+                            )
+                            .when_some(merge.clone(), |d, merge| {
+                                d.child(
+                                    Button::new("Merge")
+                                        .id(4)
+                                        .size(Size::Small)
+                                        .variant(Variant::Default)
+                                        .on_activate(merge),
+                                )
+                            })
+                            .when_some(overwrite.clone(), |d, overwrite| {
+                                d.child(
+                                    Button::new("Overwrite")
+                                        .id(3)
+                                        .size(Size::Small)
+                                        .variant(Variant::Destructive)
+                                        .on_activate(overwrite),
+                                )
+                            }),
+                    )
+            });
+            dialog.set_open(true, cx);
+            dialog
+        });
+        let dismissed = cx.subscribe_in(
+            &dialog,
+            window,
+            |this, _, event: &OpenChanged, window, cx| {
+                if !event.0 {
+                    this.close_conflict(window, cx);
+                }
+            },
+        );
+        let window_id = window.window_handle().window_id();
+        let previous = self.conflict.replace(ConflictPrompt {
+            window: window_id,
+            dialog,
+            focus: window.focused(cx),
+            _dismissed: dismissed,
+        });
+        if let Some(previous) = previous.filter(|previous| previous.window != window_id) {
+            cx.emit(ConflictDialogChanged(previous.window));
+        }
+        cx.emit(ConflictDialogChanged(window_id));
+    }
+
+    fn close_conflict(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(prompt) = self.conflict.take() {
+            if let Some(focus) = prompt.focus {
+                window.focus(&focus, cx);
+            }
+            cx.emit(ConflictDialogChanged(prompt.window));
+        }
+    }
+
+    fn spawn(&mut self, id: usize, work: Work, control: JobControl, cx: &mut Context<Self>) {
+        let root = self.dir.clone();
+        let (tx, rx) = async_channel::unbounded();
+        let thread = std::thread::Builder::new()
+            .name("xxplorer-operation".into())
+            .spawn(move || {
+                let result = catch_unwind(AssertUnwindSafe(|| run(work, &root, &control, &tx)))
+                    .unwrap_or_else(|_| {
+                        Err(anyhow::anyhow!("File operation stopped unexpectedly"))
+                    });
+                let _ = tx.try_send(Message::Finished(result));
+            });
+        if let Err(err) = thread {
+            self.message(id, Message::Finished(Err(err.into())), cx);
+            return;
+        }
+        let (requests, tray) = async_channel::unbounded();
+        if let Some(Card {
+            state: State::Running { tracker, .. },
+            ..
+        }) = self.jobs.get_mut(&id)
+        {
+            *tracker = Some(Tracker::spawn(
+                xx_sys::session_bus,
+                jobview::DELAY,
+                requests,
+            ));
+        }
+        // Closes when the tracker thread ends with the job.
+        cx.spawn(async move |this, cx| {
+            while let Ok(request) = tray.recv().await {
+                if this
+                    .update(cx, |this, cx| this.tray_request(id, request, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            while let Ok(message) = rx.recv().await {
+                if this
+                    .update(cx, |this, cx| this.message(id, message, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn message(&mut self, id: usize, message: Message, cx: &mut Context<Self>) {
+        // A transfer that finished cleanly: its card offers Undo and goes away by itself.
+        let mut finished_cleanly = false;
+        let Some(card) = self.jobs.get_mut(&id) else {
+            return;
+        };
+        let conversion_done = matches!(card.operation, CardOperation::Convert)
+            && matches!(message, Message::Finished(_));
+        match message {
+            Message::Opened(path) => card.journal = Some(path),
+            Message::Converted(outputs) => {
+                if let State::Running { converted, .. } = &mut card.state {
+                    *converted = outputs;
+                }
+            }
+            Message::Merge(request) => {
+                card.merged += 1;
+                self.start_merge(request, cx);
+                return;
+            }
+            Message::Progress(progress) => {
+                let State::Running {
+                    status,
+                    progress: meter,
+                    ..
+                } = &mut card.state
+                else {
+                    return;
+                };
+                *status = match progress {
+                    JobProgress::Queued => "Waiting for filesystem".into(),
+                    JobProgress::Planning { entries, bytes } => {
+                        format!("Preparing · {entries} entries · {}", format_size(bytes))
+                    }
+                    JobProgress::Started {
+                        items,
+                        bytes,
+                        resolved,
+                    } => {
+                        meter.items = items;
+                        meter.planned_bytes = bytes;
+                        meter.resolved = resolved;
+                        "Starting transfer".into()
+                    }
+                    JobProgress::Copying { index, bytes } => {
+                        let label = format!("Transferring item {} of {}", index + 1, meter.items);
+                        if meter.planned_bytes > 0 {
+                            format!("{label} · {}", meter.copying(bytes, Instant::now()))
+                        } else {
+                            label
+                        }
+                    }
+                    JobProgress::Ready { .. } => "Publishing staged copy".into(),
+                    JobProgress::Published { .. } => "Copy published".into(),
+                    JobProgress::SourceQuarantined { .. } => "Verifying move".into(),
+                    JobProgress::SourcePurgeStarted { .. } => "Finishing move".into(),
+                    JobProgress::FinishedItem {
+                        bytes, resolved, ..
+                    } => {
+                        meter.finished(bytes, resolved);
+                        format!("{} of {} items finished", meter.resolved, meter.items)
+                    }
+                };
+            }
+            Message::ArchiveProgress(event) => {
+                let State::Running {
+                    status, progress, ..
+                } = &mut card.state
+                else {
+                    return;
+                };
+                *status = match event {
+                    archive::Progress::Waiting => "Waiting for filesystem".into(),
+                    archive::Progress::Opened {
+                        format, filters, ..
+                    } => {
+                        let mut f = format;
+                        for filter in filters {
+                            f.push_str(" + ");
+                            f.push_str(&filter);
+                        }
+                        format!("Reading {f}")
+                    }
+                    archive::Progress::Reading {
+                        packed,
+                        packed_total,
+                        unpacked,
+                    } => {
+                        progress.planned_bytes = packed_total;
+                        format!(
+                            "Extracting · {} written · {}",
+                            format_size(unpacked),
+                            progress.copying(packed, Instant::now())
+                        )
+                    }
+                    // Per-member lines and notes are for the Extract dialog's console.
+                    archive::Progress::Member { .. }
+                    | archive::Progress::Note(_)
+                    | archive::Progress::NeedsPassword { .. } => return,
+                    archive::Progress::Published { name } => {
+                        format!("Published as {}", name.to_string_lossy())
+                    }
+                    archive::Progress::Planning { items, bytes } => {
+                        format!(
+                            "Preparing archive job · {items} entries · {}",
+                            format_size(bytes)
+                        )
+                    }
+                    archive::Progress::Transferring { done, total } => {
+                        progress.planned_bytes = total;
+                        format!(
+                            "Processing archive · {}",
+                            progress.copying(done, Instant::now())
+                        )
+                    }
+                    archive::Progress::Publishing => "Publishing archive output".into(),
+                };
+            }
+            Message::ConvertProgress(event) => {
+                let State::Running {
+                    status, progress, ..
+                } = &mut card.state
+                else {
+                    return;
+                };
+                *status = match event {
+                    xx_convert::Progress::Waiting => "Waiting for conversion slot".into(),
+                    xx_convert::Progress::Started { total } => {
+                        progress.items = total;
+                        "Preparing conversion".into()
+                    }
+                    xx_convert::Progress::Encoding {
+                        source,
+                        done,
+                        total,
+                        elapsed_ms,
+                        duration_ms,
+                        fps,
+                        eta,
+                        pass,
+                    } => {
+                        progress.convert_fraction = duration_ms
+                            .filter(|&n| n > 0)
+                            .map(|duration| (elapsed_ms as f32 / duration as f32).min(0.99));
+                        let mut status = format!(
+                            "Converting {} · {} of {total}",
+                            source.file_name().unwrap_or_default().to_string_lossy(),
+                            done + 1
+                        );
+                        if let Some(pass) = pass.number() {
+                            status.push_str(if pass == 1 {
+                                " · Analyzing pass 1 of 2"
+                            } else {
+                                " · Encoding pass 2 of 2"
+                            });
+                        }
+                        if let Some(fps) = fps {
+                            status.push_str(&format!(" · {fps:.1} fps"));
+                        }
+                        conversion_eta(&mut status, eta);
+                        status
+                    }
+                    xx_convert::Progress::Images {
+                        source,
+                        active,
+                        done,
+                        total,
+                        images_per_second,
+                        eta,
+                    } => {
+                        progress.resolved = done;
+                        let mut status = format!("{done} of {total} processed");
+                        if let Some(source) = source {
+                            status.push_str(&format!(
+                                " · Converting {}",
+                                source.file_name().unwrap_or_default().to_string_lossy()
+                            ));
+                        }
+                        if active > 1 {
+                            status.push_str(&format!(" +{}", active - 1));
+                        }
+                        if let Some(rate) = images_per_second {
+                            status.push_str(&format!(" · {rate:.1} images/s"));
+                        }
+                        conversion_eta(&mut status, eta);
+                        status
+                    }
+                    xx_convert::Progress::Resolved { done, total } => {
+                        progress.convert_fraction = None;
+                        progress.resolved = done;
+                        format!("{done} of {total} processed")
+                    }
+                };
+            }
+            Message::Finished(result) => {
+                let (tracker, cancelled, outputs) = match &mut card.state {
+                    State::Running {
+                        tracker,
+                        control,
+                        converted,
+                        ..
+                    } => (
+                        tracker.take(),
+                        control.is_cancelled(),
+                        std::mem::take(converted),
+                    ),
+                    _ => (None, false, Vec::new()),
+                };
+                let failed = match &result {
+                    Ok(Some(report)) => !report.errors.is_empty(),
+                    Ok(None) => false,
+                    Err(_) => true,
+                };
+                finished_cleanly = matches!(
+                    card.operation,
+                    CardOperation::Transfer(_) | CardOperation::Convert
+                ) && card.journal.is_some()
+                    && !cancelled
+                    && matches!(&result, Ok(Some(r)) if r.errors.is_empty() && r.completed > 0);
+                if matches!(card.operation, CardOperation::Rename)
+                    && let Ok(Some(report)) = &result
+                    && report.errors.is_empty()
+                    && report.skipped == 0
+                {
+                    if let Some(tracker) = tracker {
+                        tracker.report(Report::Finished {
+                            outcome: Outcome::Done,
+                            notice: None,
+                        });
+                    }
+                    self.jobs.remove(&id);
+                    cx.notify();
+                    return;
+                }
+                if card.dialog && matches!(result, Ok(None)) {
+                    if let Some(tracker) = tracker {
+                        tracker.report(Report::Finished {
+                            outcome: Outcome::Cancelled,
+                            notice: None,
+                        });
+                    }
+                    self.jobs.remove(&id);
+                    cx.notify();
+                    return;
+                }
+                card.state = match result {
+                    Ok(None) => State::Complete("Partial files discarded".into()),
+                    Ok(Some(_)) if matches!(card.operation, CardOperation::Archive(_)) => {
+                        let CardOperation::Archive(action) = card.operation else {
+                            unreachable!()
+                        };
+                        State::Complete(format!("{action} · {}", card.destination.display()))
+                    }
+                    Ok(Some(report)) if report.errors.is_empty() => {
+                        let count = report.completed;
+                        let merged = card.merged.min(report.skipped);
+                        let skipped = report.skipped - merged;
+                        let mut text = if count == 0 && merged > 0 {
+                            String::new()
+                        } else {
+                            format!(
+                                "{} {count} {}",
+                                match card.operation {
+                                    CardOperation::Transfer(transfer) => transfer.completed(),
+                                    CardOperation::Attributes => "Changed",
+                                    CardOperation::Rename => "Renamed",
+                                    CardOperation::Convert => "Converted",
+                                    CardOperation::Archive(_) => unreachable!(),
+                                },
+                                if count == 1 { "item" } else { "items" },
+                            )
+                        };
+                        if merged > 0 {
+                            if !text.is_empty() {
+                                text.push_str(" · ");
+                            }
+                            text.push_str(&format!(
+                                "Merging {merged} {}",
+                                if merged == 1 { "folder" } else { "folders" }
+                            ));
+                        }
+                        if skipped > 0 {
+                            text.push_str(&format!(" · {skipped} skipped"));
+                        }
+                        // A share without permission bits (GVfs SMB): the data copied.
+                        if report.permissions_dropped {
+                            text.push_str(" · permissions not kept");
+                        }
+                        // GVfs shares can't flush: the server has it, maybe only in memory.
+                        if report.cached_writes {
+                            text.push_str(" · the share can't confirm it's on disk");
+                        }
+                        State::Complete(text)
+                    }
+                    Ok(Some(report)) => State::Recoverable {
+                        status: format!(
+                            "{} finished · {} need attention",
+                            report.completed,
+                            report.errors.len()
+                        ),
+                        errors: report.errors,
+                    },
+                    Err(error) => {
+                        let status = format!("{error:#}");
+                        if card.journal.is_some() {
+                            State::Recoverable {
+                                status,
+                                errors: Vec::new(),
+                            }
+                        } else {
+                            State::Complete(status)
+                        }
+                    }
+                };
+                let outcome = match &card.state {
+                    _ if cancelled => Outcome::Cancelled,
+                    State::Recoverable { status, .. } => Outcome::Failed(status.clone()),
+                    State::Complete(status) if failed => Outcome::Failed(status.clone()),
+                    _ => Outcome::Done,
+                };
+                let is_conversion = matches!(card.operation, CardOperation::Convert);
+                if is_conversion && outcome != Outcome::Cancelled {
+                    let status = match &card.state {
+                        State::Complete(status) => status.as_str(),
+                        _ => "Conversion finished",
+                    };
+                    conversion_notice::finish(&outcome, status, &card.destination, outputs, cx);
+                }
+                if let Some(tracker) = tracker {
+                    // Conversion notices have actions, even when Plasma also has a progress view.
+                    // Other file operations keep the existing unfocused fallback.
+                    let notice = (!is_conversion
+                        && cx.active_window().is_none()
+                        && outcome != Outcome::Cancelled)
+                        .then(|| finished_notice(card, &outcome));
+                    tracker.report(Report::Finished { outcome, notice });
+                }
+            }
+        }
+        if finished_cleanly {
+            self.undoable = Some(id);
+            self.dismiss_later(id, cx);
+        }
+        cx.notify();
+        self.report(id);
+        if conversion_done {
+            self.conversion_finished(id, cx);
+        }
+    }
+
+    /// Remove a finished card after a while, unless it changed meanwhile (B17).
+    fn dismiss_later(&self, id: usize, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(FINISHED_CARD).await;
+            let _ = this.update(cx, |this, cx| {
+                if matches!(
+                    this.jobs.get(&id).map(|c| &c.state),
+                    Some(State::Complete(_))
+                ) {
+                    this.jobs.remove(&id);
+                    if this.undoable == Some(id) {
+                        this.undoable = None;
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The finished card's Undo: undo that job, only if nothing newer was done since.
+    fn undo_card(&mut self, id: usize, cx: &mut Context<Self>) {
+        let Some(journal) = self.jobs.get(&id).and_then(|c| c.journal.clone()) else {
+            return;
+        };
+        self.undoable = None;
+        if let Some(card) = self.jobs.get_mut(&id) {
+            card.state = State::Complete("Undoing…".into());
+        }
+        cx.notify();
+        let task = cx.background_spawn(async move {
+            let history = xx_ops::UndoHistory::new(job_directory());
+            let trash = xx_ops::Trash::new(&xx_desktop::xdg::data_home());
+            history.undo_if_latest(&trash, &journal)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let text = crate::shell::undo_notice(&result);
+                if let Some(card) = this.jobs.get_mut(&id) {
+                    card.state = State::Complete(text);
+                }
+                crate::shell::trash_changed(cx);
+                this.dismiss_later(id, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Send the job's state to its tray entry.
+    fn report(&self, id: usize) {
+        if let Some(card) = self.jobs.get(&id)
+            && let State::Running {
+                tracker: Some(tracker),
+                ..
+            } = &card.state
+            && let Some(state) = job_state(card)
+        {
+            tracker.report(Report::Progress(state));
+        }
+    }
+
+    fn set_paused(&mut self, id: usize, pause: bool, cx: &mut Context<Self>) {
+        if let Some(Card {
+            state:
+                State::Running {
+                    control,
+                    paused,
+                    progress,
+                    ..
+                },
+            ..
+        }) = self.jobs.get_mut(&id)
+            && *paused != pause
+        {
+            if pause {
+                control.pause();
+            } else {
+                control.resume();
+            }
+            progress.samples.clear();
+            progress.speed = None;
+            *paused = pause;
+            self.report(id);
+            cx.notify();
+        }
+    }
+
+    /// Pause, resume or cancel from the job's entry in Plasma's tray.
+    fn tray_request(&mut self, id: usize, request: Request, cx: &mut Context<Self>) {
+        match request {
+            Request::Cancel => {
+                if let Some(Card {
+                    state: State::Running { control, .. },
+                    ..
+                }) = self.jobs.get(&id)
+                {
+                    control.cancel();
+                }
+            }
+            Request::Suspend => self.set_paused(id, true, cx),
+            Request::Resume => self.set_paused(id, false, cx),
+        }
+    }
+}
+
+fn short_duration(duration: Duration) -> String {
+    let seconds = duration
+        .as_secs()
+        .saturating_add(u64::from(duration.subsec_nanos() > 0));
+    if seconds >= 60 {
+        format!("{}m {}s", seconds / 60, seconds % 60)
+    } else {
+        format!("{seconds}s")
+    }
+}
+
+fn conversion_eta(status: &mut String, eta: Option<Duration>) {
+    if let Some(eta) = eta.filter(|eta| !eta.is_zero()) {
+        status.push_str(&format!(" · {} left", short_duration(eta)));
+    }
+}
+
+/// What the tray shows while a job runs ("Copying", its status, progress and speed).
+fn job_state(card: &Card) -> Option<JobState> {
+    let State::Running {
+        paused,
+        status,
+        progress,
+        ..
+    } = &card.state
+    else {
+        return None;
+    };
+    Some(JobState {
+        title: card.operation.running().into(),
+        info: if *paused {
+            "Paused".into()
+        } else {
+            status.clone()
+        },
+        destination: Some(card.destination.clone()),
+        percent: progress.fraction().map(|f| (f * 100.).round() as u32),
+        bytes: progress.bytes(),
+        items: (progress.items > 0).then_some((progress.resolved as u64, progress.items as u64)),
+        speed: progress.speed.filter(|_| !paused),
+        suspended: *paused,
+    })
+}
+
+fn finished_notice(card: &Card, outcome: &Outcome) -> Notice {
+    let place = card.destination.display().to_string();
+    match (outcome, &card.state) {
+        (Outcome::Failed(status), _) => Notice::new(
+            format!("{} needs attention", card.operation.running()),
+            status.clone(),
+        )
+        .icon("dialog-warning"),
+        (_, State::Complete(text)) if !text.is_empty() => Notice::new(text.clone(), place),
+        _ => Notice::new("File operation finished", place),
+    }
+}
+
+impl CardOperation {
+    /// The tray's title for a running job.
+    fn running(self) -> &'static str {
+        match self {
+            Self::Transfer(Transfer::Copy) => "Copying",
+            Self::Transfer(Transfer::Move) => "Moving",
+            Self::Transfer(Transfer::Link) => "Creating links",
+            // Archive cards keep the action's completion label.
+            Self::Archive("Created archive") => "Creating archive",
+            Self::Archive(_) => "Extracting archive",
+            Self::Convert => "Converting",
+            Self::Attributes => "Changing permissions",
+            Self::Rename => "Renaming",
+        }
+    }
+}
+
+fn running(control: JobControl) -> State {
+    State::Running {
+        control,
+        paused: false,
+        status: "Preparing…".into(),
+        progress: TransferProgress::default(),
+        tracker: None,
+        converted: Vec::new(),
+    }
+}
+
+struct ArchiveRun<'a> {
+    options: &'a archive::ReadOptions,
+    events: Option<&'a async_channel::Sender<archive::Progress>>,
+    log: Option<&'a std::path::Path>,
+    /// The archive to move to the Trash after a successful extraction.
+    trash_after: Option<PathBuf>,
+}
+
+fn run_archive(
+    mut job: ArchiveJob,
+    discard: bool,
+    control: &JobControl,
+    tx: &async_channel::Sender<Message>,
+    extra: ArchiveRun,
+) -> anyhow::Result<Option<JobOutcome>> {
+    let _ = tx.try_send(Message::Opened(job.path().to_owned()));
+    let completed = if discard {
+        job.discard()?
+    } else {
+        let mut last = None::<Instant>;
+        let mut log = crate::extract::LogWriter::open(extra.log);
+        let result = job.run_with(extra.options, control, |event| {
+            control.check()?;
+            log.write(&event);
+            if let Some(events) = extra.events {
+                let _ = events.send_blocking(event.clone());
+            }
+            let now = Instant::now();
+            if matches!(event, archive::Progress::Publishing)
+                || last.is_none_or(|last| now.duration_since(last) >= Duration::from_millis(75))
+            {
+                let _ = tx.try_send(Message::ArchiveProgress(event));
+                last = Some(now);
+            }
+            Ok(())
+        });
+        if let Err(e) = result {
+            if control.is_cancelled() && extra.events.is_some() {
+                // Cancel in the Extract dialog: nothing is kept, and nothing is left to resume
+                // (plan-extract §4.1).
+                let _ = job.discard();
+                let note = archive::Progress::Note("cancelled; nothing was published".into());
+                log.write(&note);
+                if let Some(events) = extra.events {
+                    let _ = events.send_blocking(note);
+                }
+                return Ok(None);
+            }
+            if let Some(events) = extra.events
+                && let Some(ask) = archive::Progress::for_password(&e)
+            {
+                // The dialog asks for the password and starts a new job: this one is done.
+                let _ = job.discard();
+                let note = archive::Progress::Note(format!("error: {e:#}"));
+                log.write(&note);
+                let _ = events.send_blocking(ask);
+                let _ = events.send_blocking(note);
+                return Ok(None);
+            }
+            let note = archive::Progress::Note(format!("error: {e:#}"));
+            log.write(&note);
+            if let Some(events) = extra.events {
+                let _ = events.send_blocking(note);
+            }
+            return Err(e);
+        }
+        if let Some(source) = extra.trash_after {
+            let trash = xx_ops::Trash::new(&xx_desktop::xdg::data_home());
+            let history = xx_ops::UndoHistory::new(job_directory());
+            let (_, errors) = history.trash(&trash, &[source]);
+            if let Some(events) = extra.events {
+                let note = match errors.first() {
+                    None => "Moved the archive to the Trash".to_owned(),
+                    Some(e) => format!("warning: the archive wasn't moved to the Trash: {e:#}"),
+                };
+                let _ = events.send_blocking(archive::Progress::Note(note));
+            }
+        }
+        true
+    };
+    Ok(completed.then(|| JobOutcome {
+        completed: 1,
+        ..JobOutcome::default()
+    }))
+}
+
+fn run(
+    work: Work,
+    root: &std::path::Path,
+    control: &JobControl,
+    tx: &async_channel::Sender<Message>,
+) -> anyhow::Result<Option<JobOutcome>> {
+    let mut last = None::<Instant>;
+    let mut report = |event: JobProgress| {
+        control.check()?;
+        let now = Instant::now();
+        let force = matches!(
+            event,
+            JobProgress::Started { .. } | JobProgress::FinishedItem { .. }
+        );
+        if force || last.is_none_or(|last| now.duration_since(last) >= Duration::from_millis(75)) {
+            let _ = tx.try_send(Message::Progress(event));
+            last = Some(now);
+        }
+        Ok(())
+    };
+    let (mut job, resolution, cleanup) = match work {
+        Work::Convert { request, claim } => {
+            // Commit the handoff before any encode, destination change or Undo
+            // journal. Cancellation during startup also retires the row.
+            if let Some((store, id)) = claim {
+                store.claim(id)?;
+            }
+            control.check()?;
+            let xx_convert::ConversionRequest { job, paths } = request;
+            let trash_originals =
+                matches!(&job, xx_convert::Job::Image(image) if image.trash_originals);
+            let needs_undo =
+                trash_originals || job.output().existing == xx_convert::Existing::Overwrite;
+            let mut undo = needs_undo
+                .then(|| {
+                    xx_ops::UndoHistory::new(root)
+                        .begin_conversion(xx_ops::Trash::new(&xx_desktop::xdg::data_home()))
+                })
+                .transpose()?;
+            let snapshots = if trash_originals {
+                paths
+                    .iter()
+                    .map(|path| {
+                        xx_core::shares::refuse_writes(path)?;
+                        xx_ops::TrashSnapshot::file(path)
+                    })
+                    .collect::<anyhow::Result<Vec<_>>>()?
+            } else {
+                Vec::new()
+            };
+            let video = matches!(&job, xx_convert::Job::Video(_));
+            let mut awake = None;
+            let progress = |event| {
+                if video
+                    && awake.is_none()
+                    && matches!(event, xx_convert::Progress::Encoding { .. })
+                {
+                    awake = Some(conversion_sleep::VideoSleep::watch(control.clone()));
+                }
+                let _ = tx.try_send(Message::ConvertProgress(event));
+            };
+            let tools = xx_convert::Tools::cached();
+            let result = match &mut undo {
+                Some(undo) => {
+                    xx_convert::execute_with_undo(tools, &job, &paths, control, undo, progress)
+                }
+                None => xx_convert::execute(tools, &job, &paths, control, progress),
+            };
+            drop(awake);
+            return match result {
+                Ok(result) => {
+                    if trash_originals && result.outputs.len() == paths.len() {
+                        control.check()?;
+                        undo.as_mut()
+                            .expect("checked Undo context")
+                            .trash_originals(&snapshots)
+                            .map_err(|err| err.context("Outputs were saved"))?;
+                    }
+                    let journal = undo
+                        .as_ref()
+                        .and_then(xx_ops::ConversionUndo::journal)
+                        .map(Path::to_owned);
+                    drop(undo);
+                    if let Some(journal) = journal {
+                        let _ = tx.try_send(Message::Opened(journal));
+                    }
+                    let completed = result.outputs.len();
+                    let _ = tx.try_send(Message::Converted(result.outputs));
+                    Ok(Some(JobOutcome {
+                        completed,
+                        skipped: result.skipped,
+                        ..JobOutcome::default()
+                    }))
+                }
+                Err(_) if control.is_cancelled() => Err(anyhow::anyhow!(
+                    "Conversion cancelled · completed outputs kept"
+                )),
+                Err(err) => Err(err),
+            };
+        }
+        Work::New {
+            paths,
+            destination,
+            operation,
+            duplicate,
+            cleanup,
+        } => (
+            Job::create(root, &paths, &destination, operation, &mut report)?,
+            if duplicate {
+                Resolution::Duplicate
+            } else {
+                Resolution::Retry
+            },
+            cleanup,
+        ),
+        Work::Rename {
+            directory,
+            mappings,
+        } => (
+            Job::rename(root, &directory, &mappings, &mut report)?,
+            Resolution::Retry,
+            None,
+        ),
+        Work::Existing {
+            journal,
+            resolution,
+            cleanup,
+        } => (Job::open(&journal)?, resolution, cleanup),
+        Work::Archive {
+            action,
+            output,
+            options,
+            trash_after,
+            events,
+            log,
+        } => {
+            let trash_after = match (&action, trash_after) {
+                (ArchiveAction::Extract { source, .. }, true) => Some(source.clone()),
+                _ => None,
+            };
+            return run_archive(
+                ArchiveJob::create(root, &action, &output)?,
+                false,
+                control,
+                tx,
+                ArchiveRun {
+                    options: &options,
+                    events: events.as_ref(),
+                    log: log.as_deref(),
+                    trash_after,
+                },
+            );
+        }
+        Work::ExistingArchive { journal, discard } => {
+            return run_archive(
+                ArchiveJob::open(&journal)?,
+                discard,
+                control,
+                tx,
+                ArchiveRun {
+                    options: &archive::ReadOptions::default(),
+                    events: None,
+                    log: None,
+                    trash_after: None,
+                },
+            );
+        }
+        Work::Attributes {
+            root: folder,
+            expected,
+            edit,
+        } => {
+            let job = xx_ops::AttributeJob::create(root, &folder, expected, edit)?;
+            return run_attributes(job, Resolution::Retry, false, control, tx);
+        }
+        Work::ExistingAttributes {
+            journal,
+            resolution,
+        } => {
+            return run_attributes(
+                xx_ops::AttributeJob::open(&journal)?,
+                resolution,
+                true,
+                control,
+                tx,
+            );
+        }
+    };
+    let mut merges = Vec::new();
+    let _ = tx.try_send(Message::Opened(job.path().to_owned()));
+    match resolution {
+        Resolution::Retry => {}
+        Resolution::Duplicate => {
+            for index in 0..job.item_count() {
+                job.keep_both(index)?;
+            }
+        }
+        Resolution::Conflicts(choices) => {
+            for choice in choices {
+                match choice {
+                    ConflictChoice::KeepBoth(index) => {
+                        job.keep_both(index)?;
+                    }
+                    ConflictChoice::Skip(index) => job.skip(index)?,
+                    ConflictChoice::Overwrite(permit) => job.overwrite(permit)?,
+                    ConflictChoice::Merge(index) => merges.push(job.merge(index)?),
+                }
+            }
+        }
+        Resolution::Discard => {
+            job.discard()?;
+            return Ok(None);
+        }
+    }
+    report(JobProgress::Queued)?;
+    let outcome = job.run(report)?;
+    for request in merges {
+        let _ = tx.try_send(Message::Merge(request));
+    }
+    if outcome.errors.is_empty()
+        && let Some(folder) = cleanup
+    {
+        // Only succeeds if the merged move really left the incoming folder empty.
+        let _ = std::fs::remove_dir(folder);
+    }
+    Ok(Some(outcome))
+}
+
+/// Whether a job error is about permissions (the card then offers Why?, the doctor).
+fn refused(error: &JobError) -> bool {
+    error
+        .error
+        .chain()
+        .filter_map(|cause| cause.downcast_ref::<std::io::Error>())
+        .any(xx_core::access::is_permission_error)
+}
+
+/// What the doctor checks for a failed item, most likely cause first: writing where it goes,
+/// then removing it from where it was (a move), then reading it.
+fn doctor_checks(
+    operation: CardOperation,
+    error: &JobError,
+) -> Vec<(PathBuf, xx_core::access::Need)> {
+    use xx_core::access::Need;
+    let mut checks = Vec::new();
+    if let Some(parent) = error.destination.parent() {
+        checks.push((parent.to_path_buf(), Need::Create));
+    }
+    if matches!(
+        operation,
+        CardOperation::Transfer(Transfer::Move) | CardOperation::Rename
+    ) {
+        checks.push((error.source.clone(), Need::Remove));
+    }
+    checks.push((error.source.clone(), Need::Read));
+    checks
+}
+
+/// The I/O error kind behind a job error, for "Skip all like this".
+fn error_kind(error: &JobError) -> Option<std::io::ErrorKind> {
+    error
+        .error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<std::io::Error>())
+        .map(std::io::Error::kind)
+}
+
+/// Run a journaled attribute job. On a resume, Retry re-reads every failed entry (the user
+/// chose to go ahead), Skip leaves one as it is, Discard stops with what's done.
+fn run_attributes(
+    mut job: xx_ops::AttributeJob,
+    resolution: Resolution,
+    resumed: bool,
+    control: &JobControl,
+    tx: &async_channel::Sender<Message>,
+) -> anyhow::Result<Option<JobOutcome>> {
+    let _ = tx.try_send(Message::Opened(job.path().to_owned()));
+    match resolution {
+        Resolution::Retry if resumed => {
+            for index in job.failed_indexes() {
+                job.retry(index)?;
+            }
+        }
+        Resolution::Retry | Resolution::Duplicate => {}
+        Resolution::Conflicts(choices) => {
+            for choice in choices {
+                if let ConflictChoice::Skip(index) = choice {
+                    job.skip(index)?;
+                }
+            }
+        }
+        Resolution::Discard => {
+            job.discard()?;
+            return Ok(None);
+        }
+    }
+    let items = job.item_count();
+    let _ = tx.try_send(Message::Progress(JobProgress::Started {
+        items,
+        bytes: 0,
+        resolved: 0,
+    }));
+    let mut last = Instant::now();
+    let outcome = job.run(|done, _| {
+        control.check()?;
+        if last.elapsed() >= Duration::from_millis(75) {
+            last = Instant::now();
+            let _ = tx.try_send(Message::Progress(JobProgress::FinishedItem {
+                index: done,
+                bytes: 0,
+                resolved: done,
+            }));
+        }
+        Ok(())
+    })?;
+    Ok(Some(JobOutcome {
+        completed: outcome.updated,
+        skipped: outcome.skipped,
+        errors: outcome
+            .failed
+            .into_iter()
+            .map(|f| JobError {
+                index: f.index,
+                source: f.path.clone(),
+                destination: f.path,
+                conflict: false,
+                conflict_details: None,
+                error: anyhow::anyhow!(f.error),
+            })
+            .collect(),
+        ..JobOutcome::default()
+    }))
+}
+
+fn button(
+    id: usize,
+    label: &str,
+    action: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> Button {
+    Button::new(label)
+        .id(id)
+        .size(Size::Small)
+        .variant(Variant::Outline)
+        .on_click(action)
+}
+
+fn conflict_entry(
+    label: &str,
+    path: &std::path::Path,
+    details: Option<EntryDetails>,
+    muted: gpui::Hsla,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .child(div().text_color(muted).child(label.to_owned()))
+        // The name first (it's what differs between conflicts), then where it lives.
+        .child(
+            div()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .child(
+                    path.file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path.to_string_lossy().into_owned()),
+                ),
+        )
+        .child(
+            div()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .text_color(muted)
+                .text_size(px(12.))
+                .child(format!(
+                    "in {}",
+                    path.parent()
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                )),
+        )
+        .when_some(details, |d, details| {
+            d.child(div().text_color(muted).text_size(px(12.)).child(format!(
+                "{} · Modified {}",
+                details.size.map_or_else(|| "Folder".into(), format_size),
+                format_modified(details.modified),
+            )))
+        })
+}
+
+impl Render for Operations {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        div()
+            .id("file-operations")
+            .max_h(px(244.))
+            .overflow_y_scroll()
+            .flex_none()
+            .child(self.conversion_recovery_view(cx))
+            .children(
+                self.jobs
+                    .iter()
+                    .map(|(&id, card)| {
+                        let (status, controls) = match &card.state {
+                            State::ConversionQueued => {
+                                let (status, can_cancel) = self.waiting_conversion_status(id);
+                                (
+                                    status,
+                                    div().child(
+                                        Button::new("Cancel queued")
+                                            .id(0)
+                                            .size(Size::Small)
+                                            .variant(Variant::Outline)
+                                            .disabled(!can_cancel)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.cancel_waiting_conversion(id, cx)
+                                            })),
+                                    ),
+                                )
+                            }
+                            State::Running {
+                                control,
+                                paused,
+                                status,
+                                progress,
+                                ..
+                            } => {
+                                let control = control.clone();
+                                let fraction = progress.fraction();
+                                let progress = Progress::new(
+                                    "Transfer progress",
+                                    fraction.unwrap_or_default(),
+                                )
+                                .range(0., 1.);
+                                let is_paused = *paused;
+                                let controls = div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .child(div().w(px(94.)).child(if fraction.is_none() {
+                                        progress.indeterminate()
+                                    } else {
+                                        progress
+                                    }))
+                                    .child(button(
+                                        0,
+                                        if is_paused { "Continue" } else { "Pause" },
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.set_paused(id, !is_paused, cx)
+                                        }),
+                                    ))
+                                    .child(button(1, "Cancel", move |_, _, _| control.cancel()));
+                                (
+                                    if is_paused {
+                                        "Paused".to_owned()
+                                    } else {
+                                        status.clone()
+                                    },
+                                    controls,
+                                )
+                            }
+                            State::Recoverable { status, errors } => {
+                                let first = errors.first();
+                                let controls = div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .when(first.is_some_and(|err| err.conflict), |d| {
+                                        d.child(button(
+                                            2,
+                                            "Review conflict",
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.show_conflict(id, window, cx);
+                                            }),
+                                        ))
+                                    })
+                                    .when_some(first.filter(|err| !err.conflict), |d, err| {
+                                        let kind = error_kind(err);
+                                        let alike: Vec<usize> = errors
+                                            .iter()
+                                            .filter(|e| !e.conflict && error_kind(e) == kind)
+                                            .map(|e| e.index)
+                                            .collect();
+                                        d.when(alike.len() > 1, |d| {
+                                            let count = alike.len();
+                                            d.child(button(
+                                                7,
+                                                &format!("Skip all {count} like this"),
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.resume(
+                                                        id,
+                                                        Resolution::Conflicts(
+                                                            alike
+                                                                .iter()
+                                                                .copied()
+                                                                .map(ConflictChoice::Skip)
+                                                                .collect(),
+                                                        ),
+                                                        cx,
+                                                    );
+                                                }),
+                                            ))
+                                        })
+                                    })
+                                    .when_some(
+                                        first.filter(|err| {
+                                            !err.conflict
+                                                && refused(err)
+                                                && matches!(
+                                                    card.operation,
+                                                    CardOperation::Transfer(_)
+                                                        | CardOperation::Rename
+                                                )
+                                        }),
+                                        |d, err| {
+                                            let checks = doctor_checks(card.operation, err);
+                                            d.child(button(
+                                                8,
+                                                "Why?",
+                                                cx.listener(move |_, _, window, cx| {
+                                                    let entity = cx.weak_entity();
+                                                    let retry = std::rc::Rc::new(
+                                                        move |_: &mut Window, cx: &mut App| {
+                                                            let _ =
+                                                                entity.update(cx, |this, cx| {
+                                                                    this.resume(
+                                                                        id,
+                                                                        Resolution::Retry,
+                                                                        cx,
+                                                                    )
+                                                                });
+                                                        },
+                                                    );
+                                                    crate::doctor::diagnose_and_open(
+                                                        checks.clone(),
+                                                        Vec::new(),
+                                                        retry,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                }),
+                                            ))
+                                        },
+                                    )
+                                    .when_some(first.filter(|err| !err.conflict), |d, err| {
+                                        let index = err.index;
+                                        d.child(button(
+                                            3,
+                                            "Skip",
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.resume(
+                                                    id,
+                                                    Resolution::Conflicts(vec![
+                                                        ConflictChoice::Skip(index),
+                                                    ]),
+                                                    cx,
+                                                );
+                                            }),
+                                        ))
+                                    })
+                                    .child(button(
+                                        4,
+                                        if errors.is_empty() { "Resume" } else { "Retry" },
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.resume(id, Resolution::Retry, cx);
+                                        }),
+                                    ))
+                                    .child(button(
+                                        5,
+                                        "Discard partial files",
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.resume(id, Resolution::Discard, cx);
+                                        }),
+                                    ));
+                                let status = first.map_or_else(
+                                    || status.clone(),
+                                    |err| {
+                                        format!(
+                                            "{status} · {} · {:#}",
+                                            err.destination.display(),
+                                            err.error
+                                        )
+                                    },
+                                );
+                                (status, controls)
+                            }
+                            State::Complete(status) => (
+                                status.clone(),
+                                div()
+                                    .flex()
+                                    .gap(px(8.))
+                                    .when(self.undoable == Some(id), |d| {
+                                        d.child(button(
+                                            7,
+                                            "Undo",
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.undo_card(id, cx)
+                                            }),
+                                        ))
+                                    })
+                                    .child(button(
+                                        6,
+                                        "Dismiss",
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.jobs.remove(&id);
+                                            if this.undoable == Some(id) {
+                                                this.undoable = None;
+                                            }
+                                            cx.notify();
+                                        }),
+                                    )),
+                            ),
+                        };
+                        div()
+                            .id(("operation", id))
+                            .role(Role::Status)
+                            .aria_label(format!("{} · {}", card.destination.display(), status))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .px(px(12.))
+                            .py(px(4.))
+                            .bg(p.surface)
+                            .border_t_1()
+                            .border_color(p.border)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(12.))
+                                    .text_color(p.text_muted)
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .child(status),
+                            )
+                            .child(controls.flex_none())
+                    })
+                    .collect::<Vec<_>>(),
+            )
+    }
+}

@@ -1,0 +1,156 @@
+diff --git a/src/linux/wayland/client.rs b/src/linux/wayland/client.rs
+index 469eb44..8488d7d 100644
+--- a/src/linux/wayland/client.rs
++++ b/src/linux/wayland/client.rs
+@@ -2692,43 +2692,69 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
+                     const ACTIONS: DndAction = DndAction::Copy;
+                     data_offer.set_actions(ACTIONS, ACTIONS);
+ 
+-                    let pipe = Pipe::new().unwrap();
+-                    data_offer.receive(FILE_LIST_MIME_TYPE.to_string(), unsafe {
+-                        BorrowedFd::borrow_raw(pipe.write.as_raw_fd())
+-                    });
+-                    let fd = pipe.read;
+-                    drop(pipe.write);
++                    // xxplorer patch: Ark offers no file list, only its D-Bus extract
++                    // service (see `ark_drag_marker`).
++                    let ark = state
++                        .data_offers
++                        .iter()
++                        .find(|offer| offer.inner.id() == data_offer.id())
++                        .is_some_and(|offer| {
++                            !offer.has_mime_type(FILE_LIST_MIME_TYPE)
++                                && offer.has_mime_type(ARK_SERVICE_MIME_TYPE)
++                                && offer.has_mime_type(ARK_PATH_MIME_TYPE)
++                        });
++                    let receive = |mime_type: &str| {
++                        let pipe = Pipe::new().unwrap();
++                        data_offer.receive(mime_type.to_string(), unsafe {
++                            BorrowedFd::borrow_raw(pipe.write.as_raw_fd())
++                        });
++                        let fd = pipe.read;
++                        drop(pipe.write);
++                        fd
++                    };
+ 
+-                    let read_task = state.common.background_executor.spawn(async {
+-                        let buffer = read_fd_with_timeout(fd, PIPE_READ_TIMEOUT)?;
+-                        let text = String::from_utf8(buffer)?;
+-                        anyhow::Ok(text)
+-                    });
++                    let read_task = if ark {
++                        let service = receive(ARK_SERVICE_MIME_TYPE);
++                        let object = receive(ARK_PATH_MIME_TYPE);
++                        state.common.background_executor.spawn(async move {
++                            let service = read_fd_with_timeout(service, PIPE_READ_TIMEOUT)?;
++                            let object = read_fd_with_timeout(object, PIPE_READ_TIMEOUT)?;
++                            let paths: SmallVec<[PathBuf; 2]> =
++                                ark_drag_marker(&service, &object).into_iter().collect();
++                            anyhow::Ok(paths)
++                        })
++                    } else {
++                        let fd = receive(FILE_LIST_MIME_TYPE);
++                        state.common.background_executor.spawn(async {
++                            let buffer = read_fd_with_timeout(fd, PIPE_READ_TIMEOUT)?;
++                            let text = String::from_utf8(buffer)?;
++                            let paths: SmallVec<[PathBuf; 2]> = text
++                                .lines()
++                                .filter_map(|path| Url::parse(path).log_err())
++                                .filter_map(|url| match url.to_file_path() {
++                                    Ok(url) => Some(url),
++                                    Err(()) => {
++                                        log::error!("Failed turn {url:?} into a file path");
++                                        None
++                                    }
++                                })
++                                .collect();
++                            anyhow::Ok(paths)
++                        })
++                    };
+ 
+                     let this = this.clone();
+                     state
+                         .common
+                         .foreground_executor
+                         .spawn(async move {
+-                            let file_list = match read_task.await {
+-                                Ok(list) => list,
++                            let paths = match read_task.await {
++                                Ok(paths) => paths,
+                                 Err(err) => {
+                                     log::error!("error reading drag and drop pipe: {err:?}");
+                                     return;
+                                 }
+                             };
+-
+-                            let paths: SmallVec<[_; 2]> = file_list
+-                                .lines()
+-                                .filter_map(|path| Url::parse(path).log_err())
+-                                .filter_map(|url| match url.to_file_path() {
+-                                    Ok(url) => Some(url),
+-                                    Err(()) => {
+-                                        log::error!("Failed turn {url:?} into a file path");
+-                                        None
+-                                    }
+-                                })
+-                                .collect();
+                             let position = Point::new(x.into(), y.into());
+ 
+                             // Prevent dropping text from other programs.
+@@ -2788,6 +2814,34 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
+     ]);
+ }
+ 
++// xxplorer patch: Ark's drag-out. Ark (KDE's archiver) offers no `text/uri-list`; it offers
++// the D-Bus name and object path of an `org.kde.ark.DndExtract` service, and the drop target
++// calls `extractSelectedFilesTo(folder)` on it, as KIO's DropJob does. GPUI has no payload
++// for that, so it is handed to the app as one `ExternalPaths` entry that can never be a real
++// path: NUL, "x-kde-ark-dndextract", NUL, the service, NUL, the object path. xxplorer reads it
++// back with `xx_sys::ark_dnd::from_paths`.
++const ARK_SERVICE_MIME_TYPE: &str = "application/x-kde-ark-dndextract-service";
++const ARK_PATH_MIME_TYPE: &str = "application/x-kde-ark-dndextract-path";
++const ARK_MARKER: &[u8] = b"\0x-kde-ark-dndextract\0";
++
++fn ark_drag_marker(service: &[u8], object: &[u8]) -> Option<PathBuf> {
++    use std::os::unix::ffi::OsStringExt as _;
++    let trim = |bytes: &[u8]| -> Vec<u8> {
++        let end = bytes
++            .iter()
++            .rposition(|b| !matches!(b, b'\0' | b'\n' | b'\r' | b' '))
++            .map_or(0, |i| i + 1);
++        bytes[..end].to_vec()
++    };
++    let (service, object) = (trim(service), trim(object));
++    if service.is_empty() || object.is_empty() || service.contains(&0) || object.contains(&0) {
++        log::error!("Ark offered an empty or malformed extract service");
++        return None;
++    }
++    let bytes = [ARK_MARKER, &service, b"\0", &object].concat();
++    Some(PathBuf::from(std::ffi::OsString::from_vec(bytes)))
++}
++
+ impl Dispatch<wl_data_offer::WlDataOffer, ()> for WaylandClientStatePtr {
+     fn event(
+         this: &mut Self,
+@@ -2802,7 +2856,7 @@ impl Dispatch<wl_data_offer::WlDataOffer, ()> for WaylandClientStatePtr {
+ 
+         if let wl_data_offer::Event::Offer { mime_type } = event {
+             // Drag and drop
+-            if mime_type == FILE_LIST_MIME_TYPE {
++            if mime_type == FILE_LIST_MIME_TYPE || mime_type == ARK_SERVICE_MIME_TYPE {
+                 let serial = state.serial_tracker.get(SerialKind::DataDevice);
+                 let mime_type = mime_type.clone();
+                 data_offer.accept(serial.as_raw(), Some(mime_type));
+diff --git a/src/linux/wayland/clipboard.rs b/src/linux/wayland/clipboard.rs
+index 57ecd93..1a79d51 100644
+--- a/src/linux/wayland/clipboard.rs
++++ b/src/linux/wayland/clipboard.rs
+@@ -75,7 +75,7 @@ impl<T: ReceiveData> DataOffer<T> {
+         self.mime_types.push(mime_type)
+     }
+ 
+-    fn has_mime_type(&self, mime_type: &str) -> bool {
++    pub(crate) fn has_mime_type(&self, mime_type: &str) -> bool {
+         self.mime_types.iter().any(|t| t == mime_type)
+     }
+ 

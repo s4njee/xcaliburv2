@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# plan-extract.md E5 (§9 settings) on a private headless labwc and private bus: Ctrl+Shift+,
+# opens Settings; the Archives tab lists the archive settings; choosing Console → "Warnings and
+# errors only" saves `console = "summary"` to config.toml; then Extract Here on a zip shows no
+# per-file lines in the console (the log file still has them).
+# Captures OUT_DIR/e5-*.png. Needs labwc, grim, magick, tesseract, bsdtar, wayland-scanner, cc,
+# qdbus6 and target/debug/{xxplorer,spike-set-scale}.
+#   scripts/e2e/extract-e5-settings.sh OUT_DIR
+set -euo pipefail
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+if [[ "${1:-}" == --nested ]]; then
+    out=$2
+    h="$W/home"
+    keys() { "$W/keyboard" "$@"; sleep 0.4; }
+    ptr() { "$W/pointer" 1280 800 "$@"; sleep 0.4; }
+    pass() { echo "PASS $1" >> "$W/report"; }
+    fail() {
+        echo "FAIL $1" >> "$W/report"
+        grim "$out/e5-failed.png" || :
+        cp "$W"/app*.log "$out/" 2>/dev/null
+        exit 1
+    }
+    locations() {
+        qdbus6 dev.xxplorer.Xxplorer /dev/xxplorer/Xxplorer dev.xxplorer.Xxplorer1.Locations \
+            2>/dev/null || :
+    }
+    items() { locations | head -1 | cut -f2; }
+    wait_for() { # COMMAND EXPECTED
+        for _ in {1..80}; do [[ "$($1)" == "$2" ]] && return; sleep 0.1; done
+        return 1
+    }
+    shot() {
+        grim "$out/$1.png"
+        # The negative too: OCR misses dark text on light buttons ("Show in Folder").
+        magick "$out/$1.png" -negate "$W/$1-neg.png"
+        for img in "$out/$1.png" "$W/$1-neg.png"; do
+            tesseract "$img" stdout --psm 11 tsv 2>/dev/null |
+                awk -F '\t' 'NR > 1 && $12 != "" { print $12 "\t" int($7 + $9 / 2) "\t" int($8 + $10 / 2) }'
+        done > "$W/$1.words"
+    }
+    # OCR sometimes adds punctuation ("Here|"); an empty result fails `read` (bash's read of
+    # an empty string would otherwise succeed and click nowhere).
+    at() {
+        local r
+        r=$(grep -m1 -E "^$2[|.,:;!]*"$'\t' "$W/$1.words" | cut -f2,3 | tr '\t' ' ')
+        [[ -n "$r" ]] && echo "$r"
+    }
+    "$root/target/debug/spike-set-scale" 1 1280 800 >/dev/null
+    "$root/target/debug/xxplorer" "$h" >"$W/app.log" 2>&1 &
+    app=$!
+    sleep 3
+    wait_for items 1 || fail "the archive is listed ($(items))"
+    keys ctrl-shift-comma
+    sleep 1
+    shot e5-settings
+    pos=$(at e5-settings Archives) || fail "Settings has an Archives tab"
+    read -r x y <<< "$pos"
+    ptr move "$x" "$y" click
+    sleep 0.8
+    shot e5-archives
+    for word in Double-click Console Damaged names; do
+        grep -q "^$word"$'\t' "$W/e5-archives.words" || fail "the Archives tab shows “$word”"
+    done
+    pass "Settings → Archives lists the archive settings"
+
+    # The Console select sits right of its label (OCR misses the select's own text).
+    pos=$(at e5-archives Console) || fail "the Console row"
+    read -r x y <<< "$pos"
+    ptr move "$((x + 260))" "$y" click
+    sleep 0.5
+    shot e5-console-open
+    pos=$(at e5-console-open Warnings) || fail "the Console select offers “Warnings and errors only”"
+    read -r x y <<< "$pos"
+    ptr move "$x" "$y" click
+    conf="$W/xdg/config/xxplorer/config.toml"
+    for _ in {1..30}; do grep -q 'console = "summary"' "$conf" 2>/dev/null && break; sleep 0.1; done
+    grep -q 'console = "summary"' "$conf" 2>/dev/null || fail "config.toml has console = \"summary\" ($(cat "$conf" 2>/dev/null))"
+    grep -q '^\[archives\]' "$conf" || fail "under [archives]"
+    pass "choosing “Warnings and errors only” saves [archives] console = \"summary\""
+    keys escape
+    sleep 0.5
+
+    ptr move 400 101 click
+    ptr move 400 101 right-click
+    sleep 0.5
+    shot e5-menu
+    pos=$(at e5-menu Here) || fail "the menu has Extract Here"
+    read -r x y <<< "$pos"
+    ptr move "$x" "$y" click
+    for _ in {1..80}; do [[ -f "$h/tree/a.txt" ]] && break; sleep 0.1; done
+    sleep 1
+    shot e5-summary
+    [[ -f "$h/tree/a.txt" ]] || fail "Extract Here made tree"
+    grep -q "^published" "$W/e5-summary.words" || fail "the console shows the phases"
+    ! grep -qE "^tree/(a|b)\.txt" "$W/e5-summary.words" || fail "no per-file lines in summary mode"
+    grep -q "tree/a.txt" "$W"/xdg/state/xxplorer/logs/extract-*.log || fail "the log file has every file"
+    pass "with console = summary the dialog shows phases only; the log has every file"
+
+    kill "$app"
+    grep -q panicked "$W/app.log" && fail "the app panicked"
+    echo 0 > "$W/result"
+    exit
+fi
+out=$(mkdir -p "$1" && cd "$1" && pwd)
+W=$(mktemp -d)
+trap 'rm -rf "$W"' EXIT
+h="$W/home"
+src="$W/src"
+mkdir -p "$h" "$src/tree" "$W/config" "$W/runtime" "$W/xdg/"{cache,state,data,config}
+chmod 700 "$W/runtime"
+printf a > "$src/tree/a.txt"
+printf b > "$src/tree/b.txt"
+(cd "$src" && bsdtar -cf "$h/t.zip" --format zip tree)
+reg="${CARGO_HOME:-$HOME/.cargo}/registry/src"
+build() { # NAME SOURCE PROTOCOL HEADER LIBS...
+    local name=$1 source=$2 xml header=$4
+    xml=$(find "$reg" -name "$3" -print -quit)
+    wayland-scanner client-header "$xml" "$W/$header.h"
+    wayland-scanner private-code "$xml" "$W/$header.c"
+    cc -I "$W" "$root/spikes/dnd/$source" "$W/$header.c" "${@:5}" -o "$W/$name"
+}
+build keyboard virtual-keyboard.c virtual-keyboard-unstable-v1.xml keyboard -lwayland-client -lxkbcommon
+build pointer virtual-pointer.c wlr-virtual-pointer-unstable-v1.xml pointer -lwayland-client
+cat > "$W/config/rc.xml" <<'XML'
+<?xml version="1.0"?>
+<labwc_config>
+  <windowRules>
+    <windowRule identifier="dev.xxplorer.Xxplorer"><action name="Maximize"/></windowRule>
+  </windowRules>
+</labwc_config>
+XML
+export XDG_RUNTIME_DIR="$W/runtime" XDG_CACHE_HOME="$W/xdg/cache" XDG_STATE_HOME="$W/xdg/state" \
+    XDG_DATA_HOME="$W/xdg/data" XDG_CONFIG_HOME="$W/xdg/config" HOME="$h" W \
+    WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER=pixman XDG_CURRENT_DESKTOP=labwc \
+    XXPLORER_THEME=shadcn-dark XXPLORER_SCALE=100
+unset WAYLAND_DISPLAY DISPLAY XXPLORER_FILEMANAGER1 XXPLORER_MULTI_INSTANCE
+printf -v startup '%q --nested %q' "$0" "$out"
+timeout 180s dbus-run-session --config-file="$root/scripts/e2e/session.conf" -- \
+    labwc -C "$W/config" -S "$startup" >"$W/labwc.log" 2>&1 || :
+cat "$W/report" 2>/dev/null || :
+[[ "$(cat "$W/result" 2>/dev/null)" == 0 ]] || { echo "FAIL (labwc log: $(tail -3 "$W/labwc.log"))" >&2; exit 1; }
+echo "PASS E5 archive settings (captures in $out)"

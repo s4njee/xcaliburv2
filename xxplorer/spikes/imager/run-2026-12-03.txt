@@ -1,0 +1,20 @@
+drive ok: /dev/sdq (/org/freedesktop/UDisks2/block_devices/sdq), device number 0x4100
+1. OpenDevice (rw, O_EXCL) — a polkit prompt may appear
+   opened in 2.81 s; fstat st_rdev 0x4100 = the block's DeviceNumber
+2. O_DIRECT, 4 MiB: reopened in 0.02 s
+    per-64MiB MiB/s as progress sees it: [31 61 25 9 9 9 8 9 9 9 9 9 8 9 9 9]
+   write 1024 MiB: progress reached 100 % at 99.0 s, really done at 99.0 s → 10.3 MiB/s
+   verify (O_DIRECT read-back, byte compare): ok in 10.2 s → 100.4 MiB/s
+2. O_DIRECT, 16 MiB: reopened in 0.02 s
+    per-64MiB MiB/s as progress sees it: [63 62 25 9 9 8 9 9 9 9 9 8 9 9 9 9]
+   write 1024 MiB: progress reached 100 % at 95.2 s, really done at 95.2 s → 10.8 MiB/s
+   verify (O_DIRECT read-back, byte compare): ok in 9.8 s → 104.3 MiB/s
+2. buffered, fdatasync every 64 MiB: reopened in 0.02 s
+    per-64MiB MiB/s as progress sees it: [63 35 38 9 8 9 9 9 9 9 8 9 9 9 9 9]
+   write 1024 MiB: progress reached 100 % at 97.1 s, really done at 97.1 s → 10.5 MiB/s
+   verify (O_DIRECT read-back, byte compare): ok in 9.8 s → 104.7 MiB/s
+2. buffered, no sync until the end: reopened in 0.02 s
+    per-64MiB MiB/s as progress sees it: [32 57 37 8 9 9 9 9 10 9 8 9 9 9 9 9]
+   write 1024 MiB: progress reached 100 % at 97.1 s, really done at 97.9 s → 10.5 MiB/s
+   verify (O_DIRECT read-back, byte compare): ok in 9.8 s → 104.9 MiB/s
+done; partition table rescanned

@@ -1,0 +1,15 @@
+[package]
+name = "xx-spike-nfs-server"
+description = "Share backlog N0: a userspace NFSv3 server for the loopback fixture (no root)."
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Not a workspace member: its dependencies stay out of the main lockfile.
+[workspace]
+
+[dependencies]
+nfsserve = { package = "nessie-nfsserve", version = "=0.4.4" }
+tokio = { version = "1", features = ["full"] }
+async-trait = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

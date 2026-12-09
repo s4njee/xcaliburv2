@@ -1,0 +1,24 @@
+[package]
+name = "xx-image"
+description = "The Disk Imager's engine (plan-imager.md): image detection, streaming decompression, checksums, target eligibility and the write and verify engine. Headless."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+bzip2.workspace = true
+flate2.workspace = true
+lzma-rust2.workspace = true
+zip.workspace = true
+zstd.workspace = true
+sha2.workspace = true
+crc32fast = "1"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

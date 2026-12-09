@@ -1,0 +1,472 @@
+<!doctype html>
+<meta charset="utf-8"><style data-dc-design-system-vars>@layer{:root{--bg-canvas:#0b0c0d;--bg-app:#101214;--bg-row-alt:#121417;--bg-panel:#0e1012;--bg-chrome:#15181b;--bg-elevated:#1a1e22;--bg-control:#1b1f23;--bg-control-active:#1f2429;--bg-control-selected:#3a3f45;--bg-track:#1e2226;--bg-track-dim:#191c20;--bg-sidebar:#16191c;--bg-toolbar:#131619;--border-strong:#33383e;--border-default:#26292e;--border-control:#2c3035;--border-subtle:#1c1f23;--border-row:#191c20;--border-row-dim:#17191c;--border-window:#2e3237;--text-primary:#e8eaed;--text-body:#d6d9dd;--text-secondary:#b6bbc1;--text-muted:#9aa0a7;--text-dim:#8b9199;--text-faint:#7c828a;--text-fainter:#6b7178;--text-ghost:#5d6369;--state-disabled:#4b5158;--accent:#f59e0b;--accent-tint:#f59e0b1a;--accent-text:#f8c777;--on-accent:#0b0c0d;--rate-up:#22d3ee;--rate-up-tint:#22d3ee1f;--rate-up-text:#8ae4ef;--progress-active:#2f9dff;--progress-complete:#3fb950;--status-error:#e0705a;--status-warn:#c9a86a;--label-apps:#a78bfa;--label-apps-text:#c4b5fd;--accent-ink:#f59e0b;--focus-ring:#f59e0b;--accent-tint-strong:#f59e0b21;--text-name:#e0e3e6;--text-native:#c3c8ce;--bg-row-zebra:#111315;--bg-control-trough:#1b1f23;--bg-popover:#1c1f23f7;--bg-toast:#282b30f2;--scrim:#00000059;--border-check:#3a3f45;--border-menu-sep:#2a2e33;--chart-grid:#1e2226;--knob:#f2f3f5;--status-error-text:#e9907d;--status-error-tint:#e0705a24;--status-warn-tint:#d9af6a1f;--label-apps-tint:#a78bfa24;--status-ok:#3fb950;--status-ok-text:#8fd89a;--status-ok-tint:#3fb9501a;--shadow-window:0 24px 60px rgba(0,0,0,0.5);--shadow-modal:0 24px 60px rgba(0,0,0,0.6);--shadow-menu:0 18px 40px rgba(0,0,0,0.6);--space-4:4px;--space-6:6px;--space-8:8px;--space-10:10px;--space-12:12px;--space-14:14px;--space-16:16px;--space-18:18px;--space-20:20px;--radius-chip:2px;--radius-control:3px;--radius-card:4px;--radius-panel:6px;--radius-native:7px;--radius-native-window:11px;--radius-full:9999px;--h-topbar:44px;--h-toolbar:36px;--h-native-toolbar:52px;--h-row:30px;--h-row-compact:26px;--h-header:28px;--h-control:24px;--font-sans:"IBM Plex Sans", system-ui, sans-serif;--font-native:-apple-system, BlinkMacSystemFont, "SF Pro Text", "IBM Plex Sans", system-ui, sans-serif;--font-mono:"IBM Plex Mono", ui-monospace, monospace;--text-stat-value:600 22px/1.1 var(--font-sans);--text-section-title:600 14px/20px var(--font-sans);--text-app-title:600 13px/18px var(--font-sans);--text-table:400 12.5px/18px var(--font-sans);--text-control:400 12px/16px var(--font-sans);--text-detail:400 11.5px/16px var(--font-sans);--text-column-header:500 11px/14px var(--font-sans);--text-meta:400 11px/14px var(--font-sans);--text-chip:400 10.5px/16px var(--font-sans);--text-caption:400 10px/14px var(--font-sans);--text-bar-label:400 9.5px/12px var(--font-sans);--text-native-title:600 13.5px/18px var(--font-native);--text-native-body:400 13px/18px var(--font-native);--text-native-row:400 12px/16px var(--font-native);--text-native-section:600 11px/14px var(--font-native);--text-path:400 12.5px/18px var(--font-mono);}}</style>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>xxplorer — Convert images</title>
+<script src="./_runtime/react.js"></script>
+<script src="./_runtime/react-dom.js"></script>
+<script src="./_runtime/support.js"></script>
+<link rel="stylesheet" href="../blackbird-tokens.css">
+<link rel="stylesheet" href="../ds/blackbird/components/bundle.css">
+<script src="../ds/blackbird/components/bundle.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0b0c0d}
+a{color:#f8c777}a:hover{color:#f59e0b}
+.cv-sel{position:relative;display:inline-flex;min-width:0}
+.cv-sel::after{content:"▾";position:absolute;right:9px;top:50%;transform:translateY(-50%);font-size:9px;color:#8b9199;pointer-events:none}
+.cv-sel select{font:inherit;font-size:12px;height:26px;width:100%;padding:0 26px 0 10px;-webkit-appearance:none;appearance:none;border:1px solid #2c3035;border-radius:3px;background:#0e1012;color:#d6d9dd;cursor:pointer}
+.cv-sel select:focus-visible{outline:2px solid #f59e0b;outline-offset:1px}
+.cv-range{width:100%;accent-color:#f59e0b;margin:0;height:18px}
+</style>
+</helmet>
+<div style="box-sizing: border-box; min-height: 1040px; padding: 40px; background: var(--bg-canvas); font-family: var(--font-sans); color: var(--text-body); font-variant-numeric: tabular-nums; position: relative;">
+
+<div aria-hidden="true" style="max-width: 1280px; margin: 0 auto; min-height: 960px; display: flex; flex-direction: column; background: var(--bg-app); border: 1px solid var(--border-window); border-radius: 11px; overflow: hidden;">
+  <div style="height: 52px; background: var(--bg-toolbar); border-bottom: 1px solid var(--border-default); display: flex; align-items: center; gap: 8px; padding: 0 12px;">
+    <span style="width: 12px; height: 12px; border: 2px solid var(--accent); border-radius: 2px; display: inline-block;"></span>
+    <span style="font-size: 13px; font-weight: 600; letter-spacing: 0.04em; color: var(--text-primary);">xxplorer</span>
+    <span style="margin-left: 120px; font-size: 13px; color: var(--text-muted);">Gallery ▸ <span style="color: var(--text-primary); font-weight: 600;">Trip to Tofino</span></span>
+  </div>
+  <div style="flex: 1; display: flex;">
+    <div style="width: 228px; background: var(--bg-sidebar); border-right: 1px solid var(--border-default);"></div>
+    <div style="flex: 1; padding: 18px; display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 4px; align-content: start;">
+      <sc-for list="{{tiles}}" as="t" hint-placeholder-count="40">
+        <div style="aspect-ratio: 1; border-radius: 2px; background: {{t.tone}}; box-shadow: {{t.ring}};"></div>
+      </sc-for>
+    </div>
+  </div>
+</div>
+<div aria-hidden="true" style="position: absolute; inset: 0; background: rgba(5,6,7,0.66);"></div>
+
+<div role="dialog" aria-modal="true" aria-labelledby="ci-title" style="position: absolute; top: 56px; left: 50%; transform: translateX(-50%); width: calc(100% - 48px); max-width: 1040px; display: flex; flex-direction: column; background: var(--bg-app); border: 1px solid var(--border-strong); border-radius: 11px; box-shadow: var(--shadow-modal); overflow: hidden;">
+
+<header style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 14px; background: var(--bg-sidebar); border-bottom: 1px solid var(--border-default);">
+  <span aria-hidden="true" style="width: 12px; height: 12px; border: 2px solid var(--accent); border-radius: 2px; display: inline-block;"></span>
+  <h1 id="ci-title" style="margin: 0; font-size: 13px; font-weight: 600; letter-spacing: 0.04em; color: var(--text-primary);">Convert images</h1>
+  <span style="font-size: 12px; color: var(--text-dim);">4 selected</span>
+  <span style="flex: 1;"></span>
+  <label for="ci-preset" style="font-size: 11px; color: var(--text-dim);">Preset</label>
+  <span class="cv-sel" style="width: 280px;">
+    <select id="ci-preset">
+      <option>Custom (from Web · WebP 2048 px)</option>
+      <option>Web · WebP q80, 2048 px</option>
+      <option>Web · AVIF q60, 2048 px</option>
+      <option>Email · JPEG q75, 1600 px</option>
+      <option>Share · JPEG q90, full size, no location</option>
+      <option>Archive · JPEG XL lossless</option>
+      <option>Print · TIFF 16-bit, Adobe RGB</option>
+    </select>
+  </span>
+  <x-import component-from-global-scope="Blackbird.Button" variant="ghost">Save preset…</x-import>
+  <x-import component-from-global-scope="Blackbird.IconButton" label="Close">✕</x-import>
+</header>
+
+<section aria-label="Source" style="display: flex; flex-wrap: wrap; align-items: center; gap: 16px; padding: 12px 14px; border-bottom: 1px solid var(--border-default);">
+  <div role="listbox" aria-label="Selected images" style="display: flex; gap: 6px; flex: none;">
+    <sc-for list="{{sources}}" as="s" hint-placeholder-count="4">
+      <button role="option" aria-selected="{{s.selected}}" aria-label="{{s.name}}" onClick="{{s.pick}}" style="width: 64px; height: 48px; padding: 0; border: 1px solid var(--border-default); border-radius: 3px; background: {{s.tone}}; box-shadow: {{s.ring}}; cursor: pointer; display: flex; align-items: center; justify-content: center;">
+        <svg width="20" height="14" viewBox="0 0 48 32" aria-hidden="true"><rect x="1" y="1" width="46" height="30" rx="2" fill="none" stroke="rgba(232,234,237,0.22)"></rect><path d="M3 28l12-13 9 9 6-6 15 10" fill="none" stroke="rgba(232,234,237,0.32)" stroke-linejoin="round"></path></svg>
+      </button>
+    </sc-for>
+  </div>
+  <div style="flex: 1 1 360px; min-width: 0; display: flex; flex-direction: column; gap: 7px;">
+    <div style="display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;">
+      <span style="font-size: 14px; font-weight: 600; color: var(--text-primary);">{{cur.name}}</span>
+      <span style="font-size: 12px; color: var(--text-dim); font-family: var(--font-mono);">~/Pictures/Trip to Tofino/Beach</span>
+    </div>
+    <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+      <x-import component-from-global-scope="Blackbird.LabelChip">{{cur.dims}}</x-import>
+      <x-import component-from-global-scope="Blackbird.LabelChip">{{cur.kind}}</x-import>
+      <x-import component-from-global-scope="Blackbird.LabelChip">{{cur.color}}</x-import>
+      <sc-if value="{{cur.hdr}}" hint-placeholder-val="{{ true }}">
+        <x-import component-from-global-scope="Blackbird.LabelChip" tone="warn">HDR gain map</x-import>
+      </sc-if>
+      <x-import component-from-global-scope="Blackbird.LabelChip">{{cur.size}}</x-import>
+    </div>
+  </div>
+  <div style="text-align: right; font-size: 11px; color: var(--text-dim); line-height: 1.6;">
+    <div>4 files · 3 HEIC, 1 JPEG</div>
+    <div style="color: var(--text-muted);">14.8 MB in all</div>
+  </div>
+</section>
+
+<div style="display: flex; flex-wrap: wrap; min-height: 0;">
+
+<div style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column;">
+  <div role="tablist" aria-label="Settings" style="display: flex; flex-wrap: wrap; padding: 0 8px; background: var(--bg-sidebar); border-bottom: 1px solid var(--border-default);">
+    <sc-for list="{{tabs}}" as="t" hint-placeholder-count="4">
+      <button role="tab" aria-selected="{{t.selected}}" onClick="{{t.pick}}" style="font: inherit; font-size: 12px; height: 34px; padding: 0 16px; border: none; background: {{t.bg}}; color: {{t.color}}; box-shadow: {{t.mark}}; cursor: pointer;">{{t.name}}</button>
+    </sc-for>
+  </div>
+
+  <div role="tabpanel" style="padding: 16px 18px; min-height: 330px; box-sizing: border-box;">
+
+  <sc-if value="{{tabFormat}}" hint-placeholder-val="{{ true }}">
+    <div style="display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 12px; align-items: center;">
+      <label for="ci-fmt" style="font-size: 12.5px;">Format</label>
+      <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px;">
+        <span class="cv-sel" style="width: 200px;">
+          <select id="ci-fmt" value="{{format}}" onChange="{{setFormat}}">
+            <option value="webp">WebP</option>
+            <option value="avif">AVIF</option>
+            <option value="jxl">JPEG XL</option>
+            <option value="jpeg">JPEG</option>
+            <option value="heic">HEIC</option>
+            <option value="png">PNG</option>
+            <option value="tiff">TIFF</option>
+          </select>
+        </span>
+        <sc-if value="{{showModeSwitch}}" hint-placeholder-val="{{ true }}">
+          <x-import component-from-global-scope="Blackbird.SegmentedControl" label="Compression" options="{{modes}}" value="{{mode}}" onChange="{{setMode}}"></x-import>
+        </sc-if>
+        <sc-if value="{{showModeChip}}" hint-placeholder-val="{{ false }}">
+          <x-import component-from-global-scope="Blackbird.LabelChip">{{modeChip}}</x-import>
+        </sc-if>
+      </div>
+
+      <sc-if value="{{showQuality}}" hint-placeholder-val="{{ true }}"><div style="display: contents;">
+        <span style="font-size: 12.5px;">Quality</span>
+        <div style="display: flex; align-items: center; gap: 10px;">
+          <input class="cv-range" type="range" min="1" max="100" step="1" value="{{quality}}" onChange="{{setQuality}}" aria-label="Quality">
+          <span style="flex: none; width: 52px; text-align: right; font-family: var(--font-mono); font-size: 16px; color: var(--accent-text);">{{quality}}</span>
+        </div></div>
+      </sc-if>
+
+      <sc-if value="{{showEffort}}" hint-placeholder-val="{{ true }}"><div style="display: contents;">
+        <span style="font-size: 12.5px;">{{effortLabel}}</span>
+        <div style="display: flex; flex-direction: column; gap: 4px;">
+          <div style="display: flex; align-items: center; gap: 10px;">
+            <input class="cv-range" type="range" min="0" max="9" step="1" value="{{effort}}" onChange="{{setEffort}}" aria-label="{{effortLabel}}" aria-valuetext="{{effortValue}}">
+            <span style="flex: none; width: 52px; text-align: right; font-family: var(--font-mono); font-size: 12px; color: var(--accent-text);">{{effortValue}}</span>
+          </div>
+          <div aria-hidden="true" style="display: flex; justify-content: space-between; font-size: 10.5px; color: var(--text-dim); padding-right: 62px;"><span>Faster, larger</span><span>Slower, smaller</span></div>
+        </div></div>
+      </sc-if>
+
+      <sc-if value="{{showChroma}}" hint-placeholder-val="{{ true }}"><div style="display: contents;">
+        <label for="ci-chroma" style="font-size: 12.5px;">Chroma subsampling</label>
+        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px;">
+          <span class="cv-sel" style="width: 200px;"><select id="ci-chroma"><option>4:2:0 · smallest</option><option>4:2:2</option><option>4:4:4 · sharpest colour edges</option></select></span>
+        </div></div>
+      </sc-if>
+
+      <label for="ci-depth" style="font-size: 12.5px;">Bit depth</label>
+      <span class="cv-sel" style="width: 200px;">
+        <select id="ci-depth">
+          <sc-for list="{{depths}}" as="d" hint-placeholder-count="2"><option>{{d}}</option></sc-for>
+        </select>
+      </span>
+
+      <span style="font-size: 12.5px;">Options</span>
+      <div style="display: flex; flex-wrap: wrap; gap: 10px 22px;">
+        <sc-for list="{{fmtChecks}}" as="c" hint-placeholder-count="2">
+          <x-import component-from-global-scope="Blackbird.Checkbox" label="{{c.label}}" default-checked="{{c.on}}"></x-import>
+        </sc-for>
+      </div>
+    </div>
+    <p style="margin: 14px 0 0; font-size: 11px; color: var(--text-dim);">{{formatNote}}</p>
+  </sc-if>
+
+  <sc-if value="{{tabSize}}" hint-placeholder-val="{{ false }}">
+    <div style="display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 12px; align-items: center;">
+      <span style="font-size: 12.5px;">Resize</span>
+      <x-import component-from-global-scope="Blackbird.SegmentedControl" label="Resize" options="{{resizeModes}}" value="{{resize}}" onChange="{{setResize}}"></x-import>
+
+      <sc-if value="{{rsEdge}}" hint-placeholder-val="{{ true }}"><div style="display: contents;">
+        <span style="font-size: 12.5px;">Longest edge</span>
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <span class="cv-sel" style="width: 130px;">
+            <select aria-label="Longest edge" value="{{edge}}" onChange="{{setEdge}}">
+              <option value="1024">1024 px</option><option value="1600">1600 px</option><option value="2048">2048 px</option><option value="2560">2560 px</option><option value="3840">3840 px</option>
+            </select>
+          </span>
+          <span style="font-size: 11px; color: var(--text-dim);">{{outDims}}</span>
+        </div></div>
+      </sc-if>
+      <sc-if value="{{rsBox}}" hint-placeholder-val="{{ false }}"><div style="display: contents;">
+        <span style="font-size: 12.5px;">Fit inside</span>
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <x-import component-from-global-scope="Blackbird.TextField" mono="{{yes}}" placeholder="Width" default-value="1920" style="width: 84px;"></x-import>
+          <span style="color: var(--text-dim);">×</span>
+          <x-import component-from-global-scope="Blackbird.TextField" mono="{{yes}}" placeholder="Height" default-value="1080" style="width: 84px;"></x-import>
+          <span class="cv-sel" style="width: 150px;"><select aria-label="Fit"><option>Fit, keep aspect</option><option>Fill and crop</option><option>Stretch</option></select></span>
+        </div></div>
+      </sc-if>
+      <sc-if value="{{rsPct}}" hint-placeholder-val="{{ false }}"><div style="display: contents;">
+        <span style="font-size: 12.5px;">Scale</span>
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <span class="cv-sel" style="width: 110px;"><select aria-label="Scale" value="{{pct}}" onChange="{{setPct}}"><option value="25">25%</option><option value="50">50%</option><option value="75">75%</option></select></span>
+          <span style="font-size: 11px; color: var(--text-dim);">{{outDims}}</span>
+        </div></div>
+      </sc-if>
+
+      <label for="ci-resample" style="font-size: 12.5px;">Resample</label>
+      <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px;">
+        <span class="cv-sel" style="width: 150px;"><select id="ci-resample"><option>Lanczos3</option><option>Mitchell</option><option>Catmull-Rom</option><option>Bilinear</option><option>Nearest</option></select></span>
+        <x-import component-from-global-scope="Blackbird.Checkbox" label="Never enlarge" default-checked="{{yes}}"></x-import>
+      </div>
+
+      <label for="ci-sharpen" style="font-size: 12.5px;">Sharpen after resize</label>
+      <span class="cv-sel" style="width: 150px;"><select id="ci-sharpen"><option>Light</option><option>Off</option><option>Medium</option><option>Strong</option></select></span>
+
+      <label for="ci-crop" style="font-size: 12.5px;">Crop</label>
+      <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px;">
+        <span class="cv-sel" style="width: 150px;"><select id="ci-crop"><option>None</option><option>1:1</option><option>4:5</option><option>3:2</option><option>16:9</option><option>Free, draw on preview</option></select></span>
+        <span style="font-size: 11px; color: var(--text-dim);">Centred; drag the box on the preview to move it.</span>
+      </div>
+
+      <span style="font-size: 12.5px;">Orientation</span>
+      <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
+        <x-import component-from-global-scope="Blackbird.IconButton" label="Rotate left">↺</x-import>
+        <x-import component-from-global-scope="Blackbird.IconButton" label="Rotate right">↻</x-import>
+        <x-import component-from-global-scope="Blackbird.IconButton" label="Flip horizontally">⇋</x-import>
+        <span style="width: 8px;"></span>
+        <x-import component-from-global-scope="Blackbird.Checkbox" label="Apply EXIF orientation" default-checked="{{yes}}"></x-import>
+      </div>
+    </div>
+  </sc-if>
+
+  <sc-if value="{{tabColor}}" hint-placeholder-val="{{ false }}">
+    <div style="display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 12px; align-items: center;">
+      <label for="ci-icc" style="font-size: 12.5px;">Colour profile</label>
+      <span class="cv-sel" style="width: 260px;"><select id="ci-icc"><option>Convert to sRGB</option><option>Keep embedded (Display P3)</option><option>Convert to Display P3</option><option>Convert to Adobe RGB (1998)</option><option>Convert to ProPhoto RGB</option></select></span>
+      <label for="ci-intent" style="font-size: 12.5px;">Rendering intent</label>
+      <span class="cv-sel" style="width: 260px;"><select id="ci-intent"><option>Perceptual</option><option>Relative colorimetric</option><option>Relative + black point comp.</option></select></span>
+      <label for="ci-hdr" style="font-size: 12.5px;">HDR gain map</label>
+      <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px;">
+        <span class="cv-sel" style="width: 260px;"><select id="ci-hdr"><option>{{hdrDefault}}</option><option>Tone-map to SDR</option><option>Drop (SDR base image only)</option></select></span>
+        <span style="font-size: 11px; color: var(--text-dim);">3 of 4 images have one</span>
+      </div>
+      <span style="font-size: 12.5px;">Transparency</span>
+      <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px;">
+        <span style="font-size: 12px; color: var(--text-dim);">Flatten onto</span>
+        <x-import component-from-global-scope="Blackbird.TextField" mono="{{yes}}" placeholder="Background colour" default-value="#FFFFFF" style="width: 100px;"></x-import>
+        <span style="font-size: 11px; color: var(--text-dim);">Only for formats without alpha</span>
+      </div>
+      <span style="font-size: 12.5px;">Adjust</span>
+      <div style="display: flex; flex-wrap: wrap; gap: 10px 22px;">
+        <x-import component-from-global-scope="Blackbird.Checkbox" label="Grayscale" default-checked="{{no}}"></x-import>
+        <x-import component-from-global-scope="Blackbird.Checkbox" label="Auto levels" default-checked="{{no}}"></x-import>
+      </div>
+    </div>
+  </sc-if>
+
+  <sc-if value="{{tabMeta}}" hint-placeholder-val="{{ false }}">
+    <div style="display: flex; flex-direction: column; gap: 12px;">
+      <x-import component-from-global-scope="Blackbird.Checkbox" label="Date taken, camera and lens (EXIF)" default-checked="{{yes}}"></x-import>
+      <x-import component-from-global-scope="Blackbird.Checkbox" label="Location (GPS)" default-checked="{{no}}"></x-import>
+      <x-import component-from-global-scope="Blackbird.Checkbox" label="Tags, ratings and captions (XMP)" default-checked="{{yes}}"></x-import>
+      <x-import component-from-global-scope="Blackbird.Checkbox" label="Embedded thumbnail" default-checked="{{no}}"></x-import>
+      <x-import component-from-global-scope="Blackbird.Checkbox" label="Give new files the originals’ dates (keeps Gallery order)" default-checked="{{yes}}"></x-import>
+      <p style="margin: 4px 0 0; font-size: 11px; color: var(--text-dim);">Unticked fields are stripped. The colour profile follows the Colour tab.</p>
+    </div>
+  </sc-if>
+
+  </div>
+</div>
+
+<aside aria-label="Preview" style="flex: 1 1 340px; min-width: 0; box-sizing: border-box; padding: 14px; border-left: 1px solid var(--border-default); background: var(--bg-panel); display: flex; flex-direction: column; gap: 10px;">
+  <div style="display: flex; align-items: center; gap: 8px;">
+    <span style="font-size: 11px; font-weight: 500; letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-muted);">Preview</span>
+    <span style="flex: 1;"></span>
+    <x-import component-from-global-scope="Blackbird.SegmentedControl" label="Zoom" options="{{zooms}}" value="Fit"></x-import>
+  </div>
+  <div style="position: relative; aspect-ratio: 4 / 3; border-radius: 4px; overflow: hidden; border: 1px solid var(--border-default); display: flex;">
+    <div aria-hidden="true" style="flex: 1; background: {{cur.tone}}; display: flex; align-items: center; justify-content: center;">
+      <svg width="40" height="27" viewBox="0 0 48 32"><rect x="1" y="1" width="46" height="30" rx="2" fill="none" stroke="rgba(232,234,237,0.22)"></rect><path d="M3 28l12-13 9 9 6-6 15 10" fill="none" stroke="rgba(232,234,237,0.32)" stroke-linejoin="round"></path></svg>
+    </div>
+    <div aria-hidden="true" style="flex: 1; background: {{cur.tone}}; filter: saturate(0.85) brightness(0.96); display: flex; align-items: center; justify-content: center;">
+      <svg width="40" height="27" viewBox="0 0 48 32"><rect x="1" y="1" width="46" height="30" rx="2" fill="none" stroke="rgba(232,234,237,0.22)"></rect><path d="M3 28l12-13 9 9 6-6 15 10" fill="none" stroke="rgba(232,234,237,0.32)" stroke-linejoin="round"></path></svg>
+    </div>
+    <button aria-label="Comparison divider" style="position: absolute; top: 0; bottom: 0; left: calc(50% - 1px); width: 2px; padding: 0; border: none; background: var(--accent); cursor: ew-resize;"></button>
+    <span style="position: absolute; left: 6px; top: 6px; font-size: 10.5px; padding: 1px 6px; border-radius: 2px; background: rgba(11,12,13,0.8); color: var(--text-primary);">Original</span>
+    <span style="position: absolute; right: 6px; top: 6px; font-size: 10.5px; padding: 1px 6px; border-radius: 2px; background: rgba(11,12,13,0.8); color: var(--accent-text);">{{fmtShort}}</span>
+  </div>
+  <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;">
+    <div style="padding: 10px 12px; border: 1px solid var(--border-default); border-radius: 4px; background: var(--bg-app);">
+      <div style="font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-dim);">This image</div>
+      <div style="font-size: 17px; color: var(--text-primary); margin-top: 4px;">{{estOne}}</div>
+      <div style="font-size: 11px; color: var(--text-dim); margin-top: 2px;">was {{cur.size}}</div>
+    </div>
+    <div style="padding: 10px 12px; border: 1px solid var(--border-default); border-radius: 4px; background: var(--bg-app);">
+      <div style="font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-dim);">All 4</div>
+      <div style="font-size: 17px; color: var(--text-primary); margin-top: 4px;">{{estAll}}</div>
+      <div style="font-size: 11px; color: var(--text-dim); margin-top: 2px;">{{saving}}</div>
+    </div>
+  </div>
+  <p style="margin: 0; font-size: 11px; color: var(--text-dim);">Sizes are estimates until the preview finishes encoding.</p>
+</aside>
+
+</div>
+
+<section aria-labelledby="ci-dest" style="padding: 12px 14px; border-top: 1px solid var(--border-default); background: var(--bg-row-alt); display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px;">
+  <div style="display: flex; flex-direction: column; gap: 6px;">
+    <h2 id="ci-dest" style="margin: 0; font-size: 11px; font-weight: 500; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-dim);">Save to</h2>
+    <x-import component-from-global-scope="Blackbird.SegmentedControl" label="Save to" options="{{destModes}}" value="Subfolder"></x-import>
+  </div>
+  <x-import component-from-global-scope="Blackbird.TextField" label="Subfolder" mono="{{yes}}" default-value="converted" style="width: 140px;"></x-import>
+  <x-import component-from-global-scope="Blackbird.TextField" label="File name" mono="{{yes}}" default-value="{{namePattern}}" style="width: 200px;"></x-import>
+  <div style="display: flex; flex-direction: column; gap: 6px;">
+    <label for="ci-exists" style="font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-dim);">If a file exists</label>
+    <span class="cv-sel" style="width: 150px;"><select id="ci-exists"><option>Add a number</option><option>Overwrite</option><option>Skip</option></select></span>
+  </div>
+  <span style="flex: 1;"></span>
+  <div style="padding-bottom: 4px;">
+    <x-import component-from-global-scope="Blackbird.Checkbox" label="Move originals to Trash afterwards" default-checked="{{no}}"></x-import>
+  </div>
+</section>
+
+<footer style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 14px; background: var(--bg-sidebar); border-top: 1px solid var(--border-default);">
+  <span style="font-size: 12px; color: var(--text-muted);">{{summary}}</span>
+  <span style="flex: 1;"></span>
+  <x-import component-from-global-scope="Blackbird.Button" size="lg" variant="ghost">Cancel</x-import>
+  <x-import component-from-global-scope="Blackbird.Button" size="lg">Add to queue</x-import>
+  <x-import component-from-global-scope="Blackbird.Button" size="lg" variant="primary">Convert 4 images</x-import>
+</footer>
+
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1360,"height":1040}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { tab: 'Format', format: 'webp', mode: 'Lossy', quality: 80, effort: 6, resize: 'Longest edge', edge: '2048', pct: '50', cur: 0 };
+  }
+  renderVals() {
+    const tones = ['#1f2a33', '#2a2420', '#22302a', '#2b2633', '#33302a', '#1e2630', '#2d2a24', '#24292e', '#202c2c', '#2f2527'];
+    const picked = [3, 4, 9, 10];
+    const tiles = [];
+    for (let i = 0; i < 40; i++) tiles.push({ tone: tones[(i * 7 + 3) % tones.length], ring: picked.indexOf(i) >= 0 ? 'inset 0 0 0 2px var(--accent)' : 'none' });
+
+    const files = [
+      { name: 'IMG_2141.HEIC', w: 4032, h: 3024, kind: 'HEIC · 10-bit', color: 'Display P3', hdr: true, mb: 3.1, tone: '#22302a' },
+      { name: 'IMG_2143.HEIC', w: 4032, h: 3024, kind: 'HEIC · 10-bit', color: 'Display P3', hdr: true, mb: 3.4, tone: '#1f2a33' },
+      { name: 'IMG_2150.HEIC', w: 3024, h: 4032, kind: 'HEIC · 10-bit', color: 'Display P3', hdr: true, mb: 2.9, tone: '#2a2420' },
+      { name: 'tofino-pano.jpg', w: 8064, h: 2304, kind: 'JPEG · 8-bit', color: 'sRGB', hdr: false, mb: 5.4, tone: '#202c2c' }
+    ];
+    const sources = files.map((f, i) => ({
+      name: f.name,
+      tone: f.tone,
+      selected: String(i === this.state.cur),
+      ring: i === this.state.cur ? '0 0 0 2px var(--accent)' : 'none',
+      pick: () => this.setState({ cur: i })
+    }));
+    const c = files[this.state.cur];
+    const cur = { name: c.name, dims: c.w + ' × ' + c.h, kind: c.kind, color: c.color, hdr: c.hdr, size: c.mb.toFixed(1) + ' MB', tone: c.tone };
+
+    const F = {
+      webp: { name: 'WebP', lossy: true, lossless: true, effortLabel: 'Method', effortMap: ['0', '1', '1', '2', '3', '3', '4', '5', '6', '6'], bpp: 1.2, llbpp: 10, depths: ['8-bit'], checks: [{ label: 'Keep transparency', on: true }], alpha: true, ext: 'webp', note: 'WebP opens everywhere on the web. 8-bit only. HDR gain maps are not carried over by default.' },
+      avif: { name: 'AVIF', lossy: true, lossless: true, effortLabel: 'Speed', effortMap: ['10', '9', '8', '7', '6', '5', '4', '3', '2', '1'], bpp: 0.7, llbpp: 11, depths: ['10-bit', '8-bit', '12-bit'], checks: [{ label: 'Keep transparency', on: true }], alpha: true, ext: 'avif', note: 'About half the size of JPEG at the same look. High bit depths are format-dependent. Keep a source copy for HDR gain maps.' },
+      jxl: { name: 'JPEG XL', lossy: true, lossless: true, effortLabel: 'Effort', effortMap: ['1', '2', '3', '4', '5', '6', '7', '7', '8', '9'], bpp: 0.9, llbpp: 9, depths: ['10-bit', '8-bit', '16-bit'], checks: [{ label: 'Lossless JPEG recompression for JPEG sources', on: true }, { label: 'Progressive', on: true }], alpha: true, ext: 'jxl', note: 'JPEG sources can be repacked about 20% smaller with every pixel unchanged.' },
+      jpeg: { name: 'JPEG', lossy: true, lossless: false, effortLabel: '', effortMap: null, bpp: 2.0, llbpp: 0, depths: ['8-bit'], checks: [{ label: 'Progressive', on: true }, { label: 'Optimize Huffman tables', on: true }], alpha: false, ext: 'jpg', note: 'Opens anywhere. No transparency, 8-bit only.' },
+      heic: { name: 'HEIC', lossy: true, lossless: false, effortLabel: 'Preset', effortMap: ['ufast', 'sfast', 'vfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'vslow', 'placebo'], bpp: 0.8, llbpp: 0, depths: ['10-bit', '8-bit'], checks: [{ label: 'Keep depth map', on: false }], alpha: true, ext: 'heic', note: 'Apple’s photo format. Some Windows and Linux apps can’t open it.' },
+      png: { name: 'PNG', lossy: false, lossless: true, effortLabel: 'Compression', effortMap: ['0', '1', '1', '2', '3', '3', '4', '5', '6', '6'], bpp: 0, llbpp: 12, depths: ['8-bit', '16-bit'], checks: [{ label: 'Keep transparency', on: true }, { label: 'Interlaced', on: false }], alpha: true, ext: 'png', note: 'Lossless. Large for photos; best for screenshots and graphics.' },
+      tiff: { name: 'TIFF', lossy: false, lossless: true, effortLabel: '', effortMap: null, bpp: 0, llbpp: 14, depths: ['16-bit', '8-bit'], checks: [{ label: 'Deflate compression', on: true }, { label: 'Keep layers', on: false }], alpha: true, ext: 'tif', note: 'For print and editing. Very large files.' }
+    };
+    const fmt = F[this.state.format];
+    const lossless = !fmt.lossy || (fmt.lossless && this.state.mode === 'Lossless');
+    const showQuality = !lossless;
+
+    let edge = Number(this.state.edge);
+    const outFor = (f) => {
+      let s = 1;
+      const long = Math.max(f.w, f.h);
+      if (this.state.resize === 'Longest edge') s = Math.min(1, edge / long);
+      else if (this.state.resize === 'Fit in box') s = Math.min(1, 1920 / f.w, 1080 / f.h);
+      else if (this.state.resize === 'Percent') s = Number(this.state.pct) / 100;
+      return { w: Math.round(f.w * s), h: Math.round(f.h * s) };
+    };
+    const bytesFor = (f) => {
+      const o = outFor(f);
+      const px = o.w * o.h;
+      const bpp = lossless ? fmt.llbpp : fmt.bpp * Math.pow(2, (this.state.quality - 80) / 12);
+      return px * bpp / 8;
+    };
+    const fmtBytes = (b) => b >= 1e6 ? (b / 1e6).toFixed(1) + ' MB' : Math.round(b / 1e3) + ' KB';
+    const one = bytesFor(c);
+    const all = files.reduce((s, f) => s + bytesFor(f), 0);
+    const srcAll = files.reduce((s, f) => s + f.mb * 1e6, 0);
+    const diff = Math.round((1 - all / srcAll) * 100);
+    const o = outFor(c);
+
+    const qWord = lossless ? 'lossless' : 'q' + this.state.quality;
+    const sizeWord = this.state.resize === 'Keep size' ? 'full size' : (this.state.resize === 'Longest edge' ? edge + ' px' : (this.state.resize === 'Percent' ? this.state.pct + '%' : '1920 × 1080 box'));
+
+    const tabNames = ['Format', 'Size & crop', 'Colour', 'Metadata'];
+    const tabs = tabNames.map((name) => {
+      const on = name === this.state.tab;
+      return {
+        name,
+        selected: String(on),
+        bg: on ? 'var(--bg-app)' : 'transparent',
+        color: on ? 'var(--text-primary)' : 'var(--text-dim)',
+        mark: on ? 'inset 0 2px 0 var(--accent)' : 'none',
+        pick: () => this.setState({ tab: name })
+      };
+    });
+
+    return {
+      yes: true,
+      no: false,
+      tiles,
+      sources,
+      cur,
+      tabs,
+      tabFormat: this.state.tab === 'Format',
+      tabSize: this.state.tab === 'Size & crop',
+      tabColor: this.state.tab === 'Colour',
+      tabMeta: this.state.tab === 'Metadata',
+      format: this.state.format,
+      setFormat: (e) => this.setState({ format: e.target.value }),
+      modes: ['Lossy', 'Lossless'],
+      mode: this.state.mode,
+      setMode: (v) => this.setState({ mode: v }),
+      showModeSwitch: fmt.lossy && fmt.lossless,
+      showModeChip: !(fmt.lossy && fmt.lossless),
+      modeChip: fmt.lossy ? 'Lossy only' : 'Lossless only',
+      showQuality,
+      quality: this.state.quality,
+      setQuality: (e) => this.setState({ quality: Number(e.target.value) }),
+      showEffort: !!fmt.effortMap,
+      effortLabel: fmt.effortLabel || 'Effort',
+      effort: this.state.effort,
+      effortValue: fmt.effortMap ? fmt.effortMap[this.state.effort] : '',
+      setEffort: (e) => this.setState({ effort: Number(e.target.value) }),
+      showChroma: showQuality && this.state.format !== 'jxl',
+      depths: fmt.depths,
+      fmtChecks: fmt.checks,
+      formatNote: fmt.note,
+      hdrDefault: (this.state.format === 'avif' || this.state.format === 'jxl' || this.state.format === 'heic') ? 'Keep gain map' : 'Tone-map to SDR (format has no HDR)',
+      resizeModes: ['Keep size', 'Longest edge', 'Fit in box', 'Percent'],
+      resize: this.state.resize,
+      setResize: (v) => this.setState({ resize: v }),
+      rsEdge: this.state.resize === 'Longest edge',
+      rsBox: this.state.resize === 'Fit in box',
+      rsPct: this.state.resize === 'Percent',
+      edge: this.state.edge,
+      setEdge: (e) => this.setState({ edge: e.target.value }),
+      pct: this.state.pct,
+      setPct: (e) => this.setState({ pct: e.target.value }),
+      outDims: 'This image → ' + o.w + ' × ' + o.h,
+      zooms: ['Fit', '100%', '200%'],
+      fmtShort: fmt.name + ' ' + qWord + ' · ' + fmtBytes(one),
+      estOne: '≈ ' + fmtBytes(one),
+      estAll: '≈ ' + fmtBytes(all),
+      saving: diff >= 0 ? diff + '% smaller than 14.8 MB' : (-diff) + '% larger than 14.8 MB',
+      destModes: ['Next to originals', 'Subfolder', 'Other folder…'],
+      namePattern: '{name}.' + fmt.ext,
+      summary: '4 images · ' + fmt.name + ' ' + qWord + ' · ' + sizeWord + ' · ≈ ' + fmtBytes(all) + ' in all'
+    };
+  }
+}
+</script>
+</body>
+</html>

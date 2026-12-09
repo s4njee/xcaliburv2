@@ -1,0 +1,19 @@
+--- a/src/linux/wayland/client.rs
++++ b/src/linux/wayland/client.rs
+@@ -2800,6 +2800,16 @@
+                 let input = state.drag.handle_drop();
+                 drop(state);
+                 if let Some((drag_window, input)) = input {
++                    // GPUI translates FileDrop to mouse events after selecting
++                    // input modality. Let a native drop switch out of keyboard
++                    // modality so its target can pass GPUI's hover check.
++                    if let PlatformInput::FileDrop(FileDropEvent::Submit { position }) = &input {
++                        drag_window.handle_input(PlatformInput::MouseMove(MouseMoveEvent {
++                            position: *position,
++                            pressed_button: Some(MouseButton::Left),
++                            modifiers: Modifiers::default(),
++                        }));
++                    }
+                     drag_window.handle_input(input);
+                 }
+             }

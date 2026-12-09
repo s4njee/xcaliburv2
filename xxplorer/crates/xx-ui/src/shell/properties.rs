@@ -1,0 +1,1897 @@
+//! Properties dialog (plan §5 "Metadata", §9 M6; tabs and parallel totals 2026-12-03, plan
+//! §11): a General tab with the size, dates and default application, a Permissions tab with
+//! ownership, a Checksums tab for files, and a Drive tab for a volume's mount point (drive
+//! health, scrub and TRIM; research.md "Drive tools"). Several selected items get one
+//! combined total.
+//! Every filesystem read and write runs off the UI thread.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
+
+use crate::scale::px;
+use gpui::{
+    App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, actions,
+    div, prelude::*,
+};
+use mkit::button::{Button, Size, Variant};
+use mkit::checkbox::Checkbox;
+use mkit::dialog::{Dialog, OpenChanged};
+use mkit::select::{OptionItem, Select, ValueChanged};
+use mkit::tabs::{Item as TabItem, Tabs, ValueChanged as TabChanged};
+use mkit::text_field::TextField;
+use xx_core::fs::format_modified;
+use xx_core::info::{Checksums, DirSize};
+use xx_core::{Entry, format_size};
+use xx_ops::EntryAttributes;
+
+use super::Shell;
+use crate::assets::MONO;
+use crate::theme::{Palette, palette};
+
+actions!(xxplorer, [ShowProperties]);
+
+enum SizeState {
+    /// Counting, with the last total for the same items while the new one catches up.
+    Counting {
+        partial: DirSize,
+        previous: Option<(DirSize, Instant)>,
+    },
+    Done(DirSize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tab {
+    General,
+    Permissions,
+    Checksums,
+    Drive,
+}
+
+impl Tab {
+    fn token(self) -> &'static str {
+        match self {
+            Tab::General => "general",
+            Tab::Permissions => "permissions",
+            Tab::Checksums => "checksums",
+            Tab::Drive => "drive",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Tab::General => "General",
+            Tab::Permissions => "Permissions",
+            Tab::Checksums => "Checksums",
+            Tab::Drive => "Drive",
+        }
+    }
+}
+
+/// Several items at once: what they are and where.
+struct Selection {
+    folders: usize,
+    files: usize,
+    /// The folder they're all in, if it's one.
+    location: Option<PathBuf>,
+}
+
+/// The last total counted for each set of items, shown while Properties counts them again.
+type RecentTotals = Mutex<HashMap<Vec<PathBuf>, (DirSize, Instant)>>;
+
+fn recent_totals() -> &'static RecentTotals {
+    static RECENT: OnceLock<RecentTotals> = OnceLock::new();
+    RECENT.get_or_init(Default::default)
+}
+
+enum Sums {
+    Idle,
+    Running(u64),
+    Done(Checksums),
+    Failed(String),
+}
+
+struct Info {
+    entry: Entry,
+    created: Option<SystemTime>,
+    accessed: Option<SystemTime>,
+    link_target: Option<PathBuf>,
+    attributes: EntryAttributes,
+    owner: String,
+    group: String,
+}
+
+pub(crate) struct PropertiesView {
+    path: PathBuf,
+    /// Everything Properties was opened on; more than one shows a combined summary.
+    paths: Vec<PathBuf>,
+    selection: Option<Selection>,
+    tab: Tab,
+    tabs: Option<Entity<Tabs>>,
+    info: Option<Info>,
+    error: Option<String>,
+    size: Option<SizeState>,
+    sums: Sums,
+    perms: Vec<Entity<Checkbox>>,
+    recursive: Entity<Checkbox>,
+    mode: u32,
+    apps: Option<Entity<Select>>,
+    chosen_app: Option<String>,
+    default_app: Option<String>,
+    compare: Entity<TextField>,
+    owner_id: Entity<TextField>,
+    group_id: Entity<TextField>,
+    saving: bool,
+    cancel: Arc<AtomicBool>,
+    notice: Option<String>,
+    /// Whether the item is a regular file (it gets Checksums), once loaded.
+    is_file: Option<bool>,
+    /// Drive tools when the item is a volume's mount point.
+    drive: Option<xx_sys::drive_tools::Tools>,
+    /// A scrub or trim being started (its pkexec prompt may be up).
+    drive_busy: bool,
+    /// The last drive action's outcome, and whether it failed.
+    drive_note: Option<(String, bool)>,
+    /// The tab to open on once it exists (Drive, from a volume's sidebar menu).
+    preferred: Option<Tab>,
+    _subs: Vec<Subscription>,
+}
+
+const PERM_BITS: [(&str, u32); 9] = [
+    ("Read", 0o400),
+    ("Write", 0o200),
+    ("Execute", 0o100),
+    ("Read", 0o040),
+    ("Write", 0o020),
+    ("Execute", 0o010),
+    ("Read", 0o004),
+    ("Write", 0o002),
+    ("Execute", 0o001),
+];
+
+fn current_uid() -> u32 {
+    rustix::process::geteuid().as_raw()
+}
+
+fn can_edit(info: &Info) -> bool {
+    !info.entry.is_symlink && (current_uid() == 0 || info.attributes.uid == current_uid())
+}
+
+impl PropertiesView {
+    fn action_button(
+        id: usize,
+        label: &'static str,
+        action: fn(&mut Self, &mut Context<Self>),
+        cx: &Context<Self>,
+    ) -> Button {
+        let view = cx.weak_entity();
+        Button::new(label)
+            .id(id)
+            .size(Size::Small)
+            .on_activate(move |_, cx| {
+                let _ = view.update(cx, action);
+            })
+    }
+
+    fn new(mut paths: Vec<PathBuf>, cx: &mut Context<Self>) -> Self {
+        let mut seen = std::collections::HashSet::new();
+        paths.retain(|p| seen.insert(p.clone()));
+        let path = paths.first().cloned().unwrap_or_else(|| "/".into());
+        let compare = cx.new(|cx| TextField::new(cx).with_label("Compare with a checksum"));
+        let owner_id = cx.new(|cx| TextField::new(cx).with_label("Owner ID"));
+        let group_id = cx.new(|cx| TextField::new(cx).with_label("Group ID"));
+        let recursive = cx.new(|_| Checkbox::new("Apply changes to folder contents", false));
+        let mut subscribers: Vec<_> = [&compare, &owner_id, &group_id]
+            .into_iter()
+            .map(|field| cx.observe(field, |_, _, cx| cx.notify()))
+            .collect();
+        subscribers.push(cx.observe(&recursive, |_, _, cx| cx.notify()));
+        let mut view = Self {
+            path,
+            paths,
+            selection: None,
+            tab: Tab::General,
+            tabs: None,
+            info: None,
+            error: None,
+            size: None,
+            sums: Sums::Idle,
+            perms: Vec::new(),
+            recursive,
+            mode: 0,
+            apps: None,
+            chosen_app: None,
+            default_app: None,
+            compare,
+            owner_id,
+            group_id,
+            saving: false,
+            cancel: Arc::new(AtomicBool::new(false)),
+            notice: None,
+            is_file: None,
+            drive: None,
+            drive_busy: false,
+            drive_note: None,
+            preferred: None,
+            _subs: subscribers,
+        };
+        if view.paths.len() > 1 {
+            view.load_selection(cx);
+        } else {
+            view.load(cx);
+            view.load_drive(cx);
+        }
+        view
+    }
+
+    /// Open on the Drive tab when it appears (a volume's sidebar menu).
+    pub(crate) fn prefer_drive(&mut self) {
+        self.preferred = Some(Tab::Drive);
+    }
+
+    /// Drive tools, when the item is a volume's mount point (udisks2 and zpool, off the UI
+    /// thread; a plain folder only costs a read of mountinfo).
+    fn load_drive(&mut self, cx: &mut Context<Self>) {
+        let path = self.path.clone();
+        let task = cx.background_spawn(async move {
+            xx_sys::udisks::UDisks::system().ok()?.drive_tools(&path)
+        });
+        cx.spawn(async move |this, cx| {
+            let tools = task.await;
+            this.update(cx, |this, cx| {
+                let changed = this.drive.is_some() != tools.is_some();
+                this.drive = tools;
+                if changed && this.is_file.is_some() {
+                    this.make_tabs(cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Start a scrub (`scrub`) or a trim through pkexec; the Drive tab reloads afterwards.
+    fn drive_action(&mut self, scrub: bool, cx: &mut Context<Self>) {
+        let Some(tools) = self.drive.clone() else {
+            return;
+        };
+        let args = if scrub {
+            xx_sys::drive_tools::scrub_args(&tools)
+        } else {
+            xx_sys::drive_tools::trim_args(&tools)
+        };
+        let args = match args {
+            Ok(args) => args,
+            Err(why) => {
+                self.drive_note = Some((why, true));
+                cx.notify();
+                return;
+            }
+        };
+        let zfs = matches!(tools.volume, xx_sys::drive_tools::Volume::Zfs { .. });
+        self.drive_busy = true;
+        self.drive_note = Some(("Waiting for the administrator password…".into(), false));
+        cx.notify();
+        let what = if scrub { "Scrub" } else { "Trim" };
+        let task = cx.background_spawn(async move { xx_sys::drive_tools::run(&args, what) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.drive_busy = false;
+                this.drive_note = Some(match result {
+                    Ok(_) if scrub => (
+                        "Scrub started. It runs in the background and can take hours; its \
+                         progress shows here."
+                            .into(),
+                        false,
+                    ),
+                    Ok(_) if zfs => (
+                        "TRIM started; the pool trims its free space in the background.".into(),
+                        false,
+                    ),
+                    Ok(out) => (trimmed(&out), false),
+                    Err(why) => (format!("{what}: {why}"), true),
+                });
+                this.load_drive(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Several items: count folders and files, find their folder, then total them.
+    fn load_selection(&mut self, cx: &mut Context<Self>) {
+        let paths = self.paths.clone();
+        let task = cx.background_spawn(async move {
+            let (mut folders, mut files) = (0, 0);
+            for p in &paths {
+                match std::fs::symlink_metadata(p) {
+                    Ok(m) if m.is_dir() => folders += 1,
+                    Ok(_) => files += 1,
+                    Err(_) => {}
+                }
+            }
+            let parent = paths[0].parent().map(Path::to_path_buf);
+            let location = parent.filter(|d| paths.iter().all(|p| p.parent() == Some(d)));
+            Selection {
+                folders,
+                files,
+                location,
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let selection = task.await;
+            this.update(cx, |this, cx| {
+                this.selection = Some(selection);
+                this.count(this.paths.clone(), cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The tabs this item has: Checksums only for regular files, Drive only for a volume's
+    /// mount point. Keeps the current tab when it still exists.
+    fn make_tabs(&mut self, cx: &mut Context<Self>) {
+        let mut tabs = vec![Tab::General, Tab::Permissions];
+        if self.is_file == Some(true) {
+            tabs.push(Tab::Checksums);
+        }
+        if self.drive.is_some() {
+            tabs.push(Tab::Drive);
+        }
+        if let Some(want) = self.preferred.filter(|t| tabs.contains(t)) {
+            self.tab = want;
+            self.preferred = None;
+        } else if !tabs.contains(&self.tab) {
+            self.tab = Tab::General;
+        }
+        let items = tabs
+            .iter()
+            .map(|t| TabItem::new(t.token(), t.label()))
+            .collect();
+        let selected = self.tab.token();
+        let entity = cx.new(|_| Tabs::new("Properties", items, Some(selected.into())));
+        let sub = cx.subscribe(&entity, move |this, _, ev: &TabChanged, cx| {
+            if let Some(t) = tabs.iter().find(|t| ev.0.as_deref() == Some(t.token())) {
+                this.tab = *t;
+                cx.notify();
+            }
+        });
+        self._subs.push(sub);
+        self.tabs = Some(entity);
+    }
+
+    fn load(&mut self, cx: &mut Context<Self>) {
+        let path = self.path.clone();
+        let mime = cx.try_global::<crate::Desktop>().map(|d| d.mime.clone());
+        let task = cx.background_spawn(async move {
+            let meta = std::fs::symlink_metadata(&path).map_err(|_| "Can't read the item")?;
+            let attributes = EntryAttributes::from(&meta);
+            let mut entry = xx_core::fs::stat_entry(&path).ok_or("The item no longer exists")?;
+            if let Some(db) = &mime {
+                db.annotate(&mut entry);
+            }
+            if std::fs::symlink_metadata(&path)
+                .ok()
+                .as_ref()
+                .map(EntryAttributes::from)
+                != Some(attributes)
+            {
+                return Err("The item changed while opening Properties");
+            }
+            entry.mode = attributes.mode;
+            let link_target = entry
+                .is_symlink
+                .then(|| std::fs::read_link(&path).ok())
+                .flatten();
+            Ok::<_, &'static str>(Info {
+                created: meta.created().ok(),
+                accessed: meta.accessed().ok(),
+                link_target,
+                owner: xx_core::info::user_name(attributes.uid)
+                    .unwrap_or_else(|| attributes.uid.to_string()),
+                group: xx_core::info::group_name(attributes.gid)
+                    .unwrap_or_else(|| attributes.gid.to_string()),
+                attributes,
+                entry,
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| match result {
+                Ok(info) => this.loaded(info, cx),
+                Err(e) => {
+                    this.error = Some(e.to_string());
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn loaded(&mut self, info: Info, cx: &mut Context<Self>) {
+        let mode = info.entry.mode;
+        let own = can_edit(&info);
+        self.mode = mode;
+        self.update_owner_fields(info.attributes, cx);
+        self.perms = PERM_BITS
+            .iter()
+            .map(|(label, bit)| {
+                let checked = mode & bit != 0;
+                cx.new(|_| Checkbox::new(*label, checked).disabled(!own))
+            })
+            .collect();
+        for p in &self.perms {
+            self._subs.push(cx.observe(p, |_, _, cx| cx.notify()));
+        }
+        self.is_file = Some(info.entry.is_regular_file() && !info.entry.is_symlink);
+        self.make_tabs(cx);
+        if info.entry.is_dir && !info.entry.is_symlink {
+            self.count(vec![info.entry.path.clone()], cx);
+        } else {
+            self.size = Some(SizeState::Done(DirSize {
+                files: 1,
+                bytes: info.entry.size,
+                ..Default::default()
+            }));
+            self.app_choices(&info.entry, cx);
+        }
+        self.info = Some(info);
+        cx.notify();
+    }
+
+    /// Total size of folders (or a selection), counted in parallel in the background
+    /// (`xx_du::total`) with live totals. The last total for the same items shows until the
+    /// new count passes it; a finished count is remembered for next time.
+    fn count(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let previous = recent_totals()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&paths)
+            .copied();
+        self.size = Some(SizeState::Counting {
+            partial: DirSize::default(),
+            previous,
+        });
+        let cancel = self.cancel.clone();
+        let (tx, rx) = async_channel::unbounded::<(DirSize, bool)>();
+        let roots = paths.clone();
+        cx.background_spawn(async move {
+            let total = xx_du::total_size(&roots, 0, &cancel, |partial| {
+                let _ = tx.send_blocking((*partial, false));
+            });
+            if !cancel.load(Ordering::Relaxed) {
+                let _ = tx.send_blocking((total, true));
+            }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            while let Ok((size, done)) = rx.recv().await {
+                if done {
+                    let mut recent = recent_totals().lock().unwrap_or_else(|e| e.into_inner());
+                    if recent.len() >= 256 {
+                        recent.clear();
+                    }
+                    recent.insert(paths.clone(), (size, Instant::now()));
+                }
+                if this
+                    .update(cx, |this, cx| {
+                        this.size = Some(if done {
+                            SizeState::Done(size)
+                        } else {
+                            SizeState::Counting {
+                                partial: size,
+                                previous,
+                            }
+                        });
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn app_choices(&mut self, e: &Entry, cx: &mut Context<Self>) {
+        let Some(desktop) = cx.try_global::<crate::Desktop>().cloned() else {
+            return;
+        };
+        let mime = e
+            .mime
+            .as_deref()
+            .unwrap_or(xx_desktop::mime::OCTET_STREAM)
+            .to_string();
+        let default = desktop
+            .apps
+            .default_for(&desktop.mime, &mime)
+            .map(|a| a.id.clone());
+        let mut seen = std::collections::HashSet::new();
+        let options: Vec<OptionItem> = desktop
+            .apps
+            .apps_for(&desktop.mime, &mime)
+            .into_iter()
+            .filter(|a| seen.insert(a.id.clone()))
+            .map(|a| OptionItem::new(a.id.clone(), a.name.clone()))
+            .collect();
+        if options.is_empty() {
+            return;
+        }
+        let select = cx.new(|_| Select::new("Open with", options, default.clone()));
+        let sub = cx.subscribe(&select, |this, _, ev: &ValueChanged, cx| {
+            this.chosen_app = ev.0.clone();
+            cx.notify();
+        });
+        self._subs.push(sub);
+        self.chosen_app = default.clone();
+        self.default_app = default;
+        self.apps = Some(select);
+    }
+
+    fn set_default(&mut self, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+        let (Some(app), Some(info)) = (self.chosen_app.clone(), self.info.as_ref()) else {
+            return;
+        };
+        let mime = info
+            .entry
+            .mime
+            .as_deref()
+            .unwrap_or(xx_desktop::mime::OCTET_STREAM)
+            .to_string();
+        self.saving = true;
+        self.notice = None;
+        cx.notify();
+        let task = cx.background_spawn(async move {
+            xx_desktop::apps::set_user_default_app(&mime, &app)?;
+            Ok::<_, std::io::Error>((app, mime, Arc::new(xx_desktop::apps::AppIndex::load())))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await.map(|(app, mime, index)| {
+                let mut default = None;
+                cx.update(|cx| {
+                    if let Some(d) = cx.try_global::<crate::Desktop>().cloned() {
+                        default = index
+                            .default_for(&d.mime, &mime)
+                            .map(|current| current.id.clone());
+                        cx.set_global(crate::Desktop {
+                            mime: d.mime,
+                            apps: index,
+                        });
+                    }
+                });
+                (app, default)
+            });
+            this.update(cx, |this, cx| {
+                this.saving = false;
+                match result {
+                    Ok((app, default)) => {
+                        this.default_app = default;
+                        this.notice = Some(if this.default_app.as_deref() == Some(app.as_str()) {
+                            "Default application updated".into()
+                        } else {
+                            "A higher-priority desktop preference still sets the default".into()
+                        });
+                    }
+                    Err(e) => this.notice = Some(format!("Couldn't set the default: {e}")),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn new_mode(&self, cx: &App) -> u32 {
+        let mut mode = self.mode & !0o777;
+        for (p, (_, bit)) in self.perms.iter().zip(PERM_BITS) {
+            if p.read(cx).is_checked() {
+                mode |= bit;
+            }
+        }
+        mode | (self.mode & 0o7000)
+    }
+
+    fn apply_mode(&mut self, cx: &mut Context<Self>) {
+        let mode = self.new_mode(cx);
+        let recursive = self.recursive.read(cx).is_checked();
+        if recursive && let Some(attributes) = self.editable_folder() {
+            // Folder contents: a journaled job on the operations panel (per-item retry,
+            // resumes after a restart).
+            let edit = attributes.permission_edit(mode);
+            self.queue_recursive(attributes, edit, cx);
+            return;
+        }
+        self.save_attributes(
+            move |attributes, path| {
+                if recursive {
+                    let report = attributes.chmod_recursive(path, mode)?;
+                    Ok((report.root, Some(report)))
+                } else {
+                    Ok((attributes.chmod(path, mode)?, None))
+                }
+            },
+            "Permissions changed",
+            cx,
+        );
+    }
+
+    fn update_owner_fields(&self, attributes: EntryAttributes, cx: &mut Context<Self>) {
+        self.owner_id.update(cx, |field, cx| {
+            field.set_value(attributes.uid.to_string(), cx)
+        });
+        self.group_id.update(cx, |field, cx| {
+            field.set_value(attributes.gid.to_string(), cx)
+        });
+    }
+
+    fn ownership(&self, cx: &App) -> Option<(Option<u32>, Option<u32>)> {
+        let attributes = self.info.as_ref()?.attributes;
+        let id = |field: &Entity<TextField>| {
+            field
+                .read(cx)
+                .text()
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|&value| value != u32::MAX)
+        };
+        let uid = if current_uid() == 0 {
+            id(&self.owner_id)?
+        } else {
+            attributes.uid
+        };
+        let gid = id(&self.group_id)?;
+        Some((
+            (uid != attributes.uid).then_some(uid),
+            (gid != attributes.gid).then_some(gid),
+        ))
+    }
+
+    fn apply_ownership(&mut self, cx: &mut Context<Self>) {
+        let recursive = self.recursive.read(cx).is_checked();
+        if let Some((uid, gid)) = self
+            .ownership(cx)
+            .filter(|&(uid, gid)| uid.is_some() || gid.is_some())
+        {
+            if recursive && let Some(attributes) = self.editable_folder() {
+                let edit = xx_ops::AttributeChange::Ownership { uid, gid };
+                self.queue_recursive(attributes, edit, cx);
+                return;
+            }
+            self.save_attributes(
+                move |attributes, path| {
+                    if recursive {
+                        let report = attributes.chown_recursive(path, uid, gid)?;
+                        Ok((report.root, Some(report)))
+                    } else {
+                        Ok((attributes.chown(path, uid, gid)?, None))
+                    }
+                },
+                "Ownership changed",
+                cx,
+            );
+        }
+    }
+
+    /// The folder's attributes when it can be edited recursively now.
+    fn editable_folder(&self) -> Option<EntryAttributes> {
+        self.info
+            .as_ref()
+            .filter(|info| !self.saving && can_edit(info) && info.entry.is_dir)
+            .map(|info| info.attributes)
+    }
+
+    fn queue_recursive(
+        &mut self,
+        attributes: EntryAttributes,
+        edit: xx_ops::AttributeChange,
+        cx: &mut Context<Self>,
+    ) {
+        crate::operations::enqueue_attributes(self.path.clone(), attributes, edit, cx);
+        self.notice = Some(
+            "Changing the folder and its contents · progress and any items that need \
+             attention appear in the operations panel"
+                .into(),
+        );
+        cx.notify();
+    }
+
+    fn save_attributes(
+        &mut self,
+        operation: impl FnOnce(
+            EntryAttributes,
+            &Path,
+        )
+            -> std::io::Result<(EntryAttributes, Option<xx_ops::AttributeReport>)>
+        + Send
+        + 'static,
+        success: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(info) = self
+            .info
+            .as_ref()
+            .filter(|info| !self.saving && can_edit(info))
+        else {
+            return;
+        };
+        self.saving = true;
+        self.notice = None;
+        cx.notify();
+        let original = info.attributes;
+        let path = self.path.clone();
+        let task = cx.background_spawn(async move {
+            let (attributes, report) = operation(original, &path)?;
+            let owner = xx_core::info::user_name(attributes.uid)
+                .unwrap_or_else(|| attributes.uid.to_string());
+            let group = xx_core::info::group_name(attributes.gid)
+                .unwrap_or_else(|| attributes.gid.to_string());
+            let notice = match &report {
+                Some(report) if let Some(error) = &report.first_error => {
+                    format!(
+                        "{} updated · {} failed · {error}",
+                        report.updated, report.failed
+                    )
+                }
+                Some(report) => format!("{success} · {} items updated", report.updated),
+                None => success.to_owned(),
+            };
+            Ok::<_, std::io::Error>((attributes, owner, group, notice))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.saving = false;
+                match result {
+                    Ok((attributes, owner, group, notice)) => {
+                        this.mode = attributes.mode;
+                        if let Some(info) = this.info.as_mut() {
+                            info.attributes = attributes;
+                            info.entry.mode = attributes.mode;
+                            info.owner = owner;
+                            info.group = group;
+                        }
+                        for (field, (_, bit)) in this.perms.iter().zip(PERM_BITS) {
+                            field.update(cx, |field, cx| {
+                                field.set_checked(attributes.mode & bit != 0, cx)
+                            });
+                        }
+                        this.update_owner_fields(attributes, cx);
+                        this.notice = Some(notice);
+                    }
+                    Err(e) => this.notice = Some(format!("Couldn't update attributes · {e}")),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn compute_sums(&mut self, cx: &mut Context<Self>) {
+        self.sums = Sums::Running(0);
+        let path = self.path.clone();
+        let cancel = self.cancel.clone();
+        let (tx, rx) =
+            async_channel::unbounded::<Result<Option<Checksums>, (u64, Option<String>)>>();
+        cx.background_spawn(async move {
+            let mut last = std::time::Instant::now();
+            let r = xx_core::info::checksums(&path, &cancel, |done| {
+                if last.elapsed().as_millis() > 100 {
+                    last = std::time::Instant::now();
+                    let _ = tx.send_blocking(Err((done, None)));
+                }
+            });
+            let _ = tx.send_blocking(match r {
+                Ok(c) => Ok(Some(c)),
+                Err(e) => Err((0, Some(e.to_string()))),
+            });
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            while let Ok(msg) = rx.recv().await {
+                let alive = this.update(cx, |this, cx| {
+                    this.sums = match msg {
+                        Ok(Some(c)) => Sums::Done(c),
+                        Ok(None) => Sums::Idle,
+                        Err((done, None)) => Sums::Running(done),
+                        Err((_, Some(e))) => Sums::Failed(e),
+                    };
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Drop for PropertiesView {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+fn row(
+    label: &'static str,
+    value: impl Into<SharedString>,
+    mono: bool,
+    p: Palette,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .gap(px(12.))
+        .text_size(px(13.))
+        .line_height(px(18.))
+        .child(
+            div()
+                .w(px(96.))
+                .flex_none()
+                .text_color(p.text_muted)
+                .child(label),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .when(mono, |d| d.font_family(MONO).text_size(px(12.)))
+                .child(value.into()),
+        )
+}
+
+fn id_field(label: &'static str, field: Entity<TextField>, p: Palette) -> impl IntoElement {
+    div()
+        .flex_1()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .child(
+            div()
+                .text_size(px(12.))
+                .text_color(p.text_muted)
+                .child(label),
+        )
+        .child(field)
+}
+
+fn checksum_row(id: usize, label: &'static str, value: &str, p: Palette) -> impl IntoElement {
+    let copy = value.to_owned();
+    let displayed = value
+        .as_bytes()
+        .chunks(32)
+        .map(String::from_utf8_lossy)
+        .collect::<Vec<_>>()
+        .join("\n");
+    div()
+        .flex()
+        .items_start()
+        .gap(px(12.))
+        .child(
+            div()
+                .w(px(96.))
+                .flex_none()
+                .text_size(px(13.))
+                .text_color(p.text_muted)
+                .child(label),
+        )
+        .child(
+            div()
+                .flex_1()
+                .text_size(px(12.))
+                .line_height(px(18.))
+                .font_family(MONO)
+                .child(displayed),
+        )
+        .child(
+            Button::new("Copy")
+                .id(id)
+                .size(Size::Small)
+                .variant(Variant::Outline)
+                .aria_label(format!("Copy {label} checksum"))
+                .on_activate(move |_, cx| {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone()))
+                }),
+        )
+}
+
+fn section(title: &'static str, p: Palette) -> impl IntoElement {
+    div()
+        .pt(px(8.))
+        .mt(px(4.))
+        .border_t_1()
+        .border_color(p.border)
+        .text_size(px(12.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(p.text_muted)
+        .child(title)
+}
+
+/// The size row: the total, then a muted line of details (disk usage, progress, problems).
+fn describe_size(s: &DirSize, dir: bool, counting: bool) -> (String, Option<String>) {
+    if !dir {
+        return (
+            format!("{} ({} bytes)", format_size(s.bytes), s.bytes),
+            None,
+        );
+    }
+    let plural = |n: u64, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    let main = format!(
+        "{} · {}, {}",
+        format_size(s.bytes),
+        plural(s.files, "file", "files"),
+        plural(s.dirs, "folder", "folders"),
+    );
+    let mut detail = Vec::new();
+    if counting {
+        detail.push("counting…".to_string());
+    } else if s.allocated > 0 {
+        detail.push(format!("{} on disk", format_size(s.allocated)));
+    }
+    if s.unreadable > 0 {
+        detail.push(format!("{} unreadable", s.unreadable));
+    }
+    if s.other_fs > 0 {
+        detail.push(format!(
+            "{} on other drives not counted",
+            plural(s.other_fs, "folder", "folders")
+        ));
+    }
+    (main, (!detail.is_empty()).then(|| detail.join(" · ")))
+}
+
+/// What the size row says for `state`: while counting, the last total stands in until the
+/// new count passes it.
+fn size_text(state: &SizeState, dir: bool) -> (String, Option<String>) {
+    match state {
+        SizeState::Done(s) => describe_size(s, dir, false),
+        SizeState::Counting {
+            partial,
+            previous: Some((before, at)),
+        } if partial.files + partial.dirs < before.files + before.dirs => {
+            let (main, _) = describe_size(before, dir, false);
+            (
+                main,
+                Some(format!("as of {}, counting again…", ago(at.elapsed()))),
+            )
+        }
+        SizeState::Counting { partial, .. } => describe_size(partial, dir, true),
+    }
+}
+
+fn ago(d: Duration) -> String {
+    match d.as_secs() {
+        0..60 => "a moment ago".into(),
+        s @ 60..3600 => format!("{} min ago", s / 60),
+        s => format!("{} h ago", s / 3600),
+    }
+}
+
+fn size_row(main: String, detail: Option<String>, p: Palette) -> impl IntoElement {
+    div()
+        .flex()
+        .gap(px(12.))
+        .text_size(px(13.))
+        .line_height(px(18.))
+        .child(
+            div()
+                .w(px(96.))
+                .flex_none()
+                .text_color(p.text_muted)
+                .child("Size"),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(main)
+                .when_some(detail, |d, text| {
+                    d.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(p.text_muted)
+                            .child(text),
+                    )
+                }),
+        )
+}
+
+impl PropertiesView {
+    fn general(&self, info: &Info, p: Palette, cx: &Context<Self>) -> gpui::Div {
+        let e = &info.entry;
+        let kind = e
+            .type_name
+            .as_deref()
+            .unwrap_or(if e.is_dir { "Folder" } else { "File" })
+            .to_string();
+        let (size, detail) = self
+            .size
+            .as_ref()
+            .map(|s| size_text(s, e.is_dir && !e.is_symlink))
+            .unwrap_or(("—".into(), None));
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(row("Kind", kind, false, p))
+            .child(row(
+                "Location",
+                e.path
+                    .parent()
+                    .map(|d| d.display().to_string())
+                    .unwrap_or_default(),
+                true,
+                p,
+            ))
+            .when_some(info.link_target.as_ref(), |d, t| {
+                d.child(row("Points to", t.display().to_string(), true, p))
+            })
+            .child(size_row(size, detail, p))
+            .when_some(info.created, |d, t| {
+                d.child(row("Created", format_modified(Some(t)), false, p))
+            })
+            .child(row("Modified", format_modified(e.modified), false, p))
+            .when_some(info.accessed, |d, t| {
+                d.child(row("Accessed", format_modified(Some(t)), false, p))
+            });
+        if let Some(select) = &self.apps {
+            let differs = self.chosen_app.is_some() && self.chosen_app != self.default_app;
+            body = body.child(section("Open with", p)).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().flex_1().child(select.clone()))
+                    .child(
+                        Self::action_button(2, "Set as default", Self::set_default, cx)
+                            .variant(Variant::Outline)
+                            .disabled(self.saving || !differs),
+                    ),
+            );
+        }
+        body
+    }
+
+    fn permissions(&self, info: &Info, p: Palette, cx: &Context<Self>) -> gpui::Div {
+        let e = &info.entry;
+        let own = can_edit(info);
+        let changed = !self.perms.is_empty() && self.new_mode(cx) != self.mode;
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(row(
+                "Owner",
+                format!("{} ({})", info.owner, info.attributes.uid),
+                false,
+                p,
+            ))
+            .child(row(
+                "Group",
+                format!("{} ({})", info.group, info.attributes.gid),
+                false,
+                p,
+            ))
+            .child(row("Mode", e.permissions(), true, p));
+        for (i, who) in ["Owner", "Group", "Others"].iter().enumerate() {
+            body = body.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .text_size(px(13.))
+                    .child(
+                        div()
+                            .w(px(96.))
+                            .flex_none()
+                            .text_color(p.text_muted)
+                            .child(*who),
+                    )
+                    .children(self.perms.iter().skip(i * 3).take(3).cloned()),
+            );
+        }
+        body.when(own && e.is_dir, |d| d.child(self.recursive.clone()))
+            .when(!own, |d| {
+                d.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(p.text_muted)
+                        .child(if e.is_symlink {
+                            "Open Properties on the target to edit its permissions."
+                        } else {
+                            "Only the owner or administrator can change permissions."
+                        }),
+                )
+            })
+            .when(own && changed, |d| {
+                d.child(
+                    div().flex().justify_end().child(
+                        Self::action_button(1, "Apply permissions", Self::apply_mode, cx)
+                            .disabled(self.saving),
+                    ),
+                )
+            })
+            .when(own, |d| {
+                let changed = self
+                    .ownership(cx)
+                    .is_some_and(|(uid, gid)| uid.is_some() || gid.is_some());
+                d.child(
+                    div()
+                        .flex()
+                        .items_end()
+                        .gap(px(8.))
+                        .when(current_uid() == 0, |d| {
+                            d.child(id_field("Owner ID", self.owner_id.clone(), p))
+                        })
+                        .child(id_field("Group ID", self.group_id.clone(), p))
+                        .child(
+                            Self::action_button(4, "Apply ownership", Self::apply_ownership, cx)
+                                .variant(Variant::Outline)
+                                .disabled(self.saving || !changed),
+                        ),
+                )
+            })
+    }
+
+    fn checksums(&self, info: &Info, p: Palette, cx: &Context<Self>) -> gpui::Div {
+        let body = div().flex().flex_col().gap(px(8.));
+        match &self.sums {
+            Sums::Idle => body.child(
+                div().flex().child(
+                    Self::action_button(3, "Calculate checksums", Self::compute_sums, cx)
+                        .variant(Variant::Outline),
+                ),
+            ),
+            Sums::Running(done) => body.child(row(
+                "Calculating",
+                format!("{} of {}", format_size(*done), format_size(info.entry.size)),
+                false,
+                p,
+            )),
+            Sums::Failed(err) => body.child(row("Error", err.clone(), false, p)),
+            Sums::Done(c) => {
+                let typed = self.compare.read(cx).text().trim().to_ascii_lowercase();
+                let verdict = (!typed.is_empty()).then(|| {
+                    [("MD5", &c.md5), ("SHA-1", &c.sha1), ("SHA-256", &c.sha256)]
+                        .iter()
+                        .find(|(_, v)| **v == typed)
+                        .map_or("Doesn't match".to_string(), |(n, _)| format!("Matches {n}"))
+                });
+                body.child(checksum_row(11, "MD5", &c.md5, p))
+                    .child(checksum_row(12, "SHA-1", &c.sha1, p))
+                    .child(checksum_row(13, "SHA-256", &c.sha256, p))
+                    .child(self.compare.clone())
+                    .when_some(verdict, |d, v| {
+                        let ok = v.starts_with("Matches");
+                        d.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(if ok { p.text } else { p.danger })
+                                .child(v),
+                        )
+                    })
+            }
+        }
+    }
+
+    /// Several items: what they are, where, and their combined size.
+    fn summary(&self, selection: &Selection, p: Palette) -> gpui::Div {
+        let plural =
+            |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+        let what = match (selection.folders, selection.files) {
+            (0, f) => plural(f, "file", "files"),
+            (d, 0) => plural(d, "folder", "folders"),
+            (d, f) => format!(
+                "{}, {}",
+                plural(d, "folder", "folders"),
+                plural(f, "file", "files")
+            ),
+        };
+        let (size, detail) = self
+            .size
+            .as_ref()
+            .map(|s| size_text(s, true))
+            .unwrap_or(("—".into(), None));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(row("Selected", what, false, p))
+            .when_some(selection.location.as_ref(), |d, l| {
+                d.child(row("Location", l.display().to_string(), true, p))
+            })
+            .child(size_row(size, detail, p))
+    }
+}
+
+/// fstrim's "/mnt/nvme: 12.3 GiB (13207024640 bytes) trimmed" as "Trimmed 12.3 GiB".
+fn trimmed(out: &str) -> String {
+    out.lines()
+        .next()
+        .and_then(|l| l.rsplit_once(": ")?.1.split(" (").next().map(str::to_owned))
+        .map_or_else(
+            || "Free space trimmed.".into(),
+            |amount| format!("Trimmed {amount}."),
+        )
+}
+
+/// 85811 as "85,811".
+fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// What a scrub's status says, and whether it is overdue (a muted or warning second line).
+fn scrub_lines(
+    scrub: &xx_sys::drive_tools::Scrub,
+    today: jiff::civil::Date,
+) -> (String, Option<String>) {
+    use xx_sys::drive_tools::{Scrub, scrub_overdue};
+    let day = |d: &Option<jiff::civil::Date>| {
+        d.map_or_else(
+            || "an unknown date".into(),
+            |d| d.strftime("%-d %b %Y").to_string(),
+        )
+    };
+    let main = match scrub {
+        Scrub::Never => "Never scrubbed".into(),
+        Scrub::Running { percent, left } => {
+            let mut s = "Scrub running".to_owned();
+            if let Some(p) = percent {
+                s.push_str(&format!(": {p:.0}% done"));
+            }
+            if let Some(left) = left {
+                s.push_str(&format!(", {left} left"));
+            }
+            s
+        }
+        Scrub::Paused => "Scrub paused".into(),
+        Scrub::Finished {
+            date, errors, took, ..
+        } => {
+            let errors = match errors {
+                0 => "no errors".to_owned(),
+                1 => "1 error".to_owned(),
+                n => format!("{n} errors"),
+            };
+            if took.is_empty() {
+                format!("Last scrub {}: {errors}", day(date))
+            } else {
+                format!("Last scrub {}: {errors} (took {took})", day(date))
+            }
+        }
+        Scrub::Canceled { date } => format!("Last scrub canceled on {}", day(date)),
+        Scrub::Resilver(text) | Scrub::Unknown(text) => text.clone(),
+    };
+    let note = match scrub {
+        Scrub::Never => Some("A monthly scrub finds silent corruption early.".to_owned()),
+        _ => scrub_overdue(scrub, today)
+            .map(|days| format!("That was {days} days ago; a monthly scrub is recommended.")),
+    };
+    (main, note)
+}
+
+impl PropertiesView {
+    fn drive_panel(&self, p: Palette, cx: &Context<Self>) -> gpui::Div {
+        use xx_sys::drive_tools::{Scrub, Trim, Verdict};
+        let mut body = div().flex().flex_col().gap(px(8.));
+        let Some(tools) = &self.drive else {
+            return body.child(div().text_color(p.text_muted).child("Reading the drives…"));
+        };
+        let colour = |v: &Verdict| match v {
+            Verdict::Good => p.text,
+            Verdict::Warning(_) => p.warning,
+            Verdict::Failing(_) => p.danger,
+            Verdict::Unknown => p.text_muted,
+        };
+        let small = |text: String, colour| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .text_color(colour)
+                .child(text)
+        };
+        body = body.child(section("Health", p));
+        if tools.drives.len() > 1 {
+            let good = tools
+                .drives
+                .iter()
+                .filter(|d| d.verdict == Verdict::Good)
+                .count();
+            let rest = tools.drives.len() - good;
+            body = body.child(row(
+                "Drives",
+                if rest == 0 {
+                    format!("{} drives, all good", tools.drives.len())
+                } else {
+                    format!(
+                        "{} drives: {good} good, {rest} {}",
+                        tools.drives.len(),
+                        if rest == 1 {
+                            "needs attention"
+                        } else {
+                            "need attention"
+                        }
+                    )
+                },
+                false,
+                p,
+            ));
+        }
+        for (i, d) in tools.drives.iter().enumerate() {
+            let temp = d
+                .temperature_c
+                .map(|c| format!("{c:.0} °C"))
+                .unwrap_or_default();
+            body = body.child(
+                div()
+                    .id(("drive-health", i))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .text_size(px(13.))
+                            .line_height(px(18.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(SharedString::from(d.name.clone()))
+                                    .when(!d.serial.is_empty(), |el| {
+                                        el.child(
+                                            div()
+                                                .text_color(p.text_muted)
+                                                .child(format!("  {}", d.serial)),
+                                        )
+                                        .flex()
+                                    }),
+                            )
+                            .child(div().text_color(p.text_muted).child(temp))
+                            .child(
+                                div()
+                                    .w(px(112.))
+                                    .flex_none()
+                                    .text_color(colour(&d.verdict))
+                                    .font_weight(if d.verdict == Verdict::Good {
+                                        FontWeight::NORMAL
+                                    } else {
+                                        FontWeight::SEMIBOLD
+                                    })
+                                    .child(d.verdict.label()),
+                            ),
+                    )
+                    .when_some(d.verdict.detail(), |el, why| {
+                        el.child(small(why.to_owned(), colour(&d.verdict)))
+                    }),
+            );
+        }
+        if let [d] = &tools.drives[..] {
+            if let Some(h) = d.power_on_hours {
+                body = body.child(row(
+                    "Powered on",
+                    format!("{} hours ({:.1} years)", thousands(h), h as f64 / 8766.),
+                    false,
+                    p,
+                ));
+            }
+            if let Some(w) = d.worn_percent {
+                body = body.child(row(
+                    "Wear",
+                    format!("{w}% of its rated endurance"),
+                    false,
+                    p,
+                ));
+            }
+            if let Some(t) = &d.selftest {
+                body = body.child(row("Self-test", t.clone(), false, p));
+            }
+            if d.verdict == Verdict::Unknown {
+                body = body.child(small(
+                    "This drive doesn't report its health (most USB sticks and card readers \
+                     don't)."
+                        .into(),
+                    p.text_muted,
+                ));
+            }
+        }
+        if let Some(scrub) = &tools.scrub {
+            let today = jiff::Zoned::now().date();
+            let (main, note) = scrub_lines(scrub, today);
+            let overdue = xx_sys::drive_tools::scrub_overdue(scrub, today).is_some();
+            let errors = matches!(scrub, Scrub::Finished { errors, .. } if *errors > 0);
+            let running = matches!(scrub, Scrub::Running { .. });
+            body = body
+                .child(section("Integrity", p))
+                .child(row("Scrub", main, false, p))
+                .when_some(note, |el, note| {
+                    el.child(small(note, if overdue { p.warning } else { p.text_muted }))
+                })
+                .when(errors, |el| {
+                    el.child(small(
+                        "The scrub found errors; check the pool's status (zpool status -v) \
+                         and your backups."
+                            .into(),
+                        p.danger,
+                    ))
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            Self::action_button(
+                                41,
+                                "Scrub now",
+                                |v, cx| v.drive_action(true, cx),
+                                cx,
+                            )
+                            .variant(Variant::Outline)
+                            .disabled(self.drive_busy || running),
+                        )
+                        .child(small(
+                            "Reads every block and repairs what it can from redundancy. Asks \
+                             for the administrator password."
+                                .into(),
+                            p.text_muted,
+                        )),
+                );
+        }
+        if let Some(trim) = tools.trim {
+            let state = match trim {
+                Trim::Automatic => "Automatic (ZFS autotrim)",
+                Trim::Weekly => "Weekly (fstrim.timer)",
+                Trim::Off => "Off: free space is trimmed only when asked",
+            };
+            body = body
+                .child(section("Optimize", p))
+                .child(row("TRIM", state, false, p))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            Self::action_button(
+                                42,
+                                "Trim now",
+                                |v, cx| v.drive_action(false, cx),
+                                cx,
+                            )
+                            .variant(Variant::Outline)
+                            .disabled(self.drive_busy),
+                        )
+                        .child(small(
+                            "Tells the SSD which blocks are free. Asks for the administrator \
+                             password."
+                                .into(),
+                            p.text_muted,
+                        )),
+                );
+        }
+        body.when_some(self.drive_note.clone(), |el, (note, failed)| {
+            el.child(small(note, if failed { p.danger } else { p.text_muted }))
+        })
+    }
+}
+
+impl Render for PropertiesView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        let max_height = (window.viewport_size().height - px(166.)).clamp(px(120.), px(700.));
+        let viewport = div()
+            .id("properties")
+            .role(Role::Group)
+            .aria_label("Properties")
+            .w(px(460.))
+            .max_w_full()
+            .max_h(max_height)
+            .overflow_y_scroll();
+        let body = div().w_full().flex().flex_col().gap(px(8.));
+        if let Some(e) = &self.error {
+            return viewport.child(body.child(div().text_color(p.danger).child(e.clone())));
+        }
+        let title = |text: String| {
+            div()
+                .text_size(px(16.))
+                .line_height(px(24.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .overflow_hidden()
+                .text_ellipsis()
+                .child(SharedString::from(text))
+        };
+        let body = if let Some(selection) = &self.selection {
+            body.child(title(format!("{} items", self.paths.len())))
+                .child(self.summary(selection, p))
+        } else if let Some(info) = &self.info {
+            let panel = match self.tab {
+                Tab::General => self.general(info, p, cx),
+                Tab::Permissions => self.permissions(info, p, cx),
+                Tab::Checksums => self.checksums(info, p, cx),
+                Tab::Drive => self.drive_panel(p, cx),
+            };
+            // "/" has no name of its own.
+            let name = if info.entry.display_name.is_empty() {
+                self.path.display().to_string()
+            } else {
+                info.entry.display_name.clone()
+            };
+            body.child(title(name))
+                .when_some(self.tabs.clone(), |d, tabs| d.child(tabs))
+                .child(panel.pt(px(4.)))
+        } else {
+            return viewport.child(body.child(div().text_color(p.text_muted).child("Loading…")));
+        };
+        viewport.child(body.when_some(self.notice.clone(), |d, n| {
+            d.child(
+                div()
+                    .pt(px(4.))
+                    .text_size(px(12.))
+                    .text_color(p.text_muted)
+                    .child(n),
+            )
+        }))
+    }
+}
+
+pub(super) struct PropertiesPrompt {
+    pub dialog: Entity<Dialog>,
+    view: Entity<PropertiesView>,
+    _dismissed: Subscription,
+}
+
+impl Shell {
+    pub(crate) fn properties_dialog(&self) -> Option<Entity<Dialog>> {
+        self.properties.as_ref().map(|prompt| prompt.dialog.clone())
+    }
+
+    /// Open Properties for `path` (Alt+Enter, the context menu, or D-Bus ShowItemProperties).
+    pub(crate) fn show_properties(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_properties_for(vec![path], window, cx);
+    }
+
+    /// Open Properties for a volume's mount point on its Drive tab.
+    pub(crate) fn show_drive_properties(
+        &mut self,
+        mount: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_properties_for(vec![mount], window, cx);
+        if let Some(prompt) = &self.properties {
+            prompt.view.update(cx, |view, _| view.prefer_drive());
+        }
+    }
+
+    /// Open Properties for one item, or a combined summary for several.
+    pub(crate) fn show_properties_for(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if paths.is_empty() {
+            return;
+        }
+        self.close_properties(window, cx);
+        let view = cx.new(|cx| PropertiesView::new(paths, cx));
+        let content = view.clone();
+        let close = cx.weak_entity();
+        let dialog = cx.new(move |cx| {
+            let mut d = Dialog::with_content("Properties", move || {
+                let close = close.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .child(content.clone())
+                    .child(
+                        div().flex().justify_end().child(
+                            Button::new("Close")
+                                .id(0)
+                                .variant(Variant::Outline)
+                                .on_activate(move |window, cx| {
+                                    let _ =
+                                        close.update(cx, |s, cx| s.close_properties(window, cx));
+                                }),
+                        ),
+                    )
+            });
+            d.set_open(true, cx);
+            d
+        });
+        let dismissed =
+            cx.subscribe_in(&dialog, window, |shell, _, ev: &OpenChanged, window, cx| {
+                if !ev.0 {
+                    shell.close_properties(window, cx);
+                }
+            });
+        self.properties = Some(PropertiesPrompt {
+            dialog,
+            view,
+            _dismissed: dismissed,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn close_properties(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(p) = self.properties.take() {
+            p.view.read(cx).cancel();
+            window.focus(&self.list_focus, cx);
+            cx.notify();
+        }
+    }
+
+    /// Properties for the selection, or the current folder when nothing is selected.
+    pub(super) fn properties_for_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut targets = self.selected_paths();
+        if targets.is_empty() {
+            targets.push(self.location.clone());
+        }
+        self.show_properties_for(targets, window, cx);
+    }
+}
+
+pub(crate) fn overlay(dialog: Entity<Dialog>) -> impl IntoElement {
+    // Let mkit's deferred Select listbox paint above the dialog surface.
+    div()
+        .absolute()
+        .inset_0()
+        .child(div().size_full().child(dialog))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drive_tab_words() {
+        use xx_sys::drive_tools::Scrub;
+        let today = jiff::civil::date(2026, 12, 3);
+        let tank = Scrub::Finished {
+            date: Some(jiff::civil::date(2026, 2, 8)),
+            errors: 0,
+            repaired: "0B".into(),
+            took: "17:36:53".into(),
+        };
+        assert_eq!(
+            scrub_lines(&tank, today),
+            (
+                "Last scrub 8 Feb 2026: no errors (took 17:36:53)".into(),
+                Some("That was 298 days ago; a monthly scrub is recommended.".into())
+            )
+        );
+        assert_eq!(scrub_lines(&Scrub::Never, today).0, "Never scrubbed");
+        let running = Scrub::Running {
+            percent: Some(3.03),
+            left: Some("01:23:23".into()),
+        };
+        assert_eq!(
+            scrub_lines(&running, today),
+            ("Scrub running: 3% done, 01:23:23 left".into(), None)
+        );
+        assert_eq!(
+            trimmed("/mnt/nvme: 12.3 GiB (13207024640 bytes) trimmed\n"),
+            "Trimmed 12.3 GiB."
+        );
+        assert_eq!(trimmed(""), "Free space trimmed.");
+        assert_eq!(thousands(85811), "85,811");
+        assert_eq!(thousands(999), "999");
+        assert_eq!(thousands(1_000_000), "1,000,000");
+    }
+
+    #[test]
+    fn size_descriptions() {
+        let s = DirSize {
+            files: 3,
+            dirs: 1,
+            bytes: 2_500_000,
+            allocated: 2_600_000,
+            ..DirSize::default()
+        };
+        assert_eq!(
+            describe_size(&s, true, false),
+            (
+                "2.5 MB · 3 files, 1 folder".to_string(),
+                Some("2.6 MB on disk".to_string())
+            )
+        );
+        assert_eq!(
+            describe_size(&s, true, true).1.as_deref(),
+            Some("counting…")
+        );
+        assert_eq!(
+            describe_size(&s, false, false),
+            ("2.5 MB (2500000 bytes)".to_string(), None)
+        );
+        let odd = DirSize {
+            unreadable: 2,
+            other_fs: 1,
+            ..s
+        };
+        assert_eq!(
+            describe_size(&odd, true, false).1.as_deref(),
+            Some("2.6 MB on disk · 2 unreadable · 1 folder on other drives not counted")
+        );
+    }
+
+    fn open<'a>(
+        cx: &'a mut gpui::TestAppContext,
+        dir: &Path,
+    ) -> (Entity<Shell>, &'a mut gpui::VisualTestContext) {
+        cx.update(|cx| {
+            crate::theme::apply(
+                crate::theme::ThemeChoice::ShadcnDark,
+                gpui::WindowAppearance::Dark,
+                cx,
+            );
+            cx.set_global(crate::Views(xx_core::ViewStore::default()));
+        });
+        let path = dir.to_path_buf();
+        let (shell, visual) = cx.add_window_view(|_, cx| Shell::new(path, cx));
+        visual.run_until_parked();
+        (shell, visual)
+    }
+
+    fn view_of(
+        shell: &Entity<Shell>,
+        visual: &mut gpui::VisualTestContext,
+    ) -> Entity<PropertiesView> {
+        visual.update(|_, cx| shell.read(cx).properties.as_ref().unwrap().view.clone())
+    }
+
+    fn done_size(view: &Entity<PropertiesView>, visual: &mut gpui::VisualTestContext) -> DirSize {
+        visual.update(|_, cx| match &view.read(cx).size {
+            Some(SizeState::Done(s)) => *s,
+            _ => panic!("the count hasn't finished"),
+        })
+    }
+
+    #[gpui::test]
+    fn tabs_and_folder_totals(cx: &mut gpui::TestAppContext) {
+        let d = tempfile::tempdir().unwrap();
+        let r = d.path();
+        std::fs::create_dir_all(r.join("sub/deeper")).unwrap();
+        std::fs::write(r.join("sub/a"), vec![0u8; 100]).unwrap();
+        std::fs::write(r.join("sub/deeper/b"), vec![0u8; 200]).unwrap();
+        std::fs::write(r.join("c.txt"), vec![0u8; 50]).unwrap();
+        let (shell, visual) = open(cx, r);
+
+        let sub = r.join("sub");
+        visual.update(|window, cx| {
+            shell.update(cx, |s, cx| s.show_properties(sub.clone(), window, cx))
+        });
+        visual.run_until_parked();
+        let view = view_of(&shell, visual);
+        let size = done_size(&view, visual);
+        assert_eq!((size.files, size.dirs, size.bytes), (2, 1, 300));
+        visual.update(|_, cx| {
+            let v = view.read(cx);
+            assert_eq!(v.tab, Tab::General);
+            let tabs = v.tabs.clone().expect("a folder has tabs");
+            tabs.update(cx, |_, cx| {
+                cx.emit(TabChanged(Some("permissions".into())));
+            });
+        });
+        visual.update(|_, cx| assert_eq!(view.read(cx).tab, Tab::Permissions));
+        // The total is remembered for the next time.
+        let remembered = recent_totals()
+            .lock()
+            .unwrap()
+            .get(std::slice::from_ref(&sub))
+            .map(|(s, _)| *s);
+        assert_eq!(remembered, Some(size));
+
+        // A file gets a Checksums tab; switching to it works.
+        let file = r.join("c.txt");
+        visual.update(|window, cx| {
+            shell.update(cx, |s, cx| s.show_properties(file.clone(), window, cx))
+        });
+        visual.run_until_parked();
+        let view = view_of(&shell, visual);
+        visual.update(|_, cx| {
+            let tabs = view.read(cx).tabs.clone().unwrap();
+            tabs.update(cx, |_, cx| cx.emit(TabChanged(Some("checksums".into()))));
+        });
+        visual.update(|_, cx| assert_eq!(view.read(cx).tab, Tab::Checksums));
+        assert_eq!(done_size(&view, visual).bytes, 50);
+    }
+
+    #[gpui::test]
+    fn several_items_get_one_combined_total(cx: &mut gpui::TestAppContext) {
+        let d = tempfile::tempdir().unwrap();
+        let r = d.path();
+        std::fs::create_dir_all(r.join("sub")).unwrap();
+        std::fs::write(r.join("sub/a"), vec![0u8; 100]).unwrap();
+        std::fs::write(r.join("c.txt"), vec![0u8; 50]).unwrap();
+        let (shell, visual) = open(cx, r);
+        let picked = vec![r.join("sub"), r.join("c.txt")];
+        visual.update(|window, cx| {
+            shell.update(cx, |s, cx| s.show_properties_for(picked, window, cx))
+        });
+        visual.run_until_parked();
+        let view = view_of(&shell, visual);
+        visual.update(|_, cx| {
+            let v = view.read(cx);
+            let sel = v.selection.as_ref().expect("a selection summary");
+            assert_eq!((sel.folders, sel.files), (1, 1));
+            assert_eq!(sel.location.as_deref(), Some(r));
+            assert!(v.tabs.is_none(), "no tabs for a selection");
+        });
+        let size = done_size(&view, visual);
+        assert_eq!((size.files, size.dirs, size.bytes), (2, 0, 150));
+    }
+
+    #[test]
+    fn the_last_total_stands_in_until_the_new_count_passes_it() {
+        let before = DirSize {
+            files: 1000,
+            dirs: 10,
+            bytes: 5_000_000,
+            ..DirSize::default()
+        };
+        let early = SizeState::Counting {
+            partial: DirSize {
+                files: 10,
+                ..DirSize::default()
+            },
+            previous: Some((before, Instant::now())),
+        };
+        let (main, detail) = size_text(&early, true);
+        assert_eq!(main, "5.0 MB · 1000 files, 10 folders");
+        assert_eq!(
+            detail.as_deref(),
+            Some("as of a moment ago, counting again…")
+        );
+        let past = SizeState::Counting {
+            partial: DirSize {
+                files: 2000,
+                ..DirSize::default()
+            },
+            previous: Some((before, Instant::now())),
+        };
+        assert!(size_text(&past, true).0.contains("2000 files"));
+        assert_eq!(ago(Duration::from_secs(600)), "10 min ago");
+        assert_eq!(ago(Duration::from_secs(7300)), "2 h ago");
+    }
+}

@@ -1,0 +1,194 @@
+//! Connect to Server's recent servers (share backlog N3): the last [`LIMIT`] addresses that
+//! mounted, newest first, in `$XDG_STATE_HOME/xxplorer/servers`, one address per line. An
+//! address that carries a password is never written; callers pass the password-free form.
+//!
+//! Favourite servers aren't kept here: they are the network places in `user-places.xbel`, so
+//! Dolphin and xxplorer show the same list.
+
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+/// How many recent servers are kept (Finder keeps ten as well).
+pub const LIMIT: usize = 10;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RecentServers {
+    file: PathBuf,
+    addresses: Vec<String>,
+}
+
+impl RecentServers {
+    /// Read `file`; a missing or unreadable file is an empty list.
+    pub fn load(file: PathBuf) -> Self {
+        let addresses = std::fs::read_to_string(&file)
+            .map(|text| {
+                let mut seen = Vec::<String>::new();
+                for line in text.lines().map(str::trim) {
+                    if !line.is_empty()
+                        && !has_password(line)
+                        && !seen.iter().any(|known| known == line)
+                    {
+                        seen.push(line.to_owned());
+                    }
+                }
+                seen.truncate(LIMIT);
+                seen
+            })
+            .unwrap_or_default();
+        Self { file, addresses }
+    }
+
+    /// Newest first.
+    pub fn addresses(&self) -> &[String] {
+        &self.addresses
+    }
+
+    /// Put `address` first (moving it up if it was already there) and drop the oldest beyond
+    /// [`LIMIT`]. Returns false, changing nothing, for an empty address or one with a password.
+    pub fn record(&mut self, address: &str) -> bool {
+        let address = address.trim();
+        if address.is_empty() || has_password(address) {
+            return false;
+        }
+        self.addresses.retain(|known| known != address);
+        self.addresses.insert(0, address.to_owned());
+        self.addresses.truncate(LIMIT);
+        true
+    }
+
+    /// Clear Recent.
+    pub fn clear(&mut self) {
+        self.addresses.clear();
+    }
+
+    /// Write the list (atomically, private to the user).
+    pub fn save(&self) -> io::Result<()> {
+        let dir = self
+            .file
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        std::fs::create_dir_all(dir)?;
+        let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+        for address in &self.addresses {
+            writeln!(temp, "{address}")?;
+        }
+        temp.as_file().sync_all()?;
+        temp.persist(&self.file).map_err(|e| e.error)?;
+        Ok(())
+    }
+}
+
+/// Whether an address names a password (`scheme://user:secret@host`). Such an address is never
+/// remembered.
+pub fn has_password(address: &str) -> bool {
+    let Some((_, rest)) = address.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    authority
+        .rsplit_once('@')
+        .is_some_and(|(userinfo, _)| userinfo.contains(':'))
+}
+
+/// Whether a server row matches what is typed in the address field: every word of `query`
+/// appears, ignoring case, in its title or its address. An empty query matches everything.
+pub fn matches(query: &str, title: &str, address: &str) -> bool {
+    let title = title.to_lowercase();
+    let address = address.to_lowercase();
+    query
+        .split_whitespace()
+        .map(str::to_lowercase)
+        .all(|word| title.contains(&word) || address.contains(&word))
+}
+
+/// Move a highlight through `count` rows: `step` is +1 (Down) or −1 (Up). With nothing
+/// highlighted, Down picks the first row and Up the last; moving past either end clears the
+/// highlight, giving the typed address back to Enter.
+pub fn step_highlight(current: Option<usize>, count: usize, step: isize) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+    match (current, step.signum()) {
+        (None, 1) => Some(0),
+        (None, -1) => Some(count - 1),
+        (Some(i), 1) => (i + 1 < count).then_some(i + 1),
+        (Some(i), -1) => i.checked_sub(1),
+        (current, _) => current.filter(|&i| i < count),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn newest_first_without_duplicates_and_at_most_ten() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("xxplorer/servers");
+        let mut recent = RecentServers::load(file.clone());
+        assert!(recent.addresses().is_empty());
+        for i in 0..12 {
+            assert!(recent.record(&format!("smb://nas/share{i}")));
+        }
+        assert_eq!(recent.addresses().len(), LIMIT);
+        assert_eq!(recent.addresses()[0], "smb://nas/share11");
+        assert_eq!(recent.addresses()[9], "smb://nas/share2");
+        // Mounting one again moves it up rather than adding it twice.
+        recent.record("smb://nas/share5");
+        assert_eq!(recent.addresses()[0], "smb://nas/share5");
+        assert_eq!(recent.addresses().len(), LIMIT);
+        recent.save().unwrap();
+        assert_eq!(RecentServers::load(file.clone()), recent);
+        recent.clear();
+        recent.save().unwrap();
+        assert!(RecentServers::load(file).addresses().is_empty());
+    }
+
+    #[test]
+    fn passwords_are_never_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("servers");
+        let mut recent = RecentServers::load(file.clone());
+        assert!(!recent.record("smb://user:secret@nas/media"));
+        assert!(!recent.record("  "));
+        assert!(recent.record("smb://WORKGROUP%3Buser@nas/media"));
+        assert!(recent.record("sftp://user@[::1]:2222/home"));
+        recent.save().unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("secret"), "{text}");
+        // A hand-edited line with a password is dropped on reading.
+        std::fs::write(&file, "smb://u:pw@nas/x\nsmb://nas/y\nsmb://nas/y\n").unwrap();
+        assert_eq!(RecentServers::load(file).addresses(), ["smb://nas/y"]);
+    }
+
+    #[test]
+    fn a_password_is_spotted_only_in_the_userinfo() {
+        assert!(has_password("smb://u:p@nas/share"));
+        assert!(has_password("sftp://u:p@[::1]:22/"));
+        assert!(!has_password("smb://u@nas:445/share"));
+        assert!(!has_password("smb://[fe80::1]:445/a:b@c"));
+        assert!(!has_password("nas/share"));
+    }
+
+    #[test]
+    fn typing_filters_by_title_or_address() {
+        assert!(matches("", "media on nas", "smb://nas/media"));
+        assert!(matches("NAS", "media on nas", "smb://nas/media"));
+        assert!(matches("med smb", "media on nas", "smb://nas/media"));
+        assert!(matches("sftp", "mars", "sftp://mars/home"));
+        assert!(!matches("freya", "media on nas", "smb://nas/media"));
+    }
+
+    #[test]
+    fn the_highlight_walks_the_rows_and_off_either_end() {
+        assert_eq!(step_highlight(None, 0, 1), None);
+        assert_eq!(step_highlight(None, 3, 1), Some(0));
+        assert_eq!(step_highlight(None, 3, -1), Some(2));
+        assert_eq!(step_highlight(Some(0), 3, 1), Some(1));
+        assert_eq!(step_highlight(Some(2), 3, 1), None);
+        assert_eq!(step_highlight(Some(0), 3, -1), None);
+        // The list shrank under the highlight (typing filtered it).
+        assert_eq!(step_highlight(Some(5), 3, 0), None);
+    }
+}

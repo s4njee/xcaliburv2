@@ -1,0 +1,502 @@
+//! A directory entry as the views see it.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::SystemTime;
+
+/// Coarse kind used to pick an icon in the design's style (plan §3.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EntryKind {
+    Folder,
+    Code,
+    Document,
+    Image,
+    Video,
+    Audio,
+    Archive,
+    Other,
+}
+
+impl EntryKind {
+    /// Guess from the file name's extension; [`EntryKind::from_mime`] refines it once the type
+    /// is known (globs or content sniffing, plan §6.2).
+    pub fn from_name(name: &str, is_dir: bool) -> Self {
+        if is_dir {
+            return EntryKind::Folder;
+        }
+        let ext = name
+            .rsplit_once('.')
+            .map(|(_, e)| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        match ext.as_str() {
+            "rs" | "toml" | "json" | "yaml" | "yml" | "js" | "ts" | "py" | "c" | "h" | "cpp"
+            | "go" | "sh" | "lock" | "html" | "css" => EntryKind::Code,
+            "md" | "txt" | "pdf" | "odt" | "doc" | "docx" | "rtf" => EntryKind::Document,
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "avif" | "heic" => EntryKind::Image,
+            "mp4" | "mkv" | "webm" | "mov" | "avi" => EntryKind::Video,
+            "mp3" | "flac" | "ogg" | "opus" | "wav" | "m4a" => EntryKind::Audio,
+            "zip" | "tar" | "gz" | "xz" | "zst" | "bz2" | "7z" | "rar" => EntryKind::Archive,
+            _ => EntryKind::Other,
+        }
+    }
+
+    /// Kind from a MIME type, for names the extension table doesn't know.
+    pub fn from_mime(mime: &str) -> Option<Self> {
+        let (media, sub) = mime.split_once('/')?;
+        Some(match media {
+            "inode" if sub == "directory" => EntryKind::Folder,
+            "image" => EntryKind::Image,
+            "video" => EntryKind::Video,
+            "audio" => EntryKind::Audio,
+            "text" if matches!(sub, "plain" | "markdown" | "x-readme") => EntryKind::Document,
+            "text" => EntryKind::Code,
+            "application" => match sub {
+                "pdf" | "rtf" | "epub+zip" => EntryKind::Document,
+                s if s.starts_with("vnd.oasis.opendocument") => EntryKind::Document,
+                s if s.starts_with("vnd.openxmlformats") => EntryKind::Document,
+                "zip"
+                | "gzip"
+                | "x-tar"
+                | "x-xz"
+                | "zstd"
+                | "x-zstd-compressed-tar"
+                | "x-bzip2"
+                | "x-7z-compressed"
+                | "vnd.rar"
+                | "x-compressed-tar"
+                | "x-xz-compressed-tar"
+                | "x-bzip2-compressed-tar"
+                | "x-zstd" => EntryKind::Archive,
+                "json" | "xml" | "toml" | "javascript" | "x-shellscript" | "x-yaml"
+                | "x-python" | "x-perl" | "x-ruby" | "sql" => EntryKind::Code,
+                _ => return None,
+            },
+            _ => return None,
+        })
+    }
+}
+
+/// One listed item. Names are bytes on Linux; `display_name` is the lossy UTF-8 form.
+#[derive(Debug, Clone)]
+pub struct Entry {
+    pub path: PathBuf,
+    pub name: OsString,
+    pub display_name: String,
+    pub kind: EntryKind,
+    pub is_dir: bool,
+    pub size: u64,
+    pub modified: Option<SystemTime>,
+    pub created: Option<SystemTime>,
+    pub accessed: Option<SystemTime>,
+    pub owner: Option<u32>,
+    pub group: Option<u32>,
+    /// `st_mode` of the target (of the link itself when dangling); 0 when unknown.
+    pub mode: u32,
+    pub is_symlink: bool,
+    /// MIME type and its human description ("TOML document"), filled off the UI thread by the
+    /// desktop layer. Interned, so 100k entries share a few hundred strings.
+    pub mime: Option<Arc<str>>,
+    pub type_name: Option<Arc<str>>,
+    /// Folders: number of visible items inside, counted in the background.
+    pub child_count: Option<u32>,
+    /// Items in Trash: where they came from and when (B8). Boxed: most entries have none.
+    pub trash: Option<Box<TrashInfo>>,
+    /// A dotfile or listed in the folder's `.hidden`; drawn translucent when shown (B10).
+    pub hidden: bool,
+    /// A folder another filesystem is mounted on (its device differs from its parent's).
+    pub mount_point: bool,
+    /// Media and document metadata for the extra list columns, read in the background only
+    /// while such a column is shown or sorted on. None: not read yet.
+    pub media: Option<Arc<crate::media::Media>>,
+}
+
+/// The name as drawn under `[files] extensions` (S2). Folders and dotfiles keep their whole
+/// name; `known(mime)` says whether an app opens that type (for `hide-known`).
+pub fn shown_name(
+    e: &Entry,
+    extensions: crate::config::Extensions,
+    known: impl FnOnce(&str) -> bool,
+) -> &str {
+    use crate::config::Extensions;
+    let name = e.display_name.as_str();
+    let stem = match name.rfind('.') {
+        Some(dot) if dot > 0 && dot + 1 < name.len() && !e.is_dir => &name[..dot],
+        _ => return name,
+    };
+    let hide = match extensions {
+        Extensions::Show => false,
+        Extensions::HideAll => true,
+        Extensions::HideKnown => e
+            .mime
+            .as_deref()
+            .is_some_and(|m| m != "application/octet-stream" && known(m)),
+    };
+    if hide { stem } else { name }
+}
+
+/// Who is looking, for "can this be opened" (the lock emblem, B10).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Identity {
+    pub uid: u32,
+    /// Primary and supplementary groups.
+    pub groups: Vec<u32>,
+}
+
+impl Identity {
+    pub fn current() -> Self {
+        use rustix::process::{getegid, geteuid, getgroups};
+        let mut groups: Vec<u32> = getgroups()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|g| g.as_raw())
+            .collect();
+        groups.push(getegid().as_raw());
+        Self {
+            uid: geteuid().as_raw(),
+            groups,
+        }
+    }
+}
+
+/// A trashed item's `.trashinfo` (FreeDesktop Trash spec), for the Trash view's columns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrashInfo {
+    pub original: PathBuf,
+    pub deleted: Option<SystemTime>,
+}
+
+impl TrashInfo {
+    /// `deletion_date` is the spec's `YYYY-MM-DDThh:mm:ss` in local time.
+    pub fn new(original: PathBuf, deletion_date: &str) -> Self {
+        let deleted = deletion_date
+            .trim()
+            .parse::<jiff::civil::DateTime>()
+            .ok()
+            .and_then(|at| at.to_zoned(jiff::tz::TimeZone::system()).ok())
+            .map(|at| SystemTime::from(at.timestamp()));
+        Self { original, deleted }
+    }
+
+    /// The folder the item was deleted from, as the "Original location" column shows it.
+    pub fn folder(&self) -> &Path {
+        self.original.parent().unwrap_or(&self.original)
+    }
+}
+
+impl Entry {
+    pub fn new(path: PathBuf, is_dir: bool, size: u64, modified: Option<SystemTime>) -> Self {
+        let name = path.file_name().map(OsString::from).unwrap_or_default();
+        let display_name = name.to_string_lossy().into_owned();
+        let kind = EntryKind::from_name(&display_name, is_dir);
+        Self {
+            path,
+            name,
+            display_name,
+            kind,
+            is_dir,
+            size,
+            modified,
+            created: None,
+            accessed: None,
+            owner: None,
+            group: None,
+            mode: 0,
+            is_symlink: false,
+            mime: None,
+            type_name: None,
+            child_count: None,
+            trash: None,
+            hidden: false,
+            mount_point: false,
+            media: None,
+        }
+    }
+
+    /// Whether `who` can read this (a folder: list and enter it). Unknown modes count as
+    /// readable, so nothing is marked locked on a guess.
+    pub fn readable_by(&self, who: &Identity) -> bool {
+        if who.uid == 0 || self.mode == 0 {
+            return true;
+        }
+        let bits = if self.owner == Some(who.uid) {
+            (self.mode >> 6) & 0o7
+        } else if self.group.is_some_and(|g| who.groups.contains(&g)) {
+            (self.mode >> 3) & 0o7
+        } else {
+            self.mode & 0o7
+        };
+        let need = if self.is_dir { 0o5 } else { 0o4 };
+        bits & need == need
+    }
+
+    /// Regular file (not a FIFO, socket or device): safe to open and read for sniffing.
+    pub fn is_regular_file(&self) -> bool {
+        self.mode & S_IFMT == S_IFREG
+    }
+
+    /// `ls -l`-style permissions, e.g. `drwxr-xr-x` (design preview pane).
+    pub fn permissions(&self) -> String {
+        format_permissions(self.mode)
+    }
+
+    /// The icon view's meta line: "14 items" for folders, the size for files.
+    pub fn meta(&self) -> String {
+        if self.is_dir {
+            match self.child_count {
+                Some(1) => "1 item".into(),
+                Some(n) => format!("{n} items"),
+                None => "—".into(),
+            }
+        } else {
+            format_size(self.size)
+        }
+    }
+}
+
+pub const S_IFMT: u32 = 0o170000;
+pub const S_IFREG: u32 = 0o100000;
+pub const S_IFDIR: u32 = 0o040000;
+pub const S_IFLNK: u32 = 0o120000;
+pub const S_IFIFO: u32 = 0o010000;
+pub const S_IFSOCK: u32 = 0o140000;
+pub const S_IFCHR: u32 = 0o020000;
+pub const S_IFBLK: u32 = 0o060000;
+
+pub fn format_permissions(mode: u32) -> String {
+    let t = match mode & S_IFMT {
+        S_IFDIR => 'd',
+        S_IFLNK => 'l',
+        S_IFIFO => 'p',
+        S_IFSOCK => 's',
+        S_IFCHR => 'c',
+        S_IFBLK => 'b',
+        _ => '-',
+    };
+    let mut s = String::with_capacity(10);
+    s.push(t);
+    for (shift, special, special_ch) in [(6, 0o4000, 's'), (3, 0o2000, 's'), (0, 0o1000, 't')] {
+        let bits = (mode >> shift) & 7;
+        s.push(if bits & 4 != 0 { 'r' } else { '-' });
+        s.push(if bits & 2 != 0 { 'w' } else { '-' });
+        let x = bits & 1 != 0;
+        s.push(match (mode & special != 0, x) {
+            (true, true) => special_ch,
+            (true, false) => special_ch.to_ascii_uppercase(),
+            (false, true) => 'x',
+            (false, false) => '-',
+        });
+    }
+    s
+}
+
+impl Entry {
+    /// Upper-case extension label for the icon view's page glyph ("TOML", "MD").
+    pub fn extension_label(&self) -> Option<String> {
+        if self.is_dir {
+            return None;
+        }
+        let (stem, ext) = self.display_name.rsplit_once('.')?;
+        (!stem.is_empty() && !ext.is_empty() && ext.len() <= 5).then(|| ext.to_ascii_uppercase())
+    }
+}
+
+/// Human size in the design's format: "1.2 KB", "182.4 MB", "3.4 GB" (decimal units, as
+/// Dolphin's default).
+pub fn format_size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["KB", "MB", "GB", "TB", "PB"];
+    if bytes < 1000 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64 / 1000.0;
+    let mut unit = 0;
+    while value >= 1000.0 && unit < UNITS.len() - 1 {
+        value /= 1000.0;
+        unit += 1;
+    }
+    format!("{value:.1} {}", UNITS[unit])
+}
+
+/// A count with thousands grouped: "16,083,361".
+pub fn format_count(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// A count for a narrow column: exact below 10,000, then "438 k", "1.6 M".
+pub fn format_count_short(n: u64) -> String {
+    match n {
+        0..10_000 => format_count(n),
+        10_000..999_500 => format!("{} k", (n as f64 / 1e3).round()),
+        999_500..9_950_000 => format!("{:.1} M", n as f64 / 1e6),
+        _ => format!("{} M", (n as f64 / 1e6).round()),
+    }
+}
+
+#[cfg(test)]
+mod readable_tests {
+    use super::*;
+
+    fn with(mode: u32, owner: u32, group: u32, dir: bool) -> Entry {
+        let mut e = Entry::new(PathBuf::from("/x"), dir, 0, None);
+        e.mode = mode;
+        e.owner = Some(owner);
+        e.group = Some(group);
+        e
+    }
+
+    #[test]
+    fn owner_group_and_other_bits_decide() {
+        let me = Identity {
+            uid: 1000,
+            groups: vec![1000, 998],
+        };
+        assert!(with(0o100600, 1000, 1, false).readable_by(&me));
+        assert!(
+            !with(0o100060, 1000, 998, false).readable_by(&me),
+            "owner bits win"
+        );
+        assert!(
+            with(0o100040, 0, 998, false).readable_by(&me),
+            "supplementary group"
+        );
+        assert!(!with(0o100600, 0, 0, false).readable_by(&me));
+        // Folders need read and search.
+        assert!(!with(0o040644, 0, 0, true).readable_by(&me));
+        assert!(with(0o040755, 0, 0, true).readable_by(&me));
+        let root = Identity {
+            uid: 0,
+            groups: vec![0],
+        };
+        assert!(with(0o040000, 1000, 1000, true).readable_by(&root));
+        assert!(
+            with(0, 0, 0, false).readable_by(&me),
+            "unknown mode is not locked"
+        );
+    }
+}
+
+#[cfg(test)]
+mod trash_info_tests {
+    use super::*;
+
+    #[test]
+    fn deletion_dates_are_local_times() {
+        let info = TrashInfo::new(
+            PathBuf::from("/home/me/Documents/a.txt"),
+            "2026-11-30T10:21:00",
+        );
+        let expected = jiff::civil::date(2026, 11, 30)
+            .at(10, 21, 0, 0)
+            .to_zoned(jiff::tz::TimeZone::system())
+            .unwrap();
+        assert_eq!(info.deleted, Some(SystemTime::from(expected.timestamp())));
+        assert_eq!(info.folder(), Path::new("/home/me/Documents"));
+        assert_eq!(
+            TrashInfo::new(PathBuf::from("/x"), "yesterday").deleted,
+            None
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kinds_from_names() {
+        assert_eq!(EntryKind::from_name("Cargo.toml", false), EntryKind::Code);
+        assert_eq!(
+            EntryKind::from_name("README.md", false),
+            EntryKind::Document
+        );
+        assert_eq!(
+            EntryKind::from_name("backup.tar.zst", false),
+            EntryKind::Archive
+        );
+        assert_eq!(EntryKind::from_name("demo.MP4", false), EntryKind::Video);
+        assert_eq!(EntryKind::from_name("src", true), EntryKind::Folder);
+        assert_eq!(EntryKind::from_name("Makefile", false), EntryKind::Other);
+    }
+
+    #[test]
+    fn extension_labels() {
+        let e = Entry::new("/p/Cargo.toml".into(), false, 0, None);
+        assert_eq!(e.extension_label().as_deref(), Some("TOML"));
+        let dot = Entry::new("/p/.bashrc".into(), false, 0, None);
+        assert_eq!(dot.extension_label(), None);
+    }
+
+    #[test]
+    fn permissions_strings() {
+        assert_eq!(format_permissions(S_IFDIR | 0o755), "drwxr-xr-x");
+        assert_eq!(format_permissions(S_IFREG | 0o600), "-rw-------");
+        assert_eq!(format_permissions(S_IFREG | 0o4755), "-rwsr-xr-x");
+        assert_eq!(format_permissions(S_IFDIR | 0o1777), "drwxrwxrwt");
+        assert_eq!(format_permissions(S_IFREG | 0o2644), "-rw-r-Sr--");
+    }
+
+    #[test]
+    fn kinds_from_mime() {
+        assert_eq!(EntryKind::from_mime("image/png"), Some(EntryKind::Image));
+        assert_eq!(EntryKind::from_mime("text/x-csrc"), Some(EntryKind::Code));
+        assert_eq!(
+            EntryKind::from_mime("text/plain"),
+            Some(EntryKind::Document)
+        );
+        assert_eq!(
+            EntryKind::from_mime("application/zstd"),
+            Some(EntryKind::Archive)
+        );
+        assert_eq!(EntryKind::from_mime("application/x-sharedlib"), None);
+    }
+
+    #[test]
+    fn sizes_match_design() {
+        assert_eq!(format_size(612), "612 B");
+        assert_eq!(format_size(1_200), "1.2 KB");
+        assert_eq!(format_size(182_400_000), "182.4 MB");
+        assert_eq!(format_size(3_400_000_000), "3.4 GB");
+        assert_eq!(format_count(0), "0");
+        assert_eq!(format_count(999), "999");
+        assert_eq!(format_count(1_000), "1,000");
+        assert_eq!(format_count(16_083_361), "16,083,361");
+        assert_eq!(format_count_short(9_999), "9,999");
+        assert_eq!(format_count_short(438_258), "438 k");
+        assert_eq!(format_count_short(999_600), "1.0 M");
+        assert_eq!(format_count_short(5_071_750), "5.1 M");
+        assert_eq!(format_count_short(16_083_361), "16 M");
+    }
+
+    #[test]
+    fn extensions_hide_by_setting() {
+        use crate::config::Extensions::*;
+        let mut e = Entry::new(PathBuf::from("/d/report.final.pdf"), false, 1, None);
+        e.mime = Some("application/pdf".into());
+        assert_eq!(shown_name(&e, Show, |_| true), "report.final.pdf");
+        assert_eq!(shown_name(&e, HideAll, |_| false), "report.final");
+        assert_eq!(shown_name(&e, HideKnown, |_| true), "report.final");
+        assert_eq!(
+            shown_name(&e, HideKnown, |_| false),
+            "report.final.pdf",
+            "no app"
+        );
+        e.mime = None;
+        assert_eq!(
+            shown_name(&e, HideKnown, |_| true),
+            "report.final.pdf",
+            "unknown"
+        );
+        for (name, dir) in [(".bashrc", false), ("trailing.", false), ("v1.2", true)] {
+            let e = Entry::new(PathBuf::from(format!("/d/{name}")), dir, 1, None);
+            assert_eq!(shown_name(&e, HideAll, |_| true), name);
+        }
+    }
+}

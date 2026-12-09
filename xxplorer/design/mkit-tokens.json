@@ -1,0 +1,523 @@
+{
+  "name": "mkit",
+  "version": 1,
+  "meta": {
+    "source": "github",
+    "repo": "s4njee/mkit",
+    "package": "crates/mkit-core",
+    "paths": {
+      "tokens": [
+        "crates/mkit-core/src/theme.rs"
+      ],
+      "docs": [
+        "registry/*/spec.md",
+        "book/src/theming/design-language.md"
+      ],
+      "components": [
+        "site/src/demos/",
+        "site/src/ui/"
+      ]
+    },
+    "synced": "2026-10-01",
+    "ref": "main@d5f1a07"
+  },
+  "color": {
+    "themes": [
+      {
+        "id": "shadcn-dark",
+        "name": "shadcn dark"
+      },
+      {
+        "id": "shadcn-light",
+        "name": "shadcn light"
+      },
+      {
+        "id": "dark",
+        "name": "Dark"
+      },
+      {
+        "id": "light",
+        "name": "Light"
+      },
+      {
+        "id": "high-contrast",
+        "name": "High contrast"
+      }
+    ],
+    "tokens": [
+      {
+        "name": "background",
+        "value": {
+          "shadcn-dark": "#0a0a0a",
+          "shadcn-light": "#ffffff",
+          "dark": "#17191f",
+          "light": "#f7f8fa",
+          "high-contrast": "#000000"
+        },
+        "usage": "Window and page ground behind everything."
+      },
+      {
+        "name": "surface",
+        "value": {
+          "shadcn-dark": "#171717",
+          "shadcn-light": "#ffffff",
+          "dark": "#20232b",
+          "light": "#ffffff",
+          "high-contrast": "#000000"
+        },
+        "usage": "Panels, cards, popovers, menus and dialogs (shadcn \"card\" and \"popover\")."
+      },
+      {
+        "name": "elevated-surface",
+        "value": {
+          "shadcn-dark": "#262626",
+          "shadcn-light": "#fafafa",
+          "dark": "#292d37",
+          "light": "#ffffff",
+          "high-contrast": "#000000"
+        },
+        "usage": "A raised surface such as a menu or toolbar group; in shadcn themes also the secondary fill."
+      },
+      {
+        "name": "text",
+        "value": {
+          "shadcn-dark": "#fafafa",
+          "shadcn-light": "#0a0a0a",
+          "dark": "#f1f3f7",
+          "light": "#17191f",
+          "high-contrast": "#ffffff"
+        },
+        "usage": "Primary text and icons on background, surface and muted."
+      },
+      {
+        "name": "text-muted",
+        "value": {
+          "shadcn-dark": "#a3a3a3",
+          "shadcn-light": "#737373",
+          "dark": "#b0b6c2",
+          "light": "#5b6270",
+          "high-contrast": "#f0f0f0"
+        },
+        "usage": "Secondary labels, descriptions, shortcut hints and placeholders on background and surface."
+      },
+      {
+        "name": "border",
+        "value": {
+          "shadcn-dark": "#404040",
+          "shadcn-light": "#e5e5e5",
+          "dark": "#454b58",
+          "light": "#d8dce3",
+          "high-contrast": "#ffffff"
+        },
+        "usage": "Dividers and control outlines. Kept exact from mkit-core: about 1.3:1 on background in light themes and 2:1 in dark, below 3:1 (shadcn's deliberately quiet outline). Pair outlines with a fill, label or focus ring; high contrast meets 3:1."
+      },
+      {
+        "name": "accent",
+        "value": {
+          "shadcn-dark": "#fafafa",
+          "shadcn-light": "#171717",
+          "dark": "#7897ff",
+          "light": "#315eea",
+          "high-contrast": "#ffff00"
+        },
+        "usage": "Primary action fill, selected and checked controls, slider fill (shadcn \"primary\")."
+      },
+      {
+        "name": "accent-text",
+        "value": {
+          "shadcn-dark": "#171717",
+          "shadcn-light": "#fafafa",
+          "dark": "#101a3b",
+          "light": "#ffffff",
+          "high-contrast": "#000000"
+        },
+        "usage": "Text and icons on accent fills (shadcn \"primary-foreground\")."
+      },
+      {
+        "name": "focus",
+        "value": {
+          "shadcn-dark": "#a3a3a3",
+          "shadcn-light": "#737373",
+          "dark": "#9bb1ff",
+          "light": "#1749d1",
+          "high-contrast": "#00ffff"
+        },
+        "usage": "The keyboard focus ring: 3px at 50% opacity around the focused control (opaque in high contrast)."
+      },
+      {
+        "name": "success",
+        "value": {
+          "shadcn-dark": "#4ade80",
+          "shadcn-light": "#15803d",
+          "dark": "#65d696",
+          "light": "#16834a",
+          "high-contrast": "#00ff66"
+        },
+        "usage": "Positive status text, icons and dots."
+      },
+      {
+        "name": "warning",
+        "value": {
+          "shadcn-dark": "#facc15",
+          "shadcn-light": "#a16207",
+          "dark": "#ffc66d",
+          "light": "#9a5b00",
+          "high-contrast": "#ffff00"
+        },
+        "usage": "Caution status text, icons and dots."
+      },
+      {
+        "name": "danger",
+        "value": {
+          "shadcn-dark": "#f87171",
+          "shadcn-light": "#dc2626",
+          "dark": "#ff8585",
+          "light": "#c33030",
+          "high-contrast": "#ff5555"
+        },
+        "usage": "Destructive buttons, errors and invalid outlines."
+      },
+      {
+        "name": "disabled",
+        "value": {
+          "shadcn-dark": "#737373",
+          "shadcn-light": "#a3a3a3",
+          "dark": "#858b96",
+          "light": "#858b96",
+          "high-contrast": "#c0c0c0"
+        },
+        "usage": "Unavailable control text and marks."
+      },
+      {
+        "name": "muted",
+        "value": {
+          "shadcn-dark": "#272727",
+          "shadcn-light": "#f5f5f5",
+          "dark": "#313339",
+          "light": "#eeeff1",
+          "high-contrast": "#000000"
+        },
+        "usage": "Hover and active-row fill, secondary buttons, tab lists and selected menu items (shadcn \"accent\"): text mixed into background at 12% (dark) or 4% (light). High contrast uses background plus an outline instead."
+      },
+      {
+        "name": "input-border",
+        "value": {
+          "shadcn-dark": "#2e2e2e",
+          "shadcn-light": "#e5e5e5",
+          "dark": "#383a3f",
+          "light": "#d8dce3",
+          "high-contrast": "#ffffff"
+        },
+        "usage": "Outlines of text fields, checkboxes, radios and switch tracks: 15% text in dark themes, border in light. Below 3:1 on background outside high contrast, as in shadcn; the label and focus ring carry the control."
+      },
+      {
+        "name": "subtle-border",
+        "value": {
+          "shadcn-dark": "#2e2e2e",
+          "shadcn-light": "#e5e5e5",
+          "dark": "#35383f",
+          "light": "#d8dce3",
+          "high-contrast": "#ffffff"
+        },
+        "usage": "Menu, popover and outline-button borders: 10% text over surface in dark themes, border in light."
+      },
+      {
+        "name": "danger-text",
+        "value": {
+          "shadcn-dark": "#fafafa",
+          "shadcn-light": "#ffffff",
+          "dark": "#f1f3f7",
+          "light": "#f7f8fa",
+          "high-contrast": "#000000"
+        },
+        "usage": "Text on danger fills (destructive buttons and badges), exactly as the GPUI button paints it. Passes in light and high contrast; in the dark themes it is about 2.1\u20132.7:1 on danger, below 4.5:1, so keep destructive labels short and bold or prefer the outline style there."
+      },
+      {
+        "name": "console-background",
+        "value": {
+          "shadcn-dark": "#0b0b0c",
+          "shadcn-light": "#0b0b0c",
+          "dark": "#0b0b0c",
+          "light": "#0b0b0c",
+          "high-contrast": "#000000"
+        },
+        "usage": "xxplorer only (plan-extract \u00a74.2): the Extract dialog's console. Near-black in every theme, light ones included, as terminals are."
+      },
+      {
+        "name": "console-text",
+        "value": {
+          "shadcn-dark": "#e4e4e7",
+          "shadcn-light": "#e4e4e7",
+          "dark": "#e4e4e7",
+          "light": "#e4e4e7",
+          "high-contrast": "#ffffff"
+        },
+        "usage": "xxplorer only: console text (paths, sizes)."
+      },
+      {
+        "name": "console-muted",
+        "value": {
+          "shadcn-dark": "#8b8b93",
+          "shadcn-light": "#8b8b93",
+          "dark": "#8b8b93",
+          "light": "#8b8b93",
+          "high-contrast": "#d4d4d4"
+        },
+        "usage": "xxplorer only: console info lines and the tag column's `info`."
+      },
+      {
+        "name": "console-ok",
+        "value": {
+          "shadcn-dark": "#4ade80",
+          "shadcn-light": "#4ade80",
+          "dark": "#4ade80",
+          "light": "#4ade80",
+          "high-contrast": "#5cff8a"
+        },
+        "usage": "xxplorer only: the console's `ok` tag."
+      },
+      {
+        "name": "console-warn",
+        "value": {
+          "shadcn-dark": "#facc15",
+          "shadcn-light": "#facc15",
+          "dark": "#facc15",
+          "light": "#facc15",
+          "high-contrast": "#ffe14d"
+        },
+        "usage": "xxplorer only: the console's `warn` and `skip` tags."
+      },
+      {
+        "name": "console-error",
+        "value": {
+          "shadcn-dark": "#f87171",
+          "shadcn-light": "#f87171",
+          "dark": "#f87171",
+          "light": "#f87171",
+          "high-contrast": "#ff7070"
+        },
+        "usage": "xxplorer only: the console's `error` tag and error lines."
+      }
+    ]
+  },
+  "type": {
+    "fonts": [],
+    "families": {
+      "sans": "\"Geist\", system-ui, -apple-system, \"Segoe UI\", sans-serif",
+      "mono": "\"Geist Mono\", ui-monospace, \"SF Mono\", Menlo, monospace"
+    },
+    "groups": [
+      {
+        "name": "Interface",
+        "family": "sans",
+        "styles": [
+          {
+            "name": "caption",
+            "fontSize": "12px",
+            "fontWeight": 400,
+            "usage": "Helper text, shortcut hints, timestamps, table metadata.",
+            "sample": "Shown in the window title."
+          },
+          {
+            "name": "body",
+            "fontSize": "14px",
+            "fontWeight": 400,
+            "usage": "Default text in controls, menus, lists and fields.",
+            "sample": "Curve editor snaps keys to whole frames."
+          },
+          {
+            "name": "body-emphasis",
+            "fontSize": "14px",
+            "fontWeight": 500,
+            "usage": "Button labels, field labels and selected items (FontWeight::MEDIUM in the components).",
+            "sample": "Save changes"
+          },
+          {
+            "name": "heading-small",
+            "fontSize": "16px",
+            "fontWeight": 600,
+            "usage": "Card, popover and panel titles.",
+            "sample": "Export settings"
+          },
+          {
+            "name": "heading",
+            "fontSize": "20px",
+            "fontWeight": 600,
+            "usage": "Dialog and sheet titles.",
+            "sample": "Discard unsaved changes?"
+          },
+          {
+            "name": "heading-large",
+            "fontSize": "28px",
+            "fontWeight": 600,
+            "usage": "Page and window titles; use once per view.",
+            "sample": "Keyboard shortcuts"
+          }
+        ]
+      },
+      {
+        "name": "Data",
+        "family": "mono",
+        "styles": [
+          {
+            "name": "numeric",
+            "fontSize": "12px",
+            "fontWeight": 400,
+            "usage": "Values in scrubbable fields, rulers, timecodes and hex colors; use tabular numerals.",
+            "sample": "+1.25 EV \u00b7 00:00:12.08 \u00b7 #38BDF8"
+          }
+        ]
+      }
+    ]
+  },
+  "spacing": {
+    "tokens": [
+      {
+        "name": "space-none",
+        "value": "0px",
+        "usage": "Flush joins."
+      },
+      {
+        "name": "space-xsmall",
+        "value": "4px",
+        "usage": "Icon-to-label gaps, chip padding, tight list gaps."
+      },
+      {
+        "name": "space-small",
+        "value": "8px",
+        "usage": "Default gap inside controls and between related controls."
+      },
+      {
+        "name": "space-medium",
+        "value": "12px",
+        "usage": "Control horizontal padding, row gaps in forms."
+      },
+      {
+        "name": "space-large",
+        "value": "16px",
+        "usage": "Card and panel padding; slider thumb size."
+      },
+      {
+        "name": "space-xlarge",
+        "value": "24px",
+        "usage": "Section gaps, dialog padding."
+      },
+      {
+        "name": "space-xxlarge",
+        "value": "32px",
+        "usage": "Page margins and form label column units."
+      }
+    ]
+  },
+  "radius": {
+    "tokens": [
+      {
+        "name": "radius-none",
+        "value": "0px",
+        "usage": "Square joins, tables."
+      },
+      {
+        "name": "radius-small",
+        "value": "4px",
+        "usage": "Checkboxes, menu items, list rows, chips."
+      },
+      {
+        "name": "radius-medium",
+        "value": "6px",
+        "usage": "Buttons, inputs, selects, popovers (shadcn themes; 8px in mkit light/dark)."
+      },
+      {
+        "name": "radius-large",
+        "value": "8px",
+        "usage": "Cards, dialogs, sheets (shadcn themes; 12px in mkit light/dark)."
+      },
+      {
+        "name": "radius-pill",
+        "value": "999px",
+        "usage": "Switches, slider tracks and thumbs, progress bars, avatars."
+      }
+    ]
+  },
+  "shadow": {
+    "tokens": [
+      {
+        "name": "shadow-small",
+        "value": {
+          "shadcn-dark": "0 1px 2px rgba(0,0,0,0.251)",
+          "shadcn-light": "0 1px 2px rgba(0,0,0,0.071)",
+          "dark": "0 1px 3px rgba(0,0,0,0.251)",
+          "light": "0 1px 3px rgba(0,0,0,0.094)",
+          "high-contrast": "0 0px 0px rgba(0,0,0,0.000)"
+        },
+        "usage": "Buttons, inputs, slider thumbs, cards at rest."
+      },
+      {
+        "name": "shadow-medium",
+        "value": {
+          "shadcn-dark": "0 2px 6px rgba(0,0,0,0.376)",
+          "shadcn-light": "0 2px 6px rgba(0,0,0,0.102)",
+          "dark": "0 3px 8px rgba(0,0,0,0.376)",
+          "light": "0 3px 8px rgba(0,0,0,0.125)",
+          "high-contrast": "0 0px 0px rgba(0,0,0,0.000)"
+        },
+        "usage": "Popovers, menus and the command palette."
+      },
+      {
+        "name": "shadow-large",
+        "value": {
+          "shadcn-dark": "0 4px 12px rgba(0,0,0,0.502)",
+          "shadcn-light": "0 4px 12px rgba(0,0,0,0.141)",
+          "dark": "0 6px 18px rgba(0,0,0,0.502)",
+          "light": "0 6px 18px rgba(0,0,0,0.157)",
+          "high-contrast": "0 0px 0px rgba(0,0,0,0.000)"
+        },
+        "usage": "Dialogs, sheets and toasts."
+      }
+    ]
+  },
+  "control": {
+    "note": "Control heights in logical pixels; the same in every theme.",
+    "tokens": [
+      {
+        "name": "control-xsmall",
+        "value": "28px",
+        "usage": "Dense toolbar and pro-app buttons."
+      },
+      {
+        "name": "control-small",
+        "value": "32px",
+        "usage": "Small buttons, slider rows, compact fields."
+      },
+      {
+        "name": "control-medium",
+        "value": "36px",
+        "usage": "Default buttons, fields, selects and menu-trigger height."
+      },
+      {
+        "name": "control-large",
+        "value": "40px",
+        "usage": "Large buttons and prominent fields."
+      }
+    ]
+  },
+  "borderWidth": {
+    "note": "Stroke widths. High contrast thickens them to 2px / 2px / 3px.",
+    "tokens": [
+      {
+        "name": "stroke-hairline",
+        "value": "1px",
+        "usage": "Dividers and control outlines."
+      },
+      {
+        "name": "stroke-regular",
+        "value": "1px",
+        "usage": "Button and input borders."
+      },
+      {
+        "name": "stroke-strong",
+        "value": "2px",
+        "usage": "Selection bars, focus-adjacent emphasis, slider track parts."
+      }
+    ]
+  }
+}

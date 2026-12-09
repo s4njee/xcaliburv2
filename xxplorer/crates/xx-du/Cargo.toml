@@ -1,0 +1,30 @@
+[package]
+name = "xx-du"
+description = "Disk usage for xxplorer: parallel scanner, node arena, treemap maths, ncdu JSON (headless)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+zstd.workspace = true
+xx-core.workspace = true
+rustix = { workspace = true, features = ["fs"] }
+glob.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+image.workspace = true
+rustix = { workspace = true, features = ["fs", "process"] }
+
+[[bench]]
+name = "scan"
+harness = false
+
+[[bench]]
+name = "treemap"
+harness = false
+
+[lints]
+workspace = true

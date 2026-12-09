@@ -1,0 +1,4619 @@
+//! The main window, laid out after `design/Main.dc.html` (plan §3.2): sidebar | header bar,
+//! content, status bar.
+//!
+//! M1: streaming listing with live inotify updates, places, location bar, Open / Open with /
+//! Open in terminal, D-Bus requests. M2: list, icon and column views with per-folder view
+//! properties, sorting, columns, zoom, rubber-band and keyboard selection, filter-as-you-type,
+//! content-sniffed kinds and optional system icons.
+
+mod archives;
+mod column_layout;
+mod column_view;
+mod conversion;
+mod devices;
+mod file_ops;
+mod folder_tree;
+mod format;
+mod header_fit;
+mod icon_view;
+mod inline_rename;
+mod item_tip;
+pub(crate) use file_ops::DragFiles;
+pub(crate) use mutations::{AcceptFileOperation, CONTEXT as FORM_CONTEXT};
+pub(crate) use mutations::{trash_changed, undo_notice};
+mod computer;
+pub(crate) use computer::tilde;
+mod gallery;
+mod list_view;
+mod mutations;
+mod network;
+mod preview;
+mod problems;
+pub(crate) mod properties;
+mod rich;
+mod rich_preview;
+mod search;
+mod send_to;
+pub(crate) mod service_menus;
+
+/// Start watching for resume and the network coming back (share backlog N9).
+pub(crate) fn watch_wakes(cx: &mut App) {
+    network::watch_wakes(cx);
+}
+mod sidebar;
+mod tags_ui;
+mod views;
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use crate::scale::px;
+use gpui::{
+    AnyElement, App, Bounds, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    FontWeight, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, MouseButton,
+    MouseDownEvent, ParentElement, Pixels, Point, Render, Role, ScrollStrategy,
+    StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, Window, actions,
+    div, prelude::*,
+};
+use mkit::context_menu::{CheckedChanged, ContextMenu, ItemSelected, MenuItem, OpenChanged};
+use mkit::search_field::{SearchChanged, SearchField};
+use mkit::text_field::TextField;
+use xx_core::fs::{ListOptions, count_visible, hidden_state, stat_entry};
+use xx_core::history::{History, PaneView, Visit};
+use xx_core::{BandMode, Column, Entry, Listing, SortKey, ViewMode, ViewSettings, format_size};
+use xx_desktop::mime::MimeDb;
+use xx_desktop::places::PlaceTarget;
+use xx_watch::{Change, DirWatcher};
+
+use crate::assets::MONO;
+use crate::theme::{Palette, palette};
+use crate::widgets::*;
+use crate::{Desktop, Views, csd};
+
+actions!(
+    xxplorer,
+    [
+        GoBack,
+        GoForward,
+        GoUp,
+        GoHome,
+        OpenSelected,
+        OpenInTab,
+        SelectNext,
+        SelectPrevious,
+        SelectLeft,
+        SelectRight,
+        SelectFirst,
+        SelectLast,
+        SelectPageUp,
+        SelectPageDown,
+        ExtendNext,
+        ExtendPrevious,
+        ExtendLeft,
+        ExtendRight,
+        ExtendFirst,
+        ExtendLast,
+        ExtendPageUp,
+        ExtendPageDown,
+        SelectAll,
+        InvertSelection,
+        ClearSelection,
+        ToggleHidden,
+        ShowList,
+        ShowIcons,
+        ShowColumns,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset,
+        FocusSearch,
+        SearchBelow,
+        SubmitSearch,
+        FocusList,
+        ShowMoreOptions,
+        ShowItemMenu,
+        EditLocation,
+        ConnectToServer,
+        DisconnectCurrent,
+        ConfirmLocation,
+        CancelLocation,
+        CompleteLocation,
+        OpenTerminalHere,
+        CopyPath,
+        CopyFiles,
+        CutFiles,
+        PasteFiles,
+        UndoFileOperation,
+        NewFolder,
+        RenameFiles,
+        TrashFiles,
+        DeleteFiles,
+        Reload,
+        ExtractHere,
+        ConvertSelection,
+        ExtractTo,
+        TestArchive,
+        AnalyzeDiskUsage,
+    ]
+);
+
+/// Room the "Ctrl+F" hint takes at the end of the search field (12 px text, 11 px from the edge).
+const SEARCH_HINT_INSET: f32 = 46.;
+const SHELL_CONTEXT: &str = "Shell";
+const LIST_CONTEXT: &str = "FileList";
+const LOCATION_CONTEXT: &str = "LocationBar";
+
+/// Dolphin-preset bindings (plan §7). List navigation lives in the `FileList` context so it
+/// never fires while a text field has focus.
+pub fn key_bindings() -> Vec<KeyBinding> {
+    let s = Some(SHELL_CONTEXT);
+    let l = Some(LIST_CONTEXT);
+    let loc = Some(LOCATION_CONTEXT);
+    let search = Some(mkit::search_field::KEY_CONTEXT);
+    vec![
+        KeyBinding::new("alt-left", GoBack, s),
+        KeyBinding::new("alt-right", GoForward, s),
+        KeyBinding::new("alt-up", GoUp, s),
+        KeyBinding::new("alt-home", GoHome, s),
+        KeyBinding::new("ctrl-h", ToggleHidden, s),
+        KeyBinding::new("alt-.", ToggleHidden, s),
+        KeyBinding::new("ctrl-1", ShowList, s),
+        KeyBinding::new("ctrl-2", ShowIcons, s),
+        KeyBinding::new("ctrl-3", ShowColumns, s),
+        KeyBinding::new("ctrl-=", ZoomIn, s),
+        KeyBinding::new("ctrl-+", ZoomIn, s),
+        KeyBinding::new("ctrl--", ZoomOut, s),
+        KeyBinding::new("ctrl-0", ZoomReset, s),
+        KeyBinding::new("ctrl-f", FocusSearch, s),
+        KeyBinding::new("ctrl-shift-f", SearchBelow, s),
+        KeyBinding::new("ctrl-i", FocusSearch, s),
+        KeyBinding::new("f10", ShowMoreOptions, s),
+        KeyBinding::new("shift-f10", ShowItemMenu, l),
+        KeyBinding::new("ctrl-l", EditLocation, s),
+        KeyBinding::new("ctrl-shift-k", ConnectToServer, s),
+        // Finder's ⌘E; Dolphin leaves Ctrl+E free (share backlog N8).
+        KeyBinding::new("ctrl-e", DisconnectCurrent, s),
+        KeyBinding::new("ctrl-shift-u", AnalyzeDiskUsage, s),
+        KeyBinding::new("ctrl-shift-e", ConvertSelection, l),
+        KeyBinding::new("f6", EditLocation, s),
+        KeyBinding::new("shift-f4", OpenTerminalHere, s),
+        KeyBinding::new("f5", Reload, s),
+        KeyBinding::new("backspace", GoBack, l),
+        KeyBinding::new("enter", OpenSelected, l),
+        KeyBinding::new("ctrl-enter", OpenInTab, l),
+        KeyBinding::new("down", SelectNext, l),
+        KeyBinding::new("up", SelectPrevious, l),
+        KeyBinding::new("left", SelectLeft, l),
+        KeyBinding::new("right", SelectRight, l),
+        KeyBinding::new("home", SelectFirst, l),
+        KeyBinding::new("end", SelectLast, l),
+        KeyBinding::new("pageup", SelectPageUp, l),
+        KeyBinding::new("pagedown", SelectPageDown, l),
+        KeyBinding::new("shift-down", ExtendNext, l),
+        KeyBinding::new("shift-up", ExtendPrevious, l),
+        KeyBinding::new("shift-left", ExtendLeft, l),
+        KeyBinding::new("shift-right", ExtendRight, l),
+        KeyBinding::new("shift-home", ExtendFirst, l),
+        KeyBinding::new("shift-end", ExtendLast, l),
+        KeyBinding::new("shift-pageup", ExtendPageUp, l),
+        KeyBinding::new("shift-pagedown", ExtendPageDown, l),
+        KeyBinding::new("ctrl-a", SelectAll, l),
+        KeyBinding::new("ctrl-shift-a", InvertSelection, l),
+        KeyBinding::new("escape", ClearSelection, l),
+        KeyBinding::new("ctrl-shift-c", CopyPath, l),
+        KeyBinding::new("ctrl-c", CopyFiles, l),
+        KeyBinding::new("ctrl-x", CutFiles, l),
+        KeyBinding::new("ctrl-v", PasteFiles, l),
+        KeyBinding::new("ctrl-z", UndoFileOperation, l),
+        KeyBinding::new("alt-enter", properties::ShowProperties, l),
+        KeyBinding::new("ctrl-shift-n", NewFolder, l),
+        KeyBinding::new("f2", RenameFiles, l),
+        KeyBinding::new("delete", TrashFiles, l),
+        KeyBinding::new("shift-delete", DeleteFiles, l),
+        KeyBinding::new("down", FocusList, search),
+        // Enter with a query searches below the folder (M7); with an empty field it goes to the
+        // list, as Down does.
+        KeyBinding::new("enter", SubmitSearch, search),
+        KeyBinding::new("enter", ConfirmLocation, loc),
+        KeyBinding::new("escape", CancelLocation, loc),
+        KeyBinding::new("tab", CompleteLocation, loc),
+    ]
+    .into_iter()
+    .chain(mutations::key_bindings())
+    .chain(network::key_bindings())
+    .chain(inline_rename::key_bindings())
+    .chain(folder_tree::key_bindings())
+    .chain(preview::key_bindings())
+    .collect()
+}
+
+/// Resolved watcher update, stat'ed and typed on the watcher thread.
+enum Update {
+    /// Boxed: an entry is far larger than the other variant.
+    Entry(PathBuf, Option<Box<Entry>>),
+    Rescan(PathBuf),
+}
+
+struct Menu {
+    menu: Entity<ContextMenu>,
+    targets: Vec<PathBuf>,
+    drop_destination: Option<PathBuf>,
+    /// Set when the menu belongs to a sidebar entry (B12).
+    sidebar: Option<sidebar::SidebarItem>,
+    _subs: [Subscription; 3],
+}
+
+/// An in-progress rubber band, in content coordinates (scroll-independent).
+struct Band {
+    origin: Point<Pixels>,
+    current: Point<Pixels>,
+    base: HashSet<PathBuf>,
+    mode: BandMode,
+    dragging: bool,
+}
+
+impl Band {
+    fn exceeds_threshold(&self, position: Point<Pixels>) -> bool {
+        let d = position - self.origin;
+        d.x.abs() > px(3.) || d.y.abs() > px(3.)
+    }
+}
+
+/// Keyboard movement, interpreted per view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Move {
+    Up,
+    Down,
+    Left,
+    Right,
+    PageUp,
+    PageDown,
+    First,
+    Last,
+}
+
+pub(crate) enum PaneEvent {
+    OpenTab {
+        path: PathBuf,
+        foreground: bool,
+    },
+    /// A middle click (or Ctrl+click on a place) on a folder: a tab or window, as
+    /// `[general] middle_click` says (S12).
+    MiddleOpen(PathBuf),
+    LocationChanged,
+    /// Open a disk usage tab on this folder (plan-ncdu.md §9.1).
+    AnalyzeDiskUsage(PathBuf),
+    /// The selection or scroll changed (B19); the workspace saves it with the session.
+    ViewChanged,
+}
+
+impl EventEmitter<PaneEvent> for Shell {}
+
+pub struct Shell {
+    location: PathBuf,
+    /// The share holding `location` and its name ("media on nas"), for the path bar and the
+    /// title (share backlog N7).
+    share_root: Option<(PathBuf, String)>,
+    /// `location` is on a network share: its listing and free space run on threads of their
+    /// own with deadlines, so a server that stops answering can't stall the window (N9).
+    on_share: bool,
+    attached: bool,
+    visible: bool,
+    pane_active: bool,
+    in_split: bool,
+    /// The item menu's Send to entries, for `send:N` picks.
+    send_targets: Vec<xx_sys::send_to::Target>,
+    listing: Listing,
+    /// Why the folder isn't shown as asked, in a bar above the view (B7).
+    problem: Option<problems::FolderProblem>,
+    /// The drive or share the folder is on, to explain it going away.
+    home_volume: Option<problems::Home>,
+    /// Where to return inside a share once Reconnect has mounted it again.
+    reconnect_to: Option<PathBuf>,
+    generation: u64,
+    cancel: Arc<AtomicBool>,
+    /// Stops the media-metadata job that's running (a new one replaces it).
+    media_cancel: Arc<AtomicBool>,
+    pending_select: Vec<PathBuf>,
+    /// Column view: select the first item once the folder entered with → has loaded.
+    select_first: bool,
+    /// Back/Forward, each step with the view as it was left (B19).
+    history: History,
+    /// A scroll offset to put back once the folder being loaded is listed (B19).
+    pending_scroll: Option<f32>,
+    /// The view last reported to the workspace, which saves it with the session (B19).
+    last_view: std::cell::RefCell<PaneView>,
+    view_report: std::cell::RefCell<Option<gpui::Task<()>>>,
+    /// Whether this folder shows hidden items: its Ctrl+H choice, or the setting (S1).
+    show_hidden: bool,
+    /// What counts as hidden, from the settings (S1); compared by pointer to notice changes.
+    hidden_rules: Arc<xx_core::hidden::HiddenRules>,
+    settings: ViewSettings,
+    free: Option<(u64, u64)>,
+    scroll: UniformListScrollHandle,
+    focus: FocusHandle,
+    list_focus: FocusHandle,
+    search: Entity<SearchField>,
+    _search_sub: Subscription,
+    /// A recursive search of the current folder (M7), while its results are shown.
+    searching: Option<search::SearchRun>,
+    /// The My Computer page while it covers the listing (2026-12-03).
+    computer: Option<computer::Page>,
+    /// The Gallery while it covers the listing (2026-12-03).
+    gallery: Option<gallery::View>,
+    /// Bumped on every keystroke in the field; a typed search (S20 `search`) runs only if
+    /// nothing was typed since.
+    typed_search: u64,
+    location_bar: Option<Entity<TextField>>,
+    /// The item whose name is being edited in place (backlog B4).
+    renaming: Option<inline_rename::InlineRename>,
+    /// Path segments folded into the breadcrumb's "…" menu while it is open (B6).
+    folded_crumbs: Vec<PathBuf>,
+    /// Spring-loaded folders and Places while dragging (B9).
+    spring: crate::spring::Spring<PathBuf>,
+    /// What an in-app drag over this pane carries, for its cursor (B18).
+    dragging: Option<Vec<PathBuf>>,
+    /// B18: the listing has been loading for longer than [`SLOW_LOAD`]; a busy strip shows.
+    slow_load: bool,
+    /// Where the drag that sprang folders open started (and the history depth then).
+    spring_origin: Option<(PathBuf, usize)>,
+    /// Whether the search field has been in a rendered frame. mkit's `SearchField` panics if
+    /// asked for its focus handle before its first render.
+    search_mounted: std::cell::Cell<bool>,
+    /// Where a left press on draggable header space happened, until it moves far enough to
+    /// become a window move or is released.
+    header_press: Option<Point<Pixels>>,
+    /// The last header press turned into a window move: its release isn't a click.
+    header_moved: bool,
+    watcher: Option<DirWatcher>,
+    watch_task: Option<gpui::Task<()>>,
+    pending_updates: Vec<Update>,
+    menu: Option<Menu>,
+    file_prompt: Option<mutations::Prompt>,
+    /// Connect to Server's form, sign-in sheet, share picker or Disconnect question (share
+    /// backlog N2–N4, N8).
+    network_dialog: Option<network::NetworkDialog>,
+    properties: Option<properties::PropertiesPrompt>,
+    /// Format… (2026-12-03), while its dialog is open.
+    format: Option<format::FormatPrompt>,
+    archive_prompt: Option<archives::ArchivePrompt>,
+    convert_prompt: Option<conversion::Prompt>,
+    /// The Extract dialog (plan-extract §4), while shown.
+    extract_prompt: Option<archives::ExtractPrompt>,
+    extract_options: Option<archives::OptionsPrompt>,
+    network_connecting: bool,
+    typeahead: (String, Instant),
+    /// The hover tooltip on items (B15).
+    item_tip: item_tip::ItemTip,
+    /// The status bar's zoom slider for the current view (B17), rebuilt when the view changes,
+    /// as each view has its own number of levels.
+    zoom_slider: Option<(ViewMode, Entity<mkit::slider::Slider>, Subscription)>,
+    /// Bumped by every status notice, so a confirmation's timer only clears its own.
+    notice_generation: u64,
+    notice: Option<String>,
+    /// Set by an item on mouse-down so the view's own handler doesn't start a rubber band.
+    item_pressed: bool,
+    /// The active view's scroll area, measured each frame.
+    view_bounds: Bounds<Pixels>,
+    band: Option<Band>,
+    /// Touchpad Ctrl+scroll accumulates until it is worth one zoom step.
+    wheel_zoom: f32,
+    columns: column_view::Columns,
+    preview: preview::PreviewState,
+    column_resize: Option<column_layout::Resize>,
+    /// The sidebar's Folders tree (F7), when shown.
+    folders: folder_tree::Folders,
+}
+
+impl Shell {
+    pub fn new(location: PathBuf, cx: &mut Context<Self>) -> Self {
+        Self::create(location, false, true, PaneView::default(), cx)
+    }
+
+    /// A workspace pane. `view` is the selection and scroll to start with: a restored tab's,
+    /// or just the items to select (`--select`).
+    pub(crate) fn new_pane(
+        location: PathBuf,
+        visible: bool,
+        view: PaneView,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::create(location, true, visible, view, cx)
+    }
+
+    fn create(
+        location: PathBuf,
+        attached: bool,
+        visible: bool,
+        view: PaneView,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let id = cx.entity_id();
+        cx.on_release(move |_, cx| crate::unpublish(id, cx))
+            .detach();
+
+        let (search, search_sub) = Self::make_search(&location, cx);
+        let settings = cx
+            .try_global::<Views>()
+            .map(|v| folder_settings(&v.0, &location, &crate::settings::general(cx)))
+            .unwrap_or_default();
+        let mut shell = Self {
+            location: location.clone(),
+            share_root: None,
+            on_share: false,
+            attached,
+            visible,
+            pane_active: true,
+            in_split: false,
+            send_targets: Vec::new(),
+            listing: Listing::default(),
+            problem: None,
+            home_volume: None,
+            reconnect_to: None,
+            generation: 0,
+            cancel: Arc::new(AtomicBool::new(false)),
+            media_cancel: Arc::new(AtomicBool::new(false)),
+            pending_select: Vec::new(),
+            select_first: false,
+            history: History::default(),
+            pending_scroll: None,
+            last_view: Default::default(),
+            view_report: Default::default(),
+            show_hidden: false,
+            hidden_rules: Arc::default(),
+            settings,
+            free: None,
+            scroll: UniformListScrollHandle::new(),
+            focus: cx.focus_handle(),
+            list_focus: cx.focus_handle().tab_stop(true),
+            search,
+            _search_sub: search_sub,
+            searching: None,
+            computer: None,
+            gallery: None,
+            typed_search: 0,
+            location_bar: None,
+            renaming: None,
+            folded_crumbs: Vec::new(),
+            spring: Default::default(),
+            dragging: None,
+            slow_load: false,
+            spring_origin: None,
+            search_mounted: std::cell::Cell::new(false),
+            header_press: None,
+            header_moved: false,
+            watcher: None,
+            watch_task: None,
+            pending_updates: Vec::new(),
+            menu: None,
+            file_prompt: None,
+            network_dialog: None,
+            properties: None,
+            format: None,
+            archive_prompt: None,
+            convert_prompt: None,
+            extract_prompt: None,
+            extract_options: None,
+            network_connecting: false,
+            typeahead: (String::new(), Instant::now()),
+            item_tip: Default::default(),
+            zoom_slider: None,
+            notice_generation: 0,
+            notice: None,
+            item_pressed: false,
+            view_bounds: Bounds::default(),
+            band: None,
+            wheel_zoom: 0.,
+            columns: column_view::Columns::default(),
+            preview: preview::PreviewState::default(),
+            column_resize: None,
+            folders: Default::default(),
+        };
+        if cx.has_global::<Views>() {
+            cx.observe_global::<Views>(Self::apply_view_settings)
+                .detach();
+        }
+        if cx.has_global::<crate::hidden::Hidden>() {
+            cx.observe_global::<crate::hidden::Hidden>(Self::hidden_changed)
+                .detach();
+        }
+        if cx.has_global::<crate::volumes::Volumes>() {
+            cx.observe_global::<crate::volumes::Volumes>(Self::volumes_changed)
+                .detach();
+        }
+        if attached {
+            Self::observe_trash(cx);
+            Self::observe_leaving(cx);
+            Self::observe_rechecks(cx);
+        }
+        *shell.last_view.borrow_mut() = view.clone();
+        if visible {
+            shell.start_watch(cx);
+            shell.load_restoring(location, view, cx);
+        } else {
+            shell.pending_select = view.selection;
+            shell.pending_scroll = (view.scroll > 0.).then_some(view.scroll);
+        }
+        shell
+    }
+
+    /// The selection and scroll as they stand, or as they will be put back once the folder
+    /// being loaded is listed.
+    pub(crate) fn view_state(&self) -> PaneView {
+        let selection = if self.pending_select.is_empty() {
+            self.selected_paths()
+        } else {
+            self.pending_select.clone()
+        };
+        PaneView {
+            selection,
+            scroll: self.pending_scroll.unwrap_or_else(|| self.scrolled_by()),
+        }
+    }
+
+    fn scrolled_by(&self) -> f32 {
+        (-f32::from(self.scroll.0.borrow().base_handle.offset().y)).max(0.)
+    }
+
+    fn visit(&self) -> Visit {
+        Visit {
+            path: self.location.clone(),
+            view: self.view_state(),
+        }
+    }
+
+    /// Tell the workspace, which saves it with the session, when the view has changed; at
+    /// most every 400 ms, as scrolling changes it every frame.
+    fn note_view(&self, cx: &mut Context<Self>) {
+        let view = self.view_state();
+        if view == *self.last_view.borrow() {
+            return;
+        }
+        *self.last_view.borrow_mut() = view;
+        *self.view_report.borrow_mut() = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(400))
+                .await;
+            let _ = this.update(cx, |_, cx| cx.emit(PaneEvent::ViewChanged));
+        }));
+    }
+
+    /// Load `location` and put `view` back once it's listed: its selection, and its scroll
+    /// offset instead of revealing the selection (B19).
+    fn load_restoring(&mut self, location: PathBuf, view: PaneView, cx: &mut Context<Self>) {
+        self.load(location, view.selection, cx);
+        self.pending_scroll = (view.scroll > 0.).then_some(view.scroll);
+    }
+
+    fn apply_pending_scroll(&mut self) {
+        if let Some(y) = self.pending_scroll.take() {
+            let mut state = self.scroll.0.borrow_mut();
+            // The listing's own "back to the top" (from `load`) must not undo this.
+            state.deferred_scroll_to_item = None;
+            state
+                .base_handle
+                .set_offset(gpui::point(gpui::px(0.), gpui::px(-y)));
+        }
+    }
+
+    fn start_watch(&mut self, cx: &mut Context<Self>) {
+        let watch_mime = cx.try_global::<Desktop>().map(|d| d.mime.clone());
+        // Watcher → foreground: stat (and type) on the watcher thread, apply here.
+        let (tx, rx) = async_channel::unbounded::<Vec<Update>>();
+        let watcher = DirWatcher::new(move |changes| {
+            let updates = changes
+                .into_iter()
+                .map(|c| match c {
+                    Change::Path(p) => {
+                        let mut e = stat_entry(&p);
+                        if let Some(e) = e.as_mut() {
+                            annotate(e, watch_mime.as_deref());
+                        }
+                        Update::Entry(p, e.map(Box::new))
+                    }
+                    Change::Rescan(d) => Update::Rescan(d),
+                })
+                .collect();
+            let _ = tx.send_blocking(updates);
+        })
+        .map_err(|e| tracing::warn!("directory watching unavailable: {e}"))
+        .ok();
+        self.watcher = watcher;
+        if self.watcher.is_none() {
+            return;
+        }
+        self.watch_task = Some(cx.spawn(async move |this, cx| {
+            while let Ok(updates) = rx.recv().await {
+                if this
+                    .update(cx, |this, cx| this.apply_updates(updates, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+    }
+
+    pub(crate) fn status_notice(&mut self, message: String, cx: &mut Context<Self>) {
+        self.notice = Some(message);
+        self.notice_generation += 1;
+        cx.notify();
+    }
+
+    /// A short confirmation ("Copied 3 to clipboard", B17) that clears itself.
+    pub(crate) fn status_confirm(&mut self, message: String, cx: &mut Context<Self>) {
+        self.status_notice(message, cx);
+        let generation = self.notice_generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(CONFIRMATION).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.notice_generation == generation && this.notice.take().is_some() {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Keep the status bar's zoom slider in step with the view (B17): a new one when the view
+    /// (and so its number of levels) changes, the level when Ctrl+= or the wheel moved it.
+    fn sync_zoom_slider(&mut self, cx: &mut Context<Self>) {
+        let mode = self.settings.mode;
+        let (level, max) = self.settings.zoom_level();
+        if self.zoom_slider.as_ref().is_none_or(|(m, _, _)| *m != mode) {
+            let slider = cx.new(|_| {
+                mkit::slider::Slider::new("Zoom", f64::from(level), 0., f64::from(max), 1.)
+            });
+            let sub = cx.subscribe(
+                &slider,
+                |this, _, ev: &mkit::slider::ChangeRequested, cx| {
+                    if let Some(&value) = ev.0.first()
+                        && this.settings.set_zoom_level(value.round() as u8)
+                    {
+                        let cursor = this.listing.cursor_index();
+                        this.save_settings(cx);
+                        this.after_selection(cursor, cx);
+                    }
+                },
+            );
+            self.zoom_slider = Some((mode, slider, sub));
+            return;
+        }
+        if let Some((_, slider, _)) = &self.zoom_slider {
+            slider.update(cx, |slider, cx| {
+                if slider.values().first() != Some(&f64::from(level)) {
+                    slider.set_value(vec![f64::from(level)], cx);
+                }
+            });
+        }
+    }
+
+    pub(crate) fn pane_focus(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+
+    pub(crate) fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.visible == visible {
+            return;
+        }
+        self.visible = visible;
+        if visible {
+            self.start_watch(cx);
+            // A tab coming back keeps its selection and scroll (B19).
+            let view = self.view_state();
+            self.load_restoring(self.location.clone(), view, cx);
+        } else {
+            self.menu = None;
+            self.band = None;
+            self.column_resize = None;
+            self.watcher = None;
+            self.watch_task = None;
+        }
+    }
+
+    pub(crate) fn tab_title(&self) -> String {
+        if self.is_computer() {
+            return "My Computer".into();
+        }
+        if let Some(crumbs) = self.gallery_crumbs() {
+            return crumbs
+                .last()
+                .map(|(_, label, _)| label.clone())
+                .unwrap_or_default();
+        }
+        if let Some((root, label)) = &self.share_root
+            && *root == self.location
+        {
+            return label.clone();
+        }
+        folder_label(&self.location)
+    }
+
+    pub(crate) fn focus_listing(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.list_focus, cx);
+    }
+
+    /// The header's search field filters the current folder as you type (plan §5 "Search").
+    fn make_search(location: &Path, cx: &mut Context<Self>) -> (Entity<SearchField>, Subscription) {
+        let name = folder_label(location);
+        // The trailing inset keeps a long placeholder clear of the "Ctrl+F" hint that
+        // `render_search` draws over the field's end.
+        let search = cx.new(|_| {
+            SearchField::new(format!("Search {name}"))
+                .placeholder(format!("Search {name}"))
+                .trailing_inset(SEARCH_HINT_INSET)
+        });
+        let sub = cx.subscribe(&search, |this, _, ev: &SearchChanged, cx| {
+            // While results are shown, typing edits the next query (Enter runs it); clearing
+            // the field (Escape) goes back to the folder.
+            if this.is_searching() {
+                if ev.query.is_empty() {
+                    this.end_search(cx);
+                }
+                return;
+            }
+            this.listing.set_filter(&ev.query);
+            this.schedule_typed_search(ev.query.clone(), cx);
+            this.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            this.publish(cx);
+            cx.notify();
+        });
+        (search, sub)
+    }
+
+    pub fn location(&self) -> &Path {
+        &self.location
+    }
+
+    pub fn entries(&self) -> &[Entry] {
+        self.listing.entries()
+    }
+
+    pub fn is_loading(&self) -> bool {
+        self.listing.loading
+    }
+
+    pub fn list_focus(&self) -> FocusHandle {
+        self.list_focus.clone()
+    }
+
+    pub fn view_mode(&self) -> ViewMode {
+        self.settings.mode
+    }
+
+    /// Replace the listing wholesale (benchmarks and tests).
+    pub fn set_entries(&mut self, entries: Vec<Entry>, cx: &mut Context<Self>) {
+        self.cancel.store(true, Ordering::Relaxed);
+        self.generation += 1;
+        self.listing.clear();
+        self.listing.loading = false;
+        self.listing.add_batch(entries);
+        self.clear_problem();
+        cx.notify();
+    }
+
+    /// Merge entries in at their sorted positions (watch batches, plan §4.4).
+    pub fn insert_entries(&mut self, new: Vec<Entry>, cx: &mut Context<Self>) {
+        self.listing.add_batch(new);
+        cx.notify();
+    }
+
+    pub fn scroll_to(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.scroll.scroll_to_item(ix, ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    /// Switch view (benchmarks, tests, D-Bus).
+    pub fn set_view_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
+        if self.is_trash() && mode == ViewMode::Columns {
+            return;
+        }
+        if self.settings.mode == mode {
+            return;
+        }
+        self.settings.mode = mode;
+        self.band = None;
+        self.column_resize = None;
+        if mode == ViewMode::Columns {
+            self.refresh_columns(cx);
+        }
+        let cursor = self.listing.cursor_index();
+        self.save_settings(cx);
+        self.after_selection(cursor, cx);
+        self.load_media(cx);
+    }
+
+    fn opts(&self) -> ListOptions {
+        ListOptions {
+            show_hidden: self.show_hidden,
+            rules: self.hidden_rules.clone(),
+        }
+    }
+
+    /// The hidden-item settings or a folder's Ctrl+H choice changed (S1): relist if what this
+    /// pane shows changed.
+    fn hidden_changed(&mut self, cx: &mut Context<Self>) {
+        self.folders_hidden_changed(cx);
+        let Some(shown) = crate::hidden::shown(&self.location, cx) else {
+            return;
+        };
+        let rules = crate::hidden::rules(cx);
+        self.listing.set_hidden_last(crate::hidden::prefs(cx).last);
+        if shown != self.show_hidden || !Arc::ptr_eq(&rules, &self.hidden_rules) {
+            let keep = self.selected_paths();
+            self.load(self.location.clone(), keep, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    /// Start streaming `location`. `select` is applied as soon as those items arrive.
+    fn load(&mut self, location: PathBuf, select: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.cancel.store(true, Ordering::Relaxed);
+        // Going anywhere (or back to `~` itself) leaves My Computer.
+        self.computer = None;
+        self.gallery = None;
+        // Leaving a search (or going anywhere from it) restores the folder's own view.
+        let was_searching = self
+            .searching
+            .take()
+            .map(|run| run.cancel.store(true, Ordering::Relaxed))
+            .is_some();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel = cancel.clone();
+        self.generation += 1;
+        let generation = self.generation;
+        let same_place = location == self.location && self.generation > 1;
+        crate::thumbnails::forget_pending(cx);
+        self.listing.clear();
+        self.pending_updates.clear();
+        self.listing.loading = true;
+        self.slow_load = false;
+        // B18: GPUI has no busy cursor shape, so a slow folder gets a busy strip instead.
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SLOW_LOAD).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.generation == generation && this.listing.loading {
+                    this.slow_load = true;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        self.clear_problem();
+        self.location = location.clone();
+        self.share_root = network::share_root(&location, cx);
+        self.on_share = self.share_root.is_some() || network::on_network_volume(&location, cx);
+        self.pending_select = select;
+        self.pending_scroll = None;
+        self.renaming = None;
+        self.free = None;
+        self.refresh_free(cx);
+        self.menu = None;
+        self.file_prompt = None;
+        self.network_dialog = None;
+        self.band = None;
+        self.column_resize = None;
+        self.typeahead.0.clear();
+        // Frecency for the command palette's jump-to-folder (not the Trash).
+        if !same_place && location != xx_desktop::places::trash_files_dir() {
+            crate::visits::visit(&location, cx);
+        }
+        if !same_place || was_searching {
+            // A new folder, or the end of a search: its own view properties, no filter.
+            if let Some(v) = cx.try_global::<Views>() {
+                self.settings = folder_settings(&v.0, &location, &crate::settings::general(cx));
+            }
+            self.listing.set_filter("");
+        }
+        // A new folder gets a new field (its placeholder names the folder). After a search in
+        // the same folder the field stays, so it keeps the keyboard.
+        if !same_place {
+            let (search, sub) = Self::make_search(&location, cx);
+            self.search = search;
+            self.search_mounted.set(false);
+            self._search_sub = sub;
+        }
+        self.listing.set_sort(self.settings.sort);
+        // This folder's Ctrl+H choice and the hidden-item rules (S1).
+        if let Some(shown) = crate::hidden::shown(&location, cx) {
+            self.show_hidden = shown;
+        }
+        self.hidden_rules = crate::hidden::rules(cx);
+        self.listing.set_hidden_last(crate::hidden::prefs(cx).last);
+        if self.is_trash() {
+            if self.settings.mode == ViewMode::Columns {
+                self.settings.mode = ViewMode::List;
+            }
+            if let Some(watcher) = &mut self.watcher {
+                watcher.set_dirs(std::iter::empty());
+            }
+            self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            self.list_trash(generation, cx);
+            self.publish(cx);
+            if !same_place {
+                cx.emit(PaneEvent::LocationChanged);
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(w) = self.watcher.as_mut()
+            && self.visible
+        {
+            w.set_dirs([location.as_path()]);
+        }
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        if self.settings.mode == ViewMode::Columns {
+            self.refresh_columns(cx);
+        }
+
+        let (tx, rx) = async_channel::unbounded::<Vec<Entry>>();
+        let opts = self.opts();
+        let mime = cx.try_global::<Desktop>().map(|d| d.mime.clone());
+        let list_cancel = cancel.clone();
+        let (done_tx, done_rx) = async_channel::bounded::<std::io::Result<()>>(1);
+        let listed_at = location.clone();
+        let work = move || {
+            let result = xx_core::fs::list_dir_streaming(&listed_at, &opts, |mut batch| {
+                if list_cancel.load(Ordering::Relaxed) {
+                    return false;
+                }
+                // Typing (and sniffing names no glob knows) happens here, off the UI thread.
+                for e in &mut batch {
+                    annotate(e, mime.as_deref());
+                }
+                tx.send_blocking(batch).is_ok()
+            });
+            let _ = done_tx.send_blocking(result);
+        };
+        if self.on_share {
+            // A thread of its own, never joined: a hung server keeps it, not the shared pool
+            // (N9). After a while the bar says the server isn't responding.
+            let _ = std::thread::Builder::new()
+                .name("xxplorer-share-listing".into())
+                .spawn(work);
+            self.watch_for_silence(generation, cx);
+        } else {
+            cx.background_spawn(async move { work() }).detach();
+        }
+        cx.spawn(async move |this, cx| {
+            while let Ok(batch) = rx.recv().await {
+                let current = this
+                    .update(cx, |this, cx| {
+                        if this.generation != generation {
+                            return false;
+                        }
+                        this.listing.add_batch(batch);
+                        this.apply_pending_select();
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !current {
+                    return;
+                }
+            }
+            let result = done_rx
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err(std::io::Error::other("The listing stopped")));
+            this.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return;
+                }
+                this.listing.loading = false;
+                this.server_answered(cx);
+                match result {
+                    Ok(()) => this.note_volume(cx),
+                    Err(e) => this.listing_failed(&e, cx),
+                }
+                this.apply_pending_select();
+                this.pending_select.clear();
+                this.apply_pending_scroll();
+                let updates = std::mem::take(&mut this.pending_updates);
+                this.apply_updates(updates, cx);
+                if this.generation != generation {
+                    return;
+                }
+                if std::mem::take(&mut this.select_first)
+                    && this.listing.selection_len() == 0
+                    && !this.listing.is_empty()
+                {
+                    this.listing.select_only(0);
+                }
+                this.count_children(cx);
+                this.load_media(cx);
+                this.publish(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        self.publish(cx);
+        if !same_place {
+            cx.emit(PaneEvent::LocationChanged);
+        }
+        cx.notify();
+    }
+
+    /// Count each folder's items in the background for "14 items" (plan §3.2 icon view).
+    fn count_children(&mut self, cx: &mut Context<Self>) {
+        let mut dirs = Vec::new();
+        self.listing.update_entries(|e| {
+            if e.is_dir && e.child_count.is_none() {
+                dirs.push(e.path.clone());
+            }
+            false
+        });
+        self.count_directories(dirs, cx);
+    }
+
+    fn count_directories(&self, dirs: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if dirs.is_empty() {
+            return;
+        }
+        let generation = self.generation;
+        let cancel = self.cancel.clone();
+        let opts = self.opts();
+        let (tx, rx) = async_channel::unbounded::<Vec<(PathBuf, u32)>>();
+        cx.background_spawn(async move {
+            let mut out = Vec::new();
+            let mut last = Instant::now();
+            for d in dirs {
+                if cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                if let Some(n) = count_visible(&d, &opts) {
+                    out.push((d, n));
+                }
+                if last.elapsed() > Duration::from_millis(100) {
+                    last = Instant::now();
+                    if tx.send_blocking(std::mem::take(&mut out)).is_err() {
+                        return;
+                    }
+                }
+            }
+            let _ = tx.send_blocking(out);
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            while let Ok(counts) = rx.recv().await {
+                let counts: HashMap<PathBuf, u32> = counts.into_iter().collect();
+                let alive = this
+                    .update(cx, |this, cx| {
+                        if this.generation != generation {
+                            return false;
+                        }
+                        let by_size = this.listing.sort().key == SortKey::Column(Column::Size);
+                        this.listing.update_entries(|e| match counts.get(&e.path) {
+                            Some(&n) => {
+                                e.child_count = Some(n);
+                                by_size
+                            }
+                            None => false,
+                        });
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !alive {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Whether a shown column, or the sort, needs media and document metadata.
+    fn wants_media(&self) -> bool {
+        matches!(self.settings.sort.key, SortKey::Column(c) if c.is_media())
+            || (self.settings.mode == ViewMode::List
+                && self.settings.columns.iter().any(|c| c.is_media()))
+    }
+
+    /// Read media and document metadata (`xx-meta`) for the files that don't have it yet, in
+    /// the background, only while a media column is shown or sorted on. Shown items go
+    /// first, in display order; results arrive every 100 ms and re-sort a media sort.
+    fn load_media(&mut self, cx: &mut Context<Self>) {
+        if !self.wants_media() || self.listing.loading {
+            return;
+        }
+        let job = |e: &Entry| -> Option<(PathBuf, xx_meta::Format)> {
+            if e.is_dir || e.media.is_some() {
+                return None;
+            }
+            xx_meta::format(&e.display_name, e.mime.as_deref()).map(|f| (e.path.clone(), f))
+        };
+        let mut todo: Vec<(PathBuf, xx_meta::Format)> =
+            self.listing.entries().iter().filter_map(job).collect();
+        let shown: HashSet<PathBuf> = todo.iter().map(|(p, _)| p.clone()).collect();
+        self.listing.update_entries(|e| {
+            if !shown.contains(&e.path)
+                && let Some(t) = job(e)
+            {
+                todo.push(t);
+            }
+            false
+        });
+        if todo.is_empty() {
+            return;
+        }
+        self.media_cancel.store(true, Ordering::Relaxed);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.media_cancel = cancel.clone();
+        let pane_cancel = self.cancel.clone();
+        let generation = self.generation;
+        let (tx, rx) = async_channel::unbounded::<Vec<(PathBuf, Arc<xx_core::Media>)>>();
+        cx.background_spawn(async move {
+            // Video and big PDFs wait on helper programs: a few readers at once.
+            const WORKERS: usize = 4;
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            let out = std::sync::Mutex::new((Vec::new(), Instant::now()));
+            let stop = || cancel.load(Ordering::Relaxed) || pane_cancel.load(Ordering::Relaxed);
+            std::thread::scope(|s| {
+                for _ in 0..WORKERS.min(todo.len()) {
+                    s.spawn(|| {
+                        while !stop() {
+                            let Some((path, format)) =
+                                todo.get(next.fetch_add(1, Ordering::Relaxed))
+                            else {
+                                return;
+                            };
+                            // A file gone or unreadable counts as read: nothing to show.
+                            let media = xx_meta::Cache::global()
+                                .get(path, *format)
+                                .unwrap_or_default();
+                            let mut out = out.lock().unwrap_or_else(|e| e.into_inner());
+                            out.0.push((path.clone(), media));
+                            if out.1.elapsed() > Duration::from_millis(100) {
+                                out.1 = Instant::now();
+                                let batch = std::mem::take(&mut out.0);
+                                drop(out);
+                                if tx.send_blocking(batch).is_err() {
+                                    cancel.store(true, Ordering::Relaxed);
+                                }
+                            }
+                        }
+                    });
+                }
+            });
+            let rest = std::mem::take(&mut out.lock().unwrap_or_else(|e| e.into_inner()).0);
+            if !rest.is_empty() {
+                let _ = tx.send_blocking(rest);
+            }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            while let Ok(batch) = rx.recv().await {
+                let found: HashMap<PathBuf, Arc<xx_core::Media>> = batch.into_iter().collect();
+                let alive = this
+                    .update(cx, |this, cx| {
+                        if this.generation != generation {
+                            return false;
+                        }
+                        let by_media = matches!(
+                            this.listing.sort().key,
+                            SortKey::Column(c) if c.is_media()
+                        );
+                        this.listing.update_entries(|e| match found.get(&e.path) {
+                            Some(m) if e.media.is_none() => {
+                                e.media = Some(m.clone());
+                                by_media
+                            }
+                            _ => false,
+                        });
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !alive {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn apply_pending_select(&mut self) {
+        if self.pending_select.is_empty() {
+            return;
+        }
+        let mut first = None;
+        let mut any = false;
+        for p in &self.pending_select {
+            if let Some(ix) = self.listing.index_of(p) {
+                if !any {
+                    self.listing.clear_selection();
+                    any = true;
+                }
+                if !self.listing.is_selected(p) {
+                    self.listing.toggle(ix);
+                }
+                first = first.or(Some(ix));
+            }
+        }
+        // A restored view brings back its scroll offset instead (B19).
+        if let Some(ix) = first
+            && self.pending_scroll.is_none()
+        {
+            self.scroll
+                .scroll_to_item(self.scroll_row(ix), ScrollStrategy::Center);
+        }
+    }
+
+    fn apply_updates(&mut self, updates: Vec<Update>, cx: &mut Context<Self>) {
+        if self.is_trash() {
+            if !updates.is_empty() && !self.listing.loading {
+                self.load(self.location.clone(), self.selected_paths(), cx);
+            }
+            return;
+        }
+        if self.listing.loading {
+            // Replay after the stream so an older batch can't reinsert or duplicate a path.
+            self.pending_updates.extend(updates);
+            return;
+        }
+        let mut changed = false;
+        let mut folders_moved = false;
+        let mut dirs = Vec::new();
+        for u in updates {
+            match u {
+                Update::Rescan(dir) if dir == self.location => {
+                    let keep = self.selected_paths();
+                    self.load(self.location.clone(), keep, cx);
+                    return;
+                }
+                Update::Rescan(_) => {}
+                Update::Entry(path, entry) => {
+                    if path == self.location && entry.is_none() {
+                        // The folder we show was deleted, moved away or unmounted.
+                        self.location_gone(cx);
+                        return;
+                    }
+                    if path.parent() != Some(self.location.as_path()) {
+                        continue;
+                    }
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let state = entry
+                        .as_ref()
+                        .map(|e| hidden_state(&self.location, &name, e.is_dir, &self.opts()));
+                    // A folder added, renamed or removed here changes the Folders tree.
+                    folders_moved |= entry.as_ref().is_none_or(|e| e.is_dir);
+                    match entry.zip(state) {
+                        Some((e, (hidden, true))) => {
+                            let mut e = *e;
+                            // Shown hidden items are drawn translucent (B10): dotfiles are
+                            // marked already, `.hidden` names and patterns here.
+                            e.hidden = hidden;
+                            if e.is_dir {
+                                dirs.push(e.path.clone());
+                            }
+                            self.listing.upsert(e)
+                        }
+                        _ => {
+                            self.listing.remove(&path);
+                        }
+                    }
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            if folders_moved {
+                self.folders_changed(cx);
+            }
+            self.drop_rename_if_gone(cx);
+            // An item renamed here comes back under its new name: select it again.
+            if !self.pending_select.is_empty()
+                && self
+                    .pending_select
+                    .iter()
+                    .any(|p| self.listing.index_of(p).is_some())
+            {
+                self.apply_pending_select();
+                self.pending_select.clear();
+            }
+            self.count_directories(dirs, cx);
+            self.load_media(cx);
+            self.refresh_free(cx);
+            self.publish(cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn selected_paths(&self) -> Vec<PathBuf> {
+        // On My Computer and the Gallery `~`'s listing is hidden: nothing in it can be acted
+        // on by keys.
+        if self.covered() {
+            return Vec::new();
+        }
+        self.listing
+            .selected_entries()
+            .iter()
+            .map(|e| e.path.clone())
+            .collect()
+    }
+
+    /// Publish this window's location and selection for the D-Bus `Locations` call.
+    fn publish(&self, cx: &mut Context<Self>) {
+        // Format (D-Bus `Locations`): location, item count ("…" suffix while loading), then the
+        // selected paths, tab-separated.
+        // While searching, the location is `search:FOLDER?QUERY`.
+        // On My Computer: `computer:`, the items on the page.
+        let location = match &self.searching {
+            Some(run) if run.recent.is_some() => run.text.clone(),
+            // `#baloo` or `#plocate` when an index answered.
+            Some(run) => format!(
+                "search:{}?{}{}",
+                self.location.display(),
+                run.text,
+                match &run.source {
+                    search::Source::Index { backend, .. } => format!("#{}", backend.token()),
+                    _ => String::new(),
+                }
+            ),
+            None => self.location.display().to_string(),
+        };
+        let mut line = match self
+            .gallery_location(cx)
+            .or_else(|| self.computer_location(cx))
+        {
+            Some((location, n, loading)) => {
+                format!("{location}\t{n}{}", if loading { "…" } else { "" })
+            }
+            None => format!(
+                "{location}\t{}{}",
+                self.listing.len(),
+                if self.listing.loading { "…" } else { "" }
+            ),
+        };
+        for p in self.selected_paths() {
+            line.push('\t');
+            line.push_str(&p.display().to_string());
+        }
+        crate::publish(cx.entity_id(), line, cx);
+        self.note_view(cx);
+    }
+
+    // --- view properties -------------------------------------------------------------------
+
+    fn save_settings(&mut self, cx: &mut Context<Self>) {
+        // Search results have a view of their own (a list with paths) that isn't the folder's.
+        if self.is_searching() {
+            cx.notify();
+            return;
+        }
+        let (dir, settings) = (self.location.clone(), self.settings.clone());
+        if cx.has_global::<Views>() {
+            cx.update_global::<Views, _>(|v, _| {
+                v.0.set(&dir, settings);
+                if let Err(e) = v.0.save() {
+                    tracing::warn!("saving view properties: {e}");
+                }
+            });
+        }
+        cx.notify();
+    }
+
+    fn apply_view_settings(&mut self, cx: &mut Context<Self>) {
+        // Search results keep their own view; only the sorting rules reach them.
+        if self.is_searching() {
+            let rules = crate::settings::general(cx);
+            let sort = xx_core::SortSpec {
+                natural: rules.natural_sort,
+                case_sensitive: rules.case_sensitive,
+                ..self.settings.sort
+            };
+            if sort != self.settings.sort {
+                self.settings.sort = sort;
+                self.listing.set_sort(sort);
+                cx.notify();
+            }
+            return;
+        }
+        let settings = folder_settings(
+            &cx.global::<Views>().0,
+            &self.location,
+            &crate::settings::general(cx),
+        );
+        if self.settings == settings {
+            return;
+        }
+        let mode_changed = self.settings.mode != settings.mode;
+        self.settings = settings;
+        self.column_resize = None;
+        self.band = None;
+        self.listing.set_sort(self.settings.sort);
+        if mode_changed && self.settings.mode == ViewMode::Columns {
+            self.refresh_columns(cx);
+        } else {
+            self.columns.resort(self.settings.sort);
+        }
+        self.after_selection(self.listing.cursor_index(), cx);
+    }
+
+    fn set_sort_key(&mut self, key: SortKey, cx: &mut Context<Self>) {
+        self.settings.sort = self.settings.sort.clicked(key);
+        self.apply_sort(cx);
+    }
+
+    fn apply_sort(&mut self, cx: &mut Context<Self>) {
+        self.listing.set_sort(self.settings.sort);
+        self.columns.resort(self.settings.sort);
+        let cursor = self.listing.cursor_index();
+        self.save_settings(cx);
+        self.after_selection(cursor, cx);
+        self.load_media(cx);
+    }
+
+    fn zoom(&mut self, delta: i32, cx: &mut Context<Self>) {
+        if self.settings.zoom(delta) {
+            let cursor = self.listing.cursor_index();
+            self.save_settings(cx);
+            self.after_selection(cursor, cx);
+        }
+    }
+
+    fn toggle_column(&mut self, c: Column, cx: &mut Context<Self>) {
+        self.settings.toggle_column(c);
+        self.save_settings(cx);
+        self.load_media(cx);
+    }
+
+    // --- navigation ----------------------------------------------------------------------
+
+    pub fn navigate(&mut self, to: PathBuf, cx: &mut Context<Self>) {
+        self.navigate_and_select(to, Vec::new(), cx);
+    }
+
+    /// Go to `dir` and select `items` once they're listed (Show in folder, `--select`).
+    pub fn navigate_and_select(
+        &mut self,
+        dir: PathBuf,
+        items: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        // Going to the folder a search or Recent view sits in shows the folder itself.
+        if dir == self.location && (self.is_searching() || self.covered()) {
+            self.load(dir, items, cx);
+            return;
+        }
+        if dir == self.location {
+            if !items.is_empty() {
+                self.pending_select = items;
+                self.apply_pending_select();
+                // An item that isn't listed yet (just published; the watcher hasn't reported
+                // it) is selected when it arrives.
+                let listed = self
+                    .pending_select
+                    .iter()
+                    .all(|p| self.listing.index_of(p).is_some());
+                if !self.listing.loading && listed {
+                    self.pending_select.clear();
+                }
+                self.publish(cx);
+                cx.notify();
+            }
+            return;
+        }
+        self.history.leave(self.visit());
+        self.load(dir, items, cx);
+    }
+
+    /// Back to the previous folder with its selection and scroll as they were left (B19).
+    /// Whether a page (My Computer, the Gallery) covers `~`'s listing.
+    fn covered(&self) -> bool {
+        self.is_computer() || self.is_gallery()
+    }
+
+    fn go_back(&mut self, _: &GoBack, _: &mut Window, cx: &mut Context<Self>) {
+        // Inside a Gallery album, Back goes up to the album that holds it.
+        if self.gallery_up(cx) {
+            return;
+        }
+        let came_from = self.location.clone();
+        if let Some(prev) = self.history.back(self.visit()) {
+            let mut view = prev.view;
+            if view.selection.is_empty() {
+                // Nothing was selected there: select the folder we came out of, as Dolphin
+                // does.
+                view.selection = vec![came_from];
+            }
+            self.load_restoring(prev.path, view, cx);
+        }
+    }
+
+    fn go_forward(&mut self, _: &GoForward, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(next) = self.history.forward(self.visit()) {
+            self.load_restoring(next.path, next.view, cx);
+        }
+    }
+
+    fn go_up(&mut self, _: &GoUp, _: &mut Window, cx: &mut Context<Self>) {
+        if self.gallery_up(cx) {
+            return;
+        }
+        self.go_up_selecting(cx);
+    }
+
+    fn go_up_selecting(&mut self, cx: &mut Context<Self>) {
+        if let Some(parent) = self.location.parent().map(Path::to_path_buf) {
+            let child = self.location.clone();
+            self.navigate_and_select(parent, vec![child], cx);
+        }
+    }
+
+    fn toggle_hidden(&mut self, _: &ToggleHidden, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_show_hidden(!self.show_hidden, cx);
+    }
+
+    /// Ctrl+H: remembered for this folder (or every folder) and saved; every pane it affects
+    /// relists through [`Shell::hidden_changed`]. Without the global (tests), this pane only.
+    fn set_show_hidden(&mut self, on: bool, cx: &mut Context<Self>) {
+        if crate::hidden::set_shown(&self.location.clone(), on, cx) {
+            return;
+        }
+        self.show_hidden = on;
+        let keep = self.selected_paths();
+        self.load(self.location.clone(), keep, cx);
+    }
+
+    fn reload(&mut self, _: &Reload, _: &mut Window, cx: &mut Context<Self>) {
+        let keep = self.selected_paths();
+        crate::places::set(xx_desktop::places::read(), cx);
+        self.load(self.location.clone(), keep, cx);
+    }
+
+    // --- opening ---------------------------------------------------------------------------
+
+    fn open_entry(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self.listing.entries().get(ix).cloned() else {
+            return;
+        };
+        if entry.is_dir {
+            self.navigate(entry.path, cx);
+        } else {
+            self.file_or_archive(entry.path, window, cx);
+        }
+    }
+
+    fn open_selected(&mut self, _: &OpenSelected, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.listing.selected_entries();
+        let mut folders = selected.iter().filter(|e| e.is_dir).map(|e| e.path.clone());
+        if let Some(dir) = folders.next() {
+            if self.attached {
+                for path in folders {
+                    cx.emit(PaneEvent::OpenTab {
+                        path,
+                        foreground: false,
+                    });
+                }
+            }
+            self.select_first = self.settings.mode == ViewMode::Columns;
+            self.navigate(dir, cx);
+            return;
+        }
+        let files: Vec<PathBuf> = selected.iter().map(|e| e.path.clone()).collect();
+        if files.len() == 1 {
+            self.file_or_archive(files.into_iter().next().unwrap(), window, cx);
+        } else {
+            for path in files {
+                open_file(&path, cx);
+            }
+        }
+    }
+
+    fn open_selection_in_tab(&mut self, _: &OpenInTab, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.attached {
+            return;
+        }
+        let mut foreground = true;
+        for entry in self
+            .listing
+            .selected_entries()
+            .into_iter()
+            .filter(|e| e.is_dir)
+        {
+            cx.emit(PaneEvent::OpenTab {
+                path: entry.path.clone(),
+                foreground,
+            });
+            foreground = false;
+        }
+    }
+
+    fn middle_open(&self, ix: usize, cx: &mut Context<Self>) {
+        if self.attached
+            && let Some(entry) = self.listing.entries().get(ix)
+            && entry.is_dir
+        {
+            cx.stop_propagation();
+            cx.emit(PaneEvent::MiddleOpen(entry.path.clone()));
+        }
+    }
+
+    fn open_with(&mut self, app_id: &str, files: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let Some(entry) = cx.global::<Desktop>().apps.get(app_id).cloned() else {
+            return;
+        };
+        self.launch_entry(entry, files, cx);
+    }
+
+    fn launch_entry(
+        &mut self,
+        entry: xx_desktop::apps::DesktopEntry,
+        files: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        let cwd = Some(self.location.clone());
+        cx.background_spawn(async move {
+            let token = xx_sys::activation::request_token(&entry.id);
+            let opts = xx_desktop::launch::Launch {
+                cwd,
+                activation_token: token,
+                app_id: entry.id.clone(),
+            };
+            if let Err(e) = xx_desktop::launch::launch(&entry, &files, &opts) {
+                tracing::warn!("launching {}: {e}", entry.id);
+            }
+        })
+        .detach();
+    }
+
+    fn open_terminal(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        cx.background_spawn(async move {
+            let token = xx_sys::activation::request_token("terminal");
+            if let Err(e) = xx_desktop::launch::open_terminal(&dir, token) {
+                tracing::warn!("opening a terminal: {e}");
+            }
+        })
+        .detach();
+    }
+
+    fn copy_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
+        let text = paths
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+    }
+
+    // --- selection -----------------------------------------------------------------------
+
+    /// Row of the scroll list that shows item `ix` (icon view rows hold several items).
+    fn scroll_row(&self, ix: usize) -> usize {
+        match self.settings.mode {
+            ViewMode::Icons => ix / self.grid().cols.max(1),
+            ViewMode::List | ViewMode::Columns => ix,
+        }
+    }
+
+    fn after_selection(&mut self, ix: Option<usize>, cx: &mut Context<Self>) {
+        if let Some(ix) = ix {
+            self.scroll
+                .scroll_to_item(self.scroll_row(ix), ScrollStrategy::Nearest);
+        }
+        self.publish(cx);
+        cx.notify();
+    }
+
+    fn click_item(
+        &mut self,
+        ix: usize,
+        e: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.list_focus, cx);
+        let m = e.modifiers();
+        let single = crate::settings::single_click(cx);
+        // In single-click mode the second click of a habitual double-click is ignored: the
+        // first already opened the item, and the second would land in the new folder (B14).
+        if single && e.click_count() > 1 {
+            return;
+        }
+        if m.control {
+            self.listing.toggle(ix);
+        } else if m.shift {
+            self.listing.select_range_to(ix);
+        } else if !(e.click_count() == 2 && self.listing.selection_len() > 1) {
+            self.listing.select_only(ix);
+        }
+        let opens = if single {
+            e.click_count() == 1
+        } else {
+            e.click_count() == 2
+        };
+        if opens && !m.control && !m.shift {
+            self.open_entry(ix, window, cx);
+        }
+        self.after_selection(None, cx);
+    }
+
+    /// The selection toggle on an item's icon (single-click mode, B14): select or deselect it
+    /// without opening it, as Ctrl+click does.
+    pub(super) fn toggle_item(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.list_focus, cx);
+        self.listing.toggle(ix);
+        self.after_selection(None, cx);
+    }
+
+    /// The list and column views' row height and icon size at this zoom, in this theme.
+    fn row_size(&self) -> (f32, f32) {
+        self.settings.row_size_for(crate::theme::dense())
+    }
+
+    /// Visible rows in the active view (PageUp/PageDown).
+    fn page_rows(&self) -> usize {
+        let h = crate::scale::units(self.view_bounds.size.height);
+        let row = match self.settings.mode {
+            ViewMode::Icons => self.grid().row_h,
+            ViewMode::List | ViewMode::Columns => self.row_size().0,
+        };
+        ((h / row).floor() as usize).saturating_sub(1).max(1)
+    }
+
+    fn move_cursor(&mut self, m: Move, extend: bool, cx: &mut Context<Self>) {
+        let n = self.listing.len();
+        if n == 0 {
+            return;
+        }
+        let mode = self.settings.mode;
+        let cols = if mode == ViewMode::Icons {
+            self.grid().cols.max(1) as isize
+        } else {
+            1
+        };
+        let page = self.page_rows() as isize * cols;
+        let ix = match (m, mode) {
+            (Move::Left, ViewMode::Columns) => {
+                if !extend {
+                    self.go_up_selecting(cx);
+                }
+                return;
+            }
+            (Move::Right, ViewMode::Columns) => {
+                if !extend
+                    && let [e] = self.listing.selected_entries().as_slice()
+                    && e.is_dir
+                {
+                    let dir = e.path.clone();
+                    self.select_first = true;
+                    self.navigate(dir, cx);
+                }
+                return;
+            }
+            (Move::Left | Move::Right, ViewMode::List) => return,
+            (Move::Left, _) => self.listing.step(-1, extend),
+            (Move::Right, _) => self.listing.step(1, extend),
+            (Move::Up, _) => self.listing.step(-cols, extend),
+            (Move::Down, _) => self.listing.step(cols, extend),
+            (Move::PageUp, _) => self.listing.step(-page, extend),
+            (Move::PageDown, _) => self.listing.step(page, extend),
+            (Move::First, _) => {
+                self.listing.go_to(0, extend);
+                Some(0)
+            }
+            (Move::Last, _) => {
+                self.listing.go_to(n - 1, extend);
+                Some(n - 1)
+            }
+        };
+        self.after_selection(ix, cx);
+    }
+
+    fn on_list_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.covered() {
+            return;
+        }
+        self.hide_item_tip(cx);
+        if self.renaming.is_some() {
+            // Typing goes to the name being edited, not to type-ahead.
+            return;
+        }
+        let ks = &e.keystroke;
+        if ks.modifiers.control || ks.modifiers.alt || ks.modifiers.platform {
+            return;
+        }
+        let Some(ch) = ks
+            .key_char
+            .as_deref()
+            .filter(|c| !c.chars().any(char::is_control))
+        else {
+            return;
+        };
+        if self.typeahead.1.elapsed() > Duration::from_millis(1000) {
+            self.typeahead.0.clear();
+        }
+        if ch == " " && self.typeahead.0.is_empty() {
+            self.toggle_quick_look(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        // S20: typing can go to the header field (filter), and on to a search.
+        if crate::settings::general(cx).typing != xx_core::config::Typing::Select
+            && !self.is_searching()
+        {
+            let text = format!("{}{ch}", self.search.read(cx).query());
+            self.search
+                .update(cx, |field, cx| field.set_query(text.clone(), cx));
+            self.listing.set_filter(&text);
+            self.publish(cx);
+            self.focus_search(window, cx);
+            self.schedule_typed_search(text, cx);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        self.typeahead.0.push_str(ch);
+        self.typeahead.1 = Instant::now();
+        if let Some(ix) = self.listing.find_prefix(&self.typeahead.0) {
+            self.listing.select_only(ix);
+            self.after_selection(Some(ix), cx);
+        }
+        cx.stop_propagation();
+    }
+
+    /// Esc: the selection goes first, then the filter, as in Dolphin (B21).
+    fn clear_selection_or_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.listing.selection_len() > 0 || self.listing.filter().is_empty() {
+            self.listing.clear_selection();
+        } else {
+            self.listing.set_filter("");
+            self.search.update(cx, |s, cx| s.set_query("", cx));
+        }
+        window.focus(&self.list_focus, cx);
+        self.after_selection(None, cx);
+    }
+
+    // --- context menus ---------------------------------------------------------------------
+
+    fn sort_menu(&self) -> MenuItem {
+        let s = self.settings.sort;
+        let mut items: Vec<MenuItem> = std::iter::once(SortKey::Name)
+            .chain(self.settings.columns.iter().copied().map(SortKey::Column))
+            .map(|k| MenuItem::new(sort_id(k), k.label()).checked(s.key == k))
+            .collect();
+        items.push(MenuItem::new("sort:desc", "Descending").checked(s.descending));
+        items.push(MenuItem::new("sort:folders-first", "Folders first").checked(s.folders_first));
+        MenuItem::new("sort", "Sort by").submenu(items)
+    }
+
+    fn view_menu(&self, cx: &App) -> MenuItem {
+        let m = self.settings.mode;
+        let style = cx
+            .try_global::<crate::IconPrefs>()
+            .map(|p| p.style)
+            .unwrap_or_default();
+        MenuItem::new("view", "View").submenu(vec![
+            MenuItem::new("view:list", "List")
+                .shortcut("Ctrl+1")
+                .checked(m == ViewMode::List),
+            MenuItem::new("view:icons", "Icons")
+                .shortcut("Ctrl+2")
+                .checked(m == ViewMode::Icons),
+            MenuItem::new("view:columns", "Columns")
+                .shortcut("Ctrl+3")
+                .checked(m == ViewMode::Columns),
+            MenuItem::new("zoom-in", "Zoom in").shortcut("Ctrl+="),
+            MenuItem::new("zoom-out", "Zoom out").shortcut("Ctrl+−"),
+            MenuItem::new("zoom-reset", "Reset zoom").shortcut("Ctrl+0"),
+            MenuItem::new("icons", "Icon style").submenu(
+                xx_core::IconStyle::ALL
+                    .iter()
+                    .map(|s| {
+                        MenuItem::new(format!("icons:{}", s.token()), s.label())
+                            .checked(*s == style)
+                    })
+                    .collect(),
+            ),
+            MenuItem::new("view:global", "Use these settings for all folders")
+                .checked(cx.try_global::<Views>().is_some_and(|v| v.0.is_global())),
+        ])
+    }
+
+    fn columns_menu(&self) -> MenuItem {
+        let item = |c: &Column| {
+            MenuItem::new(col_id(*c), c.label()).checked(self.settings.columns.contains(c))
+        };
+        let mut items: Vec<MenuItem> = Column::ALL
+            .iter()
+            // Original location and deletion time exist only for items in Trash.
+            .filter(|c| !c.is_media() && (!c.trash_only() || self.is_trash()))
+            .map(item)
+            .collect();
+        // Read from inside the files, in the background, only while shown.
+        items.push(
+            MenuItem::new("columns:media", "Media and documents")
+                .submenu(Column::MEDIA.iter().map(item).collect()),
+        );
+        MenuItem::new("columns", "Columns").submenu(items)
+    }
+
+    /// The "More options" (⋯) menu in the header.
+    fn open_more_menu(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut items = vec![self.view_menu(cx), self.sort_menu()];
+        if self.is_searching() {
+            items.insert(
+                0,
+                MenuItem::new("save-search", "Save search…").icon("icons/search.svg"),
+            );
+        }
+        if self.attached {
+            items.push(MenuItem::new("split-view", "Toggle split view").shortcut("F3"));
+            items.push(MenuItem::new("new-window", "New window").shortcut("Ctrl+N"));
+            items.push(
+                MenuItem::new("analyze-disk-usage", "Analyze disk usage")
+                    .icon("icons/treemap.svg")
+                    .shortcut("Ctrl+Shift+U"),
+            );
+        }
+        if self.settings.mode == ViewMode::List {
+            items.push(self.columns_menu());
+        }
+        items.push(
+            MenuItem::new("hidden", "Show hidden files")
+                .shortcut("Ctrl+H")
+                .checked(self.show_hidden),
+        );
+        items.push(MenuItem::new("select-all", "Select all").shortcut("Ctrl+A"));
+        items.push(MenuItem::new("invert-selection", "Invert selection").shortcut("Ctrl+Shift+A"));
+        if self.attached {
+            items.push(MenuItem::separator());
+            items.push(MenuItem::new("settings", "Settings…").shortcut("Ctrl+Shift+,"));
+            items.push(MenuItem::new("shortcuts", "Keyboard shortcuts").shortcut("Ctrl+?"));
+            items.push(MenuItem::new("about", "About xxplorer"));
+        }
+        self.show_menu(items, Vec::new(), position, window, cx);
+    }
+
+    fn open_keyboard_item_menu(
+        &mut self,
+        _: &ShowItemMenu,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let selected = self
+            .listing
+            .cursor_index()
+            .filter(|&ix| self.listing.is_selected(&self.listing.entries()[ix].path))
+            .or_else(|| {
+                self.listing
+                    .selected_entries()
+                    .first()
+                    .and_then(|e| self.listing.index_of(&e.path))
+            });
+        let anchor = selected
+            .and_then(|ix| self.item_anchor(ix))
+            .unwrap_or_else(|| self.view_bounds.center());
+        self.open_menu(selected, anchor, window, cx);
+    }
+
+    /// List header right-click: choose columns (Dolphin parity).
+    fn open_header_menu(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let items = match self.columns_menu().children {
+            c if !c.is_empty() => c,
+            _ => return,
+        };
+        self.show_menu(items, Vec::new(), position, window, cx);
+    }
+
+    fn open_menu(
+        &mut self,
+        ix: Option<usize>,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.list_focus, cx);
+        if let Some(ix) = ix {
+            let path = self.listing.entries()[ix].path.clone();
+            if !self.listing.is_selected(&path) {
+                self.listing.select_only(ix);
+            }
+        } else {
+            self.listing.clear_selection();
+        }
+        let targets = self.selected_paths();
+        if self.is_trash() {
+            self.show_menu(
+                self.trash_menu(!targets.is_empty()),
+                targets,
+                position,
+                window,
+                cx,
+            );
+            return;
+        }
+        let desktop = cx.global::<Desktop>().clone();
+        let mut items = Vec::new();
+        if targets.is_empty() {
+            items.extend(Self::creation_menu(cx));
+            items.push(
+                MenuItem::new("paste-files", "Paste")
+                    .icon("icons/copy.svg")
+                    .shortcut("Ctrl+V"),
+            );
+            items.push(MenuItem::separator());
+            items.push(
+                MenuItem::new("terminal", "Open in terminal")
+                    .icon("icons/terminal.svg")
+                    .shortcut("Shift+F4"),
+            );
+            items.push(
+                MenuItem::new("analyze-disk-usage", "Analyze disk usage")
+                    .icon("icons/treemap.svg")
+                    .shortcut("Ctrl+Shift+U"),
+            );
+            items.push(MenuItem::new("copy-path-here", "Copy location").icon("icons/link.svg"));
+            items.push(MenuItem::new("select-all", "Select all").shortcut("Ctrl+A"));
+            items.push(MenuItem::separator());
+            items.push(self.sort_menu());
+            items.push(self.view_menu(cx));
+            items.push(
+                MenuItem::new("hidden", "Show hidden files")
+                    .shortcut("Ctrl+H")
+                    .checked(self.show_hidden),
+            );
+        } else {
+            // Groups and icons follow design/ContextMenu.dc.html: open, clipboard and naming,
+            // organising, then Move to Trash on its own in the danger colour.
+            items.push(
+                MenuItem::new("open", "Open")
+                    .icon("icons/file.svg")
+                    .shortcut("Enter"),
+            );
+            if self.attached && self.listing.selected_entries().iter().any(|e| e.is_dir) {
+                items.push(
+                    MenuItem::new("new-tab", "Open in new tab")
+                        .icon("icons/plus.svg")
+                        .shortcut("Ctrl+Enter"),
+                );
+                items.push(
+                    MenuItem::new("open-new-window", "Open in new window")
+                        .icon("icons/maximize.svg"),
+                );
+            }
+            // Open with: apps for the first target's type (shared by all targets).
+            let first = self
+                .listing
+                .selected_entries()
+                .first()
+                .map(|e| {
+                    e.mime
+                        .as_deref()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| desktop.mime.guess(&e.path, e.is_dir))
+                })
+                .unwrap_or_default();
+            let mut seen = HashSet::new();
+            let mut apps: Vec<MenuItem> = desktop
+                .apps
+                .apps_for(&desktop.mime, &first)
+                .into_iter()
+                .filter(|a| seen.insert(a.name.clone()))
+                .take(12)
+                .map(|a| {
+                    let item = MenuItem::new(format!("with:{}", a.id), a.name.clone());
+                    match crate::app_icon(a, 16., cx) {
+                        Some(path) => item.image(path),
+                        None => item,
+                    }
+                })
+                .collect();
+            // Any installed app, as Dolphin's "Other Application…" offers (B11).
+            if !apps.is_empty() {
+                apps.push(MenuItem::separator());
+            }
+            apps.push(MenuItem::new("open-with-other", "Other application…"));
+            items.push(
+                MenuItem::new("open-with", "Open with")
+                    .icon("icons/grid.svg")
+                    .submenu(apps),
+            );
+            items.push(MenuItem::new("terminal", "Open in terminal").icon("icons/terminal.svg"));
+            if targets.len() == 1 && targets[0].is_dir() {
+                items.push(
+                    MenuItem::new("analyze-disk-usage", "Analyze disk usage")
+                        .icon("icons/treemap.svg"),
+                );
+                if !crate::gallery::roots(cx).contains(&targets[0]) {
+                    items.push(
+                        MenuItem::new("gallery-add", "Add to Gallery").icon("icons/image.svg"),
+                    );
+                }
+            }
+            // Extract Here and Extract ▸ next to the other ways in (plan-extract §2.1).
+            items.extend(archives::extract_menu(&self.listing.selected_entries()));
+            items.extend(conversion::menu(&self.listing.selected_entries(), cx));
+            items.push(MenuItem::separator());
+            items.push(
+                MenuItem::new("cut-files", "Cut")
+                    .icon("icons/scissors.svg")
+                    .shortcut("Ctrl+X"),
+            );
+            items.push(
+                MenuItem::new("copy-files", "Copy")
+                    .icon("icons/copy.svg")
+                    .shortcut("Ctrl+C"),
+            );
+            items.push(
+                MenuItem::new("copy-path", "Copy path")
+                    .icon("icons/link.svg")
+                    .shortcut("Shift+Ctrl+C"),
+            );
+            // Files go on My Computer's Pinned files (folders are pinned as places).
+            if let [file] = targets.as_slice()
+                && !file.is_dir()
+            {
+                items.push(if crate::pinned::is_pinned(file, cx) {
+                    MenuItem::new("unpin-file", "Unpin from My Computer").icon("icons/monitor.svg")
+                } else {
+                    MenuItem::new("pin-file", "Pin to My Computer").icon("icons/monitor.svg")
+                });
+            }
+            items.push(
+                MenuItem::new("rename-files", "Rename…")
+                    .icon("icons/pencil.svg")
+                    .shortcut("F2"),
+            );
+            items.push(MenuItem::new("duplicate-files", "Duplicate here").icon("icons/copy.svg"));
+            items.push(archives::compress_menu());
+            if let Some(send) = self.send_to_menu(cx) {
+                items.push(send);
+            }
+            let mut organise = Vec::new();
+            if self.in_split {
+                organise.push(
+                    MenuItem::new("copy-other-pane", "Copy to other pane")
+                        .icon("icons/columns.svg")
+                        .shortcut("F5"),
+                );
+                organise.push(
+                    MenuItem::new("move-other-pane", "Move to other pane")
+                        .icon("icons/columns.svg")
+                        .shortcut("F6"),
+                );
+            }
+            if targets.len() == 1 && targets[0].is_dir() {
+                let placed = crate::places::get(cx)
+                    .places
+                    .iter()
+                    .any(|p| p.target == PlaceTarget::Path(targets[0].clone()));
+                organise.push(if placed {
+                    MenuItem::new("place-remove", "Remove from Places").icon("icons/folder.svg")
+                } else {
+                    MenuItem::new("place-add", "Add to Places").icon("icons/folder.svg")
+                });
+            }
+            organise.push(self.tags_menu(&targets, cx));
+            if !organise.is_empty() {
+                items.push(MenuItem::separator());
+                items.extend(organise);
+            }
+            let services = self.service_items(&targets, cx);
+            if !services.is_empty() {
+                items.push(MenuItem::separator());
+                items.extend(services);
+            }
+            items.push(MenuItem::separator());
+            items.push(
+                MenuItem::new("trash-files", "Move to Trash")
+                    .icon("icons/trash.svg")
+                    .shortcut("Delete")
+                    .destructive(true),
+            );
+            // Several items get one summary with their combined size.
+            items.push(MenuItem::separator());
+            items.push(MenuItem::new("properties", "Properties").shortcut("Alt+Enter"));
+        }
+        self.show_menu(items, targets, position, window, cx);
+    }
+
+    fn show_menu(
+        &mut self,
+        items: Vec<MenuItem>,
+        targets: Vec<PathBuf>,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let menu = cx.new(|_| {
+            ContextMenu::controlled(items, true)
+                .min_width(260.)
+                .anchor_at(position)
+                .return_focus_to(&self.list_focus)
+        });
+        let picked = cx.subscribe_in(&menu, window, |this, _, ev: &ItemSelected, window, cx| {
+            this.activate_menu_item(&ev.0, window, cx);
+        });
+        // mkit emits CheckedChanged instead of ItemSelected for checkable items.
+        let checked = cx.subscribe_in(&menu, window, |this, _, ev: &CheckedChanged, window, cx| {
+            this.activate_menu_item(&ev.0, window, cx);
+        });
+        let closed = cx.subscribe_in(&menu, window, |this, _, ev: &OpenChanged, window, cx| {
+            if !ev.0 {
+                this.close_menu(window, cx);
+            }
+        });
+        // mkit's `ContextMenu::focus_handle` returns a detached handle until the menu has
+        // rendered once (upstream bug), so ask for it on the next frame.
+        let for_focus = menu.clone();
+        window.on_next_frame(move |window, _| {
+            window.on_next_frame(move |window, cx| {
+                let handle = for_focus.focus_handle(cx);
+                window.focus(&handle, cx);
+                tracing::debug!("context menu focused: {}", handle.is_focused(window));
+            });
+        });
+        self.menu = Some(Menu {
+            menu,
+            targets,
+            drop_destination: None,
+            sidebar: None,
+            _subs: [picked, checked, closed],
+        });
+        self.publish(cx);
+        cx.notify();
+    }
+
+    fn activate_menu_item(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_menu_item(id, window, cx);
+        self.close_menu(window, cx);
+    }
+
+    fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        // "Rename…" has just focused the inline editor; taking focus back would commit it.
+        if self.renaming.is_none() {
+            window.focus(&self.list_focus, cx);
+        }
+        cx.notify();
+    }
+
+    /// Extract ▸ items, from the menu or their actions (bindable; no default keys, as in
+    /// Dolphin): `targets` are the chosen archives.
+    fn run_archive_item(
+        &mut self,
+        id: &str,
+        targets: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match id {
+            "extract-to" => {
+                if let Some(source) = targets.into_iter().next() {
+                    self.prompt_extract_options(source, Vec::new(), window, cx);
+                }
+            }
+            "extract-here" | "extract-here-trash" | "extract-folder" => {
+                let prefs = crate::settings::archives(cx);
+                let placement = if id == "extract-folder"
+                    || prefs.extract_here == xx_core::config::ExtractHere::Folder
+                {
+                    xx_ops::archive::Placement::Unique
+                } else {
+                    xx_ops::archive::Placement::Smart
+                };
+                // `trash_archive_after` makes plain Extract Here move the archive too.
+                let trash = id == "extract-here-trash"
+                    || (id == "extract-here" && prefs.trash_archive_after);
+                for source in targets
+                    .into_iter()
+                    .filter(|p| xx_ops::archive::is_extractable_name(p))
+                {
+                    self.extract(source, placement, trash, window, cx);
+                }
+            }
+            "archive-test" => {
+                if let Some(source) = targets.into_iter().next() {
+                    self.test_archive(source, crate::extract::read_options(cx), window, cx);
+                }
+            }
+            "archive-browse" => {
+                if let Some(source) = targets.into_iter().next() {
+                    self.browse_archive(source, window, cx);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The selected archives, for the archive actions.
+    fn selected_archives(&self) -> Vec<PathBuf> {
+        self.selected_paths()
+            .into_iter()
+            .filter(|p| xx_ops::archive::is_extractable_name(p))
+            .collect()
+    }
+
+    fn extract_here_action(
+        &mut self,
+        _: &ExtractHere,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let targets = self.selected_archives();
+        self.run_archive_item("extract-here", targets, window, cx);
+    }
+
+    fn extract_to_action(&mut self, _: &ExtractTo, window: &mut Window, cx: &mut Context<Self>) {
+        let targets = self.selected_archives();
+        self.run_archive_item("extract-to", targets, window, cx);
+    }
+
+    fn test_archive_action(
+        &mut self,
+        _: &TestArchive,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let targets = self.selected_archives();
+        self.run_archive_item("archive-test", targets, window, cx);
+    }
+
+    fn run_menu_item(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let targets = self
+            .menu
+            .as_ref()
+            .map(|m| m.targets.clone())
+            .unwrap_or_default();
+        if let Some(action) = id.strip_prefix("convert:") {
+            self.convert_action(action, &targets, window, cx);
+            return;
+        }
+        if id.starts_with("sb-") {
+            if let Some(item) = self.menu.as_ref().and_then(|m| m.sidebar.clone()) {
+                self.run_sidebar_item(id, item, window, cx);
+            }
+            return;
+        }
+        if self.run_gallery_item(id, &targets, window, cx) {
+            return;
+        }
+        if id == "gallery-add" {
+            if let Some(folder) = targets.first() {
+                self.add_gallery_folder(folder.clone(), cx);
+            }
+            return;
+        }
+        if id == "format-drive" {
+            self.prompt_format(None, window, cx);
+            return;
+        }
+        if let Some(token) = id.strip_prefix("computer-section:") {
+            self.toggle_computer_section(token, cx);
+            return;
+        }
+        if let Some(path) = id
+            .strip_prefix("crumb:")
+            .and_then(|i| i.parse::<usize>().ok())
+            .and_then(|i| self.folded_crumbs.get(i).cloned())
+        {
+            self.folded_crumbs.clear();
+            self.navigate(path, cx);
+            return;
+        }
+        if let Some(k) = id.strip_prefix("sort:").and_then(|token| match token {
+            "name" => Some(SortKey::Name),
+            _ => Column::from_token(token).map(SortKey::Column),
+        }) {
+            self.settings.sort.key = k;
+            self.apply_sort(cx);
+            return;
+        }
+        if let Some(c) = Column::ALL.iter().find(|c| col_id(**c) == id) {
+            self.toggle_column(*c, cx);
+            return;
+        }
+        if let Some(index) = id
+            .strip_prefix("template:")
+            .and_then(|i| i.parse::<usize>().ok())
+        {
+            if let Some(template) = crate::operations::templates(cx).get(index) {
+                self.new_file(Some(template.clone()), window, cx);
+            }
+            return;
+        }
+        if let Some(index) = id
+            .strip_prefix("send:")
+            .and_then(|i| i.parse::<usize>().ok())
+        {
+            self.run_send_to(index, targets, window, cx);
+            return;
+        }
+        if let Some(tag) = id.strip_prefix("tag-toggle:") {
+            self.toggle_tag(&targets, tag, cx);
+            return;
+        }
+        match id {
+            "tag-new" => self.prompt_new_tag(targets, window, cx),
+            "new-folder" => self.new_folder(window, cx),
+            "new-file" => self.new_file(None, window, cx),
+            "rename-files" => self.rename_items(targets, window, cx),
+            "trash-files" => self.trash_items(targets, window, cx),
+            "restore-trash" => self.restore_trash(targets, cx),
+            "empty-trash" => self.confirm_empty_trash(window, cx),
+            "delete-permanent" => self.confirm_delete(targets, window, cx),
+            "extract-to" | "extract-here" | "extract-here-trash" | "extract-folder"
+            | "archive-test" | "archive-browse" => self.run_archive_item(id, targets, window, cx),
+            "properties" => self.show_properties_for(targets, window, cx),
+            "open" => {
+                if let Some(t) = targets.iter().find(|t| t.is_dir()) {
+                    self.navigate(t.clone(), cx);
+                } else if targets.len() == 1 {
+                    self.file_or_archive(targets.into_iter().next().unwrap(), window, cx);
+                } else {
+                    for t in &targets {
+                        open_file(t, cx);
+                    }
+                }
+            }
+            "new-tab" => self.open_selection_in_tab(&OpenInTab, window, cx),
+            "open-new-window" => {
+                for dir in targets.iter().filter(|t| t.is_dir()) {
+                    if let Err(error) = crate::open_window(dir.clone(), cx) {
+                        self.status_notice(format!("Could not open a window · {error:#}"), cx);
+                    }
+                }
+            }
+            "open-with-other" => self.prompt_open_with_other(targets, window, cx),
+            "new-link" => self.prompt_new_link(false, window, cx),
+            "new-url-link" => self.prompt_new_link(true, window, cx),
+            "copy-other-pane" => {
+                window.dispatch_action(Box::new(crate::workspace::CopyToOtherPane), cx)
+            }
+            "move-other-pane" => {
+                window.dispatch_action(Box::new(crate::workspace::MoveToOtherPane), cx)
+            }
+            "split-view" => window.dispatch_action(Box::new(crate::workspace::ToggleSplit), cx),
+            "new-window" => window.dispatch_action(Box::new(crate::workspace::NewWindow), cx),
+            "settings" => window.dispatch_action(Box::new(crate::workspace::OpenSettings), cx),
+            "shortcuts" => window.dispatch_action(Box::new(crate::workspace::ShowShortcuts), cx),
+            "about" => window.dispatch_action(Box::new(crate::workspace::ShowAbout), cx),
+            "terminal" => {
+                let dir = match targets.first() {
+                    Some(t) if t.is_dir() => t.clone(),
+                    _ => self.location.clone(),
+                };
+                self.open_terminal(dir, cx);
+            }
+            "analyze-disk-usage" => {
+                let dir = match targets.first() {
+                    Some(t) if t.is_dir() => t.clone(),
+                    _ => self.location.clone(),
+                };
+                cx.emit(PaneEvent::AnalyzeDiskUsage(dir));
+            }
+            "copy-files" => self.clipboard_copy(targets, false, cx),
+            "cut-files" => self.clipboard_copy(targets, true, cx),
+            "paste-files" => self.clipboard_paste(cx),
+            "duplicate-files" => crate::operations::duplicate(targets, self.location.clone(), cx),
+            "drop-copy" | "drop-move" | "drop-link" => {
+                if let Some(destination) =
+                    self.menu.as_ref().and_then(|m| m.drop_destination.clone())
+                {
+                    let operation = match id {
+                        "drop-move" => xx_ops::Transfer::Move,
+                        "drop-link" => xx_ops::Transfer::Link,
+                        _ => xx_ops::Transfer::Copy,
+                    };
+                    crate::operations::enqueue(targets, destination, operation, cx);
+                }
+            }
+            "copy-path" => self.copy_paths(&targets, cx),
+            "pin-file" | "unpin-file" => {
+                for path in &targets {
+                    let result = if id == "pin-file" {
+                        crate::pinned::pin(path, cx)
+                    } else {
+                        crate::pinned::unpin(path, cx)
+                    };
+                    match result {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            self.status_notice("Can't pin a file whose name isn't UTF-8".into(), cx)
+                        }
+                        Err(e) => {
+                            self.status_notice(format!("Couldn't save pinned files: {e}"), cx)
+                        }
+                    }
+                }
+            }
+            "copy-path-here" => {
+                let here = vec![self.location.clone()];
+                self.copy_paths(&here, cx);
+            }
+            "place-add" | "place-remove" => {
+                let Some(dir) = targets.first().cloned() else {
+                    return;
+                };
+                let add = id == "place-add";
+                self.change_places(
+                    move |file| {
+                        if add {
+                            let title = dir
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| "/".into());
+                            xx_desktop::places::add_to_file(file, &title, &dir)
+                        } else {
+                            xx_desktop::places::remove_from_file(file, &dir)
+                        }
+                    },
+                    cx,
+                );
+            }
+            "hidden" => self.set_show_hidden(!self.show_hidden, cx),
+            "save-search" => {
+                if let Some(run) = &self.searching {
+                    let query = run.text.clone();
+                    self.prompt_save_search(self.location.clone(), query, window, cx);
+                }
+            }
+            "select-all" => {
+                self.listing.select_all();
+                self.after_selection(None, cx);
+            }
+            "invert-selection" => {
+                self.listing.invert_selection();
+                self.after_selection(None, cx);
+            }
+            "sort:desc" => {
+                self.settings.sort.descending = !self.settings.sort.descending;
+                self.apply_sort(cx);
+            }
+            "sort:folders-first" => {
+                self.settings.sort.folders_first = !self.settings.sort.folders_first;
+                self.apply_sort(cx);
+            }
+            "view:list" => self.set_view_mode(ViewMode::List, cx),
+            "view:icons" => self.set_view_mode(ViewMode::Icons, cx),
+            "view:columns" => self.set_view_mode(ViewMode::Columns, cx),
+            "view:global" => {
+                if cx.has_global::<Views>() {
+                    let current = self.settings.clone();
+                    cx.update_global::<Views, _>(|v, _| {
+                        v.0.toggle_global(current);
+                        if let Err(e) = v.0.save() {
+                            tracing::warn!("saving view properties: {e}");
+                        }
+                    });
+                    self.apply_view_settings(cx);
+                }
+            }
+            "zoom-in" => self.zoom(1, cx),
+            "zoom-out" => self.zoom(-1, cx),
+            "zoom-reset" => {
+                self.settings.reset_zoom();
+                self.save_settings(cx);
+            }
+            other => {
+                if let Some(style) = other
+                    .strip_prefix("icons:")
+                    .and_then(xx_core::IconStyle::from_token)
+                {
+                    crate::choose_icon_style(style, cx);
+                } else if let Some(app) = other.strip_prefix("with:") {
+                    let app = app.to_string();
+                    self.open_with(&app, targets, cx);
+                } else if let Some(action) = other.strip_prefix("service:") {
+                    self.launch_service(action, targets, cx);
+                } else if let Some(extension) = other.strip_prefix("archive-compress:")
+                    && let Some(format) = xx_ops::archive::Format::WRITABLE
+                        .into_iter()
+                        .find(|format| format.extension() == extension)
+                {
+                    self.prompt_compress(targets, format, window, cx);
+                }
+            }
+        }
+        let _ = window;
+    }
+
+    // --- location bar ----------------------------------------------------------------------
+
+    fn edit_location(&mut self, _: &EditLocation, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.location.display().to_string();
+        let field = cx.new(|cx| {
+            let mut f = TextField::new(cx);
+            f.set_value(text, cx);
+            f.select_all();
+            f
+        });
+        window.focus(&field.focus_handle(cx), cx);
+        self.location_bar = Some(field);
+        cx.notify();
+    }
+
+    fn cancel_location(&mut self, _: &CancelLocation, window: &mut Window, cx: &mut Context<Self>) {
+        self.location_bar = None;
+        window.focus(&self.list_focus, cx);
+        cx.notify();
+    }
+
+    fn confirm_location(
+        &mut self,
+        _: &ConfirmLocation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(field) = &self.location_bar else {
+            return;
+        };
+        let typed = field.read(cx).text().trim().to_string();
+        if ["smb://", "sftp://", "nfs://"]
+            .iter()
+            .any(|scheme| typed.starts_with(scheme))
+        {
+            self.location_bar = None;
+            window.focus(&self.list_focus, cx);
+            self.connect_address(&typed, window, cx);
+            return;
+        }
+        let home = xx_desktop::xdg::home();
+        if let Some(Err(name)) = xx_desktop::address::resolve_xdg(&typed, &home, None) {
+            self.status_notice(
+                format!("Unknown name xdg:{name} (try xdg:downloads, xdg:config, …)"),
+                cx,
+            );
+            return;
+        }
+        let path = expand_user_path(&typed, &self.location);
+        // A real file or folder of the same name wins over a command word.
+        if !path.exists()
+            && let Some(command) = xx_desktop::address::Command::parse(&typed)
+        {
+            self.location_bar = None;
+            window.focus(&self.list_focus, cx);
+            self.run_address_command(command, cx);
+            return;
+        }
+        if path.is_dir() {
+            self.location_bar = None;
+            window.focus(&self.list_focus, cx);
+            self.navigate(path, cx);
+        } else if path.exists() {
+            self.location_bar = None;
+            window.focus(&self.list_focus, cx);
+            let parent = path
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| "/".into());
+            self.navigate_and_select(parent, vec![path], cx);
+        } else {
+            self.notice = Some(format!("No such folder: {}", path.display()));
+            cx.notify();
+        }
+    }
+
+    /// A command word typed into the location bar (`xx_desktop::address`), run in this
+    /// folder. A program that isn't installed says so in the status bar.
+    fn run_address_command(
+        &mut self,
+        command: xx_desktop::address::Command,
+        cx: &mut Context<Self>,
+    ) {
+        use xx_desktop::address::{self, Command};
+        let dir = self.location.clone();
+        if command == Command::Terminal {
+            self.open_terminal(dir, cx);
+            return;
+        }
+        let Some(argv) = command.argv(&dir, address::installed) else {
+            self.status_notice(format!("{} isn't installed", command.label()), cx);
+            return;
+        };
+        cx.background_spawn(async move {
+            let app_id = command.words()[0].replace(' ', "-");
+            let token = xx_sys::activation::request_token(&app_id);
+            let opts = xx_desktop::launch::Launch {
+                cwd: Some(dir),
+                activation_token: token,
+                app_id,
+            };
+            let started = xx_desktop::launch::command(&argv, &opts)
+                .ok_or_else(|| std::io::Error::other("empty command"))
+                .and_then(xx_desktop::launch::spawn_detached);
+            if let Err(e) = started {
+                tracing::warn!("running {}: {e}", command.label());
+            }
+        })
+        .detach();
+    }
+
+    fn complete_location(&mut self, _: &CompleteLocation, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(field) = self.location_bar.clone() else {
+            return;
+        };
+        let typed = field.read(cx).text().to_string();
+        let done = xx_desktop::address::complete_xdg(&typed)
+            .or_else(|| complete_path(&typed, &self.location));
+        if let Some(done) = done {
+            field.update(cx, |f, cx| {
+                f.set_value(done, cx);
+                f.move_cursor_by_utf16(isize::MAX / 2);
+            });
+        }
+    }
+
+    // --- rendering -----------------------------------------------------------------------
+
+    /// `sidebar_hidden` adds the Show sidebar button: with the sidebar gone, its own Hide
+    /// button goes with it, and F9 alone isn't discoverable.
+    pub(crate) fn render_header(
+        &self,
+        p: Palette,
+        sidebar_hidden: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let can_back = self.history.can_go_back();
+        let can_forward = self.history.can_go_forward();
+        let maximized = window.is_maximized();
+        // The header spans the window beside the sidebar (it is shared by split panes).
+        // In design units, as header_fit's sizes are.
+        let width = crate::scale::units(window.viewport_size().width)
+            - if sidebar_hidden { 0. } else { 220. };
+        let crumbs = self.crumbs(window);
+        let widths: Vec<f32> = crumbs.iter().map(|c| c.width).collect();
+        let fit = header_fit::header(width, sidebar_hidden, &widths);
+        // The field is in every frame (hidden while collapsed), so after the first one its
+        // focus handle exists.
+        let mounted = self.search_mounted.replace(true);
+        let focused = mounted && {
+            let handle = self.search.focus_handle(cx);
+            handle.is_focused(window) || handle.contains_focused(window, cx)
+        };
+        // A collapsed search field opens in the breadcrumb's place while it's in use.
+        let searching = fit.search == header_fit::Search::Button
+            && (focused || !self.search.read(cx).query().is_empty());
+        div()
+            .id("header")
+            .role(Role::Toolbar)
+            .min_h(px(48.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .pl(px(12.))
+            .pr(px(8.))
+            .py(px(6.))
+            .bg(p.toolbar_fill())
+            .border_b_1()
+            .border_color(p.chrome_edge)
+            // The header bar is the window's drag area (plan §3.2).
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, e: &MouseDownEvent, window, _| {
+                    this.header_moved = false;
+                    if e.click_count == 2 {
+                        this.header_press = None;
+                        window.zoom_window();
+                    } else {
+                        this.header_press = Some(e.position);
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.header_press = None),
+            )
+            .on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, window, _| {
+                // A few pixels of slack so a click on empty breadcrumb space (edit the path)
+                // isn't taken for a drag.
+                if let Some(start) = this.header_press
+                    && e.pressed_button == Some(MouseButton::Left)
+                    && (e.position - start).magnitude() > 4.
+                {
+                    this.header_press = None;
+                    this.header_moved = true;
+                    window.start_window_move();
+                } else if e.pressed_button != Some(MouseButton::Left) {
+                    this.header_press = None;
+                }
+            }))
+            .on_mouse_down(MouseButton::Right, |e: &MouseDownEvent, window, _| {
+                window.show_window_menu(e.position)
+            })
+            .when(sidebar_hidden, |d| {
+                d.child(tip(
+                    "Show sidebar (F9)",
+                    nav_button("show-sidebar", "sidebar", true, p)
+                        .aria_label("Show sidebar")
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(crate::workspace::ToggleSidebar), cx);
+                        }),
+                ))
+            })
+            .child(
+                div()
+                    .flex()
+                    .gap(px(2.))
+                    .child(tip(
+                        "Back (Alt+Left)",
+                        nav_button("back", "chevron-left", can_back, p)
+                            .aria_label("Back")
+                            .on_click(cx.listener(|this, _, w, cx| this.go_back(&GoBack, w, cx))),
+                    ))
+                    .child(tip(
+                        "Forward (Alt+Right)",
+                        nav_button("forward", "chevron-right", can_forward, p)
+                            .aria_label("Forward")
+                            .on_click(
+                                cx.listener(|this, _, w, cx| this.go_forward(&GoForward, w, cx)),
+                            ),
+                    )),
+            )
+            .child(match &self.location_bar {
+                Some(field) => div()
+                    .id("location-bar")
+                    .key_context(LOCATION_CONTEXT)
+                    .on_action(cx.listener(Self::confirm_location))
+                    .on_action(cx.listener(Self::cancel_location))
+                    .on_action(cx.listener(Self::complete_location))
+                    .on_mouse_down(MouseButton::Left, stop)
+                    .flex_1()
+                    .min_w_0()
+                    .font_family(MONO)
+                    .child(field.clone())
+                    .into_any_element(),
+                None if searching => div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    // The rest of the slot stays free for dragging the window.
+                    .child(
+                        self.render_search(true, p, cx)
+                            .flex_1()
+                            // The search button isn't drawn meanwhile; its slot goes to the field.
+                            .max_w(px(
+                                fit.breadcrumb + header_fit::SEARCH_BUTTON + 8. - header_fit::DRAG
+                            )),
+                    )
+                    .into_any_element(),
+                None => self
+                    .render_breadcrumb(crumbs, fit.breadcrumb - header_fit::DRAG, p, cx)
+                    .into_any_element(),
+            })
+            .when(fit.switcher, |d| d.child(self.render_view_switcher(p, cx)))
+            .map(|d| match fit.search {
+                header_fit::Search::Button if searching => d,
+                header_fit::Search::Button => {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            // Mounted but hidden; Ctrl+F or the button focuses it, and it opens.
+                            .child(
+                                div()
+                                    .w(px(0.))
+                                    .h(px(0.))
+                                    .overflow_hidden()
+                                    .child(self.search.clone()),
+                            )
+                            .child(tip(
+                                "Search (Ctrl+F)",
+                                icon_button("search-button", "search", 32., p.text, p)
+                                    .aria_label("Search")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.focus_search(window, cx)
+                                    })),
+                            )),
+                    )
+                }
+                search => d.child(
+                    self.render_search(search == header_fit::Search::Full, p, cx)
+                        .w(px(search.width()))
+                        .flex_none(),
+                ),
+            })
+            .child(tip(
+                "More options",
+                icon_button("more", "more", 32., p.text, p)
+                    .aria_label("More options")
+                    .on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
+                        let pos = e.position();
+                        this.open_more_menu(pos, window, cx)
+                    })),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .pl(px(8.))
+                    .ml(px(4.))
+                    .border_l_1()
+                    .border_color(p.border)
+                    .child(tip(
+                        "Minimize",
+                        window_control("minimize", "minimize", p)
+                            .aria_label("Minimize")
+                            .on_click(|_, window, _| window.minimize_window()),
+                    ))
+                    .child(tip(
+                        if maximized { "Restore" } else { "Maximize" },
+                        window_control(
+                            if maximized { "restore" } else { "maximize" },
+                            "maximize",
+                            p,
+                        )
+                        .aria_label(if maximized { "Restore" } else { "Maximize" })
+                        .on_click(|_, window, _| window.zoom_window()),
+                    ))
+                    .child(tip(
+                        "Close window",
+                        window_control("close", "close", p)
+                            .aria_label("Close")
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(crate::workspace::CloseWindow), cx)
+                            }),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    /// The path as breadcrumb segments, from `~` inside home (as the design shows), else from
+    /// `/`, each with its rendered width.
+    fn crumbs(&self, window: &Window) -> Vec<Crumb> {
+        let home = xx_desktop::xdg::home();
+        if let Some(crumbs) = self.gallery_crumbs() {
+            let last = crumbs.len() - 1;
+            return crumbs
+                .into_iter()
+                .enumerate()
+                .map(|(i, (path, label, icon))| {
+                    let weight = if i == last {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::default()
+                    };
+                    let width = text_width(window, &label, weight)
+                        + 16.
+                        + if icon.is_some() { 20. } else { 0. };
+                    Crumb {
+                        path,
+                        label,
+                        icon,
+                        width,
+                    }
+                })
+                .collect();
+        }
+        if self.is_computer() {
+            let label = "My Computer".to_string();
+            let width = text_width(window, &label, FontWeight::SEMIBOLD) + 16. + 20.;
+            return vec![Crumb {
+                path: home,
+                label,
+                icon: Some("monitor"),
+                width,
+            }];
+        }
+        // Inside a share the path starts at the share, by its name (N7).
+        let share = self
+            .share_root
+            .as_ref()
+            .filter(|(root, _)| self.location.starts_with(root));
+        let (base, base_label, base_icon) = if let Some((root, label)) = share {
+            (root.clone(), label.clone(), Some("globe"))
+        } else if self.location.starts_with(&home) {
+            (home.clone(), "Home".to_string(), Some("home"))
+        } else {
+            (PathBuf::from("/"), "/".to_string(), None)
+        };
+        let mut crumbs = vec![(base.clone(), base_label, base_icon)];
+        if let Ok(rest) = self.location.strip_prefix(&base) {
+            let mut acc = base.clone();
+            for part in rest.components() {
+                acc.push(part);
+                crumbs.push((
+                    acc.clone(),
+                    // Shown text only; line breaks in a name would break the single line.
+                    part.as_os_str()
+                        .to_string_lossy()
+                        .replace(['\n', '\r'], " "),
+                    None,
+                ));
+            }
+        }
+        let last = crumbs.len() - 1;
+        crumbs
+            .into_iter()
+            .enumerate()
+            .map(|(i, (path, label, icon))| {
+                let weight = if i == last {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::default()
+                };
+                // 8 px padding each side, plus the icon and its gap.
+                let width = text_width(window, &label, weight)
+                    + 16.
+                    + if icon.is_some() { 20. } else { 0. };
+                Crumb {
+                    path,
+                    label,
+                    icon,
+                    width,
+                }
+            })
+            .collect()
+    }
+
+    /// The breadcrumb, fitted to `space` px (B6): leading segments fold into a "…" menu, and
+    /// the current folder is always shown, truncated if it must be.
+    fn render_breadcrumb(
+        &self,
+        crumbs: Vec<Crumb>,
+        space: f32,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let widths: Vec<f32> = crumbs.iter().map(|c| c.width).collect();
+        let fit = header_fit::crumbs(&widths, space);
+        let last = crumbs.len() - 1;
+        let folded: Vec<PathBuf> = crumbs[..fit.first].iter().map(|c| c.path.clone()).collect();
+        let mut row = div()
+            .id("breadcrumb")
+            .role(Role::Navigation)
+            .aria_label("Breadcrumb")
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .min_w_0()
+            .flex_1()
+            .h(px(32.))
+            .overflow_hidden()
+            // Empty breadcrumb space is title bar: a press there reaches the header and can move
+            // the window; a plain click edits the path, as in Dolphin.
+            .on_click(cx.listener(|this, _, w, cx| {
+                if !this.header_moved {
+                    this.edit_location(&EditLocation, w, cx)
+                }
+            }));
+        if fit.ellipsis {
+            row = row
+                .child(tip(
+                    "Parent folders",
+                    div()
+                        .id("crumb-folded")
+                        .role(Role::Button)
+                        .aria_label("Parent folders")
+                        .h(px(28.))
+                        .w(px(header_fit::ELLIPSIS))
+                        .rounded(px(4.))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(p.muted))
+                        .on_mouse_down(MouseButton::Left, stop)
+                        .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.open_folded_crumbs(folded.clone(), e.position(), window, cx);
+                        }))
+                        .child(icon("more", 16., p.text_muted)),
+                ))
+                .child(icon("chevron-right", 14., p.disabled));
+        }
+        for (i, crumb) in crumbs.into_iter().enumerate().skip(fit.first) {
+            if i > fit.first {
+                row = row.child(icon("chevron-right", 14., p.disabled));
+            }
+            let current = i == last;
+            let Crumb {
+                path,
+                label,
+                icon: ic,
+                ..
+            } = crumb;
+            row = row.child(
+                div()
+                    .id(("crumb", i))
+                    .role(Role::Link)
+                    .aria_label(label.clone())
+                    .h(px(28.))
+                    .px(px(8.))
+                    .rounded(px(4.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .whitespace_nowrap()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.muted))
+                    .text_color(if current { p.text } else { p.text_muted })
+                    .map(|d| {
+                        if current {
+                            // The current folder truncates rather than leave the row.
+                            d.font_weight(FontWeight::SEMIBOLD)
+                                .min_w_0()
+                                .flex_shrink(1.)
+                                .max_w(px(fit.current_max.max(0.)))
+                        } else {
+                            d.flex_none()
+                        }
+                    })
+                    .on_mouse_down(MouseButton::Left, stop)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        // On the Gallery the crumbs are albums, not folders to list.
+                        if this.is_gallery() {
+                            let scope =
+                                (path.as_os_str() != gallery::GALLERY_CRUMB).then(|| path.clone());
+                            this.gallery_scope(scope, cx);
+                        } else {
+                            this.navigate(path.clone(), cx)
+                        }
+                    }))
+                    .when_some(ic, |d, ic| d.child(icon(ic, 14., p.text_muted)))
+                    .child(div().min_w_0().truncate().child(label)),
+            );
+        }
+        row
+    }
+
+    /// The "…" menu: folded path segments, the nearest parent first (as Dolphin lists them).
+    fn open_folded_crumbs(
+        &mut self,
+        folded: Vec<PathBuf>,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let home = xx_desktop::xdg::home();
+        let items = folded
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(i, path)| {
+                let label = if *path == home {
+                    "Home".to_string()
+                } else {
+                    path.file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "/".into())
+                };
+                MenuItem::new(format!("crumb:{i}"), label).icon("icons/folder.svg")
+            })
+            .collect();
+        self.folded_crumbs = folded;
+        self.show_menu(items, Vec::new(), position, window, cx);
+    }
+
+    /// Focus the search field; a collapsed one then opens in the breadcrumb's place. Just after
+    /// navigating the field is new and has no focus handle until it renders, so wait a frame.
+    fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search_mounted.get() {
+            self.search.focus_handle(cx).focus(window, cx);
+        } else {
+            let search = self.search.clone();
+            window.on_next_frame(move |window, cx| search.focus_handle(cx).focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    /// The search field with its trailing key hint (`SEARCH_HINT_INSET` keeps text clear of it).
+    /// `hint`: room for the "Ctrl+F" hint beside the placeholder (the narrow field has none).
+    fn render_search(&self, hint: bool, p: Palette, cx: &mut Context<Self>) -> gpui::Div {
+        div()
+            .min_w_0()
+            .on_mouse_down(MouseButton::Left, stop)
+            .on_action(cx.listener(|this, _: &SubmitSearch, window, cx| {
+                let text = this.search.read(cx).query().to_owned();
+                if text.trim().is_empty() {
+                    window.dispatch_action(Box::new(FocusList), cx);
+                } else {
+                    this.start_search(&text, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &FocusList, window, cx| {
+                window.focus(&this.list_focus, cx);
+                if this.listing.selection_len() == 0 && !this.listing.is_empty() {
+                    this.listing.select_only(0);
+                }
+                this.after_selection(Some(0), cx);
+            }))
+            .relative()
+            .child(self.search.clone())
+            // The design's trailing key hint; mkit's SearchField has no slot for one yet
+            // (spikes/mkit-components/RESULTS.md). Hidden once there's a query.
+            .when(hint && self.search.read(cx).query().is_empty(), |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right(px(11.))
+                        .flex()
+                        .items_center()
+                        .text_size(px(12.))
+                        .text_color(p.text_muted)
+                        .child("Ctrl+F"),
+                )
+            })
+    }
+
+    fn render_view_switcher(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        // Icon-only segmented control: mkit's SegmentedControl has text labels only at the
+        // pinned rev (spikes/mkit-components/RESULTS.md), so this follows the design directly.
+        let view = self.settings.mode;
+        let seg = |id: &'static str, ic: &'static str, label: &'static str, mode: ViewMode| {
+            let on = mode == view;
+            div()
+                .id(id)
+                .role(Role::Button)
+                .aria_label(label)
+                .aria_toggled(if on {
+                    gpui::Toggled::True
+                } else {
+                    gpui::Toggled::False
+                })
+                .w(px(32.))
+                .h(px(28.))
+                .rounded(px(4.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .when(on, |d| d.bg(p.background).shadow_sm())
+                .on_mouse_down(MouseButton::Left, stop)
+                .child(icon(ic, 16., if on { p.text } else { p.text_muted }))
+        };
+        let set = |mode: ViewMode| {
+            cx.listener(
+                move |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
+                    this.set_view_mode(mode, cx)
+                },
+            )
+        };
+        div()
+            .id("view-switcher")
+            .role(Role::Group)
+            .aria_label("View")
+            .flex()
+            .flex_none()
+            .gap(px(2.))
+            .p(px(2.))
+            .bg(p.muted)
+            .rounded(px(6.))
+            .child(tip(
+                "List view (Ctrl+1)",
+                seg("view-list", "list", "List view", ViewMode::List).on_click(set(ViewMode::List)),
+            ))
+            .child(tip(
+                "Icon view (Ctrl+2)",
+                seg("view-icons", "grid", "Icon view", ViewMode::Icons)
+                    .on_click(set(ViewMode::Icons)),
+            ))
+            .child(tip(
+                "Column view (Ctrl+3)",
+                seg("view-columns", "columns", "Column view", ViewMode::Columns)
+                    .on_click(set(ViewMode::Columns)),
+            ))
+    }
+
+    /// The content area: the active view, with list keyboard handling around it.
+    fn render_content(
+        &self,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        // My Computer covers the listing (`~`, underneath) and its inspector and bars.
+        if self.is_computer() {
+            return self.render_computer(p, window, cx);
+        }
+        if self.is_gallery() {
+            return self.render_gallery(p, window, cx);
+        }
+        let body: AnyElement = if self.listing_blocked() {
+            // The bar above says why; nothing to list.
+            div().flex_1().into_any_element()
+        } else if self.listing.is_empty() && self.settings.mode != ViewMode::Columns {
+            empty_state(
+                if self.listing.loading {
+                    "Loading…"
+                } else if !self.listing.filter().is_empty() {
+                    "No items match the filter"
+                } else {
+                    "This folder is empty"
+                },
+                p,
+            )
+            .into_any_element()
+        } else {
+            match self.settings.mode {
+                ViewMode::List => self.render_list_view(p, cx),
+                ViewMode::Icons => self.render_icon_view(p, window, cx),
+                ViewMode::Columns => self.render_column_view(p, cx),
+            }
+        };
+        // F11: the inspector beside the list and icon views (column view has its own).
+        let body = if self.preview.inspector && self.settings.mode != ViewMode::Columns {
+            div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .child(div().flex().flex_col().flex_1().min_w_0().child(body))
+                .child(self.render_inspector_pane(p, cx))
+                .into_any_element()
+        } else {
+            body
+        };
+        // B8: Trash has its own bar with Restore and Empty Trash.
+        let body = match self.render_trash_bar(p, cx) {
+            Some(bar) => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .child(bar)
+                .child(div().flex().flex_col().flex_1().min_h_0().child(body))
+                .into_any_element(),
+            None => body,
+        };
+        // B18: a folder that takes longer than SLOW_LOAD to list shows a busy strip on top.
+        let body = if self.listing.loading && self.slow_load {
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .child(body)
+                .child(
+                    div()
+                        .id("loading-strip")
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .child(mkit::progress::Progress::new("Loading folder", 0.).indeterminate()),
+                )
+                .into_any_element()
+        } else {
+            body
+        };
+        // B7: the message bar sits above the view.
+        let body = match self.render_problem() {
+            Some(bar) => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .child(bar)
+                .child(div().flex().flex_col().flex_1().min_h_0().child(body))
+                .into_any_element(),
+            None => body,
+        };
+        let mv = |m: Move, extend: bool| {
+            move |this: &mut Self, cx: &mut Context<Self>| this.move_cursor(m, extend, cx)
+        };
+        macro_rules! on_move {
+            ($el:expr, $action:ty, $m:expr, $ext:expr) => {
+                $el.on_action(cx.listener(move |this, _: &$action, _, cx| mv($m, $ext)(this, cx)))
+            };
+        }
+        let mut el = div()
+            .id("file-view")
+            .key_context(if self.in_split {
+                "FileList SplitPaneFiles"
+            } else {
+                LIST_CONTEXT
+            })
+            .track_focus(&self.list_focus)
+            .role(Role::Group)
+            .aria_label("Files")
+            .on_action(cx.listener(Self::open_keyboard_item_menu))
+            .on_action(
+                cx.listener(|this, _: &preview::TogglePreview, _, cx| this.toggle_inspector(cx)),
+            )
+            .on_action(cx.listener(Self::open_selected))
+            .on_action(cx.listener(Self::open_selection_in_tab));
+        el = on_move!(el, SelectNext, Move::Down, false);
+        el = on_move!(el, SelectPrevious, Move::Up, false);
+        el = on_move!(el, SelectLeft, Move::Left, false);
+        el = on_move!(el, SelectRight, Move::Right, false);
+        el = on_move!(el, SelectFirst, Move::First, false);
+        el = on_move!(el, SelectLast, Move::Last, false);
+        el = on_move!(el, SelectPageUp, Move::PageUp, false);
+        el = on_move!(el, SelectPageDown, Move::PageDown, false);
+        el = on_move!(el, ExtendNext, Move::Down, true);
+        el = on_move!(el, ExtendPrevious, Move::Up, true);
+        el = on_move!(el, ExtendLeft, Move::Left, true);
+        el = on_move!(el, ExtendRight, Move::Right, true);
+        el = on_move!(el, ExtendFirst, Move::First, true);
+        el = on_move!(el, ExtendLast, Move::Last, true);
+        el = on_move!(el, ExtendPageUp, Move::PageUp, true);
+        el = on_move!(el, ExtendPageDown, Move::PageDown, true);
+        let el = Self::folder_drop(el, self.location.clone(), cx);
+        el.on_action(cx.listener(|this, _: &NewFolder, window, cx| this.new_folder(window, cx)))
+            .on_action(cx.listener(|this, _: &RenameFiles, window, cx| {
+                this.rename_items(this.selected_paths(), window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &TrashFiles, window, cx| {
+                if this.is_trash() {
+                    this.confirm_delete(this.selected_paths(), window, cx);
+                } else {
+                    this.trash_items(this.selected_paths(), window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &DeleteFiles, window, cx| {
+                this.confirm_delete(this.selected_paths(), window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &CopyFiles, _, cx| {
+                this.clipboard_copy(this.selected_paths(), false, cx)
+            }))
+            .on_action(cx.listener(|this, _: &CutFiles, _, cx| {
+                this.clipboard_copy(this.selected_paths(), true, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PasteFiles, _, cx| this.clipboard_paste(cx)))
+            .on_action(
+                cx.listener(|this, _: &properties::ShowProperties, window, cx| {
+                    this.properties_for_selection(window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &UndoFileOperation, _, cx| this.undo_file_operation(cx)),
+            )
+            .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
+                this.listing.select_all();
+                this.after_selection(None, cx)
+            }))
+            .on_action(cx.listener(|this, _: &InvertSelection, _, cx| {
+                this.listing.invert_selection();
+                this.after_selection(None, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ClearSelection, window, cx| {
+                this.clear_selection_or_filter(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &CopyPath, _, cx| {
+                let paths = this.selected_paths();
+                this.copy_paths(&paths, cx)
+            }))
+            .on_key_down(cx.listener(Self::on_list_key))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                    this.open_menu(None, e.position, window, cx)
+                }),
+            )
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .relative()
+            .bg(p.background)
+            .text_color(p.text)
+            .child(body)
+            .child(self.column_resize_events(cx))
+            .into_any_element()
+    }
+
+    fn status_text(&self) -> String {
+        if let Some(n) = &self.notice {
+            return n.clone();
+        }
+        if let Some(mut s) = self.search_status() {
+            let sel = self.listing.selected_entries();
+            if let Some(summary) = selection_summary(&sel, self.listing.selected_bytes()) {
+                s.push_str(" · ");
+                s.push_str(&summary);
+            }
+            return s;
+        }
+        let n = self.listing.len();
+        let total = self.listing.total_len();
+        let mut s = if self.listing.filter().is_empty() {
+            format!("{n} item{}", if n == 1 { "" } else { "s" })
+        } else {
+            format!("{n} of {total} items")
+        };
+        if self.listing.loading {
+            s = format!("Loading… {s}");
+        }
+        let sel = self.listing.selected_entries();
+        if let Some(summary) = selection_summary(&sel, self.listing.selected_bytes()) {
+            s.push_str(" · ");
+            s.push_str(&summary);
+        }
+        s
+    }
+
+    /// "12 GB free", and whether that is low (B17); None until measured, and with a notice.
+    fn free_text(&self) -> Option<(String, bool)> {
+        if self.notice.is_some() {
+            return None;
+        }
+        self.free.map(|(avail, total)| {
+            (
+                format!("{} free", format_size(avail)),
+                low_space(avail, total),
+            )
+        })
+    }
+
+    fn render_status(&self, p: Palette, active: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut crumbs = div()
+            .id("path-bar")
+            .role(Role::Navigation)
+            .aria_label("Path")
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .font_family(MONO)
+            .min_w_0()
+            .overflow_hidden();
+        // Inside a share the path starts at the share, by its name (N7); Copy path still copies
+        // the real path.
+        let (mut acc, first, skip) = match &self.share_root {
+            Some((root, label)) if self.location.starts_with(root) => {
+                (root.clone(), label.clone(), root.components().count())
+            }
+            _ => (PathBuf::from("/"), "/".to_owned(), 1),
+        };
+        let first_target = acc.clone();
+        crumbs = crumbs.child(
+            div()
+                .id("status-root")
+                .debug_selector(|| "status-root".into())
+                .cursor_pointer()
+                .whitespace_nowrap()
+                .when(skip > 1 && acc == self.location, |d| d.text_color(p.text))
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.navigate(first_target.clone(), cx)),
+                )
+                .child(first),
+        );
+        let parts: Vec<_> = self.location.components().skip(skip).collect();
+        let n = parts.len();
+        for (i, part) in parts.into_iter().enumerate() {
+            acc.push(part);
+            let target = acc.clone();
+            crumbs = crumbs.child("›").child(
+                div()
+                    .id(("status-crumb", i))
+                    .cursor_pointer()
+                    .whitespace_nowrap()
+                    .when(i + 1 == n, |d| d.text_color(p.text))
+                    .on_click(cx.listener(move |this, _, _, cx| this.navigate(target.clone(), cx)))
+                    .child(part.as_os_str().to_string_lossy().into_owned()),
+            );
+        }
+        div()
+            .min_h(px(28.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .px(px(12.))
+            .border_t_1()
+            .border_color(if active && self.in_split {
+                p.focus
+            } else if active {
+                p.border
+            } else {
+                p.subtle_border
+            })
+            .when(active, |d| d.bg(p.chrome_fill()))
+            .when(!active, |d| d.bg(p.background))
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .text_color(p.text_muted)
+            .child(crumbs)
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    // Finder's lock: an NFS share through GVfs is browse-and-copy-off (N6).
+                    .when(xx_core::shares::read_only_share(&self.location), |d| {
+                        d.child(
+                            div()
+                                .id("read-only")
+                                .debug_selector(|| "read-only".into())
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .aria_label(xx_core::shares::ReadOnlyShare.to_string())
+                                .child(crate::widgets::icon("lock", 12., p.text_muted))
+                                .child("Read-only"),
+                        )
+                        .child("·")
+                    })
+                    .child(
+                        self.gallery_status(cx)
+                            .or_else(|| self.computer_status(cx))
+                            .unwrap_or_else(|| self.status_text()),
+                    )
+                    // An index answered: one click walks the folder instead (plan §6.8).
+                    .when(self.notice.is_none() && self.search_from_index(), |d| {
+                        d.child("·").child(
+                            div()
+                                .id("search-live")
+                                .debug_selector(|| "search-live".into())
+                                .role(Role::Button)
+                                .aria_label("Search live: walk the folder instead of the index")
+                                .text_color(p.accent)
+                                .cursor_pointer()
+                                .child("Search live")
+                                .on_click(
+                                    cx.listener(|this, _: &ClickEvent, _, cx| this.search_live(cx)),
+                                ),
+                        )
+                    })
+                    .when_some(self.free_text(), |d, (free, low)| {
+                        d.child("·").child(
+                            div()
+                                .id("free-space")
+                                .when(low, |d| {
+                                    d.text_color(p.warning)
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .aria_label(format!("Low disk space: {free}"))
+                                })
+                                .child(free),
+                        )
+                    })
+                    .children(self.zoom_slider.as_ref().map(|(_, slider, _)| {
+                        div()
+                            .id("zoom-slider")
+                            .debug_selector(|| "zoom-slider".into())
+                            .w(px(96.))
+                            .ml(px(6.))
+                            .child(slider.clone())
+                    })),
+            )
+    }
+}
+
+/// How long a status bar confirmation stays (B17).
+const CONFIRMATION: Duration = Duration::from_secs(4);
+/// B18: how long a folder may take to list before the busy strip shows.
+const SLOW_LOAD: Duration = Duration::from_millis(300);
+
+/// The status bar's selection part (B17): "1 selected · notes.txt · 2 KB" for one item (no
+/// size for a folder), "3 selected · 2 folders, 1 file · 4.3 KB" for several, with the files'
+/// total size. None with nothing selected.
+pub(crate) fn selection_summary(selected: &[&Entry], file_bytes: u64) -> Option<String> {
+    let plural =
+        |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    match selected {
+        [] => None,
+        [one] if one.is_dir => Some(format!("1 selected · {}", one.display_name)),
+        [one] => Some(format!(
+            "1 selected · {} · {}",
+            one.display_name,
+            format_size(one.size)
+        )),
+        many => {
+            let folders = many.iter().filter(|e| e.is_dir).count();
+            let files = many.len() - folders;
+            let mut kinds = Vec::new();
+            if folders > 0 {
+                kinds.push(plural(folders, "folder", "folders"));
+            }
+            if files > 0 {
+                kinds.push(plural(files, "file", "files"));
+            }
+            let mut text = format!("{} selected · {}", many.len(), kinds.join(", "));
+            if files > 0 {
+                text.push_str(&format!(" · {}", format_size(file_bytes)));
+            }
+            Some(text)
+        }
+    }
+}
+
+/// Free space worth a warning (B17): under 5 % of the filesystem or under 1 GiB.
+pub(crate) fn low_space(avail: u64, total: u64) -> bool {
+    const GIB: u64 = 1 << 30;
+    avail < GIB || (total > 0 && avail.saturating_mul(20) < total)
+}
+
+/// Type an entry off the UI thread: MIME (globs, then content), description, kind; folders
+/// get no count here (that runs after listing, see `count_children`).
+fn annotate(e: &mut Entry, mime: Option<&MimeDb>) {
+    if let Some(db) = mime {
+        db.annotate(e);
+    }
+}
+
+/// `open_url` carries an xdg-activation token tied to the last click; GPUI's
+/// `open_with_system` runs xdg-open without one (spikes/activation/RESULTS.md).
+pub(crate) fn open_file(path: &Path, cx: &mut App) {
+    match url::Url::from_file_path(path) {
+        Ok(u) => cx.open_url(u.as_str()),
+        Err(()) => cx.open_with_system(path),
+    }
+}
+
+/// An item's name as drawn, without its extension if `[files] extensions` says so (S2). Screen
+/// readers, rename, type-ahead and the filter keep the whole name.
+pub(super) fn shown_name(e: &Entry, cx: &App) -> gpui::SharedString {
+    let extensions = crate::settings::extensions(cx);
+    if extensions == xx_core::config::Extensions::Show {
+        return gpui::SharedString::from(e.display_name.clone());
+    }
+    let shown = xx_core::entry::shown_name(e, extensions, |mime| {
+        cx.try_global::<Desktop>()
+            .is_some_and(|d| d.apps.default_for(&d.mime, mime).is_some())
+    });
+    gpui::SharedString::from(shown.to_owned())
+}
+
+fn folder_label(p: &Path) -> String {
+    if p == xx_desktop::places::trash_files_dir() {
+        return "Trash".into();
+    }
+    if p == xx_desktop::xdg::home() {
+        return "Home".into();
+    }
+    if let Some((root, label)) = xx_sys::mounts::gvfs_share_root(p)
+        && root == p
+    {
+        return label;
+    }
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "/".into())
+}
+
+fn sort_id(k: SortKey) -> String {
+    match k {
+        SortKey::Name => "sort:name".into(),
+        SortKey::Column(c) => format!("sort:{}", c.token()),
+    }
+}
+
+fn col_id(c: Column) -> String {
+    format!("col:{}", c.label())
+}
+
+/// `~`, `~/x`, relative paths (against `base`), `file://` URIs and `xdg:` names
+/// (`xx_desktop::address`) typed into the location bar.
+pub fn expand_user_path(typed: &str, base: &Path) -> PathBuf {
+    if typed
+        .get(..4)
+        .is_some_and(|head| head.eq_ignore_ascii_case("xdg:"))
+    {
+        let home = xx_desktop::xdg::home();
+        let user_dirs =
+            std::fs::read_to_string(xx_desktop::xdg::config_home().join("user-dirs.dirs")).ok();
+        if let Some(Ok(p)) = xx_desktop::address::resolve_xdg(typed, &home, user_dirs.as_deref()) {
+            return normalize(&p);
+        }
+    }
+    if let Ok(u) = url::Url::parse(typed)
+        && u.scheme() == "file"
+        && let Ok(p) = u.to_file_path()
+    {
+        return p;
+    }
+    let home = xx_desktop::xdg::home();
+    let p = if typed == "~" {
+        home
+    } else if let Some(rest) = typed.strip_prefix("~/") {
+        home.join(rest)
+    } else if typed.is_empty() {
+        base.to_path_buf()
+    } else {
+        base.join(typed)
+    };
+    normalize(&p)
+}
+
+/// Lexically resolve `.` and `..` (no symlink resolution, like a shell's `cd -L`).
+fn normalize(p: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            other => out.push(other.as_os_str()),
+        }
+    }
+    if out.as_os_str().is_empty() {
+        "/".into()
+    } else {
+        out
+    }
+}
+
+/// Tab completion: extend the last path segment to the longest common prefix of matching
+/// sub-folders; a unique match gets a trailing `/`.
+/// Tab completion in the location field: the folders under the typed parent that start with
+/// the typed name, completed as far as they agree. Hidden folders only once the name starts
+/// with ".", whether or not the view shows hidden files, as in Dolphin (B21).
+pub fn complete_path(typed: &str, base: &Path) -> Option<String> {
+    let (dir_part, prefix) = match typed.rfind('/') {
+        Some(i) => (&typed[..=i], &typed[i + 1..]),
+        None => ("", typed),
+    };
+    let dir = expand_user_path(if dir_part.is_empty() { "." } else { dir_part }, base);
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .ok()?
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(prefix) && (!n.starts_with('.') || prefix.starts_with('.')))
+        .collect();
+    names.sort();
+    let first = names.first()?;
+    let mut common = first.clone();
+    for n in &names[1..] {
+        while !n.starts_with(&common) {
+            common.pop();
+        }
+    }
+    let mut out = format!("{dir_part}{common}");
+    if names.len() == 1 {
+        out.push('/');
+    }
+    (out != typed).then_some(out)
+}
+
+impl Focusable for Shell {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.list_focus.clone()
+    }
+}
+
+impl Shell {
+    /// Mouse thumb buttons go back and forward (backlog B3). On a pane they act on that pane
+    /// and stop there; on the workspace root they catch presses over the shared toolbar and
+    /// sidebar, which belong to the focused pane.
+    pub(crate) fn history_buttons<E: InteractiveElement>(d: E, cx: &Context<Self>) -> E {
+        d.on_mouse_down(
+            MouseButton::Navigate(gpui::NavigationDirection::Back),
+            cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.go_back(&GoBack, window, cx);
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Navigate(gpui::NavigationDirection::Forward),
+            cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.go_forward(&GoForward, window, cx);
+            }),
+        )
+    }
+
+    pub(crate) fn shell_actions(
+        d: gpui::Stateful<gpui::Div>,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        Self::history_buttons(d, cx)
+            .on_action(cx.listener(Self::go_back))
+            .on_action(cx.listener(Self::go_forward))
+            .on_action(cx.listener(Self::go_up))
+            .on_action(
+                cx.listener(|this, _: &GoHome, _, cx| this.navigate(xx_desktop::xdg::home(), cx)),
+            )
+            .on_action(cx.listener(Self::toggle_hidden))
+            .on_action(cx.listener(Self::reload))
+            .on_action(cx.listener(|this, _: &AnalyzeDiskUsage, _, cx| {
+                // The selected folder, else the one shown (§9.1).
+                let dir = this
+                    .listing
+                    .selected_entries()
+                    .into_iter()
+                    .find(|e| e.is_dir)
+                    .map(|e| e.path.clone())
+                    .unwrap_or_else(|| this.location.clone());
+                cx.emit(PaneEvent::AnalyzeDiskUsage(dir));
+            }))
+            .on_action(cx.listener(Self::convert_selection))
+            .on_action(cx.listener(Self::extract_here_action))
+            .on_action(cx.listener(Self::extract_to_action))
+            .on_action(cx.listener(Self::test_archive_action))
+            .on_action(cx.listener(Self::edit_location))
+            .on_action(cx.listener(|this, _: &ConnectToServer, window, cx| {
+                this.prompt_connect(String::new(), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &DisconnectCurrent, window, cx| {
+                this.disconnect_current(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenTerminalHere, _, cx| {
+                let here = this.location.clone();
+                this.open_terminal(here, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &ShowList, _, cx| this.set_view_mode(ViewMode::List, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ShowIcons, _, cx| this.set_view_mode(ViewMode::Icons, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ShowColumns, _, cx| {
+                    this.set_view_mode(ViewMode::Columns, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(1, cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom(-1, cx)))
+            .on_action(cx.listener(|this, _: &ZoomReset, _, cx| {
+                this.settings.reset_zoom();
+                this.save_settings(cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &FocusSearch, window, cx| this.focus_search(window, cx)),
+            )
+            .on_action(
+                // Ctrl+Shift+F: search below this folder for what's in the field, or put the
+                // cursor there to type a query.
+                cx.listener(|this, _: &SearchBelow, window, cx| {
+                    let text = this.search.read(cx).query().to_owned();
+                    this.focus_search(window, cx);
+                    if !text.trim().is_empty() {
+                        this.start_search(&text, cx);
+                    }
+                }),
+            )
+            .on_action(cx.listener(|this, _: &ShowMoreOptions, window, cx| {
+                let anchor = gpui::point(window.viewport_size().width - px(144.), px(48.));
+                this.open_more_menu(anchor, window, cx);
+            }))
+    }
+
+    pub(crate) fn set_pane_context(&mut self, active: bool, split: bool, cx: &mut Context<Self>) {
+        if self.pane_active != active || self.in_split != split {
+            self.pane_active = active;
+            self.in_split = split;
+            if !active {
+                self.menu = None;
+                self.location_bar = None;
+            }
+            cx.notify();
+        }
+    }
+}
+
+impl Render for Shell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        // The file views' own palette: light inside dark chrome (theme "dark-chrome").
+        let content = crate::theme::content_palette(cx);
+        // Scrolling doesn't go through `publish`; notice it here (B19).
+        if self.visible
+            && !self.listing.loading
+            && (self.scrolled_by() - self.last_view.borrow().scroll).abs() >= 1.
+        {
+            self.note_view(cx);
+        }
+        self.sync_preview(cx);
+        self.sync_rich(window, cx);
+        self.sync_zoom_slider(cx);
+        self.prepare_problem_alert(window, cx);
+        let quick_look = self.render_quick_look(p, window, cx);
+        let item_tip = self.render_item_tip(p, cx);
+        let pane = div()
+            .flex_1()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.hide_item_tip(cx);
+                    if !this.focus.contains_focused(window, cx) {
+                        this.focus_listing(window, cx);
+                    }
+                    if this.notice.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_scroll_wheel(
+                cx.listener(|this, _: &gpui::ScrollWheelEvent, _, cx| this.hide_item_tip(cx)),
+            )
+            // The drag cursor follows the drop under the pointer and the modifier keys (B18).
+            .on_drag_move(
+                cx.listener(|this, e: &gpui::DragMoveEvent<DragFiles>, window, cx| {
+                    if e.bounds.contains(&e.event.position) {
+                        this.dragging = Some(e.drag(cx).paths());
+                        this.update_drag_cursor(window, cx);
+                    }
+                }),
+            )
+            .on_modifiers_changed(cx.listener(|this, _, window, cx| {
+                if cx.has_active_drag() {
+                    this.update_drag_cursor(window, cx);
+                }
+            }))
+            .child(self.render_content(content, window, cx))
+            .child(self.render_status(p, self.pane_active, cx));
+        let pane = Self::history_buttons(pane, cx);
+        let root = div()
+            .id("shell")
+            .track_focus(&self.focus)
+            .when(!self.attached, |d| {
+                Self::shell_actions(d.key_context(SHELL_CONTEXT), cx)
+            })
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .when(self.attached, |d| d.child(pane))
+            .when(!self.attached, |d| {
+                d.bg(p.background)
+                    .text_color(p.text)
+                    .font_family(p.font)
+                    .text_size(px(14.))
+                    .line_height(px(20.))
+                    .child(self.render_sidebar(p, window, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .child(self.render_header(p, false, window, cx))
+                            .child(self.render_content(content, window, cx))
+                            .child(self.render_status(p, true, cx)),
+                    )
+            })
+            .children(item_tip)
+            .when_some(self.menu.as_ref(), |d, m| {
+                // mkit's menu doesn't occlude the rows beneath it. The backdrop covers the
+                // whole window: in a workspace the sidebar is drawn beside this pane, and a
+                // sidebar entry's menu sits over it (B12).
+                let viewport = window.viewport_size();
+                d.child(
+                    gpui::deferred(
+                        gpui::anchored()
+                            .position_mode(gpui::AnchoredPositionMode::Window)
+                            .position(Point::default())
+                            .child(
+                                div()
+                                    .id("menu-backdrop")
+                                    .w(viewport.width)
+                                    .h(viewport.height)
+                                    .occlude(),
+                            ),
+                    )
+                    .with_priority(mkit::core::overlay::layer::POPOVER - 1),
+                )
+                .child(m.menu.clone())
+            })
+            .when_some(self.file_prompt.as_ref(), |d, prompt| {
+                // Through the overlay, so a Select's list paints above the dialog.
+                d.child(properties::overlay(prompt.dialog.clone()))
+            })
+            .when_some(self.network_dialog.as_ref(), |d, network| {
+                d.child(properties::overlay(network.dialog.clone()))
+            })
+            .when_some(
+                (!self.attached).then(|| self.properties_dialog()).flatten(),
+                |d, dialog| d.child(properties::overlay(dialog)),
+            )
+            .when_some(
+                (!self.attached).then(|| self.format_dialog()).flatten(),
+                |d, dialog| d.child(properties::overlay(dialog)),
+            )
+            .when_some(
+                (!self.attached).then(|| self.archive_dialog()).flatten(),
+                |d, dialog| d.child(properties::overlay(dialog)),
+            )
+            .when_some(
+                (!self.attached).then(|| self.extract_dialog()).flatten(),
+                |d, dialog| d.child(properties::overlay(dialog)),
+            )
+            .when_some(
+                (!self.attached).then(|| self.convert_dialog()).flatten(),
+                |d, dialog| d.child(properties::overlay(dialog)),
+            )
+            .children(quick_look)
+            .into_any_element();
+        // Every image this window draws (thumbnails, theme icons) goes through the shared,
+        // byte-bounded cache.
+        let root = gpui::image_cache(crate::image_lru::LruImageCache::shared(cx))
+            .size_full()
+            .child(root)
+            .into_any_element();
+        if self.attached {
+            root
+        } else {
+            csd::decorate(root, p.border, window, cx)
+        }
+    }
+}
+
+/// View settings for a folder. Trash (B8) starts with Original location and Deletion time,
+/// newest first, until it has settings of its own, and has no column view; other folders
+/// never show the Trash-only columns.
+fn folder_settings(
+    views: &xx_core::ViewStore,
+    location: &Path,
+    rules: &xx_core::config::GeneralPrefs,
+) -> ViewSettings {
+    let mut settings = views.get(location);
+    // Sorting rules are settings (S3), not view properties; folders first is a default for
+    // folders that haven't chosen.
+    settings.sort.natural = rules.natural_sort;
+    settings.sort.case_sensitive = rules.case_sensitive;
+    if !views.has_own(location) {
+        settings.sort.folders_first = rules.folders_first;
+    }
+    if location == xx_desktop::places::trash_files_dir() {
+        if !views.has_own(location) {
+            settings.columns = Column::TRASH.to_vec();
+            settings.sort = xx_core::SortSpec {
+                key: SortKey::Column(Column::Deleted),
+                descending: true,
+                ..settings.sort
+            };
+        }
+        if settings.mode == ViewMode::Columns {
+            settings.mode = ViewMode::List;
+        }
+    } else {
+        // New folders take the last-used settings, which may have been Trash's.
+        settings.columns.retain(|c| !c.trash_only());
+        if matches!(settings.sort.key, SortKey::Column(c) if c.trash_only()) {
+            settings.sort = xx_core::SortSpec {
+                key: SortKey::Name,
+                descending: false,
+                ..settings.sort
+            };
+        }
+    }
+    settings
+}
+
+/// One breadcrumb segment and the width it takes in the header.
+struct Crumb {
+    path: PathBuf,
+    label: String,
+    icon: Option<&'static str>,
+    width: f32,
+}
+
+/// Width of `text` in the header's 14 px UI font, in design units.
+fn text_width(window: &Window, text: &str, weight: FontWeight) -> f32 {
+    let mut font = gpui::font(crate::assets::SANS);
+    font.weight = weight;
+    let run = gpui::TextRun {
+        len: text.len(),
+        font,
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    crate::scale::units(
+        window
+            .text_system()
+            .shape_line(text.to_owned().into(), px(14.), &[run], None)
+            .width,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_status_bar_summarises_the_selection() {
+        let file = |name: &str, size| Entry::new(PathBuf::from(name), false, size, None);
+        let folder = |name: &str| Entry::new(PathBuf::from(name), true, 0, None);
+        let (a, b, docs) = (
+            file("/n/a.txt", 2048),
+            file("/n/b.bin", 1000),
+            folder("/n/docs"),
+        );
+        assert_eq!(selection_summary(&[], 0), None);
+        assert_eq!(
+            selection_summary(&[&a], 2048).as_deref(),
+            Some("1 selected · a.txt · 2.0 KB")
+        );
+        assert_eq!(
+            selection_summary(&[&docs], 0).as_deref(),
+            Some("1 selected · docs")
+        );
+        assert_eq!(
+            selection_summary(&[&a, &b, &docs], 3048).as_deref(),
+            Some("3 selected · 1 folder, 2 files · 3.0 KB")
+        );
+        assert_eq!(
+            selection_summary(&[&docs, &docs], 0).as_deref(),
+            Some("2 selected · 2 folders")
+        );
+    }
+
+    #[test]
+    fn low_space_is_under_five_percent_or_a_gibibyte() {
+        const GIB: u64 = 1 << 30;
+        assert!(low_space(GIB - 1, 100 * GIB), "under 1 GiB");
+        assert!(low_space(4 * GIB, 100 * GIB), "under 5 %");
+        assert!(!low_space(5 * GIB, 100 * GIB));
+        assert!(!low_space(2 * GIB, 4 * GIB), "a small disk with room");
+        assert!(low_space(0, 0));
+    }
+
+    #[gpui::test]
+    fn the_folder_tree_follows_the_current_folder(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        for d in ["Docs/Work", "Music", "empty", ".config/kde/x"] {
+            std::fs::create_dir_all(home.join(d)).unwrap();
+        }
+        std::fs::write(home.join("notes.txt"), b"x").unwrap();
+        cx.update(|cx| {
+            crate::theme::apply(
+                crate::theme::ThemeChoice::ShadcnDark,
+                gpui::WindowAppearance::Dark,
+                cx,
+            );
+            cx.set_global(Views(xx_core::ViewStore::default()));
+            crate::sidebar_mode::set(xx_core::folder_tree::SidebarMode::Folders, cx);
+        });
+        let (shell, visual) = cx.add_window_view(|_, cx| Shell::new(home.join("Docs"), cx));
+        visual.update(|_, cx| shell.update(cx, |s, _| s.set_folder_home(home.clone())));
+        visual.run_until_parked();
+        visual.update(|window, _| window.refresh());
+        visual.run_until_parked();
+        let rows = |visual: &mut gpui::VisualTestContext| {
+            visual.update(|_, cx| shell.read(cx).folder_rows())
+        };
+        assert_eq!(
+            rows(visual),
+            ["Home", "  Docs", "  empty", "  Music", "Root"]
+        );
+
+        // Into a hidden folder: the way down shows although ~ hides dot-folders.
+        visual.update(|_, cx| shell.update(cx, |s, cx| s.navigate(home.join(".config/kde"), cx)));
+        visual.run_until_parked();
+        visual.update(|window, _| window.refresh());
+        visual.run_until_parked();
+        assert_eq!(
+            rows(visual),
+            [
+                "Home",
+                "  .config",
+                "    kde",
+                "  Docs",
+                "  empty",
+                "  Music",
+                "Root"
+            ]
+        );
+
+        // Collapsing a branch from its chevron keeps the current folder where it is.
+        visual.update(|_, cx| shell.update(cx, |s, cx| s.toggle_folder(home.join(".config"), cx)));
+        assert_eq!(
+            rows(visual),
+            ["Home", "  .config", "  Docs", "  empty", "  Music", "Root"]
+        );
+
+        // Back to Places, and F7's toggle brings the tree back.
+        visual.update(|_, cx| {
+            shell.update(cx, |_, cx| Shell::toggle_sidebar_mode(cx));
+            assert_eq!(
+                crate::sidebar_mode::get(cx),
+                xx_core::folder_tree::SidebarMode::Places
+            );
+        });
+        visual.update(|window, _| window.refresh());
+        visual.run_until_parked();
+        visual.update(|_, cx| shell.update(cx, |_, cx| Shell::toggle_sidebar_mode(cx)));
+        visual.update(|window, _| window.refresh());
+        visual.run_until_parked();
+        assert_eq!(
+            rows(visual),
+            [
+                "Home",
+                "  .config",
+                "    kde",
+                "  Docs",
+                "  empty",
+                "  Music",
+                "Root"
+            ],
+            "shown again, the tree opens the way to the current folder"
+        );
+    }
+
+    #[gpui::test]
+    fn arrow_keys_move_through_the_folder_tree(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        for d in ["Docs/Work", "Music", "empty"] {
+            std::fs::create_dir_all(home.join(d)).unwrap();
+        }
+        cx.update(|cx| {
+            crate::theme::apply(
+                crate::theme::ThemeChoice::ShadcnDark,
+                gpui::WindowAppearance::Dark,
+                cx,
+            );
+            cx.set_global(Views(xx_core::ViewStore::default()));
+            cx.bind_keys(key_bindings());
+            crate::sidebar_mode::set(xx_core::folder_tree::SidebarMode::Folders, cx);
+        });
+        let (shell, visual) = cx.add_window_view(|_, cx| Shell::new(home.join("Docs"), cx));
+        visual.update(|_, cx| shell.update(cx, |s, _| s.set_folder_home(home.clone())));
+        let settle = |visual: &mut gpui::VisualTestContext| {
+            visual.run_until_parked();
+            visual.update(|window, _| window.refresh());
+            visual.run_until_parked();
+        };
+        settle(visual);
+        visual.update(|window, cx| shell.update(cx, |s, cx| s.focus_folder_tree(window, cx)));
+        let location = |visual: &mut gpui::VisualTestContext| {
+            visual.update(|_, cx| shell.read(cx).location.clone())
+        };
+        let rows = |visual: &mut gpui::VisualTestContext| {
+            visual.update(|_, cx| shell.read(cx).folder_rows())
+        };
+        assert_eq!(
+            rows(visual),
+            ["Home", "  Docs", "  empty", "  Music", "Root"]
+        );
+
+        // Down twice: the cursor moves at once, the view follows only once it rests.
+        visual.simulate_keystrokes("down down");
+        assert_eq!(location(visual), home.join("Docs"), "not yet");
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(250));
+        settle(visual);
+        assert_eq!(location(visual), home.join("Music"));
+
+        // Up to Docs, Right opens it (no navigation), Right again steps into Work, Enter opens
+        // it at once.
+        visual.simulate_keystrokes("up up right");
+        settle(visual);
+        assert_eq!(
+            rows(visual),
+            ["Home", "  Docs", "    Work", "  empty", "  Music", "Root"]
+        );
+        visual.simulate_keystrokes("right enter");
+        settle(visual);
+        assert_eq!(location(visual), home.join("Docs/Work"));
+
+        // Left steps out to Docs; Left again closes it; Home goes to the top.
+        visual.simulate_keystrokes("left left");
+        settle(visual);
+        assert_eq!(
+            rows(visual),
+            ["Home", "  Docs", "  empty", "  Music", "Root"]
+        );
+        visual.simulate_keystrokes("home enter");
+        settle(visual);
+        assert_eq!(location(visual), home);
+    }
+
+    #[gpui::test]
+    fn media_columns_load_in_the_background_and_sort(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        image::RgbImage::new(20, 10)
+            .save(path.join("big.png"))
+            .unwrap();
+        image::RgbImage::new(2, 2)
+            .save(path.join("small.png"))
+            .unwrap();
+        std::fs::write(path.join("notes.txt"), b"x").unwrap();
+        cx.update(|cx| {
+            crate::theme::apply(
+                crate::theme::ThemeChoice::ShadcnDark,
+                gpui::WindowAppearance::Dark,
+                cx,
+            );
+            cx.set_global(Views(xx_core::ViewStore::default()));
+        });
+        let (shell, visual) = cx.add_window_view(|_, cx| Shell::new(path.clone(), cx));
+        visual.run_until_parked();
+        visual.update(|_, cx| {
+            let shell = shell.read(cx);
+            assert!(!shell.listing.loading);
+            assert!(
+                shell.listing.entries().iter().all(|e| e.media.is_none()),
+                "nothing is read while no media column is shown"
+            );
+        });
+
+        visual.update(|_, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.toggle_column(Column::Dimensions, cx);
+                shell.set_sort_key(SortKey::Column(Column::Dimensions), cx);
+            })
+        });
+        visual.run_until_parked();
+        visual.update(|_, cx| {
+            let shell = shell.read(cx);
+            let names: Vec<&str> = shell
+                .listing
+                .entries()
+                .iter()
+                .map(|e| e.display_name.as_str())
+                .collect();
+            assert_eq!(names, ["big.png", "small.png", "notes.txt"]);
+            let dims = |name: &str| {
+                shell
+                    .listing
+                    .entries()
+                    .iter()
+                    .find(|e| e.display_name == name)
+                    .and_then(|e| e.media.as_ref())
+                    .and_then(|m| m.dimensions)
+            };
+            assert_eq!(dims("big.png"), Some((20, 10)));
+            assert_eq!(dims("small.png"), Some((2, 2)));
+            assert_eq!(dims("notes.txt"), None, "text files aren't read");
+        });
+    }
+
+    #[gpui::test]
+    fn checked_column_item_updates_layout_and_restores_focus(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        cx.update(|cx| {
+            crate::theme::apply(
+                crate::theme::ThemeChoice::ShadcnDark,
+                gpui::WindowAppearance::Dark,
+                cx,
+            );
+            cx.set_global(Views(xx_core::ViewStore::default()));
+        });
+        let (shell, visual) = cx.add_window_view(|_, cx| Shell::new(path, cx));
+        let menu = visual.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.open_header_menu(gpui::point(px(50.), px(50.)), window, cx);
+                shell.menu.as_ref().unwrap().menu.clone()
+            })
+        });
+        visual.update(|_, cx| {
+            menu.update(cx, |_, cx| {
+                cx.emit(CheckedChanged(col_id(Column::Permissions), true));
+            });
+        });
+
+        visual.update(|window, cx| {
+            let shell = shell.read(cx);
+            assert!(shell.settings.columns.contains(&Column::Permissions));
+            assert!(shell.menu.is_none());
+            assert!(shell.list_focus.is_focused(window));
+        });
+    }
+
+    #[test]
+    fn trash_starts_with_its_own_columns_and_other_folders_never_show_them() {
+        let trash = xx_desktop::places::trash_files_dir();
+        let mut store = xx_core::ViewStore::default();
+        let fresh = folder_settings(&store, &trash, &xx_core::config::GeneralPrefs::default());
+        assert_eq!(fresh.columns, Column::TRASH.to_vec());
+        assert_eq!(fresh.sort.key, SortKey::Column(Column::Deleted));
+        assert!(fresh.sort.descending, "newest first");
+        // Trash's settings, once saved, seed new folders; those drop the Trash-only parts.
+        store.set(&trash, fresh);
+        let other = folder_settings(
+            &store,
+            Path::new("/srv/new-folder"),
+            &xx_core::config::GeneralPrefs::default(),
+        );
+        assert!(other.columns.iter().all(|c| !c.trash_only()));
+        assert_eq!(other.sort.key, SortKey::Name);
+        // Trash keeps what the user chose for it.
+        let mut chosen = folder_settings(&store, &trash, &xx_core::config::GeneralPrefs::default());
+        chosen.columns = vec![Column::Deleted];
+        store.set(&trash, chosen);
+        assert_eq!(
+            folder_settings(&store, &trash, &xx_core::config::GeneralPrefs::default()).columns,
+            vec![Column::Deleted]
+        );
+    }
+
+    #[test]
+    fn sorting_rules_come_from_settings_and_folders_first_only_by_default() {
+        let rules = xx_core::config::GeneralPrefs {
+            natural_sort: false,
+            case_sensitive: true,
+            folders_first: false,
+            ..Default::default()
+        };
+        let mut store = xx_core::ViewStore::default();
+        let fresh = folder_settings(&store, Path::new("/srv/a"), &rules);
+        assert!(!fresh.sort.natural && fresh.sort.case_sensitive);
+        assert!(!fresh.sort.folders_first, "the default follows the setting");
+        // A folder that chose folders-first keeps it.
+        let mut own = fresh;
+        own.sort.folders_first = true;
+        store.set(Path::new("/srv/a"), own);
+        assert!(
+            folder_settings(&store, Path::new("/srv/a"), &rules)
+                .sort
+                .folders_first
+        );
+    }
+
+    #[test]
+    fn location_expansion() {
+        let home = xx_desktop::xdg::home();
+        let base = Path::new("/usr/share");
+        assert_eq!(expand_user_path("~", base), home);
+        assert_eq!(expand_user_path("~/x/../y", base), home.join("y"));
+        assert_eq!(expand_user_path("../lib", base), PathBuf::from("/usr/lib"));
+        assert_eq!(expand_user_path("/etc/./x", base), PathBuf::from("/etc/x"));
+        assert_eq!(
+            expand_user_path("file:///tmp/a%20b", base),
+            PathBuf::from("/tmp/a b")
+        );
+        assert_eq!(expand_user_path("/..", base), PathBuf::from("/"));
+        assert_eq!(expand_user_path("xdg:home", base), home);
+        assert_eq!(expand_user_path("XDG:home/a/../b", base), home.join("b"));
+        assert_eq!(
+            expand_user_path("xdg:config", base),
+            xx_desktop::xdg::config_home()
+        );
+        // Unknown names are left as a relative path, which won't exist.
+        assert_eq!(
+            expand_user_path("xdg:nope", base),
+            PathBuf::from("/usr/share/xdg:nope")
+        );
+        // Multi-byte text where the prefix would be doesn't panic.
+        assert_eq!(
+            expand_user_path("xdé", base),
+            PathBuf::from("/usr/share/xdé")
+        );
+    }
+
+    #[test]
+    fn tab_completion() {
+        let d = tempfile::tempdir().unwrap();
+        for n in ["alpha", "alpine", "beta", ".hidden"] {
+            std::fs::create_dir(d.path().join(n)).unwrap();
+        }
+        std::fs::write(d.path().join("alfile"), b"").unwrap();
+        let base = d.path();
+        assert_eq!(complete_path("al", base).as_deref(), Some("alp"));
+        assert_eq!(complete_path("b", base).as_deref(), Some("beta/"));
+        assert_eq!(complete_path("beta/", base), None);
+        assert_eq!(complete_path(".h", base).as_deref(), Some(".hidden/"));
+        let abs = format!("{}/alph", base.display());
+        assert_eq!(
+            complete_path(&abs, base),
+            Some(format!("{}/alpha/", base.display()))
+        );
+        // B21: hidden folders wait for a leading ".".
+        let home = d.path().join("beta");
+        for n in [".config", "docs"] {
+            std::fs::create_dir(home.join(n)).unwrap();
+        }
+        // ".config" isn't offered, so the one visible folder completes at once.
+        assert_eq!(complete_path("beta/", base).as_deref(), Some("beta/docs/"));
+        assert_eq!(
+            complete_path("beta/.", base).as_deref(),
+            Some("beta/.config/")
+        );
+    }
+}

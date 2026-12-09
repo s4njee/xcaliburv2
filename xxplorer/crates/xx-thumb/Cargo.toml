@@ -1,0 +1,23 @@
+[package]
+name = "xx-thumb"
+description = "Freedesktop thumbnail cache and generators for xxplorer (headless, no GPUI)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+xx-desktop.workspace = true
+anyhow.workspace = true
+image.workspace = true
+png.workspace = true
+md-5.workspace = true
+resvg.workspace = true
+rustix = { workspace = true, features = ["fs", "process"] }
+tempfile.workspace = true
+
+[dev-dependencies]
+
+[lints]
+workspace = true

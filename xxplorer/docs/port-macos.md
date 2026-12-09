@@ -1,0 +1,324 @@
+# macOS port: what to check
+
+The macOS port is milestone M9 in plan.md (optional, after Linux 1.0). The design is
+`design/Mac.dc.html`. This list covers everything in xxplorer that assumes Linux, freedesktop
+or KDE today, and what to check or replace on macOS. Nothing is ported yet.
+
+**How to use it.** Work section by section and tick items as they are verified on a real Mac.
+Write the outcome next to each item, and record decisions in plan.md §11.
+
+The rules from `AGENTS.md` still apply:
+- the headless crates stay headless and tested;
+- filenames stay bytes;
+- data safety beats speed.
+
+Each item names the code it concerns, so a port can start from the code.
+
+**Already prepared:** Format's macOS path (§9). Its `diskutil` arguments and the macOS
+filesystem list (APFS, exFAT, FAT32) are built and unit-tested in `xx_sys::format`. They have
+never been run on a Mac.
+
+---
+
+## 1. Build, toolkit and packaging
+
+- [ ] **GPUI platform features.**
+  - The workspace enables `gpui_platform` with `wayland` and `x11` only.
+  - Add the macOS backend (Metal) and keep the exact `=` pins on the GPUI family (plan §2.1).
+- [ ] **mkit components on macOS.** Text input and IME, focus rings, Retina scale and the
+  dark/light appearance from `NSAppearance` (`theme::apply` currently takes the Wayland
+  appearance).
+- [ ] **Window chrome.**
+  - `xx-ui/src/csd.rs` draws client-side decorations for Wayland. On macOS, use native
+    traffic lights and the inset sidebar from `design/Mac.dc.html`.
+  - Drop the custom title bar, minimise, maximise and close buttons, and window moves from the
+    header.
+- [ ] **The menu bar.** macOS expects the global menu: File, Edit, View, Go, Window, Help.
+  Today the actions live in context menus, the "…" More menu and the command palette.
+- [ ] **Keymap.**
+  - The Finder preset (plan §7) maps Cmd-style keys onto Super/Ctrl. On macOS, Cmd is primary.
+  - Check every `KeyBinding` in `shell/mod.rs`, `workspace.rs`, `shell/folder_tree.rs`,
+    `shell/inline_rename.rs`, `palette.rs` and `diskusage`.
+  - Check clashes with system shortcuts: Cmd+Space, Cmd+Tab, Cmd+H (hide app, not "show
+    hidden"), Cmd+Q, Cmd+M, F11 (Show Desktop), F7 and F9 (media keys).
+- [ ] **Bundle, signing, notarisation.**
+  - An `.app` bundle with `Info.plist`: `CFBundleDocumentTypes` for folders, and the
+    `LSHandlerRank` that lets xxplorer open folders.
+  - Hardened runtime, Developer ID signing, notarisation, and a DMG.
+  - Gatekeeper must accept it without the right-click → Open dance.
+- [ ] **Privacy permissions (TCC).** Reading Desktop, Documents, Downloads, removable volumes
+  and network volumes each prompt once. Full Disk Access is needed for `~/Library/Mail` and
+  other protected folders.
+  - Listing, thumbnails, Disk Usage, search and the Gallery must show "Allow access" instead
+    of failing silently.
+  - `xx_core::problem` (B7) needs a "macOS privacy settings" cause.
+- [ ] **PATH for helper programs.** GUI apps don't inherit the shell's `PATH`, so
+  `/opt/homebrew/bin` and `/usr/local/bin` are missing. These look programs up by name:
+  - `ffprobe` and `pdfinfo` (`xx-meta/src/tool.rs`);
+  - `7z` and `unrar` (`xx-archive/src/external.rs`);
+  - `code` and `git` (`xx-desktop/src/address.rs`);
+  - `zpool` (`xx-sys/src/format.rs`).
+  - Search the Homebrew prefixes too, or ask the login shell for `PATH` once.
+- [ ] **Single instance.** `xx-sys/src/dbus.rs` (the D-Bus name, the `Locations` call that the
+  e2e checks use, and `org.freedesktop.FileManager1`) has no macOS counterpart.
+  - Use `NSApplication` reopen and open-file events.
+  - Expose `Locations` some other way for tests (a socket, or AppleScript).
+- [ ] **Command line.** `xxplorer PATH --select`, `xxdu` and `xximg` as command-line tools
+  next to the bundle.
+
+## 2. Filesystem behaviour (`xx-core`, `xx-ops`, `xx-du`, `xx-watch`)
+
+- [ ] **Case-insensitive volumes.**
+  - The default APFS volume ignores case and keeps the case you typed. Renaming `a.txt` to
+    `A.txt` must work (a two-step rename on some filesystems).
+  - Conflict detection in copy, move and extract must treat `Foo` and `foo` as the same file
+    (`xx-ops/src/tree.rs`, `mutations.rs`).
+  - The tests need a case-insensitive fixture volume (`hdiutil create -fs "Case-sensitive
+    APFS"` and the default).
+- [ ] **Unicode normalisation.**
+  - APFS ignores normalisation but keeps whichever form was used; HFS+ stores NFD.
+  - Natural sort, type-ahead, filters, search and "same name" checks must compare normalised
+    forms. Paths stay bytes.
+- [ ] **Atomic renames.**
+  - Linux `renameat2` flags (`RENAME_NOREPLACE`, `RENAME_EXCHANGE`) map to `renamex_np`
+    (`RENAME_EXCL`, `RENAME_SWAP`).
+  - Check every use in `xx-ops` (journal, undo, conflict "keep both").
+- [ ] **Durability.**
+  - On macOS, `fsync` doesn't reach the disk platter; `fcntl(F_FULLFSYNC)` does.
+  - The operations journal (`xx-ops/src/journal.rs`) and every "write temp then rename" path
+    must use it where the plan promises data safety. Fault-injection tests run on both
+    systems (plan §6.5).
+- [ ] **Clones.** Copies on APFS should use `clonefile`/`fclonefileat` (instant, copy-on-write)
+  where Linux uses `copy_file_range` or `FICLONE`.
+  - Free-space checks before a copy must count clones as free.
+  - Disk Usage must not count cloned blocks twice in "on disk" totals.
+- [ ] **Metadata calls.** `statx` with `DONT_SYNC` and `getdents64` (`xx-du/src/fs.rs`, the
+  parallel totals in `xx-du/src/total.rs`) don't exist on macOS.
+  - Use `getattrlistbulk` (one call per batch, with sizes) or `fstatat`.
+  - Birth time (`st_birthtime`) exists on macOS: the Created column and Properties get it for
+    free.
+- [ ] **Mount table.**
+  - `/proc/self/mountinfo` (`xx-sys/src/mounts.rs`, `xx-du/src/mounts.rs`) becomes
+    `getfsstat`.
+  - "Same filesystem" must see the firmlinks: `/System/Volumes/Data` appears inside `/`, and
+    Disk Usage must not count it twice.
+  - ZFS and btrfs are rare on macOS.
+- [ ] **Free space.** `statvfs` ignores purgeable space. Use
+  `NSURLVolumeAvailableCapacityForImportantUsageKey` for the "free" in the status bar, My
+  Computer and the copy pre-flight.
+- [ ] **Watching.**
+  - `notify` uses FSEvents on macOS: events are combined, arrive late and name paths, not
+    inodes.
+  - `xx-watch` and `Shell::apply_updates` assume inotify-style per-entry events and `Rescan`.
+    Check renames, quick create-then-delete, and the listing staying correct under load.
+- [ ] **Hidden items.**
+  - Besides dotfiles, macOS hides items with the `UF_HIDDEN` flag (`chflags hidden`), and
+    Finder hides `/bin`, `/usr`, `/Volumes` and the like.
+  - A `.hidden` file isn't a macOS convention.
+  - Settings backlog S1 rules: add the flag, keep the patterns.
+  - `.DS_Store`, `._*` (AppleDouble on FAT and exFAT) and `.localized` should count as hidden
+    by default.
+- [ ] **Packages.** `.app`, `.bundle`, `.photoslibrary`, `.pages` and the like are folders that
+  Finder shows as files.
+  - Open them with the app instead of browsing into them, and keep "Show Package Contents".
+  - Folder sizes, Disk Usage and search must not hide them.
+- [ ] **Aliases and symlinks.** Finder aliases (bookmark data) aren't symlinks. Resolve them
+  for Open and the folder tree, and show the alias emblem.
+- [ ] **Extended attributes.**
+  - `com.apple.quarantine` must be kept on copies; Gatekeeper relies on it.
+  - Finder tags live in the `com.apple.metadata:_kMDItemUserTags` attribute.
+  - Resource forks (`..namedfork/rsrc`) must survive copy, move and archive.
+  - Copy with `copyfile(COPYFILE_ALL)` semantics, or say what is lost.
+- [ ] **Trash.**
+  - The freedesktop trash spec (`xx-ops/src/trash.rs`, `$XDG_DATA_HOME/Trash`, `.trashinfo`)
+    becomes `~/.Trash` plus per-volume `.Trashes`.
+  - Trashing should go through `NSFileManager trashItemAtURL` so Finder's "Put Back" works;
+    the undo path (`xx-ops/src/undo.rs`) needs the new location.
+  - Empty Trash, restore and the trash view all change.
+- [ ] **Ownership and permissions.**
+  - macOS ACLs (`chmod +a`) and flags (`uchg`, `schg`, `hidden`) belong in Properties ▸
+    Permissions next to the mode bits.
+  - Recursive changes (`xx-ops/src/attributes.rs`) must keep ACLs.
+  - Changing the owner needs admin rights: there is no polkit, so use Authorization Services
+    or a privileged helper.
+- [ ] **Byte filenames.** Paths from macOS APIs are UTF-8 and normalised. Check every
+  `OsStr` byte path in tests against names in NFC and NFD.
+
+## 3. Desktop integration (`xx-desktop`, `xx-sys`, `xx-thumb`)
+
+- [ ] **Folders.** The XDG base directories and `user-dirs.dirs` (`xx-desktop/src/xdg.rs`,
+  `kind_icons::special_folders`) map to:
+  - config in `~/Library/Application Support/xxplorer`;
+  - caches in `~/Library/Caches/xxplorer`;
+  - state in `~/Library/Application Support/xxplorer/state`;
+  - the user folders (Desktop, Documents, Downloads, Movies, Music, Pictures, Public) at
+    fixed names.
+  - Migrate nothing: Mac users start fresh.
+- [ ] **Applications and file types.** `.desktop` files, `mimeapps.list` and shared-mime-info
+  (`xx-desktop/src/apps.rs`, `xx-core` MIME) become Launch Services and `UTType`:
+  - Open With lists come from `LSCopyApplicationURLsForURL`;
+  - the default app is `LSSetDefaultRoleHandlerForContentType`;
+  - icons come from `NSWorkspace.icon(forFile:)`.
+  - The Open With dialog, the MIME default in Properties, and the B11 menus all change.
+- [ ] **Launching.** `xx-desktop/src/launch.rs` (`spawn_detached`, xdg-activation tokens in
+  `xx-sys/src/activation.rs`, `open_terminal`) becomes `NSWorkspace openURLs:withApplicationAtURL:`.
+  - Terminal is Terminal.app or the user's choice (iTerm, Ghostty).
+  - In the address bar, `term` opens Terminal.app, `code` opens "Visual Studio Code" through
+    `open -a` when `code` isn't on `PATH`, and the `xdg:` names map to the macOS folders.
+- [ ] **Places and the sidebar.**
+  - `user-places.xbel` (Dolphin's places file) and the GTK bookmarks become Finder's sidebar
+    favorites. There is no public API: read `com.apple.LSSharedFileList` where possible,
+    otherwise keep xxplorer's own list.
+  - Use the Favorites, Locations and Tags sections from the design.
+- [ ] **Recent files.** `recently-used.xbel` and KDE's activity database (`xx-desktop/src/recent.rs`)
+  become Spotlight's `kMDItemLastUsedDate` and the shared file lists.
+- [ ] **Search.**
+  - The content search (`xx-search`) works anywhere.
+  - Baloo (plan M8) becomes Spotlight: `NSMetadataQuery` or `mdfind`.
+  - Saved searches could map onto Smart Folders.
+- [ ] **Tags.** Finder tags (§2) instead of, or synced with, xxplorer's own tags database
+  (`xx-core/src/tags.rs`). The Mac design has a Tags sidebar section.
+- [ ] **Thumbnails.**
+  - The freedesktop thumbnail cache (`~/.cache/thumbnails`, MD5 URIs in `xx-thumb`) and the
+    external thumbnailers become `QLThumbnailGenerator`, with Quick Look's own cache.
+  - Thumbnails on network volumes stay opt-in (plan §6.3); `fs::on_network_mount` needs macOS
+    `f_fstypename` values (`smbfs`, `nfs`, `afpfs`, `webdav`, `macfuse`).
+- [ ] **Quick Look.** Space opens xxplorer's own preview today (plan §6.10). On macOS,
+  `QLPreviewPanel` is the native one; decide, record it in plan §11, and keep the keyboard
+  behaviour.
+- [ ] **Clipboard, drag and drop.**
+  - `wl-clipboard-rs` and the Wayland data-device code in `xx-sys/src/clipboard.rs` become
+    `NSPasteboard` (`public.file-url`).
+  - Dragging out uses `NSFilePromiseProvider` for items that don't exist yet (archive
+    members).
+  - Cut and paste: Finder has no "cut"; it uses Cmd+Option+V to move. Decide which.
+- [ ] **Progress and notifications.**
+  - The Plasma job view (`xx-sys/src/jobview.rs`, `xx-ui/src/plasma.rs`) becomes
+    `NSProgress` (Finder-style file progress) and a Dock badge.
+  - Notifications (`xx-sys/src/notifications.rs`) become `UNUserNotificationCenter`.
+- [ ] **KDE service menus.** `shell/service_menus.rs` reads KDE `.desktop` service menus. Finder
+  Quick Actions and Services are the counterpart; list them through `NSServices`, or leave
+  them out.
+- [ ] **Network.**
+  - gvfs, kio-fuse, sshfs and rclone mounts (`xx-sys/src/network*`) don't exist.
+  - SMB, NFS and WebDAV mount through NetFS (`NetFSMountURLAsync`) into `/Volumes`.
+  - The built-in SFTP mount uses `fuser`, which needs macFUSE (a kernel extension the user must
+    approve). Consider File Provider instead.
+  - Discovery (B23) uses Bonjour (`NWBrowser`) instead of Avahi.
+  - Passwords go to the Keychain instead of KWallet or Secret Service.
+- [ ] **Devices.**
+  - udisks2 (`xx-sys/src/udisks.rs`) becomes Disk Arbitration: mount, unmount and eject
+    (`DADiskUnmount` with the whole-disk option, then `DADiskEject`), with "busy" dissenters
+    reported like `udisks::is_busy`.
+  - LUKS unlock becomes encrypted APFS unlock (`diskutil apfs unlockVolume`, with the
+    passphrase passed through stdin, never on the command line).
+- [ ] **Admin rights.** Linux asks polkit (`pkexec`). On macOS: Authorization Services, or an
+  `SMAppService` privileged helper for repeated use. Never use `sudo` in a shell, and never put
+  a password in an argument.
+
+## 4. Views and features
+
+- [ ] **The Folders tree (F7).** Its roots are Home and Root (`xx_core::folder_tree::FolderTree::new`).
+  - On macOS: Home, "Macintosh HD" (`/`), and each volume in `/Volumes`.
+  - Hide `/System`, `/private`, `/cores` and `/Volumes/…/.Spotlight-V100`.
+  - F7 is a media key on Mac keyboards; pick another default.
+- [ ] **My Computer.** Becomes "Computer" with Locations; drive kinds from Disk Arbitration
+  (internal, external, disk image, network).
+- [ ] **Properties.**
+  - Finder's Get Info fields: kind from `UTType`, "Where", tags, comments
+    (`kMDItemFinderComment`), the "Locked" flag, and Sharing & Permissions with ACLs.
+  - Parallel folder totals (`xx_du::total`) need the §2 metadata call and must count clones
+    and firmlinks correctly.
+- [ ] **Media columns.** `xx-meta` works as is apart from §1's `PATH`. Spotlight already has most
+  values (`kMDItemPixelHeight`, `kMDItemDurationSeconds`, `kMDItemAuthors`, `kMDItemNumberOfPages`):
+  reading those first is faster.
+- [ ] **Archives.**
+  - `__MACOSX/` and `._*` entries in zips are AppleDouble data: hide them when listing and
+    extracting, or merge them back into extended attributes as `ditto` does.
+  - Making archives: decide whether to write AppleDouble for metadata.
+- [ ] **Disk Usage (`xx-du`, `xxdu`).** Firmlinks, APFS snapshots (Time Machine local
+  snapshots take space that no file shows), purgeable space, and clones (§2). The treemap must
+  not offer to delete `/System` or snapshot contents.
+- [ ] **Disk Imager (`xx-image`, `xximg`).**
+  - Write to `/dev/rdiskN` (raw: much faster than `/dev/diskN`) after `diskutil unmountDisk`.
+  - Get privileges through `authopen` (the system's tool for opening a device as admin), not
+    udisks `OpenDevice`.
+  - Eligibility comes from `diskutil info -plist` (§9) instead of the udisks snapshot.
+- [ ] **Extract.** The external `7z` and `unrar` come from Homebrew (§1 `PATH`).
+- [ ] **The settings pane.** Remove options that only mean something on Linux (KDE service
+  menus, Plasma jobs, `.hidden` files, the `remember_hidden` wording), and add the macOS ones
+  (show the `UF_HIDDEN` flag, package handling).
+
+## 5. Format (Format… dialog; `xx_sys::format`, `xx-ui/src/shell/format.rs`)
+
+The Linux path is udisks2 for FAT32, exFAT, NTFS, ext4, Btrfs and XFS, and `pkexec zpool create`
+for ZFS. It was verified on two real USB sticks on 2026-12-03 (plan §11). The macOS plan step is
+`Step::Diskutil`. What remains:
+
+- [ ] **The filesystem list.** It is APFS, exFAT and FAT32 (`Filesystem::MACOS`).
+  - Decide whether to add Mac OS Extended (Journaled), `JHFS+`, for older Macs and Time
+    Machine on older systems.
+  - NTFS can't be written by macOS.
+- [ ] **The arguments.**
+  - The code builds `diskutil eraseDisk APFS NAME GPT /dev/diskN` for a whole drive and
+    `diskutil eraseVolume APFS NAME /dev/diskNsM` for a volume.
+  - exFAT and FAT32 use the `MBR` scheme for a whole drive.
+  - Check each on macOS 14 and 15: the personality names (`APFS`, `ExFAT`, `FAT32`), `MBR`
+    against `MBRFormat`, and FAT32 name rules (upper case, 11 characters).
+- [ ] **Eligibility.** Today the safety rules are fed by the udisks2 snapshot. Fill
+  `format::Snapshot` from `diskutil list -plist` and `diskutil info -plist DEVICE` instead:
+  - `Internal`, `RemovableMedia` or `Ejectable`, `WholeDisk`, `ParentWholeDisk`, `Size`,
+    `VolumeName`, `FilesystemType` and `MountPoint`;
+  - the bus: `BusProtocol` (`USB`, `SD`/`Secure Digital`);
+  - serial and identity from `IORegistry` (`DADiskCopyDescription`:
+    `kDADiskDescriptionDeviceGUIDKey`, `kDADiskDescriptionMediaUUIDKey`).
+- [ ] **APFS containers.**
+  - An APFS volume (`disk5s1`) lives in a container (`disk5`), a synthesised disk backed by a
+    physical store (`disk4s2`).
+  - "Whole drive" must mean the physical disk (`disk4`), never the synthesised container.
+  - Erasing one APFS volume with `eraseVolume` leaves the container's other volumes alone; say
+    so in the confirmation.
+  - `diskutil apfs deleteVolume` against `eraseVolume`: pick one and test both outcomes.
+- [ ] **Never offer** the boot disk, its APFS container (Macintosh HD, Data, Preboot, Recovery,
+  VM), the Recovery partition, Time Machine destinations (`tmutil destinationinfo`) or disk
+  images that are mounted read-only. Keep the existing rules: removable only, and refuse
+  anything mounted at a system path.
+- [ ] **Identity recheck.** The same serial, size and volume UUID, read again right before the
+  erase. `/dev/diskN` numbers are reused after a replug, exactly like `/dev/sdX`.
+- [ ] **Privileges.**
+  - `diskutil eraseDisk` on an external drive works for an admin user without `sudo` on
+    recent macOS; verify this.
+  - For a standard user it fails: say so instead of prompting through a shell.
+- [ ] **Progress and cancel.** `diskutil` prints progress lines (`[ 0%..10%..`). Parse them for
+  the dialog. A full (zero-filled) format is `diskutil secureErase 0 /dev/diskN`, which is
+  slow; offer it only for a whole drive.
+- [ ] **Encryption.** `diskutil apfs encryptVolume`, or `eraseVolume APFS NAME -passphrase`
+  (an encrypted APFS volume) is the macOS counterpart of LUKS. Pass the passphrase on
+  stdin (`-stdinpassphrase`), never on the command line.
+- [ ] **After the format.** Disk Arbitration mounts the new volume by itself under
+  `/Volumes/NAME`. Tell the user where (the Linux dialog reports the mount point).
+- [ ] **ZFS.** OpenZFS on macOS exists but is rare: leave it out of `Filesystem::MACOS`.
+- [ ] **Linux follow-ups that apply on Mac too.**
+  - A USB ZFS pool must be exported before unplugging, and Eject should do that.
+  - A blank drive has no sidebar entry; My Computer's "Format a Drive…" covers it.
+
+## 6. Tests and checks
+
+- [ ] **Unit tests.** Every headless crate's tests must pass on macOS (`cargo test --workspace`).
+  - Tests with Linux-only assumptions (`/proc`, `statx`, `inotify`, `/run/media`, mountinfo
+    parsing on live data) need `cfg(target_os = "linux")` or a macOS twin.
+  - `xx-sys/tests/udisks_fake.rs` and the fake Plasma bus are Linux-only.
+- [ ] **End-to-end checks.** `scripts/e2e/*.sh` use labwc, grim, tesseract, wayland-scanner,
+  the uinput and Wayland virtual input helpers (`spikes/dnd`), `qdbus6` and a private D-Bus.
+  - macOS equivalents: `screencapture`, `cliclick` or AppleScript System Events for input,
+    and the `Locations` replacement from §1.
+  - Each needs the Accessibility and Screen Recording permissions granted to the terminal.
+- [ ] **Format on a real Mac.** Erase a spare USB stick with each filesystem, whole drive and
+  volume. Check the boot disk and an APFS container are refused (`diskutil list` before and
+  after).
+- [ ] **Performance budgets** (plan §8.1) measured again on Apple silicon:
+  - first paint of a 100k-entry folder;
+  - Disk Usage on `~` with firmlinks;
+  - thumbnails through Quick Look.
+- [ ] **Accessibility.** AccessKit's macOS adapter (`NSAccessibility`). Check VoiceOver reads the
+  tree (`Role::Tree`/`TreeItem`), the list, the dialogs, and the Format confirmation.

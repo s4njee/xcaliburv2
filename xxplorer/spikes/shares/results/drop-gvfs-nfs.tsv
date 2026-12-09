@@ -1,0 +1,9 @@
+mount	ok	0.03 s
+fuse path	ok	gvfs/nfs:host=127.0.0.1
+list while stopped	-	657.01 s, exit 124: 
+stat while stopped	-	0.01 s, exit 0: 
+copy while stopped	-	0.10 s, exit 0: 
+list after resume	-	0.02 s, exit 0: 
+list after kill	-	131.13 s, exit 2: ls: cannot open directory '/tmp/xxrt.goirza/gvfs/nfs:host=127.0.0.1/drop': Input/output error 
+stat root after kill	-	0.00 s, exit 1: stat: cannot statx '/tmp/xxrt.goirza/gvfs/nfs:host=127.0.0.1': No such file or directory 
+gio info after kill	-	0.01 s, exit 2: gio: nfs://127.0.0.1/: The specified location is not mounted 

@@ -1,0 +1,124 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "spikes"]
+# The vendored mkit is its own workspace; excluding it lets the local [patch] of plan §2.1 work.
+exclude = ["third_party"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.92"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+# GUI. Exact pins: every crate must resolve to one GPUI source (plan §2.1).
+# Named `gpui` because GPUI's `Action` derive generates `gpui::` paths.
+gpui = { package = "gpui-pre", version = "=0.3.5" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.5", features = ["wayland", "x11"] }
+# Keep `rev` equal to MKIT_REV in scripts/fetch-mkit.sh.
+mkit = { git = "https://github.com/s4njee/mkit", rev = "11a9106e88f2b4979603526e38d9b86aa1f0f77b", default-features = false }
+
+# Internal crates
+xx-core = { path = "crates/xx-core" }
+xx-ops = { path = "crates/xx-ops" }
+xx-ui = { path = "crates/xx-ui" }
+xx-watch = { path = "crates/xx-watch" }
+xx-desktop = { path = "crates/xx-desktop" }
+xx-sys = { path = "crates/xx-sys" }
+xx-thumb = { path = "crates/xx-thumb" }
+xx-du = { path = "crates/xx-du" }
+xx-archive = { path = "crates/xx-archive" }
+xx-search = { path = "crates/xx-search" }
+xx-gallery = { path = "crates/xx-gallery" }
+xx-meta = { path = "crates/xx-meta" }
+xx-image = { path = "crates/xx-image" }
+xx-preview = { path = "crates/xx-preview" }
+xx-convert = { path = "crates/xx-convert" }
+
+# Filesystem and time
+rustix = { version = "1", features = ["fs"] }
+jiff = "0.2"
+ignore = "0.4"
+# EXIF date taken for the Gallery (pure Rust: JPEG, HEIF, TIFF-based raws, PNG, WebP).
+kamadak-exif = "0.6"
+# Media and document columns (xx-meta): image headers, audio tags, PDF Info and page count.
+imagesize = "0.14"
+# Default features on: 0.25 does not build without them (ID3v2 compressed frames, flate2).
+lofty = "0.25"
+lopdf = { version = "0.46", default-features = false }
+grep-searcher = "0.1"
+grep-regex = "0.1"
+grep-matcher = "0.1"
+globset = "0.4"
+libc = "0.2"
+tempfile = "3"
+rusqlite = "~0.41.1"
+
+# Archive readers and writers
+bzip2 = "0.6"
+flate2 = "1"
+lzma-rust2 = { version = "0.23", default-features = false, features = ["std", "encoder", "xz"] }
+sevenz-rust2 = { version = "~0.20.1", default-features = false, features = ["bzip2", "deflate", "ppmd", "zstd"] }
+tar = { version = "0.4", default-features = false }
+zip = { version = "~9.2.0", default-features = false, features = ["deflate-flate2-zlib-rs", "deflate64", "bzip2", "lzma", "xz", "zstd"] }
+zstd = { version = "0.13", default-features = false }
+
+# Desktop integration
+notify = { version = "8", default-features = false }
+quick-xml = "0.42"
+zbus = "5"
+async-channel = "2"
+futures-lite = "2"
+gio = "0.22"
+fuser = "0.19"
+percent-encoding = "2"
+russh = { version = "0.65", default-features = false, features = ["ring", "rsa"] }
+russh-sftp = { version = "4", features = ["raw-string"] }
+ssh2-config = "0.9"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time"] }
+
+# Misc
+anyhow = "1"
+# Previews (xx-preview): glTF data URIs, and YAML read as events so aliases are never expanded.
+base64 = "0.22"
+yaml-rust2 = "0.10"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Settings file (already in the lockfile)
+toml_edit = "0.25"
+toml = "1"
+# Hide patterns (S1; already in the lockfile)
+glob = "0.3"
+
+# Thumbnails (versions already in the lockfile through GPUI)
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "tiff", "ico", "qoi"] }
+png = "0.18"
+md-5 = "0.10"
+sha1 = "0.10"
+sha2 = "0.10"
+resvg = { version = "0.46", default-features = false, features = ["text"] }
+
+# Preview content (plan §6.10)
+syntect = { version = "5", default-features = false, features = ["default-syntaxes", "default-themes", "regex-fancy", "parsing"] }
+pulldown-cmark = { version = "0.13", default-features = false }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+wl-clipboard-rs = "0.9"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+
+[profile.release]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2

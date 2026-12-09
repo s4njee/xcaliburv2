@@ -1,0 +1,271 @@
+//! Dates in listings (backlog B16), as Dolphin shows them: "Today, 14:02", "Yesterday, 09:10",
+//! then the full date, in the date and time formats of the user's locale (`LC_TIME`). Where an
+//! exact time matters (the inspector, Properties, tooltips) the absolute form is used.
+//!
+//! The locale's patterns come from glibc (`nl_langinfo_l`, thread-safe with its own locale
+//! object); the formatting itself is jiff's. Seconds are dropped from the time, as Dolphin's
+//! short format does. The C/POSIX locale keeps the design's "Nov 30, 2026, 17:38".
+
+use std::sync::LazyLock;
+use std::time::SystemTime;
+
+pub use jiff::Zoned;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+
+/// How a date is written: relative to today, or always in full.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DateStyle {
+    #[default]
+    Relative,
+    Absolute,
+}
+
+/// A locale's date and time patterns, in jiff's strftime syntax.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DateFormat {
+    pub date: String,
+    pub time: String,
+}
+
+impl DateFormat {
+    /// The design's "Nov 30, 2026" and "17:38".
+    pub fn design() -> Self {
+        Self {
+            date: "%b %-d, %Y".into(),
+            time: "%H:%M".into(),
+        }
+    }
+
+    /// From a locale's `D_FMT` and `T_FMT`: shorthand expanded, seconds dropped.
+    pub fn from_langinfo(d_fmt: &str, t_fmt: &str) -> Self {
+        let expand = |f: &str| {
+            f.replace("%r", "%I:%M:%S %p")
+                .replace("%T", "%H:%M:%S")
+                .replace("%R", "%H:%M")
+                .replace("%D", "%m/%d/%y")
+        };
+        // A 12-hour clock reads "2:02 PM", as Qt's short format writes it, not "02:02 PM".
+        let mut time = expand(t_fmt).replace("%I", "%-I");
+        for seconds in [":%S", ".%S", "%S"] {
+            time = time.replace(seconds, "");
+        }
+        Self {
+            date: expand(d_fmt),
+            time: time.trim().to_owned(),
+        }
+    }
+
+    /// The patterns of `locale` (`de_DE.UTF-8`, say); the design's for C/POSIX or a locale
+    /// glibc doesn't have.
+    pub fn for_locale(locale: &str) -> Self {
+        let base = locale.split(['.', '@']).next().unwrap_or("");
+        if base.is_empty() || base == "C" || base == "POSIX" {
+            return Self::design();
+        }
+        langinfo(locale)
+            .map(|(d, t)| Self::from_langinfo(&d, &t))
+            .unwrap_or_else(Self::design)
+    }
+
+    /// The patterns of the session's `LC_ALL`, `LC_TIME` or `LANG`, read once.
+    pub fn system() -> &'static DateFormat {
+        static SYSTEM: LazyLock<DateFormat> = LazyLock::new(|| {
+            let locale = ["LC_ALL", "LC_TIME", "LANG"]
+                .iter()
+                .filter_map(|v| std::env::var(v).ok())
+                .find(|v| !v.is_empty())
+                .unwrap_or_default();
+            DateFormat::for_locale(&locale)
+        });
+        &SYSTEM
+    }
+}
+
+/// `D_FMT` and `T_FMT` of `locale`, from glibc's locale data.
+fn langinfo(locale: &str) -> Option<(String, String)> {
+    let name = std::ffi::CString::new(locale).ok()?;
+    // SAFETY: `newlocale` reads the NUL-terminated name and returns a fresh locale object or
+    // null; `nl_langinfo_l` returns a string owned by that object, valid until it is freed,
+    // and both strings are copied before `freelocale`.
+    unsafe {
+        let loc = libc::newlocale(libc::LC_TIME_MASK, name.as_ptr(), std::ptr::null_mut());
+        if loc.is_null() {
+            return None;
+        }
+        let read = |item| {
+            let p = libc::nl_langinfo_l(item, loc);
+            (!p.is_null()).then(|| std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned())
+        };
+        let formats = read(libc::D_FMT).zip(read(libc::T_FMT));
+        libc::freelocale(loc);
+        formats.filter(|(d, t)| !d.is_empty() && !t.is_empty())
+    }
+}
+
+/// `t` written in `style` with `format`, relative to `now` (whose zone it is shown in).
+pub fn format_date(t: SystemTime, now: &Zoned, format: &DateFormat, style: DateStyle) -> String {
+    let Ok(ts) = jiff::Timestamp::try_from(t) else {
+        return "—".into();
+    };
+    let when = ts.to_zoned(now.time_zone().clone());
+    let time = when.strftime(&format.time).to_string();
+    if style == DateStyle::Relative {
+        let (day, today) = (when.date(), now.date());
+        if day == today {
+            return format!("Today, {time}");
+        }
+        if today.yesterday().ok() == Some(day) {
+            return format!("Yesterday, {time}");
+        }
+    }
+    format!("{}, {time}", when.strftime(&format.date))
+}
+
+/// `t` in full, in the session's locale and time zone; "—" when unknown.
+pub fn absolute(t: Option<SystemTime>) -> String {
+    match t {
+        Some(t) => format_date(t, &now(), DateFormat::system(), DateStyle::Absolute),
+        None => "—".into(),
+    }
+}
+
+/// Now, in the system time zone.
+pub fn now() -> Zoned {
+    Zoned::now().with_time_zone(TimeZone::system())
+}
+
+/// How long until the next local midnight after `now`, when "Today" becomes "Yesterday".
+pub fn until_midnight(now: &Zoned) -> std::time::Duration {
+    let next = now
+        .date()
+        .tomorrow()
+        .ok()
+        .and_then(|d| d.to_zoned(now.time_zone().clone()).ok());
+    next.and_then(|n| std::time::Duration::try_from(n.timestamp() - now.timestamp()).ok())
+        .unwrap_or(std::time::Duration::from_secs(3600))
+}
+
+/// A calendar date as a `Date`, for tests and callers that need one.
+pub fn day(t: SystemTime, tz: &TimeZone) -> Option<Date> {
+    jiff::Timestamp::try_from(t)
+        .ok()
+        .map(|ts| ts.to_zoned(tz.clone()).date())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(s: &str) -> Zoned {
+        format!("{s}[UTC]").parse().unwrap()
+    }
+
+    fn system_time(z: &Zoned) -> SystemTime {
+        SystemTime::from(z.timestamp())
+    }
+
+    #[test]
+    fn locale_patterns_lose_their_seconds() {
+        let us = DateFormat::from_langinfo("%m/%d/%Y", "%r");
+        assert_eq!(us.date, "%m/%d/%Y");
+        assert_eq!(us.time, "%-I:%M %p");
+        let de = DateFormat::from_langinfo("%d.%m.%Y", "%T");
+        assert_eq!((de.date.as_str(), de.time.as_str()), ("%d.%m.%Y", "%H:%M"));
+        let c = DateFormat::from_langinfo("%D", "%H:%M:%S");
+        assert_eq!((c.date.as_str(), c.time.as_str()), ("%m/%d/%y", "%H:%M"));
+    }
+
+    #[test]
+    fn c_and_unknown_locales_keep_the_design() {
+        assert_eq!(DateFormat::for_locale("C"), DateFormat::design());
+        assert_eq!(DateFormat::for_locale("POSIX"), DateFormat::design());
+        assert_eq!(DateFormat::for_locale("C.UTF-8"), DateFormat::design());
+        assert_eq!(DateFormat::for_locale(""), DateFormat::design());
+        assert_eq!(DateFormat::for_locale("xx_YY.UTF-8"), DateFormat::design());
+    }
+
+    #[test]
+    fn today_yesterday_then_the_full_date() {
+        let now = at("2026-11-30T17:38:00");
+        let fmt = DateFormat::design();
+        let rel = |s: &str| format_date(system_time(&at(s)), &now, &fmt, DateStyle::Relative);
+        assert_eq!(rel("2026-11-30T14:02:09"), "Today, 14:02");
+        assert_eq!(rel("2026-11-30T00:00:00"), "Today, 00:00");
+        assert_eq!(rel("2026-11-29T09:10:00"), "Yesterday, 09:10");
+        assert_eq!(rel("2026-11-29T00:00:00"), "Yesterday, 00:00");
+        assert_eq!(rel("2026-11-28T23:59:00"), "Nov 28, 2026, 23:59");
+        assert_eq!(
+            rel("2027-01-02T08:00:00"),
+            "Jan 2, 2027, 08:00",
+            "the future is absolute"
+        );
+        let abs = format_date(
+            system_time(&at("2026-11-30T14:02:00")),
+            &now,
+            &fmt,
+            DateStyle::Absolute,
+        );
+        assert_eq!(abs, "Nov 30, 2026, 14:02");
+    }
+
+    #[test]
+    fn locale_formats_apply_to_both_styles() {
+        let now = at("2026-11-30T17:38:00");
+        let us = DateFormat::from_langinfo("%m/%d/%Y", "%r");
+        let t = system_time(&at("2026-11-29T09:10:00"));
+        assert_eq!(
+            format_date(t, &now, &us, DateStyle::Relative),
+            "Yesterday, 9:10 AM"
+        );
+        assert_eq!(
+            format_date(t, &now, &us, DateStyle::Absolute),
+            "11/29/2026, 9:10 AM"
+        );
+        let de = DateFormat::from_langinfo("%d.%m.%Y", "%T");
+        let older = system_time(&at("2026-03-01T21:14:00"));
+        assert_eq!(
+            format_date(older, &now, &de, DateStyle::Relative),
+            "01.03.2026, 21:14"
+        );
+    }
+
+    #[test]
+    fn days_change_at_local_midnight() {
+        let tz = TimeZone::get("America/New_York").unwrap();
+        let now = at("2026-12-01T03:00:00").with_time_zone(tz.clone()); // Nov 30, 22:00 local
+        let fmt = DateFormat::design();
+        let t = system_time(&at("2026-11-30T06:00:00")); // Nov 30, 01:00 local
+        assert_eq!(
+            format_date(t, &now, &fmt, DateStyle::Relative),
+            "Today, 01:00"
+        );
+        assert_eq!(day(t, &tz).map(|d| d.day()), Some(30));
+    }
+
+    #[test]
+    fn midnight_is_the_next_local_day_start() {
+        let now = at("2026-11-30T23:59:30");
+        assert_eq!(until_midnight(&now), std::time::Duration::from_secs(30));
+        let tz = TimeZone::get("Europe/Berlin").unwrap();
+        // 2026-10-25: the clocks go back, so that day is 25 hours long.
+        let start = "2026-10-25T00:00:00[Europe/Berlin]"
+            .parse::<Zoned>()
+            .unwrap();
+        assert_eq!(
+            until_midnight(&start),
+            std::time::Duration::from_secs(25 * 3600)
+        );
+        assert_eq!(start.time_zone(), &tz);
+    }
+
+    #[test]
+    fn the_glibc_locale_is_read_when_installed() {
+        // en_US is on most systems; skip quietly where it isn't.
+        if let Some((d, t)) = langinfo("en_US.UTF-8") {
+            let f = DateFormat::from_langinfo(&d, &t);
+            assert!(f.date.contains("%m") && f.date.contains("%d"), "{f:?}");
+            assert!(!f.time.contains("%S"), "{f:?}");
+        }
+    }
+}

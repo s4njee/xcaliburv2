@@ -1,0 +1,42 @@
+[package]
+name = "xx-ui"
+description = "xxplorer GPUI views (the only library crate that depends on GPUI/mkit)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+jiff.workspace = true
+xx-gallery.workspace = true
+xx-meta.workspace = true
+zbus.workspace = true
+syntect.workspace = true
+pulldown-cmark.workspace = true
+serde_json.workspace = true
+rustix = { workspace = true, features = ["fs"] }
+xx-thumb.workspace = true
+xx-preview.workspace = true
+xx-core.workspace = true
+xx-convert.workspace = true
+xx-ops.workspace = true
+xx-watch.workspace = true
+xx-desktop.workspace = true
+xx-sys.workspace = true
+xx-du.workspace = true
+xx-search.workspace = true
+image.workspace = true
+async-channel.workspace = true
+tracing.workspace = true
+gpui.workspace = true
+mkit = { workspace = true, features = ["segmented-control", "search-field", "breadcrumbs", "context-menu", "data-table", "sidebar", "tooltip", "key-hint", "text-field", "split-pane", "button", "progress", "dialog", "checkbox", "select", "inline-alert", "tabs", "form-layout", "switch", "slider"] }
+anyhow.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+gpui = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

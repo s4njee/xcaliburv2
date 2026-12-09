@@ -1,0 +1,322 @@
+//! Persistent window and tab layout, and each pane's selection and scroll (B19). Paths use
+//! SQLite BLOBs so filenames stay byte-exact; a selection is its paths joined by NUL, which no
+//! path contains.
+
+use std::ffi::OsString;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use rusqlite::{Connection, params};
+
+pub use crate::history::PaneView;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TabState {
+    pub left: PathBuf,
+    pub right: Option<PathBuf>,
+    pub right_active: bool,
+    pub split_ratio: f32,
+    pub left_view: PaneView,
+    pub right_view: PaneView,
+}
+
+impl TabState {
+    pub fn single(path: PathBuf) -> Self {
+        Self {
+            left: path,
+            right: None,
+            right_active: false,
+            split_ratio: 0.5,
+            left_view: PaneView::default(),
+            right_view: PaneView::default(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WindowMode {
+    #[default]
+    Normal,
+    Maximized,
+    Fullscreen,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Geometry {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub mode: WindowMode,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct WindowState {
+    pub tabs: Vec<TabState>,
+    pub active_tab: usize,
+    pub geometry: Option<Geometry>,
+    pub sidebar_visible: bool,
+}
+
+impl WindowState {
+    pub fn single(path: PathBuf) -> Self {
+        Self {
+            tabs: vec![TabState::single(path)],
+            active_tab: 0,
+            geometry: None,
+            sidebar_visible: true,
+        }
+    }
+}
+
+pub struct SessionStore(Connection);
+
+impl SessionStore {
+    pub fn open(path: &Path) -> anyhow::Result<Self> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let conn = Connection::open(path)?;
+        conn.busy_timeout(Duration::from_secs(2))?;
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS session_window (
+                 position INTEGER PRIMARY KEY, active_tab INTEGER NOT NULL,
+                 sidebar_visible INTEGER NOT NULL, x INTEGER, y INTEGER, width INTEGER,
+                 height INTEGER, mode INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS session_tab (
+                 window_position INTEGER NOT NULL REFERENCES session_window(position),
+                 position INTEGER NOT NULL, left_path BLOB NOT NULL, right_path BLOB,
+                 right_active INTEGER NOT NULL, split_ratio REAL NOT NULL,
+                 PRIMARY KEY (window_position, position)
+             );
+             CREATE TABLE IF NOT EXISTS session_pane (
+                 window_position INTEGER NOT NULL, tab_position INTEGER NOT NULL,
+                 side INTEGER NOT NULL, scroll REAL NOT NULL, selection BLOB NOT NULL,
+                 PRIMARY KEY (window_position, tab_position, side)
+             );",
+        )?;
+        Ok(Self(conn))
+    }
+
+    pub fn load(&self) -> rusqlite::Result<Vec<WindowState>> {
+        let mut windows = self.0.prepare(
+            "SELECT position, active_tab, sidebar_visible, x, y, width, height, mode
+             FROM session_window ORDER BY position",
+        )?;
+        let mut tabs = self.0.prepare(
+            "SELECT left_path, right_path, right_active, split_ratio, position
+             FROM session_tab WHERE window_position = ? ORDER BY position",
+        )?;
+        let mut panes = self.0.prepare(
+            "SELECT side, scroll, selection FROM session_pane
+             WHERE window_position = ? AND tab_position = ?",
+        )?;
+        let windows = windows.query_map([], |row| {
+            let mode = match row.get::<_, i32>(7)? {
+                1 => WindowMode::Maximized,
+                2 => WindowMode::Fullscreen,
+                _ => WindowMode::Normal,
+            };
+            let geometry = match (row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?) {
+                (Some(x), Some(y), Some(width), Some(height)) if width > 0 && height > 0 => {
+                    Some(Geometry {
+                        x,
+                        y,
+                        width,
+                        height,
+                        mode,
+                    })
+                }
+                _ => None,
+            };
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get(2)?,
+                geometry,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for window in windows {
+            let (position, active_tab, sidebar_visible, geometry) = window?;
+            let mut tabs = tabs
+                .query_map([position], |row| {
+                    let left = decode_path(row.get(0)?);
+                    let right = row.get::<_, Option<Vec<u8>>>(1)?.map(decode_path);
+                    let right_active = right.is_some() && row.get(2)?;
+                    let split_ratio = row.get::<_, f32>(3)?;
+                    Ok((
+                        row.get::<_, i64>(4)?,
+                        TabState {
+                            left,
+                            right,
+                            right_active,
+                            split_ratio,
+                            left_view: PaneView::default(),
+                            right_view: PaneView::default(),
+                        },
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for (tab_position, tab) in &mut tabs {
+                let views = panes.query_map(params![position, *tab_position], |row| {
+                    let view = PaneView {
+                        scroll: row.get::<_, f32>(1)?.max(0.),
+                        selection: decode_selection(&row.get::<_, Vec<u8>>(2)?),
+                    };
+                    Ok((row.get::<_, i64>(0)?, view))
+                })?;
+                for view in views {
+                    match view? {
+                        (0, view) => tab.left_view = view,
+                        (_, view) => tab.right_view = view,
+                    }
+                }
+            }
+            let tabs: Vec<TabState> = tabs.into_iter().map(|(_, tab)| tab).collect();
+            if !tabs.is_empty() {
+                out.push(WindowState {
+                    active_tab: usize::try_from(active_tab)
+                        .unwrap_or_default()
+                        .min(tabs.len() - 1),
+                    tabs,
+                    geometry,
+                    sidebar_visible,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// One transaction makes the ordered workspace visible as a unit after a crash.
+    pub fn save(&mut self, windows: &[WindowState]) -> rusqlite::Result<()> {
+        let tx = self.0.transaction()?;
+        tx.execute_batch(
+            "DELETE FROM session_pane; DELETE FROM session_tab; DELETE FROM session_window;",
+        )?;
+        {
+            let mut window_stmt = tx.prepare(
+                "INSERT INTO session_window
+                 (position, active_tab, sidebar_visible, x, y, width, height, mode)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            )?;
+            let mut tab_stmt = tx.prepare(
+                "INSERT INTO session_tab
+                 (window_position, position, left_path, right_path, right_active, split_ratio)
+                 VALUES (?, ?, ?, ?, ?, ?)",
+            )?;
+            let mut pane_stmt = tx.prepare(
+                "INSERT INTO session_pane (window_position, tab_position, side, scroll, selection)
+                 VALUES (?, ?, ?, ?, ?)",
+            )?;
+            for (position, window) in windows.iter().enumerate() {
+                let g = window.geometry;
+                let mode = match g.map(|g| g.mode).unwrap_or_default() {
+                    WindowMode::Normal => 0,
+                    WindowMode::Maximized => 1,
+                    WindowMode::Fullscreen => 2,
+                };
+                window_stmt.execute(params![
+                    position as i64,
+                    window.active_tab as i64,
+                    window.sidebar_visible,
+                    g.map(|g| g.x),
+                    g.map(|g| g.y),
+                    g.map(|g| g.width),
+                    g.map(|g| g.height),
+                    mode,
+                ])?;
+                for (index, tab) in window.tabs.iter().enumerate() {
+                    tab_stmt.execute(params![
+                        position as i64,
+                        index as i64,
+                        tab.left.as_os_str().as_bytes(),
+                        tab.right.as_deref().map(|p| p.as_os_str().as_bytes()),
+                        tab.right_active,
+                        tab.split_ratio,
+                    ])?;
+                    let right = tab.right.as_ref().map(|_| &tab.right_view);
+                    for (side, view) in
+                        std::iter::once((0, &tab.left_view)).chain(right.map(|view| (1, view)))
+                    {
+                        if *view != PaneView::default() {
+                            pane_stmt.execute(params![
+                                position as i64,
+                                index as i64,
+                                side,
+                                view.scroll,
+                                encode_selection(&view.selection),
+                            ])?;
+                        }
+                    }
+                }
+            }
+        }
+        tx.commit()
+    }
+}
+
+fn decode_path(bytes: Vec<u8>) -> PathBuf {
+    PathBuf::from(OsString::from_vec(bytes))
+}
+
+fn encode_selection(paths: &[PathBuf]) -> Vec<u8> {
+    paths
+        .iter()
+        .map(|p| p.as_os_str().as_bytes())
+        .collect::<Vec<_>>()
+        .join(&0)
+}
+
+fn decode_selection(bytes: &[u8]) -> Vec<PathBuf> {
+    bytes
+        .split(|b| *b == 0)
+        .filter(|p| !p.is_empty())
+        .map(|p| decode_path(p.to_vec()))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trip_preserves_windows_order_split_and_byte_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.sqlite");
+        let weird = decode_path(b"/tmp/tab\t\n\xff".to_vec());
+        let mut first = WindowState::single("/one".into());
+        first.tabs.push(TabState {
+            left: weird.clone(),
+            right: Some("/two".into()),
+            right_active: true,
+            split_ratio: 0.375,
+            left_view: PaneView {
+                selection: vec![weird.join("a\tb"), weird.join("c")],
+                scroll: 312.5,
+            },
+            right_view: PaneView {
+                selection: vec!["/two/x".into()],
+                scroll: 0.,
+            },
+        });
+        first.active_tab = 1;
+        first.sidebar_visible = false;
+        first.geometry = Some(Geometry {
+            x: -20,
+            y: 40,
+            width: 1130,
+            height: 830,
+            mode: WindowMode::Maximized,
+        });
+        let second = WindowState::single("/three".into());
+        let mut store = SessionStore::open(&path).unwrap();
+        store.save(&[first.clone(), second.clone()]).unwrap();
+        let mut store = SessionStore::open(&path).unwrap();
+        assert_eq!(store.load().unwrap(), [first, second.clone()]);
+        store.save(std::slice::from_ref(&second)).unwrap();
+        assert_eq!(store.load().unwrap(), [second]);
+    }
+}

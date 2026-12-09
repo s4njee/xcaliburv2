@@ -1,0 +1,5 @@
+/target
+/third_party/mkit
+/.cargo/config.toml
+__pycache__/
+/third_party/gpui-pre-linux

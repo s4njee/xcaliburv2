@@ -1,0 +1,18 @@
+[package]
+name = "xx-watch"
+description = "Directory watching for xxplorer: inotify, coalesced batches (headless)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+notify.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,297 @@
+//! The recursive walk (plan §6.8): `ignore`'s parallel walker, the query's cheap tests on every
+//! entry, then tags and content only where those pass. Hits stream to the caller in batches.
+
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::SystemTime;
+
+use grep_regex::{RegexMatcher, RegexMatcherBuilder};
+use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkMatch};
+use ignore::{DirEntry, ParallelVisitor, ParallelVisitorBuilder, WalkBuilder, WalkState};
+use xx_du::mounts::MountTable;
+
+use crate::query::{Candidate, Probe, Query};
+
+/// How a search walks.
+#[derive(Clone, Debug)]
+pub struct Options {
+    /// Include dot files and folders.
+    pub hidden: bool,
+    /// Skip what `.gitignore` files ignore (plan §6.8: a toggle, off by default).
+    pub gitignore: bool,
+    /// Files larger than this are not read for `content:`.
+    pub content_limit: u64,
+    pub threads: usize,
+    /// Hits are sent in batches of this many, or of what a thread has after `latency`, and at
+    /// the end of each thread's work.
+    pub batch: usize,
+    pub latency: std::time::Duration,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            hidden: false,
+            gitignore: false,
+            content_limit: 64 * 1024 * 1024,
+            threads: std::thread::available_parallelism().map_or(4, |n| n.get().min(8)),
+            batch: 64,
+            latency: std::time::Duration::from_millis(100),
+        }
+    }
+}
+
+/// One match.
+#[derive(Clone, Debug)]
+pub struct Hit {
+    pub path: PathBuf,
+    pub is_dir: bool,
+    pub size: u64,
+    pub modified: Option<SystemTime>,
+}
+
+/// What a finished (or cancelled) search saw.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Stats {
+    pub visited: u64,
+    pub matched: u64,
+    /// Entries that couldn't be read (permissions, vanished).
+    pub errors: u64,
+    pub cancelled: bool,
+}
+
+/// Network and FUSE filesystems. Mounts of these below the search root are skipped: a dead
+/// server would hang the walk (share backlog N0). Searching from inside one still works.
+fn remote(fstype: &str) -> bool {
+    matches!(
+        fstype,
+        "nfs" | "nfs4" | "cifs" | "smb3" | "smbfs" | "sshfs" | "9p" | "afs" | "davfs"
+    ) || fstype.starts_with("fuse")
+}
+
+/// Walk `root` and send every entry `query` matches to `sink`, in batches, from the walker's
+/// threads. Stops early when `cancel` is set. The root itself is not a candidate.
+pub fn search(
+    root: &Path,
+    query: &Query,
+    options: &Options,
+    cancel: &AtomicBool,
+    sink: &(dyn Fn(Vec<Hit>) + Sync),
+) -> anyhow::Result<Stats> {
+    let root_dev = std::fs::metadata(root)?.dev();
+    let mounts = Arc::new(MountTable::current());
+    let root_remote = mounts.get(root_dev).is_some_and(|m| remote(&m.fstype));
+    let mut walk = WalkBuilder::new(root);
+    walk.hidden(!options.hidden)
+        .git_ignore(options.gitignore)
+        .git_global(options.gitignore)
+        .git_exclude(options.gitignore)
+        .ignore(options.gitignore)
+        .parents(options.gitignore)
+        .require_git(false)
+        .follow_links(false)
+        .threads(options.threads.max(1))
+        .filter_entry(move |entry| {
+            if !entry.file_type().is_some_and(|ty| ty.is_dir()) {
+                return true;
+            }
+            let Ok(meta) = entry.metadata() else {
+                return true;
+            };
+            let dev = meta.dev();
+            if dev == root_dev {
+                return true;
+            }
+            if mounts.is_kernel_fs(dev) {
+                return false;
+            }
+            root_remote || !mounts.get(dev).is_some_and(|m| remote(&m.fstype))
+        });
+    let shared = Shared {
+        query,
+        options,
+        cancel,
+        sink,
+        reads_content: query.reads_content(),
+        visited: AtomicU64::new(0),
+        matched: AtomicU64::new(0),
+        errors: AtomicU64::new(0),
+    };
+    walk.build_parallel().visit(&mut Builder(&shared));
+    Ok(Stats {
+        visited: shared.visited.load(Ordering::Relaxed),
+        matched: shared.matched.load(Ordering::Relaxed),
+        errors: shared.errors.load(Ordering::Relaxed),
+        cancelled: cancel.load(Ordering::Relaxed),
+    })
+}
+
+struct Shared<'a> {
+    query: &'a Query,
+    options: &'a Options,
+    cancel: &'a AtomicBool,
+    sink: &'a (dyn Fn(Vec<Hit>) + Sync),
+    reads_content: bool,
+    visited: AtomicU64,
+    matched: AtomicU64,
+    errors: AtomicU64,
+}
+
+struct Builder<'s, 'a>(&'s Shared<'a>);
+
+impl<'s, 'a: 's> ParallelVisitorBuilder<'s> for Builder<'s, 'a> {
+    fn build(&mut self) -> Box<dyn ParallelVisitor + 's> {
+        Box::new(Visitor {
+            shared: self.0,
+            found: Vec::new(),
+            since: std::time::Instant::now(),
+            probe: FileProbe::new(self.0.options.content_limit),
+        })
+    }
+}
+
+/// One walker thread's state: its batch of hits (sent when full and when the thread ends) and
+/// its own content searcher.
+struct Visitor<'s, 'a> {
+    shared: &'s Shared<'a>,
+    found: Vec<Hit>,
+    /// When the oldest hit in `found` was found.
+    since: std::time::Instant,
+    probe: FileProbe,
+}
+
+impl Visitor<'_, '_> {
+    fn flush(&mut self) {
+        if !self.found.is_empty() {
+            (self.shared.sink)(std::mem::take(&mut self.found));
+        }
+    }
+}
+
+impl Drop for Visitor<'_, '_> {
+    fn drop(&mut self) {
+        self.flush();
+    }
+}
+
+impl ParallelVisitor for Visitor<'_, '_> {
+    fn visit(&mut self, result: Result<DirEntry, ignore::Error>) -> WalkState {
+        let shared = self.shared;
+        if shared.cancel.load(Ordering::Relaxed) {
+            return WalkState::Quit;
+        }
+        // A rare match shouldn't wait for a full batch: send what's waited `latency`.
+        if !self.found.is_empty() && self.since.elapsed() >= shared.options.latency {
+            self.flush();
+        }
+        let Ok(entry) = result else {
+            shared.errors.fetch_add(1, Ordering::Relaxed);
+            return WalkState::Continue;
+        };
+        if entry.depth() == 0 {
+            return WalkState::Continue;
+        }
+        shared.visited.fetch_add(1, Ordering::Relaxed);
+        let Ok(meta) = entry.metadata() else {
+            shared.errors.fetch_add(1, Ordering::Relaxed);
+            return WalkState::Continue;
+        };
+        let is_symlink = meta.file_type().is_symlink();
+        // Content is only read from regular files, never through a link.
+        if shared.reads_content && is_symlink {
+            return WalkState::Continue;
+        }
+        let candidate = Candidate {
+            path: entry.path(),
+            name: entry.file_name(),
+            is_dir: meta.is_dir(),
+            is_symlink,
+            size: meta.len(),
+            modified: meta.modified().ok(),
+        };
+        if shared.query.matches(&candidate, &mut self.probe) {
+            shared.matched.fetch_add(1, Ordering::Relaxed);
+            if self.found.is_empty() {
+                self.since = std::time::Instant::now();
+            }
+            self.found.push(Hit {
+                path: entry.path().to_owned(),
+                is_dir: candidate.is_dir,
+                size: candidate.size,
+                modified: candidate.modified,
+            });
+            if self.found.len() >= shared.options.batch.max(1) {
+                self.flush();
+            }
+        }
+        WalkState::Continue
+    }
+}
+
+/// Tags from `user.xdg.tags` (comma-separated, as Dolphin and Baloo write them) and content
+/// through ripgrep's searcher: case-insensitive literal, binary files skipped at the first NUL.
+pub struct FileProbe {
+    limit: u64,
+    searcher: Searcher,
+    matcher: Option<(String, RegexMatcher)>,
+}
+
+impl FileProbe {
+    pub fn new(limit: u64) -> Self {
+        Self {
+            limit,
+            searcher: SearcherBuilder::new()
+                .binary_detection(BinaryDetection::quit(b'\x00'))
+                .line_number(false)
+                .build(),
+            matcher: None,
+        }
+    }
+
+    fn matcher(&mut self, needle: &str) -> Option<&RegexMatcher> {
+        if self.matcher.as_ref().is_none_or(|(have, _)| have != needle) {
+            let matcher = RegexMatcherBuilder::new()
+                .case_insensitive(true)
+                .fixed_strings(true)
+                .build(needle)
+                .ok()?;
+            self.matcher = Some((needle.to_owned(), matcher));
+        }
+        self.matcher.as_ref().map(|(_, matcher)| matcher)
+    }
+}
+
+impl Probe for FileProbe {
+    fn tags(&mut self, path: &Path) -> Vec<String> {
+        crate::tags::read(path)
+    }
+
+    fn contains(&mut self, path: &Path, needle: &str) -> bool {
+        let limit = self.limit;
+        if std::fs::symlink_metadata(path)
+            .map_or(true, |meta| !meta.is_file() || meta.len() > limit)
+        {
+            return false;
+        }
+        let Some(matcher) = self.matcher(needle).cloned() else {
+            return false;
+        };
+        let mut first = First(false);
+        let _ = self.searcher.search_path(&matcher, path, &mut first);
+        first.0
+    }
+}
+
+/// Stops the searcher at the first match.
+struct First(bool);
+
+impl Sink for First {
+    type Error = std::io::Error;
+
+    fn matched(&mut self, _: &Searcher, _: &SinkMatch<'_>) -> Result<bool, Self::Error> {
+        self.0 = true;
+        Ok(false)
+    }
+}

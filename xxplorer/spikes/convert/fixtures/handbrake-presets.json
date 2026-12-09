@@ -1,0 +1,80 @@
+{
+  "VersionMajor": 61,
+  "VersionMinor": 0,
+  "VersionMicro": 0,
+  "PresetList": [
+    {
+      "Folder": true,
+      "PresetName": "Fixture recipes",
+      "ChildrenArray": [
+        {
+          "PresetName": "Field Recording",
+          "FileFormat": "av_mp4",
+          "VideoEncoder": "x264",
+          "VideoQualityType": 1,
+          "VideoAvgBitrate": 1400,
+          "VideoMultiPass": true,
+          "VideoTurboMultiPass": true,
+          "VideoPreset": "veryfast",
+          "VideoProfile": "high",
+          "VideoLevel": "4.1",
+          "VideoFramerate": "30",
+          "VideoFramerateMode": "pfr",
+          "VideoOptionExtra": "arbitrary options that must not reach FFmpeg",
+          "PictureWidth": 1280,
+          "PictureHeight": 720,
+          "PictureKeepRatio": true,
+          "PictureAllowUpscaling": false,
+          "PictureCropMode": 2,
+          "PicturePAR": "none",
+          "ChapterMarkers": true,
+          "AudioTrackSelectionBehavior": "all",
+          "AudioSecondaryEncoderMode": true,
+          "AudioCopyMask": ["copy:aac", "copy:dtshd"],
+          "AudioEncoderFallback": "av_aac",
+          "AudioList": [
+            {
+              "AudioEncoder": "copy:auto",
+              "AudioBitrate": 120,
+              "AudioMixdown": "stereo",
+              "AudioSamplerate": "48"
+            },
+            {
+              "AudioEncoder": "opus",
+              "AudioBitrate": 96,
+              "AudioMixdown": "mono",
+              "AudioTrackDRCSlider": 1.5
+            }
+          ],
+          "SubtitleAddForeignAudioSearch": true
+        },
+        {
+          "PresetName": "Field Recording",
+          "FileFormat": "mkv",
+          "VideoEncoder": "x265_10bit",
+          "VideoQualityType": 2,
+          "VideoQualitySlider": 24.5,
+          "VideoPreset": "slow",
+          "VideoProfile": "main10",
+          "AudioTrackSelectionBehavior": "none",
+          "AudioList": []
+        },
+        {
+          "PresetName": "AV1 Web",
+          "FileFormat": "webm",
+          "VideoEncoder": "svt_av1_10bit",
+          "VideoQualityType": 2,
+          "VideoQualitySlider": 29,
+          "VideoPreset": "6",
+          "AudioTrackSelectionBehavior": "first",
+          "AudioList": [{"AudioEncoder": "opus", "AudioBitrate": 112}]
+        },
+        {
+          "PresetName": "Unmapped hardware",
+          "FileFormat": "mkv",
+          "VideoEncoder": "qsv_h265_10bit"
+        }
+      ]
+    }
+  ]
+}

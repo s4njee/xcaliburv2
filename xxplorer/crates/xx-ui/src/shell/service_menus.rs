@@ -1,0 +1,103 @@
+//! Present matching KDE service actions in the file context menu.
+
+use std::path::PathBuf;
+
+use gpui::{App, AppContext, Context, Global};
+use mkit::context_menu::MenuItem;
+use xx_desktop::servicemenus::{Priority, ServiceMenu, load};
+
+use super::Shell;
+
+struct Services(Vec<ServiceMenu>);
+impl Global for Services {}
+
+pub(crate) fn init(cx: &mut App) {
+    let task = cx.background_spawn(async { load() });
+    cx.spawn(async move |cx| {
+        let menus = task.await;
+        cx.update(|cx| cx.set_global(Services(menus)));
+    })
+    .detach();
+}
+
+impl Shell {
+    pub(super) fn service_items(&self, targets: &[PathBuf], cx: &App) -> Vec<MenuItem> {
+        let Some(services) = cx.try_global::<Services>() else {
+            return Vec::new();
+        };
+        if targets.is_empty() || services.0.is_empty() {
+            return Vec::new();
+        }
+        let db = &cx.global::<crate::Desktop>().mime;
+        let selection = self.listing.selected_entries();
+        let mimes: Vec<_> = targets
+            .iter()
+            .map(|path| {
+                selection
+                    .iter()
+                    .find(|entry| &entry.path == path)
+                    .and_then(|entry| entry.mime.as_deref())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| db.guess(path, path.is_dir()))
+            })
+            .collect();
+        let mut top = Vec::new();
+        let mut inline = Vec::new();
+        let mut submenus: Vec<(String, Vec<MenuItem>)> = Vec::new();
+        for (menu_index, menu) in services.0.iter().enumerate() {
+            if !menu.matches(db, &mimes, "file") {
+                continue;
+            }
+            let actions = menu
+                .actions
+                .iter()
+                .enumerate()
+                .map(|(action_index, entry)| {
+                    MenuItem::new(
+                        format!("service:{menu_index}:{action_index}"),
+                        entry.name.clone(),
+                    )
+                });
+            if let Some(submenu) = &menu.submenu {
+                if let Some((_, group)) = submenus.iter_mut().find(|(name, _)| name == submenu) {
+                    group.extend(actions);
+                } else {
+                    submenus.push((submenu.clone(), actions.collect()));
+                }
+            } else if menu.priority == Priority::TopLevel {
+                top.extend(actions);
+            } else {
+                inline.extend(actions);
+            }
+        }
+        inline.extend(
+            submenus
+                .into_iter()
+                .enumerate()
+                .map(|(i, (title, children))| {
+                    MenuItem::new(format!("service-submenu:{i}"), title).submenu(children)
+                }),
+        );
+        if !inline.is_empty() {
+            top.push(MenuItem::new("service-menu", "Actions").submenu(inline));
+        }
+        top
+    }
+
+    pub(super) fn launch_service(&mut self, id: &str, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let Some((menu, action)) = id.split_once(':').and_then(|(menu, action)| {
+            Some((menu.parse::<usize>().ok()?, action.parse::<usize>().ok()?))
+        }) else {
+            return;
+        };
+        let Some(entry) = cx
+            .try_global::<Services>()
+            .and_then(|services| services.0.get(menu))
+            .and_then(|service| service.actions.get(action))
+            .cloned()
+        else {
+            return;
+        };
+        self.launch_entry(entry, paths, cx);
+    }
+}

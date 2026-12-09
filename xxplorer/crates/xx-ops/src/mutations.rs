@@ -1,0 +1,574 @@
+//! Local creation and confirmed erasure using anchored directory handles.
+
+use std::collections::HashSet;
+use std::ffi::{OsStr, OsString};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::{fs, io};
+
+use anyhow::{Context, ensure};
+
+use crate::control::Reservation;
+use crate::tree::{self, Kind, PinnedDir, Stamp, component};
+use crate::undo::EntryRef;
+
+/// Attribute snapshot of the literal directory entry. Recheck it through an O_PATH
+/// handle before editing, then perform the mutation through that same handle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct EntryAttributes {
+    pub mode: u32,
+    pub uid: u32,
+    pub gid: u32,
+    pub(crate) identity: (u64, u64, i64, i64),
+}
+
+impl From<&fs::Metadata> for EntryAttributes {
+    fn from(meta: &fs::Metadata) -> Self {
+        Self {
+            mode: meta.mode(),
+            uid: meta.uid(),
+            gid: meta.gid(),
+            identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
+        }
+    }
+}
+
+impl EntryAttributes {
+    pub(crate) fn open_current(self, path: &Path) -> io::Result<fs::File> {
+        use rustix::fs::{CWD, Mode, OFlags, openat};
+
+        let file: fs::File = openat(
+            CWD,
+            path,
+            OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?
+        .into();
+        let meta = file.metadata()?;
+        if meta.file_type().is_symlink() || Self::from(&meta) != self {
+            return Err(io::Error::other("Item changed since Properties was opened"));
+        }
+        Ok(file)
+    }
+
+    pub fn chmod(self, path: &Path, mode: u32) -> io::Result<Self> {
+        xx_core::shares::refuse_writes(path)?;
+        let _queue = Reservation::acquire(HashSet::from([self.identity.0]), || Ok(()))?;
+        let file = self.open_current(path)?;
+        AttributeEdit::Permissions { mask: 0o7777, mode }.apply(&file, self)?;
+        Ok(Self::from(&file.metadata()?))
+    }
+
+    pub fn chown(self, path: &Path, uid: Option<u32>, gid: Option<u32>) -> io::Result<Self> {
+        xx_core::shares::refuse_writes(path)?;
+        let edit = AttributeEdit::Ownership { uid, gid };
+        edit.validate()?;
+        let _queue = Reservation::acquire(HashSet::from([self.identity.0]), || Ok(()))?;
+        let file = self.open_current(path)?;
+        edit.apply(&file, self)?;
+        Ok(Self::from(&file.metadata()?))
+    }
+
+    /// The permission bits a recursive chmod changes: only those the user edited, so each
+    /// entry keeps its own other bits.
+    pub fn permission_edit(self, mode: u32) -> AttributeEdit {
+        AttributeEdit::Permissions {
+            mask: (self.mode ^ mode) & 0o7777,
+            mode,
+        }
+    }
+
+    pub fn chmod_recursive(self, path: &Path, mode: u32) -> io::Result<AttributeReport> {
+        let mask = (self.mode ^ mode) & 0o7777;
+        self.edit_recursive(path, AttributeEdit::Permissions { mask, mode })
+    }
+
+    pub fn chown_recursive(
+        self,
+        path: &Path,
+        uid: Option<u32>,
+        gid: Option<u32>,
+    ) -> io::Result<AttributeReport> {
+        self.edit_recursive(path, AttributeEdit::Ownership { uid, gid })
+    }
+
+    fn edit_recursive(self, path: &Path, edit: AttributeEdit) -> io::Result<AttributeReport> {
+        edit.validate()?;
+        let _queue = Reservation::acquire(HashSet::from([self.identity.0]), || Ok(()))?;
+        let root = self.open_current(path)?;
+        if !root.metadata()?.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotADirectory,
+                "Expected a folder",
+            ));
+        }
+        let entries = plan_attributes(&root)?;
+        apply_attributes(&root, self, entries, edit)
+    }
+}
+
+/// Recursive edits can encounter concurrent changes or entries owned by another user.
+/// The report includes the root's actual final attributes and the first per-entry error.
+pub struct AttributeReport {
+    pub root: EntryAttributes,
+    pub updated: usize,
+    pub failed: usize,
+    pub first_error: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum AttributeEdit {
+    Permissions { mask: u32, mode: u32 },
+    Ownership { uid: Option<u32>, gid: Option<u32> },
+}
+
+impl AttributeEdit {
+    pub(crate) fn validate(self) -> io::Result<()> {
+        if let Self::Ownership { uid, gid } = self
+            && (uid == Some(u32::MAX) || gid == Some(u32::MAX))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid owner or group ID",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether `now` already shows this edit applied to the entry recorded as `before`
+    /// (same inode, the target attributes): how a resumed job recognises finished work.
+    pub(crate) fn applied(self, before: EntryAttributes, now: EntryAttributes) -> bool {
+        if (before.identity.0, before.identity.1) != (now.identity.0, now.identity.1) {
+            return false;
+        }
+        match self {
+            Self::Permissions { mask, mode } => {
+                let target = ((before.mode & !mask) | (mode & mask)) & 0o7777;
+                now.mode & 0o7777 == target && now.uid == before.uid && now.gid == before.gid
+            }
+            Self::Ownership { uid, gid } => {
+                now.uid == uid.unwrap_or(before.uid)
+                    && now.gid == gid.unwrap_or(before.gid)
+                    && (now.mode & 0o777) == (before.mode & 0o777)
+            }
+        }
+    }
+
+    pub(crate) fn apply(self, file: &fs::File, current: EntryAttributes) -> io::Result<()> {
+        use rustix::fs::{AtFlags, chownat};
+        use rustix::process::{Gid, Uid};
+
+        match self {
+            Self::Permissions { mask, mode } => {
+                let permissions = ((current.mode & !mask) | (mode & mask)) & 0o7777;
+                // Bind chmod to the checked inode, including on files with mode 000.
+                fs::set_permissions(
+                    Path::new(&format!("/proc/self/fd/{}", file.as_raw_fd())),
+                    fs::Permissions::from_mode(permissions),
+                )
+            }
+            Self::Ownership { uid, gid } => chownat(
+                file,
+                "",
+                uid.map(Uid::from_raw),
+                gid.map(Gid::from_raw),
+                AtFlags::EMPTY_PATH,
+            )
+            .map_err(Into::into),
+        }
+    }
+}
+
+pub(crate) fn open_descendant(root: &fs::File, relative: &Path) -> rustix::io::Result<fs::File> {
+    use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
+    openat2(
+        root,
+        relative,
+        OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+        ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV,
+    )
+    .map(Into::into)
+}
+
+fn enqueue_children(fd: &fs::File, parent: &Path, pending: &mut Vec<PathBuf>) -> io::Result<()> {
+    for entry in fs::read_dir(format!("/proc/self/fd/{}", fd.as_raw_fd()))? {
+        pending.push(parent.join(entry?.file_name()));
+    }
+    Ok(())
+}
+
+pub(crate) fn plan_attributes(root: &fs::File) -> io::Result<Vec<(PathBuf, EntryAttributes)>> {
+    let mut entries = Vec::new();
+    let mut pending = Vec::new();
+    let mut inodes = HashSet::new();
+    enqueue_children(root, Path::new(""), &mut pending)?;
+    while let Some(relative) = pending.pop() {
+        let file = match open_descendant(root, &relative) {
+            Ok(file) => file,
+            Err(rustix::io::Errno::XDEV) => continue,
+            Err(error) => return Err(error.into()),
+        };
+        let meta = file.metadata()?;
+        if (!meta.is_dir() && !meta.is_file()) || !inodes.insert((meta.dev(), meta.ino())) {
+            continue;
+        }
+        if meta.is_dir() {
+            enqueue_children(&file, &relative, &mut pending)?;
+        }
+        entries.push((relative, EntryAttributes::from(&meta)));
+    }
+    Ok(entries)
+}
+
+fn apply_attributes(
+    root: &fs::File,
+    original: EntryAttributes,
+    entries: Vec<(PathBuf, EntryAttributes)>,
+    edit: AttributeEdit,
+) -> io::Result<AttributeReport> {
+    let mut report = AttributeReport {
+        root: original,
+        updated: 0,
+        failed: 0,
+        first_error: None,
+    };
+    let mut record = |path: &Path, result: io::Result<()>| match result {
+        Ok(()) => report.updated += 1,
+        Err(error) => {
+            report.failed += 1;
+            if report.first_error.is_none() {
+                report.first_error = Some(format!("{} · {error}", path.display()));
+            }
+        }
+    };
+    // Update children before their parent, so drops in traversal permissions do not
+    // prevent access to entries that were already checked during planning.
+    for (relative, expected) in entries.into_iter().rev() {
+        let result = (|| {
+            let file = open_descendant(root, &relative)?;
+            apply_if_current(&file, expected, edit)
+        })();
+        record(&relative, result);
+    }
+    record(Path::new("."), apply_if_current(root, original, edit));
+    report.root = EntryAttributes::from(&root.metadata()?);
+    Ok(report)
+}
+
+fn apply_if_current(
+    file: &fs::File,
+    expected: EntryAttributes,
+    edit: AttributeEdit,
+) -> io::Result<()> {
+    let meta = file.metadata()?;
+    if EntryAttributes::from(&meta) != expected {
+        return Err(io::Error::other("Item changed after planning"));
+    }
+    edit.apply(file, expected)
+}
+
+pub fn make_folder(parent: &Path, name: &OsStr) -> anyhow::Result<PathBuf> {
+    Ok(create_folder(parent, name)?.path())
+}
+
+pub(crate) fn create_folder(parent: &Path, name: &OsStr) -> anyhow::Result<EntryRef> {
+    xx_core::shares::refuse_writes(parent)?;
+    let name = component(Path::new(name))?;
+    let parent = PinnedDir::resolve(parent)?;
+    let _reservation = Reservation::acquire(HashSet::from([parent.inode.dev]), || Ok(()))?;
+    publish_created(parent, name, |stage, item| {
+        stage.mkdir(item, 0o777)?.sync()?;
+        Ok(())
+    })
+}
+
+/// Template contents are prepared and synced privately before the name becomes visible.
+pub fn make_file(parent: &Path, name: &OsStr, template: Option<&Path>) -> anyhow::Result<PathBuf> {
+    Ok(create_file(parent, name, template)?.path())
+}
+
+pub(crate) fn create_file(
+    parent: &Path,
+    name: &OsStr,
+    template: Option<&Path>,
+) -> anyhow::Result<EntryRef> {
+    xx_core::shares::refuse_writes(parent)?;
+    let name = component(Path::new(name))?;
+    let parent = PinnedDir::resolve(parent)?;
+    let template = template
+        .map(|file| {
+            let dir = PinnedDir::resolve(file.parent().context("Missing template folder")?)?;
+            let name = file.file_name().context("Missing template filename")?;
+            Ok::<_, anyhow::Error>((dir, name.to_owned()))
+        })
+        .transpose()?;
+    let _reservation = Reservation::acquire(
+        [parent.inode.dev]
+            .into_iter()
+            .chain(template.as_ref().map(|(dir, _)| dir.inode.dev))
+            .collect(),
+        || Ok(()),
+    )?;
+    publish_created(parent, name, |stage, item| {
+        if let Some((folder, name)) = template {
+            let source = folder.open()?;
+            let identity = source.stamp(&name)?.context("Template no longer exists")?;
+            ensure!(
+                identity.kind == Kind::Regular,
+                "Template must be a regular file"
+            );
+            tree::copy(&source, &name, stage, item, identity, &mut |_| Ok(()))?;
+        } else {
+            stage.create_file(item)?.sync_all()?;
+        }
+        Ok(())
+    })
+}
+
+/// A symbolic link `name` in `parent` pointing at `target` (B11's Create New ▸ Link to File or
+/// Folder…). Made in a private stage and published without replacing anything.
+pub(crate) fn create_symlink(
+    parent: &Path,
+    name: &OsStr,
+    target: &Path,
+) -> anyhow::Result<EntryRef> {
+    xx_core::shares::refuse_writes(parent)?;
+    let name = component(Path::new(name))?;
+    ensure!(!target.as_os_str().is_empty(), "The link needs a target");
+    let parent = PinnedDir::resolve(parent)?;
+    let _reservation = Reservation::acquire(HashSet::from([parent.inode.dev]), || Ok(()))?;
+    publish_created(parent, name, |stage, item| {
+        stage.symlink(item, target)?;
+        Ok(())
+    })
+}
+
+/// A freedesktop link to `url` (`Type=Link`), as Dolphin's Create New ▸ Link to Location makes:
+/// `name.desktop` in `parent`, readable by all, published without replacing anything.
+pub(crate) fn create_url_link(parent: &Path, name: &OsStr, url: &str) -> anyhow::Result<EntryRef> {
+    xx_core::shares::refuse_writes(parent)?;
+    let title = name
+        .to_str()
+        .context("The link's name must be text")?
+        .trim()
+        .to_owned();
+    ensure!(!title.is_empty(), "The link needs a name");
+    ensure!(!url.trim().is_empty(), "The link needs an address");
+    ensure!(
+        !title.contains(['\n', '\r']) && !url.contains(['\n', '\r']),
+        "Names and addresses are one line"
+    );
+    let mut file_name = OsString::from(&title);
+    if !title.ends_with(".desktop") {
+        file_name.push(".desktop");
+    }
+    let name = component(Path::new(&file_name))?;
+    let parent = PinnedDir::resolve(parent)?;
+    let _reservation = Reservation::acquire(HashSet::from([parent.inode.dev]), || Ok(()))?;
+    let body = format!(
+        "[Desktop Entry]\nEncoding=UTF-8\nIcon=text-html\nName={title}\nType=Link\nURL={}\n",
+        url.trim()
+    );
+    publish_created(parent, name, |stage, item| {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        let mut file = stage.create_file(item)?;
+        file.write_all(body.as_bytes())?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o644))?;
+        file.sync_all()?;
+        Ok(())
+    })
+}
+
+fn publish_created(
+    parent: PinnedDir,
+    name: &OsStr,
+    write: impl FnOnce(&tree::Dir, &OsStr) -> anyhow::Result<()>,
+) -> anyhow::Result<EntryRef> {
+    let dir = parent.open()?;
+    let temp = tempfile::Builder::new()
+        .prefix(".xxpart-create-")
+        .tempdir_in(&parent.path.0)?;
+    let stage_name = temp.path().file_name().context("Missing creation stage")?;
+    let stage = dir.open(stage_name)?;
+    let item = OsStr::new("item");
+    write(&stage, item)?;
+    let prepared = stage.stamp(item)?.context("Created item disappeared")?;
+    stage.sync()?;
+    stage.rename(item, &dir, name)?;
+    dir.sync()?;
+    stage.sync()?;
+    let stamp = dir
+        .stamp(name)?
+        .filter(|stamp| prepared.matches_after_rename(*stamp))
+        .context("Created item changed after publication")?;
+    Ok(EntryRef::new(parent, name, stamp))
+}
+
+#[derive(Clone)]
+pub struct ErasePlan {
+    parent: PinnedDir,
+    name: OsString,
+    original: Stamp,
+}
+
+impl ErasePlan {
+    pub fn prepare(path: &Path) -> anyhow::Result<Self> {
+        xx_core::shares::refuse_writes(path)?;
+        let parent = PinnedDir::resolve(path.parent().context("Missing parent folder")?)?;
+        let name = component(Path::new(
+            path.file_name().context("Cannot erase a filesystem root")?,
+        ))?;
+        let dir = parent.open()?;
+        let original = dir.stamp(name)?.context("Item no longer exists")?;
+        tree::scan(&dir, name, original, &mut |_| Ok(()))?;
+        Ok(Self {
+            parent,
+            name: name.to_os_string(),
+            original,
+        })
+    }
+
+    pub fn run(&self) -> anyhow::Result<()> {
+        let _reservation =
+            Reservation::acquire(HashSet::from([self.original.inode.dev]), || Ok(()))?;
+        let dir = self.parent.open()?;
+        if dir.stamp(&self.name)? != Some(self.original) {
+            return Err(io::Error::other("Item changed since planning").into());
+        }
+        // Refuse new nested mounts even if the selected folder itself has the same inode.
+        tree::scan(&dir, &self.name, self.original, &mut |_| Ok(()))?;
+        dir.erase(&self.name)?;
+        dir.sync()?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::ffi::OsStrExt;
+
+    use super::*;
+
+    #[test]
+    fn attribute_edits_refuse_stale_items_and_links() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().join("file");
+        fs::write(&path, b"safe").unwrap();
+        let attrs = EntryAttributes::from(&fs::symlink_metadata(&path).unwrap());
+        let changed = attrs.chmod(&path, 0o000).unwrap();
+        assert_eq!(changed.mode & 0o7777, 0o000);
+        let changed = changed.chown(&path, None, Some(changed.gid)).unwrap();
+        assert_eq!(changed.chmod(&path, 0o640).unwrap().mode & 0o7777, 0o640);
+
+        let held = fixture.path().join("original");
+        fs::rename(&path, &held).unwrap();
+        std::os::unix::fs::symlink(&held, &path).unwrap();
+        assert!(attrs.chmod(&path, 0o777).is_err());
+        assert!(attrs.chown(&path, None, Some(attrs.gid)).is_err());
+        let link = EntryAttributes::from(&fs::symlink_metadata(&path).unwrap());
+        assert!(link.chmod(&path, 0o777).is_err());
+        assert_eq!(fs::metadata(&held).unwrap().mode() & 0o7777, 0o640);
+
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, b"replacement").unwrap();
+        assert!(attrs.chmod(&path, 0o777).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"replacement");
+    }
+
+    #[test]
+    fn recursive_permissions_preserve_unedited_bits_and_skip_symlinks() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("root");
+        fs::create_dir(&root).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+        let inside = root.join(OsStr::from_bytes(b"raw-\xff"));
+        let outside = fixture.path().join("outside");
+        fs::write(&inside, b"inside").unwrap();
+        fs::write(&outside, b"outside").unwrap();
+        fs::set_permissions(&inside, fs::Permissions::from_mode(0o640)).unwrap();
+        fs::set_permissions(&outside, fs::Permissions::from_mode(0o640)).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("external")).unwrap();
+
+        let original = EntryAttributes::from(&fs::metadata(&root).unwrap());
+        let report = original.chmod_recursive(&root, 0o715).unwrap();
+        assert_eq!((report.updated, report.failed), (2, 0));
+        assert_eq!(report.root.mode & 0o777, 0o715);
+        assert_eq!(fs::metadata(inside).unwrap().mode() & 0o777, 0o600);
+        assert_eq!(fs::metadata(outside).unwrap().mode() & 0o777, 0o640);
+
+        let owned = report
+            .root
+            .chown_recursive(&root, None, Some(report.root.gid))
+            .unwrap();
+        assert_eq!((owned.updated, owned.failed), (2, 0));
+    }
+
+    #[test]
+    fn recursive_edits_count_and_leave_replaced_entries_intact() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("root");
+        fs::create_dir(&root).unwrap();
+        let selected = root.join("file");
+        fs::write(&selected, b"old").unwrap();
+        let original = EntryAttributes::from(&fs::metadata(&root).unwrap());
+        let handle = original.open_current(&root).unwrap();
+        let entries = plan_attributes(&handle).unwrap();
+        fs::rename(&selected, fixture.path().join("original")).unwrap();
+        fs::write(&selected, b"replacement").unwrap();
+        fs::set_permissions(&selected, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let report = apply_attributes(
+            &handle,
+            original,
+            entries,
+            AttributeEdit::Permissions {
+                mask: 0o777,
+                mode: 0o777,
+            },
+        )
+        .unwrap();
+        assert_eq!((report.updated, report.failed), (0, 2));
+        assert_eq!(fs::metadata(selected).unwrap().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn creates_only_one_component_and_never_overwrites() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = make_folder(temp.path(), OsStr::new("folder")).unwrap();
+        let template = make_file(&folder, OsStr::new("template"), None).unwrap();
+        fs::write(&template, b"template").unwrap();
+        let result = make_file(&folder, OsStr::new("new"), Some(&template)).unwrap();
+        assert_eq!(fs::read(result).unwrap(), b"template");
+        assert!(make_file(&folder, OsStr::new("new"), None).is_err());
+        assert!(make_folder(&folder, OsStr::new("../outside")).is_err());
+        assert!(!temp.path().join("outside").exists());
+    }
+
+    #[test]
+    fn confirmed_erase_refuses_a_replacement() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("file");
+        fs::write(&file, b"original").unwrap();
+        let erase = ErasePlan::prepare(&file).unwrap();
+        fs::rename(&file, temp.path().join("moved")).unwrap();
+        fs::write(&file, b"new file").unwrap();
+        assert!(erase.run().is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"new file");
+    }
+
+    #[test]
+    fn erase_does_not_traverse_symlinks() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = make_folder(temp.path(), OsStr::new("folder")).unwrap();
+        let outside = temp.path().join("keep");
+        fs::write(&outside, b"kept").unwrap();
+        std::os::unix::fs::symlink(&outside, folder.join("link")).unwrap();
+        ErasePlan::prepare(&folder).unwrap().run().unwrap();
+        assert!(!folder.exists());
+        assert_eq!(fs::read(outside).unwrap(), b"kept");
+    }
+}

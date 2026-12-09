@@ -1,0 +1,1480 @@
+//! The workspace owns tabs and panes. The browser in each pane owns its location and selection.
+
+use std::path::PathBuf;
+
+use crate::scale::px;
+use gpui::{
+    App, AppContext, ClickEvent, Context, Entity, EntityId, ExternalPaths, FocusHandle,
+    InteractiveElement, IntoElement, KeyBinding, MouseButton, ParentElement, Render, Role,
+    ScrollHandle, Styled, Subscription, Window, WindowBounds, actions, div, prelude::*,
+};
+use mkit::split_pane::{RatioChanged, SplitPane};
+use xx_core::session::{Geometry, PaneView, TabState, WindowMode, WindowState};
+use xx_ops::Transfer;
+
+use crate::shell::{DragFiles, PaneEvent, Shell};
+use crate::theme::{Palette, palette};
+use crate::widgets::{icon_button, tip};
+
+actions!(
+    xxplorer,
+    [
+        NewTab,
+        CloseTab,
+        NextTab,
+        PreviousTab,
+        NewWindow,
+        Quit,
+        ToggleSplit,
+        FocusOtherPane,
+        CopyToOtherPane,
+        MoveToOtherPane,
+        ToggleSidebar,
+        ToggleFolders,
+        FocusNext,
+        FocusPrevious,
+        TabLeft,
+        TabRight,
+        TabFirst,
+        TabLast,
+        MoveTabLeft,
+        MoveTabRight,
+        OpenSettings,
+        OpenPalette,
+        ShowAbout,
+        ShowShortcuts,
+        CloseWindow,
+    ]
+);
+
+const CONTEXT: &str = "Workspace";
+const WORKSPACE_CONTEXT: &str = "Workspace Shell";
+const TABS_CONTEXT: &str = "WorkspaceTabs";
+const MIN_SPLIT: f32 = 0.2;
+const MAX_SPLIT: f32 = 0.8;
+
+pub(crate) fn key_bindings() -> Vec<KeyBinding> {
+    let w = Some(CONTEXT);
+    let t = Some(TABS_CONTEXT);
+    vec![
+        KeyBinding::new("ctrl-t", NewTab, w),
+        KeyBinding::new("ctrl-w", CloseTab, w),
+        KeyBinding::new("ctrl-tab", NextTab, w),
+        KeyBinding::new("ctrl-shift-tab", PreviousTab, w),
+        KeyBinding::new("ctrl-n", NewWindow, w),
+        KeyBinding::new("ctrl-q", Quit, w),
+        KeyBinding::new("f3", ToggleSplit, w),
+        KeyBinding::new("ctrl-f3", FocusOtherPane, w),
+        KeyBinding::new("f5", CopyToOtherPane, Some("SplitPaneFiles")),
+        KeyBinding::new("f6", MoveToOtherPane, Some("SplitPaneFiles")),
+        KeyBinding::new("f9", ToggleSidebar, w),
+        // Dolphin's Folders panel key; here the sidebar switches to the tree (plan §11).
+        KeyBinding::new("f7", ToggleFolders, w),
+        KeyBinding::new("tab", FocusNext, w),
+        KeyBinding::new("shift-tab", FocusPrevious, w),
+        KeyBinding::new("left", TabLeft, t),
+        KeyBinding::new("right", TabRight, t),
+        KeyBinding::new("home", TabFirst, t),
+        KeyBinding::new("end", TabLast, t),
+        KeyBinding::new("ctrl-shift-pageup", MoveTabLeft, w),
+        KeyBinding::new("ctrl-shift-pagedown", MoveTabRight, w),
+        // Ctrl+Shift+, as Dolphin binds it; with Shift held, layouts report the key as `<`.
+        KeyBinding::new("ctrl-k", OpenPalette, w),
+        KeyBinding::new("ctrl-shift-p", OpenPalette, w),
+        KeyBinding::new("ctrl-shift-,", OpenSettings, w),
+        KeyBinding::new("ctrl-<", OpenSettings, w),
+        // Ctrl+?, as GNOME apps bind their shortcuts window; `?` arrives as Shift+/.
+        KeyBinding::new("ctrl-?", ShowShortcuts, w),
+        KeyBinding::new("ctrl-shift-/", ShowShortcuts, w),
+    ]
+}
+
+struct Pane {
+    browser: Entity<Shell>,
+    _subscriptions: [Subscription; 3],
+}
+
+impl Pane {
+    fn id(&self) -> EntityId {
+        self.browser.entity_id()
+    }
+
+    fn path(&self, cx: &App) -> PathBuf {
+        self.browser.read(cx).location().to_path_buf()
+    }
+
+    fn view(&self, cx: &App) -> PaneView {
+        self.browser.read(cx).view_state()
+    }
+}
+
+struct Split {
+    right: Pane,
+    divider: Entity<SplitPane>,
+    _ratio: Subscription,
+}
+
+struct Tab {
+    id: EntityId,
+    left: Pane,
+    split: Option<Split>,
+    right_active: bool,
+    /// A disk usage tab (plan-ncdu.md §9.1) shows this view in place of its panes. The panes
+    /// stay, at the scanned folder, so the toolbar, sidebar and shortcuts keep working; going
+    /// somewhere else in them turns the tab back into a file view.
+    disk_usage: Option<(Entity<crate::diskusage::DiskUsageView>, Subscription)>,
+}
+
+impl Tab {
+    fn disk_usage(&self) -> Option<&Entity<crate::diskusage::DiskUsageView>> {
+        self.disk_usage.as_ref().map(|(v, _)| v)
+    }
+
+    fn title(&self, cx: &App) -> String {
+        match self.disk_usage() {
+            Some(du) => du.read(cx).title(),
+            None => self.active().browser.read(cx).tab_title().to_string(),
+        }
+    }
+}
+
+impl Tab {
+    fn active(&self) -> &Pane {
+        match (&self.split, self.right_active) {
+            (Some(split), true) => &split.right,
+            _ => &self.left,
+        }
+    }
+
+    fn panes(&self) -> impl Iterator<Item = &Pane> {
+        std::iter::once(&self.left).chain(self.split.as_ref().map(|split| &split.right))
+    }
+
+    fn save(&self, cx: &App) -> TabState {
+        TabState {
+            left: self.left.path(cx),
+            right: self.split.as_ref().map(|split| split.right.path(cx)),
+            right_active: self.right_active,
+            split_ratio: self
+                .split
+                .as_ref()
+                .map_or(0.5, |split| split.divider.read(cx).ratio()),
+            left_view: self.left.view(cx),
+            right_view: self
+                .split
+                .as_ref()
+                .map(|split| split.right.view(cx))
+                .unwrap_or_default(),
+        }
+    }
+}
+
+pub struct Workspace {
+    tabs: Vec<Tab>,
+    selected: usize,
+    sidebar_visible: bool,
+    tabs_scroll: ScrollHandle,
+    tabs_focus: FocusHandle,
+    /// Last title sent to the compositor; the taskbar and Alt+Tab show it (backlog B1).
+    window_title: String,
+    /// Holding a file drag over a tab switches to it (B9).
+    tab_spring: crate::spring::Spring<EntityId>,
+    /// The tab that was selected when a drag first switched tabs.
+    tab_origin: Option<EntityId>,
+    /// The settings pane while it is open (B27).
+    settings: Option<(Entity<mkit::dialog::Dialog>, Subscription)>,
+    /// About or Keyboard shortcuts while open (B20).
+    info: Option<(Entity<mkit::dialog::Dialog>, Subscription)>,
+    /// The command palette while open (M7).
+    palette: Option<(
+        Entity<mkit::dialog::Dialog>,
+        Entity<crate::palette::CommandPalette>,
+        [Subscription; 2],
+    )>,
+    /// "Close N tabs?" while asking (S8).
+    closing: Option<(Entity<mkit::dialog::Dialog>, Subscription)>,
+}
+
+impl Workspace {
+    /// Ctrl+K: actions, places and recent locations, filtered as you type (M7).
+    fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_some() {
+            return;
+        }
+        use crate::palette::{Choice, CommandPalette, Item, PaletteEvent};
+        let mut items: Vec<Item> = crate::about::palette_actions(cx)
+            .into_iter()
+            .map(|(name, label, keys)| Item {
+                label: label.to_owned(),
+                detail: keys,
+                choice: Choice::Action(name.to_owned()),
+            })
+            .collect();
+        let home = xx_desktop::xdg::home();
+        let mut folders: Vec<PathBuf> = crate::places::get(cx)
+            .places
+            .iter()
+            .filter_map(|place| match &place.target {
+                xx_desktop::places::PlaceTarget::Path(path) => Some(path.clone()),
+                _ => None,
+            })
+            .collect();
+        // Frecent folders (most used, most recent) first after Places, then recent locations.
+        for folder in crate::visits::top(40, cx) {
+            if !folders.contains(&folder) {
+                folders.push(folder);
+            }
+        }
+        let recent = xx_desktop::recent::all(&xx_desktop::xdg::data_home());
+        for folder in xx_desktop::recent::folders(&recent, &home, 40) {
+            if !folders.contains(&folder.path) {
+                folders.push(folder.path);
+            }
+        }
+        items.extend(folders.into_iter().map(|path| {
+            let label = path
+                .file_name()
+                .map_or_else(|| path.to_string_lossy(), |n| n.to_string_lossy())
+                .into_owned();
+            let detail = match path.strip_prefix(&home) {
+                Ok(rest) => format!("~/{}", rest.to_string_lossy()),
+                Err(_) => path.to_string_lossy().into_owned(),
+            };
+            Item {
+                label,
+                detail: Some(detail),
+                choice: Choice::Folder(path),
+            }
+        }));
+        let palette = cx.new(|cx| CommandPalette::new(items, cx));
+        let body = palette.clone();
+        let dialog = cx.new(move |cx| {
+            let mut dialog =
+                mkit::dialog::Dialog::with_content("Command palette", move || body.clone());
+            dialog.set_open(true, cx);
+            dialog
+        });
+        let closed = cx.subscribe_in(
+            &dialog,
+            window,
+            |this, _, event: &mkit::dialog::OpenChanged, window, cx| {
+                if !event.0 {
+                    this.close_palette(window, cx);
+                }
+            },
+        );
+        let chosen = cx.subscribe_in(
+            &palette,
+            window,
+            |this, _, event: &PaletteEvent, window, cx| match event {
+                PaletteEvent::Dismissed => this.close_palette(window, cx),
+                PaletteEvent::Chose(choice) => {
+                    let choice = choice.clone();
+                    this.close_palette(window, cx);
+                    match choice {
+                        Choice::Folder(path) => {
+                            this.active()
+                                .browser
+                                .update(cx, |pane, cx| pane.navigate(path, cx));
+                        }
+                        // With the pane focused again, the action goes where its key would.
+                        Choice::Action(name) => {
+                            match cx.build_action(&format!("xxplorer::{name}"), None) {
+                                Ok(action) => window.dispatch_action(action, cx),
+                                Err(error) => tracing::warn!("palette action {name}: {error}"),
+                            }
+                        }
+                    }
+                }
+            },
+        );
+        self.palette = Some((dialog, palette.clone(), [closed, chosen]));
+        // Two frames, as the file prompts do: the dialog takes focus on its first one.
+        window.on_next_frame(move |window, _| {
+            window.on_next_frame(move |window, cx| {
+                let focus = gpui::Focusable::focus_handle(palette.read(cx), cx);
+                window.focus(&focus, cx);
+            })
+        });
+        cx.notify();
+    }
+
+    fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.take().is_some() {
+            self.focus_pane(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.is_some() {
+            return;
+        }
+        let pane = cx.new(crate::settings_pane::SettingsPane::new);
+        let close = cx.weak_entity();
+        let dialog = cx.new(move |cx| {
+            let mut dialog = mkit::dialog::Dialog::with_content("Settings", move || {
+                let close = close.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(16.))
+                    .child(pane.clone())
+                    .child(
+                        div().flex().justify_end().child(
+                            mkit::button::Button::new("Close")
+                                .id(0)
+                                .variant(mkit::button::Variant::Outline)
+                                .on_activate(move |window, cx| {
+                                    let _ = close
+                                        .update(cx, |this, cx| this.close_settings(window, cx));
+                                }),
+                        ),
+                    )
+            });
+            dialog.set_open(true, cx);
+            dialog
+        });
+        let closed = cx.subscribe_in(
+            &dialog,
+            window,
+            |this, _, ev: &mkit::dialog::OpenChanged, window, cx| {
+                if !ev.0 {
+                    this.close_settings(window, cx);
+                }
+            },
+        );
+        let focus = dialog.clone();
+        window.on_next_frame(move |window, _| {
+            window.on_next_frame(move |window, cx| {
+                let handle = gpui::Focusable::focus_handle(focus.read(cx), cx);
+                window.focus(&handle, cx);
+            })
+        });
+        self.settings = Some((dialog, closed));
+        cx.notify();
+    }
+
+    /// About or Keyboard shortcuts (B20): a dialog with `content` and a Close button.
+    fn open_info(
+        &mut self,
+        title: &str,
+        content: fn(&App) -> gpui::AnyElement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings.is_some() {
+            return;
+        }
+        let close = cx.weak_entity();
+        let body = cx.new(|_| InfoBody(content));
+        let dialog = cx.new(move |cx| {
+            let mut dialog = mkit::dialog::Dialog::with_content(title.to_owned(), move || {
+                let close = close.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(16.))
+                    .child(body.clone())
+                    .child(
+                        div().flex().justify_end().child(
+                            mkit::button::Button::new("Close")
+                                .id(0)
+                                .variant(mkit::button::Variant::Outline)
+                                .on_activate(move |window, cx| {
+                                    let _ =
+                                        close.update(cx, |this, cx| this.close_info(window, cx));
+                                }),
+                        ),
+                    )
+            });
+            dialog.set_open(true, cx);
+            dialog
+        });
+        let closed = cx.subscribe_in(
+            &dialog,
+            window,
+            |this, _, ev: &mkit::dialog::OpenChanged, window, cx| {
+                if !ev.0 {
+                    this.close_info(window, cx);
+                }
+            },
+        );
+        let focus = dialog.clone();
+        window.on_next_frame(move |window, _| {
+            window.on_next_frame(move |window, cx| {
+                let handle = gpui::Focusable::focus_handle(focus.read(cx), cx);
+                window.focus(&handle, cx);
+            })
+        });
+        self.info = Some((dialog, closed));
+        cx.notify();
+    }
+
+    /// Close the window, asking first when it has several tabs and `[confirm] close_tabs` says
+    /// so (S8).
+    fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.may_close(window, cx) {
+            window.remove_window();
+        }
+    }
+
+    /// Whether the window can close now; otherwise "Close N tabs?" is shown.
+    fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let tabs = self.tabs.len();
+        if tabs < 2 || !crate::settings::general(cx).confirm_close_tabs {
+            return true;
+        }
+        if self.closing.is_some() {
+            return false;
+        }
+        let again = cx.new(|_| mkit::checkbox::Checkbox::new("Don't ask again", false));
+        let (cancel, close) = (cx.weak_entity(), cx.weak_entity());
+        let dialog = cx.new(move |cx| {
+            let mut dialog = mkit::dialog::Dialog::with_content("Close window", move || {
+                let (cancel, close, again) = (cancel.clone(), close.clone(), again.clone());
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .child(format!("This window has {tabs} tabs open. Close them all?"))
+                    .child(again.clone())
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(8.))
+                            .child(
+                                mkit::button::Button::new("Cancel")
+                                    .id(0)
+                                    .variant(mkit::button::Variant::Outline)
+                                    .on_activate(move |window, cx| {
+                                        let _ = cancel.update(cx, |this, cx| {
+                                            this.closing = None;
+                                            this.focus_pane(window, cx);
+                                            cx.notify();
+                                        });
+                                    }),
+                            )
+                            .child(
+                                mkit::button::Button::new(format!("Close {tabs} tabs"))
+                                    .id(1)
+                                    .on_activate(move |window, cx| {
+                                        if again.read(cx).is_checked() {
+                                            let mut prefs = crate::settings::general(cx);
+                                            prefs.confirm_close_tabs = false;
+                                            crate::settings::set_general(prefs, cx).detach();
+                                        }
+                                        let _ = close.update(cx, |this, _| this.closing = None);
+                                        window.remove_window();
+                                    }),
+                            ),
+                    )
+            });
+            dialog.set_open(true, cx);
+            dialog
+        });
+        let closed = cx.subscribe_in(
+            &dialog,
+            window,
+            |this, _, ev: &mkit::dialog::OpenChanged, window, cx| {
+                if !ev.0 {
+                    this.closing = None;
+                    this.focus_pane(window, cx);
+                    cx.notify();
+                }
+            },
+        );
+        let focus = dialog.clone();
+        window.on_next_frame(move |window, _| {
+            window.on_next_frame(move |window, cx| {
+                let handle = gpui::Focusable::focus_handle(focus.read(cx), cx);
+                window.focus(&handle, cx);
+            })
+        });
+        self.closing = Some((dialog, closed));
+        window.activate_window();
+        cx.notify();
+        false
+    }
+
+    fn close_info(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.info.take().is_some() {
+            self.focus_pane(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.take().is_some() {
+            self.focus_pane(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn show_properties(
+        &self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.active().browser.update(cx, |pane, cx| {
+            pane.show_properties(path, window, cx);
+        });
+    }
+
+    pub(crate) fn new(
+        state: WindowState,
+        selection: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let tabs = state
+            .tabs
+            .into_iter()
+            .enumerate()
+            .map(|(i, tab)| {
+                let visible = i == state.active_tab;
+                let selection = if visible {
+                    selection.clone()
+                } else {
+                    Vec::new()
+                };
+                Self::make_tab(tab, visible, selection, window, cx)
+            })
+            .collect();
+        let workspace = Self {
+            tabs,
+            selected: state.active_tab,
+            sidebar_visible: state.sidebar_visible,
+            tabs_scroll: ScrollHandle::new(),
+            tabs_focus: cx.focus_handle().tab_stop(true),
+            window_title: String::new(),
+            tab_spring: Default::default(),
+            tab_origin: None,
+            settings: None,
+            info: None,
+            palette: None,
+            closing: None,
+        };
+        // The compositor's close (Alt+F4, the task bar) asks too.
+        let this = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            this.update(cx, |this, cx| this.may_close(window, cx))
+                .unwrap_or(true)
+        });
+        cx.observe_window_bounds(window, |this, window, cx| this.publish(window, cx))
+            .detach();
+        cx.observe_window_activation(window, |_, window, cx| {
+            if window.is_window_active() {
+                crate::remember_window(window.window_handle(), cx);
+            }
+        })
+        .detach();
+        if let Some(operations) = crate::operations::view(cx) {
+            let window_id = window.window_handle().window_id();
+            cx.subscribe(
+                &operations,
+                move |_, _, change: &crate::operations::ConflictDialogChanged, cx| {
+                    if change.0 == window_id {
+                        cx.notify();
+                    }
+                },
+            )
+            .detach();
+        }
+        workspace.sync(window, cx);
+        workspace.focus_pane(window, cx);
+        workspace
+    }
+
+    fn make_tab(
+        state: TabState,
+        visible: bool,
+        selection: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Tab {
+        let right_active = state.right.is_some() && state.right_active;
+        let (mut left_view, mut right_view) = (state.left_view, state.right_view);
+        // Items named on the command line win over the selection the tab was saved with.
+        if !selection.is_empty() {
+            let view = if right_active {
+                &mut right_view
+            } else {
+                &mut left_view
+            };
+            *view = PaneView {
+                selection,
+                scroll: 0.,
+            };
+        }
+        let left = Self::make_pane(state.left, visible, left_view, window, cx);
+        let split = state.right.map(|path| {
+            let right = Self::make_pane(path, visible, right_view, window, cx);
+            Self::make_split(&left, right, state.split_ratio, window, cx)
+        });
+        Tab {
+            id: left.id(),
+            left,
+            split,
+            right_active,
+            disk_usage: None,
+        }
+    }
+
+    fn make_pane(
+        path: PathBuf,
+        visible: bool,
+        view: PaneView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Pane {
+        let browser = cx.new(|cx| Shell::new_pane(path, visible, view, cx));
+        let id = browser.entity_id();
+        let handle = browser.read(cx).pane_focus();
+        let focused = cx.on_focus_in(&handle, window, move |this, window, cx| {
+            this.pane_focused(id, window, cx);
+        });
+        let events = cx.subscribe_in(
+            &browser,
+            window,
+            move |this, _, event, window, cx| match event {
+                PaneEvent::OpenTab { path, foreground } => {
+                    this.add_tab(path.clone(), Vec::new(), *foreground, window, cx)
+                }
+                PaneEvent::MiddleOpen(path) => {
+                    use xx_core::config::MiddleClick;
+                    match crate::settings::general(cx).middle_click {
+                        MiddleClick::BackgroundTab => {
+                            this.add_tab(path.clone(), Vec::new(), false, window, cx)
+                        }
+                        MiddleClick::ForegroundTab => {
+                            this.add_tab(path.clone(), Vec::new(), true, window, cx)
+                        }
+                        MiddleClick::Window => {
+                            if let Err(err) = crate::open_window(path.clone(), cx) {
+                                tracing::warn!("opening a window: {err}");
+                            }
+                        }
+                    }
+                }
+                PaneEvent::AnalyzeDiskUsage(path) => {
+                    this.add_disk_usage_tab(path.clone(), window, cx)
+                }
+                PaneEvent::LocationChanged => {
+                    this.left_disk_usage(id, cx);
+                    this.publish(window, cx)
+                }
+                PaneEvent::ViewChanged => this.publish(window, cx),
+            },
+        );
+        let changed = cx.observe(&browser, |this, pane, cx| {
+            if this.active().browser == pane {
+                // The shared toolbar displays this pane's search, breadcrumb and view controls.
+                cx.notify();
+            }
+        });
+        Pane {
+            browser,
+            _subscriptions: [focused, events, changed],
+        }
+    }
+
+    fn make_split(
+        left: &Pane,
+        right: Pane,
+        ratio: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Split {
+        let ratio = if ratio.is_finite() { ratio } else { 0.5 };
+        let divider = cx.new(|_| {
+            SplitPane::new(left.browser.clone(), right.browser.clone(), ratio)
+                .bounds(MIN_SPLIT, MAX_SPLIT)
+        });
+        let subscription =
+            cx.subscribe_in(&divider, window, |this, _, _: &RatioChanged, window, cx| {
+                this.publish(window, cx);
+            });
+        Split {
+            right,
+            divider,
+            _ratio: subscription,
+        }
+    }
+
+    fn active(&self) -> &Pane {
+        self.tabs[self.selected].active()
+    }
+
+    /// Show `problem` in the active pane's message bar.
+    pub(crate) fn note_problem(
+        &mut self,
+        problem: xx_core::problem::Problem,
+        cx: &mut Context<Self>,
+    ) {
+        self.active()
+            .browser
+            .update(cx, |shell, cx| shell.note_problem(problem, cx));
+    }
+
+    /// Connect to Server with `address`, from the active pane (N10).
+    pub(crate) fn connect(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.active()
+            .browser
+            .update(cx, |pane, cx| pane.connect_to(address, window, cx));
+    }
+
+    pub(crate) fn reveal(
+        &mut self,
+        path: PathBuf,
+        selection: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.active().browser.update(cx, |pane, cx| {
+            pane.navigate_and_select(path, selection, cx);
+            pane.focus_listing(window, cx);
+        });
+        window.activate_window();
+    }
+
+    pub(crate) fn open_tabs(
+        &mut self,
+        groups: Vec<(PathBuf, Vec<PathBuf>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut groups = groups.into_iter();
+        let (path, selection) = groups
+            .next()
+            .unwrap_or_else(|| (self.active().path(cx), Vec::new()));
+        self.add_tab(path, selection, true, window, cx);
+        self.add_background_tabs(groups, window, cx);
+    }
+
+    pub(crate) fn add_background_tabs(
+        &mut self,
+        groups: impl IntoIterator<Item = (PathBuf, Vec<PathBuf>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for (path, selection) in groups {
+            self.add_tab(path, selection, false, window, cx);
+        }
+    }
+
+    fn add_tab(
+        &mut self,
+        path: PathBuf,
+        selection: Vec<PathBuf>,
+        foreground: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tab = Self::make_tab(TabState::single(path), foreground, selection, window, cx);
+        self.tabs.push(tab);
+        if foreground {
+            self.activate(self.tabs.len() - 1, true, window, cx);
+        } else {
+            self.sync(window, cx);
+        }
+    }
+
+    /// A disk usage tab for `root`, in front.
+    fn add_disk_usage_tab(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let mut tab = Self::make_tab(TabState::single(root.clone()), true, Vec::new(), window, cx);
+        let view = cx.new(|cx| crate::diskusage::DiskUsageView::new(root, cx));
+        let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
+            crate::diskusage::DiskUsageEvent::Changed => {
+                this.publish(window, cx);
+                cx.notify();
+            }
+            crate::diskusage::DiskUsageEvent::Reveal(path) => {
+                let folder = path
+                    .parent()
+                    .map_or(path.clone(), std::path::Path::to_path_buf);
+                this.add_tab(folder, vec![path.clone()], true, window, cx);
+            }
+            crate::diskusage::DiskUsageEvent::Properties(path) => {
+                this.show_properties(path.clone(), window, cx);
+            }
+        });
+        tab.disk_usage = Some((view, events));
+        self.tabs.push(tab);
+        self.activate(self.tabs.len() - 1, true, window, cx);
+    }
+
+    /// A pane of a disk usage tab went to another folder: the tab is a file view again.
+    fn left_disk_usage(&mut self, pane: EntityId, cx: &mut Context<Self>) {
+        for tab in &mut self.tabs {
+            let Some(du) = tab.disk_usage() else {
+                continue;
+            };
+            if tab.panes().any(|p| p.id() == pane) && tab.active().path(cx) != du.read(cx).root() {
+                tab.disk_usage = None;
+                cx.notify();
+            }
+        }
+    }
+
+    fn activate(
+        &mut self,
+        ix: usize,
+        focus_pane: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.selected != ix {
+            self.selected = ix;
+            self.sync(window, cx);
+        }
+        self.tabs_scroll.scroll_to_item(ix);
+        if focus_pane {
+            self.focus_pane(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn relative_tab(&self, delta: isize) -> usize {
+        (self.selected as isize + delta).rem_euclid(self.tabs.len() as isize) as usize
+    }
+
+    fn close_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.len() == 1 {
+            self.close_window(window, cx);
+            return;
+        }
+        let was_active = ix == self.selected;
+        self.tabs.remove(ix);
+        if ix < self.selected {
+            self.selected -= 1;
+        } else if was_active {
+            self.selected = ix.min(self.tabs.len() - 1);
+        }
+        self.sync(window, cx);
+        self.tabs_scroll.scroll_to_item(self.selected);
+        if was_active {
+            self.focus_pane(window, cx);
+        }
+    }
+
+    fn move_tab(&mut self, from: usize, to: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if from == to {
+            return;
+        }
+        let selected = self.tabs[self.selected].id;
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.selected = self.tabs.iter().position(|tab| tab.id == selected).unwrap();
+        self.sync(window, cx);
+    }
+
+    fn tab_spring_moved(
+        &mut self,
+        id: EntityId,
+        bounds: gpui::Bounds<gpui::Pixels>,
+        pointer: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tabs.get(self.selected).is_some_and(|tab| tab.id == id) {
+            return;
+        }
+        let Some(generation) = self.tab_spring.moved(id, bounds, pointer) else {
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(crate::spring::DELAY).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let pointer = window.mouse_position();
+                if let Some(id) = this.tab_spring.fire(generation, pointer)
+                    && cx.has_active_drag()
+                    && let Some(ix) = this.tabs.iter().position(|tab| tab.id == id)
+                {
+                    this.spring_tab(ix, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Switch to a spring-loaded tab; a cancelled drag switches back.
+    fn spring_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab_origin.is_none() {
+            crate::spring::start_session(cx);
+            self.tab_origin = self.tabs.get(self.selected).map(|tab| tab.id);
+            cx.spawn_in(window, async move |this, cx| {
+                let dropped = crate::spring::drag_ended(cx).await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.tab_spring.clear();
+                    if let Some(origin) = this.tab_origin.take()
+                        && !dropped
+                        && let Some(ix) = this.tabs.iter().position(|tab| tab.id == origin)
+                    {
+                        this.activate(ix, true, window, cx);
+                    }
+                });
+            })
+            .detach();
+        }
+        self.activate(ix, false, window, cx);
+    }
+
+    fn drop_into_tab(
+        &mut self,
+        id: EntityId,
+        paths: Vec<PathBuf>,
+        external: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ix) = self.tabs.iter().position(|tab| tab.id == id) {
+            self.activate(ix, true, window, cx);
+            let pane = self.active().browser.clone();
+            let destination = self.active().path(cx);
+            pane.update(cx, |pane, cx| {
+                pane.drop_files(paths, destination, external, window, cx)
+            });
+        }
+    }
+
+    fn drop_tab(
+        &mut self,
+        drag: &TabDrag,
+        target: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let from = self.tabs.iter().position(|tab| tab.id == drag.id);
+        let to = self.tabs.iter().position(|tab| tab.id == target);
+        if let (Some(from), Some(to)) = (from, to) {
+            self.move_tab(from, to, window, cx);
+        }
+    }
+
+    pub(crate) fn toggle_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = &mut self.tabs[self.selected];
+        if let Some(split) = tab.split.take() {
+            // The inactive pane goes (or the active one, as `[general] split_close` says).
+            let keep_right = match crate::settings::general(cx).split_close {
+                xx_core::config::SplitClose::Inactive => tab.right_active,
+                xx_core::config::SplitClose::Active => !tab.right_active,
+            };
+            if keep_right {
+                tab.left = split.right;
+            }
+            tab.right_active = false;
+        } else {
+            let right = Self::make_pane(tab.left.path(cx), true, PaneView::default(), window, cx);
+            tab.split = Some(Self::make_split(&tab.left, right, 0.5, window, cx));
+            tab.right_active = false;
+        }
+        self.sync(window, cx);
+        self.focus_pane(window, cx);
+    }
+
+    fn focus_other(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = &mut self.tabs[self.selected];
+        if tab.split.is_some() {
+            tab.right_active = !tab.right_active;
+            self.sync(window, cx);
+            self.focus_pane(window, cx);
+        }
+    }
+
+    fn transfer(&mut self, operation: Transfer, cx: &mut Context<Self>) {
+        let tab = &self.tabs[self.selected];
+        let Some(split) = &tab.split else {
+            return;
+        };
+        let active = tab.active().browser.clone();
+        let sources = active.read(cx).selected_paths();
+        if sources.is_empty() {
+            active.update(cx, |pane, cx| {
+                pane.status_notice("Select items to transfer".into(), cx)
+            });
+            return;
+        }
+        let destination = if tab.right_active {
+            tab.left.path(cx)
+        } else {
+            split.right.path(cx)
+        };
+        if active.read(cx).is_trash() || destination == xx_desktop::places::trash_files_dir() {
+            active.update(cx, |pane, cx| {
+                pane.status_notice(
+                    "Use Move to Trash or Restore for items in the Trash".into(),
+                    cx,
+                )
+            });
+            return;
+        }
+        crate::operations::enqueue(sources, destination, operation, cx);
+    }
+
+    fn pane_focused(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = &mut self.tabs[self.selected];
+        let right = tab
+            .split
+            .as_ref()
+            .is_some_and(|split| split.right.id() == id);
+        if (right || tab.left.id() == id) && tab.right_active != right {
+            tab.right_active = right;
+            self.sync(window, cx);
+        }
+    }
+
+    fn focus_pane(&self, window: &mut Window, cx: &mut App) {
+        if let Some(du) = self.tabs[self.selected].disk_usage() {
+            gpui::Focusable::focus_handle(du.read(cx), cx).focus(window, cx);
+            return;
+        }
+        self.active()
+            .browser
+            .read(cx)
+            .list_focus()
+            .focus(window, cx);
+    }
+
+    fn sync(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let active = self.active().id();
+        for (ix, tab) in self.tabs.iter().enumerate() {
+            for pane in tab.panes() {
+                pane.browser.update(cx, |browser, cx| {
+                    browser.set_visible(ix == self.selected, cx);
+                    browser.set_pane_context(pane.id() == active, tab.split.is_some(), cx);
+                });
+            }
+        }
+        self.publish(window, cx);
+        cx.notify();
+    }
+
+    fn publish(&self, window: &Window, cx: &mut Context<Self>) {
+        let tab = &self.tabs[self.selected];
+        let active = self.active().id();
+        // A disk usage tab publishes its own `du` line (plan-ncdu.md §9.1).
+        let panes = match tab.disk_usage() {
+            Some(du) => vec![du.entity_id()],
+            None => std::iter::once(active)
+                .chain(tab.panes().map(Pane::id).filter(|id| *id != active))
+                .collect(),
+        };
+        let id = window.window_handle().window_id();
+        crate::visible_panes(id, panes, cx);
+        let bounds = window.window_bounds();
+        let geometry = bounds.get_bounds();
+        let state = WindowState {
+            tabs: self.tabs.iter().map(|tab| tab.save(cx)).collect(),
+            active_tab: self.selected,
+            sidebar_visible: self.sidebar_visible,
+            geometry: Some(Geometry {
+                x: f32::from(geometry.origin.x).round() as i32,
+                y: f32::from(geometry.origin.y).round() as i32,
+                width: f32::from(geometry.size.width).round() as u32,
+                height: f32::from(geometry.size.height).round() as u32,
+                mode: match bounds {
+                    WindowBounds::Windowed(_) => WindowMode::Normal,
+                    WindowBounds::Maximized(_) => WindowMode::Maximized,
+                    WindowBounds::Fullscreen(_) => WindowMode::Fullscreen,
+                },
+            }),
+        };
+        crate::session::update(id, state, cx);
+    }
+
+    fn render_tabs(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("workspace-tabs")
+            .role(Role::TabList)
+            .aria_label("Folder tabs")
+            .track_focus(&self.tabs_focus)
+            .key_context(TABS_CONTEXT)
+            .on_action(cx.listener(|this, _: &TabLeft, window, cx| {
+                this.activate(this.relative_tab(-1), false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &TabRight, window, cx| {
+                this.activate(this.relative_tab(1), false, window, cx);
+            }))
+            .on_action(
+                cx.listener(|this, _: &TabFirst, window, cx| this.activate(0, false, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &TabLast, window, cx| {
+                this.activate(this.tabs.len() - 1, false, window, cx);
+            }))
+            .track_scroll(&self.tabs_scroll)
+            .overflow_x_scroll()
+            .flex()
+            .flex_none()
+            .gap(px(2.))
+            .px(px(8.))
+            .py(px(2.))
+            .bg(p.chrome_fill())
+            .border_b_1()
+            .border_color(p.border)
+            .children(
+                self.tabs
+                    .iter()
+                    .enumerate()
+                    .map(|(ix, tab)| self.render_tab(ix, tab, p, cx)),
+            )
+            // The empty space after the tabs: a double click opens a new tab (B21).
+            .child(
+                div()
+                    .id("tab-bar-space")
+                    .flex_1()
+                    .min_w(px(32.))
+                    .h(px(28.))
+                    .on_click(cx.listener(|this, e: &gpui::ClickEvent, window, cx| {
+                        if e.click_count() == 2 {
+                            this.add_tab(this.active().path(cx), Vec::new(), true, window, cx);
+                        }
+                    })),
+            )
+    }
+
+    fn render_tab(
+        &self,
+        ix: usize,
+        tab: &Tab,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let id = tab.id;
+        let title = tab.title(cx);
+        let description = if let Some(split) = &tab.split {
+            format!(
+                "{} and {}",
+                tab.left.path(cx).display(),
+                split.right.path(cx).display()
+            )
+        } else {
+            tab.left.path(cx).display().to_string()
+        };
+        let selected = ix == self.selected;
+        div()
+            .id(("folder-tab", id))
+            .role(Role::Tab)
+            .aria_label(title.clone())
+            .aria_description(description)
+            .aria_selected(selected)
+            .when(selected, |d| {
+                d.aria_active_descendant()
+                    .bg(p.background)
+                    .text_color(p.text)
+                    // Blackbird marks the active tab with an accent line along its top.
+                    .when(p.dense, |d| {
+                        d.shadow(vec![crate::widgets::top_bar(p.accent)])
+                    })
+            })
+            .when(!selected, |d| {
+                d.text_color(p.text_muted).hover(|s| s.bg(p.muted))
+            })
+            .h(px(28.))
+            .w(px(176.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .pl(px(8.))
+            .pr(px(2.))
+            .rounded(px(if p.dense { 0. } else { 4. }))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, true, window, cx)))
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(move |this, _, window, cx| {
+                    this.close_tab(ix, window, cx);
+                }),
+            )
+            .on_drag(
+                TabDrag {
+                    id,
+                    title: title.clone(),
+                },
+                |drag, _, _, cx| cx.new(|_| drag.clone()),
+            )
+            .on_drop(cx.listener(move |this, drop: &TabDrag, window, cx| {
+                this.drop_tab(drop, id, window, cx)
+            }))
+            .on_drop(cx.listener(move |this, drag: &DragFiles, window, cx| {
+                this.drop_into_tab(id, drag.paths(), false, window, cx);
+            }))
+            .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
+                this.drop_into_tab(id, paths.0.iter().cloned().collect(), true, window, cx);
+            }))
+            .drag_over::<DragFiles>(move |s, _, _, _| s.bg(p.muted))
+            .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(p.muted))
+            .drag_over::<TabDrag>(move |s, _, _, _| s.bg(p.muted))
+            .on_drag_move::<DragFiles>(cx.listener(
+                move |this, e: &gpui::DragMoveEvent<DragFiles>, window, cx| {
+                    this.tab_spring_moved(id, e.bounds, e.event.position, window, cx)
+                },
+            ))
+            .on_drag_move::<ExternalPaths>(cx.listener(
+                move |this, e: &gpui::DragMoveEvent<ExternalPaths>, window, cx| {
+                    this.tab_spring_moved(id, e.bounds, e.event.position, window, cx)
+                },
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .child(title),
+            )
+            .child(tip(
+                "Close tab (Ctrl+W)",
+                icon_button("close-tab", "close", 24., p.text_muted, p)
+                    .aria_label("Close tab")
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.close_tab(ix, window, cx);
+                    })),
+            ))
+    }
+}
+
+#[derive(Clone)]
+struct TabDrag {
+    id: EntityId,
+    title: String,
+}
+
+impl Render for TabDrag {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        div()
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(p.border)
+            .text_color(p.text)
+            .bg(p.surface)
+            .child(self.title.clone())
+    }
+}
+
+fn window_title(folder: &str) -> String {
+    format!("{folder} — xxplorer")
+}
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        // The focused pane's folder, as Dolphin titles its windows.
+        let title = window_title(&self.tabs[self.selected].title(cx));
+        if title != self.window_title {
+            window.set_window_title(&title);
+            self.window_title = title;
+        }
+        let root = div()
+            .id("workspace")
+            .key_context(WORKSPACE_CONTEXT)
+            .on_action(cx.listener(|this, _: &NewTab, window, cx| {
+                this.add_tab(this.active().path(cx), Vec::new(), true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                this.close_tab(this.selected, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NextTab, window, cx| {
+                this.activate(this.relative_tab(1), true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
+                this.activate(this.relative_tab(-1), true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NewWindow, _, cx| {
+                if let Err(err) = crate::open_window(this.active().path(cx), cx) {
+                    tracing::warn!("opening another window: {err}");
+                }
+            }))
+            .on_action(|_: &Quit, _, cx| cx.quit())
+            .on_action(
+                cx.listener(|this, _: &CloseWindow, window, cx| this.close_window(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &OpenPalette, window, cx| this.open_palette(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ShowAbout, window, cx| {
+                this.open_info("About xxplorer", crate::about::about_content, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ShowShortcuts, window, cx| {
+                this.open_info(
+                    "Keyboard shortcuts",
+                    crate::about::shortcuts_content,
+                    window,
+                    cx,
+                )
+            }))
+            .on_action(
+                cx.listener(|this, _: &ToggleSplit, window, cx| this.toggle_split(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &CopyToOtherPane, _, cx| this.transfer(Transfer::Copy, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &MoveToOtherPane, _, cx| this.transfer(Transfer::Move, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &FocusOtherPane, window, cx| this.focus_other(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
+                this.sidebar_visible = !this.sidebar_visible;
+                this.sync(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleFolders, window, cx| {
+                // A hidden sidebar comes back showing the tree; a shown one switches.
+                let mode = if this.sidebar_visible {
+                    crate::sidebar_mode::get(cx).toggled()
+                } else {
+                    xx_core::folder_tree::SidebarMode::Folders
+                };
+                this.sidebar_visible = true;
+                crate::sidebar_mode::set(mode, cx);
+                // The keyboard goes with it: into the tree, or back to the files.
+                this.active()
+                    .browser
+                    .clone()
+                    .update(cx, |pane, cx| match mode {
+                        xx_core::folder_tree::SidebarMode::Folders => {
+                            pane.focus_folder_tree(window, cx)
+                        }
+                        xx_core::folder_tree::SidebarMode::Places => {
+                            window.focus(&pane.list_focus(), cx)
+                        }
+                    });
+                this.sync(window, cx);
+            }))
+            .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
+            .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
+            .on_action(cx.listener(|this, _: &MoveTabLeft, window, cx| {
+                this.move_tab(this.selected, this.selected.saturating_sub(1), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MoveTabRight, window, cx| {
+                this.move_tab(
+                    this.selected,
+                    (this.selected + 1).min(this.tabs.len() - 1),
+                    window,
+                    cx,
+                );
+            }))
+            .size_full()
+            .flex()
+            .bg(p.background)
+            .text_color(p.text)
+            .font_family(p.font)
+            .text_size(px(14.))
+            .line_height(px(20.));
+
+        let active = self.active().browser.clone();
+        let (root, sidebar, toolbar) = active.update(cx, |pane, cx| {
+            (
+                Shell::shell_actions(root, cx),
+                self.sidebar_visible
+                    .then(|| pane.render_sidebar(p, window, cx)),
+                pane.render_header(p, !self.sidebar_visible, window, cx),
+            )
+        });
+        let tab = &self.tabs[self.selected];
+        let browser = match (&tab.disk_usage, &tab.split) {
+            (Some((du, _)), _) => du.clone().into_any_element(),
+            (None, Some(split)) => split.divider.clone().into_any_element(),
+            (None, None) => tab.left.browser.clone().into_any_element(),
+        };
+        let main = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(toolbar)
+            .when(
+                self.tabs.len() > 1
+                    || crate::settings::general(cx).tab_bar == xx_core::config::TabBar::Always,
+                |d| d.child(self.render_tabs(p, cx)),
+            )
+            .child(
+                div()
+                    .id(("browser-tab", tab.id))
+                    .role(Role::TabPanel)
+                    .aria_label(tab.title(cx))
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .child(browser),
+            )
+            .children(crate::operations::view(cx));
+        let dialog = crate::operations::conflict_dialog(window, cx);
+        let doctor = crate::doctor::dialog(window, cx);
+        let properties = active.read(cx).properties_dialog();
+        let format = active.read(cx).format_dialog();
+        let archive = active.read(cx).archive_dialog();
+        let extract = active.read(cx).extract_dialog();
+        let convert = active.read(cx).convert_dialog();
+        crate::csd::decorate(
+            root.children(sidebar)
+                .child(main)
+                .when_some(properties, |root, dialog| {
+                    root.child(crate::shell::properties::overlay(dialog))
+                })
+                .when_some(archive, |root, dialog| {
+                    root.child(crate::shell::properties::overlay(dialog))
+                })
+                .when_some(format, |root, dialog| {
+                    root.child(crate::shell::properties::overlay(dialog))
+                })
+                .when_some(convert, |root, dialog| {
+                    root.child(crate::shell::properties::overlay(dialog))
+                })
+                .when_some(extract, |root, dialog| {
+                    root.child(crate::shell::properties::overlay(dialog))
+                })
+                .when_some(self.settings.as_ref(), |root, (dialog, _)| {
+                    root.child(crate::shell::properties::overlay(dialog.clone()))
+                })
+                .when_some(self.info.as_ref(), |root, (dialog, _)| {
+                    root.child(crate::shell::properties::overlay(dialog.clone()))
+                })
+                .when_some(self.palette.as_ref(), |root, (dialog, _, _)| {
+                    root.child(crate::shell::properties::overlay(dialog.clone()))
+                })
+                .when_some(self.closing.as_ref(), |root, (dialog, _)| {
+                    root.child(crate::shell::properties::overlay(dialog.clone()))
+                })
+                .when_some(doctor, |root, dialog| {
+                    root.child(crate::shell::properties::overlay(dialog))
+                })
+                .when_some(dialog, |root, dialog| {
+                    root.child(
+                        div().absolute().inset_0().child(
+                            gpui::deferred(div().size_full().child(dialog))
+                                .with_priority(mkit::core::overlay::layer::MODAL),
+                        ),
+                    )
+                })
+                .into_any_element(),
+            p.border,
+            window,
+            cx,
+        )
+    }
+}
+
+/// The body of an About or Keyboard shortcuts dialog, rebuilt each frame so it follows the
+/// theme.
+struct InfoBody(fn(&App) -> gpui::AnyElement);
+
+impl gpui::Render for InfoBody {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        (self.0)(cx)
+    }
+}

@@ -1,0 +1,39 @@
+mount	ok	0.03 s
+fuse path	ok	gvfs/nfs:host=192.168.1.99,prefix=%2Fmnt%2Fraid6
+statfs	ok	f_type=0x65735546 bsize=4096
+write+read	ok	read back 11 bytes, equal=true
+pwrite+fsync	skip	XX_PROBE_NO_INPLACE
+fsync new file	ok	fsync 14.67µs
+fsync dir	ok	succeeded
+ftruncate	skip	XX_PROBE_NO_INPLACE
+O_EXCL existing	ok	EEXIST
+chmod 0640	ok	mode now 640
+set mtime (ns)	ok	mtime 1000000000.000000000
+owner	ok	uid 1000 gid 1000 (probe runs as 1000)
+inode across rename	ok	before 5 after 5 relisted 5 stable=true
+RENAME_NOREPLACE onto existing	ok	Os { code: 17, kind: AlreadyExists, message: "File exists" } (target kept: true)
+RENAME_NOREPLACE onto new	ok	succeeded
+RENAME_EXCHANGE	no	Os { code: 22, kind: InvalidInput, message: "Invalid argument" }
+rename replacing	ok	Ok(())
+link onto new	no	Err(Os { code: 1, kind: PermissionDenied, message: "Operation not permitted" })
+link onto existing	ok	Err(Os { code: 17, kind: AlreadyExists, message: "File exists" })
+symlink	err	No such file or directory (os error 2)
+user xattr	no	Os { code: 95, kind: Unsupported, message: "Operation not supported" }
+O_TMPFILE	no	Os { code: 95, kind: Unsupported, message: "Operation not supported" }
+fallocate	err	Operation not supported (os error 95)
+case sensitive	ok	yes
+name with :	ok	created and listed under the same name
+name with \	ok	created and listed under the same name
+name with ?	ok	created and listed under the same name
+trailing dot	ok	created and listed under the same name
+trailing space	ok	created and listed under the same name
+non-UTF-8 name	ok	created and listed under the same name
+255-byte name	ok	created and listed under the same name
+unlink while open	ok	read after unlink: Ok(10); hidden leftovers: [".fuse_hidden0000001300000001"]
+xx-ops copy job	no	Writing staged copy: No such file or directory (os error 2); staging folders left on the share: 1
+xx-ops copy again refuses	no	failed without a conflict: Writing staged copy: No such file or directory (os error 2)
+big write	ok	256 MiB in 0.24 s = 1080 MiB/s
+big read	ok	256 MiB in 0.29 s = 870 MiB/s (may be cached)
+small create	ok	2000 × 4 KiB in 33.58 s = 60 files/s
+small list+stat	ok	2000 entries in 0.172 s
+small delete	ok	29.38 s

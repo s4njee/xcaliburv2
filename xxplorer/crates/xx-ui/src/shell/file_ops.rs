@@ -1,0 +1,485 @@
+//! Clipboard and drag-and-drop entry points shared by all file listings.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+
+use crate::scale::px;
+use gpui::{
+    Context, CursorStyle, ExternalDragPayload, ExternalPaths, FileDragPaths, IntoElement,
+    ParentElement, Render, Stateful, Styled, Window, div, prelude::*,
+};
+use mkit::context_menu::MenuItem;
+use xx_ops::Transfer;
+use xx_sys::clipboard::{self, FileClipboard};
+
+use super::Shell;
+use crate::theme::palette;
+
+#[derive(Clone)]
+pub(crate) struct DragFiles {
+    members: Arc<OnceLock<Vec<(PathBuf, bool)>>>,
+}
+
+impl DragFiles {
+    pub(crate) fn paths(&self) -> Vec<PathBuf> {
+        self.members
+            .get()
+            .into_iter()
+            .flatten()
+            .map(|(path, _)| path.clone())
+            .collect()
+    }
+}
+
+struct DragPreview(String);
+
+impl Render for DragPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        div()
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(p.border)
+            .text_color(p.text)
+            .bg(p.surface)
+            .child(self.0.clone())
+    }
+}
+
+enum ClipboardRequest {
+    Write(FileClipboard, async_channel::Sender<anyhow::Result<()>>),
+    Read(async_channel::Sender<anyhow::Result<FileClipboard>>),
+}
+
+static CLIPBOARD: OnceLock<Option<async_channel::Sender<ClipboardRequest>>> = OnceLock::new();
+
+fn clipboard_worker() -> Option<&'static async_channel::Sender<ClipboardRequest>> {
+    CLIPBOARD
+        .get_or_init(|| {
+            let (tx, rx) = async_channel::unbounded();
+            std::thread::Builder::new()
+                .name("xxplorer-clipboard".into())
+                .spawn(move || {
+                    while let Ok(request) = rx.recv_blocking() {
+                        match request {
+                            ClipboardRequest::Write(selection, reply) => {
+                                let _ = reply.try_send(clipboard::publish(&selection));
+                            }
+                            ClipboardRequest::Read(reply) => {
+                                let _ = reply.try_send(clipboard::read());
+                            }
+                        }
+                    }
+                })
+                .ok()
+                .map(|_| tx)
+        })
+        .as_ref()
+}
+
+/// The cursor for an in-app drag of `paths` over `target` (B18), matching what
+/// [`Shell::drop_files`] does there: Ctrl copies, Shift moves, both link, and no modifier asks
+/// with a menu. Onto one of the dragged folders, or into the folder they are already in, a drop
+/// does nothing: not allowed. Trash takes anything, by moving it there.
+pub(super) fn drop_cursor(
+    paths: &[PathBuf],
+    target: &Path,
+    control: bool,
+    shift: bool,
+) -> CursorStyle {
+    if target == xx_desktop::places::trash_files_dir() {
+        return CursorStyle::Arrow;
+    }
+    if paths
+        .iter()
+        .any(|p| p == target || p.parent() == Some(target) || target.starts_with(p))
+    {
+        return CursorStyle::OperationNotAllowed;
+    }
+    match (control, shift) {
+        (true, true) => CursorStyle::DragLink,
+        (true, false) => CursorStyle::DragCopy,
+        (false, true) => CursorStyle::Arrow,
+        (false, false) => CursorStyle::ContextualMenu,
+    }
+}
+
+impl Shell {
+    pub(super) fn clipboard_copy(
+        &mut self,
+        paths: Vec<PathBuf>,
+        cut: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if paths.is_empty() || (cut && self.is_trash()) {
+            return;
+        }
+        let count = paths.len();
+        let (tx, rx) = async_channel::bounded(1);
+        if !clipboard_worker().is_some_and(|worker| {
+            worker
+                .try_send(ClipboardRequest::Write(FileClipboard { paths, cut }, tx))
+                .is_ok()
+        }) {
+            self.status_notice("File clipboard is unavailable".into(), cx);
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let result = rx.recv().await;
+            let _ = this.update(cx, |this, cx| match result {
+                // A confirmation that clears itself (B17); problems stay until dismissed.
+                Ok(Ok(())) => this.status_confirm(
+                    format!(
+                        "{} {count} {} to clipboard",
+                        if cut { "Cut" } else { "Copied" },
+                        if count == 1 { "item" } else { "items" }
+                    ),
+                    cx,
+                ),
+                Ok(Err(error)) => {
+                    this.status_notice(format!("File clipboard unavailable · {error:#}"), cx)
+                }
+                Err(_) => this.status_notice("File clipboard stopped".into(), cx),
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn clipboard_paste(&mut self, cx: &mut Context<Self>) {
+        if self.is_trash() {
+            return;
+        }
+        let destination = self.location.clone();
+        let (tx, rx) = async_channel::bounded(1);
+        if !clipboard_worker()
+            .is_some_and(|worker| worker.try_send(ClipboardRequest::Read(tx)).is_ok())
+        {
+            self.status_notice("File clipboard is unavailable".into(), cx);
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let result = rx.recv().await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(Ok(selection)) => crate::operations::enqueue(
+                    selection.paths,
+                    destination,
+                    if selection.cut {
+                        Transfer::Move
+                    } else {
+                        Transfer::Copy
+                    },
+                    cx,
+                ),
+                Ok(Err(error)) => this.status_notice(format!("Cannot paste files · {error:#}"), cx),
+                Err(_) => this.status_notice("File clipboard stopped".into(), cx),
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn entry_drag(
+        &self,
+        row: Stateful<gpui::Div>,
+        path: &Path,
+        is_dir: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<gpui::Div> {
+        if !self.attached || self.is_trash() {
+            return row;
+        }
+        let browser = cx.weak_entity();
+        let path = path.to_owned();
+        row.on_drag(
+            DragFiles {
+                members: Arc::new(OnceLock::new()),
+            },
+            move |drag, _, _, cx| {
+                let entries = drag.members.get_or_init(|| {
+                    if let Some(entity) = browser.upgrade() {
+                        let pane = entity.read(cx);
+                        if pane.listing.is_selected(&path) {
+                            return pane
+                                .listing
+                                .selected_entries()
+                                .into_iter()
+                                .map(|e| (e.path.clone(), e.is_dir))
+                                .collect();
+                        }
+                    }
+                    vec![(path.clone(), is_dir)]
+                });
+                let label = if entries.len() == 1 {
+                    path.file_name()
+                        .unwrap_or(path.as_os_str())
+                        .to_string_lossy()
+                        .into_owned()
+                } else {
+                    format!("{} items", entries.len())
+                };
+                cx.new(|_| DragPreview(label))
+            },
+        )
+        .external_drag_payload(|drag: &DragFiles, _, _| {
+            let members = drag.members.get()?;
+            Some(ExternalDragPayload::Files(FileDragPaths::new(
+                members.iter().cloned(),
+            )))
+        })
+    }
+
+    /// Spring-load `path` (B9): holding a drag over it opens it.
+    pub(super) fn spring_target(
+        row: Stateful<gpui::Div>,
+        path: PathBuf,
+        cx: &Context<Self>,
+    ) -> Stateful<gpui::Div> {
+        let external = path.clone();
+        row.on_drag_move::<DragFiles>(cx.listener(
+            move |this, e: &gpui::DragMoveEvent<DragFiles>, window, cx| {
+                this.spring_moved(path.clone(), e.bounds, e.event.position, window, cx)
+            },
+        ))
+        .on_drag_move::<ExternalPaths>(cx.listener(
+            move |this, e: &gpui::DragMoveEvent<ExternalPaths>, window, cx| {
+                this.spring_moved(external.clone(), e.bounds, e.event.position, window, cx)
+            },
+        ))
+    }
+
+    fn spring_moved(
+        &mut self,
+        path: PathBuf,
+        bounds: gpui::Bounds<gpui::Pixels>,
+        pointer: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.attached || path == self.location {
+            return;
+        }
+        let Some(generation) = self.spring.moved(path, bounds, pointer) else {
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(crate::spring::DELAY).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let pointer = window.mouse_position();
+                if let Some(path) = this.spring.fire(generation, pointer)
+                    && cx.has_active_drag()
+                {
+                    this.spring_open(path, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Open a spring-loaded folder, remembering where the drag started so a cancelled drag
+    /// can come back.
+    fn spring_open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.spring_origin.is_none() {
+            crate::spring::start_session(cx);
+            self.spring_origin = Some((self.location.clone(), self.history.depth()));
+            cx.spawn(async move |this, cx| {
+                let dropped = crate::spring::drag_ended(cx).await;
+                let _ = this.update(cx, |this, cx| this.spring_settled(dropped, cx));
+            })
+            .detach();
+        }
+        self.navigate(path, cx);
+    }
+
+    /// The drag that sprang folders open is over. Dropped: stay. Cancelled: go back to where
+    /// it started, as if the spring-opened folders had never been visited.
+    fn spring_settled(&mut self, dropped: bool, cx: &mut Context<Self>) {
+        self.spring.clear();
+        let Some((origin, depth)) = self.spring_origin.take() else {
+            return;
+        };
+        if dropped || origin == self.location {
+            return;
+        }
+        self.history.truncate(depth);
+        self.load(origin, Vec::new(), cx);
+    }
+
+    pub(super) fn folder_drop(
+        row: Stateful<gpui::Div>,
+        path: PathBuf,
+        cx: &Context<Self>,
+    ) -> Stateful<gpui::Div> {
+        let external = path.clone();
+        let muted = palette(cx).muted;
+        row.drag_over::<DragFiles>(move |style, _, _, _| style.bg(muted))
+            .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(muted))
+            .on_drop(cx.listener(move |this, drag: &DragFiles, window, cx| {
+                this.drop_files(drag.paths(), path.clone(), false, window, cx);
+            }))
+            .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
+                this.drop_files(
+                    paths.0.iter().cloned().collect(),
+                    external.clone(),
+                    true,
+                    window,
+                    cx,
+                );
+            }))
+    }
+
+    pub(super) fn add_dragged_places(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if !self.attached || paths.is_empty() {
+            return;
+        }
+        cx.stop_propagation();
+        crate::spring::mark_dropped(cx);
+        self.change_places(
+            move |file| {
+                for path in paths.into_iter().filter(|path| path.is_dir()) {
+                    let title = path
+                        .file_name()
+                        .unwrap_or(path.as_os_str())
+                        .to_string_lossy();
+                    xx_desktop::places::add_to_file(file, &title, &path)?;
+                }
+                Ok(true)
+            },
+            cx,
+        );
+    }
+
+    /// Keep the drag cursor in step with what a drop here would do (B18): called as an
+    /// in-app drag moves and when the modifier keys change during it.
+    pub(super) fn update_drag_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(paths) = self.dragging.clone() else {
+            return;
+        };
+        let target = self
+            .spring
+            .current()
+            .cloned()
+            .unwrap_or_else(|| self.location.clone());
+        let keys = window.modifiers();
+        let cursor = drop_cursor(&paths, &target, keys.control, keys.shift);
+        if cx.active_drag_cursor_style() != Some(cursor) {
+            cx.set_active_drag_cursor_style(cursor, window);
+        }
+    }
+
+    pub(crate) fn drop_files(
+        &mut self,
+        paths: Vec<PathBuf>,
+        destination: PathBuf,
+        external: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if paths.is_empty() || !self.attached {
+            return;
+        }
+        cx.stop_propagation();
+        crate::spring::mark_dropped(cx);
+        if xx_sys::ark_dnd::is_ark_marker(&paths) {
+            self.extract_from_ark(&paths, destination, cx);
+            return;
+        }
+        if destination == xx_desktop::places::trash_files_dir() {
+            self.trash_items(paths, window, cx);
+            return;
+        }
+        let keys = window.modifiers();
+        let operation = match (keys.control, keys.shift) {
+            (true, true) => Some(Transfer::Link),
+            (true, false) => Some(Transfer::Copy),
+            (false, true) => Some(Transfer::Move),
+            (false, false) if external => Some(Transfer::Copy),
+            (false, false) => None,
+        };
+        if let Some(operation) = operation {
+            crate::operations::enqueue(paths, destination, operation, cx);
+            return;
+        }
+        window.focus(&self.list_focus, cx);
+        self.show_menu(
+            vec![
+                MenuItem::new("drop-copy", "Copy here"),
+                MenuItem::new("drop-move", "Move here"),
+                MenuItem::new("drop-link", "Link here"),
+                MenuItem::new("cancel-drop", "Cancel"),
+            ],
+            paths,
+            window.mouse_position(),
+            window,
+            cx,
+        );
+        if let Some(menu) = &mut self.menu {
+            menu.drop_destination = Some(destination);
+        }
+    }
+
+    /// A drag out of Ark dropped on `destination`: ask Ark to extract there, as Dolphin
+    /// does (`xx_sys::ark_dnd`). Ark shows its own progress and overwrite prompts; the
+    /// folder's watcher shows the files as they arrive.
+    fn extract_from_ark(
+        &mut self,
+        paths: &[PathBuf],
+        destination: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(drag) = xx_sys::ark_dnd::from_paths(paths) else {
+            self.status_notice("Couldn't read the drag from Ark".into(), cx);
+            return;
+        };
+        if destination == xx_desktop::places::trash_files_dir() {
+            self.status_notice(
+                "Drop files from Ark into a folder, not the Trash".into(),
+                cx,
+            );
+            return;
+        }
+        if xx_core::shares::read_only_share(&destination) {
+            self.status_notice(xx_core::shares::ReadOnlyShare.to_string(), cx);
+            return;
+        }
+        let task = cx.background_spawn(async move { drag.extract_to(&destination) });
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = task.await {
+                tracing::warn!("extracting a drag from Ark: {error}");
+                let _ = this.update(cx, |this, cx| this.status_notice(error.to_string(), cx));
+            }
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+mod drag_cursor_tests {
+    use super::*;
+
+    #[test]
+    fn the_cursor_says_what_a_drop_would_do() {
+        let paths = [PathBuf::from("/h/src/a.txt"), PathBuf::from("/h/src/docs")];
+        let to = Path::new("/h/dst");
+        assert_eq!(
+            drop_cursor(&paths, to, false, false),
+            CursorStyle::ContextualMenu
+        );
+        assert_eq!(drop_cursor(&paths, to, true, false), CursorStyle::DragCopy);
+        assert_eq!(drop_cursor(&paths, to, false, true), CursorStyle::Arrow);
+        assert_eq!(drop_cursor(&paths, to, true, true), CursorStyle::DragLink);
+        // Into the folder they came from, onto a dragged folder, or inside one: nothing to do.
+        for nowhere in ["/h/src", "/h/src/docs", "/h/src/docs/inner"] {
+            assert_eq!(
+                drop_cursor(&paths, Path::new(nowhere), true, false),
+                CursorStyle::OperationNotAllowed,
+                "{nowhere}"
+            );
+        }
+        assert_eq!(
+            drop_cursor(&paths, &xx_desktop::places::trash_files_dir(), false, false),
+            CursorStyle::Arrow,
+            "Trash takes anything, moving it"
+        );
+    }
+}

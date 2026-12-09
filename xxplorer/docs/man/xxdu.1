@@ -1,0 +1,61 @@
+.TH XXDU 1 "2026-12-02" "xxplorer" "User Commands"
+.SH NAME
+xxdu \- Disk Usage, a treemap of what takes up space
+.SH SYNOPSIS
+.B xxdu
+[\fB\-\-apparent\fR] [\fB\-x\fR|\fB\-\-no\-one\-file\-system\fR] [\fB\-\-exclude\fR \fIGLOB\fR]... [\fIPATH\fR]
+.br
+.B xxdu \-\-import \fIFILE.json\fR
+.br
+.B xxdu \-\-export \fIFILE.json\fR [\fIoptions\fR] [\fIPATH\fR]
+.br
+.B xxdu \-\-summary \fIFILE.json\fR
+.br
+.B xxdu \-\-compare \fIA.json\fR \fIB.json\fR
+.SH DESCRIPTION
+Scans \fIPATH\fR (default: your home folder) and shows it as a treemap beside a list of its
+folders and largest files. It is xxplorer's disk usage view as an app of its own; a second
+launch opens its window in the running app. See \fIdocs/disk-usage.md\fR in the xxplorer
+sources for the keys and settings.
+.SH OPTIONS
+.TP
+.B \-\-apparent
+Measure file lengths instead of the space they take on disk.
+.TP
+.BR \-x ", " \-\-one\-file\-system
+Don't cross into other filesystems (the default).
+.TP
+.B \-\-no\-one\-file\-system
+Cross into other filesystems.
+.TP
+.BI \-\-exclude " GLOB"
+Don't enter matching names (or paths, when \fIGLOB\fR holds a "/"). Repeatable.
+.TP
+.BI \-\-import " FILE.json"
+Open an ncdu export (as written by \fBncdu \-o\fR) in a window, without scanning.
+.TP
+.BI \-\-export " FILE.json"
+Scan without a window and write ncdu's JSON format.
+.TP
+.BI \-\-summary " FILE.json"
+Print an export's totals and largest folders.
+.TP
+.BI \-\-compare " A.json B.json"
+Compare two exports of the same folder; exit 1 if they differ.
+.SH FILES
+.TP
+.I ~/.config/xxplorer/config.toml
+The \fB[diskusage]\fR settings, shared with xxplorer.
+.TP
+.I ~/.cache/xxplorer/du/
+The last scan of each folder.
+.SH ENVIRONMENT
+.TP
+.B XXPLORER_LOG
+Log filter, e.g. \fBxx_ui=info\fR.
+.TP
+.B XXDU_MULTI_INSTANCE
+Set to run a separate instance instead of handing the folder to a running one.
+.SH SEE ALSO
+.BR xxplorer (1),
+.BR ncdu (1)

@@ -1,0 +1,467 @@
+//! The freedesktop Thumbnail Managing Standard cache, shared with Dolphin/KIO and GNOME:
+//! `$XDG_CACHE_HOME/thumbnails/{normal,large,x-large,xx-large}/<md5(uri)>.png`, each PNG
+//! carrying `Thumb::URI` and `Thumb::MTime`; failures go to `fail/<app>-<version>/`.
+
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+use md5::{Digest, Md5};
+
+/// Our failure subdirectory (spec: `fail/<program>-<version>`).
+pub const FAIL_DIR: &str = "xxplorer-1";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Flavor {
+    Normal,
+    Large,
+    XLarge,
+    XXLarge,
+}
+
+impl Flavor {
+    pub const ALL: [Flavor; 4] = [
+        Flavor::Normal,
+        Flavor::Large,
+        Flavor::XLarge,
+        Flavor::XXLarge,
+    ];
+
+    /// Maximum edge in pixels.
+    pub fn size(self) -> u32 {
+        match self {
+            Flavor::Normal => 128,
+            Flavor::Large => 256,
+            Flavor::XLarge => 512,
+            Flavor::XXLarge => 1024,
+        }
+    }
+
+    pub fn dir(self) -> &'static str {
+        match self {
+            Flavor::Normal => "normal",
+            Flavor::Large => "large",
+            Flavor::XLarge => "x-large",
+            Flavor::XXLarge => "xx-large",
+        }
+    }
+
+    /// Smallest flavor whose images are at least `px` on the long edge.
+    pub fn for_pixels(px: f32) -> Self {
+        Flavor::ALL
+            .into_iter()
+            .find(|f| f.size() as f32 >= px)
+            .unwrap_or(Flavor::XXLarge)
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Flavor::ALL.into_iter().find(|f| f.dir() == s)
+    }
+}
+
+/// `$XDG_CACHE_HOME/thumbnails`.
+pub fn cache_root() -> PathBuf {
+    xx_desktop::xdg::cache_home().join("thumbnails")
+}
+
+/// The file's URI as the spec (and GLib/KIO) write it: `file://` plus the absolute path with
+/// every byte percent-encoded except unreserved characters and `!$&'()*+,;=:@/`.
+pub fn file_uri(path: &Path) -> String {
+    let mut out = String::from("file://");
+    for &b in path.as_os_str().as_bytes() {
+        let keep = b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@/".contains(&b);
+        if keep {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+pub fn hash_name(uri: &str) -> String {
+    let digest = Md5::digest(uri.as_bytes());
+    let mut name = String::with_capacity(36);
+    for b in digest {
+        name.push_str(&format!("{b:02x}"));
+    }
+    name.push_str(".png");
+    name
+}
+
+/// Quick Look's zoomable renders (up to [`FULL_SIZE`] px). Not a spec flavor, so they live in
+/// xxplorer's own cache rather than the shared thumbnail directories.
+pub const FULL_SIZE: u32 = 4096;
+
+pub fn full_root() -> PathBuf {
+    xx_desktop::xdg::cache_home().join("xxplorer/full")
+}
+
+/// A current full-size render of `src` in `full_root`, if any.
+pub fn lookup_full(full_root: &Path, src: &Source) -> Option<PathBuf> {
+    let p = full_root.join(hash_name(&src.uri));
+    (p.is_file() && matches(&p, src)).then_some(p)
+}
+
+pub fn store_full(
+    full_root: &Path,
+    src: &Source,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> io::Result<PathBuf> {
+    write_png(
+        &full_root.join(hash_name(&src.uri)),
+        src,
+        None,
+        width,
+        height,
+        rgba,
+        &[],
+    )
+}
+
+pub fn thumb_path(root: &Path, flavor: Flavor, uri: &str) -> PathBuf {
+    root.join(flavor.dir()).join(hash_name(uri))
+}
+
+pub fn fail_path(root: &Path, uri: &str) -> PathBuf {
+    root.join("fail").join(FAIL_DIR).join(hash_name(uri))
+}
+
+/// What a thumbnail must match to be current.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Source {
+    pub path: PathBuf,
+    pub uri: String,
+    /// Modification time in whole seconds (`Thumb::MTime`).
+    pub mtime: i64,
+    pub size: u64,
+}
+
+impl Source {
+    pub fn of(path: &Path) -> io::Result<Self> {
+        let meta = fs::metadata(path)?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            uri: file_uri(path),
+            mtime: meta.mtime(),
+            size: meta.len(),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Lookup {
+    /// A current thumbnail, possibly from a larger flavor than asked for.
+    Fresh(PathBuf),
+    /// We (this version) failed on this exact file before; don't retry.
+    Failed,
+    Missing,
+}
+
+/// tEXt chunks of a PNG (bounded: thumbnails are small, metadata comes before pixel data).
+pub fn text_chunks(path: &Path) -> io::Result<HashMap<String, String>> {
+    let mut head = Vec::with_capacity(4096);
+    File::open(path)?.take(256 * 1024).read_to_end(&mut head)?;
+    let mut out = HashMap::new();
+    if !head.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Ok(out);
+    }
+    let mut i = 8;
+    while i + 8 <= head.len() {
+        let len = u32::from_be_bytes(head[i..i + 4].try_into().unwrap()) as usize;
+        let kind = &head[i + 4..i + 8];
+        let Some(data) = head.get(i + 8..i + 8 + len) else {
+            break;
+        };
+        if kind == b"tEXt"
+            && let Some(nul) = data.iter().position(|&b| b == 0)
+        {
+            // tEXt is Latin-1; URIs are ASCII after escaping.
+            let key: String = data[..nul].iter().map(|&b| b as char).collect();
+            let value: String = data[nul + 1..].iter().map(|&b| b as char).collect();
+            out.insert(key, value);
+        }
+        if kind == b"IDAT" || kind == b"IEND" {
+            break;
+        }
+        i += 12 + len;
+    }
+    Ok(out)
+}
+
+fn matches(path: &Path, src: &Source) -> bool {
+    let Ok(text) = text_chunks(path) else {
+        return false;
+    };
+    // KIO (Dolphin) omits the spec's mandatory Thumb::URI; the file name is already
+    // md5(uri), so a missing key is accepted and only a different URI is rejected.
+    text.get("Thumb::URI").is_none_or(|uri| *uri == src.uri)
+        && text
+            .get("Thumb::MTime")
+            .and_then(|m| m.trim().parse::<i64>().ok())
+            == Some(src.mtime)
+        && text
+            .get("Thumb::Size")
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .is_none_or(|s| s == src.size)
+}
+
+/// Find a current thumbnail of at least `flavor`'s size (larger ones scale down fine).
+pub fn lookup(root: &Path, flavor: Flavor, src: &Source) -> Lookup {
+    for f in Flavor::ALL.into_iter().filter(|f| *f >= flavor) {
+        let p = thumb_path(root, f, &src.uri);
+        if p.is_file() && matches(&p, src) {
+            return Lookup::Fresh(p);
+        }
+    }
+    let fail = fail_path(root, &src.uri);
+    if fail.is_file() && matches(&fail, src) {
+        return Lookup::Failed;
+    }
+    Lookup::Missing
+}
+
+fn ensure_dir(dir: &Path) -> io::Result<()> {
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(dir)
+}
+
+/// Write an RGBA thumbnail atomically (private temp file, then rename), mode 0600 as the spec
+/// asks, with the metadata other readers validate.
+#[allow(clippy::too_many_arguments)]
+pub fn store(
+    root: &Path,
+    flavor: Flavor,
+    src: &Source,
+    mime: Option<&str>,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    extra: &[(&str, String)],
+) -> io::Result<PathBuf> {
+    write_png(
+        &thumb_path(root, flavor, &src.uri),
+        src,
+        mime,
+        width,
+        height,
+        rgba,
+        extra,
+    )
+}
+
+/// Record that this file couldn't be thumbnailed (a 1×1 transparent PNG with metadata).
+pub fn store_failure(root: &Path, src: &Source) -> io::Result<PathBuf> {
+    write_png(
+        &fail_path(root, &src.uri),
+        src,
+        None,
+        1,
+        1,
+        &[0, 0, 0, 0],
+        &[],
+    )
+}
+
+/// The original image's size, when the generator knew it (spec: `Thumb::Image::Width/Height`).
+pub fn image_dimensions(thumb: &Path) -> Option<(u32, u32)> {
+    let text = text_chunks(thumb).ok()?;
+    Some((
+        text.get("Thumb::Image::Width")?.parse().ok()?,
+        text.get("Thumb::Image::Height")?.parse().ok()?,
+    ))
+}
+
+fn write_png(
+    target: &Path,
+    src: &Source,
+    mime: Option<&str>,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    extra: &[(&str, String)],
+) -> io::Result<PathBuf> {
+    let dir = target.parent().expect("cache paths have a parent");
+    ensure_dir(dir)?;
+    let mut tmp = tempfile::Builder::new()
+        .prefix(".xxplorer-")
+        .suffix(".png")
+        .permissions(fs::Permissions::from_mode(0o600))
+        .tempfile_in(dir)?;
+    {
+        let mut enc = png::Encoder::new(tmp.as_file_mut(), width, height);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let text = |e: &mut png::Encoder<_>, k: &str, v: &str| {
+            e.add_text_chunk(k.to_string(), v.to_string())
+                .map_err(io::Error::other)
+        };
+        text(&mut enc, "Thumb::URI", &src.uri)?;
+        text(&mut enc, "Thumb::MTime", &src.mtime.to_string())?;
+        text(&mut enc, "Thumb::Size", &src.size.to_string())?;
+        if let Some(m) = mime {
+            text(&mut enc, "Thumb::Mimetype", m)?;
+        }
+        text(&mut enc, "Software", "xxplorer")?;
+        for (k, v) in extra {
+            text(&mut enc, k, v)?;
+        }
+        let mut w = enc.write_header().map_err(io::Error::other)?;
+        w.write_image_data(rgba).map_err(io::Error::other)?;
+        w.finish().map_err(io::Error::other)?;
+    }
+    tmp.as_file_mut().flush()?;
+    tmp.persist(target).map_err(|e| e.error)?;
+    Ok(target.to_path_buf())
+}
+
+/// Don't thumbnail the thumbnail cache itself (spec), nor partial transfer stages.
+pub fn should_skip(path: &Path, root: &Path) -> bool {
+    path.starts_with(root)
+        || path
+            .file_name()
+            .is_some_and(|n| n.as_bytes().starts_with(b".xxpart-"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn uris_escape_like_glib_and_kio() {
+        assert_eq!(
+            file_uri(Path::new("/home/u/a b.png")),
+            "file:///home/u/a%20b.png"
+        );
+        assert_eq!(
+            file_uri(Path::new("/x/[1]#?%|é.jpg")),
+            "file:///x/%5B1%5D%23%3F%25%7C%C3%A9.jpg"
+        );
+        assert_eq!(
+            file_uri(Path::new("/x/!$&'()*+,;=:@~-_.jpg")),
+            "file:///x/!$&'()*+,;=:@~-_.jpg"
+        );
+        let raw = Path::new(OsStr::from_bytes(b"/x/\xff"));
+        assert_eq!(file_uri(raw), "file:///x/%FF");
+        // The spec's own example.
+        assert_eq!(
+            hash_name("file:///home/jens/photos/me.png"),
+            "c6ee772d9e49320e97ec29a7eb5b1697.png"
+        );
+    }
+
+    #[test]
+    fn store_lookup_invalidation_and_failures() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("thumbnails");
+        let file = d.path().join("pic.png");
+        fs::write(&file, b"x").unwrap();
+        let src = Source::of(&file).unwrap();
+        assert_eq!(lookup(&root, Flavor::Normal, &src), Lookup::Missing);
+
+        let p = store(
+            &root,
+            Flavor::Large,
+            &src,
+            Some("image/png"),
+            2,
+            1,
+            &[255; 8],
+            &[
+                ("Thumb::Image::Width", "4000".into()),
+                ("Thumb::Image::Height", "2000".into()),
+            ],
+        )
+        .unwrap();
+        assert_eq!(image_dimensions(&p), Some((4000, 2000)));
+        assert_eq!(p.parent().unwrap(), root.join("large"));
+        assert_eq!(fs::metadata(&p).unwrap().mode() & 0o777, 0o600);
+        assert_eq!(
+            fs::metadata(root.join("large")).unwrap().mode() & 0o777,
+            0o700
+        );
+        // A larger flavor satisfies a smaller request, not the other way round.
+        assert_eq!(
+            lookup(&root, Flavor::Normal, &src),
+            Lookup::Fresh(p.clone())
+        );
+        assert_eq!(lookup(&root, Flavor::XLarge, &src), Lookup::Missing);
+        let text = text_chunks(&p).unwrap();
+        assert_eq!(text["Thumb::URI"], src.uri);
+        assert_eq!(text["Thumb::Mimetype"], "image/png");
+
+        // A changed file makes the thumbnail stale.
+        let newer = Source {
+            mtime: src.mtime + 5,
+            ..src.clone()
+        };
+        assert_eq!(lookup(&root, Flavor::Normal, &newer), Lookup::Missing);
+
+        store_failure(&root, &newer).unwrap();
+        assert_eq!(lookup(&root, Flavor::XLarge, &newer), Lookup::Failed);
+        assert!(fail_path(&root, &src.uri).starts_with(root.join("fail").join(FAIL_DIR)));
+        // The decoded PNG is a valid image.
+        let img = image::open(&p).unwrap();
+        assert_eq!((img.width(), img.height()), (2, 1));
+    }
+
+    #[test]
+    fn kio_thumbnails_without_uri_are_accepted() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("thumbnails");
+        let file = d.path().join("k.png");
+        fs::write(&file, b"x").unwrap();
+        let src = Source::of(&file).unwrap();
+        // What Dolphin writes: MTime, Size and Mimetype, no URI.
+        let p = thumb_path(&root, Flavor::Normal, &src.uri);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        let mut bytes = Vec::new();
+        {
+            let mut e = png::Encoder::new(&mut bytes, 1, 1);
+            e.set_color(png::ColorType::Rgba);
+            e.add_text_chunk("Thumb::MTime".into(), src.mtime.to_string())
+                .unwrap();
+            e.add_text_chunk("Thumb::Size".into(), src.size.to_string())
+                .unwrap();
+            let mut w = e.write_header().unwrap();
+            w.write_image_data(&[0, 0, 0, 255]).unwrap();
+        }
+        fs::write(&p, &bytes).unwrap();
+        assert_eq!(
+            lookup(&root, Flavor::Normal, &src),
+            Lookup::Fresh(p.clone())
+        );
+        // A thumbnail naming another file is still refused.
+        let other = Source {
+            uri: "file:///elsewhere".into(),
+            ..src.clone()
+        };
+        let q = thumb_path(&root, Flavor::Normal, &other.uri);
+        store(&root, Flavor::Normal, &src, None, 1, 1, &[0; 4], &[]).unwrap();
+        fs::copy(thumb_path(&root, Flavor::Normal, &src.uri), &q).unwrap();
+        assert_eq!(lookup(&root, Flavor::Normal, &other), Lookup::Missing);
+    }
+
+    #[test]
+    fn flavors() {
+        assert_eq!(Flavor::for_pixels(64.), Flavor::Normal);
+        assert_eq!(Flavor::for_pixels(200.), Flavor::Large);
+        assert_eq!(Flavor::for_pixels(2000.), Flavor::XXLarge);
+        assert!(should_skip(
+            Path::new("/c/thumbnails/normal/x.png"),
+            Path::new("/c/thumbnails")
+        ));
+        assert!(should_skip(
+            Path::new("/d/.xxpart-job-1"),
+            Path::new("/c/thumbnails")
+        ));
+    }
+}

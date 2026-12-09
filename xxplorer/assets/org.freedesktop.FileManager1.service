@@ -1,0 +1,5 @@
+# Installed only when xxplorer is chosen as the default file manager (scripts/install-local.sh
+# --default). It competes with Dolphin's activation file of the same name.
+[D-BUS Service]
+Name=org.freedesktop.FileManager1
+Exec=@BINDIR@/xxplorer --service --claim-file-manager1

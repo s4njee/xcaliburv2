@@ -1,0 +1,691 @@
+//! What the disk usage view does to items (plan-ncdu.md §8): the context menu, and trash,
+//! delete, undo, rescan and skip. Nothing is trashed or deleted until a fresh `lstat` agrees
+//! with the scan (`xx_du::verify`); trash goes through `xx-ops`' undo history, so Ctrl+Z puts
+//! it back; the tree loses only the items that really went.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use crate::scale::px;
+use gpui::{
+    AppContext, Context, Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Point,
+    Styled, Window, div, prelude::FluentBuilder,
+};
+use mkit::button::{Button, Variant};
+use mkit::context_menu::{CheckedChanged, ContextMenu, ItemSelected, MenuItem, OpenChanged};
+use mkit::dialog::Dialog;
+use xx_core::format_size;
+use xx_du::{NodeId, SizeMode, Tree};
+
+use super::{DiskUsageEvent, DiskUsageView};
+
+impl DiskUsageView {
+    /// The context menu for `paths` (a tile or a row) at `position`.
+    pub(super) fn open_menu(
+        &mut self,
+        paths: Vec<PathBuf>,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(first) = paths.first().cloned() else {
+            return;
+        };
+        let is_dir = first.is_dir();
+        let mut items = vec![MenuItem::new("open", "Open").icon("icons/file.svg")];
+        if let Some(desktop) = cx.try_global::<crate::Desktop>().cloned() {
+            let mime = desktop.mime.guess(&first, is_dir);
+            let mut seen = HashSet::new();
+            let apps: Vec<MenuItem> = desktop
+                .apps
+                .apps_for(&desktop.mime, &mime)
+                .into_iter()
+                .filter(|a| seen.insert(a.name.clone()))
+                .take(12)
+                .map(|a| {
+                    let item = MenuItem::new(format!("with:{}", a.id), a.name.clone());
+                    match crate::app_icon(a, 16., cx) {
+                        Some(path) => item.image(path),
+                        None => item,
+                    }
+                })
+                .collect();
+            if !apps.is_empty() {
+                items.push(
+                    MenuItem::new("open-with", "Open with")
+                        .icon("icons/grid.svg")
+                        .submenu(apps),
+                );
+            }
+        }
+        items.extend([
+            MenuItem::new(
+                "reveal",
+                if self.standalone {
+                    "Show in file manager"
+                } else {
+                    "Show in xxplorer"
+                },
+            )
+            .icon("icons/folder.svg"),
+            MenuItem::new("terminal", "Open in terminal").icon("icons/terminal.svg"),
+            MenuItem::new("copy-path", "Copy path").icon("icons/link.svg"),
+            MenuItem::new("properties", "Properties"),
+            MenuItem::separator(),
+            MenuItem::new(
+                "rescan",
+                if is_dir {
+                    "Rescan this folder"
+                } else {
+                    "Rescan its folder"
+                },
+            ),
+            MenuItem::new("exclude", "Skip in this session's scans"),
+            MenuItem::separator(),
+        ]);
+        // A Clean up row whose project has a clean command installed.
+        if let Some(command) = self
+            .cleanup_row(&first)
+            .filter(|c| c.folders == paths)
+            .and_then(|c| c.command.as_ref())
+        {
+            items.push(
+                MenuItem::new("clean-command", format!("Run “{}”…", command.label))
+                    .icon("icons/terminal.svg"),
+            );
+        }
+        items.extend([
+            MenuItem::new("trash", "Move to Trash")
+                .icon("icons/trash.svg")
+                .shortcut("Delete"),
+            MenuItem::new("delete", "Delete permanently…").shortcut("Shift+Delete"),
+        ]);
+        let menu = cx.new(|_| {
+            ContextMenu::controlled(items, true)
+                .min_width(240.)
+                .anchor_at(position)
+                .return_focus_to(&self.focus)
+        });
+        let picked = cx.subscribe_in(&menu, window, |v, _, ev: &ItemSelected, window, cx| {
+            v.menu_picked(&ev.0, window, cx);
+        });
+        let checked = cx.subscribe_in(&menu, window, |v, _, ev: &CheckedChanged, window, cx| {
+            v.menu_picked(&ev.0, window, cx);
+        });
+        let closed = cx.subscribe_in(&menu, window, |v, _, ev: &OpenChanged, window, cx| {
+            if !ev.0 {
+                v.close_menu(window, cx);
+            }
+        });
+        let for_focus = menu.clone();
+        window.on_next_frame(move |window, _| {
+            window.on_next_frame(move |window, cx| {
+                let handle = for_focus.focus_handle(cx);
+                window.focus(&handle, cx);
+            });
+        });
+        self.menu = Some((menu, paths, [picked, checked, closed]));
+        self.hover = None;
+        cx.notify();
+    }
+
+    fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn menu_picked(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = self
+            .menu
+            .as_ref()
+            .map(|(_, p, _)| p.clone())
+            .unwrap_or_default();
+        self.close_menu(window, cx);
+        let Some(first) = paths.first().cloned() else {
+            return;
+        };
+        match id {
+            "open" => {
+                if first.is_dir() {
+                    self.zoom_in(first, cx);
+                } else {
+                    crate::shell::open_file(&first, cx);
+                }
+            }
+            "reveal" => cx.emit(DiskUsageEvent::Reveal(first)),
+            "properties" => cx.emit(DiskUsageEvent::Properties(first)),
+            "terminal" => {
+                let dir = if first.is_dir() {
+                    first
+                } else {
+                    first.parent().map_or(first.clone(), Path::to_path_buf)
+                };
+                cx.background_spawn(async move {
+                    let token = xx_sys::activation::request_token("terminal");
+                    if let Err(e) = xx_desktop::launch::open_terminal(&dir, token) {
+                        tracing::warn!("opening a terminal: {e}");
+                    }
+                })
+                .detach();
+            }
+            "copy-path" => {
+                let text = paths
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                self.notice("Copied the path".into(), cx);
+            }
+            "rescan" => {
+                let dir = if first.is_dir() {
+                    first
+                } else {
+                    first.parent().map_or(first.clone(), Path::to_path_buf)
+                };
+                self.rescan_folder(dir, cx);
+            }
+            "exclude" => self.exclude(paths, cx),
+            "trash" => self.trash(paths, cx),
+            "delete" => self.confirm_delete(paths, window, cx),
+            "clean-command" => self.confirm_command(paths, window, cx),
+            other => {
+                if let Some(app) = other.strip_prefix("with:")
+                    && let Some(entry) = cx
+                        .try_global::<crate::Desktop>()
+                        .and_then(|d| d.apps.get(app).cloned())
+                {
+                    let cwd = first.parent().map(Path::to_path_buf);
+                    cx.background_spawn(async move {
+                        let token = xx_sys::activation::request_token(&entry.id);
+                        let opts = xx_desktop::launch::Launch {
+                            cwd,
+                            activation_token: token,
+                            app_id: entry.id.clone(),
+                        };
+                        if let Err(e) = xx_desktop::launch::launch(&entry, &paths, &opts) {
+                            tracing::warn!("launching {}: {e}", entry.id);
+                        }
+                    })
+                    .detach();
+                }
+            }
+        }
+    }
+
+    pub(super) fn notice(&mut self, text: String, cx: &mut Context<Self>) {
+        self.notice = Some(text);
+        cx.notify();
+    }
+
+    /// Each path's node, after checking it still is what the scan saw. On the first that
+    /// isn't, says why and offers its folder for a rescan (§8).
+    fn checked(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) -> Option<Vec<NodeId>> {
+        let Some(tree) = self.tree.clone() else {
+            self.notice("Wait for the scan to finish first".into(), cx);
+            return None;
+        };
+        let mut ids = Vec::new();
+        for p in paths {
+            let found = tree.find(p);
+            let problem = match found {
+                None => Some("isn't in the scan".to_owned()),
+                Some(id) => xx_du::verify::check(&tree, id).err().map(|e| e.to_string()),
+            };
+            if let Some(why) = problem {
+                let name = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                self.stale = p.parent().map(Path::to_path_buf);
+                self.notice(
+                    format!("Nothing was changed: “{name}” {why}. Rescan its folder first."),
+                    cx,
+                );
+                return None;
+            }
+            ids.extend(found);
+        }
+        Some(ids)
+    }
+
+    /// Move `paths` to the Trash through `xx-ops` (undoable with Ctrl+Z), then drop from the
+    /// tree what really went.
+    pub(super) fn trash(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if paths.is_empty() || self.checked(&paths, cx).is_none() {
+            return;
+        }
+        let cleanup = self.cleanup_row(&paths[0]).is_some();
+        let task = cx.background_spawn({
+            let paths = paths.clone();
+            async move {
+                let trash = xx_ops::Trash::new(&xx_desktop::xdg::data_home());
+                let history = xx_ops::UndoHistory::new(crate::operations::job_directory());
+                history.trash(&trash, &paths)
+            }
+        });
+        self.notice("Moving to the Trash…".into(), cx);
+        cx.spawn(async move |this, cx| {
+            let (_, errors) = task.await;
+            let _ = this.update(cx, |v, cx| {
+                let (gone, bytes) = v.remove_gone(&paths);
+                v.last_trashed = gone.clone();
+                let mut text = format!(
+                    "Moved {} to the Trash ({}) · Ctrl+Z puts {} back",
+                    count(gone.len()),
+                    format_size(bytes),
+                    if gone.len() == 1 { "it" } else { "them" }
+                );
+                if cleanup && !gone.is_empty() {
+                    text.push_str(" · the space comes back when the Trash is emptied");
+                }
+                if let Some(e) = errors.first() {
+                    text.push_str(&format!(" · {} failed: {e:#}", errors.len()));
+                }
+                v.notice(text, cx);
+                v.tree_changed(cx);
+                crate::shell::trash_changed(cx);
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn confirm_delete(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ids) = self.checked(&paths, cx) else {
+            return;
+        };
+        let tree = self.tree.clone().expect("checked() needs the tree");
+        let bytes: u64 = ids
+            .iter()
+            .map(|&id| tree.size(id, SizeMode::Allocated))
+            .sum();
+        let items: u64 = ids.iter().map(|&id| tree.items(id) + 1).sum();
+        let title = format!("Delete {} permanently?", count(paths.len()));
+        let text = format!(
+            "{} in {} will be gone for good: this can't be undone.",
+            format_size(bytes),
+            if items == 1 {
+                "1 item".to_owned()
+            } else {
+                format!("{items} items")
+            }
+        );
+        self.confirm(title, text, "Delete".into(), window, cx, move |v, cx| {
+            v.delete(paths.clone(), cx)
+        });
+    }
+
+    /// Ask before running a Clean up row's clean command: like a permanent delete, it can't
+    /// be undone.
+    fn confirm_command(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(command) = self.cleanup_row(&paths[0]).and_then(|c| c.command.clone()) else {
+            return;
+        };
+        let Some(ids) = self.checked(&paths, cx) else {
+            return;
+        };
+        let tree = self.tree.clone().expect("checked() needs the tree");
+        let bytes: u64 = ids
+            .iter()
+            .map(|&id| tree.size(id, SizeMode::Allocated))
+            .sum();
+        let title = format!("Run “{}”?", command.label);
+        let text = format!(
+            "It deletes what’s in {} ({}) for good: this can't be undone. \
+             Move to Trash keeps it until the Trash is emptied.",
+            crate::shell::tilde(&paths[0]),
+            format_size(bytes),
+        );
+        self.confirm(
+            title,
+            text,
+            format!("Run {}", command.label),
+            window,
+            cx,
+            move |v, cx| v.run_command(paths.clone(), cx),
+        );
+    }
+
+    /// A dialog with `text`, Cancel and a destructive `action` button that calls `on_yes`.
+    fn confirm(
+        &mut self,
+        title: String,
+        text: String,
+        action: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        on_yes: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) {
+        let on_yes = std::rc::Rc::new(on_yes);
+        let this = cx.weak_entity();
+        let dialog = cx.new(move |cx| {
+            let mut d = Dialog::with_content(title, move || {
+                let (yes, no) = (this.clone(), this.clone());
+                let on_yes = on_yes.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(16.))
+                    .w(px(420.))
+                    .child(text.clone())
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(8.))
+                            .child(
+                                Button::new("Cancel")
+                                    .id(0)
+                                    .variant(Variant::Outline)
+                                    .on_activate(move |_, cx| {
+                                        let _ = no.update(cx, |v, cx| {
+                                            v.confirm = None;
+                                            cx.notify();
+                                        });
+                                    }),
+                            )
+                            .child(
+                                Button::new(action.clone())
+                                    .id(1)
+                                    .variant(Variant::Destructive)
+                                    .on_activate(move |_, cx| {
+                                        let on_yes = on_yes.clone();
+                                        let _ = yes.update(cx, |v, cx| {
+                                            v.confirm = None;
+                                            on_yes(v, cx);
+                                        });
+                                    }),
+                            ),
+                    )
+            });
+            d.set_open(true, cx);
+            d
+        });
+        let closed = cx.subscribe_in(
+            &dialog,
+            window,
+            |v, _, ev: &mkit::dialog::OpenChanged, _, cx| {
+                if !ev.0 {
+                    v.confirm = None;
+                    cx.notify();
+                }
+            },
+        );
+        self.confirm = Some((dialog, closed));
+        cx.notify();
+    }
+
+    /// Run a Clean up row's clean command, then rescan the folder above it to show what went.
+    fn run_command(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let Some(command) = self.cleanup_row(&paths[0]).and_then(|c| c.command.clone()) else {
+            return;
+        };
+        // Checked again: time passed while the dialog was open.
+        if self.checked(&paths, cx).is_none() {
+            return;
+        }
+        let Some(dir) = paths[0].parent().map(Path::to_path_buf) else {
+            return;
+        };
+        self.notice(format!("Running {}…", command.label), cx);
+        let label = command.label;
+        let task = cx.background_spawn(async move { command.run() });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |v, cx| match result {
+                Ok(()) => v.rescan_folder_then(dir, Some(format!("Ran {label}")), true, cx),
+                Err(e) => {
+                    v.notice(format!("{label} failed: {e}"), cx);
+                    // It may have deleted part of it.
+                    v.rescan_folder_then(dir, None, false, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn delete(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        // Checked again: time passed while the dialog was open.
+        if self.checked(&paths, cx).is_none() {
+            return;
+        }
+        let task = cx.background_spawn({
+            let paths = paths.clone();
+            async move {
+                let mut errors = Vec::new();
+                for p in &paths {
+                    if let Err(e) = xx_ops::ErasePlan::prepare(p).and_then(|plan| plan.run()) {
+                        errors.push(e);
+                    }
+                }
+                errors
+            }
+        });
+        self.notice("Deleting…".into(), cx);
+        cx.spawn(async move |this, cx| {
+            let errors = task.await;
+            let _ = this.update(cx, |v, cx| {
+                let (gone, bytes) = v.remove_gone(&paths);
+                let mut text = format!("Deleted {} ({})", count(gone.len()), format_size(bytes));
+                if let Some(e) = errors.first() {
+                    text.push_str(&format!(" · {} failed: {e:#}", errors.len()));
+                }
+                v.notice(text, cx);
+                v.tree_changed(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Ctrl+Z: undo the last file operation (here, a trash), then rescan where it came back.
+    pub(super) fn undo(&mut self, cx: &mut Context<Self>) {
+        let task = cx.background_spawn(async move {
+            let history = xx_ops::UndoHistory::new(crate::operations::job_directory());
+            let trash = xx_ops::Trash::new(&xx_desktop::xdg::data_home());
+            history.undo(&trash)
+        });
+        let folders: Vec<PathBuf> = std::mem::take(&mut self.last_trashed)
+            .iter()
+            .filter_map(|p| p.parent().map(Path::to_path_buf))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |v, cx| {
+                v.notice(crate::shell::undo_notice(&result), cx);
+                crate::shell::trash_changed(cx);
+                for f in folders {
+                    v.rescan_folder(f, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Scan `dir` again and put the result in place of its old contents (§3.4).
+    pub(super) fn rescan_folder(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        self.rescan_folder_then(dir, Some("Rescanned".into()), false, cx);
+    }
+
+    /// [`rescan_folder`](Self::rescan_folder), then say `done` (`None`: leave the notice as it
+    /// is), with how much space `dir` lost if `show_freed`.
+    pub(super) fn rescan_folder_then(
+        &mut self,
+        dir: PathBuf,
+        done: Option<String>,
+        show_freed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tree) = self.tree.clone() else {
+            return;
+        };
+        let Some(id) = tree.find(&dir).filter(|&id| tree.is_dir(id)) else {
+            // Gone, or never scanned: the whole tree is the only honest answer.
+            self.rescan(cx);
+            return;
+        };
+        let opts = self.scan_options(cx);
+        let before = tree.size(id, SizeMode::Allocated);
+        if done.is_some() {
+            self.notice(format!("Rescanning {}…", dir.display()), cx);
+        }
+        let task = cx.background_spawn(async move {
+            let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            xx_du::scan_path(&dir, &opts, &cancel, |_, _| {})
+        });
+        cx.spawn(async move |this, cx| {
+            let sub = task.await;
+            let _ = this.update(cx, |v, cx| {
+                if let Some(tree) = v.tree.as_mut() {
+                    Arc::make_mut(tree).graft(id, &sub);
+                }
+                v.stale = None;
+                if let Some(done) = done {
+                    let after = sub.size(xx_du::ROOT, SizeMode::Allocated);
+                    let text = match before.checked_sub(after).filter(|&b| b > 0) {
+                        Some(freed) if show_freed => {
+                            format!("{done} · freed {}", format_size(freed))
+                        }
+                        _ => done,
+                    };
+                    v.notice(text, cx);
+                }
+                v.tree_changed(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Skip `paths` in this session's scans (a path glob each), and take them out of the map
+    /// now.
+    fn exclude(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.as_mut() else {
+            return;
+        };
+        let t = Arc::make_mut(tree);
+        for p in &paths {
+            self.session_excludes.push(glob_escape(p));
+            if let Some(id) = t.find(p) {
+                t.remove(id);
+            }
+        }
+        self.notice(
+            format!("Skipping {} until xxplorer restarts", count(paths.len())),
+            cx,
+        );
+        self.tree_changed(cx);
+    }
+
+    /// Take out of the tree every path that's really gone; their count and size.
+    fn remove_gone(&mut self, paths: &[PathBuf]) -> (Vec<PathBuf>, u64) {
+        let Some(tree) = self.tree.as_mut() else {
+            return (Vec::new(), 0);
+        };
+        let gone: Vec<PathBuf> = paths
+            .iter()
+            .filter(|p| std::fs::symlink_metadata(p).is_err())
+            .cloned()
+            .collect();
+        let t: &mut Tree = Arc::make_mut(tree);
+        let mut bytes = 0;
+        for p in &gone {
+            if let Some(id) = t.find(p) {
+                bytes += t.size(id, SizeMode::Allocated);
+                t.remove(id);
+            }
+        }
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|s| gone.iter().any(|g| s.starts_with(g)))
+        {
+            self.selected = None;
+        }
+        (gone, bytes)
+    }
+
+    /// The tree changed under the view: totals, free space, the map and `Locations`.
+    pub(super) fn tree_changed(&mut self, cx: &mut Context<Self>) {
+        if let Some(tree) = &self.tree {
+            self.progress.allocated = tree.size(xx_du::ROOT, SizeMode::Allocated);
+            self.progress.apparent = tree.size(xx_du::ROOT, SizeMode::Apparent);
+            self.progress.items = tree.items(xx_du::ROOT);
+        }
+        self.free = free_space(&self.root);
+        self.rebuild(cx);
+        self.publish(cx);
+        cx.notify();
+    }
+
+    pub(super) fn render_overlays(&self, window: &Window) -> impl IntoElement + use<> {
+        let viewport = window.viewport_size();
+        div()
+            // mkit's menu doesn't occlude what's beneath it: without this, a click on an item
+            // would also land on the tile under it (as the shell's menus do it, B12).
+            .when(self.menu.is_some(), |d| {
+                d.child(
+                    gpui::deferred(
+                        gpui::anchored()
+                            .position_mode(gpui::AnchoredPositionMode::Window)
+                            .position(Point::default())
+                            .child(
+                                div()
+                                    .id("du-menu-backdrop")
+                                    .w(viewport.width)
+                                    .h(viewport.height)
+                                    .occlude(),
+                            ),
+                    )
+                    .with_priority(mkit::core::overlay::layer::POPOVER - 1),
+                )
+            })
+            .children(self.menu.as_ref().map(|(m, _, _)| m.clone()))
+            .children(
+                self.confirm
+                    .as_ref()
+                    .map(|(d, _)| crate::shell::properties::overlay(d.clone())),
+            )
+    }
+}
+
+fn count(n: usize) -> String {
+    if n == 1 {
+        "1 item".into()
+    } else {
+        format!("{n} items")
+    }
+}
+
+/// A path as a glob that matches only itself.
+fn glob_escape(p: &Path) -> String {
+    let mut out = String::new();
+    for ch in p.to_string_lossy().chars() {
+        if matches!(ch, '*' | '?' | '[' | ']') {
+            out.push('[');
+            out.push(ch);
+            out.push(']');
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Free bytes on the filesystem holding `path`.
+pub(super) fn free_space(path: &Path) -> Option<u64> {
+    let s = rustix::fs::statvfs(path).ok()?;
+    Some(s.f_bavail.saturating_mul(s.f_frsize))
+}

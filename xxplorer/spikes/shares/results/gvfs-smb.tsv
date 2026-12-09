@@ -1,0 +1,39 @@
+mount	ok	0.05 s
+fuse path	ok	gvfs/smb-share:port=54435,server=127.0.0.1,share=rw
+statfs	ok	f_type=0x65735546 bsize=4096
+write+read	ok	read back 11 bytes, equal=true
+pwrite+fsync	ok	fsync 14.32µs, content "hello there"
+fsync new file	ok	fsync 670ns
+fsync dir	ok	succeeded
+ftruncate	ok	len 8
+O_EXCL existing	ok	EEXIST
+chmod 0640	err	Operation not supported (os error 95)
+set mtime (ns)	ok	mtime 1000000000.000000000
+owner	ok	uid 1000 gid 1000 (probe runs as 1000)
+inode across rename	ok	before 4 after 4 relisted 4 stable=true
+RENAME_NOREPLACE onto existing	ok	Os { code: 17, kind: AlreadyExists, message: "File exists" } (target kept: true)
+RENAME_NOREPLACE onto new	ok	succeeded
+RENAME_EXCHANGE	no	Os { code: 22, kind: InvalidInput, message: "Invalid argument" }
+rename replacing	ok	Ok(())
+link onto new	no	Err(Os { code: 1, kind: PermissionDenied, message: "Operation not permitted" })
+link onto existing	ok	Err(Os { code: 17, kind: AlreadyExists, message: "File exists" })
+symlink	err	Operation not supported (os error 95)
+user xattr	no	Os { code: 95, kind: Unsupported, message: "Operation not supported" }
+O_TMPFILE	no	Os { code: 95, kind: Unsupported, message: "Operation not supported" }
+fallocate	err	Operation not supported (os error 95)
+case sensitive	ok	no: case.txt finds Case.txt
+name with :	no	Invalid argument (os error 22)
+name with \	no	No such file or directory (os error 2)
+name with ?	no	Invalid argument (os error 22)
+trailing dot	no	created but listed under another name
+trailing space	no	created but listed under another name
+non-UTF-8 name	no	No space left on device (os error 28)
+255-byte name	ok	created and listed under the same name
+unlink while open	ok	read after unlink: Ok(10); hidden leftovers: [".fuse_hidden0000001000000001"]
+xx-ops copy job	no	Writing staged copy: Operation not supported (os error 95); staging folders left on the share: 1
+xx-ops copy again refuses	no	failed without a conflict: Writing staged copy: Operation not supported (os error 95)
+big write	ok	256 MiB in 0.20 s = 1268 MiB/s
+big read	ok	256 MiB in 0.22 s = 1181 MiB/s (may be cached)
+small create	ok	2000 × 4 KiB in 2.40 s = 833 files/s
+small list+stat	ok	2000 entries in 0.045 s
+small delete	ok	0.92 s
