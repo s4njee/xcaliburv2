@@ -607,7 +607,13 @@ mod tests {
         assert!(s.mem_total > 0);
         assert!(!s.allowed.is_empty());
         assert_eq!(s.cpu_mhz.len(), s.cpus.len());
-        // This machine has a CPU sensor of some kind.
-        assert!(s.temps.iter().any(|t| t.label == "cpu"), "{:?}", s.temps);
+        // A machine with a CPU temperature driver reports it; CI's virtual machines have none.
+        let cpu_driver = std::fs::read_dir("/sys/class/hwmon").into_iter().flatten().flatten().any(|hwmon| {
+            std::fs::read_to_string(hwmon.path().join("name"))
+                .is_ok_and(|name| matches!(name.trim(), "k10temp" | "coretemp" | "zenpower" | "cpu_thermal"))
+        });
+        if cpu_driver {
+            assert!(s.temps.iter().any(|t| t.label == "cpu"), "{:?}", s.temps);
+        }
     }
 }

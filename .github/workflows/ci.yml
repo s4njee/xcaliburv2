@@ -58,7 +58,10 @@ jobs:
           pkgs="pkg-config libssl-dev libsqlite3-dev"
           case "$SET" in
             archive) pkgs="$pkgs libarchive-dev libarchive-tools tar gzip bzip2 xz-utils zstd ncompress lzip lzop 7zip python3 groff-base" ;;
-            gui) pkgs="$pkgs libarchive-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev" ;;
+            # xs-rs links the system xxhash and zstd.
+            xs) pkgs="$pkgs libxxhash-dev libzstd-dev" ;;
+            # xx-sys uses GIO (glib) for the desktop integration.
+            gui) pkgs="$pkgs libglib2.0-dev libarchive-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev" ;;
           esac
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends $pkgs
@@ -81,7 +84,9 @@ jobs:
       - name: Build
         run: cargo build --locked ${{ matrix.packages }} --all-targets
       - name: Test
-        run: cargo test --locked ${{ matrix.packages }}
+        # Without CI and GITHUB_ACTIONS: xc switches to plain progress output under CI, and its tests
+        # expect a plain environment (the ones about CI mode set the variables themselves).
+        run: env -u CI -u GITHUB_ACTIONS cargo test --locked --no-fail-fast ${{ matrix.packages }}
       - name: Smoke test
         if: matrix.run
         run: cargo run --locked ${{ matrix.run }} -- --version

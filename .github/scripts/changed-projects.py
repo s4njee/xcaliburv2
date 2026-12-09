@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PROJECTS = {
     "xc": {"run": "-p xc-cli --bin xc", "deny": True, "fmt": True, "apt": "archive"},
     "xdis": {"run": "-p xdis --bin xdis", "deny": False, "fmt": False, "apt": "base"},
-    "xs": {"run": "-p xs-rs --bin xs-rs", "deny": False, "fmt": False, "apt": "base"},
+    "xs": {"run": "-p xs-rs --bin xs-rs", "deny": False, "fmt": False, "apt": "xs"},
     "xtop": {"run": "-p xtop", "deny": False, "fmt": True, "apt": "base"},
     # xv is left out until its Streetlight API (probe, client_fingerprint) is on Streetlight's
     # master: it builds only against a local checkout today (xcalibur plan.md, MONO-12).

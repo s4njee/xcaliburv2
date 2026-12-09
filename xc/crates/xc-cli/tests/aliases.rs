@@ -7,6 +7,9 @@ const XC: &str = env!("CARGO_BIN_EXE_xc");
 fn run(root: &Path, args: &[&str]) -> Output {
     Command::new(XC)
         .current_dir(root)
+        // xc prints plain progress on stderr under CI; these checks expect a quiet stderr.
+        .env_remove("CI")
+        .env_remove("GITHUB_ACTIONS")
         .args(args)
         .output()
         .unwrap()

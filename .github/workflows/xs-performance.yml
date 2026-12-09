@@ -77,7 +77,10 @@ jobs:
           # The reference commit is in xsyncv4's history, which xcalibur does not carry: fetch it from there.
           subprocess.run(['git', 'fetch', '--depth=1', policy.get('reference_repository', 'https://github.com/s4njee/xsyncv4'),
                           policy['reference']], check=True)
-          archive = subprocess.check_output(['git', 'archive', 'FETCH_HEAD'])
+          # From the repository root: run in xs/, git archive would keep only an xs/ folder of
+          # xsyncv4's tree, which has none.
+          top = subprocess.check_output(['git', 'rev-parse', '--show-toplevel'], text=True).strip()
+          archive = subprocess.check_output(['git', '-C', top, 'archive', 'FETCH_HEAD'])
           with tarfile.open(fileobj=io.BytesIO(archive)) as tree:
               tree.extractall(source, filter='data')
           subprocess.run(['cmake', '-S', str(source), '-B', 'build-reference', '-G', 'Ninja',
