@@ -1,0 +1,6 @@
+{
+  "results": [
+    {"command": "tool --private-path /home/example/input", "mean": 1.25, "user": 0.3, "system": 0.1, "times": [1, 1.5], "exit_codes": [0, 0], "parameters": {"size": "small"}},
+    {"command": "other-tool --token example", "mean": 0.875, "user": 0.2, "system": 0.1, "times": [0.75, 1], "exit_codes": [0, 1], "parameters": {"size": "small"}}
+  ]
+}

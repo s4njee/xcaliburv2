@@ -1,0 +1,131 @@
+{
+  "version": 1,
+  "title": "Atlas build lab",
+  "brand": {
+    "text": "Atlas performance",
+    "mark": "A"
+  },
+  "ink": false,
+  "runners": [
+    {
+      "id": "build-b",
+      "title": "Release benchmarks",
+      "description": "Linux release candidate"
+    },
+    {
+      "id": "build-a",
+      "title": "Nightly benchmarks",
+      "description": "Nightly compiler comparison"
+    }
+  ],
+  "hosts": {
+    "build-a": "Nightly worker",
+    "build-b": "Release worker",
+    "store": "Artifact store"
+  },
+  "links": {
+    "ci": "Build network"
+  },
+  "views": [
+    {
+      "id": "runs",
+      "label": "History",
+      "metric": "duration"
+    },
+    {
+      "id": "live",
+      "label": "Jobs",
+      "metric": "receiveRate"
+    },
+    {
+      "id": "results",
+      "label": "Comparisons",
+      "metric": "duration"
+    },
+    {
+      "id": "events",
+      "label": "Activity"
+    }
+  ],
+  "metrics": {
+    "networkRate": {
+      "label": "Link speed",
+      "unit": "Mbps",
+      "scale": 1
+    },
+    "receiveRate": {
+      "label": "Download rate",
+      "unit": "Gb/s",
+      "scale": 0.001
+    },
+    "sendRate": {
+      "label": "Send speed",
+      "unit": "Mbps",
+      "scale": 1
+    },
+    "throughput": {
+      "label": "Corpus rate",
+      "unit": "Gb/s",
+      "scale": 1
+    },
+    "settledDuration": {
+      "label": "Time to durable",
+      "unit": "s",
+      "scale": 1
+    },
+    "duration": {
+      "label": "Elapsed time",
+      "unit": "ms",
+      "scale": 1000
+    },
+    "flushDuration": {
+      "label": "Sync time",
+      "unit": "s",
+      "scale": 1
+    },
+    "clientCpu": {
+      "label": "Client CPU",
+      "unit": "CPU s",
+      "scale": 1
+    },
+    "peerCpu": {
+      "label": "Peer CPU",
+      "unit": "CPU s",
+      "scale": 1
+    },
+    "clientMemory": {
+      "label": "Client peak memory",
+      "unit": "MiB",
+      "scale": 1
+    },
+    "peerMemory": {
+      "label": "Peer peak memory",
+      "unit": "MiB",
+      "scale": 1
+    },
+    "wireRatio": {
+      "label": "Bytes on the wire per corpus byte",
+      "unit": "×",
+      "scale": 1
+    }
+  },
+  "colors": {
+    "accent": "#0d9488",
+    "accentDark": "#2dd4bf",
+    "secondary": "#f59e0b",
+    "control": "#94a3b8",
+    "palette": [
+      "#2dd4bf",
+      "#f59e0b",
+      "#a78bfa"
+    ],
+    "arms": {
+      "candidate": "#2dd4bf",
+      "baseline": "#94a3b8"
+    },
+    "directions": {
+      "rx": "#2dd4bf",
+      "tx": "#f59e0b"
+    }
+  }
+}

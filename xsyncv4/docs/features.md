@@ -1,0 +1,300 @@
+# xsync features
+
+What xs-rs does today, grouped by what a user wants from it, with the features that are being built
+or planned shown in the same places. Written 2026-12-08 against the source tree: `main` plus the
+unreleased work on `rs/p2`. The 0.1.0 release predates much of it.
+
+xs-rs (in `rs/`) is the maintained implementation. The C++ `xs` in `src/` is deprecated and kept as
+the wire-protocol reference and interop peer; its own features are in [reference.md](reference.md).
+
+## How this document is kept
+
+- **Status** is one of:
+  - **Available**: in the current source tree, tested.
+  - **Partial**: works, with the gaps named.
+  - **Branch**: built on a branch, not merged yet (the branch is named).
+  - **Planned**: in a backlog; the ID links to it. IDs starting with F are in
+    [backlog-features.md](../backlog-features.md), P are in [rs/backlog.md](../rs/backlog.md), and
+    letters with numbers like M6 or B1 are in [backlog-optimize.md](../backlog-optimize.md).
+  - **Refused**: not supported; xs-rs exits with an error before writing anything.
+- **When a feature lands,** change its row's status and fill in the "Use" column. A planned feature
+  already sits in the section it belongs to, so the document grows without being reorganised.
+- **A new feature with no row** goes in the section it serves. Sections 13 to 16 exist for the larger
+  features in backlog-features.md and are mostly planned for now.
+- **Keep the "Use" column to the option or command.** How it works belongs in the README's "How it
+  works" or in a design document, linked from the row.
+
+## Contents
+
+1. [Transfers](#1-transfers)
+2. [Choosing what to copy](#2-choosing-what-to-copy)
+3. [Deciding what changed](#3-deciding-what-changed)
+4. [Deleting](#4-deleting)
+5. [File metadata](#5-file-metadata)
+6. [Safety and integrity](#6-safety-and-integrity)
+7. [Resume and delta](#7-resume-and-delta)
+8. [Speed and scale](#8-speed-and-scale)
+9. [Remote hosts and transports](#9-remote-hosts-and-transports)
+10. [Output, progress and logs](#10-output-progress-and-logs)
+11. [Configuration](#11-configuration)
+12. [Platforms and packaging](#12-platforms-and-packaging)
+13. [Knowing what changed without walking](#13-knowing-what-changed-without-walking)
+14. [Backup, history and verification](#14-backup-history-and-verification)
+15. [Access without copying](#15-access-without-copying)
+16. [Running jobs day to day](#16-running-jobs-day-to-day)
+17. [Not supported](#17-not-supported)
+
+---
+
+## 1. Transfers
+
+| Feature | Use | Status | Notes |
+|---|---|---|---|
+| Local copy | `xs-rs -a src/ dst/` | Available | The receiver runs as a forked peer over a pipe, with the same engine as a remote transfer |
+| Push over ssh | `xs-rs -a src/ host:dst/` | Available | |
+| Pull over ssh | `xs-rs -a host:src/ dst/` | Available | |
+| rsync's trailing-slash rules | `src/` copies contents, `src` copies the directory | Available | |
+| Several sources into one destination | `xs-rs -a a/ b/ dst/` | Available | Same-named directories from several sources are merged, as rsync does |
+| Recursion and single directories | `-r`, `-d` | Available | Without `-r` or `-d`, a directory is skipped with rsync's message |
+| Keep path components | `-R`, with `/./` to mark where they start | Available | |
+| Copy a list of paths | `--files-from=FILE`, `-0` | Partial | A list file on a remote host (`host:list`) is not read yet (P1-9) |
+| Dry run | `-n`, `--dry-run` | Available | Ends with `would transfer N files (SIZE), delete M`. Pushing one needs a receiver that confirms it honours `-n`; xs-rs refuses to push to one that doesn't (exit 4) |
+| List instead of copy | `--list-only`, or one path with no destination | Available | rsync's `ls -l` style, locally or from a server; opens no file |
+| Wildcards in remote sources | `host:'dir/*.log'` | Planned (P1-8) | |
+| Remote to remote | `hostA:src/ hostB:dst/` | Planned (F11) | |
+| Archives as source or destination | `src/ host:backup.tar.zst` | Planned (F21) | The C++ engine packed archives |
+| Block devices and disk images | | Planned (F23) | Sparse-aware, with delta against the previous image |
+| Object storage (S3-compatible) | | Planned (F12) | |
+
+## 2. Choosing what to copy
+
+| Feature | Use | Status | Notes |
+|---|---|---|---|
+| Exclude and include patterns | `--exclude`, `--include` | Available | rsync's matching, anchoring and `**` rules |
+| Filter rules | `--filter`/`-f`, merge files | Available | Protect (`P`) and perishable rules included |
+| CVS-style excludes | `-C`, `--cvs-exclude` | Available | rsync's built-in list, `~/.cvsignore`, `$CVSIGNORE` and per-directory `.cvsignore` |
+| Stay on one filesystem | `-x`, `-xx` | Available | `-xx` needs xs-rs as the sender |
+| Rule files | `--exclude-from`, `--include-from` | Planned (P1-9) | |
+| Prune empty directories | `-m` | Planned (P1-9) | |
+| Size limits | `--max-size`, `--min-size` | Planned (P1-9) | |
+| rsync's `-F` shorthands | `-F`, `-FF` | Planned (P1-9) | |
+
+## 3. Deciding what changed
+
+| Feature | Use | Status | Notes |
+|---|---|---|---|
+| Quick check (size and mtime) | default | Available | Unchanged files are never asked for |
+| Full-content comparison | `-c`, `--checksum` | Available | Both ends hash |
+| Skip newer destination files | `-u`, `--update` | Available | |
+| Size only | `--size-only` | Available | |
+| Time tolerance | `--modify-window=N` | Available | |
+| Only existing or only new files | `--existing`, `--ignore-existing` | Available | |
+| Ignore times | `-I` | Available | |
+| Whole files, no delta | `-W` | Available | |
+| Change journals as the source of the walk | | Planned (F1) | ZFS, btrfs, FSEvents, NTFS USN |
+| A persistent index of the destination | | Planned (F2) | |
+
+## 4. Deleting
+
+| Feature | Use | Status | Notes |
+|---|---|---|---|
+| Delete extraneous files | `--delete` | Available | Skipped after a source I/O error unless `--ignore-errors` |
+| Delete timings | `--delete-before`, `-during`, `-delay`, `-after` | Partial | All accepted, all delete at the end once every file is in place, as the C++ engine does |
+| Delete excluded files | `--delete-excluded` | Available | |
+| Cap deletions | `--max-delete=N` | Available | |
+| Replace a non-empty directory | `--force` | Available | Without it, a non-empty directory that a file would replace is kept |
+| Remove sources after copying | `--remove-source-files` | Planned (P1-13) | Refused today |
+| Deletion guard by share of the destination | | Planned (F18) | Stops a run that would delete more than N% unless confirmed |
+
+## 5. File metadata
+
+| Feature | Use | Status | Notes |
+|---|---|---|---|
+| Archive mode | `-a` (`-rlptgoD`) | Available | |
+| Permissions, times, group, owner | `-p`, `-t`, `-g`, `-o` | Available | Without `-p`, new files get rsync's default modes, not 0600 |
+| Symlinks | `-l`, `-L` | Available | |
+| Devices and specials | `-D`, `--devices`, `--specials` | Available | Devices as root. What is left out is reported as rsync's `skipping non-regular file` |
+| A device's contents as a file | `--copy-devices`, `--write-devices` | Available | |
+| Hard links | `-H` | Partial | A second identical run itemizes the directory's time again (P1-10) |
+| POSIX ACLs | `-A` | Available | Darwin ACLs are planned (P2-6) |
+| Extended attributes | `-X`, `-XX` | Available | |
+| Change incoming modes | `--chmod=RULES` | Available | Each side applies its own; never sent |
+| Executability without `-p` | `-E` | Available | |
+| Access times | `-U`, `-UU`, `--open-noatime` | Available | |
+| Ownership mapping | `--chown=USER:GROUP`, `--numeric-ids` | Available | |
+| Sparse files | `-S` | Available | Holes are skipped on write and punched out of delta and resume prefixes |
+| Preallocation | `--preallocate` | Available | xs-rs-only on the wire; a C++ receiver refuses it |
+| Flush each file | `--fsync` | Available | xs-rs-only on the wire |
+| Omit directory or link times | `-O`, `-J` | Planned (P1-10) | |
+| User and group maps | `--usermap`, `--groupmap` | Planned (P2-1) | |
+| Super and fake-super | `--super`, `--fake-super` | Planned (P2-1) | |
+| Creation times | `-N` | Planned (P2-6) | macOS |
+| macOS file flags | `--fileflags` | Planned (P2-6) | |
+
+## 6. Safety and integrity
+
+| Feature | Use | Status | Notes |
+|---|---|---|---|
+| Unknown or unsupported options refused | | Available | Exit 1 before anything is written; nothing is silently ignored |
+| Safe publication | default | Available | Replaced and large files are written under a temporary name and renamed into place. A small file the destination lacks is created under its own name; an interrupted run leaves it without its times, so the next run resends it |
+| Checked blocks | default | Available | Every DATA block carries an XXH3-64 the receiver verifies |
+| Interrupt cleanup | Ctrl-C, SIGTERM, SIGHUP | Available | Exit 20; temporary files are removed |
+| rsync's exit codes | | Partial | 23 for partial transfers, 24 for vanished files, 20 for signals; some argument errors still differ (P1-7) |
+| Unreadable and vanished sources reported | | Available | Exit 23 or 24, never a silent 0 |
+| Overlapping sources | | Available | |
+| A copy into its own source | `src/ src/backup/` | Planned (P1-11) | Today the second run copies `backup/` into itself |
+| Safe symlink handling | `--safe-links`, `--copy-unsafe-links`, `--munge-links`, `-k`, `-K` | Planned (P1-12) | |
+| Verify and scrub | `xs-rs verify` | Planned (F5) | Hash both ends with no data on the wire; optional manifest |
+| Plan, review, apply | `--plan`, `--apply` | Planned (F18) | |
+
+## 7. Resume and delta
+
+| Feature | Use | Status | Notes |
+|---|---|---|---|
+| Resumable transfers | `--partial`, `-P` | Available | Verified-prefix resume: both sides hash the kept prefix with XXH3-128 and only the rest is sent |
+| Delta transfer | default above 1 MiB | Available | The receiver sends block signatures; the sender sends what doesn't match |
+| Write in place | `--inplace` | Planned (P1-11) | Refused today |
+| Append | `--append`, `--append-verify` | Planned (P1-11) | |
+| Partial directory, temp directory | `--partial-dir`, `-T` | Planned (P1-11) | |
+| Delayed updates | `--delay-updates` | Planned (P1-11) | |
+| Delta tuning | `-B`, `--checksum-choice` | Planned (P2-7) | |
+| Fuzzy basis | `-y` | Planned (P2-10) | |
+| Delta chosen per file by cost | | Planned (W4) | Weighs link time saved against the receiver's basis read |
+| Pause and restart after a crash | | Planned (F19) | Skips finished directories after a restart |
+
+## 8. Speed and scale
+
+| Feature | Use | Status | Notes |
+|---|---|---|---|
+| Parallel walk | default | Available | One task per directory on the sending workers |
+| Parallel sender and receiver | `-j N` | Available | 8 sending and 4 receiving workers by default |
+| Large files across workers | `-jN` (explicit) | Available | A lone file of 32 MiB or more is read in 4 MiB ranges |
+| Small files packed together | default | Available | Many files' records share one DATA block; listing, reading, sending and writing overlap |
+| Adaptive compression | `-z`, `--compress-level`, `--compress-choice` | Available | zstd; the level follows the link rate and this machine's speed |
+| Automatic compression on pushes | default; `--no-auto-compress` | Available | Compresses while the link is slower than compression, even without `-z` |
+| Skip incompressible data | `--skip-compress=LIST` | Available | rsync's suffix list, plus a sample probe for unknown types |
+| Bulk directory reads | default | Available | `statx` per entry on Linux, `getattrlistbulk` on macOS |
+| Paths relative to open directories | default | Available | `openat`, `renameat`, `futimens`; a directory is opened once, from its parent |
+| Directories created with their own listing | default | Available | About 25% faster on slow cards; fewer write IOs |
+| Bounded memory | default | Available | Neither end holds the whole tree. A 400k-file copy peaks at about 40 MiB on the Pi stand-in; csearchv3 (1.8M entries) at about 330 MiB on the Mac |
+| Bandwidth limit | `--bwlimit=RATE` | Available | |
+| Directory state freed as subtrees finish | | Planned (R3) | The remaining per-directory memory |
+| Buffers sized by link rate | | Planned (M6) | |
+| Local copies with clones | | Planned (B1) | `copy_file_range`, `FICLONE`, `clonefile`. Today's local fresh copy is slower than C++ xs's |
+| A higher compression ladder for slow links | | Planned (W1) | |
+| Dictionaries for small files | | Planned (W2) | |
+| Deduplicate within a transfer | `--dedup=link\|clone\|copy` | Planned (F22) | |
+
+More performance work is in [backlog-optimize.md](../backlog-optimize.md).
+
+## 9. Remote hosts and transports
+
+| Feature | Use | Status | Notes |
+|---|---|---|---|
+| ssh as the transport | `-e CMD`, `$XSYNC_RSH`, `$RSYNC_RSH` | Available | |
+| Finding the remote program | default; `--rsync-path=PROG`, `$XSYNC_REMOTE_PATH` | Available | `xs-rs` on `PATH`, `~/.local/bin/xs-rs`, then the C++ `xs` |
+| Install on a host | `xs-rs --install HOST`, `--force` | Available | Linux x86-64, Linux ARM64 and macOS; checked against the release's `SHA256SUMS` |
+| Fall back to rsync | default; `--no-fallback`, `XSYNC_FALLBACK=0` | Available | When the remote has no xs-rs |
+| Works with the C++ `xs` | | Available | Either can be client or server; feature bits decide what is used |
+| Server mode | `--server` | Available | Started by the client through ssh |
+| Idle timeout | `--timeout=SECONDS` | Available | |
+| ssh options | `-4`, `-6`, `--port`, `--contimeout`, `-M` | Planned (P2-8) | |
+| Filename conversion | `--iconv` | Planned (P2-9) | |
+| Serve a tree to many small requests | `xs-rs --serve-fs` | Branch (`mount/serve-fs`) | The request/response mode behind the mount (section 15) |
+| iroh/QUIC transport | `iroh:KEY` | Planned (F8) | Dial by key, through NAT; designed in `mc.md` on `iroh` |
+| Direct TCP with TLS, several streams | | Planned (F9) | ssh authenticates; data skips sshd |
+| A long-running server with keys and exports | `xs-rs serve` | Planned (F10) | |
+| Windows as a sender and receiver | | Planned (F13) | |
+
+## 10. Output, progress and logs
+
+| Feature | Use | Status | Notes |
+|---|---|---|---|
+| Progress bars | on when stderr is a terminal; `--progress`, `--no-progress` | Available | Per file and for the whole transfer, in Evangelion NERV colours; `NO_COLOR` turns colour off |
+| Whole-transfer progress | `--info=progress2` | Available | |
+| Machine-readable progress | `--progress=json` | Available | |
+| Itemized changes | `-i`, `--out-format=FORMAT` | Available | rsync's `%i` and its escapes |
+| Verbose and quiet | `-v`, `-q` | Available | `-v` ends with rsync's `sent … received …` line |
+| Statistics | `--stats`, `-h`, `-hh` | Available | |
+| Log file | `--log-file=FILE`, `--log-file-format=FMT` | Available | rsync's format and stamps, whatever `-q` says |
+| Eight-bit names | `-8` | Available | |
+| A live dashboard with runtime controls | | Planned (F20) | Rate limit, worker count, pause |
+| Run history and status | `xs-rs history`, `xs-rs status` | Planned (F17) | |
+
+## 11. Configuration
+
+| Feature | Use | Status | Notes |
+|---|---|---|---|
+| Environment for the remote side | `$XSYNC_RSH`, `$XSYNC_REMOTE_PATH`, `$XSYNC_FALLBACK` | Available | |
+| Personal defaults | `~/.config/xsync/config`, `$XSYNC_CONFIG`, `$XSYNC_OPTS` | Planned (P1-15) | Flags, then environment, then the file |
+| Named jobs | `xs-rs run NAME` from `jobs.toml` | Planned (F17) | |
+
+## 12. Platforms and packaging
+
+| Feature | Use | Status | Notes |
+|---|---|---|---|
+| Linux x86-64 and ARM64 | static musl binaries | Available | Raspberry Pi included |
+| macOS | universal binary, macOS 11+ | Available | The full suite on macOS is planned (P2-6) |
+| Releases | GitHub releases with `SHA256SUMS` | Available | |
+| Build from source | `cargo install --path rs/xs-rs` | Available | No crates.io dependencies; zstd and xxHash through FFI |
+| Version names its commit | `xs-rs --version` | Available | |
+| Windows | | Planned (F13) | The mount's Windows client is on `mount/serve-fs` |
+
+## 13. Knowing what changed without walking
+
+For repeated runs over large trees that mostly do not change. Today every run walks the source and
+stats the destination in full.
+
+| Feature | Use | Status | Notes |
+|---|---|---|---|
+| Change journals as the source of the walk | | Planned (F1) | |
+| A persistent index of the destination | | Planned (F2) | |
+| Watch mode: continuous one-way sync | `--watch` | Planned (F3) | |
+
+## 14. Backup, history and verification
+
+| Feature | Use | Status | Notes |
+|---|---|---|---|
+| Hard-link snapshots | `--link-dest`, `--compare-dest`, `--copy-dest` | Planned (P1-13) | Refused today |
+| Backups of replaced files | `-b`, `--backup-dir`, `--suffix` | Planned (P1-13) | |
+| Filesystem snapshots before or after a run | `--snapshot-source`, `--snapshot-dest` | Planned (F4) | ZFS and btrfs |
+| Verify and scrub | `xs-rs verify` | Planned (F5) | |
+| A deduplicating backup store | `xs-rs backup`, `xs-rs restore` | Planned (F6) | |
+| Encryption at rest | | Planned (F7) | |
+
+## 15. Access without copying
+
+| Feature | Use | Status | Notes |
+|---|---|---|---|
+| A Linux tree as a read-only Windows drive | `xs-mount R: host:/path`, tray app | Branch (`mount/serve-fs`) | WinFsp, a block cache, pinned folders for offline use, reconnects. See `docs/mount.md` on that branch |
+| Mounts on Linux and macOS | | Planned (F14) | FUSE and macFUSE |
+| Writable mounts | | Planned (F14) | |
+| Two-way sync | | Planned (F15) | |
+| Media source for the media centres | | Planned (F16) | `mc.md` on `iroh` |
+
+## 16. Running jobs day to day
+
+| Feature | Use | Status | Notes |
+|---|---|---|---|
+| Named jobs, schedules, history | `xs-rs run`, `xs-rs schedule`, `xs-rs history` | Planned (F17) | Writes systemd timers or launchd plists |
+| Plan, review, apply | `--plan FILE`, `--apply FILE` | Planned (F18) | |
+| Pause, resume, restart after a crash | | Planned (F19) | |
+| Live dashboard and runtime controls | | Planned (F20) | |
+| Background mode | low CPU and IO priority | Planned (D2) | |
+
+## 17. Not supported
+
+These are refused with an error before anything is written. Most are rare, belong to rsync's daemon,
+or are planned above.
+
+| Option | Why |
+|---|---|
+| `rsync://`, `host::module`, `--daemon`, `--port`, `--password-file` | rsync's daemon protocol. xs-rs's own server (F10) is the planned answer |
+| `--write-batch`, `--read-batch`, `--only-write-batch` | Batch files |
+| `--stop-after`, `--stop-at`, `--max-alloc`, `--outbuf`, `--early-input`, `--copy-as`, `--trust-sender` | Rarely used |
+| `--delete-missing-args`, `--ignore-missing-args` | Not implemented |
+| `--debug`, `--msgs2stderr`, `--old-args`, `--no-protect-args` | rsync internals |
+| `--checksum-seed`, `--address`, `--sockopts` | Not implemented |
+
+Accepted and ignored, because xs-rs always behaves this way: `--protect-args`, `--blocking-io`,
+`--no-motd`, `--atomic` and `--no-atomic`, `--clone`.

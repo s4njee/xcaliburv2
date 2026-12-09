@@ -1,0 +1,222 @@
+[2026-10-25T12:01:06Z] waiting for 300s of lab quiet (give up at 2026-10-26T00:00:00+00:00)
+[2026-10-25T12:15:36Z] push tree matches the corpus
+[2026-10-25T12:15:47Z] local tree matches the corpus
+[2026-10-25T12:15:47Z] cell push-a: /Library/Developer/CommandLineTools/usr/bin/python3 /Users/sanjee/projects/xsyncv4/proto/xsv5-noop/bench/noop_bench.py --cell push --blocks 9 --out /Users/sanjee/projects/xsyncv4/proto/xsv5-noop/bench/results/20261025T120106Z-push-a.json
+block 0 rsync         7.545s  (warm-up)
+block 0 xs-cpp        1.119s  (warm-up)
+block 0 xs-rs         1.031s  (warm-up)
+block 0 xsv5-walk     1.194s  (warm-up)
+block 0 xsv5          1.234s  (warm-up)
+block 1 xs-cpp        1.238s
+block 1 xs-rs         1.037s
+block 1 xsv5-walk     1.096s
+block 1 xsv5          0.509s
+block 1 rsync         5.701s
+block 2 xs-rs         1.041s
+block 2 xsv5-walk     1.160s
+block 2 xsv5          0.272s
+block 2 rsync         6.059s
+block 2 xs-cpp        1.124s
+block 3 xsv5-walk     1.297s
+block 3 xsv5          0.272s
+block 3 rsync         6.082s
+block 3 xs-cpp        1.087s
+block 3 xs-rs         1.056s
+block 4 xsv5          0.266s
+block 4 rsync         5.591s
+block 4 xs-cpp        1.095s
+block 4 xs-rs         1.016s
+block 4 xsv5-walk     1.205s
+block 5 rsync         6.105s
+block 5 xs-cpp        1.101s
+block 5 xs-rs         1.026s
+block 5 xsv5-walk     1.245s
+block 5 xsv5          0.278s
+block 6 xs-cpp        1.099s
+block 6 xs-rs         1.006s
+block 6 xsv5-walk     1.207s
+block 6 xsv5          0.552s
+block 6 rsync         5.837s
+block 7 xs-rs         1.003s
+block 7 xsv5-walk     1.248s
+block 7 xsv5          0.266s
+block 7 rsync         6.254s
+block 7 xs-cpp        1.142s
+block 8 xsv5-walk     1.292s
+block 8 xsv5          0.363s
+block 8 rsync         6.287s
+block 8 xs-cpp        1.094s
+block 8 xs-rs         1.025s
+
+real-congress push -a no-op, 8 blocks (median [min, max] wall)
+  rsync         6.070s  [5.591, 6.287]   1.000x rsync
+  xs-cpp        1.100s  [1.087, 1.238]   0.181x rsync
+  xs-rs         1.026s  [1.003, 1.056]   0.169x rsync
+  xsv5-walk     1.226s  [1.096, 1.297]   0.202x rsync
+  xsv5          0.275s  [0.266, 0.552]   0.045x rsync
+[2026-10-25T12:17:16Z] cell local-a: /Library/Developer/CommandLineTools/usr/bin/python3 /Users/sanjee/projects/xsyncv4/proto/xsv5-noop/bench/noop_bench.py --cell local --blocks 9 --out /Users/sanjee/projects/xsyncv4/proto/xsv5-noop/bench/results/20261025T120106Z-local-a.json
+block 0 rsync        11.331s  (warm-up)
+block 0 xs-cpp        4.043s  (warm-up)
+block 0 xs-rs         2.286s  (warm-up)
+block 0 xsv5-walk     3.020s  (warm-up)
+block 0 xsv5          1.826s  (warm-up)
+block 1 xs-cpp        4.113s
+block 1 xs-rs         2.405s
+block 1 xsv5-walk     3.155s
+block 1 xsv5          0.040s
+block 1 rsync         9.753s
+block 2 xs-rs         2.194s
+block 2 xsv5-walk     3.269s
+block 2 xsv5          0.050s
+block 2 rsync        10.348s
+block 2 xs-cpp        3.256s
+block 3 xsv5-walk     3.092s
+block 3 xsv5          0.112s
+block 3 rsync         9.690s
+block 3 xs-cpp        3.638s
+block 3 xs-rs         2.186s
+block 4 xsv5          0.536s
+block 4 rsync         9.190s
+block 4 xs-cpp        3.163s
+block 4 xs-rs         2.303s
+block 4 xsv5-walk     3.150s
+block 5 rsync         9.178s
+block 5 xs-cpp        3.987s
+block 5 xs-rs         2.535s
+block 5 xsv5-walk     3.380s
+block 5 xsv5          0.202s
+block 6 xs-cpp        3.667s
+block 6 xs-rs         2.284s
+block 6 xsv5-walk     3.202s
+block 6 xsv5          0.323s
+block 6 rsync         9.289s
+block 7 xs-rs         2.313s
+block 7 xsv5-walk     3.102s
+block 7 xsv5          0.037s
+block 7 rsync         9.044s
+block 7 xs-cpp        3.999s
+block 8 xsv5-walk     3.103s
+block 8 xsv5          0.125s
+block 8 rsync         9.272s
+block 8 xs-cpp        3.355s
+block 8 xs-rs         2.384s
+
+real-congress local -a no-op, 8 blocks (median [min, max] wall)
+  rsync         9.281s  [9.044, 10.348]   1.000x rsync
+  xs-cpp        3.653s  [3.163, 4.113]   0.394x rsync
+  xs-rs         2.308s  [2.186, 2.535]   0.249x rsync
+  xsv5-walk     3.152s  [3.092, 3.380]   0.340x rsync
+  xsv5          0.119s  [0.037, 0.536]   0.013x rsync
+[2026-10-25T12:20:09Z] cell push-ac: /Library/Developer/CommandLineTools/usr/bin/python3 /Users/sanjee/projects/xsyncv4/proto/xsv5-noop/bench/noop_bench.py --cell push --blocks 9 --out /Users/sanjee/projects/xsyncv4/proto/xsv5-noop/bench/results/20261025T120106Z-push-ac.json --checksum
+block 0 rsync        28.722s  (warm-up)
+block 0 xs-cpp        5.417s  (warm-up)
+block 0 xs-rs         1.156s  (warm-up)
+block 0 xsv5-walk     5.683s  (warm-up)
+block 0 xsv5          1.401s  (warm-up)
+block 1 xs-cpp        6.249s
+block 1 xs-rs         1.164s
+block 1 xsv5-walk     1.277s
+block 1 xsv5          1.372s
+block 1 rsync        19.561s
+block 2 xs-rs         1.163s
+block 2 xsv5-walk     1.289s
+block 2 xsv5          1.305s
+block 2 rsync        19.311s
+block 2 xs-cpp        4.778s
+block 3 xsv5-walk     1.457s
+block 3 xsv5          1.298s
+block 3 rsync        19.904s
+block 3 xs-cpp        5.201s
+block 3 xs-rs         1.172s
+block 4 xsv5          0.382s
+block 4 rsync        16.892s
+block 4 xs-cpp        5.146s
+block 4 xs-rs         1.196s
+block 4 xsv5-walk     1.324s
+block 5 rsync        16.348s
+block 5 xs-cpp        5.277s
+block 5 xs-rs         1.150s
+block 5 xsv5-walk     1.323s
+block 5 xsv5          1.272s
+block 6 xs-cpp        6.830s
+block 6 xs-rs         1.203s
+block 6 xsv5-walk     1.357s
+block 6 xsv5          1.390s
+block 6 rsync        19.342s
+block 7 xs-rs         1.190s
+block 7 xsv5-walk     1.262s
+block 7 xsv5          1.382s
+block 7 rsync        19.650s
+block 7 xs-cpp        5.100s
+block 8 xsv5-walk     1.453s
+block 8 xsv5          1.224s
+block 8 rsync        18.593s
+block 8 xs-cpp        4.569s
+block 8 xs-rs         1.162s
+
+real-congress push -ac no-op, 8 blocks (median [min, max] wall)
+  rsync        19.326s  [16.348, 19.904]   1.000x rsync
+  xs-cpp        5.173s  [4.569, 6.830]   0.268x rsync
+  xs-rs         1.168s  [1.150, 1.203]   0.060x rsync
+  xsv5-walk     1.324s  [1.262, 1.457]   0.068x rsync
+  xsv5          1.301s  [0.382, 1.390]   0.067x rsync
+[2026-10-25T12:24:34Z] cell local-ac: /Library/Developer/CommandLineTools/usr/bin/python3 /Users/sanjee/projects/xsyncv4/proto/xsv5-noop/bench/noop_bench.py --cell local --blocks 9 --out /Users/sanjee/projects/xsyncv4/proto/xsv5-noop/bench/results/20261025T120106Z-local-ac.json --checksum
+block 0 rsync        28.087s  (warm-up)
+block 0 xs-cpp       14.476s  (warm-up)
+block 0 xs-rs         2.492s  (warm-up)
+block 0 xsv5-walk     6.720s  (warm-up)
+block 0 xsv5          3.565s  (warm-up)
+block 1 xs-cpp       14.510s
+block 1 xs-rs         2.467s
+block 1 xsv5-walk     3.250s
+block 1 xsv5          3.600s
+block 1 rsync        29.879s
+block 2 xs-rs         2.511s
+block 2 xsv5-walk     3.254s
+block 2 xsv5          3.689s
+block 2 rsync        28.243s
+block 2 xs-cpp       13.046s
+block 3 xsv5-walk     3.285s
+block 3 xsv5          3.480s
+block 3 rsync        27.349s
+block 3 xs-cpp       15.022s
+block 3 xs-rs         2.505s
+block 4 xsv5          0.333s
+block 4 rsync        27.330s
+block 4 xs-cpp       15.065s
+block 4 xs-rs         2.677s
+block 4 xsv5-walk     3.414s
+block 5 rsync        28.298s
+block 5 xs-cpp       13.012s
+block 5 xs-rs         2.339s
+block 5 xsv5-walk     3.307s
+block 5 xsv5          3.522s
+block 6 xs-cpp       14.786s
+block 6 xs-rs         2.431s
+block 6 xsv5-walk     3.434s
+block 6 xsv5          3.706s
+block 6 rsync        28.505s
+block 7 xs-rs         2.431s
+block 7 xsv5-walk     3.423s
+block 7 xsv5          3.791s
+block 7 rsync        30.369s
+block 7 xs-cpp       15.124s
+block 8 xsv5-walk     3.400s
+block 8 xsv5          3.556s
+block 8 rsync        30.421s
+block 8 xs-cpp       13.138s
+block 8 xs-rs         2.498s
+
+real-congress local -ac no-op, 8 blocks (median [min, max] wall)
+  rsync        28.401s  [27.330, 30.421]   1.000x rsync
+  xs-cpp       14.648s  [13.012, 15.124]   0.516x rsync
+  xs-rs         2.482s  [2.339, 2.677]   0.087x rsync
+  xsv5-walk     3.353s  [3.250, 3.434]   0.118x rsync
+  xsv5          3.578s  [0.333, 3.791]   0.126x rsync
+[2026-10-25T12:35:02Z] journal-cost:
+wait=     0s volume_event_ids=        9 (9000000000/s) events_in_tree=0 replay=36.1ms
+wait=     5s volume_event_ids=      380 (76/s) events_in_tree=0 replay=15.1ms
+wait=    30s volume_event_ids=     4559 (152/s) events_in_tree=0 replay=206.1ms
+wait=   120s volume_event_ids=    26002 (217/s) events_in_tree=0 replay=179.1ms
+
+[2026-10-25T12:35:02Z] done

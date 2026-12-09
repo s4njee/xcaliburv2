@@ -1,0 +1,32 @@
+{
+  "experiment": "S0-sentinel",
+  "kind": "screening",
+  "hypothesis": "Hour by hour, the A/A ratio stays within 3% of 1 and the xs to rsync ratio stays where the baseline put it.",
+  "primary": "wall_s",
+  "control": "xs",
+  "delta": 0.03,
+  "level": 0.95,
+  "looks": 1,
+  "runs": [
+    "20261014T020701Z-S0-sentinel-s0001",
+    "20261014T020707Z-S0-sentinel-s0002",
+    "20261014T020709Z-S0-sentinel-s0003",
+    "20261014T020712Z-S0-sentinel-s0004",
+    "20261014T020714Z-S0-sentinel-s0005",
+    "20261014T020716Z-S0-sentinel-s0006",
+    "20261014T020718Z-S0-sentinel-s0007",
+    "20261014T020721Z-S0-sentinel-s0008",
+    "20261014T020723Z-S0-sentinel-s0009",
+    "20261014T020725Z-S0-sentinel-s0010",
+    "20261014T020728Z-S0-sentinel-s0011",
+    "20261014T020730Z-S0-sentinel-s0012"
+  ],
+  "spec_sha256": [
+    "703b975360fb5efe83aa5bd95161b02842455f31a4810c45cf2afbcadbaa7cf8"
+  ],
+  "valid_blocks": 265,
+  "void_attempts": 69,
+  "void_reasons": [
+    "neo does not answer ping"
+  ]
+}

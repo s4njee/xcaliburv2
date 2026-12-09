@@ -1,0 +1,29 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>body{margin:0;background:#0b0d0b}.c{width:960px;height:460px}</style>
+<!-- render.mjs serves this page with holochart's dist folder mounted at /holochart/ -->
+<script src="/holochart/holochart.iife.min.js"></script>
+</head>
+<body>
+<div id="root"></div>
+<script>
+// Draw every figure into its own fixed-size div, then wait for the GPU frames to land.
+window.renderAll = async (specs) => {
+  const root = document.getElementById('root');
+  for (const s of specs) {
+    const d = document.createElement('div');
+    d.className = 'c';
+    d.id = s.id;
+    if (s.width) d.style.width = s.width + 'px';
+    if (s.height) d.style.height = s.height + 'px';
+    root.appendChild(d);
+    await Holochart.newPlot(d, s.data, s.layout, Object.assign({ displayModeBar: false, staticPlot: true }, s.config || {}));
+  }
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 500))));
+  return true;
+};
+</script>
+</body>
+</html>

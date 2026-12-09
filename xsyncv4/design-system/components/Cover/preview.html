@@ -1,0 +1,33 @@
+<!-- @dsCard height=320 -->
+<!doctype html><html><head><meta charset="utf-8"><style>
+html,body{margin:0;background:var(--record-paper)}
+.cover{position:relative;width:960px;height:320px;overflow:hidden;background:var(--record-paper);font-family:var(--font-sans)}
+.cover svg{position:absolute;inset:0}
+.green{fill:var(--record-green)}.blue{fill:var(--record-blue)}.amber{fill:var(--record-amber)}.ink{fill:var(--record-text)}
+.rule{stroke:var(--record-rule);stroke-width:var(--stroke-hairline)}
+.dot{fill:var(--record-green)}
+.name{position:absolute;left:40px;bottom:40px;max-width:440px}
+.name h1{margin:0;font-size:112px;line-height:.95;font-weight:400;letter-spacing:-4px;color:var(--record-text)}
+.name p{margin:16px 0 0;font-size:13px;color:var(--record-muted)}
+</style></head><body>
+<div class="cover">
+<svg width="960" height="320" viewBox="0 0 960 320" aria-hidden="true">
+<!--
+blocks: record-green 168×240 slab, record-blue 96×144, record-text 96×96, record-amber 48×48 (sides = space-24 multiples), radius-none
+arrangement: one tall green slab bleeding off the top with satellites stepping right, blue bleeding off the top-right corner
+pattern: four stroke-hairline rules in record-rule crossing the blocks — "structure comes from 1px hairlines, not boxes or shadows"
+scales: pitch 72 (3 × space-24), radius-none, stroke-hairline 1px; the 6px radius-dot brand dot echoes the topbar
+-->
+<rect class="green" x="600" y="0" width="168" height="240"/>
+<rect class="blue" x="864" y="0" width="96" height="144"/>
+<rect class="ink" x="768" y="168" width="96" height="96"/>
+<rect class="amber" x="768" y="96" width="48" height="48"/>
+<line class="rule" x1="480" y1="48.5" x2="960" y2="48.5"/>
+<line class="rule" x1="480" y1="120.5" x2="960" y2="120.5"/>
+<line class="rule" x1="480" y1="192.5" x2="960" y2="192.5"/>
+<line class="rule" x1="480" y1="264.5" x2="960" y2="264.5"/>
+<circle class="dot" cx="531" cy="264.5" r="3"/>
+</svg>
+<div class="name"><h1>xsync<br>Record</h1><p>Transfers, paired comparisons, and the machines behind them.</p></div>
+</div>
+</body></html>

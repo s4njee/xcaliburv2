@@ -1,0 +1,28 @@
+{
+  "name": "xs-bench-dashboard",
+  "private": true,
+  "type": "module",
+  "description": "Live dashboard for the xs benchmark lab: runners, samples, hosts and analysed results.",
+  "scripts": {
+    "server": "node server/index.mjs",
+    "dev": "vite",
+    "test": "node --test test/*.test.mjs",
+    "build": "tsc && vite build",
+    "start": "node server/index.mjs",
+    "schema:audit": "node adapters/cli.mjs audit"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "0.135.0",
+    "@mk7s/holochart": "link:../../../holochart/packages/holochart",
+    "@mk7s/holocss": "link:../../../holocss",
+    "@mk7s/watertemple": "link:../../../research/holofx/watertemple",
+    "mermaid": "11.4.1",
+    "three": "0.186.0",
+    "ws": "8.18.3"
+  },
+  "devDependencies": {
+    "@types/three": "0.186.0",
+    "typescript": "5.9.3",
+    "vite": "7.3.7"
+  }
+}

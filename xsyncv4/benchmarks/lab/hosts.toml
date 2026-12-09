@@ -1,0 +1,359 @@
+# Hosts and links of the benchmark lab, declared by hand. preflight.py checks
+# every claim here against what the hosts themselves report, so a wrong entry
+# fails loudly instead of quietly measuring another path.
+
+# The host agent.py runs on. It reaches the other endpoint of a link over SSH.
+driver = "neo"
+
+[hosts.neo]
+ssh = "sanjee@neo.local"      # how the controller and the peers reach it
+name = "neo.local"            # the name peers resolve
+hostname = "neo"              # what `hostname` must print there
+root = "/home/sanjee/benchmarks/xsyncv4/lab"
+root_fstype = "ext4"
+helper = true
+
+# freya holds the Intel X540 (enp27s0f0) on a direct cable to the Mac (10.25.0.3/MTU 9000)
+# and is also on the wired LAN (enp10s0, 192.168.1.156) and Wi-Fi. While the direct cable
+# is down in today's rewire, the controller reaches freya as freya.local, and the lab hosts
+# behind it (neo) with XSBENCH_JUMP=sanjee@freya.local:neo.local. Set this back to 10.25.0.3
+# when the direct cable is up.
+[hosts.freya]
+ssh = "sanjee@freya.local"
+name = "freya.local"
+hostname = "freya"
+root = "/mnt/nvme/xsbench"    # ext4 on NVMe; the home directory is ZFS
+root_fstype = "ext4"
+helper = true
+
+# Inventoried 2026-10-12; helper installed 2026-10-13. A Ryzen 9 7900X on
+# NVMe, wired to a mesh node. It cannot yet SSH to neo or freya.
+[hosts.mars]
+# Until 2026-10-17 by the direct cable (10.25.0.2), which now goes to freya; the controller
+# reaches mars by name over Wi-Fi, and neo over the neo-mars cable's 10.26.0.x addresses.
+ssh = "sanjee@mars.local"
+name = "mars.local"
+hostname = "mars"
+root = "/home/sanjee/benchmarks/xsyncv4/lab"
+root_fstype = "ext4"
+helper = true
+
+# mars again, with its benchmark root on the hard drive: an HGST Ultrastar
+# 7K6000 6 TB (SATA, 7,200 rpm), btrfs, bfq scheduler, which also holds the
+# operator's own files. Everything the harness writes stays under
+# /mnt/hdd/xsbench. For tuning small and mixed files against a spinning disk.
+[hosts.mars-hdd]
+ssh = "sanjee@mars.local"   # as for mars
+name = "mars.local"
+hostname = "mars"
+root = "/mnt/hdd/xsbench"
+root_fstype = "btrfs"
+helper = true
+
+# Inventoried 2026-10-13. A Raspberry Pi 4 on an NVMe drive behind a USB
+# bridge, wired by eth0 to a mesh node whose backhaul to mars's node is
+# wireless. Its own wlan0 must stay off: with both up, the name resolves to
+# either address and replies leave by eth0 whichever one a packet came in on.
+[hosts.orion]
+ssh = "sanjee@orion.local"
+name = "orion.local"
+hostname = "orion"
+root = "/home/sanjee/benchmarks/xsyncv4/lab"
+root_fstype = "ext4"
+helper = true
+
+# The controller itself, as an endpoint for the supplementary Mac experiments.
+# `local` hosts are driven without SSH. It is a busy workstation with no
+# helper; the .noindex suffix keeps Spotlight out of the benchmark root.
+[hosts.mac]
+local = true
+rsync = "/opt/homebrew/bin/rsync"  # GNU rsync; Apple's openrsync stalled on the large psample pull
+# The controller (mars) reaches the Mac over the direct cable, whatever network the Mac's Wi-Fi is on.
+# The Mac's sshd allows only this: key logins for sanjee from 10.27.0.1, with Homebrew first on PATH
+# (/etc/ssh/sshd_config.d/200-xsbench.conf).
+ssh = "sanjee@10.27.0.2"
+name = "mbp-3.local"
+hostname = "sanjees-MacBook-Pro.local" # verified current hostname
+root = "/Users/sanjee/benchmarks/xsbench.noindex"
+helper = false
+
+# medium: "wired" and "wireless" must match the interface each host uses.
+# "mesh" means a wireless hop somewhere on the path, whatever the hosts' own
+# interfaces are, so it is not checked against them.
+# neo and freya again, with copies landing in RAM (/dev/shm, tmpfs): the receiver as a
+# destination with no disk or journal, to separate what the filesystem costs small files from what
+# the protocol and the CPUs do (K2, 2026-10-16). Each root is a folder of symlinks: bin, lib,
+# corpora (and on neo runs, so neo's runner sees these plans) point at the host's real root, and
+# work, where copies land, points at /dev/shm/xsbench-work. /dev/shm is emptied by a reboot.
+[hosts.neo-shm]
+dashboard = false             # the same machine and disk as its runner; not a card of its own
+ssh = "sanjee@neo.local"
+name = "neo.local"
+hostname = "neo"
+root = "/home/sanjee/benchmarks/xsyncv4/lab-shm"
+runner_of = "neo"              # the same runner as neo (its runs folder is neo's), not one of its own
+root_fstype = "ext4"           # the root's own filesystem; copies land on tmpfs through work/
+helper = true
+
+[hosts.freya-shm]
+dashboard = false             # the same machine and disk as its runner; not a card of its own
+ssh = "sanjee@freya.local"
+name = "freya.local"
+hostname = "freya"
+root = "/mnt/nvme/xsbench/shm-root"
+runner_of = "freya"
+root_fstype = "ext4"           # the root's own filesystem; copies land on tmpfs through work/
+helper = true
+
+[links.lan-shm-freya]
+retired = true    # cabling of before 2026-10-17
+hosts = ["neo", "freya-shm"]
+medium = "wired"
+min_speed_mbps = 1000
+max_rtt_ms = 2.0
+driver = "neo"
+results = "lab"
+interface = { neo = "eth0", freya-shm = "enp10s0" }
+
+# neo-shm drives: its runs folder is neo's, so neo's runner picks these plans up.
+[links.lan-shm-neo]
+retired = true    # cabling of before 2026-10-17
+hosts = ["freya", "neo-shm"]
+medium = "wired"
+min_speed_mbps = 1000
+max_rtt_ms = 2.0
+driver = "neo-shm"
+results = "lab"
+interface = { freya = "enp10s0", neo-shm = "eth0" }
+
+[links.lan]
+retired = true    # replaced by the direct USB 2.5 Gb/s link on 2026-10-17
+hosts = ["neo", "freya"]
+medium = "wired"
+min_speed_mbps = 1000
+max_rtt_ms = 2.0
+interface = { neo = "eth0", freya = "enp10s0" }
+# neo.local also advertises 10.26.0.1, which freya cannot reach over this link.
+# Pin the verified LAN addresses in new plans; preflight checks their interfaces.
+address = { neo = "192.168.1.219", freya = "192.168.1.156" }
+
+[links.mesh]
+retired = true    # cabling of before 2026-10-17
+hosts = ["neo", "mars"]
+medium = "mesh"
+interface = { neo = "eth0", mars = "enp9s0" }
+
+# The Wi-Fi pair: orion and mars, both wired to mesh nodes with a wireless hop
+# between them. A Pi 4 and a 7900X here against a Pi 5 and a 7950X on the LAN,
+# so that what differs is mostly the hop. mars drives; results go to
+# benchmarks/results/wifi/.
+[links.wifi]
+retired = true    # orion is paused while the operator uses it; mars pairs with neo from 2026-10-17
+hosts = ["orion", "mars"]
+medium = "mesh"
+driver = "mars"
+results = "wifi"
+interface = { orion = "eth0", mars = "enp9s0" }
+
+# Supplementary: this Mac and mars. Only the Mac can start a connection (it
+# accepts no SSH), so it is the driver and the SSH client in both directions.
+# Results go to benchmarks/results/supplementary/, apart from the path
+# experiments, and its runs give way to theirs.
+[links.mac-mars]
+retired = true    # cabling of before 2026-10-17
+hosts = ["mac", "mars"]
+medium = "mesh"
+initiator = "mac"
+driver = "mac"
+results = "supplementary"
+background = true
+interface = { mac = "en8", mars = "enp9s0" }
+
+# On 2026-10-15 the X540 moved from a chipset PCIe 2.0 x1 slot, which held the
+# link to about 3.4 Gb/s each way whatever the Mac's adapter, to an x8 slot;
+# its port is now enp1s0f0.
+# Since 2026-10-15 evening the Mac's end is a Thunderbolt 4 10GbE adapter
+# (en13, Aquantia, linked at 10GBASE-T); before that a USB adapter (en11)
+# that held TCP to about 3 Gb/s.
+# Direct cable between this Mac and mars, for large-file tuning (2026-10-14):
+# the Mac's USB adapter (10 Gb/s USB, en11, 10.25.0.1) to mars's Intel X540
+# (enp7s0f0, 10.25.0.2), linked at 10 Gb/s; USB holds it to about 3 Gb/s of
+# TCP each way, and the Mac's driver allows no jumbo frames. mars is reached
+# at its address on this cable, not by name (its name resolves to Wi-Fi).
+[links.mac-mars-direct]
+retired = true    # cabling of before 2026-10-17
+hosts = ["mac", "mars"]
+medium = "wired"
+min_speed_mbps = 10000
+max_rtt_ms = 2.0
+initiator = "mac"
+driver = "mac"
+results = "direct"
+address = { mac = "10.25.0.1", mars = "10.25.0.2" }
+interface = { mac = "en13", mars = "enp1s0f0" }
+
+# Mac to mars on the direct cable, 2026-10-17: the Mac's Thunderbolt adapter (Aquantia
+# AQC113, en4, 10.25.0.1) to mars's Intel X540 (enp1s0f0, 10.25.0.2). The X540 replaced
+# mars's onboard 2.5G port (enp9s0/RTL8125), whose 2.5GBASE-T link to the AQC113 flapped
+# and dropped the Mac->mars direction. The name "2g5" stays only so the specs that already
+# name it (D6, D7, D6b, D1, P1, P2, P2b, F2a, MA1, MA2) keep working.
+[links.mac-mars-2g5]
+retired = true    # disconnected; mars/freya offline during Mac/neo commissioning
+hosts = ["mac", "mars"]
+medium = "wired"
+min_speed_mbps = 10000
+max_rtt_ms = 2.0
+initiator = "mac"
+driver = "mac"
+results = "pipes"
+address = { mac = "10.25.0.1", mars = "10.25.0.2" }
+interface = { mac = "en4", mars = "enp1s0f0" }
+
+# The direct Mac/mars 10GbE cable (2026-10-18): the Mac's Thunderbolt adapter (en4,
+# 10.27.0.2) to mars's Intel X540 (enp24s0f0, 10.27.0.1). mars was reformatted, so its
+# NIC is enp24s0f0 and the old enp1s0f0/10.25.0.2 pair is gone. (It was enp25s0f0 until mars was
+# reinstalled on another drive on 2026-10-19, which moved the PCI bus numbering.)
+[links.mac-mars-10g]
+hosts = ["mac", "mars"]
+medium = "wired"
+min_speed_mbps = 10000
+max_rtt_ms = 2.0
+initiator = "mac"
+driver = "mac"
+results = "macmars"
+address = { mac = "10.27.0.2", mars = "10.27.0.1" }
+interface = { mac = "en4", mars = "enp24s0f0" }
+
+[links.mac-mars-hdd-2g5]
+retired = true    # cabling of before 2026-10-17
+hosts = ["mac", "mars-hdd"]
+medium = "wired"
+min_speed_mbps = 2500
+max_rtt_ms = 2.0
+initiator = "mac"
+driver = "mac"
+results = "hdd"
+address = { mac = "10.25.0.1", mars-hdd = "10.25.0.2" }
+interface = { mac = "en13", mars-hdd = "enp9s0" }
+
+# The same cable, with mars's end on its hard drive (2026-10-15).
+[links.mac-mars-hdd]
+retired = true    # cabling of before 2026-10-17
+hosts = ["mac", "mars-hdd"]
+medium = "wired"
+min_speed_mbps = 10000
+max_rtt_ms = 2.0
+initiator = "mac"
+driver = "mac"
+results = "hdd"
+address = { mac = "10.25.0.1", mars-hdd = "10.25.0.2" }
+interface = { mac = "en13", mars-hdd = "enp1s0f0" }
+
+# freya again, with copies landing on its ZFS pool `tank` (raidz2, 87 TB, recordsize 128K,
+# zstd compression on; mounted at /mnt/raid6, which also holds the operator's own files).
+# Everything the harness writes stays under /mnt/raid6/xsbench; its bin, lib, corpora and runs
+# are symlinks to the NVMe root, so only `work` (where copies land) is on ZFS.
+[hosts.freya-zfs]
+ssh = "sanjee@10.25.0.3"
+name = "freya.local"
+hostname = "freya"
+root = "/mnt/raid6/xsbench"
+runner_of = "freya"
+root_fstype = "zfs"
+helper = true
+
+# The Mac's Thunderbolt 10GbE adapter (en13, Aquantia) to freya's X540 (enp27s0f0), direct, Cat5e
+# 1.8 m, MTU 9000 (2026-10-17): 9.13 Gb/s Mac to freya and 9.68 Gb/s back over four TCP streams,
+# no errors. The Mac drives and starts every connection, as with mars.
+[links.mac-freya-10g]
+retired = true    # disconnected; mars/freya offline during Mac/neo commissioning
+hosts = ["mac", "freya"]
+medium = "wired"
+min_speed_mbps = 10000
+max_rtt_ms = 2.0
+initiator = "mac"
+driver = "mac"
+results = "tengig"
+address = { mac = "10.25.0.1", freya = "10.25.0.3" }
+interface = { mac = "en4", freya = "enp27s0f0" }
+
+[links.mac-freya-zfs-10g]
+retired = true    # disconnected; mars/freya offline during Mac/neo commissioning
+hosts = ["mac", "freya-zfs"]
+medium = "wired"
+min_speed_mbps = 10000
+max_rtt_ms = 2.0
+initiator = "mac"
+driver = "mac"
+results = "tengig"
+address = { mac = "10.25.0.1", freya-zfs = "10.25.0.3" }
+interface = { mac = "en4", freya-zfs = "enp27s0f0" }
+
+# neo (Raspberry Pi 5) and mars (Ryzen 9 7900X) on wired gigabit. RETIRED 2026-10-17: mars has a
+# single 2.5G/10G port and it now carries the Mac's X540 (mac-mars-2g5, 10.25.0.2), so this cable
+# is gone. The collector skips a retired link, so the "neo ↔ mars" runner card leaves the site.
+# Un-retire when the cable goes back to neo.
+[links.neo-mars-1g]
+retired = true
+hosts = ["neo", "mars"]
+medium = "wired"
+min_speed_mbps = 1000
+max_rtt_ms = 2.0
+initiator = "mars"
+driver = "mars"
+results = "pair"
+address = { neo = "10.26.0.1", mars = "10.26.0.2" }
+interface = { neo = "eth0", mars = "enp9s0" }
+
+# USB 3 Realtek adapter on neo to freya's RTL8125, direct cable (2026-10-17).
+# Separate identity keeps the earlier onboard-gigabit results out of these comparisons.
+[links.neo-freya-usb-2g5]
+retired = true    # disconnected; mars/freya offline during Mac/neo commissioning
+hosts = ["neo", "freya"]
+medium = "wired"
+min_speed_mbps = 2500
+max_rtt_ms = 5.0
+driver = "neo"
+results = "lab"
+address = { neo = "10.27.0.1", freya = "10.27.0.2" }
+interface = { neo = "eth1", freya = "enp10s0" }
+
+# Mac OWC Thunderbolt 10GbE -> neo Fenvi USB Ethernet, verified 2026-10-17.
+# Mac PHY: 10Gbase-T; neo USB bus: 5000M, cdc_ncm driver reports 4294 Mb/s.
+# The CDC NCM speed notification has 32-bit bps fields. Preserve the raw
+# reported value, with a 4000 Mb/s floor on neo; the Mac still requires 10GbE.
+# Negotiated Ethernet and USB/TCP throughput are recorded separately.
+[links.mac-neo-direct]
+retired = true    # neo disconnected 2026-10-18; the Mac's cable now goes to mars (mac-mars-10g)
+hosts = ["mac", "neo"]
+medium = "wired"
+min_speed_mbps = 10000
+min_speed_mbps_by_host = { neo = 4000 }
+max_rtt_ms = 5.0
+initiator = "mac"
+driver = "mac"
+results = "macneo"
+address = { mac = "10.27.0.2", neo = "10.27.0.1" }
+interface = { mac = "en4", neo = "eth1" }
+
+# neo's Samsung Portable SSD T5 (1.8 TB, ext4, USB 3 at 5 Gb/s through UAS), 2026-10-18.
+# Another root on neo's machine: copies from neo's NVMe home land here with no network.
+# It drives its own runner (its runs folder is on the T5), so it has its own card.
+[hosts.neo-ssd]
+ssh = "sanjee@neo.local"
+name = "neo.local"
+hostname = "neo"
+root = "/mnt/ssd/xsbench"
+root_fstype = "ext4"
+root_source = "/dev/sda"       # the T5; preflight refuses a root that fell back to the boot disk
+helper = true
+
+# neo's NVMe home (ext4) to the T5, both on one Pi 5: a local copy, no SSH.
+# background: waits while a network experiment marks neo in use, so two runners never
+# measure on the Pi at once.
+[links.neo-local-ssd]
+hosts = ["neo", "neo-ssd"]
+medium = "local"
+driver = "neo-ssd"
+results = "local"
+background = true

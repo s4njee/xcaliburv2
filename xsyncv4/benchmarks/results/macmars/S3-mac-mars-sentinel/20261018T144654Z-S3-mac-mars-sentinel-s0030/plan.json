@@ -1,0 +1,581 @@
+{
+ "schema": 1,
+ "experiment": "S3-mac-mars-sentinel",
+ "spec_sha256": "56a758cc427b952bd41f4f098261e831a5dc04bb9ec703c33e09f4fe41bccaba",
+ "kind": "screening",
+ "bundle": "021ae1ff14be",
+ "writes": {
+  "mac": 15429160377,
+  "mars": 15429160377
+ },
+ "hypothesis": "Hour by hour, the A/A ratio stays within 5% of 1 and the xs to rsync ratio stays where E6b's rsync arm put it.",
+ "primary": "wall_s",
+ "delta": 0.05,
+ "control": "xs",
+ "seed": 30,
+ "run_id": "20261018T144654Z-S3-mac-mars-sentinel-s0030",
+ "driver": "mac",
+ "sample_timeout_s": 3600,
+ "results": "macmars",
+ "background": false,
+ "eager_cleanup": true,
+ "hours": null,
+ "hosts": {
+  "mac": {
+   "ssh": "sanjee@mbp-3.local",
+   "name": "mbp-3.local",
+   "hostname": "sanjees-MacBook-Pro.local",
+   "root": "/Users/sanjee/benchmarks/xsbench.noindex",
+   "interface": "en4",
+   "helper": false,
+   "gates": {},
+   "local": true,
+   "system": "Darwin"
+  },
+  "mars": {
+   "ssh": "sanjee@mars.local",
+   "name": "mars.local",
+   "hostname": "mars",
+   "root": "/home/sanjee/benchmarks/xsyncv4/lab",
+   "interface": "enp25s0f0",
+   "helper": true,
+   "gates": {},
+   "local": false,
+   "system": "Linux"
+  }
+ },
+ "links": {
+  "mac-mars-10g": {
+   "hosts": [
+    "mac",
+    "mars"
+   ],
+   "medium": "wired",
+   "min_speed_mbps": 10000,
+   "max_rtt_ms": 2.0,
+   "initiator": "mac",
+   "driver": "mac",
+   "results": "macmars",
+   "address": {
+    "mac": "10.27.0.2",
+    "mars": "10.27.0.1"
+   }
+  }
+ },
+ "arms": [
+  {
+   "name": "xs",
+   "tool": "xs",
+   "flags": [
+    "-aH"
+   ],
+   "rev": "21ae6844ed20",
+   "binary": {
+    "mac": "/Users/sanjee/benchmarks/xsbench.noindex/bin/xs-21ae6844ed20",
+    "mars": "/home/sanjee/benchmarks/xsyncv4/lab/bin/xs-21ae6844ed20"
+   },
+   "sha256": {
+    "mac": "aa558bef25843fe83532f55bf3dc841a8d04b2401e1dbd1db01ec69bd9ce5fcb",
+    "mars": "c2f3f7275a4f5b311d8170c13876ea1f81a3389360ead8973b3ac6144c198ee3"
+   },
+   "artifacts": {
+    "xs-darwin-arm64": "aa558bef25843fe83532f55bf3dc841a8d04b2401e1dbd1db01ec69bd9ce5fcb",
+    "xs-linux-amd64": "c2f3f7275a4f5b311d8170c13876ea1f81a3389360ead8973b3ac6144c198ee3",
+    "xs-linux-arm64": "5b8a8640a0e90fc0d698b55eecea925b4d0ee5979e60413f186f9032a3979444"
+   }
+  },
+  {
+   "name": "again",
+   "tool": "xs",
+   "flags": [
+    "-aH"
+   ],
+   "rev": "21ae6844ed20",
+   "binary": {
+    "mac": "/Users/sanjee/benchmarks/xsbench.noindex/bin/xs-21ae6844ed20",
+    "mars": "/home/sanjee/benchmarks/xsyncv4/lab/bin/xs-21ae6844ed20"
+   },
+   "sha256": {
+    "mac": "aa558bef25843fe83532f55bf3dc841a8d04b2401e1dbd1db01ec69bd9ce5fcb",
+    "mars": "c2f3f7275a4f5b311d8170c13876ea1f81a3389360ead8973b3ac6144c198ee3"
+   },
+   "artifacts": {
+    "xs-darwin-arm64": "aa558bef25843fe83532f55bf3dc841a8d04b2401e1dbd1db01ec69bd9ce5fcb",
+    "xs-linux-amd64": "c2f3f7275a4f5b311d8170c13876ea1f81a3389360ead8973b3ac6144c198ee3",
+    "xs-linux-arm64": "5b8a8640a0e90fc0d698b55eecea925b4d0ee5979e60413f186f9032a3979444"
+   }
+  },
+  {
+   "name": "rsync",
+   "tool": "rsync",
+   "flags": [
+    "-aH"
+   ],
+   "binary": {
+    "mac": "/opt/homebrew/bin/rsync",
+    "mars": "rsync"
+   }
+  }
+ ],
+ "cells": [
+  {
+   "id": "small-flat.fresh.mac-mars.sender.warm",
+   "corpus": "small-flat",
+   "scenario": "fresh",
+   "sender": "mac",
+   "receiver": "mars",
+   "client": "sender",
+   "link": "mac-mars-10g",
+   "cache": "warm"
+  },
+  {
+   "id": "small-flat.fresh.mars-mac.receiver.warm",
+   "corpus": "small-flat",
+   "scenario": "fresh",
+   "sender": "mars",
+   "receiver": "mac",
+   "client": "receiver",
+   "link": "mac-mars-10g",
+   "cache": "warm"
+  },
+  {
+   "id": "small-flat.noop.mac-mars.sender.warm",
+   "corpus": "small-flat",
+   "scenario": "noop",
+   "sender": "mac",
+   "receiver": "mars",
+   "client": "sender",
+   "link": "mac-mars-10g",
+   "cache": "warm"
+  },
+  {
+   "id": "small-flat.noop.mars-mac.receiver.warm",
+   "corpus": "small-flat",
+   "scenario": "noop",
+   "sender": "mars",
+   "receiver": "mac",
+   "client": "receiver",
+   "link": "mac-mars-10g",
+   "cache": "warm"
+  },
+  {
+   "id": "mixed-bimodal.fresh.mac-mars.sender.warm",
+   "corpus": "mixed-bimodal",
+   "scenario": "fresh",
+   "sender": "mac",
+   "receiver": "mars",
+   "client": "sender",
+   "link": "mac-mars-10g",
+   "cache": "warm"
+  },
+  {
+   "id": "mixed-bimodal.fresh.mars-mac.receiver.warm",
+   "corpus": "mixed-bimodal",
+   "scenario": "fresh",
+   "sender": "mars",
+   "receiver": "mac",
+   "client": "receiver",
+   "link": "mac-mars-10g",
+   "cache": "warm"
+  },
+  {
+   "id": "mixed-bimodal.noop.mac-mars.sender.warm",
+   "corpus": "mixed-bimodal",
+   "scenario": "noop",
+   "sender": "mac",
+   "receiver": "mars",
+   "client": "sender",
+   "link": "mac-mars-10g",
+   "cache": "warm"
+  },
+  {
+   "id": "mixed-bimodal.noop.mars-mac.receiver.warm",
+   "corpus": "mixed-bimodal",
+   "scenario": "noop",
+   "sender": "mars",
+   "receiver": "mac",
+   "client": "receiver",
+   "link": "mac-mars-10g",
+   "cache": "warm"
+  }
+ ],
+ "corpora": {
+  "small-flat": {
+   "files": 100000,
+   "directories": 100,
+   "bytes": 319224077,
+   "digest": "41b628c4337730be4efdfcc6673d517749132ffd50b75b29321640e6f064bbec",
+   "quick_digest": "e8de96251eaca6be3e98b1cb8097405b37ad470fc0d5ffdb7a5a48ea5b9f3805"
+  },
+  "mixed-bimodal": {
+   "files": 20000,
+   "directories": 420,
+   "bytes": 1395127076,
+   "digest": "e9071fb7ad3b0375ffe9fab58f740bfd22d545f7678e163a6c745504cc7aa16b",
+   "quick_digest": "31af6dbe5d38a32f5f0acf560703fa557304d3936e59f7b395d13cf8d0dec7fb"
+  }
+ },
+ "blocks": [
+  {
+   "cell": "small-flat.noop.mac-mars.sender.warm",
+   "block": 0,
+   "verify_full": true,
+   "orders": [
+    [
+     "again",
+     "rsync",
+     "xs"
+    ],
+    [
+     "rsync",
+     "again",
+     "xs"
+    ],
+    [
+     "rsync",
+     "again",
+     "xs"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.fresh.mac-mars.sender.warm",
+   "block": 0,
+   "verify_full": true,
+   "orders": [
+    [
+     "again",
+     "xs",
+     "rsync"
+    ],
+    [
+     "xs",
+     "again",
+     "rsync"
+    ],
+    [
+     "xs",
+     "again",
+     "rsync"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.fresh.mars-mac.receiver.warm",
+   "block": 0,
+   "verify_full": true,
+   "orders": [
+    [
+     "again",
+     "rsync",
+     "xs"
+    ],
+    [
+     "xs",
+     "rsync",
+     "again"
+    ],
+    [
+     "again",
+     "xs",
+     "rsync"
+    ]
+   ]
+  },
+  {
+   "cell": "small-flat.fresh.mars-mac.receiver.warm",
+   "block": 0,
+   "verify_full": true,
+   "orders": [
+    [
+     "again",
+     "xs",
+     "rsync"
+    ],
+    [
+     "again",
+     "xs",
+     "rsync"
+    ],
+    [
+     "rsync",
+     "xs",
+     "again"
+    ]
+   ]
+  },
+  {
+   "cell": "small-flat.fresh.mac-mars.sender.warm",
+   "block": 0,
+   "verify_full": true,
+   "orders": [
+    [
+     "rsync",
+     "again",
+     "xs"
+    ],
+    [
+     "again",
+     "xs",
+     "rsync"
+    ],
+    [
+     "rsync",
+     "xs",
+     "again"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.noop.mars-mac.receiver.warm",
+   "block": 0,
+   "verify_full": true,
+   "orders": [
+    [
+     "xs",
+     "again",
+     "rsync"
+    ],
+    [
+     "rsync",
+     "xs",
+     "again"
+    ],
+    [
+     "again",
+     "xs",
+     "rsync"
+    ]
+   ]
+  },
+  {
+   "cell": "small-flat.noop.mars-mac.receiver.warm",
+   "block": 0,
+   "verify_full": true,
+   "orders": [
+    [
+     "again",
+     "rsync",
+     "xs"
+    ],
+    [
+     "rsync",
+     "again",
+     "xs"
+    ],
+    [
+     "again",
+     "xs",
+     "rsync"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.noop.mac-mars.sender.warm",
+   "block": 0,
+   "verify_full": true,
+   "orders": [
+    [
+     "again",
+     "rsync",
+     "xs"
+    ],
+    [
+     "again",
+     "rsync",
+     "xs"
+    ],
+    [
+     "xs",
+     "rsync",
+     "again"
+    ]
+   ]
+  },
+  {
+   "cell": "small-flat.fresh.mars-mac.receiver.warm",
+   "block": 1,
+   "verify_full": true,
+   "orders": [
+    [
+     "again",
+     "rsync",
+     "xs"
+    ],
+    [
+     "again",
+     "rsync",
+     "xs"
+    ],
+    [
+     "xs",
+     "again",
+     "rsync"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.noop.mac-mars.sender.warm",
+   "block": 1,
+   "verify_full": true,
+   "orders": [
+    [
+     "xs",
+     "again",
+     "rsync"
+    ],
+    [
+     "again",
+     "xs",
+     "rsync"
+    ],
+    [
+     "rsync",
+     "again",
+     "xs"
+    ]
+   ]
+  },
+  {
+   "cell": "small-flat.noop.mars-mac.receiver.warm",
+   "block": 1,
+   "verify_full": true,
+   "orders": [
+    [
+     "again",
+     "xs",
+     "rsync"
+    ],
+    [
+     "again",
+     "xs",
+     "rsync"
+    ],
+    [
+     "xs",
+     "rsync",
+     "again"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.noop.mars-mac.receiver.warm",
+   "block": 1,
+   "verify_full": true,
+   "orders": [
+    [
+     "rsync",
+     "xs",
+     "again"
+    ],
+    [
+     "xs",
+     "again",
+     "rsync"
+    ],
+    [
+     "rsync",
+     "again",
+     "xs"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.fresh.mac-mars.sender.warm",
+   "block": 1,
+   "verify_full": true,
+   "orders": [
+    [
+     "again",
+     "rsync",
+     "xs"
+    ],
+    [
+     "again",
+     "rsync",
+     "xs"
+    ],
+    [
+     "rsync",
+     "xs",
+     "again"
+    ]
+   ]
+  },
+  {
+   "cell": "small-flat.noop.mac-mars.sender.warm",
+   "block": 1,
+   "verify_full": true,
+   "orders": [
+    [
+     "again",
+     "rsync",
+     "xs"
+    ],
+    [
+     "again",
+     "xs",
+     "rsync"
+    ],
+    [
+     "again",
+     "rsync",
+     "xs"
+    ]
+   ]
+  },
+  {
+   "cell": "small-flat.fresh.mac-mars.sender.warm",
+   "block": 1,
+   "verify_full": true,
+   "orders": [
+    [
+     "again",
+     "rsync",
+     "xs"
+    ],
+    [
+     "xs",
+     "again",
+     "rsync"
+    ],
+    [
+     "xs",
+     "rsync",
+     "again"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.fresh.mars-mac.receiver.warm",
+   "block": 1,
+   "verify_full": true,
+   "orders": [
+    [
+     "again",
+     "xs",
+     "rsync"
+    ],
+    [
+     "again",
+     "xs",
+     "rsync"
+    ],
+    [
+     "rsync",
+     "again",
+     "xs"
+    ]
+   ]
+  }
+ ],
+ "scripts": {
+  "probe.py": "a89b145b8f76fc4d5444cea6af3c124a5b2e5885226998c726ca95fd9d881d36",
+  "corpus.py": "5ea8411a18e6ccbc7d04712a6d254175e2f65b69947422b00f8c722fe5ec06d7",
+  "corpora.json": "5c641f561e2bcf8fe5af1c39adb9054ab0e6d479d8ef0e67204ad69cef148a9c",
+  "agent.py": "86e70538176797c3a4ccc9fbe746ab2909bbffa2fb6cf90d915697b9f273d79e",
+  "runner.py": "cce71fee149764ad1a5c913061f19620a8ff44f792d23d55f7a290d59a9e20ff",
+  "xspipe.py": "94b3fccfc6e994d227077c453f90323ab55337fd8a98231d16a10696e8ebab6b",
+  "measure.py": "5065310f480ff1cabfa7c645f0db342624a02f9a081b96069d50d52b3d224777"
+ }
+}

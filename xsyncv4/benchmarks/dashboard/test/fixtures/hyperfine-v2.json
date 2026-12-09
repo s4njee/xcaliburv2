@@ -1,0 +1,11 @@
+{
+  "schema_version": 2,
+  "primary_metric": "time_wall_clock",
+  "metadata": {"fixture": true},
+  "results": [
+    {"command": "example-command", "name": "candidate", "parameters": {"size": {"value": "large"}}, "measurements": [
+      {"time_wall_clock": {"value": 0.5, "unit": "second"}, "time_cpu": {"value": 0, "unit": "second"}, "time_user": {"value": 0, "unit": "second"}, "time_system": {"value": 0, "unit": "second"}, "memory_peak_resident": {"value": 1048576, "unit": "byte"}, "cache_misses": {"value": 4}, "experimental_counter": {"value": 5, "unit": "ticks"}, "exit_code": 0},
+      {"time_wall_clock": {"value": 0.75, "unit": "second"}, "memory_peak_resident": null, "exit_code": null}
+    ]}
+  ]
+}

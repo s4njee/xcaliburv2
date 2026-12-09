@@ -1,0 +1,48 @@
+{
+ "tree": "T14-neo-local-psample",
+ "started_utc": "2026-10-18T18:09:24Z",
+ "nodes": {
+  "A": {
+   "state": "decided",
+   "runs": [
+    "20261018T180924Z-LC1-psample-local-baseline",
+    "20261018T184002Z-LC1-psample-local-baseline"
+   ],
+   "spec": "LC1-psample-local-baseline.toml",
+   "continued": [
+    "20261018T184002Z-LC1-psample-local-baseline"
+   ],
+   "decision": {
+    "utc": "2026-10-18T21:54:50Z",
+    "text": "A: xs is not ahead of rsync on a local copy: look for what holds it back (workers, flushing) and still check re-syncs (real-psample neo\u2192neo-ssd xs 0.89\u00d7 [0.81, 0.99])",
+    "next": [
+     "B",
+     "C",
+     "D"
+    ],
+    "branch": 0
+   }
+  },
+  "B": {
+   "state": "queued",
+   "runs": [
+    "20261018T215450Z-LC2-psample-local-workers"
+   ],
+   "spec": "LC2-psample-local-workers.toml"
+  },
+  "C": {
+   "state": "queued",
+   "runs": [
+    "20261018T215452Z-LC3-psample-local-durable"
+   ],
+   "spec": "LC3-psample-local-durable.toml"
+  },
+  "D": {
+   "state": "queued",
+   "runs": [
+    "20261018T215454Z-LC4-psample-local-resync"
+   ],
+   "spec": "LC4-psample-local-resync.toml"
+  }
+ }
+}

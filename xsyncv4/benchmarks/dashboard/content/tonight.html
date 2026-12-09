@@ -1,0 +1,87 @@
+<article class="hcss-card hcss-stack" data-wt-obstacle data-wt-orbit="cw">
+  <p class="hcss-eyebrow">Research notes · the night of 18 October 2026</p>
+  <h1 id="notes-title">Tonight, Tonight</h1>
+  <h2>neo (NVMe → Samsung T5)</h2>
+  <div class="hcss-prose dash-prose">
+    <p>Every experiment copies <strong>psample</strong> (21 GB: 711,103 files in 547,983 directories), fresh and
+      with caches dropped, and verifies every copy. Times are Central, estimated from LC1's pace of about 10
+      minutes per sample.</p>
+  </div>
+</article>
+
+<section class="hcss-card hcss-stack" data-wt-obstacle data-wt-orbit="ccw">
+  <h2>The schedule</h2>
+  <div class="hcss-table-scroll">
+    <table class="hcss-table dash-table">
+      <thead><tr><th>When</th><th>Experiment</th><th>What it asks</th></tr></thead>
+      <tbody>
+        <tr><td>now → ~9pm</td><td><strong>LC2</strong> (T14)</td><td>xs with 1, 2, 8 or 16 workers vs its default 4</td></tr>
+        <tr><td>~9pm → ~12:30am</td><td><strong>LC6</strong> (T16 A)</td><td>Can xs beat rsync? <code>rsync -aH</code> (control) against xs on 2 or 3 workers, with and without the source-guard fix, plus default xs for reference</td></tr>
+        <tr><td>~12:30 → ~3am</td><td><strong>one T16 branch</strong>, picked by LC6</td><td>one of the three below</td></tr>
+        <tr><td>after ~3am</td><td><strong>LC3</strong>, <strong>LC4</strong> (T14)</td><td>eager writeback or <code>--no-atomic</code>; re-syncs (no-op and 1% changed) vs rsync</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="hcss-prose dash-prose">
+    <p>LC6 picks the branch:</p>
+    <ul>
+      <li><strong>xs clearly ahead</strong> (more than 3%, even at its interval's low end): Ac re-runs the winning
+        setting against rsync on 8 fresh blocks.</li>
+      <li><strong>xs within 3% of rsync</strong>: C (LC8) runs xs with the fix and 2 workers against rsync for 8
+        blocks, enough for a verdict. If xs is level or faster, the change to make is a smaller default worker
+        count for local copies on small machines.</li>
+      <li><strong>xs still behind</strong>: B (LC7) tries the settings that change how the copy gets there: eager
+        writeback, <code>--no-atomic</code>, and both together, with 2 workers. If nothing wins, the tree stops and
+        asks whether to build the narrower <code>output_mu</code> lock (E5a).</li>
+    </ul>
+    <p>T16 won't queue anything after 4am Central (its deadline is 09:00 UTC).</p>
+  </div>
+</section>
+
+<section class="hcss-card hcss-stack" data-wt-obstacle data-wt-orbit="cw">
+  <h2>Why these arms</h2>
+  <div class="hcss-prose dash-prose">
+    <ul>
+      <li><strong>LC1 baseline:</strong> rsync 209–214 s; xs (default 4 workers) 228–261 s; <code>cp -a</code>/<code>cp -r</code>
+        238–251 s; tar 253–277 s.</li>
+      <li><strong>strace:</strong> xs's extra time is kernel time, and <code>futex</code> calls make up 45% of xs's
+        syscall time.</li>
+      <li><strong>Hand runs:</strong> 2 workers took 230 s, against 298 s for 1 and 301–306 s for 4.</li>
+      <li><strong>Source-guard fix:</strong> it removed 578,507 failing <code>readlinkat</code> calls but didn't change
+        the time on its own. It rides along in LC6 in case it helps once the workers stop contending.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="hcss-card hcss-stack" data-wt-obstacle data-wt-orbit="ccw">
+  <h2>Mac ↔ mars (10 GbE)</h2>
+  <div class="hcss-table-scroll">
+    <table class="hcss-table dash-table">
+      <thead><tr><th>When</th><th>Experiment</th><th>What it asks</th></tr></thead>
+      <tbody>
+        <tr><td>finished 5pm</td><td><strong>E6b</strong></td><td>Does capping the receiver at four workers, and reaping the peer sooner, make xs faster than its parent anywhere and slower nowhere?</td></tr>
+        <tr><td>now → ~3:30am</td><td><strong>MA7</strong> (T13 A)</td><td>Pulling psample from mars onto the Mac, a no-op and a 1% update, where rsync is faster: does <code>-O</code>, <code>--no-atomic</code>, 8 receiving workers or 4 receiving scanners recover the pull?</td></tr>
+        <tr><td>after MA7</td><td><strong>MA7-pull-confirm</strong> (T13 Ac), or a stop</td><td>If a setting is at least 5% faster than xs, it gets 12 fresh blocks on both cells; if none is, the tree stops and asks whether to build the per-directory receive changes for APFS (E5b, E5d)</td></tr>
+        <tr><td>every 4 hours</td><td><strong>S3</strong> sentinel</td><td>Two identical xs arms and rsync, small and mixed trees, both ways: has anything drifted? The next one waits until MA7 finishes, since the runner runs one plan at a time.</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="hcss-prose dash-prose">
+    <ul>
+      <li><strong>E6b's result</strong> (720 of 720 samples valid): the receiver-defaults build was faster than its parent in 3
+        cells (one-file copies and a <code>small-flat</code> no-op, by 12–15%), equivalent in 1, slower in none, and
+        inconclusive in 16, where the Mac's noise left the intervals wide. On this link that meets the adoption rule.
+        E6a repeats it between neo and freya once that link is back.</li>
+      <li><strong>MA7's pace</strong> is estimated from MA4 on the same tree, about 8.5 minutes per sample: 72 samples
+        take about ten hours.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="hcss-card hcss-stack" data-wt-obstacle data-wt-orbit="cw">
+  <h2>After 4am</h2>
+  <div class="hcss-prose dash-prose">
+    <p>LC3 and LC4 will keep the T5 busy until about 10–11am.</p>
+    <p><a href="#tree">See the decision trees</a> · <a href="#live">Back to the live view</a></p>
+  </div>
+</section>

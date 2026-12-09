@@ -1,0 +1,385 @@
+{
+ "cell": "local",
+ "checksum": false,
+ "dst": "/Users/sanjee/xsv5-bench/real-congress",
+ "argv": {
+  "rsync": [
+   "/opt/homebrew/bin/rsync",
+   "-a",
+   "--stats",
+   "/Users/sanjee/benchmarks/xsbench.noindex/corpora/real-congress/",
+   "/Users/sanjee/xsv5-bench/real-congress/"
+  ],
+  "xs-cpp": [
+   "/Users/sanjee/benchmarks/xsbench.noindex/bin/xs-cc8288d4f08c",
+   "-a",
+   "-j4",
+   "--stats",
+   "--no-fallback",
+   "--no-progress",
+   "/Users/sanjee/benchmarks/xsbench.noindex/corpora/real-congress/",
+   "/Users/sanjee/xsv5-bench/real-congress/"
+  ],
+  "xs-rs": [
+   "/Users/sanjee/benchmarks/xsbench.noindex/bin/xs-ac1aeef00c80-rs",
+   "-a",
+   "--stats",
+   "--no-fallback",
+   "--no-progress",
+   "/Users/sanjee/benchmarks/xsbench.noindex/corpora/real-congress/",
+   "/Users/sanjee/xsv5-bench/real-congress/"
+  ],
+  "xsv5-walk": [
+   "/Users/sanjee/projects/xsyncv4/proto/xsv5-noop/bench/../target/release/xsv5",
+   "noop",
+   "-q",
+   "--stats",
+   "--no-journal",
+   "/Users/sanjee/benchmarks/xsbench.noindex/corpora/real-congress",
+   "/Users/sanjee/xsv5-bench/real-congress"
+  ],
+  "xsv5": [
+   "/Users/sanjee/projects/xsyncv4/proto/xsv5-noop/bench/../target/release/xsv5",
+   "noop",
+   "-q",
+   "--stats",
+   "/Users/sanjee/benchmarks/xsbench.noindex/corpora/real-congress",
+   "/Users/sanjee/xsv5-bench/real-congress"
+  ]
+ },
+ "log": [
+  {
+   "block": 0,
+   "arm": "rsync",
+   "wall_s": 11.331200208,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 0,
+   "arm": "xs-cpp",
+   "wall_s": 4.043126792000001,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 0,
+   "arm": "xs-rs",
+   "wall_s": 2.285859207999998,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 0,
+   "arm": "xsv5-walk",
+   "wall_s": 3.0198648749999997,
+   "noop": true,
+   "rc": 0,
+   "stats": "src: mode=walk total=2949.6ms head=0.2 journal=0.0 body=0.0 walk=2881.5 merkle=63.9 save=0.0 events=0 rescanned=0 dirs=52594 entries=269111\ndst: mode=walk total=2953.0ms head=0.0 journal=0.0 body=0.0 walk=2881.7 merkle=67.2 save=0.0 events=0 rescanned=0 dirs=52594 entries=269111\nclient: refreshed 2954.2ms, roots 2954.4ms, total 2954.4ms"
+  },
+  {
+   "block": 0,
+   "arm": "xsv5",
+   "wall_s": 1.826253874999999,
+   "noop": true,
+   "rc": 0,
+   "stats": "src: mode=journal-noop total=28.0ms head=0.2 journal=26.4 body=0.0 walk=0.0 merkle=0.0 save=0.6 events=0 rescanned=0 dirs=0 entries=0\ndst: mode=full-walk+journal-init total=1797.4ms head=0.0 journal=14.9 body=0.0 walk=1688.4 merkle=64.0 save=26.0 events=0 rescanned=0 dirs=52594 entries=269111 reason=\"no usable index\"\nclient: refreshed 1798.3ms, roots 1798.3ms, total 1798.3ms"
+  },
+  {
+   "block": 1,
+   "arm": "xs-cpp",
+   "wall_s": 4.113287459000002,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 1,
+   "arm": "xs-rs",
+   "wall_s": 2.4050675839999975,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 1,
+   "arm": "xsv5-walk",
+   "wall_s": 3.1545396660000016,
+   "noop": true,
+   "rc": 0,
+   "stats": "src: mode=walk total=3096.3ms head=0.3 journal=0.0 body=0.0 walk=3026.9 merkle=65.5 save=0.0 events=0 rescanned=0 dirs=52594 entries=269111\ndst: mode=walk total=3099.8ms head=0.0 journal=0.0 body=0.0 walk=3026.4 merkle=69.8 save=0.0 events=0 rescanned=0 dirs=52594 entries=269111\nclient: refreshed 3100.6ms, roots 3100.6ms, total 3100.6ms"
+  },
+  {
+   "block": 1,
+   "arm": "xsv5",
+   "wall_s": 0.04011095799999964,
+   "noop": true,
+   "rc": 0,
+   "stats": "src: mode=journal-noop total=20.7ms head=0.3 journal=19.2 body=0.0 walk=0.0 merkle=0.0 save=0.4 events=0 rescanned=0 dirs=0 entries=0\ndst: mode=journal-noop total=33.3ms head=0.3 journal=31.8 body=0.0 walk=0.0 merkle=0.0 save=0.4 events=0 rescanned=0 dirs=0 entries=0\nclient: refreshed 33.4ms, roots 33.4ms, total 33.4ms"
+  },
+  {
+   "block": 1,
+   "arm": "rsync",
+   "wall_s": 9.753265374999998,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 2,
+   "arm": "xs-rs",
+   "wall_s": 2.1941229589999978,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 2,
+   "arm": "xsv5-walk",
+   "wall_s": 3.2688874589999983,
+   "noop": true,
+   "rc": 0,
+   "stats": "src: mode=walk total=3048.7ms head=0.3 journal=0.0 body=0.0 walk=2917.3 merkle=125.5 save=0.0 events=0 rescanned=0 dirs=52594 entries=269111\ndst: mode=walk total=3202.8ms head=0.4 journal=0.0 body=0.0 walk=3136.4 merkle=61.8 save=0.0 events=0 rescanned=0 dirs=52594 entries=269111\nclient: refreshed 3203.8ms, roots 3205.7ms, total 3205.7ms"
+  },
+  {
+   "block": 2,
+   "arm": "xsv5",
+   "wall_s": 0.049500332999997454,
+   "noop": true,
+   "rc": 0,
+   "stats": "src: mode=journal-noop total=42.6ms head=0.2 journal=41.0 body=0.0 walk=0.0 merkle=0.0 save=0.6 events=0 rescanned=0 dirs=0 entries=0\ndst: mode=journal-noop total=42.6ms head=0.2 journal=41.0 body=0.0 walk=0.0 merkle=0.0 save=0.6 events=0 rescanned=0 dirs=0 entries=0\nclient: refreshed 42.7ms, roots 42.7ms, total 42.7ms"
+  },
+  {
+   "block": 2,
+   "arm": "rsync",
+   "wall_s": 10.347696749999997,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 2,
+   "arm": "xs-cpp",
+   "wall_s": 3.256253000000001,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 3,
+   "arm": "xsv5-walk",
+   "wall_s": 3.0919071659999986,
+   "noop": true,
+   "rc": 0,
+   "stats": "src: mode=walk total=3004.7ms head=0.4 journal=0.0 body=0.0 walk=2901.7 merkle=98.1 save=0.0 events=0 rescanned=0 dirs=52594 entries=269111\ndst: mode=walk total=3028.2ms head=0.4 journal=0.0 body=0.0 walk=2949.2 merkle=74.3 save=0.0 events=0 rescanned=0 dirs=52594 entries=269111\nclient: refreshed 3029.3ms, roots 3029.7ms, total 3029.7ms"
+  },
+  {
+   "block": 3,
+   "arm": "xsv5",
+   "wall_s": 0.11185479200000259,
+   "noop": true,
+   "rc": 0,
+   "stats": "src: mode=journal-noop total=105.1ms head=0.2 journal=103.5 body=0.0 walk=0.0 merkle=0.0 save=0.6 events=0 rescanned=0 dirs=0 entries=0\ndst: mode=journal-noop total=105.1ms head=0.2 journal=103.4 body=0.0 walk=0.0 merkle=0.0 save=0.7 events=0 rescanned=0 dirs=0 entries=0\nclient: refreshed 105.2ms, roots 105.2ms, total 105.2ms"
+  },
+  {
+   "block": 3,
+   "arm": "rsync",
+   "wall_s": 9.689571208000004,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 3,
+   "arm": "xs-cpp",
+   "wall_s": 3.6384088329999997,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 3,
+   "arm": "xs-rs",
+   "wall_s": 2.1862746670000064,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 4,
+   "arm": "xsv5",
+   "wall_s": 0.5356334579999924,
+   "noop": true,
+   "rc": 0,
+   "stats": "src: mode=journal-noop total=515.4ms head=0.4 journal=512.6 body=0.0 walk=0.0 merkle=0.0 save=1.1 events=0 rescanned=0 dirs=0 entries=0\ndst: mode=journal-noop total=515.4ms head=0.4 journal=512.6 body=0.0 walk=0.0 merkle=0.0 save=1.1 events=0 rescanned=0 dirs=0 entries=0\nclient: refreshed 515.8ms, roots 515.8ms, total 515.8ms"
+  },
+  {
+   "block": 4,
+   "arm": "rsync",
+   "wall_s": 9.190434084000003,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 4,
+   "arm": "xs-cpp",
+   "wall_s": 3.1627093339999988,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 4,
+   "arm": "xs-rs",
+   "wall_s": 2.3030658339999945,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 4,
+   "arm": "xsv5-walk",
+   "wall_s": 3.150162249999994,
+   "noop": true,
+   "rc": 0,
+   "stats": "src: mode=walk total=3021.5ms head=0.3 journal=0.0 body=0.0 walk=2892.5 merkle=123.0 save=0.0 events=0 rescanned=0 dirs=52594 entries=269111\ndst: mode=walk total=3087.8ms head=0.3 journal=0.0 body=0.0 walk=3019.2 merkle=64.3 save=0.0 events=0 rescanned=0 dirs=52594 entries=269111\nclient: refreshed 3088.9ms, roots 3089.3ms, total 3089.4ms"
+  },
+  {
+   "block": 5,
+   "arm": "rsync",
+   "wall_s": 9.178023332999999,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 5,
+   "arm": "xs-cpp",
+   "wall_s": 3.9868035000000077,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 5,
+   "arm": "xs-rs",
+   "wall_s": 2.5346558749999986,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 5,
+   "arm": "xsv5-walk",
+   "wall_s": 3.3801132910000007,
+   "noop": true,
+   "rc": 0,
+   "stats": "src: mode=walk total=3293.3ms head=0.3 journal=0.0 body=0.0 walk=3190.1 merkle=98.5 save=0.0 events=0 rescanned=0 dirs=52594 entries=269111\ndst: mode=walk total=3314.9ms head=0.3 journal=0.0 body=0.0 walk=3238.4 merkle=72.0 save=0.0 events=0 rescanned=0 dirs=52594 entries=269111\nclient: refreshed 3316.1ms, roots 3316.6ms, total 3316.6ms"
+  },
+  {
+   "block": 5,
+   "arm": "xsv5",
+   "wall_s": 0.20212737499998923,
+   "noop": true,
+   "rc": 0,
+   "stats": "src: mode=journal-noop total=194.0ms head=0.2 journal=192.5 body=0.0 walk=0.0 merkle=0.0 save=0.6 events=0 rescanned=0 dirs=0 entries=0\ndst: mode=journal-noop total=194.0ms head=0.2 journal=192.5 body=0.0 walk=0.0 merkle=0.0 save=0.5 events=0 rescanned=0 dirs=0 entries=0\nclient: refreshed 194.1ms, roots 194.1ms, total 194.1ms"
+  },
+  {
+   "block": 6,
+   "arm": "xs-cpp",
+   "wall_s": 3.6674933749999923,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 6,
+   "arm": "xs-rs",
+   "wall_s": 2.283694957999998,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 6,
+   "arm": "xsv5-walk",
+   "wall_s": 3.2021080839999883,
+   "noop": true,
+   "rc": 0,
+   "stats": "src: mode=walk total=3146.6ms head=0.0 journal=0.0 body=0.0 walk=3068.9 merkle=74.1 save=0.0 events=0 rescanned=0 dirs=52594 entries=269111\ndst: mode=walk total=3132.4ms head=0.0 journal=0.0 body=0.0 walk=3038.9 merkle=89.4 save=0.0 events=0 rescanned=0 dirs=52594 entries=269111\nclient: refreshed 3147.5ms, roots 3147.5ms, total 3147.5ms"
+  },
+  {
+   "block": 6,
+   "arm": "xsv5",
+   "wall_s": 0.32296037499999386,
+   "noop": true,
+   "rc": 0,
+   "stats": "src: mode=journal-noop total=314.6ms head=0.3 journal=312.1 body=0.0 walk=0.0 merkle=0.0 save=1.5 events=0 rescanned=0 dirs=0 entries=0\ndst: mode=journal-noop total=314.6ms head=0.3 journal=312.1 body=0.0 walk=0.0 merkle=0.0 save=1.6 events=0 rescanned=0 dirs=0 entries=0\nclient: refreshed 314.9ms, roots 314.9ms, total 314.9ms"
+  },
+  {
+   "block": 6,
+   "arm": "rsync",
+   "wall_s": 9.288870333999995,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 7,
+   "arm": "xs-rs",
+   "wall_s": 2.3129414999999938,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 7,
+   "arm": "xsv5-walk",
+   "wall_s": 3.102275375000005,
+   "noop": true,
+   "rc": 0,
+   "stats": "src: mode=walk total=2831.2ms head=0.2 journal=0.0 body=0.0 walk=2723.6 merkle=100.8 save=0.0 events=0 rescanned=0 dirs=52594 entries=269111\ndst: mode=walk total=3039.1ms head=0.2 journal=0.0 body=0.0 walk=2973.3 merkle=61.4 save=0.0 events=0 rescanned=0 dirs=52594 entries=269111\nclient: refreshed 3040.4ms, roots 3040.8ms, total 3040.9ms"
+  },
+  {
+   "block": 7,
+   "arm": "xsv5",
+   "wall_s": 0.037024542000011706,
+   "noop": true,
+   "rc": 0,
+   "stats": "src: mode=journal-noop total=30.4ms head=0.2 journal=29.5 body=0.0 walk=0.0 merkle=0.0 save=0.2 events=0 rescanned=0 dirs=0 entries=0\ndst: mode=journal-noop total=18.1ms head=0.2 journal=17.0 body=0.0 walk=0.0 merkle=0.0 save=0.4 events=0 rescanned=0 dirs=0 entries=0\nclient: refreshed 30.5ms, roots 30.5ms, total 30.5ms"
+  },
+  {
+   "block": 7,
+   "arm": "rsync",
+   "wall_s": 9.043500499999993,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 7,
+   "arm": "xs-cpp",
+   "wall_s": 3.999417790999985,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 8,
+   "arm": "xsv5-walk",
+   "wall_s": 3.1025537080000163,
+   "noop": true,
+   "rc": 0,
+   "stats": "src: mode=walk total=2923.0ms head=0.3 journal=0.0 body=0.0 walk=2790.3 merkle=120.1 save=0.0 events=0 rescanned=0 dirs=52594 entries=269111\ndst: mode=walk total=3036.0ms head=0.3 journal=0.0 body=0.0 walk=2963.7 merkle=67.4 save=0.0 events=0 rescanned=0 dirs=52594 entries=269111\nclient: refreshed 3037.4ms, roots 3037.9ms, total 3037.9ms"
+  },
+  {
+   "block": 8,
+   "arm": "xsv5",
+   "wall_s": 0.12545975000000453,
+   "noop": true,
+   "rc": 0,
+   "stats": "src: mode=journal-noop total=118.8ms head=0.2 journal=117.4 body=0.0 walk=0.0 merkle=0.0 save=0.5 events=0 rescanned=0 dirs=0 entries=0\ndst: mode=journal-noop total=118.8ms head=0.2 journal=117.4 body=0.0 walk=0.0 merkle=0.0 save=0.5 events=0 rescanned=0 dirs=0 entries=0\nclient: refreshed 118.9ms, roots 118.9ms, total 118.9ms"
+  },
+  {
+   "block": 8,
+   "arm": "rsync",
+   "wall_s": 9.27221350000002,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 8,
+   "arm": "xs-cpp",
+   "wall_s": 3.3554911250000146,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 8,
+   "arm": "xs-rs",
+   "wall_s": 2.3841952499999763,
+   "noop": true,
+   "rc": 0
+  }
+ ]
+}

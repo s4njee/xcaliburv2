@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "title": "Live metrics example",
+  "brand": {
+    "text": "Live metrics demo",
+    "mark": "A"
+  },
+  "ink": false,
+  "runners": [
+    {
+      "id": "example",
+      "title": "Synthetic sensors",
+      "description": "Generated example data for checking metric declarations and axes."
+    }
+  ],
+  "hosts": {
+    "example": "Example host"
+  },
+  "links": {
+    "ci": "Build network"
+  },
+  "views": [
+    {
+      "id": "live",
+      "label": "Live",
+      "metric": "packagePower"
+    }
+  ],
+  "metrics": {
+    "packagePower": {
+      "label": "Package power",
+      "unit": "W",
+      "scale": 1
+    },
+    "cpuBusy": {
+      "label": "CPU busy",
+      "unit": "%",
+      "scale": 1
+    },
+    "temperature": {
+      "label": "Temperature",
+      "unit": "\u00b0C",
+      "scale": 1
+    },
+    "dirtyBytes": {
+      "label": "Dirty memory",
+      "unit": "MiB",
+      "scale": 9.5367431640625e-07
+    }
+  },
+  "colors": {
+    "accent": "#0d9488",
+    "accentDark": "#2dd4bf",
+    "secondary": "#f59e0b",
+    "control": "#94a3b8",
+    "palette": [
+      "#2dd4bf",
+      "#f59e0b",
+      "#a78bfa"
+    ],
+    "arms": {
+      "candidate": "#2dd4bf",
+      "baseline": "#94a3b8"
+    },
+    "directions": {
+      "rx": "#2dd4bf",
+      "tx": "#f59e0b"
+    }
+  }
+}

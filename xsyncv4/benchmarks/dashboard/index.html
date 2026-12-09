@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en" data-hcss-theme="ceres">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>xsync research</title>
+    <link rel="icon" href="/favicon.ico?v=3" sizes="32x32" />
+    <link rel="icon" type="image/png" href="/favicon.png?v=3" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=3" />
+    <script src="/theme-bootstrap.js"></script>
+  </head>
+  <body class="hcss-stack dash-body" data-wt-obstacle-root>
+    <div id="stage" class="dash-stage" aria-hidden="true" hidden></div>
+    <header class="hcss-topbar" data-wt-obstacle data-wt-orbit="cw">
+      <a class="hcss-brand" href="#live">xsync research</a>
+      <nav aria-label="Views">
+        <a href="#live" data-view="live" aria-current="page">Live</a
+        ><a href="#analysis" data-view="analysis">Analysis</a
+        ><a href="#resolved" data-view="resolved">Resolved Questions</a
+        ><a href="#results" data-view="results">Results</a
+        ><a href="#runs" data-view="runs">Runs</a
+        ><a href="#tree" data-view="tree" hidden>Tree</a
+        ><a href="#tengig" data-view="tengig" hidden>Report</a
+        ><a href="#methodology" data-view="methodology" hidden>Methodology</a
+        ><a href="#threejs" data-view="threejs" hidden>threejs</a
+        ><a href="#events" data-view="events">Events</a>
+      </nav>
+      <div class="hcss-cluster dash-topbar-end">
+        <button id="ink-toggle" class="dash-ink-toggle" type="button" aria-pressed="true">Ink orbit</button>
+        <span class="hcss-badge" id="connection" data-status="neutral" role="status">connecting</span>
+        <span class="dash-muted" id="updated"></span>
+        <label class="hcss-sr-only" for="theme">Theme</label>
+        <select class="hcss-select dash-theme" id="theme">
+          <option value="ceres">Ceres</option>
+          <option value="shadcn-dark">Shadcn dark</option>
+          <option value="shadcn-light">Shadcn light</option>
+          <option value="auto">Match system</option>
+          <option value="high-contrast">High contrast</option>
+        </select>
+      </div>
+    </header>
+
+    <main class="hcss-stack dash-main">
+      <header class="dash-page-intro" data-wt-obstacle>
+        <div><p class="dash-record-label">The experiment record</p><h1 id="page-title">Live experiments.</h1><p id="page-description">Transfers, comparisons, and the machines behind them.</p></div>
+        <div class="dash-page-summary"><span id="page-section">Live observations</span><p id="page-summary">Connecting to the laboratory</p></div>
+      </header>
+      <section id="view-analysis" class="hcss-stack" aria-labelledby="analysis-title" hidden>
+        <h1 id="analysis-title">Analysis</h1>
+        <p class="dash-muted">Every morning at 4am, Claude Fable 5.1 reviews the previous 24 hours of experiments.</p>
+        <div id="analysis-content" class="hcss-stack" aria-live="polite"></div>
+      </section>
+      <section id="view-live" class="hcss-stack" aria-labelledby="live-title">
+        <h1 id="live-title" class="hcss-sr-only">Live runners</h1>
+        <div id="queue" class="hcss-card hcss-stack dash-queue" aria-label="Scheduled experiments" data-wt-obstacle data-wt-orbit="ccw"></div>
+        <div id="runners" class="dash-runners"></div>
+      </section>
+
+      <section id="view-resolved" class="hcss-stack" aria-labelledby="resolved-title" hidden>
+        <div class="hcss-card hcss-stack dash-tight" data-wt-obstacle data-wt-orbit="cw">
+          <h1 id="resolved-title">Resolved Questions</h1>
+          <p class="dash-muted dash-hypothesis">Every experiment whose run has finished, written up as the question it answered: what its own samples said, what the analysis made of them, and what should change. Most recently resolved first.</p>
+        </div>
+        <div id="resolved" class="hcss-stack dash-resolved-list" aria-live="polite"></div>
+      </section>
+
+      <section id="view-results" class="hcss-stack" aria-labelledby="results-title" hidden>
+        <div class="hcss-cluster dash-results-head">
+          <h1 id="results-title">Results</h1>
+          <label class="hcss-sr-only" for="results-filter">Filter experiments</label>
+          <input class="hcss-text-field dash-filter" id="results-filter" type="search" placeholder="Filter experiments" />
+          <label class="hcss-sr-only" for="results-group">Link</label>
+          <select class="hcss-select" id="results-group">
+            <option value="">All links</option>
+          </select>
+        </div>
+        <div class="hcss-sidebar-layout dash-results">
+          <aside class="hcss-card dash-experiment-list" aria-label="Experiments" data-wt-obstacle data-wt-orbit="ccw"><ul id="experiments"></ul></aside>
+          <section class="hcss-card hcss-stack" id="experiment" aria-live="polite" data-wt-obstacle data-wt-orbit="cw">
+            <div class="hcss-empty-state"><p>Choose an experiment to see its ratios and verdicts.</p></div>
+          </section>
+        </div>
+      </section>
+
+      <section id="view-runs" class="hcss-stack" aria-labelledby="runs-title" hidden>
+        <div class="hcss-cluster dash-results-head">
+          <h1 id="runs-title">Runs</h1>
+          <label class="hcss-sr-only" for="runs-filter">Filter runs</label>
+          <input class="hcss-text-field dash-filter" id="runs-filter" type="search" placeholder="Filter: experiment, arm, corpus" />
+          <label class="hcss-sr-only" for="runs-group">Link</label>
+          <select class="hcss-select" id="runs-group">
+            <option value="">All links</option>
+          </select>
+        </div>
+        <div class="hcss-sidebar-layout dash-results">
+          <aside class="hcss-card dash-experiment-list" aria-label="Runs" data-wt-obstacle data-wt-orbit="ccw"><p class="dash-muted dash-runs-count" id="runs-count" role="status"></p><ul id="runs-list"></ul></aside>
+          <section class="hcss-card hcss-stack dash-run" id="run" aria-live="polite" data-wt-obstacle data-wt-orbit="cw"></section>
+        </div>
+      </section>
+
+      <section id="view-tree" class="hcss-stack" aria-labelledby="tree-title" hidden>
+        <div class="hcss-card hcss-stack dash-tight" data-wt-obstacle data-wt-orbit="cw">
+          <h1 id="tree-title">Decision trees</h1>
+          <p class="dash-muted dash-hypothesis">Experiments queued by what earlier ones found. Each branch is a rule written before the runs began; when a run finishes, the conductor applies its node's rules and queues what the first rule that holds names. Solid edges are branches taken; red marks paths that will not run, dashed where a rule did not hold and solid into a run that failed.</p>
+        </div>
+        <div id="trees" class="hcss-stack"></div>
+      </section>
+
+      <section id="view-tengig" class="hcss-stack dash-tengig" aria-labelledby="tengig-title" hidden></section>
+
+      <section id="view-threejs" class="hcss-stack" aria-label="3D visualizations" hidden>
+        <div id="threejs-content"></div>
+      </section>
+
+      <section id="view-events" class="hcss-stack" aria-labelledby="events-title" hidden>
+        <h1 id="events-title">Events</h1>
+        <ol id="events" class="dash-events hcss-card" data-wt-obstacle data-wt-orbit="ccw"></ol>
+      </section>
+
+      <section id="view-notes" class="hcss-stack dash-tengig" aria-labelledby="notes-title" hidden></section>
+
+      <section id="view-methodology" class="hcss-stack dash-tengig" aria-labelledby="methodology-title" hidden></section>
+
+      <section id="view-experiment" class="hcss-stack" aria-labelledby="experiment-title" hidden>
+        <h1 id="experiment-title" class="hcss-sr-only">Experiment</h1>
+        <div id="experiment-content" class="hcss-stack" aria-live="polite"></div>
+      </section>
+    </main>
+
+    <div class="hcss-toast hcss-transition hcss-fade hcss-slide-up dash-toast" id="toast" data-hcss-state="closed" hidden inert>
+      <span class="hcss-sr-only" role="status"></span>
+      <p data-hcss-message></p>
+      <button class="hcss-button" data-size="sm" data-variant="outline" type="button" data-hcss-close>Dismiss</button>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

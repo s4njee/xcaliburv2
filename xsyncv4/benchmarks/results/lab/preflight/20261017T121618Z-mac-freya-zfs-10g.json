@@ -1,0 +1,1927 @@
+{
+  "utc": "2026-10-17T12:16:18+00:00",
+  "helper_sha256": "9162a1d8a5ed1e6a3171129cfa7d4671e33e1977707d09804b40fe24e00e4a42",
+  "config": {
+    "driver": "neo",
+    "hosts": {
+      "neo": {
+        "ssh": "sanjee@neo.local",
+        "name": "neo.local",
+        "hostname": "neo",
+        "root": "/home/sanjee/benchmarks/xsyncv4/lab",
+        "root_fstype": "ext4",
+        "helper": true
+      },
+      "freya": {
+        "ssh": "sanjee@10.25.0.3",
+        "name": "freya.local",
+        "hostname": "freya",
+        "root": "/mnt/nvme/xsbench",
+        "root_fstype": "ext4",
+        "helper": true
+      },
+      "mars": {
+        "ssh": "sanjee@mars.local",
+        "name": "mars.local",
+        "hostname": "mars",
+        "root": "/home/sanjee/benchmarks/xsyncv4/lab",
+        "root_fstype": "ext4",
+        "helper": true
+      },
+      "mars-hdd": {
+        "ssh": "sanjee@mars.local",
+        "name": "mars.local",
+        "hostname": "mars",
+        "root": "/mnt/hdd/xsbench",
+        "root_fstype": "btrfs",
+        "helper": true
+      },
+      "orion": {
+        "ssh": "sanjee@orion.local",
+        "name": "orion.local",
+        "hostname": "orion",
+        "root": "/home/sanjee/benchmarks/xsyncv4/lab",
+        "root_fstype": "ext4",
+        "helper": true
+      },
+      "mac": {
+        "local": true,
+        "ssh": "sanjee@mbp-3.local",
+        "name": "mbp-3.local",
+        "hostname": "MacBookPro",
+        "root": "/Users/sanjee/benchmarks/xsbench.noindex",
+        "helper": false
+      },
+      "neo-shm": {
+        "dashboard": false,
+        "ssh": "sanjee@neo.local",
+        "name": "neo.local",
+        "hostname": "neo",
+        "root": "/home/sanjee/benchmarks/xsyncv4/lab-shm",
+        "runner_of": "neo",
+        "root_fstype": "ext4",
+        "helper": true
+      },
+      "freya-shm": {
+        "dashboard": false,
+        "ssh": "sanjee@freya.local",
+        "name": "freya.local",
+        "hostname": "freya",
+        "root": "/mnt/nvme/xsbench/shm-root",
+        "runner_of": "freya",
+        "root_fstype": "ext4",
+        "helper": true
+      },
+      "freya-zfs": {
+        "ssh": "sanjee@10.25.0.3",
+        "name": "freya.local",
+        "hostname": "freya",
+        "root": "/mnt/raid6/xsbench",
+        "runner_of": "freya",
+        "root_fstype": "zfs",
+        "helper": true
+      }
+    },
+    "links": {
+      "lan-shm-freya": {
+        "retired": true,
+        "hosts": [
+          "neo",
+          "freya-shm"
+        ],
+        "medium": "wired",
+        "min_speed_mbps": 1000,
+        "max_rtt_ms": 2.0,
+        "driver": "neo",
+        "results": "lab",
+        "interface": {
+          "neo": "eth0",
+          "freya-shm": "enp10s0"
+        }
+      },
+      "lan-shm-neo": {
+        "retired": true,
+        "hosts": [
+          "freya",
+          "neo-shm"
+        ],
+        "medium": "wired",
+        "min_speed_mbps": 1000,
+        "max_rtt_ms": 2.0,
+        "driver": "neo-shm",
+        "results": "lab",
+        "interface": {
+          "freya": "enp10s0",
+          "neo-shm": "eth0"
+        }
+      },
+      "lan": {
+        "retired": true,
+        "hosts": [
+          "neo",
+          "freya"
+        ],
+        "medium": "wired",
+        "min_speed_mbps": 1000,
+        "max_rtt_ms": 2.0,
+        "interface": {
+          "neo": "eth0",
+          "freya": "enp10s0"
+        }
+      },
+      "mesh": {
+        "retired": true,
+        "hosts": [
+          "neo",
+          "mars"
+        ],
+        "medium": "mesh",
+        "interface": {
+          "neo": "eth0",
+          "mars": "enp9s0"
+        }
+      },
+      "wifi": {
+        "retired": true,
+        "hosts": [
+          "orion",
+          "mars"
+        ],
+        "medium": "mesh",
+        "driver": "mars",
+        "results": "wifi",
+        "interface": {
+          "orion": "eth0",
+          "mars": "enp9s0"
+        }
+      },
+      "mac-mars": {
+        "retired": true,
+        "hosts": [
+          "mac",
+          "mars"
+        ],
+        "medium": "mesh",
+        "initiator": "mac",
+        "driver": "mac",
+        "results": "supplementary",
+        "background": true,
+        "interface": {
+          "mac": "en8",
+          "mars": "enp9s0"
+        }
+      },
+      "mac-mars-direct": {
+        "retired": true,
+        "hosts": [
+          "mac",
+          "mars"
+        ],
+        "medium": "wired",
+        "min_speed_mbps": 10000,
+        "max_rtt_ms": 2.0,
+        "initiator": "mac",
+        "driver": "mac",
+        "results": "direct",
+        "address": {
+          "mac": "10.25.0.1",
+          "mars": "10.25.0.2"
+        },
+        "interface": {
+          "mac": "en13",
+          "mars": "enp1s0f0"
+        }
+      },
+      "mac-mars-2g5": {
+        "retired": true,
+        "hosts": [
+          "mac",
+          "mars"
+        ],
+        "medium": "wired",
+        "min_speed_mbps": 2500,
+        "max_rtt_ms": 2.0,
+        "initiator": "mac",
+        "driver": "mac",
+        "results": "pipes",
+        "address": {
+          "mac": "10.25.0.1",
+          "mars": "10.25.0.2"
+        },
+        "interface": {
+          "mac": "en13",
+          "mars": "enp9s0"
+        }
+      },
+      "mac-mars-hdd-2g5": {
+        "retired": true,
+        "hosts": [
+          "mac",
+          "mars-hdd"
+        ],
+        "medium": "wired",
+        "min_speed_mbps": 2500,
+        "max_rtt_ms": 2.0,
+        "initiator": "mac",
+        "driver": "mac",
+        "results": "hdd",
+        "address": {
+          "mac": "10.25.0.1",
+          "mars-hdd": "10.25.0.2"
+        },
+        "interface": {
+          "mac": "en13",
+          "mars-hdd": "enp9s0"
+        }
+      },
+      "mac-mars-hdd": {
+        "retired": true,
+        "hosts": [
+          "mac",
+          "mars-hdd"
+        ],
+        "medium": "wired",
+        "min_speed_mbps": 10000,
+        "max_rtt_ms": 2.0,
+        "initiator": "mac",
+        "driver": "mac",
+        "results": "hdd",
+        "address": {
+          "mac": "10.25.0.1",
+          "mars-hdd": "10.25.0.2"
+        },
+        "interface": {
+          "mac": "en13",
+          "mars-hdd": "enp1s0f0"
+        }
+      },
+      "mac-freya-10g": {
+        "hosts": [
+          "mac",
+          "freya"
+        ],
+        "medium": "wired",
+        "min_speed_mbps": 10000,
+        "max_rtt_ms": 2.0,
+        "initiator": "mac",
+        "driver": "mac",
+        "results": "tengig",
+        "address": {
+          "mac": "10.25.0.1",
+          "freya": "10.25.0.3"
+        },
+        "interface": {
+          "mac": "en4",
+          "freya": "enp27s0f0"
+        }
+      },
+      "mac-freya-zfs-10g": {
+        "hosts": [
+          "mac",
+          "freya-zfs"
+        ],
+        "medium": "wired",
+        "min_speed_mbps": 10000,
+        "max_rtt_ms": 2.0,
+        "initiator": "mac",
+        "driver": "mac",
+        "results": "tengig",
+        "address": {
+          "mac": "10.25.0.1",
+          "freya-zfs": "10.25.0.3"
+        },
+        "interface": {
+          "mac": "en4",
+          "freya-zfs": "enp27s0f0"
+        }
+      },
+      "neo-mars-1g": {
+        "hosts": [
+          "neo",
+          "mars"
+        ],
+        "medium": "wired",
+        "min_speed_mbps": 1000,
+        "max_rtt_ms": 2.0,
+        "initiator": "mars",
+        "driver": "mars",
+        "results": "pair",
+        "address": {
+          "neo": "10.26.0.1",
+          "mars": "10.26.0.2"
+        },
+        "interface": {
+          "neo": "eth0",
+          "mars": "enp9s0"
+        }
+      }
+    }
+  },
+  "inventory": {
+    "freya-zfs": {
+      "utc": "2026-10-17T12:16:18.465+00:00",
+      "hostname": "freya",
+      "user": "sanjee",
+      "system": "Linux",
+      "kernel": "7.1.8-1-cachyos",
+      "machine": "x86_64",
+      "python": "3.14.7",
+      "cpus": 32,
+      "cpu_model": "AMD Ryzen 9 7950X 16-Core Processor",
+      "tools": {
+        "rsync": "/usr/bin/rsync",
+        "ssh": "/usr/bin/ssh",
+        "ip": "/usr/bin/ip",
+        "tc": "/usr/bin/tc",
+        "iw": "/usr/bin/iw",
+        "ping": "/usr/bin/ping",
+        "strace": "/usr/bin/strace",
+        "perf": null,
+        "vcgencmd": null,
+        "zstd": "/usr/bin/zstd",
+        "findmnt": "/usr/bin/findmnt",
+        "lsblk": "/usr/bin/lsblk",
+        "systemd-run": "/usr/bin/systemd-run",
+        "sudo": "/usr/bin/sudo",
+        "iperf3": "/usr/bin/iperf3",
+        "rsync_version": "rsync  version 3.5.0-g471e17dc  protocol version 32",
+        "ssh_version": "OpenSSH_10.5p1, OpenSSL 3.6.3 9 Jun 2026"
+      },
+      "open_files_limit": 2048,
+      "paths": [
+        {
+          "target": "/mnt/raid6",
+          "source": "tank",
+          "fstype": "zfs",
+          "options": "rw,relatime,xattr,noacl,casesensitive",
+          "free_bytes": 6570788782080,
+          "total_bytes": 18454638886912,
+          "path": "/mnt/raid6/xsbench",
+          "exists": true,
+          "writable": true
+        }
+      ],
+      "os": "CachyOS",
+      "board": null,
+      "memory_bytes": 66424205312,
+      "cpufreq": {
+        "driver": "amd-pstate-epp",
+        "governors": [
+          "powersave"
+        ],
+        "available": [
+          "performance",
+          "powersave"
+        ],
+        "max_khz": 5883197,
+        "epp": "balance_performance"
+      },
+      "thermal_zones": [],
+      "interfaces": [
+        {
+          "name": "br-039e63f2ae7f",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1500,
+          "duplex": "unknown",
+          "medium": "wired"
+        },
+        {
+          "name": "br-6fe3f3664eac",
+          "operstate": "down",
+          "speed_mbps": -1,
+          "mtu": 1500,
+          "duplex": "unknown",
+          "medium": "wired"
+        },
+        {
+          "name": "br-92f611be63fd",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1500,
+          "duplex": "unknown",
+          "medium": "wired"
+        },
+        {
+          "name": "br-e132e87d027f",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1500,
+          "duplex": "unknown",
+          "medium": "wired"
+        },
+        {
+          "name": "cni0",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "unknown",
+          "medium": "wired"
+        },
+        {
+          "name": "docker0",
+          "operstate": "down",
+          "speed_mbps": -1,
+          "mtu": 1500,
+          "duplex": "unknown",
+          "medium": "wired"
+        },
+        {
+          "name": "enp10s0",
+          "operstate": "up",
+          "speed_mbps": 1000,
+          "mtu": 1500,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "enp27s0f0",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 9000,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "enp27s0f1",
+          "operstate": "down",
+          "speed_mbps": -1,
+          "mtu": 1500,
+          "duplex": "unknown",
+          "medium": "wired"
+        },
+        {
+          "name": "flannel.1",
+          "operstate": "unknown",
+          "speed_mbps": 1000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "veth07bc37c1",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "veth0a54a428",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "veth10b4a4d8",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "veth15617bdf",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "veth15fdf08",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1500,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "veth19aeb3ef",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "veth1e00f36",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1500,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "veth20c3f4f1",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "veth23ff8608",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "veth2bec48f5",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "veth2e21157c",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "veth30f9bc9",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1500,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "veth353b9310",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "veth35a2c8bd",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "veth43c240b9",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "veth564180a7",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "veth5978d6ac",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "veth5b8893e1",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "veth5e8481b4",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "veth661c8fa0",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "veth6fe99ebc",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "veth779073f8",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "veth810dc142",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "veth82868769",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "veth89e8113a",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "veth8a576a51",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "veth8da024c6",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "veth924abb78",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "veth9466fcad",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "vetha179f393",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "vetha75f546a",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "vetha8425c06",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "vetha9544e86",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "vethaf00da42",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "vethbc6a9ab2",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "vethbeea0d6d",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "vethc58e56db",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "vethcc907df",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1500,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "vethcf634223",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "vethd244abd4",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "vethe16758b8",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "vethe29a6121",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "vethe40baf6e",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "vethe7cf0079",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "vethe8704c2d",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "vethed140017",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "vetheea41c00",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "vethef372fee",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "vethf2526619",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "vethf4589c11",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "vethf64fc833",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "vethf91ce2a2",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "vethfb3d4ecd",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "vethfd25a9ab",
+          "operstate": "up",
+          "speed_mbps": 10000,
+          "mtu": 1450,
+          "duplex": "full",
+          "medium": "wired"
+        },
+        {
+          "name": "wlan0",
+          "operstate": "up",
+          "speed_mbps": null,
+          "mtu": 1500,
+          "duplex": null,
+          "medium": "wireless"
+        }
+      ],
+      "addresses": {
+        "lo": [
+          "127.0.0.1",
+          "::1"
+        ],
+        "enp10s0": [
+          "192.168.1.156",
+          "fe80::7745:7283:821c:938f"
+        ],
+        "enp27s0f0": [
+          "10.25.0.3",
+          "fe80::271c:7396:129c:6580"
+        ],
+        "enp27s0f1": [],
+        "wlan0": [
+          "192.168.50.4",
+          "fe80::ef7b:f872:a72f:7238"
+        ],
+        "br-e132e87d027f": [
+          "172.20.0.1",
+          "fe80::88de:cbff:fed7:755a"
+        ],
+        "docker0": [
+          "172.17.0.1"
+        ],
+        "br-039e63f2ae7f": [
+          "172.19.0.1",
+          "fe80::787b:b2ff:fe4d:cbb"
+        ],
+        "br-6fe3f3664eac": [
+          "172.18.0.1"
+        ],
+        "br-92f611be63fd": [
+          "172.21.0.1",
+          "fe80::10c5:49ff:fe1f:6680"
+        ],
+        "veth1e00f36": [
+          "fe80::4c7d:d4ff:fe3b:7963"
+        ],
+        "veth15fdf08": [
+          "fe80::c070:68ff:fe21:f601"
+        ],
+        "vethcc907df": [
+          "fe80::fc2f:a4ff:fe42:ad0c"
+        ],
+        "veth30f9bc9": [
+          "fe80::6c2e:e1ff:fee7:71c0"
+        ],
+        "flannel.1": [
+          "10.42.0.0",
+          "fe80::3cbd:37ff:fed2:4d8a"
+        ],
+        "cni0": [
+          "10.42.0.1",
+          "fe80::f08c:afff:fef3:3b2d"
+        ],
+        "veth20c3f4f1": [
+          "fe80::2c0f:45ff:fe02:3831"
+        ],
+        "vethf2526619": [
+          "fe80::68c5:17ff:fe4c:867d"
+        ],
+        "vethc58e56db": [
+          "fe80::d0eb:e8ff:fe99:fa24"
+        ],
+        "vetha179f393": [
+          "fe80::b81f:e2ff:fed2:20f0"
+        ],
+        "veth564180a7": [
+          "fe80::9460:17ff:fe29:747c"
+        ],
+        "vethe7cf0079": [
+          "fe80::64f6:81ff:feb0:944e"
+        ],
+        "veth924abb78": [
+          "fe80::289a:5aff:fe3f:4c3f"
+        ],
+        "veth43c240b9": [
+          "fe80::f427:5ff:fef1:cea0"
+        ],
+        "veth6fe99ebc": [
+          "fe80::70f4:31ff:fe53:c576"
+        ],
+        "vethbc6a9ab2": [
+          "fe80::740b:a2ff:fe08:d5ac"
+        ],
+        "veth8da024c6": [
+          "fe80::f868:8cff:fe1f:715"
+        ],
+        "vethbeea0d6d": [
+          "fe80::40a4:7eff:fe88:eb"
+        ],
+        "veth5b8893e1": [
+          "fe80::8057:fbff:fe2d:ffd5"
+        ],
+        "veth810dc142": [
+          "fe80::dc7a:7bff:fee1:122a"
+        ],
+        "veth2bec48f5": [
+          "fe80::901c:ecff:fe36:8a69"
+        ],
+        "vethaf00da42": [
+          "fe80::5c83:cff:fe77:eeec"
+        ],
+        "veth9466fcad": [
+          "fe80::5c9b:cff:fe6a:b0e4"
+        ],
+        "veth661c8fa0": [
+          "fe80::689d:6cff:febb:4a9"
+        ],
+        "vethe8704c2d": [
+          "fe80::78dd:eaff:fef3:40b8"
+        ],
+        "veth23ff8608": [
+          "fe80::d4e1:f1ff:feb4:7670"
+        ],
+        "veth353b9310": [
+          "fe80::7004:b4ff:fe43:78fd"
+        ],
+        "veth19aeb3ef": [
+          "fe80::782e:70ff:fe57:97ce"
+        ],
+        "veth0a54a428": [
+          "fe80::8c43:2fff:fe75:d2b3"
+        ],
+        "vethef372fee": [
+          "fe80::ce9:8aff:fe6f:e04e"
+        ],
+        "vethfd25a9ab": [
+          "fe80::8c7c:fdff:feb1:6cc5"
+        ],
+        "veth15617bdf": [
+          "fe80::e8e7:f8ff:fe99:1cc7"
+        ],
+        "vetheea41c00": [
+          "fe80::f451:20ff:feac:4f9c"
+        ],
+        "vethf4589c11": [
+          "fe80::30c3:6aff:fec2:9ca"
+        ],
+        "vethfb3d4ecd": [
+          "fe80::b4c9:acff:fe03:db93"
+        ],
+        "veth5978d6ac": [
+          "fe80::6099:9bff:fec3:2ce3"
+        ],
+        "vethed140017": [
+          "fe80::2c10:feff:fe87:e835"
+        ],
+        "veth07bc37c1": [
+          "fe80::837:66ff:feed:c32"
+        ],
+        "vethd244abd4": [
+          "fe80::3047:a4ff:fe23:91dd"
+        ],
+        "veth35a2c8bd": [
+          "fe80::c5c:3eff:fe95:591"
+        ],
+        "vetha75f546a": [
+          "fe80::6833:f7ff:fecc:2e21"
+        ],
+        "vethf64fc833": [
+          "fe80::a432:d2ff:fe8f:1372"
+        ],
+        "veth5e8481b4": [
+          "fe80::8c6e:4ff:fe16:7206"
+        ],
+        "vetha8425c06": [
+          "fe80::d8bb:3bff:fe2e:1567"
+        ],
+        "veth8a576a51": [
+          "fe80::e40e:d8ff:fe7a:3ef9"
+        ],
+        "vethf91ce2a2": [
+          "fe80::7428:c4ff:fe6d:2b26"
+        ],
+        "vethe29a6121": [
+          "fe80::e84e:5dff:fefc:744a"
+        ],
+        "vetha9544e86": [
+          "fe80::f4a8:d5ff:fe75:bdae"
+        ],
+        "veth10b4a4d8": [
+          "fe80::b844:b1ff:fef1:f376"
+        ],
+        "vethcf634223": [
+          "fe80::dcad:88ff:fe91:2f73"
+        ],
+        "vethe40baf6e": [
+          "fe80::e0a5:5eff:feaf:5ca2"
+        ],
+        "vethe16758b8": [
+          "fe80::4414:6fff:fe67:8830"
+        ],
+        "veth2e21157c": [
+          "fe80::d823:7ff:fe0a:b101"
+        ],
+        "veth779073f8": [
+          "fe80::a078:61ff:feec:7811"
+        ],
+        "veth89e8113a": [
+          "fe80::10c8:48ff:fe80:1fda"
+        ],
+        "veth82868769": [
+          "fe80::5c63:6dff:feed:6c35"
+        ]
+      },
+      "default_qdisc": "fq_codel",
+      "tcp_congestion_control": "cubic",
+      "block_devices": [
+        {
+          "name": "sda",
+          "type": "disk",
+          "size": 6001175126016,
+          "fstype": null,
+          "mountpoints": [],
+          "model": "HGST HUS726060ALE610",
+          "tran": "sas",
+          "rota": true,
+          "children": [
+            {
+              "name": "sda1",
+              "type": "part",
+              "size": 6001165074432,
+              "fstype": "zfs_member",
+              "mountpoints": [],
+              "model": null,
+              "tran": null,
+              "rota": true
+            },
+            {
+              "name": "sda9",
+              "type": "part",
+              "size": 8388608,
+              "fstype": null,
+              "mountpoints": [],
+              "model": null,
+              "tran": null,
+              "rota": true
+            }
+          ]
+        },
+        {
+          "name": "sdb",
+          "type": "disk",
+          "size": 6001175126016,
+          "fstype": "zfs_member",
+          "mountpoints": [],
+          "model": "HGST HUS726060ALE610",
+          "tran": "sas",
+          "rota": true,
+          "children": [
+            {
+              "name": "sdb1",
+              "type": "part",
+              "size": 6001165074432,
+              "fstype": "zfs_member",
+              "mountpoints": [],
+              "model": null,
+              "tran": null,
+              "rota": true
+            },
+            {
+              "name": "sdb9",
+              "type": "part",
+              "size": 8388608,
+              "fstype": null,
+              "mountpoints": [],
+              "model": null,
+              "tran": null,
+              "rota": true
+            }
+          ]
+        },
+        {
+          "name": "sdc",
+          "type": "disk",
+          "size": 6001175126016,
+          "fstype": null,
+          "mountpoints": [],
+          "model": "HGST HDN726060ALE610",
+          "tran": "sas",
+          "rota": true,
+          "children": [
+            {
+              "name": "sdc1",
+              "type": "part",
+              "size": 6001165074432,
+              "fstype": "zfs_member",
+              "mountpoints": [],
+              "model": null,
+              "tran": null,
+              "rota": true
+            },
+            {
+              "name": "sdc9",
+              "type": "part",
+              "size": 8388608,
+              "fstype": null,
+              "mountpoints": [],
+              "model": null,
+              "tran": null,
+              "rota": true
+            }
+          ]
+        },
+        {
+          "name": "sdd",
+          "type": "disk",
+          "size": 6001175126016,
+          "fstype": null,
+          "mountpoints": [],
+          "model": "HGST HUS726060ALE610",
+          "tran": "sas",
+          "rota": true,
+          "children": [
+            {
+              "name": "sdd1",
+              "type": "part",
+              "size": 6001165074432,
+              "fstype": "zfs_member",
+              "mountpoints": [],
+              "model": null,
+              "tran": null,
+              "rota": true
+            },
+            {
+              "name": "sdd9",
+              "type": "part",
+              "size": 8388608,
+              "fstype": null,
+              "mountpoints": [],
+              "model": null,
+              "tran": null,
+              "rota": true
+            }
+          ]
+        },
+        {
+          "name": "sde",
+          "type": "disk",
+          "size": 6001175126016,
+          "fstype": null,
+          "mountpoints": [],
+          "model": "HGST HUS726060ALE610",
+          "tran": "sas",
+          "rota": true,
+          "children": [
+            {
+              "name": "sde1",
+              "type": "part",
+              "size": 6001165074432,
+              "fstype": "zfs_member",
+              "mountpoints": [],
+              "model": null,
+              "tran": null,
+              "rota": true
+            },
+            {
+              "name": "sde9",
+              "type": "part",
+              "size": 8388608,
+              "fstype": null,
+              "mountpoints": [],
+              "model": null,
+              "tran": null,
+              "rota": true
+            }
+          ]
+        },
+        {
+          "name": "sdf",
+          "type": "disk",
+          "size": 6001175126016,
+          "fstype": null,
+          "mountpoints": [],
+          "model": "HGST HUS726060ALE610",
+          "tran": "sas",
+          "rota": true,
+          "children": [
+            {
+              "name": "sdf1",
+              "type": "part",
+              "size": 6001165074432,
+              "fstype": "zfs_member",
+              "mountpoints": [],
+              "model": null,
+              "tran": null,
+              "rota": true
+            },
+            {
+              "name": "sdf9",
+              "type": "part",
+              "size": 8388608,
+              "fstype": null,
+              "mountpoints": [],
+              "model": null,
+              "tran": null,
+              "rota": true
+            }
+          ]
+        },
+        {
+          "name": "sdg",
+          "type": "disk",
+          "size": 6001175126016,
+          "fstype": null,
+          "mountpoints": [],
+          "model": "HGST HUS726060ALE610",
+          "tran": "sas",
+          "rota": true,
+          "children": [
+            {
+              "name": "sdg1",
+              "type": "part",
+              "size": 6001165074432,
+              "fstype": "zfs_member",
+              "mountpoints": [],
+              "model": null,
+              "tran": null,
+              "rota": true
+            },
+            {
+              "name": "sdg9",
+              "type": "part",
+              "size": 8388608,
+              "fstype": null,
+              "mountpoints": [],
+              "model": null,
+              "tran": null,
+              "rota": true
+            }
+          ]
+        },
+        {
+          "name": "sdh",
+          "type": "disk",
+          "size": 6001175126016,
+          "fstype": null,
+          "mountpoints": [],
+          "model": "HGST HUS726060ALE610",
+          "tran": "sas",
+          "rota": true,
+          "children": [
+            {
+              "name": "sdh1",
+              "type": "part",
+              "size": 6001165074432,
+              "fstype": "zfs_member",
+              "mountpoints": [],
+              "model": null,
+              "tran": null,
+              "rota": true
+            },
+            {
+              "name": "sdh9",
+              "type": "part",
+              "size": 8388608,
+              "fstype": null,
+              "mountpoints": [],
+              "model": null,
+              "tran": null,
+              "rota": true
+            }
+          ]
+        },
+        {
+          "name": "sdi",
+          "type": "disk",
+          "size": 6001175126016,
+          "fstype": null,
+          "mountpoints": [],
+          "model": "HGST HUS726060ALE610",
+          "tran": "sas",
+          "rota": true,
+          "children": [
+            {
+              "name": "sdi1",
+              "type": "part",
+              "size": 6001165074432,
+              "fstype": "zfs_member",
+              "mountpoints": [],
+              "model": null,
+              "tran": null,
+              "rota": true
+            },
+            {
+              "name": "sdi9",
+              "type": "part",
+              "size": 8388608,
+              "fstype": null,
+              "mountpoints": [],
+              "model": null,
+              "tran": null,
+              "rota": true
+            }
+          ]
+        },
+        {
+          "name": "sdj",
+          "type": "disk",
+          "size": 6001175126016,
+          "fstype": null,
+          "mountpoints": [],
+          "model": "HGST HUS726060ALE610",
+          "tran": "sas",
+          "rota": true,
+          "children": [
+            {
+              "name": "sdj1",
+              "type": "part",
+              "size": 6001165074432,
+              "fstype": "zfs_member",
+              "mountpoints": [],
+              "model": null,
+              "tran": null,
+              "rota": true
+            },
+            {
+              "name": "sdj9",
+              "type": "part",
+              "size": 8388608,
+              "fstype": null,
+              "mountpoints": [],
+              "model": null,
+              "tran": null,
+              "rota": true
+            }
+          ]
+        },
+        {
+          "name": "sdk",
+          "type": "disk",
+          "size": 6001175126016,
+          "fstype": null,
+          "mountpoints": [],
+          "model": "HGST HUS726060ALE610",
+          "tran": "sas",
+          "rota": true,
+          "children": [
+            {
+              "name": "sdk1",
+              "type": "part",
+              "size": 6001165074432,
+              "fstype": "zfs_member",
+              "mountpoints": [],
+              "model": null,
+              "tran": null,
+              "rota": true
+            },
+            {
+              "name": "sdk9",
+              "type": "part",
+              "size": 8388608,
+              "fstype": null,
+              "mountpoints": [],
+              "model": null,
+              "tran": null,
+              "rota": true
+            }
+          ]
+        },
+        {
+          "name": "sdl",
+          "type": "disk",
+          "size": 6001175126016,
+          "fstype": null,
+          "mountpoints": [],
+          "model": "HGST HUS726060ALE614",
+          "tran": "sas",
+          "rota": true,
+          "children": [
+            {
+              "name": "sdl1",
+              "type": "part",
+              "size": 6001165074432,
+              "fstype": "zfs_member",
+              "mountpoints": [],
+              "model": null,
+              "tran": null,
+              "rota": true
+            },
+            {
+              "name": "sdl9",
+              "type": "part",
+              "size": 8388608,
+              "fstype": null,
+              "mountpoints": [],
+              "model": null,
+              "tran": null,
+              "rota": true
+            }
+          ]
+        },
+        {
+          "name": "sdm",
+          "type": "disk",
+          "size": 6001175126016,
+          "fstype": null,
+          "mountpoints": [],
+          "model": "HGST HUS726060ALE610",
+          "tran": "sas",
+          "rota": true,
+          "children": [
+            {
+              "name": "sdm1",
+              "type": "part",
+              "size": 6001165074432,
+              "fstype": "zfs_member",
+              "mountpoints": [],
+              "model": null,
+              "tran": null,
+              "rota": true
+            },
+            {
+              "name": "sdm9",
+              "type": "part",
+              "size": 8388608,
+              "fstype": null,
+              "mountpoints": [],
+              "model": null,
+              "tran": null,
+              "rota": true
+            }
+          ]
+        },
+        {
+          "name": "sdn",
+          "type": "disk",
+          "size": 6001175126016,
+          "fstype": null,
+          "mountpoints": [],
+          "model": "HGST HUS726060ALE614",
+          "tran": "sas",
+          "rota": true,
+          "children": [
+            {
+              "name": "sdn1",
+              "type": "part",
+              "size": 6001165074432,
+              "fstype": "zfs_member",
+              "mountpoints": [],
+              "model": null,
+              "tran": null,
+              "rota": true
+            },
+            {
+              "name": "sdn9",
+              "type": "part",
+              "size": 8388608,
+              "fstype": null,
+              "mountpoints": [],
+              "model": null,
+              "tran": null,
+              "rota": true
+            }
+          ]
+        },
+        {
+          "name": "sdo",
+          "type": "disk",
+          "size": 6001175126016,
+          "fstype": null,
+          "mountpoints": [],
+          "model": "HUS726060ALE610",
+          "tran": "sas",
+          "rota": true,
+          "children": [
+            {
+              "name": "sdo1",
+              "type": "part",
+              "size": 6001165074432,
+              "fstype": "zfs_member",
+              "mountpoints": [],
+              "model": null,
+              "tran": null,
+              "rota": true
+            },
+            {
+              "name": "sdo9",
+              "type": "part",
+              "size": 8388608,
+              "fstype": null,
+              "mountpoints": [],
+              "model": null,
+              "tran": null,
+              "rota": true
+            }
+          ]
+        },
+        {
+          "name": "sdp",
+          "type": "disk",
+          "size": 6001175126016,
+          "fstype": null,
+          "mountpoints": [],
+          "model": "HGST HUS726060ALE610",
+          "tran": "sas",
+          "rota": true,
+          "children": [
+            {
+              "name": "sdp1",
+              "type": "part",
+              "size": 6001165074432,
+              "fstype": "zfs_member",
+              "mountpoints": [],
+              "model": null,
+              "tran": null,
+              "rota": true
+            },
+            {
+              "name": "sdp9",
+              "type": "part",
+              "size": 8388608,
+              "fstype": null,
+              "mountpoints": [],
+              "model": null,
+              "tran": null,
+              "rota": true
+            }
+          ]
+        },
+        {
+          "name": "nvme1n1",
+          "type": "disk",
+          "size": 2048408248320,
+          "fstype": null,
+          "mountpoints": [],
+          "model": "SOLIDIGM SSDPFKNU020TZ",
+          "tran": "nvme",
+          "rota": false,
+          "children": [
+            {
+              "name": "nvme1n1p1",
+              "type": "part",
+              "size": 1073741824,
+              "fstype": "vfat",
+              "mountpoints": [],
+              "model": null,
+              "tran": "nvme",
+              "rota": false
+            },
+            {
+              "name": "nvme1n1p2",
+              "type": "part",
+              "size": 2047332057088,
+              "fstype": "ext4",
+              "mountpoints": [
+                "/mnt/nvme"
+              ],
+              "model": null,
+              "tran": "nvme",
+              "rota": false
+            }
+          ]
+        },
+        {
+          "name": "nvme0n1",
+          "type": "disk",
+          "size": 2000398934016,
+          "fstype": null,
+          "mountpoints": [],
+          "model": "SHGP31-2000GM",
+          "tran": "nvme",
+          "rota": false,
+          "children": [
+            {
+              "name": "nvme0n1p1",
+              "type": "part",
+              "size": 2147483648,
+              "fstype": "vfat",
+              "mountpoints": [
+                "/boot"
+              ],
+              "model": null,
+              "tran": "nvme",
+              "rota": false
+            },
+            {
+              "name": "nvme0n1p2",
+              "type": "part",
+              "size": 1998249316352,
+              "fstype": "zfs_member",
+              "mountpoints": [],
+              "model": null,
+              "tran": "nvme",
+              "rota": false
+            }
+          ]
+        }
+      ],
+      "zfs": true,
+      "systemd": true,
+      "ext4_lazy_init": false,
+      "helper": {
+        "installed": true,
+        "sha256": "9162a1d8a5ed1e6a3171129cfa7d4671e33e1977707d09804b40fe24e00e4a42",
+        "sudo": true,
+        "status": {
+          "version": "3",
+          "root": "yes",
+          "config": "ok",
+          "interface": "enp27s0f0",
+          "qdisc": "mq 0:",
+          "netem": "off",
+          "netem_timer": "off",
+          "governor": "powersave",
+          "governor_saved": "no",
+          "writeback_saved": "no",
+          "dirty_background_bytes": "67108864",
+          "scratch": "/mnt/nvme",
+          "scratch_fstype_wanted": "ext4",
+          "scratch_source_configured": "",
+          "scratch_mounted": "yes",
+          "scratch_source": "/dev/nvme1n1p2",
+          "scratch_fstype": "ext4",
+          "scratch_fstab": "yes"
+        }
+      }
+    },
+    "mac": {
+      "utc": "2026-10-17T12:16:18.586+00:00",
+      "hostname": "MacBookPro",
+      "user": "sanjee",
+      "system": "Darwin",
+      "kernel": "25.6.0",
+      "machine": "arm64",
+      "python": "3.15.0",
+      "cpus": 10,
+      "cpu_model": "Apple M1 Max",
+      "tools": {
+        "rsync": "/opt/homebrew/bin/rsync",
+        "ssh": "/usr/bin/ssh",
+        "ip": null,
+        "tc": null,
+        "iw": null,
+        "ping": "/sbin/ping",
+        "strace": null,
+        "perf": null,
+        "vcgencmd": null,
+        "zstd": "/opt/homebrew/bin/zstd",
+        "findmnt": null,
+        "lsblk": null,
+        "systemd-run": null,
+        "sudo": "/usr/bin/sudo",
+        "iperf3": null,
+        "rsync_version": "rsync  version 3.5.1  protocol version 33",
+        "ssh_version": "OpenSSH_10.3p1, LibreSSL 3.3.6"
+      },
+      "open_files_limit": 256,
+      "paths": [
+        {
+          "target": "/",
+          "source": "/dev/disk3s1s1",
+          "fstype": "apfs",
+          "free_bytes": 3663707971584,
+          "total_bytes": 3996329328640,
+          "path": "/Users/sanjee/benchmarks/xsbench.noindex",
+          "exists": true,
+          "writable": true
+        }
+      ],
+      "memory_bytes": 68719476736,
+      "os": "macOS 26.6.2",
+      "helper": {
+        "installed": false
+      },
+      "note": "only Linux endpoints are inventoried in full"
+    }
+  },
+  "routes": {
+    "mac-freya-zfs-10g:mac->freya-zfs": {
+      "utc": "2026-10-17T12:16:18.702+00:00",
+      "hostname": "MacBookPro",
+      "peer": "10.25.0.3",
+      "resolved": [
+        "10.25.0.3"
+      ],
+      "ssh": {
+        "target": "sanjee@10.25.0.3",
+        "ok": true,
+        "client_ip": "10.25.0.1",
+        "client_port": 55617,
+        "server_ip": "10.25.0.3",
+        "server_port": 22,
+        "peer_hostname": "freya"
+      },
+      "address": "10.25.0.3",
+      "dev": "en4",
+      "source": null,
+      "gateway": null,
+      "interface": {
+        "name": "en4",
+        "operstate": "up",
+        "speed_mbps": 10000,
+        "mtu": 9000,
+        "duplex": "full",
+        "medium": "wired",
+        "addresses": [
+          "fe80::14b3:1101:1dae:5056",
+          "10.25.0.1"
+        ]
+      },
+      "interface_addresses": [
+        "fe80::14b3:1101:1dae:5056",
+        "10.25.0.1"
+      ],
+      "qdisc": null,
+      "ping": {
+        "loss_pct": 0.0,
+        "rtt_min_ms": 0.603,
+        "rtt_avg_ms": 0.839,
+        "rtt_max_ms": 1.088,
+        "rtt_mdev_ms": 0.164
+      }
+    },
+    "mac-freya-zfs-10g:freya-zfs->mac": {
+      "utc": "2026-10-17T12:16:20.996+00:00",
+      "hostname": "freya",
+      "peer": "10.25.0.1",
+      "resolved": [
+        "10.25.0.1"
+      ],
+      "address": "10.25.0.1",
+      "dev": "enp27s0f0",
+      "source": "10.25.0.3",
+      "gateway": null,
+      "interface": {
+        "name": "enp27s0f0",
+        "operstate": "up",
+        "speed_mbps": 10000,
+        "mtu": 9000,
+        "duplex": "full",
+        "medium": "wired"
+      },
+      "interface_addresses": [
+        "10.25.0.3",
+        "fe80::271c:7396:129c:6580"
+      ],
+      "qdisc": "qdisc mq 0: root",
+      "ping": {
+        "loss_pct": 0.0,
+        "rtt_min_ms": 0.379,
+        "rtt_avg_ms": 0.511,
+        "rtt_max_ms": 0.847,
+        "rtt_mdev_ms": 0.173
+      }
+    }
+  },
+  "problems": [],
+  "build": {
+    "revision": "453704a64528c8e1bf0446ad494ba76eb1cf4982",
+    "rev12": "453704a64528-tune",
+    "git": "453704a64528",
+    "tunables": true,
+    "artifacts": {
+      "xs-darwin-arm64": {
+        "sha256": "cdd545a62a7721607c23dd7014fc436e0f513d049a939ae1fd28cab34e97fcf2",
+        "bytes": 3014896,
+        "version": "xs  version 0.1.0  protocol version 4  git 453704a64528  tunables"
+      },
+      "xs-linux-amd64": {
+        "sha256": "21b844fd6d0f556ad2a01fff0eb979df5854569d8b31bf0bcc15976f53fc47c9",
+        "bytes": 6708336,
+        "version": "xs  version 0.1.0  protocol version 4  git 453704a64528  tunables"
+      },
+      "xs-linux-arm64": {
+        "sha256": "c2ef264df77b44f64b2bb2b1949e10231814b6ad2e804cc11614ad24d71e7cd2",
+        "bytes": 6296448,
+        "version": "xs  version 0.1.0  protocol version 4  git 453704a64528  tunables"
+      }
+    },
+    "dockerfile_sha256": "cc806834f16bbd4030ce5b54d1922d7990328c158d926e4bd23bae650d679119",
+    "utc": "2026-10-14T11:45:47+00:00"
+  },
+  "staged": {
+    "freya-zfs": {
+      "utc": "2026-10-17T12:16:23.103+00:00",
+      "hostname": "freya",
+      "machine": "x86_64",
+      "system": "Linux",
+      "files": {
+        "xs-453704a64528-tune": "21b844fd6d0f556ad2a01fff0eb979df5854569d8b31bf0bcc15976f53fc47c9",
+        "probe.py": "f1c65a4e27657e4622416a43e86041663e6906f685d8f5f6a26b4e8df3d7eecb",
+        "corpus.py": "437a096aebc91b67f66f47803a39ca196cc8eaeaa7877d74588edf847aa2aa0a",
+        "corpora.json": "ebf2b1a93129ade1b3330046c447d2fd5a3080b77e2b0d4454e6b1de512d043e",
+        "agent.py": "368a0b2c5e8ac3dd7869a312e09ba73cdc51280922966e1833a4fa16d7194b4b",
+        "runner.py": "cce71fee149764ad1a5c913061f19620a8ff44f792d23d55f7a290d59a9e20ff",
+        "xspipe.py": "94b3fccfc6e994d227077c453f90323ab55337fd8a98231d16a10696e8ebab6b",
+        "measure.py": "5065310f480ff1cabfa7c645f0db342624a02f9a081b96069d50d52b3d224777"
+      },
+      "versions": {
+        "xs-453704a64528-tune": "xs  version 0.1.0  protocol version 4  git 453704a64528  tunables"
+      },
+      "rsync": {
+        "path": "/usr/bin/rsync",
+        "sha256": "cae31f86ebfa8ecf2293a809c8f09d8176c8ead7f192de8caebcc6a1f3f14800",
+        "version": "rsync  version 3.5.0-g471e17dc  protocol version 32"
+      }
+    },
+    "mac": {
+      "utc": "2026-10-17T12:16:23.168+00:00",
+      "hostname": "MacBookPro",
+      "machine": "arm64",
+      "system": "Darwin",
+      "files": {
+        "xs-453704a64528-tune": "cdd545a62a7721607c23dd7014fc436e0f513d049a939ae1fd28cab34e97fcf2",
+        "probe.py": "f1c65a4e27657e4622416a43e86041663e6906f685d8f5f6a26b4e8df3d7eecb",
+        "corpus.py": "437a096aebc91b67f66f47803a39ca196cc8eaeaa7877d74588edf847aa2aa0a",
+        "corpora.json": "ebf2b1a93129ade1b3330046c447d2fd5a3080b77e2b0d4454e6b1de512d043e",
+        "agent.py": "368a0b2c5e8ac3dd7869a312e09ba73cdc51280922966e1833a4fa16d7194b4b",
+        "runner.py": "cce71fee149764ad1a5c913061f19620a8ff44f792d23d55f7a290d59a9e20ff",
+        "xspipe.py": "94b3fccfc6e994d227077c453f90323ab55337fd8a98231d16a10696e8ebab6b",
+        "measure.py": "5065310f480ff1cabfa7c645f0db342624a02f9a081b96069d50d52b3d224777"
+      },
+      "versions": {
+        "xs-453704a64528-tune": "xs  version 0.1.0  protocol version 4  git 453704a64528  tunables"
+      },
+      "rsync": {
+        "path": "/opt/homebrew/bin/rsync",
+        "sha256": "bbd302280bacdd83a6a716ab0556e1c13875a9f222b62924293ecb2d09bbb56f",
+        "version": "rsync  version 3.5.1  protocol version 33"
+      }
+    }
+  }
+}

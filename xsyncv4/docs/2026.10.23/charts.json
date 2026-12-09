@@ -1,0 +1,2014 @@
+[
+ {
+  "id": "01-lab2-score",
+  "width": 960,
+  "height": 460,
+  "data": [
+   {
+    "type": "scatter",
+    "mode": "lines+markers",
+    "name": "xs-rs wins",
+    "x": [
+     "10-21 01:03",
+     "10-21 17:13",
+     "10-21 19:13",
+     "10-22 00:53",
+     "10-22 05:14",
+     "10-22 13:14",
+     "10-23 03:12",
+     "10-23 05:12",
+     "10-23 07:12"
+    ],
+    "y": [
+     0,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     7,
+     7
+    ],
+    "line": {
+     "color": "#b3364f",
+     "width": 3
+    }
+   },
+   {
+    "type": "scatter",
+    "mode": "lines+markers",
+    "name": "xs-c++ wins",
+    "x": [
+     "10-21 01:03",
+     "10-21 17:13",
+     "10-21 19:13",
+     "10-22 00:53",
+     "10-22 05:14",
+     "10-22 13:14",
+     "10-23 03:12",
+     "10-23 05:12",
+     "10-23 07:12"
+    ],
+    "y": [
+     4,
+     3,
+     3,
+     3,
+     2,
+     2,
+     2,
+     2,
+     2
+    ],
+    "line": {
+     "color": "#ff8000",
+     "width": 3
+    }
+   },
+   {
+    "type": "scatter",
+    "mode": "lines+markers",
+    "name": "ties",
+    "x": [
+     "10-21 01:03",
+     "10-21 17:13",
+     "10-21 19:13",
+     "10-22 00:53",
+     "10-22 05:14",
+     "10-22 13:14",
+     "10-23 03:12",
+     "10-23 05:12",
+     "10-23 07:12"
+    ],
+    "y": [
+     1,
+     1,
+     1,
+     0,
+     0,
+     0,
+     0,
+     1,
+     2
+    ],
+    "line": {
+     "color": "#8a8f98",
+     "dash": "dot"
+    }
+   }
+  ],
+  "layout": {
+   "yaxis": {
+    "title": {
+     "text": "cells"
+    },
+    "rangemode": "tozero"
+   },
+   "xaxis": {
+    "title": {
+     "text": "UTC"
+    }
+   },
+   "margin": {
+    "l": 70,
+    "r": 30,
+    "t": 70,
+    "b": 60
+   },
+   "title": {
+    "text": "lab2 contest (VPS > AWS): cells won by each implementation"
+   }
+  }
+ },
+ {
+  "id": "02-lock-split",
+  "width": 960,
+  "height": 460,
+  "data": [
+   {
+    "type": "bar",
+    "name": "before (b02ae239)",
+    "x": [
+     "fresh copy: time (s)",
+     "fresh copy: CPU (s)",
+     "no-op: time (s)"
+    ],
+    "y": [
+     30.2,
+     62.51,
+     1.75
+    ],
+    "text": [
+     "30.2",
+     "62.5",
+     "1.75"
+    ],
+    "textposition": "outside",
+    "marker": {
+     "color": "#8a8f98"
+    }
+   },
+   {
+    "type": "bar",
+    "name": "after (c5b765eb)",
+    "x": [
+     "fresh copy: time (s)",
+     "fresh copy: CPU (s)",
+     "no-op: time (s)"
+    ],
+    "y": [
+     12.4,
+     63.72,
+     1.77
+    ],
+    "text": [
+     "12.4",
+     "63.7",
+     "1.77"
+    ],
+    "textposition": "outside",
+    "marker": {
+     "color": "#ff8000"
+    }
+   }
+  ],
+  "layout": {
+   "barmode": "group",
+   "yaxis": {
+    "title": {
+     "text": "seconds"
+    }
+   },
+   "margin": {
+    "l": 70,
+    "r": 30,
+    "t": 70,
+    "b": 60
+   },
+   "title": {
+    "text": "Receiver lock split (4c5c425c): real-congress, Mac > mars, 8 blocks"
+   }
+  }
+ },
+ {
+  "id": "03-receiver-syscalls",
+  "width": 960,
+  "height": 460,
+  "data": [
+   {
+    "type": "bar",
+    "name": "rsync",
+    "x": [
+     "close",
+     "openat",
+     "newfstatat",
+     "utimensat",
+     "dup",
+     "fcntl",
+     "rename(at)",
+     "write / pwrite",
+     "futex"
+    ],
+    "y": [
+     1.0,
+     2.0,
+     2.73,
+     1.49,
+     0,
+     0,
+     1.0,
+     1.45,
+     0
+    ],
+    "marker": {
+     "color": "#51bd60"
+    }
+   },
+   {
+    "type": "bar",
+    "name": "xs-c++",
+    "x": [
+     "close",
+     "openat",
+     "newfstatat",
+     "utimensat",
+     "dup",
+     "fcntl",
+     "rename(at)",
+     "write / pwrite",
+     "futex"
+    ],
+    "y": [
+     4.43,
+     2.7,
+     0.49,
+     1.24,
+     1.24,
+     0.98,
+     1.0,
+     1.0,
+     4.77
+    ],
+    "marker": {
+     "color": "#ff8000"
+    }
+   }
+  ],
+  "layout": {
+   "barmode": "group",
+   "yaxis": {
+    "title": {
+     "text": "calls per file"
+    }
+   },
+   "margin": {
+    "l": 70,
+    "r": 30,
+    "t": 70,
+    "b": 60
+   },
+   "title": {
+    "text": "Receiver syscalls per file, real-congress (strace -c, pre-fix build)"
+   }
+  }
+ },
+ {
+  "id": "04-anchors",
+  "width": 960,
+  "height": 460,
+  "data": [
+   {
+    "type": "bar",
+    "name": "rsync",
+    "x": [
+     "neo > mars (macOS receives)",
+     "mars > neo (Linux receives)"
+    ],
+    "y": [
+     34.32,
+     106.43
+    ],
+    "text": [
+     "34.3",
+     "106.4"
+    ],
+    "textposition": "outside",
+    "marker": {
+     "color": "#51bd60"
+    }
+   },
+   {
+    "type": "bar",
+    "name": "xs-c++ before",
+    "x": [
+     "neo > mars (macOS receives)",
+     "mars > neo (Linux receives)"
+    ],
+    "y": [
+     25.16,
+     19.68
+    ],
+    "text": [
+     "25.2",
+     "19.7"
+    ],
+    "textposition": "outside",
+    "marker": {
+     "color": "#8a8f98"
+    }
+   },
+   {
+    "type": "bar",
+    "name": "xs-c++ with anchors",
+    "x": [
+     "neo > mars (macOS receives)",
+     "mars > neo (Linux receives)"
+    ],
+    "y": [
+     14.13,
+     18.54
+    ],
+    "text": [
+     "14.1",
+     "18.5"
+    ],
+    "textposition": "outside",
+    "marker": {
+     "color": "#ff8000"
+    }
+   }
+  ],
+  "layout": {
+   "barmode": "group",
+   "yaxis": {
+    "title": {
+     "text": "seconds to durable"
+    }
+   },
+   "margin": {
+    "l": 70,
+    "r": 30,
+    "t": 70,
+    "b": 60
+   },
+   "title": {
+    "text": "Parent-descriptor budget (e51c1df1): psample no-op (548k dirs), neo–mars on macOS"
+   }
+  }
+ },
+ {
+  "id": "05-receiver-workers",
+  "width": 960,
+  "height": 440,
+  "data": [
+   {
+    "type": "scatter",
+    "mode": "markers",
+    "name": "4 receiving workers / 16",
+    "x": [
+     0.649,
+     0.955,
+     0.952,
+     0.986,
+     0.862,
+     0.846,
+     0.864,
+     0.938,
+     0.91
+    ],
+    "y": [
+     "T1e small-real no-op, neo > freya",
+     "T1e small-opaque fresh, neo > freya",
+     "T1e small-flat fresh, neo > freya",
+     "T1e mixed-threshold fresh, neo > freya",
+     "E6b small-flat no-op, Mac > mars",
+     "E6b tiny-one fresh, mars > Mac",
+     "E6b tiny-one no-op, Mac > mars",
+     "E6b small-deep fresh, Mac > mars",
+     "E6b real-congress fresh, mars > Mac"
+    ],
+    "marker": {
+     "size": 10,
+     "color": "#ff8000"
+    },
+    "error_x": {
+     "type": "data",
+     "symmetric": false,
+     "array": [
+      0.09999999999999998,
+      0.014000000000000012,
+      0.019000000000000017,
+      0.009000000000000008,
+      0.05300000000000005,
+      0.05300000000000005,
+      0.07599999999999996,
+      0.09099999999999997,
+      0.16099999999999992
+     ],
+     "arrayminus": [
+      0.08699999999999997,
+      0.013000000000000012,
+      0.017999999999999905,
+      0.009000000000000008,
+      0.04999999999999993,
+      0.04899999999999993,
+      0.06999999999999995,
+      0.08299999999999996,
+      0.137
+     ],
+     "color": "#ff8000"
+    }
+   }
+  ],
+  "layout": {
+   "margin": {
+    "l": 290,
+    "r": 30,
+    "t": 70,
+    "b": 60
+   },
+   "showlegend": false,
+   "xaxis": {
+    "type": "log",
+    "title": {
+     "text": "time ratio (left of 1 = four workers faster), 95% interval, 12 blocks each"
+    }
+   },
+   "yaxis": {
+    "categoryorder": "array",
+    "categoryarray": [
+     "E6b real-congress fresh, mars > Mac",
+     "E6b small-deep fresh, Mac > mars",
+     "E6b tiny-one no-op, Mac > mars",
+     "E6b tiny-one fresh, mars > Mac",
+     "E6b small-flat no-op, Mac > mars",
+     "T1e mixed-threshold fresh, neo > freya",
+     "T1e small-flat fresh, neo > freya",
+     "T1e small-opaque fresh, neo > freya",
+     "T1e small-real no-op, neo > freya"
+    ]
+   },
+   "shapes": [
+    {
+     "type": "line",
+     "x0": 1,
+     "x1": 1,
+     "yref": "paper",
+     "y0": 0,
+     "y1": 1,
+     "line": {
+      "color": "#9aa0a6",
+      "dash": "dash",
+      "width": 1
+     }
+    }
+   ],
+   "title": {
+    "text": "Receiver worker cap (98b25056): four workers against sixteen"
+   }
+  }
+ },
+ {
+  "id": "06-local-writeback",
+  "width": 960,
+  "height": 400,
+  "data": [
+   {
+    "type": "bar",
+    "orientation": "h",
+    "y": [
+     "tar (LC1)",
+     "cp -a (LC1)",
+     "xs-c++ (LC1)",
+     "xs-c++ (LC3)",
+     "rsync (LC1)",
+     "xs-c++ + eager writeback (LC3)"
+    ],
+    "x": [
+     265.43,
+     245.14,
+     237.91,
+     233.55,
+     212.18,
+     139.53
+    ],
+    "text": [
+     "265",
+     "245",
+     "238",
+     "234",
+     "212",
+     "140"
+    ],
+    "textposition": "outside",
+    "marker": {
+     "color": [
+      "#8a8f98",
+      "#8a8f98",
+      "#ff8000",
+      "#ff8000",
+      "#51bd60",
+      "#ffb366"
+     ]
+    }
+   }
+  ],
+  "layout": {
+   "margin": {
+    "l": 230,
+    "r": 50,
+    "t": 70,
+    "b": 60
+   },
+   "showlegend": false,
+   "yaxis": {
+    "categoryorder": "array",
+    "categoryarray": [
+     "xs-c++ + eager writeback (LC3)",
+     "rsync (LC1)",
+     "xs-c++ (LC3)",
+     "xs-c++ (LC1)",
+     "cp -a (LC1)",
+     "tar (LC1)"
+    ]
+   },
+   "xaxis": {
+    "title": {
+     "text": "seconds"
+    }
+   },
+   "title": {
+    "text": "Local copy of psample (Pi 5 NVMe > USB SSD), seconds to durable"
+   }
+  }
+ },
+ {
+  "id": "07-xsrs-workers",
+  "width": 960,
+  "height": 460,
+  "data": [
+   {
+    "type": "scatter",
+    "mode": "markers+text",
+    "x": [
+     88.13,
+     26.98,
+     37.09,
+     20.39,
+     16.28
+    ],
+    "y": [
+     87.66,
+     141.09,
+     52.7,
+     84.13,
+     113.52
+    ],
+    "text": [
+     "rsync",
+     "xs-c++ -j4",
+     "xs-rs -j1",
+     "xs-rs -j4",
+     "xs-rs -j8"
+    ],
+    "textposition": "top center",
+    "marker": {
+     "size": 14,
+     "color": [
+      "#51bd60",
+      "#ff8000",
+      "#b3364f",
+      "#b3364f",
+      "#b3364f"
+     ]
+    }
+   }
+  ],
+  "layout": {
+   "showlegend": false,
+   "xaxis": {
+    "title": {
+     "text": "seconds to durable"
+    },
+    "rangemode": "tozero"
+   },
+   "yaxis": {
+    "title": {
+     "text": "CPU seconds, both ends"
+    },
+    "rangemode": "tozero"
+   },
+   "margin": {
+    "l": 70,
+    "r": 30,
+    "t": 70,
+    "b": 60
+   },
+   "title": {
+    "text": "psample no-op, Mac > mars (both macOS): time against CPU, 8 blocks"
+   }
+  }
+ },
+ {
+  "id": "08-apollo-scorecard",
+  "width": 960,
+  "height": 720,
+  "data": [
+   {
+    "type": "scatter",
+    "mode": "markers",
+    "name": "xs-c++ (cc8288d4)",
+    "x": [
+     0.304,
+     0.55,
+     0.286,
+     0.597,
+     0.522,
+     0.372,
+     0.727,
+     0.821,
+     0.756,
+     0.218,
+     0.453,
+     0.431,
+     0.405,
+     0.412,
+     0.323,
+     2.316,
+     2.546
+    ],
+    "y": [
+     "real-congress fresh (FS1, 8)",
+     "real-congress no-op (FS1, 8)",
+     "csearchv3 fresh, 1.35M files (MM2c, 4)",
+     "csearchv3 no-op (MM2c, 4)",
+     "csearchv3 10% update (MM2c, 4)",
+     "laikav2 fresh (MM2b, 19)",
+     "laikav2 no-op (MM2b, 18)",
+     "laikav2 10% update (MM2b, 17)",
+     "psample no-op (RW3, 3)",
+     "1M-file no-op (RW3, 3)",
+     "mixed-threshold fresh (RW4, 3)",
+     "checksum -c no-op, csearchv3 (RW2, 3)",
+     "--delete 10% (RW5, 3)",
+     "-H hard links fresh (RW6, 3)",
+     "4 GiB file fresh (MM2a, 20)",
+     "4 GiB file, 1% update (MM2a, 20)",
+     "1 GiB text, 1% update (RW1, 3)"
+    ],
+    "marker": {
+     "size": 10,
+     "color": "#ff8000"
+    },
+    "error_x": {
+     "type": "data",
+     "symmetric": false,
+     "array": [
+      0.01100000000000001,
+      0.051999999999999935,
+      0.020000000000000018,
+      0.18800000000000006,
+      0.03400000000000003,
+      0.01100000000000001,
+      0.039000000000000035,
+      0.052000000000000046,
+      0.589,
+      0.05300000000000002,
+      0.03199999999999997,
+      0.044999999999999984,
+      0.07699999999999996,
+      0.02300000000000002,
+      0.006000000000000005,
+      0.04300000000000015,
+      0.27
+     ],
+     "arrayminus": [
+      0.010000000000000009,
+      0.04800000000000004,
+      0.01799999999999996,
+      0.14299999999999996,
+      0.03200000000000003,
+      0.01100000000000001,
+      0.03600000000000003,
+      0.04999999999999993,
+      0.331,
+      0.04200000000000001,
+      0.029000000000000026,
+      0.04099999999999998,
+      0.065,
+      0.020999999999999963,
+      0.006000000000000005,
+      0.042999999999999705,
+      0.24299999999999988
+     ],
+     "color": "#ff8000"
+    }
+   },
+   {
+    "type": "scatter",
+    "mode": "markers",
+    "name": "xs-rs (e671c84a / PR #34)",
+    "x": [
+     0.301,
+     0.317,
+     0.287,
+     0.441,
+     0.503,
+     0.362,
+     0.646,
+     1.164,
+     0.542,
+     0.23,
+     0.439,
+     0.382,
+     1.247,
+     1.177
+    ],
+    "y": [
+     "real-congress fresh (FS1, 8)",
+     "real-congress no-op (FS1, 8)",
+     "csearchv3 fresh, 1.35M files (MM2c, 4)",
+     "csearchv3 no-op (MM2c, 4)",
+     "csearchv3 10% update (MM2c, 4)",
+     "laikav2 fresh (MM2b, 19)",
+     "laikav2 no-op (MM2b, 18)",
+     "laikav2 10% update (MM2b, 17)",
+     "psample no-op (RW3, 3)",
+     "1M-file no-op (RW3, 3)",
+     "mixed-threshold fresh (RW4, 3)",
+     "4 GiB file fresh (MM2a, 20)",
+     "4 GiB file, 1% update (MM2a, 20)",
+     "1 GiB text, 1% update (RW1, 3)"
+    ],
+    "marker": {
+     "size": 10,
+     "color": "#b3364f"
+    },
+    "error_x": {
+     "type": "data",
+     "symmetric": false,
+     "array": [
+      0.0050000000000000044,
+      0.026000000000000023,
+      0.014000000000000012,
+      0.033999999999999975,
+      0.028000000000000025,
+      0.009000000000000008,
+      0.03400000000000003,
+      0.07500000000000018,
+      0.33599999999999997,
+      0.13399999999999998,
+      0.035999999999999976,
+      0.010000000000000009,
+      0.03799999999999981,
+      0.16300000000000003
+     ],
+     "arrayminus": [
+      0.0050000000000000044,
+      0.02300000000000002,
+      0.013999999999999957,
+      0.031000000000000028,
+      0.026000000000000023,
+      0.009000000000000008,
+      0.03300000000000003,
+      0.07099999999999995,
+      0.20700000000000002,
+      0.08400000000000002,
+      0.032999999999999974,
+      0.009000000000000008,
+      0.03600000000000003,
+      0.14200000000000013
+     ],
+     "color": "#b3364f"
+    }
+   }
+  ],
+  "layout": {
+   "margin": {
+    "l": 300,
+    "r": 30,
+    "t": 70,
+    "b": 60
+   },
+   "legend": {
+    "orientation": "h",
+    "y": 1.04
+   },
+   "xaxis": {
+    "type": "log",
+    "title": {
+     "text": "time / rsync time (left of 1 = faster than rsync), 95% interval; (run, blocks)"
+    }
+   },
+   "yaxis": {
+    "categoryorder": "array",
+    "categoryarray": [
+     "1 GiB text, 1% update (RW1, 3)",
+     "4 GiB file, 1% update (MM2a, 20)",
+     "4 GiB file fresh (MM2a, 20)",
+     "-H hard links fresh (RW6, 3)",
+     "--delete 10% (RW5, 3)",
+     "checksum -c no-op, csearchv3 (RW2, 3)",
+     "mixed-threshold fresh (RW4, 3)",
+     "1M-file no-op (RW3, 3)",
+     "psample no-op (RW3, 3)",
+     "laikav2 10% update (MM2b, 17)",
+     "laikav2 no-op (MM2b, 18)",
+     "laikav2 fresh (MM2b, 19)",
+     "csearchv3 10% update (MM2c, 4)",
+     "csearchv3 no-op (MM2c, 4)",
+     "csearchv3 fresh, 1.35M files (MM2c, 4)",
+     "real-congress no-op (FS1, 8)",
+     "real-congress fresh (FS1, 8)"
+    ]
+   },
+   "shapes": [
+    {
+     "type": "line",
+     "x0": 1,
+     "x1": 1,
+     "yref": "paper",
+     "y0": 0,
+     "y1": 1,
+     "line": {
+      "color": "#9aa0a6",
+      "dash": "dash",
+      "width": 1
+     }
+    }
+   ],
+   "title": {
+    "text": "Mac–apollo, 10 GbE, apollo > Mac: every cell against rsync"
+   }
+  }
+ },
+ {
+  "id": "09-csearchv3",
+  "width": 960,
+  "height": 460,
+  "data": [
+   {
+    "type": "bar",
+    "name": "rsync",
+    "x": [
+     "fresh copy",
+     "no-op",
+     "10% update"
+    ],
+    "y": [
+     527.4,
+     41.2,
+     102.6
+    ],
+    "text": [
+     "527",
+     "41.2",
+     "103"
+    ],
+    "textposition": "outside",
+    "marker": {
+     "color": "#51bd60"
+    }
+   },
+   {
+    "type": "bar",
+    "name": "xs-c++",
+    "x": [
+     "fresh copy",
+     "no-op",
+     "10% update"
+    ],
+    "y": [
+     150.9,
+     22.8,
+     52.5
+    ],
+    "text": [
+     "151",
+     "22.8",
+     "52.5"
+    ],
+    "textposition": "outside",
+    "marker": {
+     "color": "#ff8000"
+    }
+   },
+   {
+    "type": "bar",
+    "name": "xs-rs",
+    "x": [
+     "fresh copy",
+     "no-op",
+     "10% update"
+    ],
+    "y": [
+     151.6,
+     17.8,
+     52.5
+    ],
+    "text": [
+     "152",
+     "17.8",
+     "52.5"
+    ],
+    "textposition": "outside",
+    "marker": {
+     "color": "#b3364f"
+    }
+   }
+  ],
+  "layout": {
+   "barmode": "group",
+   "yaxis": {
+    "type": "log",
+    "title": {
+     "text": "seconds (log scale)"
+    }
+   },
+   "margin": {
+    "l": 70,
+    "r": 30,
+    "t": 70,
+    "b": 60
+   },
+   "title": {
+    "text": "csearchv3 (11.3 GB, 1.35M files), apollo > Mac, median seconds"
+   }
+  }
+ },
+ {
+  "id": "10-hs1",
+  "width": 960,
+  "height": 460,
+  "data": [
+   {
+    "type": "bar",
+    "name": "rsync",
+    "x": [
+     "1 × 4 GiB",
+     "4 × 1 GiB",
+     "16 × 256 MiB",
+     "64 × 64 MiB"
+    ],
+    "y": [
+     3.38,
+     3.39,
+     3.43,
+     3.38
+    ],
+    "marker": {
+     "color": "#51bd60"
+    }
+   },
+   {
+    "type": "bar",
+    "name": "xs-c++",
+    "x": [
+     "1 × 4 GiB",
+     "4 × 1 GiB",
+     "16 × 256 MiB",
+     "64 × 64 MiB"
+    ],
+    "y": [
+     8.64,
+     8.41,
+     8.39,
+     8.39
+    ],
+    "marker": {
+     "color": "#ff8000"
+    }
+   },
+   {
+    "type": "bar",
+    "name": "xs-rs",
+    "x": [
+     "1 × 4 GiB",
+     "4 × 1 GiB",
+     "16 × 256 MiB",
+     "64 × 64 MiB"
+    ],
+    "y": [
+     7.67,
+     8.76,
+     8.73,
+     8.73
+    ],
+    "marker": {
+     "color": "#b3364f"
+    }
+   }
+  ],
+  "layout": {
+   "barmode": "group",
+   "yaxis": {
+    "title": {
+     "text": "Gb/s (corpus bytes / time to durable)"
+    },
+    "range": [
+     0,
+     10
+    ]
+   },
+   "shapes": [
+    {
+     "type": "line",
+     "y0": 9.41,
+     "y1": 9.41,
+     "xref": "paper",
+     "x0": 0,
+     "x1": 1,
+     "line": {
+      "color": "#9aa0a6",
+      "dash": "dash",
+      "width": 1
+     }
+    }
+   ],
+   "annotations": [
+    {
+     "x": 3.4,
+     "y": 9.41,
+     "text": "raw TCP 9.41",
+     "showarrow": false,
+     "yshift": 10
+    }
+   ],
+   "margin": {
+    "l": 70,
+    "r": 30,
+    "t": 70,
+    "b": 60
+   },
+   "title": {
+    "text": "Fresh 4 GiB, apollo > Mac over 10 GbE: throughput by file count (10 blocks)"
+   }
+  }
+ },
+ {
+  "id": "11-delta-vs-whole",
+  "width": 960,
+  "height": 460,
+  "data": [
+   {
+    "type": "bar",
+    "name": "delta (default)",
+    "x": [
+     "rsync",
+     "xs-c++",
+     "xs-rs"
+    ],
+    "y": [
+     4.798,
+     11.276,
+     5.902
+    ],
+    "text": [
+     "4.8",
+     "11.3",
+     "5.9"
+    ],
+    "textposition": "outside",
+    "marker": {
+     "color": [
+      "#51bd60",
+      "#ff8000",
+      "#b3364f"
+     ]
+    }
+   },
+   {
+    "type": "bar",
+    "name": "whole file (-W)",
+    "x": [
+     "rsync",
+     "xs-c++",
+     "xs-rs"
+    ],
+    "y": [
+     14.917,
+     4.404,
+     4.363
+    ],
+    "text": [
+     "14.9",
+     "4.4",
+     "4.4"
+    ],
+    "textposition": "outside",
+    "marker": {
+     "color": [
+      "#51bd60",
+      "#ff8000",
+      "#b3364f"
+     ],
+     "opacity": 0.45
+    }
+   }
+  ],
+  "layout": {
+   "barmode": "group",
+   "yaxis": {
+    "title": {
+     "text": "median seconds"
+    }
+   },
+   "annotations": [
+    {
+     "xref": "paper",
+     "yref": "paper",
+     "x": 1,
+     "y": 1.06,
+     "xanchor": "right",
+     "showarrow": false,
+     "text": "solid = delta, faded = -W"
+    }
+   ],
+   "margin": {
+    "l": 70,
+    "r": 30,
+    "t": 70,
+    "b": 60
+   },
+   "title": {
+    "text": "4 GiB file with 1% changed, apollo > Mac: delta against whole-file (-W)"
+   }
+  }
+ },
+ {
+  "id": "12-delta-latency",
+  "width": 960,
+  "height": 460,
+  "data": [
+   {
+    "type": "bar",
+    "name": "10 GbE, < 1 ms",
+    "x": [
+     "rsync",
+     "xs-c++ delta",
+     "xs-rs delta",
+     "xs-rs -W"
+    ],
+    "y": [
+     1.414,
+     3.721,
+     1.754,
+     1.361
+    ],
+    "text": [
+     "1.41",
+     "3.72",
+     "1.75",
+     "1.36"
+    ],
+    "textposition": "outside",
+    "marker": {
+     "color": "#5f7fd6"
+    }
+   },
+   {
+    "type": "bar",
+    "name": "+20 ms RTT",
+    "x": [
+     "rsync",
+     "xs-c++ delta",
+     "xs-rs delta",
+     "xs-rs -W"
+    ],
+    "y": [
+     1.857,
+     3.934,
+     2.045,
+     12.375
+    ],
+    "text": [
+     "1.86",
+     "3.93",
+     "2.05",
+     "12.4"
+    ],
+    "textposition": "outside",
+    "marker": {
+     "color": "#c9a227"
+    }
+   }
+  ],
+  "layout": {
+   "barmode": "group",
+   "yaxis": {
+    "title": {
+     "text": "median seconds"
+    }
+   },
+   "margin": {
+    "l": 70,
+    "r": 30,
+    "t": 70,
+    "b": 60
+   },
+   "title": {
+    "text": "1 GiB text, 1% changed, apollo > Mac: bare 10 GbE against +20 ms RTT"
+   }
+  }
+ },
+ {
+  "id": "13-compress-10g",
+  "width": 960,
+  "height": 380,
+  "data": [
+   {
+    "type": "bar",
+    "orientation": "h",
+    "y": [
+     "rsync",
+     "xs-rs, no -z",
+     "xs-rs -z (e671c84a)",
+     "xs-rs -z auto (PR #34)",
+     "xs-rs -z1",
+     "xs-rs -z3"
+    ],
+    "x": [
+     27.618,
+     8.844,
+     4.104,
+     3.771,
+     3.663,
+     3.236
+    ],
+    "text": [
+     "27.6 s",
+     "8.84 s",
+     "4.10 s",
+     "3.77 s",
+     "3.66 s",
+     "3.24 s"
+    ],
+    "textposition": "outside",
+    "marker": {
+     "color": [
+      "#51bd60",
+      "#b3364f",
+      "#b3364f",
+      "#b3364f",
+      "#b3364f",
+      "#b3364f"
+     ]
+    }
+   }
+  ],
+  "layout": {
+   "margin": {
+    "l": 200,
+    "r": 60,
+    "t": 70,
+    "b": 60
+   },
+   "showlegend": false,
+   "yaxis": {
+    "categoryorder": "array",
+    "categoryarray": [
+     "xs-rs -z3",
+     "xs-rs -z1",
+     "xs-rs -z auto (PR #34)",
+     "xs-rs -z (e671c84a)",
+     "xs-rs, no -z",
+     "rsync"
+    ]
+   },
+   "xaxis": {
+    "title": {
+     "text": "median seconds"
+    }
+   },
+   "title": {
+    "text": "Compression at 10 GbE: 8.6 GB of text, apollo > Mac (3 blocks)"
+   }
+  }
+ },
+ {
+  "id": "14-zstd-levels",
+  "width": 960,
+  "height": 460,
+  "data": [
+   {
+    "type": "scatter",
+    "mode": "lines+markers",
+    "name": "mars sends (Z5)",
+    "x": [
+     "none",
+     "level 1",
+     "level 2",
+     "level 3"
+    ],
+    "y": [
+     4.921,
+     9.628,
+     11.253,
+     12.39
+    ],
+    "line": {
+     "color": "#5f7fd6",
+     "width": 3
+    }
+   },
+   {
+    "type": "scatter",
+    "mode": "lines+markers",
+    "name": "mars sends (Z4)",
+    "x": [
+     "fast -20",
+     "fast -5",
+     "fast -1",
+     "level 1"
+    ],
+    "y": [
+     5.713,
+     7.169,
+     8.339,
+     12.131
+    ],
+    "line": {
+     "color": "#5f7fd6",
+     "dash": "dot"
+    }
+   },
+   {
+    "type": "scatter",
+    "mode": "lines+markers",
+    "name": "Mac sends (Z5)",
+    "x": [
+     "none",
+     "level 1",
+     "level 2",
+     "level 3"
+    ],
+    "y": [
+     3.742,
+     4.339,
+     3.232,
+     2.957
+    ],
+    "line": {
+     "color": "#c9a227",
+     "width": 3
+    }
+   },
+   {
+    "type": "scatter",
+    "mode": "lines+markers",
+    "name": "Mac sends (Z4)",
+    "x": [
+     "fast -20",
+     "fast -5",
+     "fast -1",
+     "level 1"
+    ],
+    "y": [
+     4.607,
+     4.695,
+     4.24,
+     5.568
+    ],
+    "line": {
+     "color": "#c9a227",
+     "dash": "dot"
+    }
+   }
+  ],
+  "layout": {
+   "xaxis": {
+    "categoryorder": "array",
+    "categoryarray": [
+     "none",
+     "fast -20",
+     "fast -5",
+     "fast -1",
+     "level 1",
+     "level 2",
+     "level 3"
+    ]
+   },
+   "yaxis": {
+    "title": {
+     "text": "logical Gb/s (corpus bytes / time)"
+    },
+    "rangemode": "tozero"
+   },
+   "shapes": [
+    {
+     "type": "line",
+     "y0": 9.41,
+     "y1": 9.41,
+     "xref": "paper",
+     "x0": 0,
+     "x1": 1,
+     "line": {
+      "color": "#9aa0a6",
+      "dash": "dash",
+      "width": 1
+     }
+    }
+   ],
+   "annotations": [
+    {
+     "x": "none",
+     "y": 9.41,
+     "text": "raw TCP 9.41 Gb/s",
+     "showarrow": false,
+     "yshift": 10,
+     "xanchor": "left"
+    }
+   ],
+   "margin": {
+    "l": 70,
+    "r": 30,
+    "t": 70,
+    "b": 60
+   },
+   "title": {
+    "text": "xs-c++ -z level against delivered rate, 8.6 GB text, Mac–mars 10 GbE"
+   }
+  }
+ },
+ {
+  "id": "15-10g-large",
+  "width": 960,
+  "height": 460,
+  "data": [
+   {
+    "type": "bar",
+    "name": "rsync",
+    "x": [
+     "1 × 8 GB, Mac > mars",
+     "1 × 8 GB, mars > Mac",
+     "4 files, Mac > mars",
+     "4 files, mars > Mac",
+     "32 files, Mac > mars",
+     "32 files, mars > Mac"
+    ],
+    "y": [
+     3.118,
+     2.863,
+     3.319,
+     2.898,
+     3.304,
+     3.018
+    ],
+    "marker": {
+     "color": "#51bd60"
+    }
+   },
+   {
+    "type": "bar",
+    "name": "xs-c++",
+    "x": [
+     "1 × 8 GB, Mac > mars",
+     "1 × 8 GB, mars > Mac",
+     "4 files, Mac > mars",
+     "4 files, mars > Mac",
+     "32 files, Mac > mars",
+     "32 files, mars > Mac"
+    ],
+    "y": [
+     9.022,
+     8.642,
+     8.904,
+     8.521,
+     7.348,
+     8.175
+    ],
+    "marker": {
+     "color": "#ff8000"
+    }
+   }
+  ],
+  "layout": {
+   "barmode": "group",
+   "yaxis": {
+    "title": {
+     "text": "Gb/s"
+    },
+    "range": [
+     0,
+     10.5
+    ]
+   },
+   "shapes": [
+    {
+     "type": "line",
+     "y0": 9.41,
+     "y1": 9.41,
+     "xref": "paper",
+     "x0": 0,
+     "x1": 1,
+     "line": {
+      "color": "#9aa0a6",
+      "dash": "dash",
+      "width": 1
+     }
+    }
+   ],
+   "annotations": [
+    {
+     "x": 5,
+     "y": 9.41,
+     "text": "raw TCP",
+     "showarrow": false,
+     "yshift": 10
+    }
+   ],
+   "margin": {
+    "l": 70,
+    "r": 30,
+    "t": 70,
+    "b": 60
+   },
+   "title": {
+    "text": "Large files on the 10 GbE cable (X5, 6 blocks): delivered rate"
+   }
+  }
+ },
+ {
+  "id": "16-lab3-congress",
+  "width": 960,
+  "height": 460,
+  "data": [
+   {
+    "type": "bar",
+    "name": "neo (Pi 5) > orion (Pi 4)",
+    "x": [
+     "tar",
+     "tar | zstd -1 | ssh",
+     "8 streams, zstd -3",
+     "xs-c++",
+     "xs-c++ -z auto",
+     "rsync",
+     "rsync -z"
+    ],
+    "y": [
+     26.83,
+     21.46,
+     28.15,
+     32.73,
+     31.14,
+     47.65,
+     32.5
+    ],
+    "marker": {
+     "color": "#5f7fd6"
+    }
+   },
+   {
+    "type": "bar",
+    "name": "orion (Pi 4) > neo (Pi 5)",
+    "x": [
+     "tar",
+     "tar | zstd -1 | ssh",
+     "8 streams, zstd -3",
+     "xs-c++",
+     "xs-c++ -z auto",
+     "rsync",
+     "rsync -z"
+    ],
+    "y": [
+     67.99,
+     63.11,
+     38.85,
+     42.91,
+     46.08,
+     74.12,
+     80.83
+    ],
+    "marker": {
+     "color": "#c9a227"
+    }
+   }
+  ],
+  "layout": {
+   "barmode": "group",
+   "yaxis": {
+    "title": {
+     "text": "median seconds (fresh copy, to durable)"
+    }
+   },
+   "margin": {
+    "l": 70,
+    "r": 30,
+    "t": 70,
+    "b": 60
+   },
+   "title": {
+    "text": "lab3: congress (118,594 files), Pi 5–Pi 4 over gigabit, four sender cores"
+   }
+  }
+ },
+ {
+  "id": "17-lab3-auto-level",
+  "width": 960,
+  "height": 460,
+  "data": [
+   {
+    "type": "scatter",
+    "mode": "lines+markers",
+    "name": "tar (no compression)",
+    "x": [
+     "4 cores",
+     "2 cores",
+     "1 core"
+    ],
+    "y": [
+     23.99,
+     20.1,
+     28.38
+    ],
+    "line": {
+     "color": "#8a8f98",
+     "dash": "dot"
+    }
+   },
+   {
+    "type": "scatter",
+    "mode": "lines+markers",
+    "name": "xs-c++ -z auto",
+    "x": [
+     "4 cores",
+     "2 cores",
+     "1 core"
+    ],
+    "y": [
+     16.29,
+     21.23,
+     41.1
+    ],
+    "line": {
+     "color": "#ff8000",
+     "width": 3
+    }
+   },
+   {
+    "type": "scatter",
+    "mode": "lines+markers",
+    "name": "xs-c++ -z1",
+    "x": [
+     "4 cores",
+     "2 cores",
+     "1 core"
+    ],
+    "y": [
+     16.94,
+     17.07,
+     26.75
+    ],
+    "line": {
+     "color": "#ffb366",
+     "width": 3
+    }
+   },
+   {
+    "type": "scatter",
+    "mode": "lines+markers",
+    "name": "xs-c++ -z3",
+    "x": [
+     "4 cores",
+     "2 cores",
+     "1 core"
+    ],
+    "y": [
+     42.5,
+     55.56,
+     70.34
+    ],
+    "line": {
+     "color": "#a65300"
+    }
+   }
+  ],
+  "layout": {
+   "yaxis": {
+    "title": {
+     "text": "median seconds"
+    },
+    "rangemode": "tozero"
+   },
+   "margin": {
+    "l": 70,
+    "r": 30,
+    "t": 70,
+    "b": 60
+   },
+   "title": {
+    "text": "lab3: 1 GB of text from the Pi 4, by sender cores: automatic -z against fixed levels"
+   }
+  }
+ },
+ {
+  "id": "18-lab2-cells",
+  "width": 960,
+  "height": 560,
+  "data": [
+   {
+    "type": "bar",
+    "orientation": "h",
+    "name": "xs-c++",
+    "y": [
+     "congress fresh",
+     "congress no-op",
+     "congress 10% update",
+     "congress 1% update",
+     "laikav2 fresh",
+     "laikav2 no-op",
+     "laikav2 0.1% update",
+     "laikav2 1% update",
+     "laikav2 10% update",
+     "real-projects fresh",
+     "real-projects no-op"
+    ],
+    "x": [
+     1.035,
+     0.494,
+     0.899,
+     0.592,
+     0.946,
+     0.883,
+     0.814,
+     0.842,
+     0.895,
+     1.461,
+     0.476
+    ],
+    "marker": {
+     "color": "#ff8000"
+    }
+   },
+   {
+    "type": "bar",
+    "orientation": "h",
+    "name": "xs-rs",
+    "y": [
+     "congress fresh",
+     "congress no-op",
+     "congress 10% update",
+     "congress 1% update",
+     "laikav2 fresh",
+     "laikav2 no-op",
+     "laikav2 0.1% update",
+     "laikav2 1% update",
+     "laikav2 10% update",
+     "real-projects fresh",
+     "real-projects no-op"
+    ],
+    "x": [
+     0.87,
+     0.462,
+     0.783,
+     0.498,
+     0.822,
+     0.771,
+     0.803,
+     0.791,
+     0.865,
+     2.134,
+     0.791
+    ],
+    "marker": {
+     "color": "#b3364f"
+    }
+   }
+  ],
+  "layout": {
+   "barmode": "group",
+   "margin": {
+    "l": 170,
+    "r": 30,
+    "t": 70,
+    "b": 60
+   },
+   "yaxis": {
+    "categoryorder": "array",
+    "categoryarray": [
+     "real-projects no-op",
+     "real-projects fresh",
+     "laikav2 10% update",
+     "laikav2 1% update",
+     "laikav2 0.1% update",
+     "laikav2 no-op",
+     "laikav2 fresh",
+     "congress 1% update",
+     "congress 10% update",
+     "congress no-op",
+     "congress fresh"
+    ]
+   },
+   "xaxis": {
+    "title": {
+     "text": "time / rsync time (below 1 = faster)"
+    }
+   },
+   "shapes": [
+    {
+     "type": "line",
+     "x0": 1,
+     "x1": 1,
+     "yref": "paper",
+     "y0": 0,
+     "y1": 1,
+     "line": {
+      "color": "#9aa0a6",
+      "dash": "dash",
+      "width": 1
+     }
+    }
+   ],
+   "title": {
+    "text": "lab2 (VPS > AWS, 11 ms): each implementation / rsync, latest contest"
+   }
+  }
+ },
+ {
+  "id": "19-xsrs-size",
+  "width": 960,
+  "height": 460,
+  "data": [
+   {
+    "type": "scatter",
+    "mode": "lines+markers",
+    "name": "xs-rs/src",
+    "x": [
+     "10-20 01:27",
+     "10-20 01:47",
+     "10-20 23:38",
+     "10-21 13:34",
+     "10-21 15:55",
+     "10-21 19:44",
+     "10-22 04:06",
+     "10-22 19:46",
+     "10-23 09:11"
+    ],
+    "y": [
+     0,
+     2080,
+     7844,
+     9321,
+     10766,
+     10827,
+     10894,
+     10935,
+     11068
+    ],
+    "line": {
+     "color": "#b3364f",
+     "width": 3
+    }
+   },
+   {
+    "type": "scatter",
+    "mode": "lines+markers",
+    "name": "all of rs/ (with tests, xs-wire)",
+    "x": [
+     "10-20 01:27",
+     "10-20 01:47",
+     "10-20 23:38",
+     "10-21 13:34",
+     "10-21 15:55",
+     "10-21 19:44",
+     "10-22 04:06",
+     "10-22 19:46",
+     "10-23 09:11"
+    ],
+    "y": [
+     1212,
+     3687,
+     13078,
+     14959,
+     16453,
+     16514,
+     16610,
+     16651,
+     16784
+    ],
+    "line": {
+     "color": "#e07a8e",
+     "dash": "dot"
+    }
+   }
+  ],
+  "layout": {
+   "yaxis": {
+    "title": {
+     "text": "lines"
+    },
+    "rangemode": "tozero"
+   },
+   "xaxis": {
+    "title": {
+     "text": "UTC"
+    }
+   },
+   "annotations": [
+    {
+     "x": "10-20 01:47",
+     "y": 2080,
+     "text": "PR #3 MVP",
+     "showarrow": true,
+     "ax": -50,
+     "ay": -50
+    },
+    {
+     "x": "10-21 13:34",
+     "y": 9321,
+     "text": "port complete (#15)",
+     "showarrow": true,
+     "ax": -60,
+     "ay": -40
+    },
+    {
+     "x": "10-21 15:55",
+     "y": 10766,
+     "text": "pipeline PRs #18–#30",
+     "showarrow": true,
+     "ax": 40,
+     "ay": 40
+    }
+   ],
+   "margin": {
+    "l": 70,
+    "r": 30,
+    "t": 70,
+    "b": 60
+   },
+   "title": {
+    "text": "xs-rs grows: lines of Rust on rust-ds"
+   }
+  }
+ },
+ {
+  "id": "20-lab3-pr34",
+  "width": 960,
+  "height": 360,
+  "data": [
+   {
+    "type": "bar",
+    "orientation": "h",
+    "y": [
+     "xs-rs before PR #34",
+     "rsync -z",
+     "xs-c++",
+     "rsync",
+     "xs-rs with PR #34"
+    ],
+    "x": [
+     257.2,
+     232.2,
+     106.1,
+     84.75,
+     56.7
+    ],
+    "text": [
+     "257 s",
+     "232 s",
+     "106 s",
+     "84.8 s",
+     "56.7 s"
+    ],
+    "textposition": "outside",
+    "marker": {
+     "color": [
+      "#b3364f",
+      "#51bd60",
+      "#ff8000",
+      "#51bd60",
+      "#b3364f"
+     ]
+    }
+   }
+  ],
+  "layout": {
+   "margin": {
+    "l": 170,
+    "r": 60,
+    "t": 70,
+    "b": 60
+   },
+   "showlegend": false,
+   "yaxis": {
+    "categoryorder": "array",
+    "categoryarray": [
+     "xs-rs with PR #34",
+     "rsync",
+     "xs-c++",
+     "rsync -z",
+     "xs-rs before PR #34"
+    ]
+   },
+   "xaxis": {
+    "title": {
+     "text": "seconds"
+    }
+   },
+   "title": {
+    "text": "laikav2 (6.9 GB) from the Pi 4 over gigabit: what PR #34 changed"
+   }
+  }
+ }
+]

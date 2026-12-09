@@ -1,0 +1,190 @@
+{
+ "id": "T16-local-beat-rsync",
+ "question": "Can xs beat rsync -aH at copying psample from the Pi's NVMe to the T5?",
+ "start": [
+  "A"
+ ],
+ "startedUtc": "2026-10-18T22:46:48Z",
+ "until": null,
+ "fills": 0,
+ "nodes": [
+  {
+   "id": "A",
+   "kind": "experiment",
+   "experiment": "LC6-local-beat-rsync",
+   "question": "With two or three workers, with or without the source-guard fix, is xs -aH at least as fast as rsync -aH?",
+   "estimateHours": 3.5,
+   "hypothesis": "With two or three workers, alone or with the source-guard fix, xs -aH copies psample to the T5 at least as fast as rsync -aH.",
+   "design": "screening",
+   "state": "queued",
+   "runs": [
+    {
+     "id": "20261018T224648Z-LC6-local-beat-rsync",
+     "key": "local/LC6-local-beat-rsync/20261018T224648Z-LC6-local-beat-rsync",
+     "state": null
+    }
+   ],
+   "decision": null,
+   "decidedUtc": null,
+   "start": true,
+   "promote": null
+  },
+  {
+   "id": "Ac",
+   "kind": "confirm",
+   "experiment": "LC6-beat-confirm",
+   "question": "Does the xs setting that beat rsync do it again on eight fresh blocks?",
+   "estimateHours": 2.3,
+   "hypothesis": "Confirms the fastest arm of A with 8 fresh blocks, if it had one.",
+   "design": "confirmatory",
+   "state": "waiting",
+   "runs": [],
+   "decision": null,
+   "decidedUtc": null,
+   "start": false,
+   "promote": "A"
+  },
+  {
+   "id": "C",
+   "kind": "experiment",
+   "experiment": "LC8-local-tie-confirm",
+   "question": "Over eight fresh blocks, is xs with two workers and the source-guard fix faster than, level with, or slower than rsync -aH?",
+   "estimateHours": 2.3,
+   "hypothesis": "xs -aH with two workers and the source-guard fix copies psample to the T5 at least as fast as rsync -aH.",
+   "design": "confirmatory",
+   "state": "waiting",
+   "runs": [],
+   "decision": null,
+   "decidedUtc": null,
+   "start": false,
+   "promote": null
+  },
+  {
+   "id": "C~end0",
+   "kind": "end",
+   "experiment": null,
+   "question": null,
+   "estimateHours": null,
+   "hypothesis": "xs matches or beats rsync on the local copy with two workers: a smaller default for small machines is the change to make",
+   "design": null,
+   "state": "waiting",
+   "runs": [],
+   "decision": null,
+   "decidedUtc": null,
+   "start": false,
+   "promote": null
+  },
+  {
+   "id": "C~end1",
+   "kind": "end",
+   "experiment": null,
+   "question": null,
+   "estimateHours": null,
+   "hypothesis": "rsync stays ahead: narrowing output_mu (E5a) is the next candidate; decision needed",
+   "design": null,
+   "state": "waiting",
+   "runs": [],
+   "decision": null,
+   "decidedUtc": null,
+   "start": false,
+   "promote": null
+  },
+  {
+   "id": "B",
+   "kind": "experiment",
+   "experiment": "LC7-local-relaxed",
+   "question": "With two workers, does eager writeback or --no-atomic let xs match or beat rsync -aH?",
+   "estimateHours": 2.9,
+   "hypothesis": "With two workers, eager writeback or --no-atomic lets xs copy psample to the T5 at least as fast as rsync -aH.",
+   "design": "screening",
+   "state": "waiting",
+   "runs": [],
+   "decision": null,
+   "decidedUtc": null,
+   "start": false,
+   "promote": null
+  },
+  {
+   "id": "B~end1",
+   "kind": "end",
+   "experiment": null,
+   "question": null,
+   "estimateHours": null,
+   "hypothesis": "no setting beats rsync: the next step is code, narrowing output_mu (E5a); decision needed",
+   "design": null,
+   "state": "waiting",
+   "runs": [],
+   "decision": null,
+   "decidedUtc": null,
+   "start": false,
+   "promote": null
+  },
+  {
+   "id": "Bc",
+   "kind": "confirm",
+   "experiment": "LC7-relaxed-confirm",
+   "question": "Does the relaxed setting that beat rsync do it again on eight fresh blocks?",
+   "estimateHours": 2.3,
+   "hypothesis": "Confirms the fastest arm of B with 8 fresh blocks, if it had one.",
+   "design": "confirmatory",
+   "state": "waiting",
+   "runs": [],
+   "decision": null,
+   "decidedUtc": null,
+   "start": false,
+   "promote": "B"
+  }
+ ],
+ "edges": [
+  {
+   "from": "A",
+   "to": "Ac",
+   "label": "xs clearly ahead",
+   "taken": null
+  },
+  {
+   "from": "A",
+   "to": "C",
+   "label": "within 3% of rsync",
+   "taken": null
+  },
+  {
+   "from": "A",
+   "to": "B",
+   "label": "xs still behind",
+   "taken": null
+  },
+  {
+   "from": "C",
+   "to": "C~end0",
+   "label": "xs at least level",
+   "taken": null
+  },
+  {
+   "from": "C",
+   "to": "C~end1",
+   "label": "rsync still ahead",
+   "taken": null
+  },
+  {
+   "from": "B",
+   "to": "Bc",
+   "label": "a setting clearly ahead",
+   "taken": null
+  },
+  {
+   "from": "B",
+   "to": "B~end1",
+   "label": "rsync still ahead",
+   "taken": null
+  }
+ ],
+ "decisions": [
+  {
+   "utc": "2026-10-18T22:46:51Z",
+   "node": "A",
+   "kind": "queued",
+   "text": "A queued on neo-ssd (24 samples): start of the tree"
+  }
+ ]
+}

@@ -1,0 +1,503 @@
+<!doctype html>
+<html lang="en" data-hcss-theme="ceres" data-hcss-resolved-theme="ceres">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>xsync weekly, 23 October 2026</title>
+<meta name="description" content="What the xsync labs found in the week of 16–23 October 2026, what changed in the engine because of it, and what it did.">
+<style>
+  /* The lab3 dashboard's look (HoloCSS ceres, see-through column over the fluid), standalone. */
+  :root {
+    --bg: #0b0d0b; --column: rgba(11, 13, 11, 0.6); --text: #e6e6e6; --muted: #9d9d9d; --faint: #7c7c7c;
+    --rule: #262a26; --rule-strong: #383c38; --green: #51bd60; --orange: #ff8000; --rose: #b3364f; --blue: #5f7fd6;
+    --sans: -apple-system, system-ui, "Segoe UI", sans-serif; --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+    color-scheme: dark;
+  }
+  html { background: var(--bg); color: var(--text); font: 16px/1.4 var(--sans); }
+  body { margin: 0; font-size: 15px; line-height: 1.6; -webkit-font-smoothing: antialiased; }
+  .dash-stage { position: fixed; inset: 0; z-index: -1; pointer-events: none; opacity: 0.6; }
+  .dash-stage[hidden] { display: none; }
+  .dash-ink-canvas { display: block; inline-size: 100%; block-size: 100%; }
+  a { color: #8fa8ff; text-decoration: none; }
+  a:hover { text-decoration: underline; }
+
+  .wu-top { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 18px 36px 0;
+    width: min(100% - 2rem, 64rem); margin: 0 auto; box-sizing: border-box; }
+  .wu-brand { color: var(--text); font-size: 15px; display: flex; align-items: center; gap: 14px; }
+  .wu-brand::before { content: ""; inline-size: 6px; block-size: 6px; border-radius: 50%; background: var(--green); }
+  .wu-top nav { display: flex; gap: 24px; font-size: 14px; }
+  .wu-top nav a { color: var(--muted); }
+  .wu-top nav a[aria-current] { color: var(--text); }
+  .wu-badge { color: var(--green); font-size: 11px; }
+  .wu-badge::before { content: "■ "; font-size: 9px; }
+
+  main { width: min(100% - 2rem, 64rem); margin: 0 auto; background: var(--column); padding: 0 36px 64px; box-sizing: border-box; }
+  .wu-intro { display: grid; grid-template-columns: 1fr auto; gap: 24px 48px; align-items: end; padding: 34px 0 30px;
+    border-bottom: 1px solid var(--rule); }
+  .wu-label { margin: 0 0 6px; color: var(--faint); font-size: 10px; letter-spacing: 0.21em; text-transform: uppercase; }
+  h1 { margin: 0 0 12px; font-size: 32px; font-weight: 400; line-height: 1.2; letter-spacing: -0.04em; }
+  .wu-intro p.lede { margin: 0; color: var(--muted); max-width: 46rem; font-size: 14px; }
+  .wu-summary { text-align: right; color: var(--muted); font-size: 12px; line-height: 1.7; }
+  .wu-summary span { display: block; color: var(--faint); font-size: 10px; letter-spacing: 0.21em; text-transform: uppercase; }
+
+  section { border-top: 1px solid var(--green); padding: 26px 0 8px; margin-top: 40px; }
+  section:first-of-type { margin-top: 0; border-top-color: var(--rule); }
+  .wu-eyebrow { margin: 0 0 6px; color: var(--green); font: 10px var(--mono); letter-spacing: 0.18em; text-transform: uppercase; }
+  h2 { margin: 0 0 14px; font-size: 25px; font-weight: 400; line-height: 1.2; letter-spacing: -0.03em; }
+  h3 { margin: 30px 0 8px; font-size: 18px; font-weight: 400; letter-spacing: -0.02em; }
+  h3 .wu-commit { font: 11px var(--mono); color: var(--faint); letter-spacing: 0; margin-left: 8px; }
+  p, ul, ol { max-width: 46rem; }
+  p { margin: 0 0 14px; }
+  ul, ol { padding-left: 1.2rem; margin: 0 0 14px; }
+  li { margin: 0 0 6px; }
+  li::marker { color: var(--faint); }
+  strong { font-weight: 600; color: #fff; }
+  code { font: 12.5px var(--mono); color: #cfd6cf; background: rgba(255, 255, 255, 0.05); padding: 1px 4px; }
+  .muted { color: var(--muted); }
+
+  .wu-dcr { display: grid; grid-template-columns: 7.5rem 1fr; gap: 6px 18px; max-width: 46rem; margin: 6px 0 18px;
+    border-left: 1px solid var(--rule-strong); padding-left: 16px; }
+  .wu-dcr dt { color: var(--faint); font: 10px/2.1 var(--mono); letter-spacing: 0.16em; text-transform: uppercase; }
+  .wu-dcr dd { margin: 0; }
+  .wu-dcr dd.good { color: #b8e6bf; }
+
+  .wu-tldr { list-style: none; padding: 0; max-width: none; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 32px; }
+  .wu-tldr li { border-top: 1px solid var(--rule); padding: 12px 0; margin: 0; font-size: 14px; }
+  .wu-tldr b { display: block; font-weight: 400; font-size: 22px; letter-spacing: -0.03em; color: #fff; }
+  .wu-tldr b.up { color: var(--green); } .wu-tldr b.down { color: #ff7a59; }
+
+  .wu-stats { display: flex; flex-wrap: wrap; gap: 8px 36px; margin: 8px 0 20px; }
+  .wu-stat span { display: block; color: var(--faint); font-size: 10px; letter-spacing: 0.21em; text-transform: uppercase; }
+  .wu-stat b { font-weight: 400; font-size: 34px; letter-spacing: -0.04em; }
+  .wu-stat small { color: var(--muted); font-size: 12px; margin-left: 4px; }
+
+  figure { margin: 22px 0 26px; border-top: 1px solid var(--rule); padding-top: 12px; }
+  .wu-chart { position: relative; width: 100%; aspect-ratio: 960 / 460; }
+  .wu-chart > img { display: block; width: 100%; height: 100%; object-fit: contain; }
+  .wu-chart.live > img { display: none; }
+  figcaption { color: var(--muted); font-size: 12.5px; max-width: 46rem; margin-top: 8px; line-height: 1.5; }
+  figcaption .src { display: block; color: var(--faint); font: 10.5px var(--mono); margin-top: 4px; word-break: break-word; }
+
+  section > table { border-collapse: collapse; width: 100%; max-width: 46rem; margin: 6px 0 18px; font-size: 13.5px; }
+  section > table th { text-align: left; font-weight: 400; color: var(--faint); font-size: 10px; letter-spacing: 0.16em; text-transform: uppercase;
+    border-bottom: 1px solid var(--rule-strong); padding: 6px 10px 6px 0; }
+  section > table td { border-bottom: 1px solid var(--rule); padding: 7px 10px 7px 0; vertical-align: top; }
+  blockquote { margin: 16px 0; padding: 10px 16px; border-left: 2px solid var(--orange); background: rgba(255, 128, 0, 0.06);
+    max-width: 44rem; font-size: 14px; }
+  blockquote.note { border-left-color: var(--blue); background: rgba(95, 127, 214, 0.07); }
+  blockquote p:last-child { margin: 0; }
+  .t-rsync { color: var(--green); } .t-cpp { color: var(--orange); } .t-rs { color: #e0607a; }
+  footer { width: min(100% - 2rem, 64rem); margin: 0 auto 40px; padding: 18px 36px; box-sizing: border-box; color: var(--faint); font-size: 12px; }
+
+  @media (max-width: 720px) {
+    .wu-top, main, footer { padding-left: 16px; padding-right: 16px; width: 100%; }
+    .wu-intro { grid-template-columns: 1fr; } .wu-summary { text-align: left; }
+    .wu-tldr { grid-template-columns: 1fr; } .wu-dcr { grid-template-columns: 1fr; }
+    h1 { font-size: 26px; } section > table { font-size: 12.5px; }
+  }
+</style>
+<!-- writeup:script -->
+</head>
+<body data-charts="2026.10.23/charts.json">
+<div id="stage" class="dash-stage" aria-hidden="true" hidden></div>
+
+<header class="wu-top">
+  <span class="wu-brand">xsync research</span>
+  <nav aria-label="Site">
+    <a href="/writeup/" aria-current="page">Weekly writeup</a>
+    <a href="/">Live dashboard</a>
+    <a href="https://lab3.mk7s.dev/">lab3</a>
+  </nav>
+  <span class="wu-badge">Friday 23 October 2026</span>
+</header>
+
+<main>
+  <header class="wu-intro">
+    <div>
+      <p class="wu-label">The weekly record · 16–23 October 2026</p>
+      <h1>The receiver came unstuck, the Rust port caught up, and rsync's last stronghold is the delta.</h1>
+      <p class="lede">A plain-English pass over everything the three labs measured this week: the Mac↔mars and Mac↔apollo
+        direct cables, the neo/freya/orion Pis, lab2's VPS→AWS internet path and lab3's compression study. It covers what
+        the data said, what we changed in the engine because of it, and what those changes then did.</p>
+    </div>
+    <div class="wu-summary">
+      <span>Covered</span>4 engine changes merged to main<br>
+      lab2 contest: xs-rs 7, xs-c++ 2, tie 2<br>
+      home contest: xs-rs 37, xs-c++ 12, tie 14<br>
+      20 figures, drawn with HoloChart
+    </div>
+  </header>
+
+  <!-- ─────────────────────────────────────────────────────────── -->
+  <section id="tldr">
+    <p class="wu-eyebrow">00 · The week in one screen</p>
+    <h2>Headlines</h2>
+    <ul class="wu-tldr">
+      <li><b class="up">2.4× faster</b>Fresh small-file copies after splitting the receiver's global lock: real-congress Mac→mars went from 30.2 s to 12.4 s, with the same CPU.</li>
+      <li><b class="up">1.8× faster</b>No-op syncs onto a macOS receiver once it stops re-walking every directory path from the root: psample 25.2 s → 14.1 s, now well ahead of rsync's 34.3 s.</li>
+      <li><b class="up">0–4 → 7–2</b>The Rust port, xs-rs, went from losing every lab2 cell to winning seven of eleven, about three days after its first commit, for about $4 of model time.</li>
+      <li><b class="down">2.3× slower</b>The one place rsync still clearly wins: changing 1% of a 4 GiB file. On a fast link xs-c++'s delta path is slower than just sending the whole file again.</li>
+      <li><b class="up">~3× faster</b>On the new Mac↔apollo 10 GbE cable, xs copies fresh trees in 0.29–0.37 of rsync's time, including the 1.35 M-file csearchv3 tree (527 s → 151 s).</li>
+      <li><b class="up">0.60×</b>Time-to-durable for a local psample backup with eager writeback. The one Linux cell where rsync beat xs is a writeback-timing problem, not a syscall one.</li>
+    </ul>
+  </section>
+
+  <!-- ─────────────────────────────────────────────────────────── -->
+  <section id="changes">
+    <p class="wu-eyebrow">01 · Engine changes</p>
+    <h2>What the data said, what we changed, what happened</h2>
+    <p>Four measured branches were merged into <code>main</code> on Thursday 22 October as <code>cc8288d4</code> (the "P0 merge"),
+      and every Mac↔apollo run since has used that build. Each change below began with a measurement, not a guess.</p>
+
+    <h3>1. Let receivers create and publish files in parallel <span class="wu-commit">4c5c425c · engine/receiver-locks</span></h3>
+    <dl class="wu-dcr">
+      <dt>The data</dt>
+      <dd>In N3, 1 receiving worker and 16 took the same time on small files, while the summed write stage grew from 2.9 s to 47 s.
+        Adding workers added waiting, not work. An strace on 18 October showed why: <code>out_open</code> and <code>out_finish</code>
+        held one mutex across every syscall of a file's create, metadata, close and rename, so workers overlapped only on the
+        <code>pwrite</code>. Separately, the directory-finishing pass took 1.3–1.45 s of every small-deep run on one thread.</dd>
+      <dt>The change</dt>
+      <dd>A shared lifecycle lock that interrupt cleanup takes exclusively, so different files go in parallel. Directories are now
+        finished one depth at a time, in parallel, with siblings sharing one open parent.</dd>
+      <dt>The result</dt>
+      <dd class="good">real-congress fresh Mac→mars: <strong>0.411 [0.406, 0.415]</strong> of its parent's time (30.2 s → 12.4 s, 8 blocks).
+        No-ops didn't move (1.007), and CPU stayed flat (62.5 → 63.7 s). The gain is parallelism, not fewer cycles.</dd>
+    </dl>
+    <figure>
+      <div class="wu-chart" data-chart="02-lock-split"><img src="2026.10.23/02-lock-split.png" alt="Bar chart: fresh copy 30.2 s before, 12.4 s after; CPU 62.5 s vs 63.7 s; no-op 1.75 vs 1.77 s." loading="lazy"></div>
+      <figcaption>The time drops by more than half and the CPU doesn't move: the same work, now done by workers side by side.
+        <span class="src">engineer: results/mac-mac/CL-A1-c5b765eb54fc · durable_s geomeans · 8 blocks · raced by the case loop 2026-10-21 21:11 UTC</span></figcaption>
+    </figure>
+    <p>The receiver still asks the kernel for more than rsync does. A profile of the pre-fix build receiving real-congress at lab2's
+      VPS made <strong>14.4 syscalls per file to rsync's 12.7</strong>, not counting waits, and the mix is telling. It made
+      4.4 <code>close</code> calls per file to rsync's 1.0, plus a <code>dup</code> and an <code>fcntl</code> per file that
+      rsync never makes, and 4.8 <code>futex</code> waits per file. Those come from a <code>dup</code>/<code>close</code> of an
+      already-pinned directory, a second open of the pinned directory to list it, and four syscalls per directory just to learn
+      whether names case-fold. That is the next receiver item (A1, the "syscall diet").</p>
+    <figure>
+      <div class="wu-chart" data-chart="03-receiver-syscalls"><img src="2026.10.23/03-receiver-syscalls.png" alt="Grouped bars of syscalls per file, rsync vs xs-c++." loading="lazy"></div>
+      <figcaption>Receiver syscalls per file, real-congress (216,518 files, 52,593 directories). xs-c++ does more opening and closing,
+        rsync more <code>stat</code>-ing. The futex bar is the workers handing work to each other. This is the pre-fix build; a
+        re-profile of the merged build is on next week's list.
+        <span class="src">engineer: results/neo-vpsb/profile/20261021T164107Z/b.{xs,rsync}.real-congress.1.strace · calls ÷ files</span></figcaption>
+    </figure>
+
+    <h3>2. Keep enough parent directories open on macOS <span class="wu-commit">e51c1df1 · engine/dest-anchors</span></h3>
+    <dl class="wu-dcr">
+      <dt>The data</dt>
+      <dd>The Mac receiving was the one platform where rsync won outright: small-deep no-op mars→Mac took 3.7× rsync's time.
+        A <code>sample</code> profile of a psample no-op pull found most of 157 s of kernel time in path walks. The receiver keeps
+        open descriptors for parent directories, budgeted at the open-file limit ÷ 8. macOS's default limit of 256 gives
+        32 parents, so on psample (547,983 directories, mean depth 7.6) nearly every directory was reopened by walking its whole
+        path from the root: about <strong>4.2 million <code>openat</code> calls for a sync that changes nothing</strong>.</dd>
+      <dt>The change</dt>
+      <dd>Raise a default soft limit towards the hard one (up to 65,536) and keep up to 8,192 parents.</dd>
+      <dt>The result</dt>
+      <dd class="good">With mars running macOS, a psample no-op into it took <strong>0.562 [0.489, 0.646]</strong> of the old build's time
+        (25.2 s → 14.1 s), with CPU nearly halved (133 → 77 s). On a Linux receiver it changes nothing (0.942), as expected.
+        small-deep no-op into macOS went from 1.43× rsync's time to level (0.98).</dd>
+    </dl>
+    <figure>
+      <div class="wu-chart" data-chart="04-anchors"><img src="2026.10.23/04-anchors.png" alt="Grouped bars of psample no-op times for rsync, xs before, xs after, both directions." loading="lazy"></div>
+      <figcaption>Left: the macOS receiver, where the fix lands. Right: the Linux receiver, unchanged. Linux already had 128 parents,
+        and rsync is far behind there anyway.
+        <span class="src">engineer: results/neomars/OS1b-neo-mars-psample-noop · 5–6 blocks · and OS1a-neo-mars-receiver-os</span></figcaption>
+    </figure>
+
+    <h3>3. Four receiving workers by default, and reap the peer sooner <span class="wu-commit">98b25056 · engine/receiver-defaults</span></h3>
+    <dl class="wu-dcr">
+      <dt>The data</dt>
+      <dd>T1e on freya found four receiving workers faster than sixteen on a small-real no-op (0.649) and a small-opaque fresh copy
+        (0.955), and slower nowhere in 28 cells. N3 found the same on mars. E4g found that polling for the ssh peer's exit every
+        1 ms instead of 25 ms made one-file transfers 10–13% faster.</dd>
+      <dt>The change</dt>
+      <dd>Cap the receiver's automatic worker count at four on every filesystem (<code>-j</code> still sets it exactly). Poll for the
+        peer from 1 ms, backing off to 25 ms.</dd>
+      <dt>The result</dt>
+      <dd class="good">E6b, the first formal adoption run (Mac↔mars, 12 blocks a cell): faster on small-flat no-op (0.862) and on
+        tiny-one fresh and no-op (0.846, 0.864), slower nowhere.</dd>
+    </dl>
+    <figure>
+      <div class="wu-chart" data-chart="05-receiver-workers"><img src="2026.10.23/05-receiver-workers.png" alt="Forest plot of four-vs-sixteen worker ratios with intervals." loading="lazy"></div>
+      <figcaption>Every interval sits at or left of 1. The cap was decided while the global lock still existed, though.
+        With the lock gone, xs-rs now gains from more workers (below), so the C++ worker sweep (CM-A2, which stopped after one
+        sample) has to be re-run on the merged build before "four" is final.
+        <span class="src">engineer: results/lab/T1e-recv-cap · results/macmars/E6b-mac-mars-receiver-defaults · effects.csv</span></figcaption>
+    </figure>
+
+    <h3>4. Stop resolving every source directory on local copies <span class="wu-commit">dd6f5121 · engine/local-source-guard</span></h3>
+    <dl class="wu-dcr">
+      <dt>The data</dt>
+      <dd>A local psample backup on the Pi 5 (NVMe → USB SSD) was the only Linux cell where rsync beat xs (LC1: 1.12×). strace
+        counted 578,507 failing <code>readlinkat</code> calls from the guard that keeps a local copy out of its own destination.</dd>
+      <dt>The change</dt>
+      <dd>Resolve source directories only when the destination could be among them.</dd>
+      <dt>The result</dt>
+      <dd>The count fell to 18, but the time didn't move. The suspect was innocent. What did move it was <strong>eager
+        writeback</strong> (<code>sync_file_range</code> as each file closes), which reached durable in
+        <strong>0.597 [0.552, 0.646]</strong> of plain xs's time over 12 blocks (233.6 s → 139.5 s). It beats rsync given the same
+        policy (0.771). It is not the default yet.</dd>
+    </dl>
+    <figure>
+      <div class="wu-chart" data-chart="06-local-writeback"><img src="2026.10.23/06-local-writeback.png" alt="Horizontal bars: local psample copy times by tool." loading="lazy"></div>
+      <figcaption>A 1.35 M-file backup to a USB SSD, timed until the data is durable. With eager writeback, xs goes from last-but-two
+        to first by a wide margin. LC1 and LC3 are separate runs; their two plain-xs times agree (238 vs 234 s).
+        <span class="src">engineer: results/local/LC1-psample-local-baseline (4 blocks) · results/local/LC3-durable-confirm (12 blocks)</span></figcaption>
+    </figure>
+
+    <h3>Also this week</h3>
+    <ul>
+      <li><strong>CI.</strong> <code>experimental</code> now builds nightly on native macOS (universal) and Linux (amd64, arm64) runners.
+        PRs into it are built and tested on both, and the lab's engineer PRs merge themselves once they pass. A PR now fails only on
+        tests that pass on its base (<code>41098271</code>, <code>ab213b94</code>).</li>
+      <li><strong>Compress slow pushes without <code>-z</code></strong> (PR #33, <code>e104bde5</code>) is on <code>experimental</code>,
+        not <code>main</code>. It has not been raced on the RW cells it was meant for; those runs were superseded by the P0 merge.</li>
+      <li><strong>Work that exists in no commit.</strong> The main checkout's working tree holds an <code>xs dd</code> command
+        (written 10-22), a <code>--deploy=HOST</code> option and an app-protocol <code>mirror</code> operation. None of the three is on any branch.</li>
+    </ul>
+  </section>
+
+  <!-- ─────────────────────────────────────────────────────────── -->
+  <section id="rust">
+    <p class="wu-eyebrow">02 · xs-rs</p>
+    <h2>The Rust port went from nothing to winning in three days</h2>
+    <div class="wu-stats">
+      <div class="wu-stat"><span>Source lines</span><b>11,068</b><small>vs 21,853 in xs-c++</small></div>
+      <div class="wu-stat"><span>Port steps</span><b>13 / 13</b><small>merged by 10-21 13:34 UTC</small></div>
+      <div class="wu-stat"><span>Model spend</span><b>$4.07</b><small>of lab2's $64 budget</small></div>
+    </div>
+    <p>lab2's automated engineer, a DeepSeek model working on two VPSes, seeded the Rust workspace on Monday evening (19 October)
+      and merged a working MVP (PR #3) about four hours later: 2,080 lines, built in one 84-minute case for $0.29. Ten more PRs
+      landed on Tuesday in 8.3 hours: zstd, idmap, I/O control, output, hard links, workers, resume, delta, a no-op tune and filters.
+      ACLs completed the port on Wednesday afternoon. A dozen pipeline PRs written in interactive Claude Code sessions (#18–#30) went in within
+      20 minutes of each other, all marked "Not raced: built from a static reading of xs-c++". The <strong>13 port steps cost
+      $3.41 in total</strong>. The longest stall was 10 hours, waiting for a person to fix an arm64 <code>clippy</code> failure
+      the loop could not get past.</p>
+    <figure>
+      <div class="wu-chart" data-chart="19-xsrs-size"><img src="2026.10.23/19-xsrs-size.png" alt="Line chart of xs-rs lines of code over time." loading="lazy"></div>
+      <figcaption>Most of the code arrived in the first 38 hours. Since Wednesday evening, growth has been tuning.
+        <span class="src">origin/rust-ds history · lines of .rs counted per commit</span></figcaption>
+    </figure>
+    <figure>
+      <div class="wu-chart" data-chart="01-lab2-score"><img src="2026.10.23/01-lab2-score.png" alt="Line chart of lab2 contest wins over time." loading="lazy"></div>
+      <figcaption>lab2's contest, VPS→AWS over the internet: a cell goes to whichever implementation is 5% faster. xs-rs overtook as its
+        pipeline work landed, before xs-c++'s lock fix reached lab2 (19:52 UTC on 10-22).
+        <span class="src">origin/rust-ds: lab2-results/contest.json, 54 revisions, last 2026-10-23 08:12 UTC</span></figcaption>
+    </figure>
+    <figure>
+      <div class="wu-chart" data-chart="18-lab2-cells" style="aspect-ratio: 960 / 560"><img src="2026.10.23/18-lab2-cells.png" alt="Horizontal bars of each implementation's time divided by rsync's, per lab2 cell." loading="lazy"></div>
+      <figcaption>Both implementations beat rsync on nine of eleven lab2 cells. The exception is real-projects, where rsync is fastest
+        (20.1 s against 29.3 s and 42.8 s). Those two cells are 2-block runs of an xs-rs build from before all its pipeline work,
+        never re-run.
+        <span class="src">origin/rust-ds: lab2-results/contest.json · durable_s geomeans</span></figcaption>
+    </figure>
+    <blockquote>
+      <p><strong>Read the score with care.</strong> The contest rule calls a cell on the point estimate alone (ratio × 1.05 &lt; 1) and
+        ignores the interval. congress update-10pct counts as an xs-rs win at 0.871 although its interval runs from 0.18 to 7.4.
+        Three xs-rs wins were against the pre-lock-fix C++ build. Fixing the rule to use intervals is on next week's list.</p>
+    </blockquote>
+    <p>At home, on the Mac↔mars cable with both ends on macOS, xs-rs is quickest of all on no-ops. On psample it takes 20.4 s with
+      four workers and 16.3 s with eight, against rsync's 88.1 s and xs-c++'s 27.0 s. With four workers it uses no more CPU than rsync.
+      The chart shows the trade-off: more workers buy time with CPU, and xs-c++ currently pays the most CPU for its speed.</p>
+    <figure>
+      <div class="wu-chart" data-chart="07-xsrs-workers"><img src="2026.10.23/07-xsrs-workers.png" alt="Scatter of time against CPU for rsync, xs-c++ and xs-rs worker counts." loading="lazy"></div>
+      <figcaption>Bottom-left is better. xs-rs -j4 matches rsync's CPU at under a quarter of its time. xs-c++ here is
+        <code>52d76dbc</code> (lock fix, no anchors), so its mars→Mac numbers are the old macOS-receiver problem.
+        <span class="src">engineer: results/mac-mac/CM-B1-10211710 · 8 blocks · absolutes.csv</span></figcaption>
+    </figure>
+    <p><strong>PR #34</strong> (open, not yet raced on lab2) is the first engineering output of lab3's compression study. xs-rs now
+      starts at zstd level 1, raises the level only while its workers keep up, and sends with eight workers. On a 6.9 GB laikav2 copy
+      from the slow Pi 4 it cut the time from 257 s to 57 s, ahead of rsync (85 s) and xs-c++ (106 s). Caveat: orion's USB disk
+      bridge failed partway through that work, and some runs checked file counts only.</p>
+    <figure>
+      <div class="wu-chart" data-chart="20-lab3-pr34" style="aspect-ratio: 960 / 360"><img src="2026.10.23/20-lab3-pr34.png" alt="Horizontal bars of laikav2 copy times from the Pi 4." loading="lazy"></div>
+      <figcaption>orion (Pi 4) → neo (Pi 5) over gigabit, laikav2 at 6.9 GB.
+        <span class="src">lab3: tools-orion.jsonl (neo's ~/xsc/results, mirrored to ~/.cache/xsdash-lab3)</span></figcaption>
+    </figure>
+  </section>
+
+  <!-- ─────────────────────────────────────────────────────────── -->
+  <section id="apollo">
+    <p class="wu-eyebrow">03 · New testbed: Mac ↔ apollo, 10 GbE</p>
+    <h2>Mars came back as Linux, and xs is about three times rsync's speed across the board</h2>
+    <p>On Thursday mars was reinstalled as Arch Linux on the same hardware and renamed <strong>apollo</strong>. The Mac now reaches it
+      over the direct 10 GbE cable on static addresses. The 24-hour Mac plan was re-run there on the merged build: MM2's new corpora,
+      then an "rsync-win hunt" (RW1–RW6) designed to find every cell where rsync still beats xs.</p>
+    <figure>
+      <div class="wu-chart" data-chart="08-apollo-scorecard" style="aspect-ratio: 960 / 720"><img src="2026.10.23/08-apollo-scorecard.png" alt="Forest plot: every Mac-apollo cell, xs-c++ and xs-rs time divided by rsync's." loading="lazy"></div>
+      <figcaption>Every cell left of the dashed line is a win for xs. The only cells to its right are delta updates of large files,
+        plus xs-rs on laikav2's 10% update. Only apollo→Mac cells are shown; see the note below.
+        <span class="src">engineer: results/mac-apollo/{FS1,MM2a,MM2b,MM2c,RW1–RW6}* · effects.csv · (run, blocks) in each label</span></figcaption>
+    </figure>
+    <blockquote class="note">
+      <p><strong>Why only apollo→Mac.</strong> When apollo receives, the time-to-durable includes apollo flushing its page cache.
+        That flush varies from 0 to 16 s and lands on whichever tool happens to be running. The RW4 "mixed-threshold fresh, rsync
+        wins 2.27×" cell is this artifact: wall time was xs 1.48 s against rsync 3.48 s, but xs drew an 8 s flush. A re-run on the
+        same build gave the flush to rsync instead, and xs "won" 0.27. Until the harness settles apollo before timing, read
+        Mac→apollo cells by wall time.</p>
+    </blockquote>
+    <figure>
+      <div class="wu-chart" data-chart="09-csearchv3"><img src="2026.10.23/09-csearchv3.png" alt="Grouped bars, log scale: csearchv3 fresh, no-op and update times." loading="lazy"></div>
+      <figcaption>csearchv3 is the biggest real tree raced so far: 11.3 GB in 1.35 M files. A fresh copy takes rsync almost nine
+        minutes and either xs two and a half. The two implementations are tied on fresh copies and updates; xs-rs is faster on the no-op.
+        <span class="src">engineer: results/mac-apollo/MM2c-real-csearchv3-apollo · 4 blocks · durable medians</span></figcaption>
+    </figure>
+    <figure>
+      <div class="wu-chart" data-chart="10-hs1"><img src="2026.10.23/10-hs1.png" alt="Grouped bars of Gb/s by file count for rsync, xs-c++, xs-rs." loading="lazy"></div>
+      <figcaption>HS1: 4 GiB of incompressible data in 1, 4, 16 or 64 files. xs moves it in about 3.9–4.1 s (8.4–8.8 Gb/s), close to
+        raw TCP. rsync stays near 3.4 Gb/s, one thread's worth. File count makes no difference, except for xs-rs on one 4 GiB file
+        (4.5 s), where it also used 16× rsync's memory: its unbounded large-file channels are its known weakness.
+        <span class="src">engineer: results/mac-apollo/HS1-high-speed-files · 10 blocks</span></figcaption>
+    </figure>
+    <p>The hunt also ruled things out. xs beats rsync on checksum no-ops (<code>-c</code>, 0.43), on <code>--delete</code> (0.41),
+      on hard-link trees (<code>-H</code>, 0.41) and on a million-file no-op (0.22). Of the 34 cells where rsync led by 5% or more,
+      <strong>29 were delta updates of large files</strong>.</p>
+  </section>
+
+  <!-- ─────────────────────────────────────────────────────────── -->
+  <section id="delta">
+    <p class="wu-eyebrow">04 · Where rsync still wins</p>
+    <h2>Small edits to big files: xs's delta is slower than not using it</h2>
+    <p>Change 1% of a 4 GiB file and sync it: rsync takes 4.9 s, xs-rs 6.0 s and xs-c++ 11.2 s
+      (MM2a, 20 blocks: <strong>2.316 [2.273, 2.359]</strong>). The P0 merge didn't touch this (2.25 before, 2.34 after), and it wasn't
+      expected to. Wire bytes rule out the network: all three send about the same 0.1–1.4 MB. The time goes into
+      computing the delta. xs-c++ matches blocks on a single worker and builds the basis signature only when asked.</p>
+    <figure>
+      <div class="wu-chart" data-chart="11-delta-vs-whole"><img src="2026.10.23/11-delta-vs-whole.png" alt="Grouped bars: delta vs whole-file for rsync, xs-c++, xs-rs." loading="lazy"></div>
+      <figcaption>On a 10 GbE link, both xs implementations finish faster by re-sending the whole 4 GiB (-W, 4.4 s) than by computing
+        a delta. rsync is the reverse: its delta is its edge, and its whole-file copy is three times slower.
+        <span class="src">engineer: results/mac-apollo/RW7-delta-breakdown-apollo · large-solo update-1pct · 2 blocks</span></figcaption>
+    </figure>
+    <p>So should xs just skip the delta? Not everywhere. Add 20 ms of round-trip latency with netem and the whole-file copy
+      collapses: xs-rs <code>-W</code> takes 12.4 s for the 1 GiB text file against 1.4 s on the bare cable, while the delta arms
+      barely change. The right answer depends on the link. Skip the delta when the link is faster than the delta engine; otherwise
+      make the delta engine faster (parallel matching, a precomputed signature). That is backlog item A3, and this week's data has
+      decided its design.</p>
+    <figure>
+      <div class="wu-chart" data-chart="12-delta-latency"><img src="2026.10.23/12-delta-latency.png" alt="Grouped bars: bare link vs 20 ms latency for rsync, xs-c++ delta, xs-rs delta, xs-rs -W." loading="lazy"></div>
+      <figcaption>Latency hurts whole-file copies (one ssh stream's window) far more than deltas, which send almost nothing.
+        RW7c confirmed xs-rs <code>-W</code> beats rsync only on appends (0.880 [0.865, 0.896]); updates were level.
+        <span class="src">engineer: results/mac-apollo/RW7-delta-breakdown-apollo and RW8a-delta-wan-apollo · large-text update-1pct · 2 blocks each</span></figcaption>
+    </figure>
+  </section>
+
+  <!-- ─────────────────────────────────────────────────────────── -->
+  <section id="compression">
+    <p class="wu-eyebrow">05 · Speed and compression</p>
+    <h2>10 GbE belongs to xs; compression pays only when the sender's CPU can keep up</h2>
+    <p>The week opened with the 10 GbE cable between the Mac and mars. With large files, xs ran at
+      <strong>8.2–9.0 Gb/s</strong>, near raw TCP's 9.41 and one ssh connection's ceiling. rsync stayed at 2.9–3.3 Gb/s in both
+      directions, the limit of the single thread on its Mac side. No tuning knob moved xs by more than 2%: there is nothing left
+      under ssh.</p>
+    <figure>
+      <div class="wu-chart" data-chart="15-10g-large"><img src="2026.10.23/15-10g-large.png" alt="Grouped bars of Gb/s for large-file cells, rsync vs xs-c++." loading="lazy"></div>
+      <figcaption>The one soft cell, 32 files Mac→mars at 7.3 Gb/s, comes from the Mac as a sender. The same arm took 27.7 s in X6 the
+        same night, with the Mac's load average at 75–200. That is a harness problem, not an engine finding.
+        <span class="src">main (untracked): benchmarks/results/direct/X5-10g-baseline · 6 blocks · median durable_s</span></figcaption>
+    </figure>
+    <p>Compression turns that ceiling into a CPU question. When mars sent 8.6 GB of text, zstd level 3 delivered
+      <strong>12.4 Gb/s of logical data</strong>, faster than the cable itself, because the wire carried only about 2.3 GB. When the
+      Mac sent, it peaked near level 1 and fell at levels 2–3: the Mac's cores, not the link, became the limit. Two runs disagree on
+      the Mac's level-1 peak (4.3 vs 5.6 Gb/s), so treat "the Mac tops out around 4–5 Gb/s" as one run's finding.</p>
+    <figure>
+      <div class="wu-chart" data-chart="14-zstd-levels"><img src="2026.10.23/14-zstd-levels.png" alt="Line chart of delivered Gb/s by zstd level, mars sending and Mac sending." loading="lazy"></div>
+      <figcaption>Above the dashed line, compression delivers data faster than the raw cable could. Solid lines are Z5, dotted Z4.
+        rsync <code>-z</code> managed 1.1–2.9 Gb/s here, whether zstd or LZ4.
+        <span class="src">main (untracked): benchmarks/results/direct/Z5-10g-zstd-levels and Z4-10g-codecs · 6 blocks · median Gb/s</span></figcaption>
+    </figure>
+    <figure>
+      <div class="wu-chart" data-chart="13-compress-10g" style="aspect-ratio: 960 / 380"><img src="2026.10.23/13-compress-10g.png" alt="Horizontal bars of compression arms on 10 GbE." loading="lazy"></div>
+      <figcaption>The same question for xs-rs on apollo, with PR #34's automatic level. Compression halves the time on text (8.8 s → 3.8 s).
+        The automatic level is within noise of the best fixed level (z3 0.856, z1 0.945, both intervals cross 1). On real-congress,
+        compression changed nothing (1.02–1.06).
+        <span class="src">engineer: results/mac-apollo/CZ1-compress-pr34-apollo · large-text fresh · 3 blocks</span></figcaption>
+    </figure>
+    <h3>lab3: what each CPU should send</h3>
+    <p>lab3 asked: for a machine with <em>k</em> cores of a given speed, which compression setting copies fastest? It measured
+      tar, streamed zstd at several levels, eight parallel streams, xs at fixed and automatic levels, and rsync, between the Pi 5
+      (neo) and the Pi 4 (orion) over gigabit. The sender was limited to 1, 2 or 4 cores, with every copy fresh, cold and timed to durable.
+      The answer was mostly "<strong>neither the compressor nor the link</strong>". When neo sent congress (118,594 files), every
+      streamed zstd level landed at about 21.5 s, whatever the core count. That is orion creating files, the floor the study's
+      model predicted (24 s). When orion sent, the Pi 4's cold disk read was the floor, and only parallel readers broke it.</p>
+    <figure>
+      <div class="wu-chart" data-chart="16-lab3-congress"><img src="2026.10.23/16-lab3-congress.png" alt="Grouped bars of lab3 congress copy times by method, both directions." loading="lazy"></div>
+      <figcaption>Two findings that point at xs. From neo, a plain <code>tar | zstd -1 | ssh</code> pipe (21.5 s) beats xs (31–33 s).
+        From orion, parallel readers win (8 streams 38.9 s, xs 42.9 s), and single-stream tools sit at the disk's floor.
+        rsync <code>-z</code> is the slowest arm from the Pi 4.
+        <span class="src">lab3: l-{neo,orion}-k4-small-real.jsonl · 3 blocks · median seconds</span></figcaption>
+    </figure>
+    <figure>
+      <div class="wu-chart" data-chart="17-lab3-auto-level"><img src="2026.10.23/17-lab3-auto-level.png" alt="Line chart of copy times by core count for auto, z1, z3 and tar." loading="lazy"></div>
+      <figcaption>The finding that became PR #34. On a weak sender, xs-c++'s automatic level starts too high: on one Pi 4 core it took
+        41.1 s where fixed level 1 took 26.8 s and level 3 took 70 s. xs-rs now starts at level 1 and climbs only while it keeps up.
+        <span class="src">lab3: l-orion-k{1,2,4}-large-text.jsonl · 2–3 blocks</span></figcaption>
+    </figure>
+    <p class="muted">Also from lab3: a single QUIC connection manages only 24–28 MB/s from the Pi 4, which has no AES instructions,
+      while ssh with ChaCha20 does 72–89 MB/s and parallel TCP fills the link. On these hosts the cipher, not the transport, is the limit.</p>
+  </section>
+
+  <!-- ─────────────────────────────────────────────────────────── -->
+  <section id="process">
+    <p class="wu-eyebrow">06 · How the labs ran</p>
+    <h2>Automation, its limits, and the data at risk</h2>
+    <ul>
+      <li><strong>The week's best result came from a person, not a loop.</strong> The automated xs-c++ loop's one real gain (0.411) was
+        a cherry-pick of the hand-written lock-split branch. Its own model-built item, C5 (negative zstd levels and long-range
+        matching for slow links), measured 1.001: no change at all. A3–A7 were never started.</li>
+      <li><strong>The lab2 engineer has been idle since 10-22 19:46 UTC.</strong> Its score kept rising afterwards from new races, not new code.</li>
+      <li><strong>The tree runner stalled for three hours on Thursday night.</strong> RW3b hit its deadline and the T19 tree ran the
+        sentinel eight times instead of its planned nodes, until a hand reset at 02:39 UTC. Two of T19's automatic decisions also
+        cited Mac→apollo cells with intervals like [0.00, 11,261], which are meaningless.</li>
+      <li><strong>Voids.</strong> MM2b on apollo voided 205 attempts: 180 for the Mac reaching apollo by the wrong interface,
+        25 for apollo still flushing dirty pages. Each apollo run started on 10-22 lost its Mac→apollo blocks and was re-run.</li>
+      <li><strong>Data at risk.</strong> None of the week's 10 GbE sample data (X5, X6, Z1, Z4, Z5, N1b, N2b, MA6) is committed on any
+        branch. It exists only as untracked files in the main checkout and the engineer worktree. The completed E3f cipher run
+        (200 samples) exists only in the main checkout's working tree.</li>
+    </ul>
+  </section>
+
+  <!-- ─────────────────────────────────────────────────────────── -->
+  <section id="next">
+    <p class="wu-eyebrow">07 · Next week</p>
+    <h2>Where the data points</h2>
+    <ol>
+      <li><strong>Commit the result data</strong> before anything else, from both working trees.</li>
+      <li><strong>A3, the delta path:</strong> choose whole-file or delta by link speed, and parallelise the block match. Confirm on
+        RW1/RW7/RW8 at 8+ blocks, apollo→Mac, with 0 and 20 ms of latency.</li>
+      <li><strong>Re-run the worker sweep (CM-A2)</strong> for both implementations on the merged build. The cap of four was decided
+        under the old lock.</li>
+      <li><strong>Re-profile the receiver</strong> (<code>strace -c</code>, merged build vs rsync), then the A1 syscall diet and the
+        sender's <code>notify_all</code> → <code>notify_one</code> (A2).</li>
+      <li><strong>Make eager writeback the default</strong> for local copies once the network cells confirm it costs nothing there.</li>
+      <li><strong>Fix the scoreboards:</strong> call cells on intervals, stamp each cell's builds, re-run lab2's stale real-projects
+        cells, and race PR #34 on lab2.</li>
+      <li><strong>Fix the apollo flush artifact:</strong> settle dirty pages before each timed sample, so Mac→apollo cells become readable.</li>
+    </ol>
+  </section>
+
+  <section id="sources">
+    <p class="wu-eyebrow">Appendix · Sources and method</p>
+    <h2>How to read this</h2>
+    <p><strong>Ratios</strong> are xs's time ÷ rsync's (or ÷ the parent build's), as geometric means over paired blocks with 95%
+      intervals. Below 1 means faster. Times are to <em>durable</em> (after the receiver syncs) unless marked as wall time.
+      "Blocks" are complete rounds in which every arm ran once in random order; under four blocks, the analyzer itself labels a
+      cell "too few blocks", and this writeup treats such cells as screening only.</p>
+    <table>
+      <thead><tr><th>Source</th><th>Holds</th></tr></thead>
+      <tbody>
+        <tr><td><code>~/projects/xsyncv4-engineer/benchmarks/results/</code></td><td>Mac↔mars, Mac↔apollo, neo↔mars, local and case-loop runs; <code>contest.json</code></td></tr>
+        <tr><td><code>origin/rust-ds: lab2-results/</code></td><td>lab2's contest, runs, engineer cases and budget</td></tr>
+        <tr><td><code>~/.cache/xsdash-lab3/</code></td><td>lab3's compression-study and tool-comparison samples</td></tr>
+        <tr><td><code>benchmarks/results/</code> (main, partly untracked)</td><td>10 GbE direct-cable runs, neo↔freya lab runs</td></tr>
+        <tr><td><code>analysis-20261022T1418Z.md</code></td><td>Wednesday's summary of every earlier finding</td></tr>
+      </tbody>
+    </table>
+    <p class="muted">Figures are HoloChart figures defined in <code>docs/2026.10.23/charts.py</code>, with every number cited to its
+      result file. They are drawn live on dashboard.mk7s.dev and pre-rendered to PNG by <code>scripts/writeup/render.mjs</code>
+      for the copy in <code>docs/</code>.</p>
+  </section>
+</main>
+
+<footer>xsync research · weekly writeup · published Friday 23 October 2026 · next issue Friday 30 October</footer>
+</body>
+</html>

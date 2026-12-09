@@ -1,0 +1,331 @@
+{
+  "version": 1,
+  "title": "xsync research",
+  "brand": {
+    "text": "xsync research",
+    "mark": "×"
+  },
+  "ink": true,
+  "runners": [
+    {
+      "id": "neo",
+      "title": "neo ↔ freya",
+      "description": ""
+    },
+    {
+      "id": "mac",
+      "title": "Mac ↔ mars",
+      "description": ""
+    },
+    {
+      "id": "mars",
+      "title": "neo ↔ mars",
+      "description": ""
+    },
+    {
+      "id": "neo-ssd",
+      "title": "neo: NVMe → Samsung T5",
+      "description": ""
+    }
+  ],
+  "hosts": {
+    "neo": "neo",
+    "mac": "Mac",
+    "mars": "mars",
+    "orion": "orion",
+    "freya": "freya",
+    "mars-hdd": "mars hard drive",
+    "freya-zfs": "freya ZFS pool",
+    "neo-ssd": "neo's Samsung T5"
+  },
+  "links": {
+    "lan": "neo ↔ freya (previous gigabit)",
+    "mesh": "neo ↔ mars",
+    "wifi": "orion ↔ mars (Wi-Fi)",
+    "mac-mars": "Mac ↔ mars (mesh)",
+    "mac-mars-direct": "Mac ↔ mars (10 GbE)",
+    "mac-mars-hdd": "Mac ↔ mars hard drive",
+    "mac-mars-2g5": "Mac ↔ mars (10 GbE, X540)",
+    "mac-mars-hdd-2g5": "Mac ↔ mars hard drive (2.5 GbE)",
+    "mac-freya-10g": "Mac ↔ freya (10 GbE)",
+    "mac-freya-zfs-10g": "Mac ↔ freya ZFS pool (10 GbE)",
+    "neo-mars-1g": "neo ↔ mars (wired gigabit)",
+    "neo-freya-usb-2g5": "neo ↔ freya (USB 2.5 GbE)",
+    "mac-neo-direct": "Mac ↔ neo (10 GbE, Pi USB 5 Gb/s)",
+    "mac-mars-10g": "Mac ↔ mars (10 GbE, X540)"
+  },
+  "views": [
+    {
+      "id": "live",
+      "label": "Live",
+      "metric": "networkRate"
+    },
+    {
+      "id": "threejs",
+      "label": "threejs"
+    },
+    {
+      "id": "analysis",
+      "label": "Analysis"
+    },
+    {
+      "id": "resolved",
+      "label": "Resolved Questions"
+    },
+    {
+      "id": "results",
+      "label": "Results",
+      "metric": "settledDuration"
+    },
+    {
+      "id": "runs",
+      "label": "Runs",
+      "metric": "throughput"
+    },
+    {
+      "id": "tree",
+      "label": "Tree"
+    },
+    {
+      "id": "methodology",
+      "label": "Methodology"
+    },
+    {
+      "id": "tengig",
+      "label": "10 GbE",
+      "metric": "throughput"
+    }
+  ],
+  "metrics": {
+    "networkRate": {
+      "label": "Link speed",
+      "unit": "Mbps",
+      "scale": 1,
+      "axis": {
+        "mode": "stepped",
+        "min": 0,
+        "steps": [
+          1000,
+          2500,
+          5000,
+          10000
+        ]
+      }
+    },
+    "receiveRate": {
+      "label": "Receive speed",
+      "unit": "Mbps",
+      "scale": 1,
+      "axis": {
+        "mode": "stepped",
+        "min": 0,
+        "steps": [
+          1000,
+          2500,
+          5000,
+          10000
+        ]
+      }
+    },
+    "sendRate": {
+      "label": "Send speed",
+      "unit": "Mbps",
+      "scale": 1,
+      "axis": {
+        "mode": "stepped",
+        "min": 0,
+        "steps": [
+          1000,
+          2500,
+          5000,
+          10000
+        ]
+      }
+    },
+    "throughput": {
+      "label": "Corpus rate",
+      "unit": "Gb/s",
+      "scale": 1
+    },
+    "settledDuration": {
+      "label": "Time to durable",
+      "unit": "s",
+      "scale": 1
+    },
+    "duration": {
+      "label": "Wall time",
+      "unit": "s",
+      "scale": 1
+    },
+    "flushDuration": {
+      "label": "Sync time",
+      "unit": "s",
+      "scale": 1
+    },
+    "clientCpu": {
+      "label": "Client CPU",
+      "unit": "CPU s",
+      "scale": 1
+    },
+    "peerCpu": {
+      "label": "Peer CPU",
+      "unit": "CPU s",
+      "scale": 1
+    },
+    "clientMemory": {
+      "label": "Client peak memory",
+      "unit": "MiB",
+      "scale": 1
+    },
+    "peerMemory": {
+      "label": "Peer peak memory",
+      "unit": "MiB",
+      "scale": 1
+    },
+    "wireRatio": {
+      "label": "Bytes on the wire per corpus byte",
+      "unit": "×",
+      "scale": 1
+    },
+    "cpuBusy": {
+      "label": "CPU busy",
+      "unit": "%",
+      "scale": 1,
+      "axis": {
+        "mode": "fixed",
+        "min": 0,
+        "max": 100
+      }
+    },
+    "temperature": {
+      "label": "Peak temperature",
+      "unit": "°C",
+      "scale": 1,
+      "axis": {
+        "mode": "auto"
+      }
+    },
+    "dirtyBytes": {
+      "label": "Dirty memory",
+      "unit": "MiB",
+      "scale": 9.5367431640625e-07,
+      "axis": {
+        "mode": "auto",
+        "min": 0
+      }
+    },
+    "load": {
+      "label": "Host load",
+      "unit": "load",
+      "scale": 1,
+      "axis": {
+        "mode": "auto",
+        "min": 0
+      }
+    },
+    "diskWriteRate": {
+      "label": "Disk write rate",
+      "unit": "MiB/s",
+      "scale": 1,
+      "axis": {
+        "mode": "auto",
+        "min": 0
+      }
+    }
+  },
+  "colors": {
+    "accent": "#0055ff",
+    "accentDark": "#0055ff",
+    "secondary": "#22d3ee",
+    "control": "#94a3b8",
+    "palette": [
+      "#0055ff",
+      "#22d3ee",
+      "#df8050",
+      "#ec4899",
+      "#22c55e",
+      "#a855f7",
+      "#f97316",
+      "#84cc16",
+      "#14b8a6",
+      "#e11d48"
+    ],
+    "arms": {
+      "xs": "#0055ff",
+      "rsync": "#94a3b8"
+    },
+    "directions": {
+      "rx": "#0055ff",
+      "tx": "#00cc33",
+      "mars>mac": "#0055ff",
+      "mac>mars": "#00cc33",
+      "receiveRate": "#0055ff",
+      "sendRate": "#00cc33"
+    }
+  },
+  "report": {
+    "contentFile": "content/tengig.html",
+    "group": "tengig",
+    "minLinkMbps": 10000,
+    "receiver": "mac",
+    "peer": "freya",
+    "referenceRate": 9.68,
+    "baselineRate": 0.94,
+    "referenceLabel": "10 GbE, raw TCP 9.68",
+    "baselineLabel": "what gigabit carries, 0.94",
+    "rateExperiment": "G4-10g-compress-freya",
+    "levels": [
+      {
+        "arm": "xs",
+        "label": "no compression"
+      },
+      {
+        "arm": "xs-z1",
+        "label": "zstd level 1"
+      },
+      {
+        "arm": "xs-z2",
+        "label": "zstd level 2"
+      },
+      {
+        "arm": "xs-z3",
+        "label": "zstd level 3"
+      }
+    ],
+    "comparisonArms": [
+      "xs",
+      "rsync"
+    ],
+    "compressionArms": [
+      "xs",
+      "xs-z",
+      "xs-z1",
+      "xs-z2",
+      "xs-z3"
+    ],
+    "armLabels": {
+      "xs": "xs",
+      "rsync": "rsync",
+      "xs-best": "xs, best small-file setting",
+      "xs-z": "xs -z (adaptive)",
+      "xs-z1": "xs -z, level 1",
+      "xs-z2": "xs -z, level 2",
+      "xs-z3": "xs -z, level 3"
+    },
+    "compressionCorpora": [
+      "large-text",
+      "real-congress",
+      "mixed-bimodal"
+    ],
+    "fastVerdict": "Uses 10 GbE",
+    "baselineVerdict": "Some gain over gigabit",
+    "slowVerdict": "Gigabit is enough"
+  },
+  "machines": {
+    "mac": "MacBook Pro with an Apple M1 Max and a Thunderbolt 10 GbE adapter",
+    "freya": "desktop with a 16-core Ryzen 9 7950X, 64 GB of memory, an Intel X540 10 GbE card, an NVMe drive and a large ZFS pool of hard drives (raidz2)",
+    "mars": "desktop with a 16-core Ryzen 9 7950X, 62 GB of memory, an Intel X540 10 GbE card and an NVMe drive",
+    "neo": "Raspberry Pi 5 with 4 GB of memory and an NVMe drive",
+    "orion": "Raspberry Pi 4"
+  }
+}

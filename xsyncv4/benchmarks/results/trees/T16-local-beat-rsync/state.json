@@ -1,0 +1,13 @@
+{
+ "tree": "T16-local-beat-rsync",
+ "started_utc": "2026-10-18T22:46:48Z",
+ "nodes": {
+  "A": {
+   "state": "queued",
+   "runs": [
+    "20261018T224648Z-LC6-local-beat-rsync"
+   ],
+   "spec": "LC6-local-beat-rsync.toml"
+  }
+ }
+}

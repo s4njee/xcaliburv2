@@ -1,0 +1,19 @@
+{
+  "experiment": "E4b2-soft",
+  "kind": "screening",
+  "hypothesis": "The soft backlog limits are not critical: a quarter or four times the default changes no copy by more than 3%.",
+  "primary": "wall_s",
+  "control": "xs",
+  "delta": 0.03,
+  "level": 0.95,
+  "looks": 1,
+  "runs": [
+    "20261014T220733Z-E4b2-soft"
+  ],
+  "spec_sha256": [
+    "f0000a32ef6bf47f72268d541053e51a36c1bb02f6206e9f16622ab8e5cd116a"
+  ],
+  "valid_blocks": 50,
+  "void_attempts": 0,
+  "void_reasons": []
+}

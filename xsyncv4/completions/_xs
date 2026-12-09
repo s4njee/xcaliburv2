@@ -1,0 +1,56 @@
+#compdef xs
+
+autoload -Uz _rsync
+
+if [[ ${words[2]} = dd ]]; then
+  _arguments -s \
+    'if=*:input file:_files' \
+    'of=*:output file or device:_files' \
+    'bs=*:block size:' \
+    'count=*:input blocks:' \
+    'skip=*:input blocks to skip:' \
+    'seek=*:output blocks to skip:' \
+    'conv=*:conversion:((fsync notrunc))' \
+    'status=*:status:((progress none))' \
+    '--yes[confirm disk writes without a prompt]' \
+    '--progress[show progress]' \
+    '--progress=json[emit JSON progress]' \
+    '--no-progress[suppress live progress]' \
+    '--help[show dd help]'
+  return
+fi
+
+if [[ ${words[CURRENT-1]} = (--install|--deploy) ]]; then
+  _hosts
+  return
+elif compset -P '--install=' || compset -P '--deploy='; then
+  _hosts
+  return
+elif [[ ${words[CURRENT-1]} = (--jobs|-j) ]] || compset -P '--jobs='; then
+  _guard '[0-9]#' 'worker count'
+  return
+fi
+
+local -a flags values
+local ret=1
+flags=(
+  '--no-fallback:fail when native support is missing'
+  '--fallback:enable rsync fallback'
+  '--no-clone:copy bytes instead of cloning'
+  '--clone:enable copy-on-write clones'
+  '--atomic:publish new files by rename'
+  '--no-atomic:write new files directly'
+  '--no-progress:suppress progress (enabled by default on terminals)'
+  '--progress=json:emit JSON progress and file events on stderr'
+)
+values=(
+  '--jobs=:number of worker threads'
+  '--install=:explicitly install the matching release on a host'
+  '--deploy=:build this checkout and install it on a host'
+)
+if [[ $PREFIX = -* ]]; then
+  _describe -t options 'xs option' flags && ret=0
+  _describe -t options 'xs option' values -S '' && ret=0
+fi
+_rsync "$@" && ret=0
+return ret

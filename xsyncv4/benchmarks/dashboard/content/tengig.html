@@ -1,0 +1,137 @@
+<article class="hcss-card hcss-stack" data-wt-obstacle data-wt-orbit="cw">
+          <p class="hcss-eyebrow">Direct cable · Mac ↔ freya</p>
+          <h1 id="tengig-title">What 10 GbE is actually useful for</h1>
+          <div class="hcss-prose dash-prose">
+            <p>Since 17 October 2026 the 10 GbE runs are between the MacBook Pro (M1 Max, Thunderbolt 10G
+              adapter) and freya (Ryzen 9 7950X, the Intel X540 that was in mars), on a 1.8 m direct cable with
+              9,000-byte frames. Raw TCP carries 9.1 Gb/s from the Mac to freya and 9.7 Gb/s back. freya
+              receives onto its NVMe (ext4) and, new here, onto its ZFS pool: raidz2 across spinning disks with
+              zstd compression. Rates are the data delivered: the size of what was copied over the time to have
+              it safely on disk. The charts and tables below fill in as the decision tree T3 (see the Tree view)
+              finishes runs.</p>
+            <p class="dash-takeaway"><strong>So far, with mars:</strong> 10 GbE paid off when most of the bytes
+              were in files of a megabyte or more and the tool kept several streams busy. When files averaged a
+              few kilobytes, the receiving disk creating files set the pace, well under 1 Gb/s, and gigabit was
+              already enough. The freya runs test whether that holds with a faster receiver and a ZFS pool.</p>
+          </div>
+        </article>
+
+        <figure class="hcss-card hcss-stack dash-tengig-figure" data-wt-obstacle data-wt-orbit="ccw">
+          <figcaption><strong>Fresh copies: speed against average file size.</strong>
+            <span class="dash-muted">Each point is one corpus in one direction, the median of its samples.
+            The shaded band is what gigabit can carry; above it is what only a faster link delivers.</span></figcaption>
+          <div class="dash-tengig-chart" id="tengig-spread"></div>
+        </figure>
+
+        <div class="dash-tengig-notes">
+          <article class="hcss-card hcss-stack" data-wt-obstacle data-wt-orbit="cw">
+            <h2>Large files: this is what it is for</h2>
+            <p class="dash-muted dash-small">With mars; on freya, G0 and G0b measure it and G1 tunes it if xs falls short of 8 Gb/s.</p>
+            <p>Files of hundreds of megabytes and up move at 8.5 to 9 Gb/s with <code>xs</code> from mars to the
+              Mac: about nine times what gigabit carries, and close to the 9.41 Gb/s raw ceiling.
+              <code>xs</code> splits files into blocks and keeps several workers sending, so one copy can fill
+              the link. rsync stops at 2.9 to 3.3 Gb/s whatever the link: one thread on each side does all the
+              work. With rsync, 10 GbE buys about three times gigabit, not ten.</p>
+          </article>
+          <article class="hcss-card hcss-stack" data-wt-obstacle data-wt-orbit="ccw">
+            <h2>Mixed trees: it depends on where the bytes are</h2>
+            <p class="dash-muted dash-small">With mars; on freya, G0 measures it and G3 tries to push it.</p>
+            <p>A tree of 1,500 files averaging about a megabyte still runs at 6 to 7.4 Gb/s. A tree of 20,000
+              files, mostly small with a few large ones, reaches about 7 Gb/s onto mars's NVMe because most
+              of its bytes are in the large files, but only 1.9 to 2.6 Gb/s onto the Mac, where APFS creating
+              the small files holds it back.</p>
+          </article>
+          <article class="hcss-card hcss-stack" data-wt-obstacle data-wt-orbit="cw">
+            <h2>Small files: gigabit is enough</h2>
+            <p class="dash-muted dash-small">With mars; on freya, G3 tries batching, scanning, framing and zstd 1.</p>
+            <p>100,000 files of about 3 KB copy at 0.05 to 0.7 Gb/s on this link, under what gigabit carries.
+              The limit is the receiver creating files: up to about 28,000 a second onto mars (fewer in a deep
+              tree), 1,500 to 7,000 onto the Mac. The 216,000-file congress data set (5 KB a file) runs at 0.1 to 0.6 Gb/s.
+              A faster network changes nothing here; fewer, larger files would (an archive, or a database
+              instead of a directory of records), or a filesystem that creates files faster.</p>
+          </article>
+          <article class="hcss-card hcss-stack" data-wt-obstacle data-wt-orbit="ccw">
+            <h2>Syncs where little changed: the link hardly matters</h2>
+            <p>Re-running a sync over an unchanged tree sends file lists, not file contents, so the time
+              goes to walking and comparing directories. <code>xs</code> checks 100,000 unchanged files in a flat
+              tree about three times faster than rsync, but on gigabit it would take little longer: the
+              network is not what it waits for.</p>
+          </article>
+          <article class="hcss-card hcss-stack" data-wt-obstacle data-wt-orbit="cw">
+            <h2>Compression: only with a fast codec</h2>
+            <p class="dash-muted dash-small">With mars; on freya, G4 asks it again with freya's 16 cores doing the compressing.</p>
+            <p>On text that compresses about four times, <code>xs</code> at zstd level 1 delivered more than 9 Gb/s
+              of data from mars to the Mac, more than the same files without compression in the same session.
+              Level 3 cannot compress fast enough to keep 10 GbE full on these machines, and rsync's
+              single-threaded <code>-z</code> stays between 0.7 and 2 Gb/s. On data that is half
+              incompressible the gain is smaller, from a few percent to half again, and which level wins
+              varies. Whether zstd's faster levels or LZ4 do better is still being measured.</p>
+          </article>
+          <article class="hcss-card hcss-stack dash-caveat" data-wt-obstacle data-wt-orbit="ccw">
+            <h2>Caveats</h2>
+            <p>The notes above were measured on the Mac ↔ mars cable (16 October 2026), when the Mac was heavily
+              loaded (load averages of 75 to 250), so its side of those runs was slower than a quiet machine's.
+              The charts and tables on this page count only the freya runs, and fill in as they finish. The ZFS
+              pool also holds other data and compresses what it stores, so its rates are for this pool, not ZFS
+              in general.</p>
+          </article>
+        </div>
+
+        <figure class="hcss-card hcss-stack dash-tengig-figure" id="tengig-codecs-figure" data-wt-obstacle data-wt-orbit="cw">
+          <figcaption><strong>Compression at 10 GbE.</strong>
+            <span class="dash-muted">From freya to the Mac (G4). <code>large-text</code> compresses about 4.2 times;
+            <code>real-congress</code> and <code>mixed-bimodal</code> are real and mixed trees. Bars are data delivered, not bytes on the wire.</span></figcaption>
+          <div class="dash-tengig-chart" id="tengig-codecs"></div>
+        </figure>
+
+        <section class="hcss-card hcss-stack" aria-labelledby="tengig-rates-title" data-wt-obstacle data-wt-orbit="ccw">
+          <h2 id="tengig-rates-title">Max effective data transfer rates</h2>
+          <div class="hcss-prose dash-prose">
+            <p>With compression, more data arrives than the cable carries. These are the rates <code>xs</code>
+              measured on <code>large-text</code>, the lab's most compressible corpus, at each zstd level and
+              without compression, in both directions: the data delivered (the corpus over the time to have it
+              safely on disk), the bytes that crossed the wire, and how much smaller they were. It is the best
+              case: real data compresses less, and files that are already compressed not at all.</p>
+          </div>
+          <p class="dash-muted" id="tengig-rates-pending">G4 has not run yet; the rates appear here as its samples arrive.</p>
+          <div class="hcss-stack" id="tengig-rates-figure" hidden>
+            <div class="dash-tengig-chart" id="tengig-rates-chart"></div>
+            <div class="hcss-table-scroll" role="region" tabindex="0" aria-labelledby="tengig-rates-title"><table class="hcss-table dash-table" id="tengig-rates-table"></table></div>
+          </div>
+        </section>
+
+        <section class="hcss-card hcss-stack" aria-labelledby="tengig-table-title" data-wt-obstacle data-wt-orbit="ccw">
+          <h2 id="tengig-table-title">By corpus, fresh copies <span class="dash-muted">(median Gb/s)</span></h2>
+          <div class="hcss-table-scroll" role="region" tabindex="0" aria-labelledby="tengig-table-title"><table class="hcss-table dash-table" id="tengig-table"></table></div>
+          <h3>Runs counted</h3>
+          <ul class="dash-list" id="tengig-runs"></ul>
+        </section>
+
+        <article class="hcss-card hcss-stack dash-pitch" aria-labelledby="tengig-pitch-title" data-wt-obstacle data-wt-orbit="cw">
+          <p class="hcss-eyebrow">The pitch</p>
+          <h2 id="tengig-pitch-title">A terabyte before the coffee goes cold</h2>
+          <p class="dash-disclosure" role="note"><strong>Disclosure:</strong> what follows was written by Claude, an AI,
+            imitating the style of Hunter S. Thompson. It is a pastiche, not his words, and he had nothing to do
+            with it. The numbers in it were measured on the earlier Mac ↔ mars cable, the runs the notes above describe.</p>
+          <div class="hcss-prose dash-prose dash-gonzo">
+            <p>It was past two in the morning when the numbers came in, and they were savage. Eight and a half,
+              nine gigabits a second, a fat single-file firehose screaming down one copper cable from the big AMD
+              box to the laptop, and the laptop taking it, gulping it, every byte landing on disk and synced like a
+              signed confession. Nine times what the gigabit wire could ever carry. I had seen rsync choke at three
+              on the same cable, one thread grinding like a man trying to bail out a lake with a coffee cup, and I
+              understood that the wire had never been the problem. The wire was waiting for us.</p>
+            <p>Consider the terabyte. Every serious person has one now: four hours of camera footage, a season of
+              raw photographs, the virtual machine you swore you would delete, the model weights some committee
+              decided you needed. On gigabit that terabyte crawls across in about two and a half hours, long enough
+              to lose faith in the whole enterprise. On this link, with a tool that keeps its workers moving, it is
+              fifteen minutes. Fifteen. You start the copy, you make the coffee, and the thing is done before the
+              cup is cool enough to drink. That is not a benchmark. That is a different way to live.</p>
+            <p>But hear me, because the swine who sell switches will not tell you this: the fast wire is useless
+              for a hundred thousand tiny files. I watched them go at a fraction of a gigabit, the receiving disk
+              creating them one at a time like a clerk stamping forms in triplicate, and no amount of copper would
+              have hurried it. Ten gig is for the big stuff: footage, disk images, backups, datasets, the heavy
+              freight. Put your small files in an archive, buy the card, run the cable, and stop waiting on your
+              own machines. The future arrives at nine gigabits a second, and it does not care whether you are
+              ready.</p>
+          </div>
+        </article>

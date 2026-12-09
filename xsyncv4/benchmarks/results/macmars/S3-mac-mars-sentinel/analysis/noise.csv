@@ -1,0 +1,17 @@
+experiment,kind,cell_id,corpus,scenario,sender,receiver,client,link,cache,arm,n_blocks,sigma_d,blocks_for_2pct,blocks_for_3pct,blocks_for_5pct,blocks_for_10pct,blocks_equivalent_2pct,blocks_equivalent_3pct,blocks_equivalent_5pct,blocks_equivalent_10pct
+S3-mac-mars-sentinel,screening,mixed-bimodal.fresh.mac-mars.sender.warm,mixed-bimodal,fresh,mac,mars,sender,mac-mars-10g,warm,again,4,0.033406296634327134,25,13,8,8,32,16,8,8
+S3-mac-mars-sentinel,screening,mixed-bimodal.fresh.mac-mars.sender.warm,mixed-bimodal,fresh,mac,mars,sender,mac-mars-10g,warm,rsync,4,0.2324269856466805,1083,487,180,49,1450,652,241,65
+S3-mac-mars-sentinel,screening,mixed-bimodal.fresh.mars-mac.receiver.warm,mixed-bimodal,fresh,mars,mac,receiver,mac-mars-10g,warm,again,4,0.12568428652893884,318,144,55,16,426,192,72,21
+S3-mac-mars-sentinel,screening,mixed-bimodal.fresh.mars-mac.receiver.warm,mixed-bimodal,fresh,mars,mac,receiver,mac-mars-10g,warm,rsync,4,0.09189235471421973,171,78,30,10,229,104,40,12
+S3-mac-mars-sentinel,screening,mixed-bimodal.noop.mac-mars.sender.warm,mixed-bimodal,noop,mac,mars,sender,mac-mars-10g,warm,again,4,0.01878100517287209,10,8,8,8,12,8,8,8
+S3-mac-mars-sentinel,screening,mixed-bimodal.noop.mac-mars.sender.warm,mixed-bimodal,noop,mac,mars,sender,mac-mars-10g,warm,rsync,4,0.08785585599772379,157,72,28,9,209,95,37,11
+S3-mac-mars-sentinel,screening,mixed-bimodal.noop.mars-mac.receiver.warm,mixed-bimodal,noop,mars,mac,receiver,mac-mars-10g,warm,again,4,0.13747283598239285,380,172,65,19,509,230,86,24
+S3-mac-mars-sentinel,screening,mixed-bimodal.noop.mars-mac.receiver.warm,mixed-bimodal,noop,mars,mac,receiver,mac-mars-10g,warm,rsync,4,0.16044155259947612,517,233,87,25,692,312,116,32
+S3-mac-mars-sentinel,screening,small-flat.fresh.mac-mars.sender.warm,small-flat,fresh,mac,mars,sender,mac-mars-10g,warm,again,4,0.08487410095299824,147,67,26,9,196,89,34,11
+S3-mac-mars-sentinel,screening,small-flat.fresh.mac-mars.sender.warm,small-flat,fresh,mac,mars,sender,mac-mars-10g,warm,rsync,4,0.6183520657898083,7647,3433,1262,332,10248,4601,1690,445
+S3-mac-mars-sentinel,screening,small-flat.fresh.mars-mac.receiver.warm,small-flat,fresh,mars,mac,receiver,mac-mars-10g,warm,again,4,0.09051127818576019,166,76,29,10,222,101,39,12
+S3-mac-mars-sentinel,screening,small-flat.fresh.mars-mac.receiver.warm,small-flat,fresh,mars,mac,receiver,mac-mars-10g,warm,rsync,4,0.09226264347444652,173,79,31,10,231,105,40,12
+S3-mac-mars-sentinel,screening,small-flat.noop.mac-mars.sender.warm,small-flat,noop,mac,mars,sender,mac-mars-10g,warm,again,4,0.07034760750743857,101,47,19,8,135,62,24,8
+S3-mac-mars-sentinel,screening,small-flat.noop.mac-mars.sender.warm,small-flat,noop,mac,mars,sender,mac-mars-10g,warm,rsync,4,0.1505463205474769,456,206,77,22,610,275,103,29
+S3-mac-mars-sentinel,screening,small-flat.noop.mars-mac.receiver.warm,small-flat,noop,mars,mac,receiver,mac-mars-10g,warm,again,4,0.07016625788477338,101,47,19,8,134,62,24,8
+S3-mac-mars-sentinel,screening,small-flat.noop.mars-mac.receiver.warm,small-flat,noop,mars,mac,receiver,mac-mars-10g,warm,rsync,4,0.10226378173172564,212,96,37,12,283,128,49,15

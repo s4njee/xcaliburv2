@@ -1,0 +1,11 @@
+flowchart TD
+  runner["benchmarks/lab/runner.py"] -->|"continuously, one plan at a time"| agent["benchmarks/lab/agent.py"]
+  agent -->|"polled every 5 s"| collector["benchmarks/dashboard/collector.py"]
+  collector -->|"every 5 s"| server["benchmarks/dashboard/server/index.mjs"]
+  server -->|"after each run, and every 5 min"| conduct["benchmarks/lab/conduct.py"]
+  conduct -->|"queues the next node"| runner
+  server -->|"every 6 h"| planner["benchmarks/lab/planner.py"]
+  planner <-->|"every 6 h"| opus["Anthropic API · POST /v1/messages<br/>Claude Opus 5.5"]
+  planner -->|"every 6 h, what passes the gate"| conduct
+  server <-->|"each finished block, at most every 90 s"| sonnet["Anthropic API · POST /v1/messages<br/>Claude Sonnet 5.5"]
+  server -->|"every 1.5 s, push-only"| site["dashboard.mk7s.dev"]

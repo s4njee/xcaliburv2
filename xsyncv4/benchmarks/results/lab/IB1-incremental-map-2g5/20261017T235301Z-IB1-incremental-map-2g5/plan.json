@@ -1,0 +1,2382 @@
+{
+ "schema": 1,
+ "experiment": "IB1-incremental-map-2g5",
+ "spec_sha256": "042006df358a4e544818fb72866331131596a825c4258f354fd899467f3455d7",
+ "kind": "screening",
+ "bundle": "021ae1ff14be",
+ "writes": {
+  "neo": 390810486006,
+  "freya": 390810486006
+ },
+ "hypothesis": "The fastest incremental backup policy depends on the changed-file fraction, corpus, and direction.",
+ "primary": "durable_s",
+ "delta": 0.03,
+ "control": "xs-z",
+ "seed": 34967,
+ "run_id": "20261017T235301Z-IB1-incremental-map-2g5",
+ "driver": "neo",
+ "sample_timeout_s": 3600,
+ "results": "lab",
+ "background": false,
+ "eager_cleanup": true,
+ "hours": null,
+ "hosts": {
+  "neo": {
+   "ssh": "sanjee@neo.local",
+   "name": "neo.local",
+   "hostname": "neo",
+   "root": "/home/sanjee/benchmarks/xsyncv4/lab",
+   "interface": "eth1",
+   "helper": true,
+   "gates": {},
+   "local": false,
+   "system": "Linux"
+  },
+  "freya": {
+   "ssh": "sanjee@freya.local",
+   "name": "freya.local",
+   "hostname": "freya",
+   "root": "/mnt/nvme/xsbench",
+   "interface": "enp10s0",
+   "helper": true,
+   "gates": {},
+   "local": false,
+   "system": "Linux"
+  }
+ },
+ "links": {
+  "neo-freya-usb-2g5": {
+   "hosts": [
+    "neo",
+    "freya"
+   ],
+   "medium": "wired",
+   "min_speed_mbps": 2500,
+   "max_rtt_ms": 5.0,
+   "driver": "neo",
+   "results": "lab",
+   "address": {
+    "neo": "10.27.0.1",
+    "freya": "10.27.0.2"
+   }
+  }
+ },
+ "arms": [
+  {
+   "name": "xs-z",
+   "tool": "xs",
+   "flags": [
+    "-az"
+   ],
+   "rev": "453704a64528-tune",
+   "metrics": true,
+   "binary": {
+    "neo": "/home/sanjee/benchmarks/xsyncv4/lab/bin/xs-453704a64528-tune",
+    "freya": "/mnt/nvme/xsbench/bin/xs-453704a64528-tune"
+   },
+   "sha256": {
+    "neo": "c2ef264df77b44f64b2bb2b1949e10231814b6ad2e804cc11614ad24d71e7cd2",
+    "freya": "21b844fd6d0f556ad2a01fff0eb979df5854569d8b31bf0bcc15976f53fc47c9"
+   },
+   "artifacts": {
+    "xs-darwin-arm64": "cdd545a62a7721607c23dd7014fc436e0f513d049a939ae1fd28cab34e97fcf2",
+    "xs-linux-amd64": "21b844fd6d0f556ad2a01fff0eb979df5854569d8b31bf0bcc15976f53fc47c9",
+    "xs-linux-arm64": "c2ef264df77b44f64b2bb2b1949e10231814b6ad2e804cc11614ad24d71e7cd2"
+   }
+  },
+  {
+   "name": "rsync-z",
+   "tool": "rsync",
+   "flags": [
+    "-az"
+   ],
+   "binary": {
+    "neo": "rsync",
+    "freya": "rsync"
+   }
+  },
+  {
+   "name": "xs-z-whole",
+   "tool": "xs",
+   "flags": [
+    "-azW"
+   ],
+   "rev": "453704a64528-tune",
+   "metrics": true,
+   "binary": {
+    "neo": "/home/sanjee/benchmarks/xsyncv4/lab/bin/xs-453704a64528-tune",
+    "freya": "/mnt/nvme/xsbench/bin/xs-453704a64528-tune"
+   },
+   "sha256": {
+    "neo": "c2ef264df77b44f64b2bb2b1949e10231814b6ad2e804cc11614ad24d71e7cd2",
+    "freya": "21b844fd6d0f556ad2a01fff0eb979df5854569d8b31bf0bcc15976f53fc47c9"
+   },
+   "artifacts": {
+    "xs-darwin-arm64": "cdd545a62a7721607c23dd7014fc436e0f513d049a939ae1fd28cab34e97fcf2",
+    "xs-linux-amd64": "21b844fd6d0f556ad2a01fff0eb979df5854569d8b31bf0bcc15976f53fc47c9",
+    "xs-linux-arm64": "c2ef264df77b44f64b2bb2b1949e10231814b6ad2e804cc11614ad24d71e7cd2"
+   }
+  }
+ ],
+ "cells": [
+  {
+   "id": "real-congress.update-0p1pct.neo-freya.sender.warm",
+   "corpus": "real-congress",
+   "scenario": "update-0p1pct",
+   "sender": "neo",
+   "receiver": "freya",
+   "client": "sender",
+   "link": "neo-freya-usb-2g5",
+   "cache": "warm"
+  },
+  {
+   "id": "real-congress.update-0p1pct.freya-neo.sender.warm",
+   "corpus": "real-congress",
+   "scenario": "update-0p1pct",
+   "sender": "freya",
+   "receiver": "neo",
+   "client": "sender",
+   "link": "neo-freya-usb-2g5",
+   "cache": "warm"
+  },
+  {
+   "id": "real-congress.update-1pct.neo-freya.sender.warm",
+   "corpus": "real-congress",
+   "scenario": "update-1pct",
+   "sender": "neo",
+   "receiver": "freya",
+   "client": "sender",
+   "link": "neo-freya-usb-2g5",
+   "cache": "warm"
+  },
+  {
+   "id": "real-congress.update-1pct.freya-neo.sender.warm",
+   "corpus": "real-congress",
+   "scenario": "update-1pct",
+   "sender": "freya",
+   "receiver": "neo",
+   "client": "sender",
+   "link": "neo-freya-usb-2g5",
+   "cache": "warm"
+  },
+  {
+   "id": "real-congress.update-10pct.neo-freya.sender.warm",
+   "corpus": "real-congress",
+   "scenario": "update-10pct",
+   "sender": "neo",
+   "receiver": "freya",
+   "client": "sender",
+   "link": "neo-freya-usb-2g5",
+   "cache": "warm"
+  },
+  {
+   "id": "real-congress.update-10pct.freya-neo.sender.warm",
+   "corpus": "real-congress",
+   "scenario": "update-10pct",
+   "sender": "freya",
+   "receiver": "neo",
+   "client": "sender",
+   "link": "neo-freya-usb-2g5",
+   "cache": "warm"
+  },
+  {
+   "id": "mixed-bimodal.update-0p1pct.neo-freya.sender.warm",
+   "corpus": "mixed-bimodal",
+   "scenario": "update-0p1pct",
+   "sender": "neo",
+   "receiver": "freya",
+   "client": "sender",
+   "link": "neo-freya-usb-2g5",
+   "cache": "warm"
+  },
+  {
+   "id": "mixed-bimodal.update-0p1pct.freya-neo.sender.warm",
+   "corpus": "mixed-bimodal",
+   "scenario": "update-0p1pct",
+   "sender": "freya",
+   "receiver": "neo",
+   "client": "sender",
+   "link": "neo-freya-usb-2g5",
+   "cache": "warm"
+  },
+  {
+   "id": "mixed-bimodal.update-1pct.neo-freya.sender.warm",
+   "corpus": "mixed-bimodal",
+   "scenario": "update-1pct",
+   "sender": "neo",
+   "receiver": "freya",
+   "client": "sender",
+   "link": "neo-freya-usb-2g5",
+   "cache": "warm"
+  },
+  {
+   "id": "mixed-bimodal.update-1pct.freya-neo.sender.warm",
+   "corpus": "mixed-bimodal",
+   "scenario": "update-1pct",
+   "sender": "freya",
+   "receiver": "neo",
+   "client": "sender",
+   "link": "neo-freya-usb-2g5",
+   "cache": "warm"
+  },
+  {
+   "id": "mixed-bimodal.update-10pct.neo-freya.sender.warm",
+   "corpus": "mixed-bimodal",
+   "scenario": "update-10pct",
+   "sender": "neo",
+   "receiver": "freya",
+   "client": "sender",
+   "link": "neo-freya-usb-2g5",
+   "cache": "warm"
+  },
+  {
+   "id": "mixed-bimodal.update-10pct.freya-neo.sender.warm",
+   "corpus": "mixed-bimodal",
+   "scenario": "update-10pct",
+   "sender": "freya",
+   "receiver": "neo",
+   "client": "sender",
+   "link": "neo-freya-usb-2g5",
+   "cache": "warm"
+  }
+ ],
+ "corpora": {
+  "real-congress": {
+   "files": 216518,
+   "directories": 52593,
+   "bytes": 1159189826,
+   "digest": "29d93dcc4c117de24dc4f6e1b8d26f0e7bbc9c26cfb4aa03d2d52de078b6a102",
+   "quick_digest": "0f493d25789a420e24c282fb3a4ba40bc690b1a3e65184088bf66e7fa0868a6b"
+  },
+  "mixed-bimodal": {
+   "files": 20000,
+   "directories": 420,
+   "bytes": 1395127076,
+   "digest": "e9071fb7ad3b0375ffe9fab58f740bfd22d545f7678e163a6c745504cc7aa16b",
+   "quick_digest": "31af6dbe5d38a32f5f0acf560703fa557304d3936e59f7b395d13cf8d0dec7fb"
+  }
+ },
+ "blocks": [
+  {
+   "cell": "mixed-bimodal.update-0p1pct.freya-neo.sender.warm",
+   "block": 0,
+   "verify_full": true,
+   "orders": [
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-10pct.freya-neo.sender.warm",
+   "block": 0,
+   "verify_full": true,
+   "orders": [
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ],
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-1pct.freya-neo.sender.warm",
+   "block": 0,
+   "verify_full": true,
+   "orders": [
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-0p1pct.neo-freya.sender.warm",
+   "block": 0,
+   "verify_full": true,
+   "orders": [
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ],
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ],
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-10pct.neo-freya.sender.warm",
+   "block": 0,
+   "verify_full": true,
+   "orders": [
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ],
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-1pct.freya-neo.sender.warm",
+   "block": 0,
+   "verify_full": true,
+   "orders": [
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-1pct.neo-freya.sender.warm",
+   "block": 0,
+   "verify_full": true,
+   "orders": [
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-0p1pct.neo-freya.sender.warm",
+   "block": 0,
+   "verify_full": true,
+   "orders": [
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ],
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-10pct.neo-freya.sender.warm",
+   "block": 0,
+   "verify_full": true,
+   "orders": [
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ],
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-0p1pct.freya-neo.sender.warm",
+   "block": 0,
+   "verify_full": true,
+   "orders": [
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-10pct.freya-neo.sender.warm",
+   "block": 0,
+   "verify_full": true,
+   "orders": [
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ],
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ],
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-1pct.neo-freya.sender.warm",
+   "block": 0,
+   "verify_full": true,
+   "orders": [
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ],
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-0p1pct.neo-freya.sender.warm",
+   "block": 1,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ],
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-1pct.neo-freya.sender.warm",
+   "block": 1,
+   "verify_full": false,
+   "orders": [
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ],
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-10pct.freya-neo.sender.warm",
+   "block": 1,
+   "verify_full": false,
+   "orders": [
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ],
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-0p1pct.freya-neo.sender.warm",
+   "block": 1,
+   "verify_full": false,
+   "orders": [
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ],
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-10pct.freya-neo.sender.warm",
+   "block": 1,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ],
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-0p1pct.freya-neo.sender.warm",
+   "block": 1,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ],
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ],
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-1pct.neo-freya.sender.warm",
+   "block": 1,
+   "verify_full": false,
+   "orders": [
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ],
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-0p1pct.neo-freya.sender.warm",
+   "block": 1,
+   "verify_full": false,
+   "orders": [
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ],
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-1pct.freya-neo.sender.warm",
+   "block": 1,
+   "verify_full": false,
+   "orders": [
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ],
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-10pct.neo-freya.sender.warm",
+   "block": 1,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ],
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ],
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-1pct.freya-neo.sender.warm",
+   "block": 1,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ],
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ],
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-10pct.neo-freya.sender.warm",
+   "block": 1,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-0p1pct.neo-freya.sender.warm",
+   "block": 2,
+   "verify_full": false,
+   "orders": [
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ],
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-0p1pct.freya-neo.sender.warm",
+   "block": 2,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-0p1pct.neo-freya.sender.warm",
+   "block": 2,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ],
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ],
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-1pct.freya-neo.sender.warm",
+   "block": 2,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-10pct.neo-freya.sender.warm",
+   "block": 2,
+   "verify_full": false,
+   "orders": [
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ],
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-0p1pct.freya-neo.sender.warm",
+   "block": 2,
+   "verify_full": false,
+   "orders": [
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-1pct.neo-freya.sender.warm",
+   "block": 2,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ],
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ],
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-1pct.freya-neo.sender.warm",
+   "block": 2,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-10pct.freya-neo.sender.warm",
+   "block": 2,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ],
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ],
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-10pct.freya-neo.sender.warm",
+   "block": 2,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-10pct.neo-freya.sender.warm",
+   "block": 2,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ],
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ],
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-1pct.neo-freya.sender.warm",
+   "block": 2,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-10pct.freya-neo.sender.warm",
+   "block": 3,
+   "verify_full": false,
+   "orders": [
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-0p1pct.freya-neo.sender.warm",
+   "block": 3,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ],
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ],
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-1pct.neo-freya.sender.warm",
+   "block": 3,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ],
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ],
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-0p1pct.neo-freya.sender.warm",
+   "block": 3,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ],
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-0p1pct.freya-neo.sender.warm",
+   "block": 3,
+   "verify_full": false,
+   "orders": [
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-1pct.neo-freya.sender.warm",
+   "block": 3,
+   "verify_full": false,
+   "orders": [
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-10pct.freya-neo.sender.warm",
+   "block": 3,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ],
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ],
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-10pct.neo-freya.sender.warm",
+   "block": 3,
+   "verify_full": false,
+   "orders": [
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ],
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-10pct.neo-freya.sender.warm",
+   "block": 3,
+   "verify_full": false,
+   "orders": [
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ],
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-1pct.freya-neo.sender.warm",
+   "block": 3,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ],
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-1pct.freya-neo.sender.warm",
+   "block": 3,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-0p1pct.neo-freya.sender.warm",
+   "block": 3,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ],
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-10pct.neo-freya.sender.warm",
+   "block": 4,
+   "verify_full": false,
+   "orders": [
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ],
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-1pct.freya-neo.sender.warm",
+   "block": 4,
+   "verify_full": false,
+   "orders": [
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ],
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-1pct.neo-freya.sender.warm",
+   "block": 4,
+   "verify_full": false,
+   "orders": [
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ],
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-0p1pct.freya-neo.sender.warm",
+   "block": 4,
+   "verify_full": false,
+   "orders": [
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-1pct.freya-neo.sender.warm",
+   "block": 4,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ],
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-10pct.freya-neo.sender.warm",
+   "block": 4,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ],
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-1pct.neo-freya.sender.warm",
+   "block": 4,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ],
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-0p1pct.freya-neo.sender.warm",
+   "block": 4,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ],
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-10pct.neo-freya.sender.warm",
+   "block": 4,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-0p1pct.neo-freya.sender.warm",
+   "block": 4,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-0p1pct.neo-freya.sender.warm",
+   "block": 4,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ],
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ],
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-10pct.freya-neo.sender.warm",
+   "block": 4,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ],
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-10pct.neo-freya.sender.warm",
+   "block": 5,
+   "verify_full": false,
+   "orders": [
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ],
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-10pct.freya-neo.sender.warm",
+   "block": 5,
+   "verify_full": false,
+   "orders": [
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-0p1pct.freya-neo.sender.warm",
+   "block": 5,
+   "verify_full": false,
+   "orders": [
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-1pct.freya-neo.sender.warm",
+   "block": 5,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-1pct.neo-freya.sender.warm",
+   "block": 5,
+   "verify_full": false,
+   "orders": [
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-1pct.neo-freya.sender.warm",
+   "block": 5,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-1pct.freya-neo.sender.warm",
+   "block": 5,
+   "verify_full": false,
+   "orders": [
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ],
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-10pct.neo-freya.sender.warm",
+   "block": 5,
+   "verify_full": false,
+   "orders": [
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-0p1pct.freya-neo.sender.warm",
+   "block": 5,
+   "verify_full": false,
+   "orders": [
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-0p1pct.neo-freya.sender.warm",
+   "block": 5,
+   "verify_full": false,
+   "orders": [
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ],
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-10pct.freya-neo.sender.warm",
+   "block": 5,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ],
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-0p1pct.neo-freya.sender.warm",
+   "block": 5,
+   "verify_full": false,
+   "orders": [
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ],
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-1pct.neo-freya.sender.warm",
+   "block": 6,
+   "verify_full": false,
+   "orders": [
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ],
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-10pct.freya-neo.sender.warm",
+   "block": 6,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ],
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-1pct.freya-neo.sender.warm",
+   "block": 6,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ],
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-10pct.neo-freya.sender.warm",
+   "block": 6,
+   "verify_full": false,
+   "orders": [
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ],
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-10pct.freya-neo.sender.warm",
+   "block": 6,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ],
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ],
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-10pct.neo-freya.sender.warm",
+   "block": 6,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-0p1pct.freya-neo.sender.warm",
+   "block": 6,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-0p1pct.neo-freya.sender.warm",
+   "block": 6,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ],
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ],
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-1pct.neo-freya.sender.warm",
+   "block": 6,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ],
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ],
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-1pct.freya-neo.sender.warm",
+   "block": 6,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ],
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ],
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-0p1pct.freya-neo.sender.warm",
+   "block": 6,
+   "verify_full": false,
+   "orders": [
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-0p1pct.neo-freya.sender.warm",
+   "block": 6,
+   "verify_full": false,
+   "orders": [
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-10pct.freya-neo.sender.warm",
+   "block": 7,
+   "verify_full": true,
+   "orders": [
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-10pct.neo-freya.sender.warm",
+   "block": 7,
+   "verify_full": true,
+   "orders": [
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-1pct.freya-neo.sender.warm",
+   "block": 7,
+   "verify_full": true,
+   "orders": [
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ],
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-1pct.freya-neo.sender.warm",
+   "block": 7,
+   "verify_full": true,
+   "orders": [
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-10pct.freya-neo.sender.warm",
+   "block": 7,
+   "verify_full": true,
+   "orders": [
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-1pct.neo-freya.sender.warm",
+   "block": 7,
+   "verify_full": true,
+   "orders": [
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ],
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-0p1pct.freya-neo.sender.warm",
+   "block": 7,
+   "verify_full": true,
+   "orders": [
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ],
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-0p1pct.neo-freya.sender.warm",
+   "block": 7,
+   "verify_full": true,
+   "orders": [
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ],
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ],
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-0p1pct.freya-neo.sender.warm",
+   "block": 7,
+   "verify_full": true,
+   "orders": [
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ],
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z",
+     "rsync-z",
+     "xs-z-whole"
+    ]
+   ]
+  },
+  {
+   "cell": "mixed-bimodal.update-0p1pct.neo-freya.sender.warm",
+   "block": 7,
+   "verify_full": true,
+   "orders": [
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z",
+     "xs-z-whole",
+     "rsync-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-1pct.neo-freya.sender.warm",
+   "block": 7,
+   "verify_full": true,
+   "orders": [
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z",
+     "xs-z-whole"
+    ],
+    [
+     "xs-z-whole",
+     "xs-z",
+     "rsync-z"
+    ]
+   ]
+  },
+  {
+   "cell": "real-congress.update-10pct.neo-freya.sender.warm",
+   "block": 7,
+   "verify_full": true,
+   "orders": [
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ],
+    [
+     "xs-z-whole",
+     "rsync-z",
+     "xs-z"
+    ],
+    [
+     "rsync-z",
+     "xs-z-whole",
+     "xs-z"
+    ]
+   ]
+  }
+ ],
+ "scripts": {
+  "probe.py": "a89b145b8f76fc4d5444cea6af3c124a5b2e5885226998c726ca95fd9d881d36",
+  "corpus.py": "5ea8411a18e6ccbc7d04712a6d254175e2f65b69947422b00f8c722fe5ec06d7",
+  "corpora.json": "5c641f561e2bcf8fe5af1c39adb9054ab0e6d479d8ef0e67204ad69cef148a9c",
+  "agent.py": "86e70538176797c3a4ccc9fbe746ab2909bbffa2fb6cf90d915697b9f273d79e",
+  "runner.py": "cce71fee149764ad1a5c913061f19620a8ff44f792d23d55f7a290d59a9e20ff",
+  "xspipe.py": "94b3fccfc6e994d227077c453f90323ab55337fd8a98231d16a10696e8ebab6b",
+  "measure.py": "5065310f480ff1cabfa7c645f0db342624a02f9a081b96069d50d52b3d224777"
+ }
+}

@@ -1,0 +1,128 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "bench-dashboard",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": [
+        "--dir",
+        "benchmarks/dashboard",
+        "dev"
+      ],
+      "port": 5174,
+      "url": "http://127.0.0.1:5174",
+      "autoPort": false
+    },
+    {
+      "name": "bench-dashboard-local",
+      "runtimeExecutable": "env",
+      "runtimeArgs": [
+        "XSDASH_RELAY_FILE=/dev/null",
+        "pnpm",
+        "--dir",
+        "benchmarks/dashboard",
+        "dev"
+      ],
+      "port": 5174,
+      "url": "http://127.0.0.1:5174",
+      "autoPort": false
+    },
+    {
+      "name": "bench-dashboard-preview",
+      "runtimeExecutable": "env",
+      "runtimeArgs": [
+        "XSDASH_RELAY_FILE=/dev/null",
+        "XSDASH_PORT=8797",
+        "node",
+        "benchmarks/dashboard/server/index.mjs"
+      ],
+      "port": 8797,
+      "url": "http://127.0.0.1:8797",
+      "autoPort": false
+    },
+    {
+      "name": "engineer-dashboard",
+      "runtimeExecutable": "env",
+      "runtimeArgs": [
+        "XSDASH_NO_SERVER=1",
+        "XSDASH_RELAY_FILE=/dev/null",
+        "pnpm",
+        "--dir",
+        "../xsyncv4-engineer/benchmarks/dashboard",
+        "dev",
+        "--port",
+        "5175",
+        "--strictPort"
+      ],
+      "port": 5175,
+      "url": "http://127.0.0.1:5175",
+      "autoPort": false
+    },
+    {
+      "name": "vps-dashboard",
+      "runtimeExecutable": "env",
+      "runtimeArgs": [
+        "XSDASH_NO_SERVER=1",
+        "XSDASH_RELAY_FILE=/dev/null",
+        "pnpm",
+        "--dir",
+        "../xsyncv4-vps/benchmarks/dashboard",
+        "dev",
+        "--port",
+        "5176",
+        "--strictPort"
+      ],
+      "port": 5176,
+      "url": "http://127.0.0.1:5176",
+      "autoPort": false
+    },
+    {
+      "name": "lab2-dist-nofeed",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "4177",
+        "--bind",
+        "127.0.0.1",
+        "--directory",
+        "../xsyncv4-vps/benchmarks/dashboard/dist"
+      ],
+      "port": 4177,
+      "url": "http://127.0.0.1:4177",
+      "autoPort": false
+    },
+    {
+      "name": "lab2-site-preview",
+      "runtimeExecutable": "env",
+      "runtimeArgs": [
+        "XSDASH_RELAY_FILE=/dev/null",
+        "XSDASH_NO_COLLECTOR=1",
+        "XSDASH_PORT=8799",
+        "XSDASH_RESULTS=/private/tmp/claude-501/-Users-sanjee-projects-xsyncv4/8e41f191-ad80-4a70-9137-1f379a5df2d6/scratchpad/lab2-preview-results",
+        "XSDASH_SITE_FILE=/Users/sanjee/projects/xsyncv4-vps/benchmarks/dashboard/site.vps.json",
+        "node",
+        "/Users/sanjee/projects/xsyncv4-vps/benchmarks/dashboard/server/index.mjs"
+      ],
+      "port": 8799,
+      "url": "http://127.0.0.1:8799",
+      "autoPort": false
+    },
+    {
+      "name": "engineer-dist",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "4178",
+        "--bind",
+        "127.0.0.1",
+        "--directory",
+        "../xsyncv4-engineer/benchmarks/dashboard/dist"
+      ],
+      "port": 4178,
+      "url": "http://127.0.0.1:4178",
+      "autoPort": false
+    }
+  ]
+}

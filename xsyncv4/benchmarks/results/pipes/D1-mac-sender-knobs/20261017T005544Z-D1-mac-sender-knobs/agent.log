@@ -1,0 +1,1 @@
+cleanup on mars: mars: `sudo -n /usr/local/sbin/xsbench-helper governor restore` exited 255: ssh: connect to host 10.25.0.2 port 22: Operation timed out

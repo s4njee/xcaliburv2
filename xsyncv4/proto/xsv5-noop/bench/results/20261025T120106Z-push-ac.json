@@ -1,0 +1,406 @@
+{
+ "cell": "push",
+ "checksum": true,
+ "dst": "/home/sanjee/xsv5-bench/real-congress",
+ "argv": {
+  "rsync": [
+   "/opt/homebrew/bin/rsync",
+   "-a",
+   "-c",
+   "--stats",
+   "-e",
+   "ssh -oBatchMode=yes -oCompression=no -oControlMaster=no -oConnectTimeout=10",
+   "/Users/sanjee/benchmarks/xsbench.noindex/corpora/real-congress/",
+   "192.168.2.3:/home/sanjee/xsv5-bench/real-congress/"
+  ],
+  "xs-cpp": [
+   "/Users/sanjee/benchmarks/xsbench.noindex/bin/xs-cc8288d4f08c",
+   "-a",
+   "-j4",
+   "-c",
+   "--stats",
+   "--no-fallback",
+   "--no-progress",
+   "-e",
+   "ssh -oBatchMode=yes -oCompression=no -oControlMaster=no -oConnectTimeout=10",
+   "--rsync-path=/home/sanjee/xsbench/bin/xs-cc8288d4f08c",
+   "/Users/sanjee/benchmarks/xsbench.noindex/corpora/real-congress/",
+   "192.168.2.3:/home/sanjee/xsv5-bench/real-congress/"
+  ],
+  "xs-rs": [
+   "/Users/sanjee/benchmarks/xsbench.noindex/bin/xs-ac1aeef00c80-rs",
+   "-a",
+   "-c",
+   "--stats",
+   "--no-fallback",
+   "--no-progress",
+   "-e",
+   "ssh -oBatchMode=yes -oCompression=no -oControlMaster=no -oConnectTimeout=10",
+   "--rsync-path=/home/sanjee/xsbench/bin/xs-ac1aeef00c80-rs",
+   "/Users/sanjee/benchmarks/xsbench.noindex/corpora/real-congress/",
+   "192.168.2.3:/home/sanjee/xsv5-bench/real-congress/"
+  ],
+  "xsv5-walk": [
+   "/Users/sanjee/projects/xsyncv4/proto/xsv5-noop/bench/../target/release/xsv5",
+   "noop",
+   "-q",
+   "--stats",
+   "--no-journal",
+   "-c",
+   "-e",
+   "ssh -oBatchMode=yes -oCompression=no -oControlMaster=no -oConnectTimeout=10",
+   "--remote-bin",
+   "/home/sanjee/xsv5-bench/bin/xsv5",
+   "/Users/sanjee/benchmarks/xsbench.noindex/corpora/real-congress",
+   "192.168.2.3:/home/sanjee/xsv5-bench/real-congress"
+  ],
+  "xsv5": [
+   "/Users/sanjee/projects/xsyncv4/proto/xsv5-noop/bench/../target/release/xsv5",
+   "noop",
+   "-q",
+   "--stats",
+   "-c",
+   "-e",
+   "ssh -oBatchMode=yes -oCompression=no -oControlMaster=no -oConnectTimeout=10",
+   "--remote-bin",
+   "/home/sanjee/xsv5-bench/bin/xsv5",
+   "/Users/sanjee/benchmarks/xsbench.noindex/corpora/real-congress",
+   "192.168.2.3:/home/sanjee/xsv5-bench/real-congress"
+  ]
+ },
+ "log": [
+  {
+   "block": 0,
+   "arm": "rsync",
+   "wall_s": 28.722260042000002,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 0,
+   "arm": "xs-cpp",
+   "wall_s": 5.416881625000002,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 0,
+   "arm": "xs-rs",
+   "wall_s": 1.155732125,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 0,
+   "arm": "xsv5-walk",
+   "wall_s": 5.682979666999998,
+   "noop": true,
+   "rc": 0,
+   "stats": "src: mode=walk total=5617.9ms head=0.0 journal=0.0 body=0.0 walk=5521.9 merkle=64.5 save=27.6 events=0 rescanned=0 dirs=52594 entries=269111 hashed=216518 (1159 MB) reused=0\ndst: mode=walk total=279.6ms head=0.0 journal=0.0 body=0.0 walk=198.7 merkle=46.8 save=29.9 events=0 rescanned=0 dirs=52594 entries=269111 hashed=216518 (1159 MB) reused=0\nclient: refreshed 5619.6ms, roots 5619.6ms, total 5648.2ms"
+  },
+  {
+   "block": 0,
+   "arm": "xsv5",
+   "wall_s": 1.4010894159999978,
+   "noop": true,
+   "rc": 0,
+   "stats": "src: mode=full-walk+journal-init total=1338.5ms head=0.0 journal=12.7 body=34.8 walk=1172.1 merkle=62.2 save=28.5 events=0 rescanned=0 dirs=52594 entries=269111 hashed=0 (0 MB) reused=216518 reason=\"journal state missing or volume UUID changed\"\ndst: mode=walk total=240.6ms head=0.0 journal=0.0 body=43.7 walk=88.0 merkle=47.6 save=39.8 events=0 rescanned=0 dirs=52594 entries=269111 hashed=0 (0 MB) reused=216518\nclient: refreshed 1339.8ms, roots 1339.8ms, total 1370.6ms"
+  },
+  {
+   "block": 1,
+   "arm": "xs-cpp",
+   "wall_s": 6.249153375000006,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 1,
+   "arm": "xs-rs",
+   "wall_s": 1.1638271670000009,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 1,
+   "arm": "xsv5-walk",
+   "wall_s": 1.276826917000001,
+   "noop": true,
+   "rc": 0,
+   "stats": "src: mode=walk total=1213.9ms head=0.1 journal=0.0 body=35.8 walk=1030.6 merkle=86.4 save=29.8 events=0 rescanned=0 dirs=52594 entries=269111 hashed=0 (0 MB) reused=216518\ndst: mode=walk total=248.8ms head=0.0 journal=0.0 body=44.8 walk=87.6 merkle=54.4 save=40.0 events=0 rescanned=0 dirs=52594 entries=269111 hashed=0 (0 MB) reused=216518\nclient: refreshed 1215.2ms, roots 1215.2ms, total 1246.6ms"
+  },
+  {
+   "block": 1,
+   "arm": "xsv5",
+   "wall_s": 1.3716101249999966,
+   "noop": true,
+   "rc": 0,
+   "stats": "src: mode=full-walk+journal-init total=1307.7ms head=0.0 journal=13.7 body=34.7 walk=1137.2 merkle=66.6 save=31.5 events=0 rescanned=0 dirs=52594 entries=269111 hashed=0 (0 MB) reused=216518 reason=\"journal state missing or volume UUID changed\"\ndst: mode=walk total=242.8ms head=0.0 journal=0.0 body=43.7 walk=87.0 merkle=50.5 save=40.0 events=0 rescanned=0 dirs=52594 entries=269111 hashed=0 (0 MB) reused=216518\nclient: refreshed 1309.0ms, roots 1309.0ms, total 1340.0ms"
+  },
+  {
+   "block": 1,
+   "arm": "rsync",
+   "wall_s": 19.561406124999998,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 2,
+   "arm": "xs-rs",
+   "wall_s": 1.1626332080000026,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 2,
+   "arm": "xsv5-walk",
+   "wall_s": 1.2889653750000036,
+   "noop": true,
+   "rc": 0,
+   "stats": "src: mode=walk total=1225.0ms head=0.0 journal=0.0 body=34.9 walk=1072.0 merkle=65.9 save=28.9 events=0 rescanned=0 dirs=52594 entries=269111 hashed=0 (0 MB) reused=216518\ndst: mode=walk total=244.1ms head=0.0 journal=0.0 body=45.5 walk=88.5 merkle=48.2 save=40.1 events=0 rescanned=0 dirs=52594 entries=269111 hashed=0 (0 MB) reused=216518\nclient: refreshed 1226.2ms, roots 1226.2ms, total 1257.0ms"
+  },
+  {
+   "block": 2,
+   "arm": "xsv5",
+   "wall_s": 1.3046645000000012,
+   "noop": true,
+   "rc": 0,
+   "stats": "src: mode=full-walk+journal-init total=1241.4ms head=0.0 journal=14.0 body=35.0 walk=1077.2 merkle=63.4 save=28.5 events=0 rescanned=0 dirs=52594 entries=269111 hashed=0 (0 MB) reused=216518 reason=\"journal state missing or volume UUID changed\"\ndst: mode=walk total=243.1ms head=0.0 journal=0.0 body=45.2 walk=88.1 merkle=48.1 save=39.8 events=0 rescanned=0 dirs=52594 entries=269111 hashed=0 (0 MB) reused=216518\nclient: refreshed 1242.6ms, roots 1242.7ms, total 1274.6ms"
+  },
+  {
+   "block": 2,
+   "arm": "rsync",
+   "wall_s": 19.310611292000004,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 2,
+   "arm": "xs-cpp",
+   "wall_s": 4.777695084000001,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 3,
+   "arm": "xsv5-walk",
+   "wall_s": 1.456567249999992,
+   "noop": true,
+   "rc": 0,
+   "stats": "src: mode=walk total=1393.8ms head=0.0 journal=0.0 body=34.4 walk=1244.9 merkle=61.4 save=30.7 events=0 rescanned=0 dirs=52594 entries=269111 hashed=0 (0 MB) reused=216518\ndst: mode=walk total=240.7ms head=0.0 journal=0.0 body=44.9 walk=86.2 merkle=47.1 save=40.7 events=0 rescanned=0 dirs=52594 entries=269111 hashed=0 (0 MB) reused=216518\nclient: refreshed 1395.0ms, roots 1395.1ms, total 1425.8ms"
+  },
+  {
+   "block": 3,
+   "arm": "xsv5",
+   "wall_s": 1.298317874999995,
+   "noop": true,
+   "rc": 0,
+   "stats": "src: mode=full-walk+journal-init total=1233.4ms head=0.0 journal=13.7 body=33.9 walk=1071.8 merkle=62.2 save=28.7 events=0 rescanned=0 dirs=52594 entries=269111 hashed=0 (0 MB) reused=216518 reason=\"journal state missing or volume UUID changed\"\ndst: mode=walk total=241.3ms head=0.0 journal=0.0 body=44.4 walk=87.0 merkle=48.5 save=39.9 events=0 rescanned=0 dirs=52594 entries=269111 hashed=0 (0 MB) reused=216518\nclient: refreshed 1234.7ms, roots 1234.7ms, total 1268.3ms"
+  },
+  {
+   "block": 3,
+   "arm": "rsync",
+   "wall_s": 19.904166875,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 3,
+   "arm": "xs-cpp",
+   "wall_s": 5.201164042000002,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 3,
+   "arm": "xs-rs",
+   "wall_s": 1.1715718329999874,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 4,
+   "arm": "xsv5",
+   "wall_s": 0.3816421669999954,
+   "noop": true,
+   "rc": 0,
+   "stats": "src: mode=journal-noop total=218.7ms head=0.1 journal=217.4 body=0.0 walk=0.0 merkle=0.0 save=0.8 events=0 rescanned=0 dirs=0 entries=0\ndst: mode=walk total=246.9ms head=0.0 journal=0.0 body=44.5 walk=88.0 merkle=47.9 save=44.9 events=0 rescanned=0 dirs=52594 entries=269111 hashed=0 (0 MB) reused=216518\nclient: refreshed 219.2ms, roots 342.1ms, total 374.7ms"
+  },
+  {
+   "block": 4,
+   "arm": "rsync",
+   "wall_s": 16.89199845799999,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 4,
+   "arm": "xs-cpp",
+   "wall_s": 5.145595333000017,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 4,
+   "arm": "xs-rs",
+   "wall_s": 1.195518041000014,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 4,
+   "arm": "xsv5-walk",
+   "wall_s": 1.3243211670000221,
+   "noop": true,
+   "rc": 0,
+   "stats": "src: mode=walk total=1254.5ms head=0.2 journal=0.0 body=37.8 walk=1106.5 merkle=59.3 save=28.3 events=0 rescanned=0 dirs=52594 entries=269111 hashed=0 (0 MB) reused=216518\ndst: mode=walk total=240.4ms head=0.0 journal=0.0 body=45.1 walk=88.4 merkle=47.2 save=38.2 events=0 rescanned=0 dirs=52594 entries=269111 hashed=0 (0 MB) reused=216518\nclient: refreshed 1256.0ms, roots 1256.1ms, total 1287.1ms"
+  },
+  {
+   "block": 5,
+   "arm": "rsync",
+   "wall_s": 16.347814415999977,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 5,
+   "arm": "xs-cpp",
+   "wall_s": 5.276657499999999,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 5,
+   "arm": "xs-rs",
+   "wall_s": 1.1498218329999759,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 5,
+   "arm": "xsv5-walk",
+   "wall_s": 1.322690334000015,
+   "noop": true,
+   "rc": 0,
+   "stats": "src: mode=walk total=1259.3ms head=0.1 journal=0.0 body=33.9 walk=1109.9 merkle=63.4 save=28.8 events=0 rescanned=0 dirs=52594 entries=269111 hashed=0 (0 MB) reused=216518\ndst: mode=walk total=239.3ms head=0.0 journal=0.0 body=44.5 walk=88.6 merkle=47.9 save=36.6 events=0 rescanned=0 dirs=52594 entries=269111 hashed=0 (0 MB) reused=216518\nclient: refreshed 1260.6ms, roots 1260.6ms, total 1292.3ms"
+  },
+  {
+   "block": 5,
+   "arm": "xsv5",
+   "wall_s": 1.271841875000007,
+   "noop": true,
+   "rc": 0,
+   "stats": "src: mode=full-walk+journal-init total=1208.1ms head=0.0 journal=13.5 body=33.5 walk=1047.1 merkle=62.7 save=28.2 events=0 rescanned=0 dirs=52594 entries=269111 hashed=0 (0 MB) reused=216518 reason=\"journal state missing or volume UUID changed\"\ndst: mode=walk total=237.5ms head=0.0 journal=0.0 body=44.0 walk=88.0 merkle=47.3 save=36.4 events=0 rescanned=0 dirs=52594 entries=269111 hashed=0 (0 MB) reused=216518\nclient: refreshed 1209.4ms, roots 1209.4ms, total 1240.5ms"
+  },
+  {
+   "block": 6,
+   "arm": "xs-cpp",
+   "wall_s": 6.830259874999996,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 6,
+   "arm": "xs-rs",
+   "wall_s": 1.2033315000000187,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 6,
+   "arm": "xsv5-walk",
+   "wall_s": 1.3567864579999878,
+   "noop": true,
+   "rc": 0,
+   "stats": "src: mode=walk total=1293.0ms head=0.0 journal=0.0 body=61.9 walk=1116.5 merkle=63.2 save=29.2 events=0 rescanned=0 dirs=52594 entries=269111 hashed=0 (0 MB) reused=216518\ndst: mode=walk total=238.5ms head=0.0 journal=0.0 body=44.9 walk=87.4 merkle=48.2 save=36.2 events=0 rescanned=0 dirs=52594 entries=269111 hashed=0 (0 MB) reused=216518\nclient: refreshed 1294.6ms, roots 1294.6ms, total 1325.5ms"
+  },
+  {
+   "block": 6,
+   "arm": "xsv5",
+   "wall_s": 1.3901759169999934,
+   "noop": true,
+   "rc": 0,
+   "stats": "src: mode=full-walk+journal-init total=1326.5ms head=0.0 journal=12.3 body=34.2 walk=1154.6 merkle=70.2 save=29.7 events=0 rescanned=0 dirs=52594 entries=269111 hashed=0 (0 MB) reused=216518 reason=\"journal state missing or volume UUID changed\"\ndst: mode=walk total=241.7ms head=0.0 journal=0.0 body=44.0 walk=88.5 merkle=50.0 save=37.4 events=0 rescanned=0 dirs=52594 entries=269111 hashed=0 (0 MB) reused=216518\nclient: refreshed 1327.8ms, roots 1327.8ms, total 1359.2ms"
+  },
+  {
+   "block": 6,
+   "arm": "rsync",
+   "wall_s": 19.342275624999985,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 7,
+   "arm": "xs-rs",
+   "wall_s": 1.1899482910000074,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 7,
+   "arm": "xsv5-walk",
+   "wall_s": 1.2616055420000123,
+   "noop": true,
+   "rc": 0,
+   "stats": "src: mode=walk total=1198.3ms head=0.0 journal=0.0 body=33.9 walk=1045.3 merkle=67.1 save=29.2 events=0 rescanned=0 dirs=52594 entries=269111 hashed=0 (0 MB) reused=216518\ndst: mode=walk total=237.3ms head=0.0 journal=0.0 body=45.4 walk=86.8 merkle=47.0 save=36.4 events=0 rescanned=0 dirs=52594 entries=269111 hashed=0 (0 MB) reused=216518\nclient: refreshed 1199.6ms, roots 1199.6ms, total 1230.6ms"
+  },
+  {
+   "block": 7,
+   "arm": "xsv5",
+   "wall_s": 1.3822964999999954,
+   "noop": true,
+   "rc": 0,
+   "stats": "src: mode=full-walk+journal-init total=1320.4ms head=0.0 journal=12.3 body=33.9 walk=1155.3 merkle=65.9 save=29.3 events=0 rescanned=0 dirs=52594 entries=269111 hashed=0 (0 MB) reused=216518 reason=\"journal state missing or volume UUID changed\"\ndst: mode=walk total=242.7ms head=0.0 journal=0.0 body=44.4 walk=87.4 merkle=48.5 save=40.5 events=0 rescanned=0 dirs=52594 entries=269111 hashed=0 (0 MB) reused=216518\nclient: refreshed 1321.7ms, roots 1321.7ms, total 1352.9ms"
+  },
+  {
+   "block": 7,
+   "arm": "rsync",
+   "wall_s": 19.649883499999987,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 7,
+   "arm": "xs-cpp",
+   "wall_s": 5.10010433299999,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 8,
+   "arm": "xsv5-walk",
+   "wall_s": 1.453359790999997,
+   "noop": true,
+   "rc": 0,
+   "stats": "src: mode=walk total=1390.5ms head=0.0 journal=0.0 body=33.5 walk=1238.1 merkle=65.4 save=29.7 events=0 rescanned=0 dirs=52594 entries=269111 hashed=0 (0 MB) reused=216518\ndst: mode=walk total=239.5ms head=0.0 journal=0.0 body=44.4 walk=88.7 merkle=48.2 save=36.4 events=0 rescanned=0 dirs=52594 entries=269111 hashed=0 (0 MB) reused=216518\nclient: refreshed 1391.8ms, roots 1391.8ms, total 1422.5ms"
+  },
+  {
+   "block": 8,
+   "arm": "xsv5",
+   "wall_s": 1.2242252919999999,
+   "noop": true,
+   "rc": 0,
+   "stats": "src: mode=full-walk+journal-init total=1161.5ms head=0.0 journal=14.0 body=34.0 walk=998.0 merkle=64.1 save=28.2 events=0 rescanned=0 dirs=52594 entries=269111 hashed=0 (0 MB) reused=216518 reason=\"journal state missing or volume UUID changed\"\ndst: mode=walk total=241.5ms head=0.0 journal=0.0 body=44.4 walk=87.7 merkle=48.6 save=37.7 events=0 rescanned=0 dirs=52594 entries=269111 hashed=0 (0 MB) reused=216518\nclient: refreshed 1162.8ms, roots 1162.9ms, total 1193.9ms"
+  },
+  {
+   "block": 8,
+   "arm": "rsync",
+   "wall_s": 18.59327241599999,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 8,
+   "arm": "xs-cpp",
+   "wall_s": 4.569238999999982,
+   "noop": true,
+   "rc": 0
+  },
+  {
+   "block": 8,
+   "arm": "xs-rs",
+   "wall_s": 1.1622796249999965,
+   "noop": true,
+   "rc": 0
+  }
+ ]
+}

@@ -1,0 +1,136 @@
+/* xsync Record — component styles. Values come from tokens.css (--record-*, --space-*, --radius-*, --stroke-*). */
+
+html { background: var(--record-paper); color: var(--record-text); }
+body { margin: 0; font-family: var(--font-sans); font-size: 14px; line-height: 1.55; color: var(--record-text); background: var(--record-paper); }
+a { color: var(--record-green); }
+code, kbd, samp { font-family: var(--font-mono); font-size: 12px; color: var(--record-text); background: transparent; padding: 0; }
+button:focus-visible, a:focus-visible, .rec-field:focus-visible { outline: var(--stroke-hairline) solid var(--record-green); outline-offset: 4px; }
+
+/* Labels */
+.rec-eyebrow { margin: 0 0 var(--space-10); color: var(--record-label); font-size: 10px; font-weight: 400; letter-spacing: 1.8px; text-transform: uppercase; }
+.rec-eyebrow[data-tone="accent"] { color: var(--record-green); margin-bottom: var(--space-6); }
+.rec-micro { display: block; color: var(--record-label); font-size: 9px; letter-spacing: 1.5px; text-transform: uppercase; }
+.rec-muted { color: var(--record-muted); }
+
+/* Topbar */
+.rec-topbar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-28); min-height: var(--topbar-min-height); padding: 14px var(--space-24); border-bottom: var(--stroke-hairline) solid var(--record-rule); background: var(--record-surface); }
+.rec-brand { color: var(--record-text); font-size: 17px; font-weight: 500; letter-spacing: -0.025em; white-space: nowrap; text-decoration: none; }
+.rec-brand::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 13px; border-radius: var(--radius-dot); background: var(--record-green); vertical-align: 3px; }
+.rec-nav { display: flex; flex-wrap: wrap; gap: 0 var(--space-28); flex: 1 1 100%; order: 3; }
+.rec-nav a { padding: var(--space-10) 0; color: var(--record-muted); font-size: 14px; text-decoration: none; white-space: nowrap; }
+.rec-nav a:hover, .rec-nav a[aria-current="page"] { color: var(--record-text); }
+.rec-topbar-end { margin-left: auto; display: flex; gap: var(--space-12); align-items: center; }
+
+/* Page intro */
+.rec-intro { display: flex; justify-content: space-between; align-items: end; gap: var(--space-32); padding: 30px var(--space-10); background: var(--record-surface); }
+.rec-intro h1 { margin: 0 0 var(--space-12); font-size: 32px; line-height: 1.2; font-weight: 400; letter-spacing: -1.2px; color: var(--record-text); }
+.rec-intro p { margin: 0; color: var(--record-muted); font-size: 14px; }
+.rec-intro-summary { text-align: right; }
+.rec-intro-summary p { font-size: 12px; }
+@media (max-width: 700px) { .rec-intro { flex-direction: column; align-items: start; gap: 15px; padding: var(--space-24) var(--space-10); } .rec-intro h1 { font-size: 29px; } .rec-intro-summary { text-align: left; } }
+
+/* Status badge: text in the state colour, 6px square marker */
+.rec-badge { display: inline-flex; align-items: center; gap: var(--space-4); padding: 2px 0; color: var(--record-muted); font-size: 10px; line-height: 1; }
+.rec-badge::before { content: ""; width: 6px; height: 6px; border-radius: var(--radius-none); background: currentColor; }
+.rec-badge[data-status="live"], .rec-badge[data-status="success"] { color: var(--record-green); }
+.rec-badge[data-status="queued"] { color: var(--record-blue); }
+.rec-badge[data-status="running"] { color: var(--record-amber); }
+.rec-badge[data-status="danger"] { color: var(--status-danger); }
+.rec-badge[data-status="warning"] { color: var(--status-warning); }
+.rec-dot { display: inline-flex; align-items: center; gap: 8px; color: var(--record-muted); font-size: 11px; }
+.rec-dot::before { content: ""; width: 4px; height: 4px; border-radius: var(--radius-dot); background: var(--record-label); }
+.rec-dot[data-running="true"] { color: var(--record-green); }
+.rec-dot[data-running="true"]::before { background: var(--record-green); }
+
+/* Button: ghost only */
+.rec-button { min-height: 32px; padding: 7px var(--space-10); border: var(--stroke-hairline) solid var(--record-rule); border-radius: var(--radius-none); background: transparent; color: var(--record-muted); font: inherit; font-size: 13px; font-weight: 400; cursor: pointer; transition: color .12s, background-color .12s; }
+.rec-button:hover { color: var(--record-green); background: var(--record-hover); }
+.rec-button[aria-pressed="true"] { color: var(--record-green); border-color: var(--record-green); background: transparent; }
+.rec-button:active { transform: scale(.96); }
+.rec-button:disabled { opacity: .5; cursor: default; }
+
+/* Field: underline text input / select */
+.rec-label { display: grid; gap: var(--space-6); color: var(--record-label); font-size: 10px; }
+.rec-field { min-height: 34px; padding: 8px 2px; border: 0; border-bottom: var(--stroke-hairline) solid var(--record-rule); border-radius: var(--radius-none); background: transparent; color: var(--record-text); font: inherit; font-size: 13px; }
+.rec-field::placeholder { color: var(--record-label); }
+.rec-field:focus { outline: none; border-bottom-color: var(--record-green); box-shadow: 0 1px var(--record-green); }
+select.rec-field { appearance: none; padding-right: 22px; background-image: linear-gradient(45deg, transparent 50%, var(--record-muted) 50%), linear-gradient(-45deg, transparent 50%, var(--record-muted) 50%); background-position: right 8px center, right 4px center; background-size: 4px 4px; background-repeat: no-repeat; }
+select.rec-field option { background: var(--record-panel); color: var(--record-text); }
+
+/* Progress: 2px line */
+.rec-progress { appearance: none; display: block; width: 100%; height: 2px; border: 0; background: var(--record-rule); color: var(--record-green); accent-color: var(--record-green); }
+.rec-progress::-webkit-progress-bar { background: var(--record-rule); }
+.rec-progress::-webkit-progress-value { background: var(--record-green); }
+.rec-progress::-moz-progress-bar { background: var(--record-green); }
+.rec-progress[data-state="running"]::-webkit-progress-value { background: var(--record-amber); }
+.rec-progress[data-state="running"]::-moz-progress-bar { background: var(--record-amber); }
+
+/* Stats row and speed readout */
+.rec-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: var(--space-12); margin: 0; padding-top: var(--space-16); border-top: var(--stroke-hairline) solid var(--record-rule); }
+.rec-stats > div { padding-left: var(--space-16); border-left: var(--stroke-hairline) solid var(--record-rule); }
+.rec-stats > div:first-child { padding-left: 0; border-left: 0; }
+.rec-stats dt { color: var(--record-label); font-size: 10px; letter-spacing: 1.35px; text-transform: uppercase; }
+.rec-stats dd { margin: var(--space-6) 0 0; color: var(--record-text); font-size: 23px; letter-spacing: -0.7px; font-variant-numeric: tabular-nums; }
+.rec-speed { display: grid; gap: var(--space-12); padding: var(--space-16) 0; border-block: var(--stroke-hairline) solid var(--record-rule); }
+.rec-speed-label { color: var(--record-label); font-size: 10px; letter-spacing: 1.4px; text-transform: uppercase; }
+.rec-speed-value { color: var(--record-text); font-size: 42px; line-height: 1.1; letter-spacing: -1.8px; font-variant-numeric: tabular-nums; }
+.rec-speed-value small { margin-left: var(--space-6); color: var(--record-muted); font-size: 14px; letter-spacing: 0; }
+.rec-speed[data-idle] .rec-speed-value { color: var(--record-muted); }
+
+/* Table and contest bars */
+.rec-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.rec-table th, .rec-table td { padding: var(--space-12) var(--space-10); border-bottom: var(--stroke-hairline) solid var(--record-rule); text-align: left; vertical-align: top; }
+.rec-table th { color: var(--record-label); font-size: 10px; font-weight: 400; letter-spacing: 1.35px; text-transform: uppercase; }
+.rec-table td { color: var(--record-muted); }
+.rec-table td strong, .rec-table th[scope="row"] { color: var(--record-text); font-weight: 400; font-size: 12px; letter-spacing: 0; text-transform: none; }
+.rec-table th[scope="row"] span { display: block; color: var(--record-label); font-size: 9px; letter-spacing: 1px; text-transform: uppercase; }
+.rec-bar { display: block; block-size: 4px; inline-size: var(--bar, 0%); margin-block-end: 6px; border-radius: var(--radius-bar); background: var(--record-muted); opacity: .6; }
+.rec-table td[data-fastest] .rec-bar { background: var(--record-green); opacity: 1; }
+.rec-table td[data-fastest] strong { color: var(--record-green); }
+.rec-table td[data-reference] { opacity: .7; }
+
+/* Run list */
+.rec-list { margin: 0; padding: 0; list-style: none; }
+.rec-list-item { display: grid; gap: 7px; padding: var(--space-16) var(--space-12); border-bottom: var(--stroke-hairline) solid var(--record-rule); color: var(--record-muted); font-size: 11px; cursor: pointer; }
+.rec-list-item:hover { background: var(--record-panel-surface); }
+.rec-list-name { color: var(--record-text); font-size: 13px; }
+.rec-list-item[aria-current="true"] .rec-list-name { color: var(--record-green); }
+.rec-list-item .rec-badges { display: flex; gap: var(--space-10); }
+
+/* Note: a 2px rule on the left of record prose */
+.rec-note { display: grid; gap: 5px; padding: var(--space-10) 0 var(--space-10) 13px; border-left: var(--stroke-note) solid var(--record-green); }
+.rec-note p { margin: 0; color: var(--record-muted); font-size: 12px; }
+.rec-note[data-kind="question"] { padding: 0 0 0 20px; }
+.rec-note[data-kind="question"] p { color: var(--record-text); font-size: 18px; line-height: 1.5; letter-spacing: -0.3px; }
+.rec-note[data-kind="caveat"] { border-left-color: var(--record-rule); padding: 0 0 0 14px; }
+
+/* Tree node */
+.rec-node { display: grid; gap: var(--space-10); padding: 15px; border: var(--stroke-hairline) solid var(--record-rule); border-radius: var(--radius-none); background: var(--record-surface); }
+.rec-node-head { display: flex; justify-content: space-between; gap: var(--space-12); align-items: baseline; }
+.rec-node-title { color: var(--record-text); font-size: 13px; }
+.rec-node p { margin: 0; color: var(--record-muted); font-size: 11px; }
+.rec-node[data-state="queued"] { border-color: var(--record-blue); }
+.rec-node[data-state="running"] { border-color: var(--record-amber); box-shadow: inset 0 2px var(--record-amber); }
+.rec-node[data-state="decided"] .rec-node-title { color: var(--record-green); }
+
+/* View switch: underline tabs */
+.rec-switch { display: flex; gap: var(--space-28); border-bottom: var(--stroke-hairline) solid var(--record-rule); background: var(--record-surface); }
+.rec-switch a { padding: var(--space-10) 0; color: var(--record-muted); font-size: 13px; text-decoration: none; }
+.rec-switch a:hover { color: var(--record-text); }
+.rec-switch a[aria-current="page"] { color: var(--record-text); box-shadow: inset 0 -1px var(--record-green); }
+
+/* Queue strip */
+.rec-queue { padding: var(--space-10) var(--space-10) 20px; border-block: var(--stroke-hairline) solid var(--record-rule); }
+.rec-queue-head { display: flex; justify-content: space-between; margin-bottom: var(--space-16); color: var(--record-label); font-size: 10px; letter-spacing: 1.8px; text-transform: uppercase; }
+.rec-queue-head span:last-child { letter-spacing: 0; text-transform: none; color: var(--record-muted); }
+.rec-queue-list { display: flex; overflow-x: auto; margin: 0; padding: 0; list-style: none; }
+.rec-queue-item { display: grid; gap: var(--space-2); inline-size: 220px; flex: none; padding: 0 var(--space-16); border-left: var(--stroke-hairline) solid var(--record-rule); font-size: 12px; line-height: 1.35; color: var(--record-label); }
+.rec-queue-item:first-child { border-left: 0; padding-left: 0; }
+.rec-queue-name { color: var(--record-text); }
+.rec-queue-item[data-current] .rec-queue-name { color: var(--record-green); }
+
+/* Event log */
+.rec-events { margin: 0; padding: 0; list-style: none; border-top: var(--stroke-hairline) solid var(--record-rule); }
+.rec-events li { display: flex; gap: var(--space-16); padding: 15px 0; border-bottom: var(--stroke-hairline) solid var(--record-rule); font-size: 13px; color: var(--record-muted); }
+.rec-events time { flex: none; min-width: 64px; color: var(--record-label); font-size: 11px; font-variant-numeric: tabular-nums; }
+.rec-events strong { color: var(--record-text); font-weight: 400; }

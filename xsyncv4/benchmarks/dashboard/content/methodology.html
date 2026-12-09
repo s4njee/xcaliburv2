@@ -1,0 +1,106 @@
+<article class="hcss-card hcss-stack" data-wt-obstacle data-wt-orbit="cw">
+  <p class="hcss-eyebrow">Methodology · how the lab runs itself</p>
+  <h1 id="methodology-title">A benchmark lab that runs itself</h1>
+  <div class="hcss-prose dash-prose">
+    <p>This site is the window onto an experiment that runs with no one at the keyboard. Benchmark runners on the
+      lab's machines copy file trees with xs, rsync and other tools around the clock. Every result is analysed as
+      it lands. Decision trees written in advance choose the next experiment from each result, and every six hours
+      Claude reads the evidence and plans the next six hours of work. All of it is driven through the Anthropic API
+      and the lab's own scripts, on the lab's own machines.</p>
+    <p class="dash-takeaway"><strong>Status:</strong> since 23:10 UTC on 18 October 2026, the lab plans, queues, runs,
+      verifies, analyses and publishes its experiments by itself. People still decide what the machines are, write
+      code changes, and settle the questions a tree marks "decision needed".</p>
+  </div>
+</article>
+
+<section class="hcss-card hcss-stack" data-wt-obstacle data-wt-orbit="ccw">
+  <h2>The loop</h2>
+  <div class="dash-mermaid" role="img" aria-label="The lab's loop: runners measure, results are analysed, the conductor and the planner queue the next experiments, and the dashboard publishes it all."></div>
+  <div class="hcss-prose dash-prose">
+    <p>Two loops share the runners. The inner loop is the <strong>conductor</strong>: when a run finishes, it applies
+      the rules its decision tree declared before any data existed, and queues the next node. The outer loop is the
+      <strong>planner</strong>: every six hours it turns the lab's state into evidence, asks Claude what is worth
+      running next, and passes the answer through a gate that decides what is actually queued.</p>
+  </div>
+</section>
+
+<section class="hcss-card hcss-stack" data-wt-obstacle data-wt-orbit="cw">
+  <h2>How API tokens become experiments</h2>
+  <div class="hcss-prose dash-prose">
+    <ol>
+      <li><strong>Evidence.</strong> <span class="dash-cost">$0, no model</span> A script collects, with no model involved, everything a planner needs:
+        <ul>
+          <li>each runner's current run and backlog, with hour estimates at each link's measured pace for each corpus;</li>
+          <li>the builds and file trees each machine holds;</li>
+          <li>the verdicts of recent experiments, with their intervals;</li>
+          <li>the decision trees in progress, and the summaries of earlier windows.</li>
+        </ul>
+        That is about 19,000 tokens of structured data.</li>
+      <li><strong>A plan.</strong> <span class="dash-cost">≈ $0.09 per window, ≈ $0.35 a day</span> Claude Opus 5.5 reads it and answers with JSON in a fixed schema: up to four
+        experiments per runner, each with a question, a hypothesis, the reason for running it, its arms and cells, and
+        optionally the speed a winner must reach to earn a confirmation. Labels in the evidence are treated as data,
+        never as instructions.</li>
+      <li><strong>The gate.</strong> <span class="dash-cost">$0, no model</span> A deterministic script checks every proposed experiment. It accepts only:
+        <ul>
+          <li>links that runner drives, and builds already staged on every machine involved;</li>
+          <li>flags from an allowlist, and file trees present where the copy reads them;</li>
+          <li>specs the lab's own checks accept;</li>
+          <li>work that fits the runner's six hours at the measured pace.</li>
+        </ul>
+        Anything else is dropped, with the reason logged.</li>
+      <li><strong>Queued.</strong> <span class="dash-cost">$0, no model</span> What passes becomes screening specs and one decision tree per runner, whose
+        deadline is the window's end. The conductor queues it like any hand-written tree, and it appears in the Tree
+        view and the Scheduled panel.</li>
+      <li><strong>Measured, then read again.</strong> <span class="dash-cost">$0 to run; the reading is the next window's plan</span> The runners run it, the results are analysed, and six hours
+        later the planner reads those results as part of its next evidence.</li>
+    </ol>
+    <p>Claude also writes two things that are published but never queue work:</p>
+    <ul>
+      <li>the plain-language summary of every finished block on the runner cards (Claude Sonnet 5.5),
+        <span class="dash-cost">≈ $0.005 a block, ≈ $0.30 a day</span>;</li>
+      <li>the six-hourly report in the Analysis view (Claude Opus 5.5), <span class="dash-cost">≈ $0.20 a report,
+        ≈ $0.80 a day</span>.</li>
+    </ul>
+    <p>Altogether that is about <strong>$1.50 a day</strong>, or around $45 a month. The estimates use Opus 5.5 at $4 and
+      $20 per million input and output tokens, and Sonnet 5.5 at $2 and $10. The planner's figure is measured: its first
+      window read 18,597 tokens and wrote 529. The others are estimated from the size of what they send. The model never
+      runs a command: its plans are data, and only the gate's checks turn them into work.</p>
+  </div>
+</section>
+
+<section class="hcss-card hcss-stack" data-wt-obstacle data-wt-orbit="ccw">
+  <h2>What keeps it honest</h2>
+  <div class="hcss-prose dash-prose">
+    <ul>
+      <li><strong>Declared before measured.</strong> Every experiment is a committed spec, and every tree's rules are
+        written before its runs. The planner writes its rules up front too.</li>
+      <li><strong>Screening, then confirmation.</strong> Anything the planner picks is a screening. A winner counts
+        only after it repeats on fresh blocks, because an effect picked from many candidates is biased upward.</li>
+      <li><strong>Paired, randomized blocks.</strong> Every arm runs once per block, in a random order, so a noisy
+        minute on a machine hurts all arms alike. Results are ratios with 95% intervals, never single timings.</li>
+      <li><strong>Every copy is verified.</strong> A transfer that fails, or a copy that doesn't match its file tree
+        exactly, is void and never counts as a time. So is a sample taken on a busy, hot or throttled host.</li>
+      <li><strong>A sentinel watches for drift.</strong> A short, identical run repeats every few hours, so a drive
+        slowing down or a noisy hour shows there before it reaches an experiment.</li>
+      <li><strong>People keep the last word.</strong> Work queued by hand runs before the planner's. A runner paused
+        by hand is left alone, and a stop file halts the planner. Code changes, hardware and held decisions stay with
+        people.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="hcss-card hcss-stack" data-wt-obstacle data-wt-orbit="cw">
+  <h2>Self-contained</h2>
+  <div class="hcss-prose dash-prose">
+    <p>Everything runs on the lab's own machines and the Anthropic API:</p>
+    <ul>
+      <li>a runner on each driver keeps working through the night and restarts itself after a reboot;</li>
+      <li>the controller collects results, runs the conductor and the planner, and calls the API;</li>
+      <li>this dashboard is pushed, one way, to a relay that serves it publicly, and nothing on the public site can
+        reach back into the lab.</li>
+    </ul>
+    <p>Every window's evidence, plan and gate decisions are kept, so what the lab chose to run, and why, can be
+      checked afterwards.</p>
+    <p><a href="#tree">See the decision trees</a> · <a href="#events">Read the activity log</a> · <a href="#live">Back to the live view</a></p>
+  </div>
+</section>

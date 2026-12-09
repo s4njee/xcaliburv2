@@ -1,0 +1,19 @@
+{
+  "experiment": "P0-pipe-smoke",
+  "kind": "screening",
+  "hypothesis": "The pipe arms produce valid, verified samples.",
+  "primary": "durable_s",
+  "control": "tar",
+  "delta": 0.03,
+  "level": 0.95,
+  "looks": 1,
+  "runs": [
+    "20261016T202440Z-P0-pipe-smoke"
+  ],
+  "spec_sha256": [
+    "597bcf33aeff465ccba63be1bca31c394a4667f072e60707dfdb9d399491ae23"
+  ],
+  "valid_blocks": 0,
+  "void_attempts": 0,
+  "void_reasons": []
+}

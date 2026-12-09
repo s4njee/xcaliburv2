@@ -1,0 +1,59 @@
+name: App helper platform verification
+
+on:
+  push:
+    branches: ['codex/sftp-helper-platform-verify*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-helper-platform-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-arm64:
+    name: Linux ARM64 static helper
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build and smoke-test the native static artifact
+        run: |
+          test "$(uname -m)" = aarch64
+          python3 tools/release.py --revision "$GITHUB_SHA" --linux-arch arm64
+      - name: Verify install and upgrade over real OpenSSH
+        env:
+          XSYNC_INSTALL_TEST_SUDO: '1'
+          XSYNC_TEST_BINARY: dist/xs-linux-arm64
+        run: |
+          if ! test -x /usr/sbin/sshd; then
+            sudo apt-get update -q
+            sudo apt-get install -y openssh-server
+          fi
+          sudo mkdir -p /run/sshd
+          python3 tests/app_install_test.py -v
+
+  macos:
+    name: macOS universal helper
+    runs-on: macos-15
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build and verify the universal artifact
+        run: |
+          uname -sm
+          command -v ninja || brew install ninja
+          cmake --preset release-static -DXSYNC_BUILD_RELEASE_SET=OFF "-DXSYNC_GIT_HASH=${GITHUB_SHA:0:12}"
+          cmake --build build-release --target xsync --parallel 3
+          python3 tools/release.py --native build-release/xs --revision "$GITHUB_SHA" --no-linux
+      - name: Verify install and upgrade over real OpenSSH
+        env:
+          XSYNC_INSTALL_TEST_SUDO: '1'
+          XSYNC_TEST_BINARY: dist/xs-darwin-universal
+        run: python3 tests/app_install_test.py -v

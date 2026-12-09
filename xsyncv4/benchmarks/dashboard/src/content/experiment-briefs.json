@@ -1,0 +1,1226 @@
+{
+  "D8-pi-compress-small": {
+    "title": "Compression choices for small text from the Pi",
+    "summary": "Tests whether a fixed zstd level 1 setting, or no compression, sends small text trees from the Pi faster than xs's default adaptive compression (-z). rsync with -z is included as a reference.",
+    "why": "Compression costs processor time but saves bytes, so the right choice for a small, weak sender is an open question.",
+    "method": "Four arms send fresh copies of three corpora over the LAN from neo to freya with a warm cache (recently accessed files). Each arm is compared with xs-z-best on durable completion time, the time until the data is durably complete, across 8 blocks.",
+    "sourceKey": "91d1e953",
+    "model": "claude-sonnet-5-5"
+  },
+  "D9-lan-best-default": {
+    "title": "Should small-file tuning become xs default?",
+    "summary": "Checks whether xs's best small-file setting (-a with --no-atomic) is no slower than plain xs -a on mixed trees, in either direction. rsync -a is a reference.",
+    "why": "It informs whether the default should change and whether the link or the Pi's sending limits xs on this wired pair.",
+    "method": "Three arms transfer three mixed or small-file corpora fresh over the LAN in both directions, with a warm cache (recently accessed files). Each is compared with xs on time until durable completion, across 8 blocks.",
+    "sourceKey": "fd98b458",
+    "model": "claude-sonnet-5-5"
+  },
+  "D9b-lan-best-split": {
+    "title": "Which half of the best setting matters",
+    "summary": "Asks whether only one half of xs's best small-file setting slows mixed trees on the wired pair. Arms are default xs, recv4, no-atomic, and the combined xs-best.",
+    "why": "Isolating the responsible half shows which part of the combined setting could be adopted safely and which needs caution.",
+    "method": "Four arms transfer three mixed or small-file corpora fresh over the LAN in both directions, with a warm cache (recently accessed files). Each is compared with default xs on time until durable completion, across 8 blocks.",
+    "sourceKey": "fbc497e8",
+    "model": "claude-sonnet-5-5"
+  },
+  "E00-smoke": {
+    "title": "Smoke test of the measurement agent",
+    "summary": "Checks that the measurement agent records valid, verified samples for rsync and xs across both directions, both SSH client roles and both scenarios. It validates the harness rather than comparing tools.",
+    "why": "Later comparisons are only trustworthy if the harness reliably records correct samples in every cell.",
+    "method": "Both tools run on a tiny and a 10,000-file corpus, in fresh and no-op scenarios (a no-op repeats a transfer where nothing has changed). Cache is warm. Two blocks are measured, with total elapsed time as the primary.",
+    "sourceKey": "c480ddbe",
+    "model": "claude-sonnet-5-5"
+  },
+  "E0a-noise": {
+    "title": "Measuring noise with duplicate labels",
+    "summary": "Tests whether two differently labeled arms running the same binary agree within 3% in every cell, for both xs and rsync.",
+    "why": "If identical programs differ by more than the threshold, later differences cannot be trusted.",
+    "method": "Each tool appears twice under different names across three corpora, fresh and no-op scenarios (a no-op repeats a transfer where nothing has changed), and both directions. Cache is warm. Twelve blocks are compared on total elapsed time.",
+    "sourceKey": "0fda90fc",
+    "model": "claude-sonnet-5-5"
+  },
+  "E0b-known": {
+    "title": "Can the test detect injected slowdowns?",
+    "summary": "Checks whether the analysis labels a slowdown of twice the 3% threshold as slower, while a slowdown of exactly the threshold excludes parity but earns no verdict.",
+    "why": "It shows whether the method's verdicts are calibrated before it is used on real comparisons.",
+    "method": "xs is compared with two variants carrying artificial slowdowns of 3% and 6%, on two corpora, fresh, in both directions with a warm cache. Twelve blocks are compared on total elapsed time.",
+    "sourceKey": "d3854840",
+    "model": "claude-sonnet-5-5"
+  },
+  "E0c-tunables": {
+    "title": "Does the tunables build match release?",
+    "summary": "Tests whether the tunables build (revision ddefa041364e), at default values, is within 3% of the release build, with and without XSYNC_METRICS.",
+    "why": "It confirms that adding tunable settings and metrics does not change speed at default values.",
+    "method": "Release, tunables and metrics arms transfer two corpora fresh over the LAN in both directions with a warm cache (recently accessed files). Each is compared with release on total elapsed time, across 16 blocks.",
+    "sourceKey": "cf6c87d2",
+    "model": "claude-sonnet-5-5"
+  },
+  "E1-baseline": {
+    "title": "Baseline comparison of xs and rsync",
+    "summary": "Tests whether xs -a differs from rsync -a by more than 3% in time to durable completion, separately for each corpus, scenario and direction.",
+    "why": "This is the core head-to-head comparison against the established tool.",
+    "method": "Both tools transfer seven corpora over the LAN in both directions, in fresh and no-op scenarios (a no-op repeats a transfer where nothing has changed), with a warm cache. rsync is the control and durable completion time is the primary, across 12 blocks.",
+    "sourceKey": "6f7f459b",
+    "model": "claude-sonnet-5-5"
+  },
+  "E1b-client": {
+    "title": "Does the starting side change timing?",
+    "summary": "Tests whether a transfer started by the receiver (pull) takes the same time, within 3%, as one started by the sender (push), for both xs and rsync.",
+    "why": "If the initiating side matters, results from one role may not generalize to the other.",
+    "method": "Push and pull arms for each tool run on two corpora, in fresh and no-op scenarios (a no-op repeats a transfer where nothing has changed), both directions, with a warm cache. Each pull is compared with its push on total elapsed time, over 10 blocks.",
+    "sourceKey": "497754b0",
+    "model": "claude-sonnet-5-5"
+  },
+  "E1b2-client": {
+    "title": "Starting side test with added corpus",
+    "summary": "Tests whether a receiver-started transfer (pull) takes the same time, within 3%, as a sender-started one (push), for xs and rsync. This revision adds the small-real corpus.",
+    "why": "If the initiating side matters, results from one role may not generalize to the other.",
+    "method": "Push and pull arms for each tool run on three corpora, in fresh and no-op scenarios (a no-op repeats a transfer where nothing has changed), both directions, with a warm cache. Each pull is compared with its push on total elapsed time, over 10 blocks.",
+    "sourceKey": "a3f43de8",
+    "model": "claude-sonnet-5-5"
+  },
+  "C1-congress": {
+    "title": "xs versus rsync on many small files",
+    "summary": "Tests whether xs finishes faster than rsync on a real tree of 216,000 small JSON and XML files, and whether compression (-z) helps over a gigabit link. Fresh copies and no-op repeat copies are both covered.",
+    "why": "Small-file trees stress per-file overhead rather than raw bandwidth, so this shows whether xs has an advantage there and whether compression is worth enabling.",
+    "method": "Four arms (rsync, rsync with -z, xs, xs with -z) run in both directions between neo and freya, using fresh and no-op scenarios, with warm cache. A no-op copy repeats a transfer where nothing has changed. Primary measure is time until durable completion.",
+    "sourceKey": "d302c4ac",
+    "model": "claude-sonnet-5-5"
+  },
+  "D1-mac-sender-knobs": {
+    "title": "Tuning the Mac sender for small trees",
+    "summary": "Asks whether larger read batches, more scanning workers, or larger coalesced frames (several small pieces combined into one send) help xs deliver small trees from the Mac to mars faster.",
+    "why": "If any sender-side adjustment speeds up small-tree delivery, it could become a candidate for xs's small-file configuration.",
+    "method": "Six xs arms are compared against the xs-best control on small-flat, small-deep, and real-congress corpora, fresh copies, warm cache, Mac to mars. The recorded settings do not specify the knob values. Primary measure is time until durable completion.",
+    "sourceKey": "d9d46467",
+    "model": "claude-sonnet-5-5"
+  },
+  "D10-lan-noop-best": {
+    "title": "Best xs setting on unchanged small trees",
+    "summary": "Tests whether xs's best small-file setting beats its default when re-copying small trees that have not changed (no-op copies). Compares both with rsync over the LAN, in both directions.",
+    "why": "It helps decide whether the default should change, and whether xs is limited by the gigabit link or by the Pi's sending.",
+    "method": "Three arms (xs, xs-best, rsync) run no-op scenarios on four small-file corpora in both directions between neo and freya, warm cache. A no-op copy means the destination already matches. Primary measure is time until durable completion.",
+    "sourceKey": "b94871e4",
+    "model": "claude-sonnet-5-5"
+  },
+  "D2-freya-receive-path": {
+    "title": "Tuning freya's receiving side for small trees",
+    "summary": "Asks whether a different number of receiving workers or larger writes on freya make small trees sent from the Pi land faster.",
+    "why": "Receiver-side limits could hold back small-file transfers, so identifying them would show where the receiving path can improve.",
+    "method": "Five compressed (-az) xs arms are compared against the xs-z-best control on three corpora, fresh copies, warm cache, neo to freya. The recorded settings do not give the worker or write values. Primary measure is durable completion time.",
+    "sourceKey": "5d51e25c",
+    "model": "claude-sonnet-5-5"
+  },
+  "D3-pi-send-small": {
+    "title": "Speeding up small-tree sending from the Pi",
+    "summary": "Tests whether turning compression off, leaving ssh a core, or batching reads lets the Pi send small trees faster.",
+    "why": "The Pi's limited resources may bottleneck sending, so this checks which adjustments, if any, relieve that.",
+    "method": "Five xs arms, one without compression, are compared against the xs-z-best control on three corpora, fresh copies, warm cache, neo to freya. The recorded settings do not specify the knob values. Primary measure is durable completion time.",
+    "sourceKey": "a534252f",
+    "model": "claude-sonnet-5-5"
+  },
+  "D4-pi-receive-small": {
+    "title": "Tuning the Pi's receiving of small trees",
+    "summary": "Asks whether fewer receiving workers or larger writes make small trees sent from freya land on the Pi faster.",
+    "why": "Receiving many small files may strain the Pi, so this shows whether receiver settings affect how quickly data becomes durable.",
+    "method": "Five compressed xs arms are compared against the xs-z-best control on three corpora, fresh copies, warm cache, freya to neo. The recorded settings do not give the worker or write values. Primary measure is durable completion time.",
+    "sourceKey": "0a7c84e8",
+    "model": "claude-sonnet-5-5"
+  },
+  "D5-hdd-recv-jobs": {
+    "title": "Receiver worker count on a hard drive",
+    "summary": "Tests whether using fewer receiving workers makes small and mixed trees land on mars's hard drive faster.",
+    "why": "Hard drives may handle many parallel writes differently than other storage, so worker count could matter for the destination.",
+    "method": "Four xs arms with different receiver settings are compared against xs-best on small-flat, small-deep, and mixed-bimodal corpora, fresh copies, warm cache, Mac to the mars hard drive. Primary measure is durable completion time.",
+    "sourceKey": "2d24a678",
+    "model": "claude-sonnet-5-5"
+  },
+  "D6-mac-best-default": {
+    "title": "Does the small-file setting hurt larger trees?",
+    "summary": "Checks whether xs's best small-file setting is no slower than the default on mixed and large trees, with rsync included for reference.",
+    "why": "A setting that helps small files should not cost performance elsewhere if it is to be considered as a default.",
+    "method": "Three arms (xs, xs-best, rsync) run on four mixed and large corpora, fresh copies, warm cache, Mac to mars. Primary measure is time until durable completion, compared with the default xs control.",
+    "sourceKey": "3ff59064",
+    "model": "claude-sonnet-5-5"
+  },
+  "D6b-mac-best-split": {
+    "title": "Which half of the best setting matters?",
+    "summary": "Asks whether only one component of the best small-file setting slows mixed or large trees, by separating its parts.",
+    "why": "If one part causes any slowdown, the other might be kept without penalty, informing how defaults are chosen.",
+    "method": "Four xs arms (default, recv4, no-atomic, and the combined xs-best) run on mixed and large corpora, fresh copies, warm cache, Mac to mars. Splitting the combination isolates each part. Primary measure is durable completion time.",
+    "sourceKey": "7831f00b",
+    "model": "claude-sonnet-5-5"
+  },
+  "D7-mac-z-2g5": {
+    "title": "Compression on a 2.5GbE link",
+    "summary": "Tests whether compression makes compressible trees reach mars faster over 2.5GbE, including several compression levels.",
+    "why": "Compression trades processing time for less data on the wire, so it may or may not pay off on a faster link.",
+    "method": "Five xs arms (no compression, default compression, and levels 1, 2, 3) are compared on four corpora, fresh copies, warm cache, Mac to mars. Primary measure is time until durable completion.",
+    "sourceKey": "d40c1cde",
+    "model": "claude-sonnet-5-5"
+  },
+  "E1c-cold": {
+    "title": "Cold-cache xs versus rsync archive copies",
+    "summary": "Tests whether xs and rsync, both run with -a, differ by more than 3% in time until data is durable when caches start cold. It covers seven corpora, fresh and no-op scenarios, and both directions.",
+    "why": "Cold caches show how the tools behave when files are not already in memory, which may differ from repeated warm runs.",
+    "method": "Rsync is the control and xs the comparison, run over 10 blocks on a LAN with the sender as client. Cold cache means data is not already cached; no-op means nothing needs copying. The primary metric is time until durable completion.",
+    "sourceKey": "c551a68e",
+    "model": "claude-sonnet-5-5"
+  },
+  "E1f-fresh-to-freya": {
+    "title": "Fresh copies from neo to freya",
+    "summary": "Checks whether xs -a and rsync -a differ by more than 3% in durable completion time for a fresh copy from neo to freya. Seven corpora are compared separately.",
+    "why": "A focused one-direction fresh-copy test isolates initial transfer behavior without the no-op and reverse-direction cases.",
+    "method": "Each corpus is run with rsync as control and xs as comparison over 12 blocks, on a LAN with warm caches (data may already be cached). The primary metric is time until durable completion.",
+    "sourceKey": "2e800810",
+    "model": "claude-sonnet-5-5"
+  },
+  "E1r-holochart": {
+    "title": "Real JavaScript tree: xs versus rsync",
+    "summary": "Screens whether xs -aH behaves on a real JavaScript working tree as it does on small synthetic corpora, compared with rsync -aH. Fresh and no-op scenarios run in both directions.",
+    "why": "Real working trees may reveal behavior that synthetic corpora miss, so this checks whether earlier patterns carry over.",
+    "method": "Rsync is the control and xs the comparison over 6 blocks, with warm caches on a LAN. No-op means nothing needs copying. The primary metric is time until durable completion, with a 3% difference threshold.",
+    "sourceKey": "591984b1",
+    "model": "claude-sonnet-5-5"
+  },
+  "E1r-laikav2-linked": {
+    "title": "Large real tree with linked data",
+    "summary": "Screens whether xs -aH comes within a few percent of rsync -aH on the real 42 GiB tree once linked data is sent once. Fresh copies run in both directions.",
+    "why": "It tests whether handling linked data affects xs on a large realistic tree.",
+    "method": "Rsync -aH is the control and xs -aH the comparison over 4 blocks on a LAN with warm caches. The primary metric is time until durable completion, with a 3% threshold. The supplied settings do not detail the linked-data handling.",
+    "sourceKey": "8f6f5cb0",
+    "model": "claude-sonnet-5-5"
+  },
+  "E1r-laikav2": {
+    "title": "Large mixed tree: xs versus rsync",
+    "summary": "Screens whether xs -aH is within a few percent of rsync -aH on a real 42 GiB mixed tree, as it is on the synthetic mixed corpora. Fresh copies run in both directions.",
+    "why": "It checks whether synthetic mixed-corpus behavior holds on a large real tree.",
+    "method": "Rsync is the control and xs the comparison over 4 blocks, on a LAN with warm caches. The primary metric is time until durable completion, using a 3% threshold.",
+    "sourceKey": "26850ba3",
+    "model": "claude-sonnet-5-5"
+  },
+  "E1r2-holochart": {
+    "title": "Repeat of real JavaScript tree comparison",
+    "summary": "Screens again whether xs -aH differs from rsync -aH on a real JavaScript working tree, as on small synthetic corpora. Fresh and no-op scenarios run in both directions.",
+    "why": "More blocks give a firmer look at whether the real-tree behavior matches the synthetic corpora.",
+    "method": "Rsync is the control and xs the comparison over 8 blocks, with warm caches on a LAN. No-op means nothing needs copying. The primary metric is time until durable completion, with a 3% threshold.",
+    "sourceKey": "121ba900",
+    "model": "claude-sonnet-5-5"
+  },
+  "E1r3-laikav2": {
+    "title": "Confirming linked-data handling on large tree",
+    "summary": "Tests whether xs -aH is within a few percent of rsync -aH on the real 42 GiB tree once linked data is sent once. Fresh copies run in both directions.",
+    "why": "This confirmatory run tests the linked-data hypothesis with more repetitions than the earlier screening.",
+    "method": "Rsync -aH is the control and xs -aH the comparison over 8 blocks on a LAN with warm caches. The primary metric is time until durable completion, with a 3% threshold.",
+    "sourceKey": "fafa845e",
+    "model": "claude-sonnet-5-5"
+  },
+  "E1rc-holochart-cold": {
+    "title": "Cold-cache real JavaScript tree comparison",
+    "summary": "Screens whether xs -aH differs from rsync -aH on a real JavaScript working tree when caches start cold. Fresh and no-op scenarios run in both directions.",
+    "why": "Cold starts may change how the tools compare on realistic files compared with warm runs.",
+    "method": "Rsync is the control and xs the comparison over 4 blocks on a LAN. Cold cache means data is not already cached; no-op means nothing needs copying. The primary metric is time until durable completion.",
+    "sourceKey": "2ee8bb9b",
+    "model": "claude-sonnet-5-5"
+  },
+  "E1v2-baseline": {
+    "title": "Warm-cache baseline: xs versus rsync",
+    "summary": "Tests whether xs -a and rsync -a differ by more than 3% in durable completion time, per corpus, scenario and direction. It covers seven corpora, fresh and no-op scenarios, and both directions.",
+    "why": "It provides the main warm-cache baseline comparison across the synthetic corpora.",
+    "method": "Rsync is the control and xs the comparison over 12 blocks on a LAN with warm caches (data may already be cached). No-op means nothing needs copying. The primary metric is time until durable completion.",
+    "sourceKey": "1fce81b0",
+    "model": "claude-sonnet-5-5"
+  },
+  "E1z-compress": {
+    "title": "Compressed fresh copies: xs versus rsync",
+    "summary": "Tests whether xs -az and rsync -az differ by more than 3% in durable completion time on fresh copies. It uses three corpora in both directions.",
+    "why": "Compression trades processor work for less data sent, so it may change how the tools compare.",
+    "method": "Rsync -az is the control and xs -az the comparison over 10 blocks on a LAN with warm caches. Compression means shrinking data before sending. The primary metric is time until durable completion.",
+    "sourceKey": "abc5fe79",
+    "model": "claude-sonnet-5-5"
+  },
+  "E3a-jobs": {
+    "title": "Choosing the right number of workers",
+    "summary": "This screening plan asks whether the best number of parallel workers depends on the workload. It compares the default xs setting against four explicit worker-count arms on small-file and mixed corpora, in fresh copies and no-ops.",
+    "why": "If the best worker count varies by workload, a single default could waste time on some transfers.",
+    "method": "Each arm runs repeatedly in 10 blocks over a LAN, in both directions, with a warm cache (recently accessed data). A no-op means nothing needs copying. The primary measure is total elapsed time, against the default xs control.",
+    "sourceKey": "6e32bb13",
+    "model": "claude-sonnet-5-5"
+  },
+  "E3b-compress-confirm": {
+    "title": "Confirming compression's effect on transfer time",
+    "summary": "This confirmatory plan tests whether xs with compression (-z) is more than 3% faster than plain xs on compressible data over gigabit, and not more than 3% slower on random data. rsync is included as a reference.",
+    "why": "It would firm up whether compression is worth enabling, based on a pre-stated threshold rather than an exploratory hunch.",
+    "method": "Three arms (xs, xs -z, rsync) run in 12 blocks on fresh copies, both directions, warm cache, across four corpora. Compression means shrinking data before sending. The primary measure is total elapsed time, against the xs control.",
+    "sourceKey": "16327af7",
+    "model": "claude-sonnet-5-5"
+  },
+  "E3b-compress": {
+    "title": "Screening compression options for xs and rsync",
+    "summary": "This screening plan looks at whether compression speeds up xs on compressible corpora without slowing incompressible ones. It also tries a compression-level option and compares rsync with and without compression.",
+    "why": "It narrows which compression settings deserve closer confirmation before anyone relies on them.",
+    "method": "Five arms run in 10 blocks of fresh copies over a LAN, both directions, warm cache, on three corpora. Compression shrinks data before sending. The primary measure is total elapsed time, against plain xs as the control.",
+    "sourceKey": "1b3178eb",
+    "model": "claude-sonnet-5-5"
+  },
+  "E3c-atomic": {
+    "title": "Cost of atomic file writes on small copies",
+    "summary": "This screening plan asks whether turning off atomic writing (--no-atomic) makes fresh small-file copies more than 3% faster, while staying no slower on other corpora.",
+    "why": "If atomic writing carries a measurable cost, users might want to know what the safety feature costs them.",
+    "method": "Plain xs is compared with the --no-atomic arm in 12 blocks of fresh copies, both directions, over a LAN with a warm cache (recently accessed data), across four corpora. The primary measure is total elapsed time.",
+    "sourceKey": "803f9cdd",
+    "model": "claude-sonnet-5-5"
+  },
+  "E3d-metadata": {
+    "title": "Price of preserving extra file metadata",
+    "summary": "This screening plan asks how much extra metadata handling costs xs on small files. It compares xs -a with arms using different flags, and with rsync, to see whether xs stays ahead of rsync.",
+    "why": "It shows whether richer metadata preservation carries a meaningful speed cost.",
+    "method": "Five arms run in 10 blocks over a LAN, both directions, warm cache, on three small-file corpora. Scenarios are fresh copies and no-ops, where nothing needs copying. The primary measure is total elapsed time, against xs -a.",
+    "sourceKey": "cb407f0d",
+    "model": "claude-sonnet-5-5"
+  },
+  "E3f-ciphers": {
+    "title": "Comparing encryption ciphers on a Pi",
+    "summary": "This screening plan asks whether AES-GCM encryption is cheaper than ChaCha20 on the Pi and speeds up byte-heavy copies for both xs and rsync.",
+    "why": "Cipher choice could affect transfer speed on low-powered hardware.",
+    "method": "Five arms for xs and rsync run in 10 blocks of fresh copies over a LAN, both directions, warm cache, on two mixed corpora. The primary measure is total elapsed time, against the xs control. Cipher settings are not recorded in the flags.",
+    "sourceKey": "1cf503c5",
+    "model": "claude-sonnet-5-5"
+  },
+  "E3g-output": {
+    "title": "Does printing file names slow transfers?",
+    "summary": "This screening plan tests whether verbose output (-v), which prints every file name, slows xs by more than 3% on small trees, and whether quiet mode (-q) costs nothing.",
+    "why": "Output volume could quietly add overhead when many small files are copied.",
+    "method": "Plain xs is compared with verbose, quiet, and rsync verbose arms in 10 blocks over a LAN, both directions, warm cache, on two small-file corpora. Scenarios are fresh and no-op, where nothing needs copying. The primary measure is total elapsed time.",
+    "sourceKey": "964121b3",
+    "model": "claude-sonnet-5-5"
+  },
+  "E4a-blocks-z": {
+    "title": "Block sizes when compressing small files",
+    "summary": "This screening plan asks whether larger blocks or larger read tasks, with compression on, send fewer bytes for small compressible files without being slower.",
+    "why": "Block and batching choices might improve compression efficiency for small files.",
+    "method": "Six xs arms, all using -az, run in 10 blocks of fresh copies over a LAN, both directions, warm cache, on two small-file corpora. The arms differ in settings not recorded here. The primary measure is total elapsed time.",
+    "sourceKey": "15ca7e6b",
+    "model": "claude-sonnet-5-5"
+  },
+  "E4a2-blocks": {
+    "title": "Checking block size and small-file cutoff",
+    "summary": "This screening plan tests the hypothesis that the current block size and small-file cutoff are near their best, so no alternative level changes a copy by more than 3%.",
+    "why": "It would show whether these tuning values deserve further work or are already adequate.",
+    "method": "Five xs arms run in 10 blocks of fresh copies over a LAN, both directions, warm cache, on three corpora. The alternative arms' specific settings are not recorded here. The primary measure is total elapsed time, against the xs control.",
+    "sourceKey": "d5e010dc",
+    "model": "claude-sonnet-5-5"
+  },
+  "E4b-queues": {
+    "title": "Testing whether queue sizes limit speed",
+    "summary": "This screening plan asks whether the receive and send queues are bottlenecks at their defaults, by trying a smaller and a larger size for each and checking for changes beyond 3%.",
+    "why": "If queue size matters little, the defaults can be left alone with more confidence.",
+    "method": "Five xs arms run in 10 blocks of fresh copies over a LAN, both directions, warm cache, on two corpora. The primary measure is total elapsed time, against the default xs control.",
+    "sourceKey": "a8bff402",
+    "model": "claude-sonnet-5-5"
+  },
+  "E4b2-soft": {
+    "title": "Do soft backlog limits really matter?",
+    "summary": "This screening plan asks whether changing the soft send and receive backlog limits, to a quarter or four times the default, moves any copy's elapsed time by more than 3%. The control is the plain xs arm.",
+    "why": "If these limits are not critical, they can be left alone and attention can go to settings that matter more.",
+    "method": "Four limit variants are each compared with the control over 10 blocks, on fresh copies and no-ops (reruns where nothing needs transferring), in both directions on a LAN with a warm cache. The primary metric is total elapsed time.",
+    "sourceKey": "5bb80751",
+    "model": "claude-sonnet-5-5"
+  },
+  "E4bd-small-pipeline": {
+    "title": "Tuning small-file pipeline settings",
+    "summary": "This plan tests whether read-task size, the share of scanning workers, or the listing window changes fresh-copy or no-op time by more than 3% on trees of small files.",
+    "why": "Small-file trees stress per-file overhead, so finding which pipeline settings matter could show where time is lost.",
+    "method": "Five variants are compared against the plain xs control over 10 blocks, on two small-file corpora, fresh and no-op scenarios, both directions, LAN, warm cache. The primary metric is total elapsed time.",
+    "sourceKey": "38c0b8cd",
+    "model": "claude-sonnet-5-5"
+  },
+  "E4g-peer-poll-confirm": {
+    "title": "Confirming faster peer-exit polling",
+    "summary": "This confirmatory plan checks whether polling for the peer's exit every 1 ms instead of 25 ms makes no-ops more than 3% faster without slowing any transfer.",
+    "why": "A confirmatory test guards against adopting a shorter polling interval that helps idle runs but quietly hurts real transfers.",
+    "method": "The poll1 arm is compared with the plain xs control over 16 blocks, on three corpora, fresh and no-op scenarios (no-op meaning nothing needs copying), both directions, LAN, warm cache. The primary metric is total elapsed time.",
+    "sourceKey": "fd781dab",
+    "model": "claude-sonnet-5-5"
+  },
+  "E4g-peer-poll": {
+    "title": "Screening shorter peer-exit polling intervals",
+    "summary": "This screening plan asks whether polling for the peer's exit every 5 ms or 1 ms, rather than 25 ms, shortens a no-op by more than 3% on a one-file tree, and measurably on 100,000 files.",
+    "why": "Fixed polling delays could dominate very short no-op runs, so this shows whether the interval is worth changing.",
+    "method": "Two shorter-interval arms are compared with the plain xs control over 40 blocks, using only no-op runs (nothing needs copying) on a one-file and a small-file corpus, both directions, LAN, warm cache. The primary metric is total elapsed time.",
+    "sourceKey": "b0ecd2f6",
+    "model": "claude-sonnet-5-5"
+  },
+  "E8a-size": {
+    "title": "How file size affects xs versus rsync",
+    "summary": "This descriptive plan maps the xs-to-rsync time ratio across a range of file sizes, from 1024 to 16777216, with an interval on each point rather than a pass/fail test.",
+    "why": "A smooth curve shows where xs's relative performance changes with file size, rather than relying on a few hand-picked cases.",
+    "method": "The rsync control and xs are run over 6 blocks on eight size-scaled corpora, with fresh and no-op scenarios, both directions, LAN, warm cache. The primary metric is time until durable completion.",
+    "sourceKey": "ee3c4769",
+    "model": "claude-sonnet-5-5"
+  },
+  "E8a2-size-cold": {
+    "title": "File-size scaling with cold cache",
+    "summary": "This descriptive plan repeats the file-size sweep from 1024 to 16777216 with a cold cache, mapping the xs-to-rsync time ratio as a smooth curve with intervals.",
+    "why": "Cold-cache behavior may differ from warm runs, so this shows whether file-size trends hold when data must first be read from storage.",
+    "method": "The rsync control and xs are run over 4 blocks on eight size-scaled corpora, with fresh and no-op scenarios, both directions, LAN. Cold cache means data is not already in memory. The primary metric is time until durable completion.",
+    "sourceKey": "7ef99e29",
+    "model": "claude-sonnet-5-5"
+  },
+  "E8b-count": {
+    "title": "How file count affects xs versus rsync",
+    "summary": "This descriptive plan maps the xs-to-rsync time ratio as the number of files grows from 1000 to 1000000, with an interval on each point rather than a pass/fail test.",
+    "why": "File count drives per-file overhead, so the curve shows how xs's relative performance changes with the number of files.",
+    "method": "The rsync control and xs are run over 6 blocks on seven count-scaled corpora, with fresh and no-op scenarios (nothing needs copying), both directions, LAN, warm cache. The primary metric is time until durable completion.",
+    "sourceKey": "46516dd1",
+    "model": "claude-sonnet-5-5"
+  },
+  "E8b2-count-cold": {
+    "title": "File-count scaling with cold cache",
+    "summary": "This descriptive plan repeats the file-count sweep from 1000 to 1000000 files with a cold cache, mapping the xs-to-rsync time ratio as a smooth curve with intervals.",
+    "why": "Many-file workloads can depend heavily on storage and metadata access, so cold runs show whether the count trends hold without cached data.",
+    "method": "The rsync control and xs are run over 4 blocks on seven count-scaled corpora, with fresh and no-op scenarios, both directions, LAN. Cold cache means data is not already in memory. The primary metric is time until durable completion.",
+    "sourceKey": "0f92505d",
+    "model": "claude-sonnet-5-5"
+  },
+  "F1a-lan-replicate": {
+    "title": "Replicating xs compression against rsync",
+    "summary": "This plan checks whether xs's best setting with compression (shrinking data before sending) stays ahead of rsync with compression from run to run. It relates to whether the gigabit link or the Pi's sending is the limit.",
+    "why": "Repeating the comparison shows whether any apparent advantage holds up across runs, informing the default and whether compression pays.",
+    "method": "Three arms, xs with compression, xs with compression plus a no-atomic flag, and rsync with compression, are run over 3 blocks on three corpora, fresh copies only, both directions, LAN, warm cache. The primary metric is time until durable completion.",
+    "sourceKey": "6868bc82",
+    "model": "claude-sonnet-5-5"
+  },
+  "F2a-mac-replicate": {
+    "title": "Replicating xs's best setting from the Mac",
+    "summary": "This plan checks whether xs's best setting stays ahead of both rsync and the xs default across repeated runs, pushing from the Mac to mars. It also probes why xs seemed slower than rsync on a warm no-op push.",
+    "why": "If a setting can recover the gap with rsync, it could shape the default for Mac-to-mars pushes.",
+    "method": "Three arms, xs default, xs with a no-atomic flag, and rsync, are run over 4 blocks on three corpora, fresh copies only, Mac to mars, warm cache. The primary metric is time until durable completion.",
+    "sourceKey": "1eeb6f4d",
+    "model": "claude-sonnet-5-5"
+  },
+  "F2b-hdd-replicate": {
+    "title": "Repeat check: xs versus rsync on hard drive",
+    "summary": "Tests whether xs's advantage over rsync on a hard drive holds across repeated runs. It compares plain xs, an xs variant with --no-atomic, and rsync on small-flat and mixed-bimodal data, Mac to the hard-drive host.",
+    "why": "A one-off lead can be noise; repeating the comparison shows whether any difference is consistent enough to trust.",
+    "method": "Each of the three arms runs in 4 blocks on fresh transfers with a warm cache (files recently read, so likely held in memory). The primary measure is durable completion time, the time until the data is durably complete; xs is the control.",
+    "sourceKey": "2474e7d6",
+    "model": "claude-sonnet-5-5"
+  },
+  "F3a-10g-replicate": {
+    "title": "Repeat check: xs versus rsync at 10 Gb/s",
+    "summary": "Tests whether xs's lead over rsync on the 10 Gb/s Mac–freya link repeats across runs. It covers large-text, mixed-bimodal and small-flat data in both directions.",
+    "why": "Repeated runs show whether a difference is stable, and feed the broader question of how close xs can get to 10 Gb/s.",
+    "method": "xs and rsync, each with -a, run in 4 blocks of fresh transfers with a warm cache (recently read files). The primary measure is durable completion time, the time until data is durably complete; xs is the control.",
+    "sourceKey": "f1c9594a",
+    "model": "claude-sonnet-5-5"
+  },
+  "F3b-10g-zfs-replicate": {
+    "title": "Repeat check: xs versus rsync onto ZFS",
+    "summary": "Tests whether xs's lead over rsync when writing to the ZFS pool on freya is consistent across runs. It uses large-four, mixed-bimodal and small-flat data, sent from the Mac.",
+    "why": "Checking repeatability shows whether a ZFS-target difference is reliable, informing how close xs can approach 10 Gb/s.",
+    "method": "xs and rsync, each with -a, run in 4 blocks of fresh transfers with a warm cache (recently read files). The primary measure is durable completion time, the time until data is durably complete; xs is the control.",
+    "sourceKey": "898dff89",
+    "model": "claude-sonnet-5-5"
+  },
+  "F4a-pair-replicate": {
+    "title": "Repeat check: compressed xs versus rsync",
+    "summary": "Tests whether xs with compression (shrinking data before sending) stays ahead of rsync -az across runs on the neo–mars 1 Gb link. It covers small-flat, real-congress and mixed-bimodal data in both directions.",
+    "why": "It helps show what limits small-file copies between these two machines and whether a setting is consistently better.",
+    "method": "Three arms (xs -az, the same with --no-atomic, and rsync -az) run in 3 blocks of fresh transfers with a warm cache. The primary measure is durable completion time, the time until data is durably complete; xs-z is the control.",
+    "sourceKey": "485a7fb0",
+    "model": "claude-sonnet-5-5"
+  },
+  "G0-10g-baseline": {
+    "title": "Baseline link use on 10GbE",
+    "summary": "Tests whether xs uses at least 80% of the 10GbE link for large files in both directions, and more than rsync on every tree. It covers large-text, mixed-bimodal, small-flat and real-congress data.",
+    "why": "A baseline fixes where xs stands against the link's capacity before any tuning is attempted.",
+    "method": "Plain xs, xs with --no-atomic, and rsync run in 8 blocks of fresh transfers with a warm cache (recently read files). The primary measure is durable completion time, the time until data is durably complete; xs is the control.",
+    "sourceKey": "8b4cc1ba",
+    "model": "claude-sonnet-5-5"
+  },
+  "G0b-10g-large-mac": {
+    "title": "Large trees from Mac at 10 Gb/s",
+    "summary": "Tests whether xs sends large trees from the Mac to freya at close to 10 Gb/s. It compares plain xs, an xs variant with --no-atomic, rsync, and xs with level-1 compression across large-four, large-mixed and large-half.",
+    "why": "It shows how near large transfers get to the link's limit and whether compression or a variant helps.",
+    "method": "Four arms run in 8 blocks of fresh Mac-to-freya transfers with a warm cache (recently read files). The primary measure is durable completion time, the time until data is durably complete; xs is the control.",
+    "sourceKey": "2621bf9d",
+    "model": "claude-sonnet-5-5"
+  },
+  "G1-10g-large-tune": {
+    "title": "Tuning xs for large files",
+    "summary": "Tests whether a larger stream count, block size, queue setting or worker count brings large files closer to 10 Gb/s. Five tuned xs arms plus a baseline run on large-text and mixed-bimodal data in both directions.",
+    "why": "It identifies which adjustments, if any, help close the gap to the link's capacity.",
+    "method": "Six xs arms run in 8 blocks of fresh transfers with a warm cache (recently read files). The primary measure is durable completion time, the time until data is durably complete; xs is the control. The recorded settings do not list the tuning values.",
+    "sourceKey": "e4faedb6",
+    "model": "claude-sonnet-5-5"
+  },
+  "G2-10g-zfs": {
+    "title": "Large files onto the raidz2 pool",
+    "summary": "Tests whether xs writes large files to freya's raidz2 ZFS pool at close to 10 Gb/s. It compares plain xs, an xs variant with --no-atomic, rsync, and a write1m arm across five data sets.",
+    "why": "Storage behavior can limit transfers below link speed, so this shows how the pool target affects results.",
+    "method": "Four arms run in 8 blocks of fresh Mac-to-pool transfers with a warm cache (recently read files). The primary measure is durable completion time, the time until data is durably complete; xs is the control.",
+    "sourceKey": "6baf4323",
+    "model": "claude-sonnet-5-5"
+  },
+  "G2b-10g-zfs-tune": {
+    "title": "Tuning receiver settings for ZFS writes",
+    "summary": "Tests whether a different receiving worker count or write size lands large files on the ZFS pool faster. Arms vary receiver workers, write size and coalescing against a baseline xs.",
+    "why": "It shows whether receiver-side changes help the pool-writing step, relevant to approaching 10 Gb/s.",
+    "method": "Six xs arms run in 8 blocks of fresh Mac-to-pool transfers on large-four, large-mixed and mixed-bimodal data, with a warm cache. The primary measure is time until durable completion; xs is the control. Tuning values are not recorded.",
+    "sourceKey": "dd1140ea",
+    "model": "claude-sonnet-5-5"
+  },
+  "G3-10g-small-push": {
+    "title": "Helping small files use more bandwidth",
+    "summary": "Tests whether batching, scanning or framing settings let small and mixed trees use more of the 10GbE link. Variants are compared on small-flat, small-deep, real-congress and mixed-bimodal data in both directions.",
+    "why": "Many small files often use a link poorly, so this looks for changes that might narrow that gap.",
+    "method": "Six arms, all built on --no-atomic, run in 8 blocks of fresh transfers with a warm cache (recently read files); one adds level-1 compression. The primary measure is time until durable completion; xs-best is the control.",
+    "sourceKey": "bfe13534",
+    "model": "claude-sonnet-5-5"
+  },
+  "G4-10g-compress-freya": {
+    "title": "Does compression help on a 10 Gb/s link?",
+    "summary": "Tests whether turning on compression lets xs finish durably sooner than sending uncompressed data when freya sends to the Mac over the mac-freya 10g link. Several compression settings are compared with a plain archive-mode control.",
+    "why": "It helps show whether compression speeds up or slows a fast link, and what might bring xs closer to 10 Gb/s.",
+    "method": "Five xs arms run on three corpora, with warm cache (recently accessed data), fresh copies and 8 blocks each. durable completion time, the time until the copy is durably complete, is compared against the uncompressed xs control.",
+    "sourceKey": "822836a7",
+    "model": "claude-sonnet-5-5"
+  },
+  "H0-pair-baseline": {
+    "title": "xs versus rsync for small files",
+    "summary": "Compares xs with compression, xs with a variant that adds --no-atomic, and rsync with compression for copies between neo and mars in both directions. The question is whether the xs variant is faster across five file trees.",
+    "why": "It establishes a baseline for what limits small-file copies between the two machines and which settings might become defaults.",
+    "method": "Three arms run fresh copies with warm cache (recently accessed data) over neo-mars-1g, 8 blocks each. durable completion time, the time until the copy is durably complete, is compared against the xs-z control.",
+    "sourceKey": "204d8c72",
+    "model": "claude-sonnet-5-5"
+  },
+  "H1-hdd-write": {
+    "title": "Writing small trees to a hard drive",
+    "summary": "Asks whether xs in archive mode writes small and mixed file trees to the mars hard drive faster than rsync in archive mode. It covers fresh copies and no-op reruns, where the destination already matches the source so little should need sending.",
+    "why": "Hard drives handle many small writes differently from fast storage, so this checks whether xs holds up there.",
+    "method": "xs and rsync run on six corpora, both fresh and no-op, from the Mac to the mars hard drive with warm cache (recently accessed data). time until durable completion, is compared against rsync.",
+    "sourceKey": "40d84480",
+    "model": "claude-sonnet-5-5"
+  },
+  "H1a-pair-ceiling-neo": {
+    "title": "Pi file-creation limit versus xs delivery",
+    "summary": "Checks whether the Pi can create small files locally much faster than xs delivers them from mars. Local pipe arms provide a reference for how fast files can be created without the network transfer.",
+    "why": "A large gap would suggest xs, not the Pi's file creation, is the bottleneck for small-file copies.",
+    "method": "xs-z-best is compared with two local pipe arms, local-x1 and local-x4, on three corpora from mars to neo with warm cache (recently accessed data). The measure is time until durable completion.",
+    "sourceKey": "33b8db21",
+    "model": "claude-sonnet-5-5"
+  },
+  "H1b-pair-ceiling-mars": {
+    "title": "mars file-creation limit versus xs delivery",
+    "summary": "Checks whether mars can create small files locally much faster than xs delivers them from the Pi. Local pipe arms provide a reference point without the network transfer.",
+    "why": "A large gap would suggest xs, rather than file creation on mars, limits small-file copies in this direction.",
+    "method": "xs-z-best is compared with local-x1 and local-x4 pipe arms on three corpora from neo to mars with warm cache (recently accessed data). The measure is time until durable completion.",
+    "sourceKey": "c7ec9b45",
+    "model": "claude-sonnet-5-5"
+  },
+  "H2-hdd-read": {
+    "title": "Reading small trees from a cold drive",
+    "summary": "Asks whether xs in archive mode reads small and mixed file trees from the mars hard drive faster than rsync in archive mode when the cache is cold. It covers fresh copies and no-op reruns.",
+    "why": "Reading from a drive with nothing cached exposes storage delays that warm-cache tests can hide.",
+    "method": "xs and rsync run on six corpora, fresh and no-op, from the mars hard drive to the Mac with cold cache (data not already in memory), 6 blocks each. durable completion time is compared against rsync.",
+    "sourceKey": "17811748",
+    "model": "claude-sonnet-5-5"
+  },
+  "H3-hdd-write-tune": {
+    "title": "Tuning xs writes to a hard drive",
+    "summary": "Explores whether fewer receiving workers or --no-atomic make small and mixed copies onto the mars hard drive faster. Several variants are compared with plain xs archive mode.",
+    "why": "Finding which receiver settings help on a hard drive could guide defaults for that kind of storage.",
+    "method": "Six xs arms run fresh copies on three corpora from the Mac to the mars hard drive with warm cache (recently accessed data). time until durable completion, is compared against the xs control.",
+    "sourceKey": "f7c7c466",
+    "model": "claude-sonnet-5-5"
+  },
+  "H3-pair-mars-send": {
+    "title": "Tuning mars sending to the Pi",
+    "summary": "Tests whether a sending-side setting on mars delivers small trees to the Pi faster. Named variants are compared with the xs-z-best control, along with xs-best.",
+    "why": "It helps identify which sender settings might matter for small-file copies between the Pi and the desktop.",
+    "method": "Five xs arms run fresh copies on three corpora from mars to neo with warm cache (recently accessed data). The comparison uses time until durable completion, against xs-z-best.",
+    "sourceKey": "729ccc81",
+    "model": "claude-sonnet-5-5"
+  },
+  "H4-hdd-write-tune2": {
+    "title": "Refining hard drive write settings",
+    "summary": "Follows up on earlier tuning by testing whether --no-atomic combined with different receiving worker counts writes small and mixed trees to the mars hard drive fastest. Plain xs archive mode is the control.",
+    "why": "It narrows down which receiver configuration might suit hard drive destinations.",
+    "method": "Six xs arms run fresh copies on three corpora from the Mac to the mars hard drive with warm cache (recently accessed data). time until durable completion, is compared against plain xs.",
+    "sourceKey": "279efe7c",
+    "model": "claude-sonnet-5-5"
+  },
+  "H4-pair-pi-receive": {
+    "title": "Tuning Pi receiving of small trees",
+    "summary": "Tests whether fewer receiving workers, larger write grouping, or dropping compression lets small trees land on the Pi faster from mars. Variants are compared with the xs-z-best control.",
+    "why": "It probes what limits small-file copies on the Pi's receiving side and which settings might become defaults.",
+    "method": "Five xs arms run fresh copies on three corpora from mars to neo with warm cache (recently accessed data). time until durable completion, is compared against xs-z-best.",
+    "sourceKey": "41d576b9",
+    "model": "claude-sonnet-5-5"
+  },
+  "H5-hdd-read-tune": {
+    "title": "Tuning reads from a cold hard drive",
+    "summary": "Plans to test whether fewer sending workers or larger read tasks speed up reading small file trees from a cold hard drive. Six arms, including an rsync comparison, are compared on durable completion time.",
+    "why": "If read behavior limits small-tree transfers from spinning disks, adjusting it could matter; this plan only sets up that comparison.",
+    "method": "Each arm copies three small-tree corpora from the hard drive to the Mac with a cold cache, meaning data is not already in memory. Arms are compared with the xs control on time until durable completion.",
+    "sourceKey": "4ba5b3bb",
+    "model": "claude-sonnet-5-5"
+  },
+  "H5-pair-pi-send": {
+    "title": "What slows small-file sends from the Pi",
+    "summary": "Plans to test whether turning compression off or down, leaving ssh a core, or batching reads makes small-tree sends from the Pi faster. The comparison uses time until durable completion.",
+    "why": "It aims to identify what limits small-file copies on this pair of machines and which settings might suit as defaults.",
+    "method": "Five xs arms copy three corpora from neo to mars on a warm cache, meaning data is likely already in memory. Each arm is compared with the compressed xs-z-best control on durable completion time.",
+    "sourceKey": "00b079c5",
+    "model": "claude-sonnet-5-5"
+  },
+  "H6-pair-best-default": {
+    "title": "Checking the small-file setting on larger trees",
+    "summary": "Plans to test whether xs's best small-file setting is no slower than its default on mixed and large trees. rsync is included as a third arm, and both directions are tested.",
+    "why": "A setting tuned for small files is only a reasonable default if it does not hurt other workloads.",
+    "method": "Three arms copy three corpora between neo and mars in both directions on a warm cache, meaning data is likely already in memory. Each is compared with the default xs control on time until durable completion.",
+    "sourceKey": "ea70a43e",
+    "model": "claude-sonnet-5-5"
+  },
+  "IB1-incremental-map-2g5": {
+    "title": "Incremental backup bottlenecks on USB 2.5 GbE",
+    "summary": "Plans to ask what limits incremental backups, meaning copies that only update changed files, on the USB 2.5 GbE link: scanning, reusing old data, or transferring changes. Changed-file fractions are 0.1%, 1%, and 10%.",
+    "why": "Knowing which stage dominates at each change level would show where incremental backup effort is best spent.",
+    "method": "Three arms (xs with compression, rsync with compression, and xs with a whole-file option) run on two corpora in both directions with a warm cache. Each is compared with the xs-z control on time until durable completion.",
+    "sourceKey": "05cf5d46",
+    "model": "claude-sonnet-5-5"
+  },
+  "IB1-incremental-map": {
+    "title": "Incremental backup bottlenecks on the LAN",
+    "summary": "Plans to ask what limits incremental backups, meaning copies that only update changed files, on the LAN: scanning, reusing old data, or transferring changes. Changed-file fractions are 0.1%, 1%, and 10%.",
+    "why": "Knowing which stage dominates at each change level would show where incremental backup effort is best spent.",
+    "method": "Three arms (xs with compression, rsync with compression, and xs with a whole-file option) run on two corpora in both directions with a warm cache. Each is compared with the xs-z control on time until durable completion.",
+    "sourceKey": "5668c522",
+    "model": "claude-sonnet-5-5"
+  },
+  "IB2-incremental-scan-2g5": {
+    "title": "Scan tuning for backups on USB 2.5 GbE",
+    "summary": "Plans to test whether fewer sender scan workers or a different listing window speed up no-op and 0.1% update backups on the USB 2.5 GbE link. A no-op is a run where nothing changed.",
+    "why": "If scanning unchanged files dominates, tuning it could reduce backup time for mostly unchanged data.",
+    "method": "Three arms (default, scan1, window4k) run on one corpus in both directions with a warm cache. Each is compared with the xs-z control on time until durable completion.",
+    "sourceKey": "4d1d431b",
+    "model": "claude-sonnet-5-5"
+  },
+  "IB2-incremental-scan": {
+    "title": "Scan tuning for backups on the LAN",
+    "summary": "Plans to test whether fewer sender scan workers or a different listing window speed up no-op and 0.1% update backups on the LAN. A no-op is a run where nothing changed.",
+    "why": "If scanning unchanged files dominates, tuning it could reduce backup time for mostly unchanged data.",
+    "method": "Three arms (default, scan1, window4k) run on one corpus in both directions with a warm cache. Each is compared with the xs-z control on time until durable completion.",
+    "sourceKey": "51cd852b",
+    "model": "claude-sonnet-5-5"
+  },
+  "IB3-incremental-compression-2g5": {
+    "title": "Does compression slow small updates on 2.5 GbE",
+    "summary": "Plans to test whether compression costs time on a 0.1% update over the USB 2.5 GbE link, after scan tuning is assumed not to have helped.",
+    "why": "It helps show whether compression overhead explains remaining time in small incremental backups.",
+    "method": "Two xs arms, one with compression and one without, run on one corpus in both directions with a warm cache. They are compared on time until durable completion, with compressed xs-z as control.",
+    "sourceKey": "a58cab40",
+    "model": "claude-sonnet-5-5"
+  },
+  "IB3-incremental-compression": {
+    "title": "Does compression slow small updates on the LAN",
+    "summary": "Plans to test whether compression costs time on a 0.1% update over the LAN, after scan tuning is assumed not to have helped.",
+    "why": "It helps show whether compression overhead explains remaining time in small incremental backups.",
+    "method": "Two xs arms, one with compression and one without, run on one corpus in both directions with a warm cache. They are compared on time until durable completion, with compressed xs-z as control.",
+    "sourceKey": "598df0f8",
+    "model": "claude-sonnet-5-5"
+  },
+  "K1-congress-ceiling": {
+    "title": "Is the receiver disk the small-file limit",
+    "summary": "Plans to test whether receivers can create small files locally much faster than xs delivers them over gigabit, which would point to a bottleneck before the disk.",
+    "why": "It separates receiver disk limits from earlier stages, clarifying where small-file copy time actually goes.",
+    "method": "Two xs arms are compared with three local pipe arms at different settings, across three corpora and both directions. The local arms show local file creation without the network; all are compared on time until durable completion.",
+    "sourceKey": "9ccd623e",
+    "model": "claude-sonnet-5-5"
+  },
+  "K2a-tmpfs-freya": {
+    "title": "Does RAM help small copies on freya?",
+    "summary": "This plan tests whether xs writes small file trees into freya's RAM faster than onto its NVMe drive. It compares four xs variants across three small-file corpora, with warm caches and fresh copies.",
+    "why": "If RAM gives no speedup, the receiving disk is not the bottleneck and tuning effort belongs elsewhere.",
+    "method": "Each xs variant copies fresh trees from neo to freya's RAM, with durable completion time (time until the data is durably complete) as the main measure. The plan uses 6 blocks and takes xs-z as control; the NVMe comparison is not in the supplied arms.",
+    "sourceKey": "496bae07",
+    "model": "claude-sonnet-5-5"
+  },
+  "K2b-tmpfs-neo": {
+    "title": "Is the Pi's filesystem the bottleneck?",
+    "summary": "This plan tests whether xs copies small file trees into the Pi's RAM much faster than onto its NVMe drive. It covers three small-file corpora, sending from freya with warm caches.",
+    "why": "A big gain from RAM would point to the Pi's filesystem as the limit on small-file copying.",
+    "method": "Four xs variants copy fresh trees from freya to the Pi's RAM, measured by time until durable completion. Xs-z is the control, with 6 blocks. The NVMe comparison is not in the supplied arms.",
+    "sourceKey": "1b46d533",
+    "model": "claude-sonnet-5-5"
+  },
+  "K3-congress-cold": {
+    "title": "Cold-cache xs versus rsync on congress",
+    "summary": "This plan compares three xs variants and rsync copying the congress corpus of 216,000 small files when nothing is cached, in both directions between neo and freya.",
+    "why": "Cold caches resemble a first backup, so this shows whether any xs advantage holds when data must be read from storage.",
+    "method": "Cold cache means the files are not already in memory. Each arm runs fresh copies in both directions, measured by time until durable completion, with xs-z as control over 6 blocks.",
+    "sourceKey": "354f40fa",
+    "model": "claude-sonnet-5-5"
+  },
+  "L1-recv-tune": {
+    "title": "Tuning receivers for small fresh copies",
+    "summary": "This plan tests whether fewer receiving workers on freya, or skipping the write-then-rename step (--no-atomic), speed up fresh copies of small files. Six arms span five corpora and both directions.",
+    "why": "Finding a receiver setting that helps small-file copies would show where the current default loses time.",
+    "method": "Arms vary by name and by --no-atomic against a plain xs control; worker counts are not recorded in the supplied settings. Each runs warm, fresh copies over 10 blocks, measured by total elapsed time.",
+    "sourceKey": "475b5fd4",
+    "model": "claude-sonnet-5-5"
+  },
+  "L2-noatomic-confirm": {
+    "title": "Confirming --no-atomic on flat trees",
+    "summary": "This confirmatory plan asks whether --no-atomic, which skips the write-then-rename step, makes fresh copies of flat small-file trees at least 3% faster than plain xs.",
+    "why": "A confirmed gain would justify the option for flat small-file workloads; otherwise the earlier screening hint may be noise.",
+    "method": "Plain xs and xs with --no-atomic run head to head over 16 blocks on three corpora in both directions, with warm caches. The primary measure is total elapsed time, against a 3% threshold.",
+    "sourceKey": "1de5bfae",
+    "model": "claude-sonnet-5-5"
+  },
+  "MA1-mac-noop": {
+    "title": "Warm no-op: xs versus rsync on Mac",
+    "summary": "This plan checks whether xs is slower than rsync when pushing an unchanged tree from the Mac to mars, and whether it is faster pulling. A no-op means nothing needs copying.",
+    "why": "No-op speed matters for frequent re-syncs, where checking for changes dominates the work.",
+    "method": "Both tools run warm no-op syncs of two corpora in both directions, with rsync as control over 8 blocks. Warm-cache tests reuse recently accessed files. The measure is time until durable completion.",
+    "sourceKey": "94d6802a",
+    "model": "claude-sonnet-5-5"
+  },
+  "MA2-mac-noop-knobs": {
+    "title": "Can settings fix xs's no-op push?",
+    "summary": "This plan tests whether skipping directory finalisation or reducing the sender's scanning and batching recovers xs's warm no-op push from the Mac to mars, compared with rsync.",
+    "why": "If a setting closes the gap, it would explain the push deficit seen in the no-op comparison.",
+    "method": "Five xs variants and rsync run warm no-op pushes on two corpora, with xs-best as control. The settings supplied do not show scan or batch values. The measure is time until durable completion over 8 blocks.",
+    "sourceKey": "208efc4c",
+    "model": "claude-sonnet-5-5"
+  },
+  "MA3-psample-bidir": {
+    "title": "Fresh psample transfers between Mac and mars",
+    "summary": "This plan measures how fast the 20 GB psample tree copies between the Mac and mars in each direction, and whether xs beats rsync -aH.",
+    "why": "It gives a practical baseline for moving a large real tree and shows whether xs is worth choosing over rsync.",
+    "method": "Rsync and xs, both with -aH, run fresh warm-cache copies in both directions on the 10GbE link, with rsync as control. The measure is total elapsed time over 4 blocks. The rsync -aHz compression arm is not in the supplied arms.",
+    "sourceKey": "c94094fd",
+    "model": "claude-sonnet-5-5"
+  },
+  "MA4-psample-incremental": {
+    "title": "Re-syncing psample after small changes",
+    "summary": "This plan compares xs and rsync -aH when re-syncing the psample tree, both with nothing changed and after 1% of files change, in each direction between the Mac and mars.",
+    "why": "Incremental re-syncs are routine, so this shows which tool handles repeat updates better on a large real tree.",
+    "method": "Incremental means only changed files are sent. Both tools run warm no-op and 1% update scenarios in both directions, with rsync as control. The measure is total elapsed time over 4 blocks.",
+    "sourceKey": "b973f062",
+    "model": "claude-sonnet-5-5"
+  },
+  "MA5-psample-noop-knobs": {
+    "title": "No-op push settings on psample",
+    "summary": "This plan tests whether skipping directory finalisation or reducing the sender's scanning and batching recovers xs's warm no-op push of the psample tree from the Mac to mars.",
+    "why": "It checks whether the no-op push deficit can be recovered on a large real tree.",
+    "method": "Five xs variants and rsync run warm no-op pushes with -aH, with xs-best as control. The settings do not show the scan or batch values. The measure is total elapsed time over 4 blocks.",
+    "sourceKey": "76a5df0e",
+    "model": "claude-sonnet-5-5"
+  },
+  "MA6-mac-mars-shapes": {
+    "title": "Does tool ranking hold on other trees?",
+    "summary": "Compares rsync and xs, both with -aH, on two real trees: one with many small compressible files and one large compressible file. It checks whether an earlier ranking from the psample tree carries over, in both directions between mac and mars.",
+    "why": "If the earlier ranking depends on the tree's shape, conclusions drawn from one sample tree could mislead.",
+    "method": "Each tool copies each tree fresh (to an empty destination) in both directions over the mac-mars-10g link, with a warm cache (files recently read). The primary measure is total elapsed time, over 4 blocks, with rsync as control.",
+    "sourceKey": "b3dde84e",
+    "model": "claude-sonnet-5-5"
+  },
+  "MN1-psample-bidir": {
+    "title": "xs versus rsync on psample, both directions",
+    "summary": "Tests whether xs copies the pinned psample tree faster than rsync -aH between the Mac and neo over a direct link. Each direction, mac to neo and neo to mac, is evaluated separately.",
+    "why": "Transfer speed may differ by direction, so a single-direction result could hide a weakness in the other.",
+    "method": "Both tools copy the tree fresh (to an empty destination) with a warm cache, in each direction. The primary measure is total elapsed time, over 4 blocks, with rsync as the control.",
+    "sourceKey": "e23f1905",
+    "model": "claude-sonnet-5-5"
+  },
+  "N1-nvme-small-write": {
+    "title": "Durable small-file writes to NVMe",
+    "summary": "Compares xs and rsync, both with -a, writing small and mixed file trees from the Mac to mars. It covers fresh copies and no-op runs, where the destination already matches and nothing should need sending.",
+    "why": "Many small writes stress storage differently from large streams, so tool behavior here may differ from bulk-transfer behavior.",
+    "method": "Each tool runs on six corpora in fresh and no-op scenarios with a warm cache. The primary measure is durable completion time, time until the data is durably complete, over 8 blocks, with rsync as control.",
+    "sourceKey": "759aa3ee",
+    "model": "claude-sonnet-5-5"
+  },
+  "N1b-10g-small-write": {
+    "title": "Small-file NVMe writes at 10 Gb/s",
+    "summary": "Compares xs and rsync, both with -a, writing small and mixed trees from the Mac to mars, framed around a 10 Gb/s setting. Scenarios include fresh copies and no-ops, where the destination already matches.",
+    "why": "A faster network may shift the bottleneck from the wire to per-file handling, which could change how the tools compare.",
+    "method": "Each tool runs on six corpora in fresh and no-op scenarios with a warm cache. The primary measure is time until durable completion, over 8 blocks, with rsync as control.",
+    "sourceKey": "4bb3ada1",
+    "model": "claude-sonnet-5-5"
+  },
+  "N1g-compress-cost": {
+    "title": "Compression cost on incompressible data",
+    "summary": "Asks whether enabling compression in xs slows transfers of a tree that will not compress, compared with plain -a. It also compares a level 1 setting against the adaptive default, on a gigabit link.",
+    "why": "Compression that cannot shrink data may only waste processing time, so its overhead matters when choosing defaults.",
+    "method": "Three xs variants (-a, -az, and -az with level 1) copy a large mixed tree fresh in both directions between neo and freya. The primary measure is durable completion time over 8 blocks, with plain xs as control.",
+    "sourceKey": "8862ac1b",
+    "model": "claude-sonnet-5-5"
+  },
+  "N1g-pi-compress": {
+    "title": "Can cheaper compression beat gigabit?",
+    "summary": "Tests whether cheaper zstd compression settings let the Pi send compressible trees faster than the gigabit wire alone, where adaptive compression is hypothesized to fall short. rsync -az is included as a reference arm.",
+    "why": "A slow processor may bottleneck compression, so the right setting could decide whether compression helps on this link.",
+    "method": "Five arms (adaptive xs -z, levels 1, -1, -5, and rsync -az) copy two compressible trees fresh from neo to freya. The primary measure is durable completion time over 8 blocks, with xs-z as control.",
+    "sourceKey": "98961096",
+    "model": "claude-sonnet-5-5"
+  },
+  "N2-nvme-small-read": {
+    "title": "Cold NVMe small-file reads",
+    "summary": "Compares xs and rsync, both with -a, reading small and mixed trees from mars to the Mac. Cold cache means the files are not already in memory, so reads must come from the drive.",
+    "why": "Reading from the drive rather than memory shows how the tools behave when storage is the limiting factor.",
+    "method": "Each tool runs on six corpora in fresh and no-op scenarios (the latter where the destination already matches) with a cold cache. The primary measure is durable completion time over 6 blocks, with rsync as control.",
+    "sourceKey": "28edc743",
+    "model": "claude-sonnet-5-5"
+  },
+  "N2b-10g-small-read": {
+    "title": "Cold small-file reads at 10 Gb/s",
+    "summary": "Compares xs and rsync, both with -a, reading small and mixed trees from mars to the Mac in a 10 Gb/s setting. Cold cache means files must be read from the drive, not memory.",
+    "why": "With a faster link, per-file and storage costs may dominate, which could change how the tools compare.",
+    "method": "Each tool runs on six corpora in fresh and no-op scenarios (the latter where the destination already matches) with a cold cache. The primary measure is durable completion time over 8 blocks, with rsync as control.",
+    "sourceKey": "0dae92d2",
+    "model": "claude-sonnet-5-5"
+  },
+  "N3-nvme-small-tune": {
+    "title": "Tuning xs for small NVMe writes",
+    "summary": "Tests whether using fewer receiving workers or the --no-atomic option speeds small and mixed copies from the Mac onto mars NVMe storage. Worker counts are named in the arms, but the supplied settings do not record them.",
+    "why": "Finding which receiver settings help small-file writes would show whether defaults leave speed unused.",
+    "method": "Six xs variants, including the baseline, copy three corpora fresh with a warm cache. The primary measure is time until durable completion, over 8 blocks, with plain xs as control.",
+    "sourceKey": "c74e710a",
+    "model": "claude-sonnet-5-5"
+  },
+  "N3b-10g-small-tune": {
+    "title": "Receiver tuning for small files at 10 Gb/s",
+    "summary": "Tests whether fewer receiving workers and the --no-atomic option speed up small and mixed copies from the Mac to mars at 10 Gb/s. Worker counts appear only in arm names, not in the recorded settings.",
+    "why": "The best receiver settings may change with a faster network, so earlier tuning may not carry over.",
+    "method": "Six xs variants, including the baseline, copy five corpora fresh with a warm cache. The primary measure is time until durable completion, over 8 blocks, with plain xs as control.",
+    "sourceKey": "564fd282",
+    "model": "claude-sonnet-5-5"
+  },
+  "N4-mac-receive-tune": {
+    "title": "Tuning receiver settings for small Mac copies",
+    "summary": "This screening plan asks whether a different receiving worker count, or turning off atomic writes (--no-atomic), speeds up small-file copies onto a Mac's APFS disk. It compares several xs arms against rsync.",
+    "why": "Small-file copies can be limited by the receiver, so finding any promising setting would guide later confirmation work.",
+    "method": "Each arm copies three small-file corpora from mars to the Mac with a warm cache, meaning data was recently read. Eight blocks are compared against the xs control on durable completion time, the time until the data is durably complete. The settings for the recv arms are not recorded.",
+    "sourceKey": "3f9ce6fd",
+    "model": "claude-sonnet-5-5"
+  },
+  "N5-small-write-confirm": {
+    "title": "Confirming a receiver setup for small writes",
+    "summary": "This confirmatory plan tests whether four receiving workers combined with --no-atomic write small and mixed trees faster than the default xs setup when sending from the Mac to mars.",
+    "why": "It checks whether a candidate setting deserves to be a default, rather than relying on a screening hint.",
+    "method": "A default xs control and one alternative arm copy four corpora across 16 blocks with a warm cache. Both are compared on time until durable completion, which shows whether the alternative finishes safely sooner.",
+    "sourceKey": "f344ac32",
+    "model": "claude-sonnet-5-5"
+  },
+  "NE1-wire-or-pi": {
+    "title": "Gigabit link use versus Pi sender limits",
+    "summary": "This plan asks how much of the gigabit link xs and rsync use on large and mixed trees in each direction between the Pi and freya, and whether the Pi's sending is the limit.",
+    "why": "Knowing whether the network or the Pi's CPU is the bottleneck shows where tuning can help and informs the default.",
+    "method": "xs and rsync each copy large-text and mixed-bimodal corpora in both directions over the LAN, with a warm cache, over six blocks. Results are compared on time until durable completion, with xs as control.",
+    "sourceKey": "dbd54df7",
+    "model": "claude-sonnet-5-5"
+  },
+  "P0-pipe-smoke": {
+    "title": "Smoke test for the new pipe tool",
+    "summary": "This one-block check asks whether the new pipe tool produces valid, verified samples. It runs four pipe arms on a small-flat corpus from the Mac to mars.",
+    "why": "Later comparisons are only meaningful if the pipe arms run correctly and their output is verified.",
+    "method": "Four pipe arms, with tar as control, each run once over a direct link with a warm cache. The goal is checking validity of durable completion time samples, the time until durable completion, not comparing speed.",
+    "sourceKey": "a068dc9f",
+    "model": "claude-sonnet-5-5"
+  },
+  "P1-pipe-streams": {
+    "title": "Tar pipes versus xs for small files",
+    "summary": "This plan asks whether a plain tar pipe, compressed or split into several parallel streams, copies small files to NVMe storage faster than xs. Compression means shrinking data before sending.",
+    "why": "If a simple pipe beats xs on small files, it would show where xs has room to improve.",
+    "method": "Two xs arms and four pipe arms copy three corpora from the Mac to mars over a 2.5GbE link, with a warm cache, across six blocks. The comparison uses time until durable completion, against the xs-best control.",
+    "sourceKey": "acb506b5",
+    "model": "claude-sonnet-5-5"
+  },
+  "P2-pipe-ceiling": {
+    "title": "Local file creation speed versus copying",
+    "summary": "This plan asks whether mars can create small files locally much faster than any copy delivers them, and whether flushing data to disk as it goes (eager writeback) shortens the final sync.",
+    "why": "A large gap between local creation and network copying would show how much headroom the transfer tools have.",
+    "method": "Local-write pipe arms with different stream counts are compared with tar-x4 and eager variants, including one xs arm, on three corpora over six blocks. The comparison uses time until durable completion.",
+    "sourceKey": "aceafcf8",
+    "model": "claude-sonnet-5-5"
+  },
+  "P2b-receiver-ceiling": {
+    "title": "Receiver speed limit for small files",
+    "summary": "This plan asks how fast mars can create small files by itself and how close xs gets to that rate over 2.5GbE.",
+    "why": "It separates receiver limits from transfer-tool overhead, showing whether xs is near what the destination allows.",
+    "method": "Two xs arms, one with eager writeback (flushing to disk during the copy), are compared with local-only pipe arms using different stream counts. Three corpora run over six blocks, compared on time until durable completion.",
+    "sourceKey": "1c4acf81",
+    "model": "claude-sonnet-5-5"
+  },
+  "P3-pipe-hdd": {
+    "title": "Tar streams and eager flushing on hard drive",
+    "summary": "This plan asks whether tar streams and eager writeback copy small and mixed trees onto mars's hard drive faster than xs's best setting.",
+    "why": "Hard drives handle many small writes differently from NVMe, so the best approach may differ.",
+    "method": "Two xs arms and four pipe arms copy four corpora from the Mac to the hard drive over 2.5GbE, with a warm cache, across six blocks. Arms are compared on time until durable completion.",
+    "sourceKey": "e554d961",
+    "model": "claude-sonnet-5-5"
+  },
+  "P3b-hdd-writeback": {
+    "title": "Eager flushing for xs on hard drive",
+    "summary": "This plan asks whether flushing data while the copy runs (eager writeback) gets small and mixed trees safely onto a hard drive sooner with xs.",
+    "why": "It isolates whether early flushing is worth using for xs when the destination is a hard drive.",
+    "method": "Three xs arms, including an eager variant and default atomic and no-atomic comparisons, copy four corpora to the hard drive over six blocks. The comparison uses time until durable completion.",
+    "sourceKey": "ccab3664",
+    "model": "claude-sonnet-5-5"
+  },
+  "R1-replicate": {
+    "title": "Checking speed ratios hold across days",
+    "summary": "This plan asks whether the relative speeds of xs and rsync seen in an earlier experiment, E1v2, hold from day to day.",
+    "why": "Repeatability shows whether earlier ratios are stable enough to trust.",
+    "method": "rsync and xs are rerun over seven corpora, both directions, in fresh and no-op scenarios, where a no-op means the destination already matches so little should be sent. Four blocks are compared on time until durable completion.",
+    "sourceKey": "6a1fea4f",
+    "model": "claude-sonnet-5-5"
+  },
+  "R2-real-replicate": {
+    "title": "Do real-tree speed ratios repeat daily?",
+    "summary": "This plan repeats a comparison of xs and rsync on two real-world trees to see whether their relative speed stays stable from day to day. It covers fresh copies and no-ops (nothing to change), in both directions.",
+    "why": "Confirming that a ratio repeats guards against reading too much into a single day's comparison.",
+    "method": "Both tools run with the same recorded flags (-aH) across 2 blocks, with rsync as the control. The primary measure is durable completion time, the time until the transfer is durably complete, over a warm-cache LAN setup.",
+    "sourceKey": "2757923d",
+    "model": "claude-sonnet-5-5"
+  },
+  "R3-direct-receive-replicate": {
+    "title": "Repeatability of xs versus rsync into the Mac",
+    "summary": "This plan checks whether the xs-to-rsync speed ratio on small and mixed trees stays consistent across repeated runs when data flows from mars to the Mac over a direct link.",
+    "why": "A ratio that holds across runs is more trustworthy than one seen once.",
+    "method": "xs and rsync, both with -a, copy six corpora in fresh and no-op (nothing changed) scenarios over 4 blocks. rsync is the control, and time until durable completion, is the primary measure on a warm cache.",
+    "sourceKey": "f7a70425",
+    "model": "claude-sonnet-5-5"
+  },
+  "R4-direct-send-replicate": {
+    "title": "Repeatability of xs versus rsync from the Mac",
+    "summary": "This plan checks whether the xs-to-rsync speed ratio on small and mixed trees stays consistent from night to night when the Mac sends to mars over a direct link.",
+    "why": "Repeating the comparison shows whether the ratio is stable or varies between sessions.",
+    "method": "xs and rsync, both with -a, copy six corpora in fresh and no-op (nothing changed) scenarios over 4 blocks. rsync is the control, and time until durable completion, is the primary measure on a warm cache.",
+    "sourceKey": "f434a693",
+    "model": "claude-sonnet-5-5"
+  },
+  "S0-sentinel": {
+    "title": "Sentinel check for drift over time",
+    "summary": "This plan asks whether anything has drifted since the baseline: whether xs and rsync still compare as before, and whether xs run twice matches itself (an A/A check).",
+    "why": "Running the same tool twice reveals measurement noise, so any real change between tools can be judged against it.",
+    "method": "Three arms, xs, a second identical xs labeled again, and rsync, run with -a over 3 blocks on two corpora, fresh and no-op. The primary measure is total elapsed time, with xs as control.",
+    "sourceKey": "736ecbba",
+    "model": "claude-sonnet-5-5"
+  },
+  "S1-direct-sentinel": {
+    "title": "Does xs match itself on the direct cable?",
+    "summary": "This plan asks whether xs gives consistent timings against itself from run to run over the direct Mac–mars cable, with rsync included as a reference.",
+    "why": "If identical runs disagree, differences between tools on this link would be hard to interpret.",
+    "method": "Three arms, xs, a duplicate xs labeled again, and rsync, run with -a over 2 blocks on two corpora in fresh copies. The primary measure is time until durable completion, with xs as control.",
+    "sourceKey": "6d4631e4",
+    "model": "claude-sonnet-5-5"
+  },
+  "S1-mac-mars-small": {
+    "title": "xs versus rsync on small files, Mac and Linux",
+    "summary": "This plan tests whether xs is faster than rsync for small files between a Mac (APFS) and a Linux desktop (ext4), for fresh copies and no-ops (nothing changed), in both directions.",
+    "why": "Small-file workloads stress per-file overhead, so this shows whether xs's approach helps on common everyday transfers.",
+    "method": "xs and rsync, both with -a, run over 12 blocks across four small corpora in both directions on a warm cache. rsync is the control and total elapsed time, is the primary measure.",
+    "sourceKey": "825b8685",
+    "model": "claude-sonnet-5-5"
+  },
+  "S2-mac-deep-workers": {
+    "title": "Receiver worker counts for deep trees on Mac",
+    "summary": "This plan asks whether changing the number of receiving workers in xs speeds up pulling a deep directory tree onto APFS, compared with the default setting, with rsync as a reference.",
+    "why": "Worker count may affect how well xs handles deep trees on this filesystem, so it is worth testing rather than assuming.",
+    "method": "Six arms are compared on one deep corpus, in fresh and no-op (nothing changed) scenarios, over 8 blocks. They are rsync, default xs, and xs variants named for receive and scan worker counts. xs is the control; total elapsed time, is primary.",
+    "sourceKey": "d5725927",
+    "model": "claude-sonnet-5-5"
+  },
+  "T1a-pi-sender": {
+    "title": "Can fewer threads or cipher close the gap?",
+    "summary": "This plan asks whether fewer xs worker threads, or a cheaper SSH cipher (the encryption method for the connection), narrow the gap to rsync when neo sends a mixed tree.",
+    "why": "It separates whether any gap comes from xs's threading or from encryption cost.",
+    "method": "Six arms, default xs, two xs thread-limited variants, an xs cipher variant, rsync, and an rsync cipher variant, run over 12 blocks on two mixed corpora, fresh. xs is the control; total elapsed time, is primary.",
+    "sourceKey": "a8a71c12",
+    "model": "claude-sonnet-5-5"
+  },
+  "T1b-write-path": {
+    "title": "Testing write-path settings on byte-heavy copies",
+    "summary": "This plan asks whether a larger pipe, larger write chunks, or a single sending worker bring xs level with rsync on byte-bound copies from neo, without hurting transfers from freya.",
+    "why": "It identifies which write-path settings, if any, matter for transfers limited by bytes moved.",
+    "method": "Six arms, default xs, three variants named for pipe or chunk size, a one-sender variant, and rsync, run over 10 blocks on two mixed corpora in both directions, fresh. xs is the control; total elapsed time, is primary.",
+    "sourceKey": "7de3d5fb",
+    "model": "claude-sonnet-5-5"
+  },
+  "T1c-side-jobs": {
+    "title": "Sender versus receiver worker counts",
+    "summary": "This plan asks whether sender and receiver worker counts matter separately: fewer senders for byte-bound copies from neo, and fewer receivers for no-ops (nothing changed) on freya.",
+    "why": "Knowing which side's workers matter lets later tuning target the right one.",
+    "method": "Six xs arms vary sending and receiving worker counts, named by arm, across three corpora in fresh and no-op scenarios and both directions, over 10 blocks. Default xs is the control; total elapsed time, is primary.",
+    "sourceKey": "17016d72",
+    "model": "claude-sonnet-5-5"
+  },
+  "T1e-recv-cap": {
+    "title": "Fewer receiving workers for unchanged-tree syncs",
+    "summary": "Tests whether limiting the receiver to four or eight workers, versus the default xs setup, speeds up no-op runs (where the destination already matches) on a 32-thread host. It also checks that nothing gets slower.",
+    "why": "If fewer workers help or do no harm, a lower receiver cap could be a safer default for real directory trees.",
+    "method": "Three xs arms with the same recorded flags are compared on total elapsed time, using xs as control. Runs cover seven corpora, fresh and no-op scenarios, warm cache, over a LAN, in 12 blocks. Worker counts are not recorded in the flags.",
+    "sourceKey": "2ee4f09f",
+    "model": "claude-sonnet-5-5"
+  },
+  "T1f-send-streams": {
+    "title": "Limiting large-file streams on the sender",
+    "summary": "Screens whether capping the sender at one or two large-file streams lets byte-bound copies from neo match a single sending worker. It also watches small files and no-ops for slowdowns.",
+    "why": "A cap that costs nothing on small files or no-ops could simplify sender defaults without hurting any workload.",
+    "method": "Four xs arms and an rsync arm are compared on total elapsed time, with xs as control. Three corpora, fresh and no-op scenarios, both directions, warm cache, LAN, 10 blocks. Arm settings beyond -a are not recorded.",
+    "sourceKey": "b0969c7a",
+    "model": "claude-sonnet-5-5"
+  },
+  "T1g-send-cores": {
+    "title": "Sending workers on a four-core sender",
+    "summary": "Screens whether three sending workers on a four-core sender keep most of one worker's gain on byte-bound copies, without losing ground on small files or no-ops. It also asks whether the gigabit link or the Pi's sending is the limit.",
+    "why": "The answer shows where the bottleneck sits on this link and informs what the default sender setting should be.",
+    "method": "Four xs arms and rsync are compared on total elapsed time, with xs as control. Four corpora, fresh and no-op scenarios, neo to freya, warm cache, LAN, 10 blocks. Worker settings are not recorded in the flags.",
+    "sourceKey": "c70f42a3",
+    "model": "claude-sonnet-5-5"
+  },
+  "T1h-send-cores-bytes": {
+    "title": "Sender worker count on byte-heavy copies",
+    "summary": "A repeat of the sender-core question focused on fresh copies of the two mixed corpora, with more blocks. It asks whether three workers keep most of one worker's gain on four cores.",
+    "why": "Extra repetitions give a firmer look at byte-bound copies, where sender worker count may matter most.",
+    "method": "Four xs arms and rsync are compared on total elapsed time, with xs as control. Only mixed-bimodal and mixed-threshold, fresh scenario, neo to freya, warm cache, LAN, 20 blocks. Worker settings are not recorded.",
+    "sourceKey": "4fbcb210",
+    "model": "claude-sonnet-5-5"
+  },
+  "T2a-adaptive-level": {
+    "title": "Adaptive compression policy versus the old one",
+    "summary": "Tests whether, with compression on (-z), the new adaptive policy beats the old one when neo sends over gigabit, and is no slower when freya sends.",
+    "why": "It shows whether a smarter compression policy helps one direction without costing the other.",
+    "method": "The old policy is control, compared with the new policy and an old-policy arm using --compress-level=1, on total elapsed time. Three corpora, fresh scenario, both directions, warm cache, LAN, 12 blocks.",
+    "sourceKey": "7fe134ca",
+    "model": "claude-sonnet-5-5"
+  },
+  "T2b-adaptive-level": {
+    "title": "Second run of adaptive compression comparison",
+    "summary": "Repeats the question of whether the new adaptive compression policy (-z) is faster than the old one when neo sends over gigabit, and no slower when freya sends.",
+    "why": "A second run of the same plan shows whether the comparison is repeatable.",
+    "method": "The old policy is control, compared with the new policy and an old-policy arm using --compress-level=1, on total elapsed time. Three corpora, fresh scenario, both directions, warm cache, LAN, 12 blocks.",
+    "sourceKey": "09a3ff62",
+    "model": "claude-sonnet-5-5"
+  },
+  "W0-sentinel": {
+    "title": "Hourly Wi-Fi stability check",
+    "summary": "Checks hour by hour whether two identical xs arms stay within 3% of each other, and whether the xs-to-rsync ratio stays where the baseline put it.",
+    "why": "It reveals whether Wi-Fi conditions drift enough to undermine other comparisons.",
+    "method": "An xs control, an identical repeat named again, and rsync run on total elapsed time. Two corpora, fresh and no-op scenarios, both orion and mars directions, warm cache, Wi-Fi, 3 blocks.",
+    "sourceKey": "beabc943",
+    "model": "claude-sonnet-5-5"
+  },
+  "W0a-noise": {
+    "title": "Measuring Wi-Fi timing noise",
+    "summary": "Tests whether two identical arms on the Wi-Fi pair are never called different, and whether run-to-run variation (sigma_d) is within a factor of three of the wired pair's.",
+    "why": "Knowing the noise level shows whether Wi-Fi results can be trusted at the 3% threshold.",
+    "method": "An xs control, an identical repeat, and rsync are compared on total elapsed time. Four corpora, fresh and no-op scenarios, both directions, warm cache, Wi-Fi, 12 blocks.",
+    "sourceKey": "c404210d",
+    "model": "claude-sonnet-5-5"
+  },
+  "W0b-noise": {
+    "title": "Second Wi-Fi timing noise check",
+    "summary": "Another run of the Wi-Fi noise test: do two identical arms never look different, and is sigma_d within a factor of three of the wired pair's?",
+    "why": "A further noise measurement helps judge whether Wi-Fi comparisons are reliable.",
+    "method": "An xs control, an identical repeat, and rsync are compared on total elapsed time. Four corpora, fresh and no-op scenarios, both directions, warm cache, Wi-Fi, 10 blocks.",
+    "sourceKey": "f055235c",
+    "model": "claude-sonnet-5-5"
+  },
+  "W1-baseline": {
+    "title": "xs versus rsync on Wi-Fi",
+    "summary": "Asks whether xs -a compared with rsync -a on the Wi-Fi pair gives the same ratios as on the wired pair, cell by cell.",
+    "why": "It shows whether the wired-link comparison carries over to Wi-Fi.",
+    "method": "rsync is control and xs the comparison, measured on time until durable completion. Six corpora, fresh and no-op scenarios, both directions, warm cache, Wi-Fi, 12 blocks.",
+    "sourceKey": "24d889ba",
+    "model": "claude-sonnet-5-5"
+  },
+  "X1a-large-one": {
+    "title": "xs versus rsync on one large file",
+    "summary": "Tests whether xs -a copies a single large file at least as fast as rsync -a over a direct link of about 3 Gb/s, and whether ChaCha20 encryption is slower than AES-GCM for both tools.",
+    "why": "It sets a baseline for the simplest large-transfer case, in both directions, before more complex corpora and tuning are examined.",
+    "method": "Four arms (rsync, rsync-chacha, xs, xs-chacha) copy the large-one corpus fresh in both directions with a warm cache, over 8 blocks. time until durable completion, is compared against rsync as control.",
+    "sourceKey": "c09bc62c",
+    "model": "claude-sonnet-5-5"
+  },
+  "X1b-large-many": {
+    "title": "Multi-file large transfers, Mars to Mac",
+    "summary": "Checks whether xs -a keeps pace with rsync -a on corpora of several large files, copied from mars to mac over a roughly 3 Gb/s direct link, and whether ChaCha20 slows either tool versus AES-GCM.",
+    "why": "Real transfers often involve several files, so the single-file comparison may not carry over.",
+    "method": "The same four arms copy the large-four and large-mixed corpora fresh in the mars>mac direction with a warm cache, over 8 blocks. time until durable completion, is compared against rsync as control.",
+    "sourceKey": "f4b3e8c7",
+    "model": "claude-sonnet-5-5"
+  },
+  "X1c-large-one-to-mac": {
+    "title": "One large file, Mars to Mac",
+    "summary": "Isolates the mars>mac direction for a single large file, asking whether xs -a matches rsync -a on a roughly 3 Gb/s direct link and whether ChaCha20 slows both tools versus AES-GCM.",
+    "why": "Separating one direction shows whether any difference between tools depends on which machine sends.",
+    "method": "Four arms (rsync, rsync-chacha, xs, xs-chacha) copy the large-one corpus fresh, mars to mac, with a warm cache, over 8 blocks. time until durable completion, is compared against rsync as control.",
+    "sourceKey": "142d37a2",
+    "model": "claude-sonnet-5-5"
+  },
+  "X1d-large-many-to-mars": {
+    "title": "Multi-file large transfers, Mac to Mars",
+    "summary": "Examines whether xs -a is at least as fast as rsync -a when copying several large files from mac to mars over a roughly 3 Gb/s direct link, and whether ChaCha20 slows either tool versus AES-GCM.",
+    "why": "It completes the multi-file picture for the opposite direction, showing whether the comparison depends on transfer direction.",
+    "method": "The four arms copy the large-four and large-mixed corpora fresh in the mac>mars direction with a warm cache, over 8 blocks. time until durable completion, is compared against rsync as control.",
+    "sourceKey": "52650803",
+    "model": "claude-sonnet-5-5"
+  },
+  "X1r-large-replicate": {
+    "title": "Repeatability of the xs-to-rsync ratio",
+    "summary": "Asks whether the ratio of xs time to rsync time on one large file stays consistent from run to run, rather than being a one-off outcome.",
+    "why": "A ratio that shifts between runs would make any single comparison unreliable.",
+    "method": "rsync -a and xs -a each copy the large-one corpus fresh in both directions with a warm cache, over 6 blocks. time until durable completion, is compared against rsync as control across repeated blocks.",
+    "sourceKey": "79745574",
+    "model": "claude-sonnet-5-5"
+  },
+  "X2-large-tune": {
+    "title": "Tuning xs on one large file",
+    "summary": "Explores whether any of five xs settings (j4, j8, block4m, chunk1m, queues) brings xs closer to the link rate on a single large file. The supplied flags do not specify what the last three change.",
+    "why": "Finding a setting that narrows the gap to the link rate would show where xs leaves performance unused.",
+    "method": "Six xs arms, including a plain xs -a control, copy the large-one corpus fresh in both directions with a warm cache, over 8 blocks. Each variant's time until durable completion, is compared with the control.",
+    "sourceKey": "82756b36",
+    "model": "claude-sonnet-5-5"
+  },
+  "X3-large-tune-many": {
+    "title": "Tuning xs on several files, Mars to Mac",
+    "summary": "Tests whether the xs settings explored for one large file also help, or matter less, when copying several large files from mars to mac.",
+    "why": "A setting that helps one file may not help a multi-file transfer, so this checks whether tuning conclusions generalize.",
+    "method": "Six xs arms, including a plain xs -a control, copy the large-four and large-mixed corpora fresh, mars to mac, with a warm cache, over 6 blocks. Each variant's time until durable completion, is compared with the control.",
+    "sourceKey": "da05f7e2",
+    "model": "claude-sonnet-5-5"
+  },
+  "X3b-large-tune-many-to-mars": {
+    "title": "Tuning xs on several files, Mac to Mars",
+    "summary": "Tests whether the xs settings explored for one large file also help, or matter less, when copying several large files from mac to mars.",
+    "why": "It shows whether tuning effects on multi-file transfers hold in the opposite direction.",
+    "method": "Six xs arms, including a plain xs -a control, copy the large-four and large-mixed corpora fresh, mac to mars, with a warm cache, over 6 blocks. Each variant's time until durable completion, is compared with the control.",
+    "sourceKey": "054218b8",
+    "model": "claude-sonnet-5-5"
+  },
+  "X4-cipher-rsync": {
+    "title": "Encryption and rsync variants versus xs",
+    "summary": "Examines whether AES-256 costs either tool much, and whether rsync variants (--inplace, -W) close the gap to xs on a single large file.",
+    "why": "It shows whether rsync's gap to xs comes from encryption choice or from its transfer settings.",
+    "method": "Six arms (rsync, rsync-aes256, rsync-inplace, rsync-W, xs, xs-aes256) copy the large-one corpus fresh in both directions with a warm cache, over 8 blocks. time until durable completion, is compared against rsync as control.",
+    "sourceKey": "72e9e0dd",
+    "model": "claude-sonnet-5-5"
+  },
+  "X5-10g-baseline": {
+    "title": "Baseline at 10 Gb/s across corpora",
+    "summary": "Asks whether at 10 Gb/s xs copies large files faster than rsync and approaches what a single ssh connection can carry. The supplied arms and settings do not include an ssh measurement.",
+    "why": "A faster link may expose different limits than the 3 Gb/s tests, so this sets a baseline for it.",
+    "method": "rsync -a and xs -a copy the large-one, large-four and large-mixed corpora fresh in both directions with a warm cache, over 8 blocks. time until durable completion, is compared against rsync as control.",
+    "sourceKey": "fb1245ec",
+    "model": "claude-sonnet-5-5"
+  },
+  "Z3-1g-compress": {
+    "title": "Does compression speed up gigabit text transfers?",
+    "summary": "This plan tests whether xs with compression, meaning shrinking data before sending it, can deliver text-like data faster than the gigabit link alone would allow, even from the Pi. It compares xs and rsync, each with and without compression.",
+    "why": "It would show whether compression is worth its processor cost on a gigabit link, which level suits it, and whether data that does not compress suffers.",
+    "method": "Six arms (xs plain, three xs compression variants, rsync plain, rsync with compression) transfer a large text corpus fresh, in both directions between neo and freya, with a warm cache (recently accessed data). Each is scored on time until durable completion, over 6 blocks.",
+    "sourceKey": "26992719",
+    "model": "claude-sonnet-5-5"
+  },
+  "Z4-10g-codecs": {
+    "title": "Fast zstd levels and LZ4 at 10 Gb/s",
+    "summary": "This plan asks whether zstd's fast compression settings, or LZ4 (another compression method) used with rsync, beat xs at zstd level 1 on a 10 Gb/s direct link. It covers two corpora and both directions.",
+    "why": "At high link speeds, compression time can become the bottleneck, so the right codec choice determines whether compression helps or hurts.",
+    "method": "Six arms compare xs at level 1 (the control) against three xs fast-level variants and rsync using zstd or LZ4. Runs use large-text and large-half corpora, fresh transfers, warm cache, both directions between mac and mars, scored on durable completion time over 6 blocks.",
+    "sourceKey": "4238e04e",
+    "model": "claude-sonnet-5-5"
+  },
+  "Z5-10g-zstd-levels": {
+    "title": "Comparing zstd levels 1, 2, 3 at 10 Gb/s",
+    "summary": "This plan asks which zstd compression level, 1, 2 or 3, moves compressible text across a 10 Gb/s direct link fastest in each direction. An uncompressed xs arm is included for reference.",
+    "why": "Choosing a compression level trades processor time against data size, and the best balance may differ by direction on a fast link.",
+    "method": "Four xs arms (levels 1, 2, 3 and no compression) transfer a large text corpus fresh with a warm cache, in both directions between mac and mars. Level 1 is the control, and time until durable completion, is compared over 6 blocks.",
+    "sourceKey": "e436a20c",
+    "model": "claude-sonnet-5-5"
+  },
+  "X5b-10g-large-to-mars": {
+    "title": "Large-file copies from Mac to Mars",
+    "summary": "Tests whether xs, starting from an idle Mac, copies large files about as fast as a single ssh connection can carry them. rsync is the control, across three large-file sets on a direct link.",
+    "why": "If xs matches the single-connection limit on large files, that shows whether it adds overhead on the simplest workload.",
+    "method": "Each block runs rsync and xs with -a on the same large-file sets, Mac to Mars, fresh copies, warm cache (recently accessed files). Eight blocks are compared on durable completion time, the time until data is durably complete.",
+    "sourceKey": "bd707346",
+    "model": "claude-sonnet-5-5"
+  },
+  "X6-10g-tune": {
+    "title": "Tuning xs toward the ssh ceiling",
+    "summary": "Asks whether parallel ranges, larger blocks or writes, or deeper queues bring xs closer to what ssh can carry at 10 Gb/s. Plain xs is the control, tested in both directions.",
+    "why": "It shows which tuning ideas are worth keeping for large transfers and which add nothing.",
+    "method": "Six xs arms are compared on large-one and large-mixed corpora in both directions, fresh copies, warm cache. Two arms record -j4 and -j8; the other arms' settings are not recorded. The primary measure is time until durable completion.",
+    "sourceKey": "2960e050",
+    "model": "claude-sonnet-5-5"
+  },
+  "X7-10g-large-cold": {
+    "title": "Large files from a cold NVMe drive",
+    "summary": "Checks whether xs still copies large files about as fast as one ssh connection when the source data is not already cached in memory, reading from a cold NVMe drive.",
+    "why": "Real transfers often start with uncached data, so this tests whether xs holds up when disk reads matter.",
+    "method": "rsync and xs, both with -a, copy large-one and large-mixed corpora from Mars to Mac with a cold cache (data read from disk). Six blocks are compared on time until durable completion.",
+    "sourceKey": "493cddcd",
+    "model": "claude-sonnet-5-5"
+  },
+  "X8a-10g-compress-to-mac": {
+    "title": "Compression trade-offs, Mars to Mac",
+    "summary": "Asks whether xs with compression beats rsync with compression on compressible file trees, and whether it costs little on data that does not compress. Plain xs is the control.",
+    "why": "Compression helps only if its processing cost stays below the transfer savings, so both data types matter.",
+    "method": "Five arms are compared: xs without compression, xs -z at default, level 3 and level 6, and rsync -z. Corpora are mixed-bimodal, small-flat and small-opaque, Mars to Mac, warm cache, measured by time until durable completion.",
+    "sourceKey": "e1b63fee",
+    "model": "claude-sonnet-5-5"
+  },
+  "X8b-10g-compress-to-mars": {
+    "title": "Compression trade-offs, Mac to Mars",
+    "summary": "Asks whether xs with compression beats rsync with compression on compressible file trees, and whether it costs little on data that does not compress. This run covers the Mac to Mars direction.",
+    "why": "Pairing it with the opposite-direction run shows whether compression behavior depends on which way data flows.",
+    "method": "Five arms are compared: xs without compression, xs -z at default, level 3 and level 6, and rsync -z. Corpora are mixed-bimodal, small-flat and small-opaque, Mac to Mars, warm cache, measured by time until durable completion.",
+    "sourceKey": "41fb4197",
+    "model": "claude-sonnet-5-5"
+  },
+  "X9-10g-z-blocks": {
+    "title": "Block size effects on xs compression",
+    "summary": "Tests whether larger blocks narrow the compression-ratio gap to rsync -z without making compressed xs slower. Plain compressed xs is the control.",
+    "why": "Block size may trade compression quality against speed, so this shows whether a larger setting is worth pursuing.",
+    "method": "Six arms vary block settings (4m and 16m in the names) with compression at default and level 3, against rsync -z. Corpora are mixed-bimodal and small-flat, Mars to Mac, warm cache, measured by time until durable completion.",
+    "sourceKey": "1c147cef",
+    "model": "claude-sonnet-5-5"
+  },
+  "Z1-10g-compress": {
+    "title": "Does compression speed up xs transfers?",
+    "summary": "Asks whether xs with compression delivers data faster than xs without it on compressible trees, and faster than rsync with compression, over a 10 Gb/s link.",
+    "why": "It shows whether compression is a net gain on fast links, where the network is less of a bottleneck.",
+    "method": "Six arms compare xs, xs -z at default, level 1 and level 3, rsync, and rsync -z. Corpora are real-congress, large-text and large-half, in both directions, warm cache, measured by time until durable completion.",
+    "sourceKey": "8296d4bc",
+    "model": "claude-sonnet-5-5"
+  },
+  "Z1b-10g-compress": {
+    "title": "Compression on large compressible data",
+    "summary": "Asks whether compression gets compressible data across a 10 GbE link faster, and whether xs with compression is faster than rsync with compression.",
+    "why": "It isolates large compressible data to show whether compression helps when volume is high.",
+    "method": "Six arms compare xs, xs -z at default, level 1 and level 3, rsync, and rsync -z. Corpora are large-text and large-half, in both directions, warm cache, measured by time until durable completion.",
+    "sourceKey": "4d005d0a",
+    "model": "claude-sonnet-5-5"
+  },
+  "Z2-10g-compress-tune": {
+    "title": "Tuning compressed xs transfers",
+    "summary": "Tests whether more workers or larger blocks make compressed xs faster on compressible trees at 10 Gb/s. Compressed xs at default is the control.",
+    "why": "It shows whether compressed transfers are limited by parallelism or block size, guiding which settings to explore further.",
+    "method": "Five compressed xs arms vary worker count (-j16), block settings (4m, 16m in the names) and compression level 1 or 3. Corpora are real-congress and large-text, both directions, warm cache, measured by time until durable completion.",
+    "sourceKey": "e11e7274",
+    "model": "claude-sonnet-5-5"
+  },
+  "Z2b-10g-compress-tune": {
+    "title": "Tuning compression on large text data",
+    "summary": "Tests whether more workers or larger blocks make compressed xs faster on compressible trees at 10 Gb/s. Compressed xs at default is the control.",
+    "why": "It checks whether tuning conclusions hold on large compressible data, informing which settings deserve more study.",
+    "method": "Five compressed xs arms vary worker count (-j16), block settings (4m, 16m in the names) and compression level 1 or 3. Corpora are large-text and large-half, both directions, warm cache, measured by time until durable completion.",
+    "sourceKey": "8a1a3282",
+    "model": "claude-sonnet-5-5"
+  }
+}
