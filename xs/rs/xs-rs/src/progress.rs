@@ -18,6 +18,9 @@ use std::time::{Duration, Instant};
 
 use xs_wire::OutputEvent;
 
+use x_term::text::width;
+use x_term::{ColorChoice, Line, Live, Role, Theme};
+
 use crate::output::{fmt_count, fmt_num, fmt_size, human_base};
 use crate::protocol::{EntryMeta, T_DIR, T_LNK, T_REG};
 
@@ -285,69 +288,12 @@ fn terminal_size() -> (usize, usize) {
     crate::ffi::terminal_size(2).map(|(cols, rows)| (cols as usize, rows as usize)).unwrap_or((80, 24))
 }
 
-/// Columns a character takes: 0 for controls and combining marks, 2 for wide CJK and emoji.
-fn char_width(c: char) -> usize {
-    let code = c as u32;
-    if code < 0x20 || (0x7f..0xa0).contains(&code) || (0x300..0x370).contains(&code) || (0x200b..0x2010).contains(&code) {
-        return 0;
-    }
-    let wide = (0x1100..=0x115f).contains(&code)
-        || (0x2e80..=0xa4cf).contains(&code)
-        || (0xac00..=0xd7a3).contains(&code)
-        || (0xf900..=0xfaff).contains(&code)
-        || (0xfe30..=0xfe4f).contains(&code)
-        || (0xff00..=0xff60).contains(&code)
-        || (0xffe0..=0xffe6).contains(&code)
-        || (0x1f300..=0x1f64f).contains(&code)
-        || (0x1f900..=0x1f9ff).contains(&code)
-        || (0x20000..=0x3fffd).contains(&code);
-    if wide {
-        2
-    } else {
-        1
-    }
-}
-
-fn width(text: &str) -> usize {
-    text.chars().map(char_width).sum()
-}
-
-fn clip(text: &str, columns: usize) -> String {
-    let mut used = 0;
-    let mut out = String::new();
-    for c in text.chars() {
-        let w = char_width(c);
-        if used + w > columns {
-            break;
-        }
-        used += w;
-        out.push(c);
-    }
-    out
-}
-
 /// The tail of a path that fits `w` columns, padded to `w`.
 fn fit_left(text: &str, w: usize, unicode: bool) -> String {
     if w == 0 {
         return String::new();
     }
-    let have = width(text);
-    if have <= w {
-        return format!("{text}{}", " ".repeat(w - have));
-    }
-    let mut used = 1;
-    let mut tail: Vec<char> = Vec::new();
-    for c in text.chars().rev() {
-        let cw = char_width(c);
-        if used + cw > w {
-            break;
-        }
-        used += cw;
-        tail.push(c);
-    }
-    tail.reverse();
-    let tail: String = tail.into_iter().collect();
-    format!("{}{tail}{}", if unicode { "…" } else { "~" }, " ".repeat(w - used))
+    x_term::text::pad(&x_term::text::fit_left(text, w, if unicode { "…" } else { "~" }), w)
 }
 
 /// A path for a row: valid UTF-8 as it is, controls and other bytes as `\#ooo`.
@@ -366,28 +312,6 @@ fn display_name(name: &[u8], unicode: bool) -> String {
         }
         for byte in chunk.invalid() {
             out.push_str(&format!("\\#{byte:03o}"));
-        }
-    }
-    out
-}
-
-fn bar(frac: f64, w: usize, unicode: bool) -> String {
-    let frac = frac.clamp(0.0, 1.0);
-    let full = (frac * w as f64) as usize;
-    let mut out = String::new();
-    for _ in 0..full {
-        out.push_str(if unicode { "━" } else { "#" });
-    }
-    if full < w {
-        out.push_str(if !unicode {
-            ">"
-        } else if frac * w as f64 - full as f64 >= 0.5 {
-            "╸"
-        } else {
-            "─"
-        });
-        for _ in full + 1..w {
-            out.push_str(if unicode { "─" } else { "-" });
         }
     }
     out
@@ -419,52 +343,14 @@ fn size_pair(done: u64, total: u64) -> String {
 
 // ---------------------------------------------------------------- color
 
-/// The colors a terminal takes: none (`NO_COLOR`, a pipe, `TERM=dumb`), the 16 basic ones,
-/// the 256 of xterm-256color, or 24-bit (`COLORTERM=truecolor`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Palette {
-    None,
-    Basic,
-    Ansi256,
-    TrueColor,
-}
-
-impl Palette {
-    fn detect(tty: bool, term: &str) -> Palette {
-        if !tty || std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty()) {
-            return Palette::None;
-        }
-        let colorterm = std::env::var("COLORTERM").unwrap_or_default().to_ascii_lowercase();
-        if colorterm == "truecolor" || colorterm == "24bit" {
-            Palette::TrueColor
-        } else if term.contains("256") || term.contains("direct") {
-            Palette::Ansi256
-        } else {
-            Palette::Basic
-        }
-    }
-}
-
-/// The colors, after NERV's screens in Evangelion: a hot red bar on a dark crimson track
-/// that turns EVA-01 green when complete, sizes in warning amber, speeds red, times in
-/// Unit-01 purple.
-const NERV_RED: (u8, u8, u8) = (255, 28, 52);
-const EVA_GREEN: (u8, u8, u8) = (140, 255, 46);
-const CRIMSON: (u8, u8, u8) = (72, 10, 24);
-const AMBER: (u8, u8, u8) = (255, 140, 0);
-const ALERT_RED: (u8, u8, u8) = (255, 82, 82);
-const UNIT01_PURPLE: (u8, u8, u8) = (176, 112, 255);
-const BAR_COMPLETE: (u8, u8, u8) = NERV_RED;
-const BAR_FINISHED: (u8, u8, u8) = EVA_GREEN;
-const BAR_BACK: (u8, u8, u8) = CRIMSON;
-
+/// What each piece of the display is. Its colour is the suite's (x-term, plan.md §5.2): a
+/// crimson bar on a grey track that turns green when complete, sizes green, speeds in the
+/// accent, times cyan; `XCAL_COLORS` and `XS_COLORS` change any of them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Ink {
     Plain,
     Dim,
-    Complete,
     Finished,
-    Back,
     Size,
     Speed,
     Eta,
@@ -472,145 +358,34 @@ enum Ink {
     Spinner,
     Ok,
     Failed,
-    /// A step of the pulse that runs along the bar while the total is unknown: 0 is the
-    /// track's color, 1 the bar's.
-    Pulse(f32),
 }
 
-fn rgb_sgr(palette: Palette, (r, g, b): (u8, u8, u8)) -> String {
-    match palette {
-        Palette::TrueColor => format!("38;2;{r};{g};{b}"),
-        _ => format!("38;5;{}", nearest_256(r, g, b)),
-    }
-}
-
-/// The xterm-256 color nearest `r g b`: from the 6x6x6 cube or the grey ramp.
-fn nearest_256(r: u8, g: u8, b: u8) -> u8 {
-    const LEVELS: [i32; 6] = [0, 95, 135, 175, 215, 255];
-    let level = |v: u8| (0..6).min_by_key(|&i| (LEVELS[i] - v as i32).abs()).unwrap();
-    let (ri, gi, bi) = (level(r), level(g), level(b));
-    let cube = (LEVELS[ri], LEVELS[gi], LEVELS[bi]);
-    let average = (r as i32 + g as i32 + b as i32) / 3;
-    let grey_index = ((average - 8).max(0) / 10).min(23);
-    let grey = 8 + grey_index * 10;
-    let distance = |(cr, cg, cb): (i32, i32, i32)| {
-        (cr - r as i32).pow(2) + (cg - g as i32).pow(2) + (cb - b as i32).pow(2)
-    };
-    if distance((grey, grey, grey)) < distance(cube) {
-        232 + grey_index as u8
-    } else {
-        16 + 36 * ri as u8 + 6 * gi as u8 + bi as u8
-    }
-}
-
-fn blend(from: (u8, u8, u8), to: (u8, u8, u8), amount: f32) -> (u8, u8, u8) {
-    let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * amount).round() as u8;
-    (mix(from.0, to.0), mix(from.1, to.1), mix(from.2, to.2))
-}
-
-impl Ink {
-    fn sgr(self, palette: Palette) -> Option<String> {
-        if palette == Palette::None {
-            return None;
-        }
-        // Each ink's 24-bit color, and its nearest of the 16 basic ones.
-        let (rgb, basic, bold) = match self {
-            Ink::Plain => return None,
-            Ink::Dim => return Some("2".into()),
-            Ink::Complete | Ink::Percent => (BAR_COMPLETE, "91", false),
-            Ink::Finished => (BAR_FINISHED, "92", false),
-            Ink::Back => (BAR_BACK, "31", false),
-            Ink::Size => (AMBER, "33", false),
-            Ink::Speed => (ALERT_RED, "31", false),
-            Ink::Eta => (UNIT01_PURPLE, "35", false),
-            Ink::Spinner => (NERV_RED, "91", false),
-            Ink::Ok => (EVA_GREEN, "92", true),
-            Ink::Failed => (NERV_RED, "91", true),
-            Ink::Pulse(amount) => (blend(BAR_BACK, BAR_COMPLETE, amount), if amount >= 0.5 { "91" } else { "31" }, false),
-        };
-        let color = if palette == Palette::Basic { basic.to_string() } else { rgb_sgr(palette, rgb) };
-        Some(if bold { format!("1;{color}") } else { color })
-    }
-}
-
-/// A line of the display as colored runs, measured and clipped by its text alone.
-#[derive(Default)]
-struct Line(Vec<(Ink, String)>);
-
-impl Line {
-    fn push(&mut self, ink: Ink, text: impl Into<String>) {
-        let text = text.into();
-        if text.is_empty() {
-            return;
-        }
-        match self.0.last_mut() {
-            Some((last, run)) if *last == ink => run.push_str(&text),
-            _ => self.0.push((ink, text)),
+impl From<Ink> for x_term::Ink {
+    fn from(ink: Ink) -> x_term::Ink {
+        use x_term::Ink as X;
+        match ink {
+            Ink::Plain => X::Plain,
+            Ink::Dim => X::Dim,
+            Ink::Finished => X::Role(Role::Done),
+            Ink::Size => X::Role(Role::Size),
+            Ink::Speed => X::Role(Role::Rate),
+            Ink::Eta => X::Role(Role::Time),
+            Ink::Percent | Ink::Spinner => X::Role(Role::Accent),
+            Ink::Ok => X::Bold(Role::Done),
+            Ink::Failed => X::Bold(Role::Error),
         }
     }
-
-    fn width(&self) -> usize {
-        self.0.iter().map(|(_, text)| width(text)).sum()
-    }
-
-    /// The line in `palette`, cut to `columns`, and the columns it takes.
-    fn render(&self, palette: Palette, columns: usize) -> (String, usize) {
-        let mut out = String::new();
-        let mut used = 0;
-        for (ink, text) in &self.0 {
-            let room = columns - used;
-            let text = if width(text) > room { clip(text, room) } else { text.clone() };
-            if text.is_empty() {
-                break;
-            }
-            used += width(&text);
-            match ink.sgr(palette) {
-                Some(sgr) => out.push_str(&format!("\x1b[{sgr}m{text}\x1b[0m")),
-                None => out.push_str(&text),
-            }
-            if used >= columns {
-                break;
-            }
-        }
-        (out, used)
-    }
 }
 
-/// The bar for `frac` done, `w` columns. In color it is rich's: `━` runs, pink then green
-/// when full, on a grey track, with a half cell (`╸` / `╺`) at the edge. Without color the
-/// track needs other characters to show: `━━╸───`, or `##>--` in ASCII.
-fn push_bar(line: &mut Line, frac: f64, w: usize, unicode: bool, palette: Palette) {
-    if palette == Palette::None || !unicode {
-        line.push(Ink::Plain, bar(frac, w, unicode));
-        return;
-    }
-    let frac = frac.clamp(0.0, 1.0);
-    let halves = (frac * w as f64 * 2.0) as usize;
-    let (full, half) = (halves / 2, halves % 2);
-    let ink = if frac >= 1.0 { Ink::Finished } else { Ink::Complete };
-    line.push(ink, "━".repeat(full));
-    if half == 1 {
-        line.push(ink, "╸");
-    }
-    let mut rest = w.saturating_sub(full + half);
-    if rest > 0 && half == 0 && full > 0 {
-        line.push(Ink::Back, "╺");
-        rest -= 1;
-    }
-    line.push(Ink::Back, "━".repeat(rest));
+/// The bar for `frac` done, `w` columns: x-term's, `━━╸──` (`##>--` in ASCII), crimson then
+/// green when full, on a grey track.
+fn push_bar(line: &mut Line, frac: f64, w: usize, theme: &Theme) {
+    line.bar(theme, frac, w);
 }
 
-/// While the size is unknown, a soft pink pulse runs along the track (rich's pulse: a
-/// cosine fade 20 cells long, moving 15 cells a second).
-fn push_pulse(line: &mut Line, w: usize, now: u64) {
-    const SIZE: usize = 20;
-    let offset = ((now as f64 / 1e9) * 15.0) as usize % SIZE;
-    for i in 0..w {
-        let position = ((i + SIZE - offset) % SIZE) as f32 / SIZE as f32;
-        let amount = 0.5 - (position * std::f32::consts::TAU).cos() / 2.0;
-        // Quantized, so neighbouring cells share a run and the frame stays small.
-        line.push(Ink::Pulse((amount * 8.0).round() / 8.0), "━");
-    }
+/// While the size is unknown, a pulse runs along the track (x-term's).
+fn push_pulse(line: &mut Line, w: usize, now: u64, theme: &Theme) {
+    line.pulse(theme, w, Duration::from_nanos(now));
 }
 
 // ---------------------------------------------------------------- the display
@@ -685,11 +460,11 @@ struct Ui {
     tty: bool,
     live: bool,
     unicode: bool,
-    palette: Palette,
+    theme: Theme,
     pushing: bool,
     compress: bool,
     dry_run: bool,
-    drawn_widths: Vec<usize>,
+    region: Live,
     t_last: u64,
     t_plain: u64,
     last_bytes: u64,
@@ -709,7 +484,6 @@ struct Ui {
 static UI: Mutex<Option<Ui>> = Mutex::new(None);
 static STOP: AtomicBool = AtomicBool::new(false);
 static THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
-static CURSOR_HIDDEN: AtomicBool = AtomicBool::new(false);
 
 fn raw(text: &str) {
     let mut stderr = io::stderr().lock();
@@ -724,21 +498,6 @@ impl Ui {
         } else {
             " | "
         }
-    }
-
-    fn erase(&mut self, out: &mut String) {
-        if self.drawn_widths.is_empty() {
-            return;
-        }
-        let (cols, term_rows) = terminal_size();
-        let rows: usize = self.drawn_widths.iter().map(|&w| w.div_ceil(cols.max(1)).max(1)).sum();
-        let rows = rows.min(term_rows.saturating_sub(1).max(1));
-        out.push('\r');
-        if rows > 1 {
-            out.push_str(&format!("\x1b[{}A", rows - 1));
-        }
-        out.push_str("\x1b[J");
-        self.drawn_widths.clear();
     }
 
     fn progress2_line(&self, t: &Totals, now: u64, complete: bool) {
@@ -849,8 +608,8 @@ impl Ui {
         }
         let (term_cols, term_rows) = terminal_size();
         let columns = if self.tty { term_cols.saturating_sub(1) } else { 99 };
-        let palette = self.palette;
-        let sep = if palette == Palette::None { self.separator() } else { "  " };
+        let theme = self.theme;
+        let sep = if !theme.colored() { self.separator() } else { "  " };
         let mut total = Line::default();
         if STATS.deleting.load(Relaxed) {
             let spin = self.spinner();
@@ -862,8 +621,8 @@ impl Ui {
             total.push(Ink::Plain, " ");
             total.push(Ink::Spinner, spin);
             total.push(Ink::Plain, " ");
-            if palette != Palette::None && self.unicode && columns >= 60 {
-                push_pulse(&mut total, 20, now);
+            if theme.colored() && self.unicode && columns >= 60 {
+                push_pulse(&mut total, 20, now, &theme);
                 total.push(Ink::Plain, "  ");
             }
             total.push(Ink::Plain, format!("scanning  {} files", fmt_num(t.seen)));
@@ -880,7 +639,7 @@ impl Ui {
                 (Ink::Plain, format!("{}/{} files", fmt_num(t.files), fmt_num(t.files_total))),
                 (
                     Ink::Size,
-                    if palette == Palette::None {
+                    if !theme.colored() {
                         format!("{}/{}", fmt_size(t.bytes), fmt_size(t.bytes_total))
                     } else {
                         size_pair(t.bytes, t.bytes_total)
@@ -922,7 +681,7 @@ impl Ui {
             };
             if bar_width > 0 {
                 total.push(Ink::Plain, " ");
-                push_bar(&mut total, t.frac, bar_width, self.unicode, palette);
+                push_bar(&mut total, t.frac, bar_width, &theme);
                 total.push(Ink::Plain, " ");
             }
             for (i, (ink, field)) in fields.iter().enumerate() {
@@ -936,13 +695,12 @@ impl Ui {
         if !self.tty {
             if now.saturating_sub(self.t_plain) >= 1_000_000_000 {
                 self.t_plain = now;
-                raw(&format!("{}\n", total.render(Palette::None, columns).0));
+                raw(&format!("{}\n", total.render(&Theme::plain(self.unicode), columns).0));
             }
             return;
         }
 
-        let mut out = String::from("\x1b[?2026h");
-        self.erase(&mut out);
+        let mut frame: Vec<Line> = Vec::new();
         let mut rows = MAX_ROWS.min(term_rows.saturating_sub(2));
         let snaps: Vec<Snap> = (0..SLOTS).map(sample).collect();
         let mut visible = Vec::new();
@@ -997,8 +755,7 @@ impl Ui {
         }
         for row in self.rows.clone() {
             let Some(index) = row.0 else {
-                out.push('\n');
-                self.drawn_widths.push(0);
+                frame.push(Line::new());
                 continue;
             };
             let snap = &snaps[index];
@@ -1008,11 +765,11 @@ impl Ui {
             let mut tail = Line::default();
             if columns >= 95 {
                 tail.push(Ink::Plain, " ");
-                push_bar(&mut tail, frac, (columns / 6).clamp(16, 30), self.unicode, palette);
+                push_bar(&mut tail, frac, (columns / 6).clamp(16, 30), &theme);
                 tail.push(Ink::Plain, " ");
                 tail.push(Ink::Percent, pct);
                 let size = snap.size.max(0) as u64;
-                let sizes = if palette == Palette::None {
+                let sizes = if !theme.colored() {
                     fmt_size(size)
                 } else {
                     size_pair(snap.done.clamp(0, snap.size.max(0)) as u64, size)
@@ -1039,25 +796,16 @@ impl Ui {
             let mut line = Line::default();
             line.push(Ink::Plain, format!("  {}", fit_left(&display_name(&snap.name, self.unicode), name_width, self.unicode)));
             line.0.extend(tail.0);
-            let (text, used) = line.render(palette, columns);
-            self.drawn_widths.push(used);
-            out.push_str(&text);
-            out.push('\n');
+            frame.push(line);
         }
         if show_small {
             let mut line = Line::default();
             line.push(Ink::Plain, format!("  small files  {}{sep}", fmt_num(small)));
             line.push(Ink::Speed, format!("{} files/s", fmt_count(self.rate_small)));
-            let (text, used) = line.render(palette, columns);
-            self.drawn_widths.push(used);
-            out.push_str(&text);
-            out.push('\n');
+            frame.push(line);
         }
-        let (text, used) = total.render(palette, columns);
-        out.push_str(&text);
-        self.drawn_widths.push(used);
-        out.push_str("\x1b[?2026l");
-        raw(&out);
+        frame.push(total);
+        let _ = self.region.draw(&frame);
     }
 
     fn completion(&self, failed: bool) -> Line {
@@ -1129,16 +877,19 @@ pub fn start(settings: Settings) {
         .unwrap_or_default()
         .to_ascii_lowercase();
     let unicode = !dumb && (locale.contains("utf-8") || locale.contains("utf8"));
+    // The suite's colours, where standard error is a terminal; XS_COLORS changes them.
+    let mut theme = Theme::detect(tty, ColorChoice::Auto, Some("XS_COLORS"));
+    theme.unicode = unicode;
     let ui = Ui {
         mode: settings.mode,
         tty,
         live: tty,
         unicode,
-        palette: Palette::detect(tty, &term),
+        theme,
+        region: Live::stderr(theme),
         pushing: settings.pushing,
         compress: settings.compress,
         dry_run: settings.dry_run,
-        drawn_widths: Vec::new(),
         t_last: 0,
         t_plain: 0,
         last_bytes: 0,
@@ -1156,10 +907,6 @@ pub fn start(settings: Settings) {
     };
     if ui.mode == Mode::Json {
         ui.json_totals(&totals(ui.pushing), now_ns(), None);
-    }
-    if tty {
-        CURSOR_HIDDEN.store(true, Relaxed);
-        raw("\x1b[?25l");
     }
     *UI.lock().unwrap() = Some(ui);
     ON.store(true, Relaxed);
@@ -1196,33 +943,28 @@ pub fn stop(ok: bool, code: i32) {
         return;
     }
     let mut out = String::new();
-    if ui.live {
-        ui.erase(&mut out);
-        out.push_str("\x1b[?25h");
-        CURSOR_HIDDEN.store(false, Relaxed);
-    }
     if ok {
         let columns = if ui.tty { terminal_size().0.saturating_sub(1) } else { usize::MAX };
-        out.push_str(&ui.completion(code != 0).render(ui.palette, columns).0);
+        out.push_str(&ui.completion(code != 0).render(&ui.theme, columns).0);
         out.push('\n');
     }
-    raw(&out);
+    if ui.live {
+        let _ = ui.region.finish(&out);
+    } else {
+        raw(&out);
+    }
 }
 
 /// Put the cursor back if the display hid it: for exits that skip `stop`.
 pub fn restore_cursor() {
-    if CURSOR_HIDDEN.swap(false, Relaxed) {
-        raw("\x1b[?25h\n");
-    }
+    x_term::live::restore_cursor();
 }
 
 /// Print `text` on stdout or stderr above the live region.
 pub fn ui_write(to_stderr: bool, text: &[u8]) {
     let mut guard = UI.lock().unwrap();
-    if let Some(ui) = guard.as_mut().filter(|ui| ui.live && !ui.drawn_widths.is_empty()) {
-        let mut out = String::new();
-        ui.erase(&mut out);
-        raw(&out);
+    if let Some(ui) = guard.as_mut().filter(|ui| ui.live && ui.region.is_drawn()) {
+        let _ = ui.region.clear();
     }
     if to_stderr {
         let mut stderr = io::stderr().lock();
@@ -1373,49 +1115,46 @@ mod tests {
 
     #[test]
     fn bars_paths_and_times_fit_their_columns() {
-        assert_eq!(bar(0.5, 4, false), "##>-");
-        assert_eq!(bar(1.0, 3, true), "━━━");
-        assert_eq!(bar(0.0, 3, true), "───");
         assert_eq!(fit_left("a/b/c.txt", 6, false), "~c.txt");
         assert_eq!(fit_left("ab", 4, true), "ab  ");
         assert_eq!(fmt_eta(65.0), "1:05");
         assert_eq!(fmt_eta(3725.0), "1:02:05");
-        assert_eq!(clip("日本語", 5), "日本");
         assert_eq!(display_name(b"a\tb\xff", true), "a\\#011b\\#377");
         assert_eq!(json_string(b"q\"\n\xfe"), "\"q\\\"\\u000a\\u00fe\"");
     }
 
-    fn runs(line: &Line) -> Vec<(Ink, &str)> {
+    fn runs(line: &Line) -> Vec<(x_term::Ink, &str)> {
         line.0.iter().map(|(ink, text)| (*ink, text.as_str())).collect()
     }
 
     #[test]
-    fn colored_bars_are_red_on_crimson_then_green() {
+    fn colored_bars_are_crimson_on_grey_then_green() {
+        let theme = Theme::new(x_term::Depth::TrueColor, true, x_term::Palette::Dark);
         let mut line = Line::default();
-        push_bar(&mut line, 0.5, 4, true, Palette::TrueColor);
-        assert_eq!(runs(&line), [(Ink::Complete, "━━"), (Ink::Back, "╺━")]);
+        push_bar(&mut line, 0.5, 4, &theme);
+        assert_eq!(runs(&line), [(Role::Bar.into(), "━━"), (Role::Track.into(), "──")]);
         let mut line = Line::default();
-        push_bar(&mut line, 0.375, 4, true, Palette::Ansi256);
-        assert_eq!(runs(&line), [(Ink::Complete, "━╸"), (Ink::Back, "━━")]);
+        push_bar(&mut line, 0.375, 4, &theme);
+        assert_eq!(runs(&line), [(Role::Bar.into(), "━╸"), (Role::Track.into(), "──")]);
         let mut line = Line::default();
-        push_bar(&mut line, 1.0, 3, true, Palette::Basic);
-        assert_eq!(runs(&line), [(Ink::Finished, "━━━")]);
+        push_bar(&mut line, 1.0, 3, &theme);
+        assert_eq!(runs(&line), [(Ink::Finished.into(), "━━━")]);
         // Without color the track must show by its characters.
+        assert_eq!(line.render(&Theme::plain(true), 80).0, "━━━");
         let mut line = Line::default();
-        push_bar(&mut line, 0.5, 4, true, Palette::None);
-        assert_eq!(runs(&line), [(Ink::Plain, "━━──")]);
+        push_bar(&mut line, 0.625, 4, &Theme::plain(false));
+        assert_eq!(line.text(), "##>-");
 
         let mut pulse = Line::default();
-        push_pulse(&mut pulse, 30, 0);
+        push_pulse(&mut pulse, 30, 0, &theme);
         assert_eq!(pulse.width(), 30);
-        assert!(pulse.0.iter().all(|(ink, _)| matches!(ink, Ink::Pulse(_))));
+        assert!(pulse.0.iter().all(|(ink, _)| matches!(ink, x_term::Ink::Blend(..))));
 
-        assert_eq!(Ink::Complete.sgr(Palette::TrueColor).unwrap(), "38;2;255;28;52");
-        assert_eq!(Ink::Complete.sgr(Palette::Ansi256).unwrap(), "38;5;197");
-        assert_eq!(Ink::Back.sgr(Palette::Ansi256).unwrap(), "38;5;52");
-        assert_eq!(Ink::Finished.sgr(Palette::Ansi256).unwrap(), "38;5;118");
-        assert_eq!(Ink::Ok.sgr(Palette::Basic).unwrap(), "1;92");
-        assert_eq!(Ink::Size.sgr(Palette::None), None);
+        let sgr = |ink: Ink, theme: &Theme| x_term::Ink::from(ink).sgr(theme);
+        assert_eq!(x_term::Ink::Role(Role::Bar).sgr(&theme).unwrap(), "38;2;220;20;60");
+        let basic = Theme::new(x_term::Depth::Basic, true, x_term::Palette::Dark);
+        assert_eq!(sgr(Ink::Ok, &basic).unwrap(), "1;92");
+        assert_eq!(sgr(Ink::Size, &Theme::plain(true)), None);
     }
 
     #[test]
@@ -1424,8 +1163,9 @@ mod tests {
         line.push(Ink::Plain, "ab");
         line.push(Ink::Speed, "cdef");
         assert_eq!(line.width(), 6);
-        assert_eq!(line.render(Palette::None, 4), ("abcd".to_string(), 4));
-        assert_eq!(line.render(Palette::Basic, 3), ("ab\x1b[31mc\x1b[0m".to_string(), 3));
+        assert_eq!(line.render(&Theme::plain(true), 4), ("abcd".to_string(), 4));
+        let basic = Theme::new(x_term::Depth::Basic, true, x_term::Palette::Dark);
+        assert_eq!(line.render(&basic, 3), ("ab\x1b[91mc\x1b[0m".to_string(), 3));
         assert_eq!(size_pair(1_500_000, 4_000_000), "1.50/4.00M");
         assert_eq!(size_pair(10, 4_000_000), "10B/4.00M");
     }

@@ -166,7 +166,7 @@ These rules make separate binaries feel like one suite. The full contract is in
 |---|---|
 | **Naming** | `x` + a few letters is a command-line tool (`xs`, `xt`). `xx` + a word is a desktop app (`xxplorer`). `x-` + a word is a shared library. |
 | **Engines are libraries** | Every engine is a headless, tested crate. CLIs and GUIs are thin layers over it. Only desktop apps depend on GPUI. |
-| **One progress contract** | `--progress=auto\|always\|never\|json` everywhere, with one NDJSON event schema. |
+| **One progress contract** | `--progress=auto\|always\|never\|json` everywhere, with one NDJSON event schema. One look from `x-term`: a crimson bar that turns green when done; `XCAL_COLORS=bar=#ff2052,size=214` recolours any part for every tool. |
 | **One exit-code table** | 0 success, 1 partial failure, 2 usage, 3 refused for safety, 20 interrupted. Compatible fronts keep their classic tool's codes. |
 | **One config home** | `~/.config/xcalibur/`, with one `hosts.toml` describing your machines for every multi-machine tool. |
 | **Plain ssh** | Remote features need ssh access only. Peer-to-peer is an option, never a requirement. |
@@ -178,6 +178,7 @@ xcalibur/
 ├── Cargo.toml   one workspace for every Rust crate; one Cargo.lock
 ├── rust-toolchain.toml  Rust 1.100.1
 ├── assets/      suite logo
+├── crates/common/x-term  the suite's terminal look: colours, live rows, NDJSON events, exit codes
 ├── docs/        suite docs (migration.md: what is left in the old repositories)
 ├── plan.md      the suite plan: epics, user stories, milestones
 ├── xs/          xs: C++ engine (legacy), docs, benchmarks
@@ -239,7 +240,7 @@ cd xs && cmake --preset release-static && cmake --build build-release
 | Milestone | What lands |
 |---|---|
 | **X0 — Foundation** (current) | Done: the Rust xs in the tree, one Cargo workspace on Rust 1.100, one CI, one license, `xdo/` → `xdis/` and `xsyncv4/` → `xs/`. Left: xv back in the workspace build (MONO-12) and mkit's serde_json pin (MONO-13). |
-| **X1 — Contract and first new tools** | Shared progress, events, exit codes, hosts and time parsing; **`xt`** and **`xdu`** released. |
+| **X1 — Contract and first new tools** | Shared progress, events, exit codes, hosts and time parsing; **`xt`** and **`xdu`** released. Started: `x-term`, with xc and xs on it. |
 | **X2 — xs grows** | xs as a library; **downloads** and **device images** built into xs. |
 | **X3 — xq** | A reboot-proof job queue, then dispatch to other machines. |
 | **X4 — xsend** | Paired and one-time-code file transfer between machines. |

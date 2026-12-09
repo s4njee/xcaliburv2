@@ -483,7 +483,7 @@ struct Colours(Vec<(String, String)>);
 
 impl Colours {
     fn detect(tty: bool) -> Self {
-        if theme::Theme::detect(tty).depth == theme::Depth::None {
+        if theme::detect(tty).depth == theme::Depth::None {
             return Self::default();
         }
         let vars = std::env::var("LS_COLORS").unwrap_or_default();

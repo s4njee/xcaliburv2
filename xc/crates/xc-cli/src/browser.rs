@@ -566,8 +566,7 @@ pub fn run(path: &Path, dest: PathBuf, mode: Mode) -> Result<()> {
     let entries = index.len() as u64;
     let archive = Archive::new(index);
     display.finish(Some(entries));
-    let accent = crate::theme::Theme::detect(true)
-        .tui_colour(crate::theme::Role::Accent)
+    let accent = crate::theme::tui_colour(&crate::theme::detect(true), crate::theme::Role::Accent)
         .map_or_else(Style::default, |color| Style::default().fg(color));
     let mut browser = Browser {
         archives: vec![archive],

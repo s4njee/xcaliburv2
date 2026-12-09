@@ -2,7 +2,7 @@
 
 use crate::config::{self, FileState, Origin};
 use crate::stdout;
-use crate::theme::{Role, Theme};
+use crate::theme::Role;
 use serde::Serialize;
 use std::io::{IsTerminal, Write};
 use xc_core::resources::{self, Machine};
@@ -106,7 +106,7 @@ pub fn run(json: bool, path: bool, example: bool) -> Result<()> {
         writeln!(out)?;
         return Ok(out.flush()?);
     }
-    let theme = Theme::detect(std::io::stdout().is_terminal());
+    let theme = crate::theme::detect(std::io::stdout().is_terminal());
     let file = match (&settings.path, settings.file) {
         (_, FileState::Ignored) => "ignored (--no-config or XC_NO_CONFIG)".to_owned(),
         (Some(path), FileState::Read) => path.display().to_string(),

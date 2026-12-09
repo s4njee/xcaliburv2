@@ -1,0 +1,18 @@
+[package]
+name = "x-term"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/s4njee/xcaliburv2"
+description = "The xcalibur suite's terminal look: colours, widths, formats, live progress rows, NDJSON events and exit codes"
+
+[dependencies]
+terminal_size.workspace = true
+unicode-width.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

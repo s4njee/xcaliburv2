@@ -254,9 +254,13 @@ exits immediately without waiting for cleanup. Already written stdout bytes cann
 
 `--color=always` and `--color=never` override the environment. In `auto`, `CLICOLOR_FORCE` forces
 colour, while `NO_COLOR` and `CLICOLOR=0` usually turn it off. `COLORFGBG` selects dark or light
-colours from the background index, and `COLORTERM=truecolor` selects RGB instead of 256-colour.
-`XC_COLORS='accent=#9b1732,muted=240'` overrides individual roles. Plain progress never redraws or
-uses colour. Bars and marks fall back to ASCII outside UTF-8 locales.
+colours from the background index (`XCAL_THEME=light` or `dark` overrides it), and
+`COLORTERM=truecolor` selects RGB; a `TERM` naming 256 colours gets those, any other the basic 16.
+The colours are the suite's, from `x-term`. `XCAL_COLORS` changes them for every xcalibur tool, then
+`XC_COLORS='bar=#9b1732,muted=240'` for xc alone. The roles are `accent`, `bar`, `done`, `track`,
+`muted`, `size`, `rate`, `time`, `percent`, `strong`, `error` and `warning`; a value is `#rrggbb` or
+a 256-colour index. Plain progress never redraws or uses colour. Bars and marks fall back to ASCII
+outside UTF-8 locales.
 
 ### Configuration
 

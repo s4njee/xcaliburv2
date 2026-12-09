@@ -685,6 +685,7 @@ fn main() {
             })
         });
     if let Err(error) = result {
+        x_term::live::restore_cursor();
         if error.error.is_cancelled() || job.is_cancelled() {
             error.report_interruption();
             std::process::exit(128 + libc::SIGINT);

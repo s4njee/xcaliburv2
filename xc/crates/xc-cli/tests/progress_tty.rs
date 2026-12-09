@@ -903,6 +903,10 @@ fn rows_of(text: &str, width: usize) -> Vec<String> {
     rows
 }
 
+fn rows_width(row: &str) -> usize {
+    console::measure_text_width(row)
+}
+
 fn positive_rate(frame: &str) -> bool {
     let mut previous = "";
     for field in frame.split_whitespace() {
@@ -943,9 +947,8 @@ fn wide_and_narrow_terminals_show_two_live_rows_and_keep_stdout_valid() {
             text.contains("Finalizing archive") && text.contains("Finishing compression"),
             "{text}"
         );
-        // indicatif pads each row to the terminal's width and lets it wrap,
-        // so cut what it wrote into rows. Every row leaves the last column
-        // blank, and an entry's row puts its size just before it.
+        // Cut what the live region wrote into rows as the terminal wraps them.
+        // No row reaches the last column, and an entry's row ends in its size.
         let rows: Vec<String> = text
             .split(['\n', '\r'])
             .flat_map(|segment| rows_of(segment, usize::from(width)))
@@ -955,14 +958,15 @@ fn wide_and_narrow_terminals_show_two_live_rows_and_keep_stdout_valid() {
             .filter(|row| row.starts_with("  ") && !row.starts_with("    "))
             .filter(|row| row.contains("-filename"))
             .inspect(|row| {
-                assert!(row.ends_with("MiB ") || row.ends_with(" B "), "{row:?}");
+                assert!(rows_width(row) < usize::from(width), "{row:?}");
+                assert!(row.ends_with("MiB") || row.ends_with(" B"), "{row:?}");
             })
             .count();
         let totals = rows
             .iter()
             .filter(|row| row.starts_with("    ") && row.contains("MiB/s"))
             .inspect(|row| {
-                assert!(row.ends_with(' '), "{row:?}");
+                assert!(rows_width(row) < usize::from(width), "{row:?}");
                 assert!(row.contains("ratio "), "{row}");
             })
             .count();
@@ -1126,7 +1130,8 @@ fn light_terminal_uses_a_darker_accent_and_respects_no_color() {
             .unwrap();
         assert!(out.status.success(), "{out:?}");
         let text = read_terminal(master, Vec::new());
-        assert_eq!(text.contains("38;2;155;23;50m"), !disabled, "{text}");
+        // The suite's light accent (x-term), darker than the dark palette's.
+        assert_eq!(text.contains("38;2;176;16;48m"), !disabled, "{text}");
         assert_eq!(text.contains("38;2;220;220;220m"), !disabled, "{text}");
         assert!(text.contains("Created"));
     }

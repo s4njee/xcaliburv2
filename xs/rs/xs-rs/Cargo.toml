@@ -10,6 +10,7 @@ build = "build.rs"
 
 [dependencies]
 xs-wire = { path = "../xs-wire" }
+x-term.workspace = true
 # `--direct` (direct.rs): AES-256-GCM and the system's randomness, as xs-helper uses them.
 ring.workspace = true
 # Object storage (s3.rs): HTTPS with rustls on ring, and the web PKI roots.

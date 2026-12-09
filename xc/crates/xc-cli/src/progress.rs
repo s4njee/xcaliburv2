@@ -5,12 +5,12 @@
 //! a terminal, it prints a pair of log lines now and then instead.
 
 use crate::theme::{Role, Theme};
-use console::{Term, measure_text_width, truncate_str};
-use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle};
 use std::cell::RefCell;
 use std::io::{self, IsTerminal, Write};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
+use x_term::Live;
+use x_term::text::{truncate as truncate_str, width as measure_text_width};
 use xc_core::progress::{EntryOutcome, Event, Meter, Observer, Phase, Progress};
 
 static VERBOSITY: OnceLock<(bool, u8)> = OnceLock::new();
@@ -176,7 +176,7 @@ impl Display {
         terminal.with(|state| {
             state.paused = false;
             if live {
-                state.bars = Some(Bars::new(Term::stderr()));
+                state.bars = Some(Bars::new(state.theme));
             }
         });
         answer
@@ -243,42 +243,32 @@ impl Drop for Display {
     }
 }
 
+/// The two live rows, redrawn in place (x-term's live region).
 struct Bars {
-    terminal: Term,
-    multi: MultiProgress,
-    entry: ProgressBar,
-    total: ProgressBar,
+    live: RefCell<Live>,
 }
 
 impl Bars {
-    fn new(terminal: Term) -> Self {
-        let multi = MultiProgress::with_draw_target(ProgressDrawTarget::stderr_with_hz(15));
-        let entry = multi.add(ProgressBar::new_spinner());
-        let total = multi.add(ProgressBar::new_spinner());
-        // Each row is one pre-sized message, so a redraw never shows half
-        // of an update, even on a narrow terminal.
-        for bar in [&entry, &total] {
-            bar.set_style(ProgressStyle::with_template("{msg}").expect("static progress style"));
-        }
+    fn new(theme: Theme) -> Self {
         Self {
-            terminal,
-            multi,
-            entry,
-            total,
+            live: RefCell::new(Live::stderr(theme)),
         }
     }
 
-    fn draw(&self, entry: String, total: String, force: bool) {
-        self.entry.set_message(entry);
-        self.total.set_message(total);
-        if force {
-            self.total.force_draw();
-        }
+    fn columns(&self) -> usize {
+        self.live.borrow().columns()
+    }
+
+    fn println(&self, message: &str) {
+        let _ = self.live.borrow_mut().print_above(message);
+    }
+
+    fn draw(&self, entry: String, total: String) {
+        let _ = self.live.borrow_mut().draw_text(&[entry, total]);
     }
 
     fn clear(self) {
-        let _ = self.multi.clear();
-        self.multi.set_draw_target(ProgressDrawTarget::hidden());
+        let _ = self.live.borrow_mut().finish("");
     }
 }
 
@@ -325,12 +315,12 @@ pub fn terminal(mode: Mode, job: Job) -> Display {
         || ci
         || std::env::var_os("TERM").is_some_and(|term| term == "dumb");
     let live = visible && !summary_only && tty && !plain;
-    let bars = live.then(|| Bars::new(Term::stderr()));
     let theme = if plain {
-        Theme::plain()
+        crate::theme::plain()
     } else {
-        Theme::detect(tty)
+        crate::theme::detect(tty)
     };
+    let bars = live.then(|| Bars::new(theme));
     if visible && !summary_only && !plain {
         let _ = writeln!(io::stderr().lock(), "{}", header(&job, &theme));
     }
@@ -453,7 +443,7 @@ impl Observer for Terminal {
 impl State {
     fn line(&self, message: String) {
         if let Some(bars) = &self.bars {
-            let _ = bars.multi.println(message);
+            bars.println(&message);
         } else {
             let _ = writeln!(io::stderr().lock(), "{message}");
         }
@@ -489,7 +479,7 @@ impl State {
         let entries = count.unwrap_or(meter.entries_done);
         let kind = self.job.kind;
         let completed_bar = kind == Kind::Compression || meter.expected.is_some();
-        let width = self.bars.as_ref().map(|bars| columns(&bars.terminal));
+        let width = self.bars.as_ref().map(Bars::columns);
         self.clear();
         let mut stderr = io::stderr().lock();
 
@@ -613,10 +603,10 @@ impl State {
                 self.line(plain_sentence(&self.job, &self.meter));
             }
         } else if let Some(bars) = &self.bars {
-            let width = columns(&bars.terminal);
+            let width = bars.columns();
             let entry = entry_row(&self.meter, &self.theme, width, frame, kind);
             let total = total_row(&self.meter, &self.theme, width, true, kind);
-            bars.draw(entry, total, force);
+            bars.draw(entry, total);
         } else {
             // A log has no spinner: "File name  size", as before.
             let entry = match &self.meter.entry {
@@ -682,18 +672,13 @@ fn theme_fit(theme: &Theme, entry: &str) -> String {
     theme.fit_left(entry, LOG_WIDTH)
 }
 
-fn columns(terminal: &Term) -> usize {
-    // Avoid the terminal's right-margin autowrap when indicatif rewinds lines.
-    usize::from(terminal.size().1).saturating_sub(1)
-}
-
 /// The current entry: a spinner, or a check once it is done, its path, and
 /// its bytes at the right edge. Between entries, the phase.
 fn entry_row(meter: &Meter, theme: &Theme, width: usize, frame: usize, kind: Kind) -> String {
     let spinner = theme.paint(Role::Accent, theme.spinner(frame));
     let Some(file) = &meter.entry else {
         let row = format!("  {spinner} {}", phase_text(meter, width.saturating_sub(4)));
-        return truncate_str(&row, width, theme.ellipsis()).into_owned();
+        return truncate_str(&row, width, theme.ellipsis());
     };
     let mark = if file.done {
         theme.paint(Role::Done, theme.check())
@@ -712,7 +697,7 @@ fn entry_row(meter: &Meter, theme: &Theme, width: usize, frame: usize, kind: Kin
         let prefix = format!("  {mark} {} ", meter.phase.label());
         let room = width.saturating_sub(measure_text_width(&prefix));
         let row = format!("{prefix}{}", theme.fit_left(&name, room));
-        return truncate_str(&row, width, theme.ellipsis()).into_owned();
+        return truncate_str(&row, width, theme.ellipsis());
     }
     // Indent, mark and a space before the name; two spaces after it.
     for size in [&full, &compact] {
@@ -724,7 +709,7 @@ fn entry_row(meter: &Meter, theme: &Theme, width: usize, frame: usize, kind: Kin
         }
     }
     let row = format!("  {mark} {}", theme.paint(Role::Size, &compact));
-    truncate_str(&row, width, theme.ellipsis()).into_owned()
+    truncate_str(&row, width, theme.ellipsis())
 }
 
 fn phase_text(meter: &Meter, width: usize) -> String {
@@ -741,18 +726,6 @@ fn phase_text(meter: &Meter, width: usize) -> String {
         };
     }
     phase.to_owned()
-}
-
-fn grouped(value: u64) -> String {
-    let digits = value.to_string();
-    let mut out = String::new();
-    for (i, ch) in digits.chars().enumerate() {
-        if i != 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    out
 }
 
 fn count_text(kind: Kind, meter: &Meter) -> Option<String> {
@@ -781,12 +754,12 @@ fn total_row(meter: &Meter, theme: &Theme, width: usize, bar: bool, kind: Kind) 
         } else {
             format!("{INDENT}{}", theme.paint(Role::Muted, message))
         };
-        return truncate_str(&row, width, theme.ellipsis()).into_owned();
+        return truncate_str(&row, width, theme.ellipsis());
     }
     if kind != Kind::Compression && meter.expected.is_none() && meter.input == 0 {
         let text = count_text(kind, meter).unwrap_or_else(|| meter.phase.label().to_owned());
         let row = format!("{INDENT}{}", theme.paint(Role::Muted, &text));
-        return truncate_str(&row, width, theme.ellipsis()).into_owned();
+        return truncate_str(&row, width, theme.ellipsis());
     }
 
     let percent = meter.percent().map(|p| (Role::Strong, format!("{p}%")));
@@ -842,7 +815,7 @@ fn total_row(meter: &Meter, theme: &Theme, width: usize, bar: bool, kind: Kind) 
         for fields in &candidates {
             let room = width.saturating_sub(INDENT.len() + 1 + text_width(fields));
             if room >= MIN_BAR {
-                let bar = theme.bar(fraction, room.min(MAX_BAR), Role::Accent);
+                let bar = theme.bar(fraction, room.min(MAX_BAR), Role::Bar);
                 return format!("{INDENT}{bar} {}", paint(fields));
             }
         }
@@ -853,7 +826,7 @@ fn total_row(meter: &Meter, theme: &Theme, width: usize, bar: bool, kind: Kind) 
         }
     }
     let essentials = &candidates[candidates.len() - 1];
-    truncate_str(&paint(essentials), width, theme.ellipsis()).into_owned()
+    truncate_str(&paint(essentials), width, theme.ellipsis())
 }
 
 fn eta_range(meter: &Meter) -> Option<(Duration, Duration)> {
@@ -865,87 +838,12 @@ fn eta_range(meter: &Meter) -> Option<(Duration, Duration)> {
     })
 }
 
-/// The unit for `bytes`: its divisor and name.
-fn unit(bytes: u64) -> (f64, &'static str) {
-    const UNITS: [&str; 7] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
-    let power = (bytes.max(1).ilog2() / 10) as usize;
-    ((1u64 << (10 * power)) as f64, UNITS[power])
-}
-
-/// "42.1 MiB", or "512 B".
-pub(crate) fn amount(bytes: u64) -> String {
-    match unit(bytes) {
-        (_, "B") => format!("{bytes} B"),
-        (scale, name) => format!("{:.1} {name}", bytes as f64 / scale),
-    }
-}
-
-/// "101.8/213.2 MiB", in the unit of the larger.
-fn size_progress(bytes: u64, limit: Option<u64>) -> String {
-    let Some(limit) = limit else {
-        return amount(bytes);
-    };
-    match unit(bytes.max(limit)) {
-        (_, "B") => format!("{bytes}/{limit} B"),
-        (scale, name) => format!(
-            "{:.1}/{:.1} {name}",
-            bytes as f64 / scale,
-            limit as f64 / scale
-        ),
-    }
-}
-
-/// "3/6M": the narrowest form.
-fn compact_progress(bytes: u64, limit: Option<u64>) -> String {
-    let largest = bytes.max(limit.unwrap_or(0));
-    let units = ['B', 'K', 'M', 'G', 'T', 'P', 'E'];
-    let unit = usize::try_from(largest.max(1).ilog2() / 10).unwrap();
-    let scale = (1u64 << (10 * unit)) as f64;
-    let number = |value: u64| {
-        if unit == 0 {
-            value.to_string()
-        } else {
-            let number = format!("{:.1}", value as f64 / scale);
-            number.strip_suffix(".0").unwrap_or(&number).to_owned()
-        }
-    };
-    let unit = units[unit];
-    match limit {
-        Some(limit) => format!("{}/{}{unit}", number(bytes), number(limit)),
-        None => format!("{}{unit}", number(bytes)),
-    }
-}
-
-fn rate_text(bytes: Option<f64>, compact: bool) -> String {
-    let value = bytes.map_or_else(
-        || "—".to_owned(),
-        |bytes| format!("{:.1}", bytes / (1024.0 * 1024.0)),
-    );
-    if compact {
-        format!("{value}MiB/s")
-    } else {
-        format!("{value} MiB/s")
-    }
-}
-
-/// pip's clock: "0:00:03".
-fn clock(time: Duration) -> String {
-    let s = time.as_secs_f64().round() as u64;
-    format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
-}
-
-/// "0.42 s", "5.2 s" or "2:31".
-fn seconds(time: Duration) -> String {
-    let s = time.as_secs_f64();
-    if s < 1.0 {
-        format!("{s:.2} s")
-    } else if s < 60.0 {
-        format!("{s:.1} s")
-    } else {
-        let s = s.round() as u64;
-        format!("{}:{:02}", s / 60, s % 60)
-    }
-}
+// The suite's formats (x-term), under the names this module uses.
+pub(crate) use x_term::fmt::size as amount;
+use x_term::fmt::{
+    clock, count as grouped, elapsed as seconds, rate as rate_text,
+    size_compact as compact_progress, size_of as size_progress,
+};
 
 /// The provisional ratio while encoders may still buffer output.
 fn live_ratio(meter: &Meter) -> String {
@@ -967,15 +865,12 @@ fn ratio(input: u64, output: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::{Depth, Palette};
+    use crate::theme::Depth;
     use std::path::PathBuf;
+    use x_term::Palette;
     use xc_core::progress::{EntryOutcome, SAMPLE};
 
-    const PLAIN: Theme = Theme {
-        depth: Depth::None,
-        unicode: true,
-        palette: Palette::Dark,
-    };
+    const PLAIN: Theme = Theme::plain(true);
 
     fn meter(events: &[Event]) -> Meter {
         let start = Instant::now();
@@ -1046,6 +941,50 @@ mod tests {
         assert_eq!(seconds(Duration::from_secs(151)), "2:31");
     }
 
+    /// The two live rows at 80, 100 and 160 columns, plain, in ASCII and in colour (escapes
+    /// shown as `␛`), against `tests/snapshots/progress-rows.txt`. `XC_BLESS=1` rewrites it.
+    #[test]
+    fn rows_match_their_snapshots_at_80_100_and_160_columns() {
+        let expected = 6 * 1024 * 1024;
+        let mut meter = meter(&[
+            Event::Totals {
+                entries: Some(12),
+                bytes: Some(expected),
+            },
+            entry(1, "project/data/漢字-payload.bin", expected),
+            Event::Bytes {
+                input: 3 * 1024 * 1024,
+                output: 2 * 1024 * 1024,
+            },
+        ]);
+        meter.rate = Some(24.7 * 1024.0 * 1024.0);
+        let mut actual = String::new();
+        for (name, theme) in [
+            ("plain", PLAIN),
+            ("ascii", Theme::plain(false)),
+            ("colour", Theme::new(Depth::Ansi256, true, Palette::Dark)),
+        ] {
+            for columns in [80, 100, 160] {
+                let width = columns - 1;
+                actual.push_str(&format!("--- {name} {columns}\n"));
+                for row in [
+                    entry_row(&meter, &theme, width, 3, Kind::Compression),
+                    total_row(&meter, &theme, width, true, Kind::Compression),
+                ] {
+                    assert!(measure_text_width(&row) <= width, "{columns}: {row}");
+                    actual.push_str(&row.replace('\x1b', "␛"));
+                    actual.push('\n');
+                }
+            }
+        }
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/snapshots/progress-rows.txt");
+        if std::env::var_os("XC_BLESS").is_some() {
+            std::fs::write(&path, &actual).unwrap();
+        }
+        assert_eq!(actual, std::fs::read_to_string(&path).unwrap_or_default());
+    }
+
     #[test]
     fn narrow_frames_preserve_rate_and_ratio_without_wrapping() {
         let expected = 6 * 1024 * 1024;
@@ -1063,16 +1002,8 @@ mod tests {
         meter.rate = Some(24.7 * 1024.0 * 1024.0);
         for theme in [
             PLAIN,
-            Theme {
-                depth: Depth::TrueColor,
-                unicode: true,
-                palette: Palette::Dark,
-            },
-            Theme {
-                depth: Depth::None,
-                unicode: false,
-                palette: Palette::Dark,
-            },
+            Theme::new(Depth::TrueColor, true, Palette::Dark),
+            Theme::plain(false),
         ] {
             for columns in [24, 36, 50, 80, 104] {
                 let width = columns - 1;

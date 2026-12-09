@@ -1,6 +1,6 @@
 //! Turn engine errors into actionable command-line diagnostics.
 
-use crate::{help::suffix_label, theme::Theme};
+use crate::help::suffix_label;
 use std::fs::{self, File};
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::Path;
@@ -54,7 +54,7 @@ impl Diagnostic {
 
     pub fn report_interruption(&self) {
         let stderr = io::stderr();
-        let theme = Theme::detect(stderr.is_terminal());
+        let theme = crate::theme::detect(stderr.is_terminal());
         let _ = writeln!(
             stderr.lock(),
             "{} {}",
@@ -84,7 +84,7 @@ impl Diagnostic {
             .map(single_line);
         let stderr = io::stderr();
         let mut stderr_lock = stderr.lock();
-        let theme = Theme::detect(stderr.is_terminal());
+        let theme = crate::theme::detect(stderr.is_terminal());
         if stderr.is_terminal() {
             let _ = write!(
                 stderr_lock,

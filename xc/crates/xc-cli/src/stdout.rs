@@ -73,9 +73,16 @@ extern "C" fn interrupt(_signal: libc::c_int) {
     // SIGINT after the main thread has already published its output.
     if let Some(job) = JOB.get() {
         if job.is_cancelled() {
-            // SAFETY: _exit is async-signal-safe. A second interrupt is
-            // the explicit request to stop without waiting for cleanup.
-            unsafe { libc::_exit(128 + libc::SIGINT) }
+            const SHOW_CURSOR: &[u8] = b"\x1b[?25h\n";
+            // SAFETY: write and _exit are async-signal-safe. A second
+            // interrupt is the explicit request to stop without waiting for
+            // cleanup; the live region's hidden cursor comes back first.
+            unsafe {
+                if x_term::live::cursor_hidden() {
+                    libc::write(2, SHOW_CURSOR.as_ptr().cast(), SHOW_CURSOR.len());
+                }
+                libc::_exit(128 + libc::SIGINT)
+            }
         }
         job.cancel();
     }

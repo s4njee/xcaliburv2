@@ -4813,19 +4813,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "indicatif"
-version = "0.18.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9433806cd6b4ec1aba79c021c7e4c58fb4c3b9977c085062e611ac929998fb0c"
-dependencies = [
- "console",
- "portable-atomic",
- "unicode-width",
- "unit-prefix",
- "web-time",
-]
-
-[[package]]
 name = "indoc"
 version = "2.0.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -11347,12 +11334,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
 
 [[package]]
-name = "unit-prefix"
-version = "0.5.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "81e544489bf3d8ef66c953931f56617f423cd4b5494be343d9b9d3dda037b9a3"
-
-[[package]]
 name = "universal-hash"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -13097,6 +13078,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "x-term"
+version = "0.1.0"
+dependencies = [
+ "terminal_size",
+ "unicode-width",
+]
+
+[[package]]
 name = "x11"
 version = "2.21.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -13188,7 +13177,6 @@ dependencies = [
  "filetime",
  "flate2",
  "globset",
- "indicatif",
  "libc",
  "ratatui",
  "regex",
@@ -13202,6 +13190,7 @@ dependencies = [
  "tempfile",
  "toml 1.2.3+spec-1.1.0",
  "ureq",
+ "x-term",
  "xattr",
  "xc-core",
  "xct",
@@ -13462,6 +13451,7 @@ version = "0.1.0"
 dependencies = [
  "ring",
  "ureq",
+ "x-term",
  "xs-wire",
 ]
 

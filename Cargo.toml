@@ -3,6 +3,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/common/x-term",
     "xc/crates/xc-cli",
     "xc/crates/xc-core",
     "xc/crates/xct",
@@ -51,6 +52,7 @@ members = [
 # - xv and xv-server: streetlight-host enables ashpd's tokio backend and GPUI enables its
 #   async-io backend, which ashpd refuses in one build (plan.md, MONO-12). `cargo build -p xv` works.
 default-members = [
+    "crates/common/x-term",
     "xc/crates/xc-cli",
     "xc/crates/xc-core",
     "xc/crates/xct",
@@ -146,7 +148,6 @@ if-addrs = { version = "0.15" }
 ignore = { version = "0.4" }
 image = { version = "0.25.10", default-features = false }
 imagesize = { version = "0.14" }
-indicatif = { version = "0.18" }
 iroh = { version = "=1.4.1", default-features = false }
 jiff = { version = "0.2" }
 kamadak-exif = { version = "0.6" }
@@ -233,6 +234,7 @@ wl-clipboard-rs = { version = "0.9" }
 xattr = { version = "1.7" }
 xc-core = { version = "0.1.0", path = "xc/crates/xc-core", default-features = false }
 xct = { version = "0.1.0", path = "xc/crates/xct", default-features = false }
+x-term = { version = "0.1.0", path = "crates/common/x-term" }
 xt-core = { path = "xxtract/crates/xt-core" }
 xt-ui = { path = "xxtract/crates/xt-ui" }
 xv-ctl = { path = "xv/crates/xv-ctl" }

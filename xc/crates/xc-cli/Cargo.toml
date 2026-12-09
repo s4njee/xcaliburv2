@@ -24,6 +24,7 @@ tape = ["xct/tape"]
 
 [dependencies]
 xc-core.workspace = true
+x-term.workspace = true
 xct.workspace = true
 clap = { workspace = true, features = ["derive"] }
 console.workspace = true
@@ -32,7 +33,6 @@ crossterm = { workspace = true, features = ["events"] }
 encoding_rs.workspace = true
 filetime.workspace = true
 globset.workspace = true
-indicatif.workspace = true
 libc.workspace = true
 ratatui = { workspace = true, features = ["crossterm"] }
 regex.workspace = true

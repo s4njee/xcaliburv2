@@ -176,7 +176,7 @@ pub fn run(archive: &Path, json: bool, display: &progress::Display, no_pager: bo
             serde_json::to_writer_pretty(&mut out, &info).map_err(std::io::Error::from)?;
             writeln!(out)?;
         } else {
-            let theme = Theme::detect(tty);
+            let theme = crate::theme::detect(tty);
             out.write_all(paint(&render_report(&info), &theme).as_bytes())?;
         }
         Ok(())

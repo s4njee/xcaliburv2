@@ -444,6 +444,22 @@ feels like one product.*
 - AC: xs's live display and xc's progress view are the reference; both are re-implemented on
   `x-term` without visible change beyond the shared style.
 - AC: snapshot tests render the display at 80, 100 and 160 columns.
+- Done: `crates/common/x-term` has the colour depth and choice (`--color`, `NO_COLOR`,
+  `CLICOLOR`, `CLICOLOR_FORCE`, `TERM`, `COLORTERM`), the theme (roles, a dark and a light palette,
+  crimson `#DC143C` bar, green when done), widths and fitting, the formats, coloured rows with bar
+  and pulse, the live region (synchronized frames, print above, cursor restored), the NDJSON
+  event writer and the exit codes. Colours are configurable: `XCAL_COLORS` for the whole suite,
+  then the tool's own (`XC_COLORS`, `XS_COLORS`), as `role=#rrggbb` or `role=<0-255>`;
+  `XCAL_THEME=light|dark` overrides `COLORFGBG`.
+- Done: xc's theme, formats and live rows (indicatif is gone) and xs-rs's live display (its NERV
+  palette is gone) are on `x-term`. The shared style changed what they show: xc's running bar is
+  `#DC143C` rather than its accent pink, and its light accent is `#B01030`; xs-rs's bars, sizes,
+  speeds and times take the suite's colours, and its track is a thin grey line. A plain `TERM`
+  (`xterm`) without `COLORTERM` now gets the 16 basic colours in xc, as it did in xs.
+- Done: snapshots at 80, 100 and 160 columns in `crates/common/x-term/tests/snapshots/look.txt`
+  and `xc/crates/xc-cli/tests/snapshots/progress-rows.txt` (`XCAL_BLESS=1`, `XC_BLESS=1`).
+- Left to CONTRACT-1: the tools still write their own JSON (`xs --progress=json`); moving them to
+  `x_term::event` and `docs/events.md` is that story's.
 
 **XC-HOSTS — `x-hosts`.** M
 *As a user, I want to describe my machines once, so that xdis, xs, xq, xon, xsend, xv and xtop
