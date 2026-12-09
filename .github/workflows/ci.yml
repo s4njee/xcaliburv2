@@ -100,6 +100,37 @@ jobs:
           } >> "$GITHUB_ENV"
           echo /opt/libarchive/bin >> "$GITHUB_PATH"
           /opt/libarchive/bin/bsdtar --version
+      # xc's xct is checked against GNU tar 1.35. Ubuntu 24.04's tar 1.35 carries security patches
+      # (an openat2 extraction jail, CVE-2025-45582; member skipping, CVE-2026-5704) that change
+      # absolute names, --one-top-level and directory entries, so CI builds plain 1.35 (signed by
+      # its maintainer, key 325F650C4C2B6AD5 8807327A3602B07F55D0C732) and caches it. ACLs as the
+      # xattr tests need; no SELinux, as on the developers' machines.
+      - name: GNU tar 1.35 (prepare)
+        if: matrix.apt == 'archive'
+        run: sudo install -d -o "$USER" /opt/gnutar
+      - name: GNU tar 1.35 (cache)
+        if: matrix.apt == 'archive'
+        id: gnutar
+        uses: actions/cache@v4
+        with:
+          path: /opt/gnutar
+          key: gnutar-1.35-acl-ubuntu-24.04-${{ runner.arch }}
+      - name: GNU tar 1.35 (build)
+        if: matrix.apt == 'archive' && steps.gnutar.outputs.cache-hit != 'true'
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSLo gnutar.tar.xz https://ftp.gnu.org/gnu/tar/tar-1.35.tar.xz
+          echo "4d62ff37342ec7aed748535323930c7cf94acf71c3591882b26a7ea50f3edc16  gnutar.tar.xz" | sha256sum -c -
+          tar -xJf gnutar.tar.xz
+          cd tar-1.35
+          ./configure --prefix=/opt/gnutar --disable-nls --with-posix-acls --without-selinux
+          make -j"$(nproc)"
+          make install
+      - name: GNU tar 1.35 (use)
+        if: matrix.apt == 'archive'
+        run: |
+          echo /opt/gnutar/bin >> "$GITHUB_PATH"
+          /opt/gnutar/bin/tar --version | head -1
       # The runner image's 7z rejects relative symlinks that stay inside the archive (`../x`) as
       # "dangerous"; xxplorer's tests use 7-Zip as developers have it.
       - name: 7-Zip 26
