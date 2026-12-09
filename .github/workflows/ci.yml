@@ -100,6 +100,19 @@ jobs:
           } >> "$GITHUB_ENV"
           echo /opt/libarchive/bin >> "$GITHUB_PATH"
           /opt/libarchive/bin/bsdtar --version
+      # The runner image's 7z rejects relative symlinks that stay inside the archive (`../x`) as
+      # "dangerous"; xxplorer's tests use 7-Zip as developers have it.
+      - name: 7-Zip 26
+        if: matrix.apt == 'gui'
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSLo 7zip.tar.xz https://github.com/ip7z/7zip/releases/download/26.06/7z2606-linux-x64.tar.xz
+          echo "2b539cf067b2ad48e1baa5093dbaa8818b73542d1222a0ffde9dc5f2922ea62e  7zip.tar.xz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/7zip"
+          tar -xJf 7zip.tar.xz -C "$RUNNER_TEMP/7zip" 7zz
+          ln -s 7zz "$RUNNER_TEMP/7zip/7z"
+          echo "$RUNNER_TEMP/7zip" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/7zip/7z" i > 7z-info.txt && sed -n 2p 7z-info.txt
       - name: Toolchain
         # rust-toolchain.toml pins the version and its components; rustup installs them.
         run: rustup toolchain install && rustc --version
