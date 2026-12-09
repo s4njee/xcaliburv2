@@ -1,0 +1,148 @@
+//! Progress output, `--stats` and `-h`: what a transfer prints when stderr is not a
+//! terminal (the live display is exercised by hand in a pty; its parts have unit tests).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn xs_rs() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_xs-rs"))
+}
+
+fn fakessh() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fakessh.sh")
+}
+
+/// A source of 3 regular files (1,000,006 bytes), a subdirectory and a symlink: 6 entries
+/// with the top directory.
+fn fixture(tag: &str) -> PathBuf {
+    let mut root = std::env::temp_dir();
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    root.push(format!("xs-rs-progress-{tag}-{}-{nanos}", std::process::id()));
+    fs::create_dir_all(root.join("src/sub")).unwrap();
+    fs::write(root.join("src/big"), vec![7u8; 1_000_000]).unwrap();
+    fs::write(root.join("src/a"), b"abc").unwrap();
+    fs::write(root.join("src/sub/b"), b"def").unwrap();
+    std::os::unix::fs::symlink("a", root.join("src/link")).unwrap();
+    root
+}
+
+fn run(root: &Path, args: &[&str], remote: Option<&Path>) -> Output {
+    let mut command = Command::new(xs_rs());
+    command.env("XSYNC_CONFIG", "").env("XSYNC_FALLBACK", "0").env_remove("XSYNC_PROGRESS").args(args);
+    let (src, dst) = (format!("{}/src/", root.display()), format!("{}/dst/", root.display()));
+    match remote {
+        None => command.arg(src).arg(dst),
+        Some(server) => command
+            .arg("-e")
+            .arg(fakessh())
+            .arg(format!("--rsync-path={}", server.display()))
+            .arg(format!("fake:{src}"))
+            .arg(dst),
+    };
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    output
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// Local, pulling from xs-rs, and pulling from the C++ xs when XS_BIN is set.
+fn peers() -> Vec<Option<PathBuf>> {
+    let mut peers = vec![None, Some(xs_rs())];
+    peers.extend(std::env::var_os("XS_BIN").map(|path| Some(PathBuf::from(path))));
+    peers
+}
+
+#[test]
+fn stats_counts_what_was_listed_created_and_transferred() {
+    for peer in peers() {
+        let root = fixture("stats");
+        let output = run(&root, &["-a", "--stats"], peer.as_deref());
+        let stdout = text(&output.stdout);
+        for line in [
+            "Number of files: 6 (reg: 3, dir: 2, link: 1)",
+            "Number of created files: 6 (reg: 3, dir: 2, link: 1)",
+            "Number of deleted files: 0",
+            "Number of regular files transferred: 3",
+            "Total file size: 1,000,007 bytes",
+            "Total transferred file size: 1,000,006 bytes",
+            "Literal data: 1,000,006 bytes",
+            "Matched data: 0 bytes",
+        ] {
+            assert!(stdout.contains(line), "{peer:?}: no {line:?} in\n{stdout}");
+        }
+        assert!(stdout.contains("\nsent ") && stdout.contains(" bytes/sec\ntotal size is 1,000,007  speedup is "), "{stdout}");
+        assert!(output.stderr.is_empty(), "no progress unless asked on a pipe: {}", text(&output.stderr));
+
+        // Nothing to do the second time; with -h the sizes are scaled.
+        fs::write(root.join("dst/extra"), b"x").unwrap();
+        let output = run(&root, &["-a", "--delete", "--stats", "-h"], peer.as_deref());
+        let stdout = text(&output.stdout);
+        assert!(stdout.contains("Number of regular files transferred: 0"), "{stdout}");
+        assert!(stdout.contains("Number of deleted files: 1\n"), "{stdout}");
+        assert!(stdout.contains("Total file size: 1.00M bytes"), "{stdout}");
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[test]
+fn verbose_ends_with_rsyncs_summary_and_hh_uses_binary_units() {
+    let root = fixture("verbose");
+    let output = run(&root, &["-av"], None);
+    let stdout = text(&output.stdout);
+    let tail: Vec<&str> = stdout.lines().rev().take(2).collect();
+    assert!(tail[0].starts_with("total size is 1,000,007  speedup is "), "{stdout}");
+    assert!(tail[1].starts_with("sent ") && tail[1].ends_with(" bytes/sec"), "{stdout}");
+    let _ = fs::remove_dir_all(root.join("dst"));
+    let stdout = text(&run(&root, &["-a", "--stats", "-hh"], None).stdout);
+    assert!(stdout.contains("Total file size: 976.57K bytes"), "{stdout}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn progress_modes_on_a_pipe() {
+    for peer in peers() {
+        let root = fixture("modes");
+        // --progress: a line a second, then the completion line.
+        let stderr = text(&run(&root, &["-a", "--progress"], peer.as_deref()).stderr);
+        assert!(stderr.trim_end().ends_with("files/s") && stderr.contains("3 files"), "{peer:?}: {stderr}");
+        assert!(!stderr.contains('\x1b'), "no escapes on a pipe: {stderr:?}");
+
+        // --info=progress2: rsync's line, the last one always printed.
+        let _ = fs::remove_dir_all(root.join("dst"));
+        let stderr = text(&run(&root, &["-a", "--info=progress2"], peer.as_deref()).stderr);
+        let last = stderr.lines().last().unwrap_or_default();
+        assert!(last.trim_start().starts_with("1,000,006 100%"), "{peer:?}: {stderr}");
+        assert!(last.ends_with("(xfr#3, to-chk=0/3)"), "{peer:?}: {stderr}");
+
+        // --progress=json: one object per line, ending with the complete record.
+        let _ = fs::remove_dir_all(root.join("dst"));
+        let stderr = text(&run(&root, &["-a", "--progress=json"], peer.as_deref()).stderr);
+        assert!(stderr.lines().all(|line| line.starts_with('{') && line.ends_with('}')), "{stderr}");
+        let last = stderr.lines().last().unwrap_or_default();
+        assert!(last.starts_with("{\"type\":\"complete\""), "{last}");
+        assert!(last.contains("\"files\":3,\"files_total\":3,\"bytes\":1000006"), "{last}");
+        assert!(last.contains("\"success\":true,\"exit_code\":0"), "{last}");
+
+        // -q wins over --progress.
+        let _ = fs::remove_dir_all(root.join("dst"));
+        let output = run(&root, &["-aq", "--progress"], peer.as_deref());
+        assert!(output.stderr.is_empty(), "{}", text(&output.stderr));
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[test]
+fn info_accepts_rsyncs_progress_and_stats_words_only() {
+    let root = fixture("info");
+    let stdout = text(&run(&root, &["-a", "--info=stats2,progress0"], None).stdout);
+    assert!(stdout.contains("Number of files: 6"), "{stdout}");
+    let output = Command::new(xs_rs()).args(["-a", "--info=flist2"]).arg(root.join("src/")).arg(root.join("x/")).output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(text(&output.stderr).contains("--info=flist2"), "{}", text(&output.stderr));
+    let _ = fs::remove_dir_all(&root);
+}

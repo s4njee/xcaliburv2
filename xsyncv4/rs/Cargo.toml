@@ -1,0 +1,26 @@
+# xs-rs: a Rust implementation of xs that interoperates with the C++ xs on the wire
+# (backlog-vps-lab.md, P5). Grown by the VPS lab's engineer from this seed.
+[package]
+name = "xs-rs-workspace"
+version = "0.0.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[workspace]
+members = ["xs-wire", "xs-rs", "xs-helper", "xs-blast"]
+# xs-helper pulls in iroh: built only when asked for (-p xs-helper), so the lab's gate stays small.
+default-members = ["xs-wire", "xs-rs"]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+publish = false
+
+# xs-helper's experiment with Apple's batched UDP path (vendor/netwatch-0.19.3/src/udp.rs).
+[patch.crates-io]
+netwatch = { path = "vendor/netwatch-0.19.3" }

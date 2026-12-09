@@ -1,0 +1,60 @@
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn main() {
+    // Release builds use the project's pinned archives. Development and
+    // interop builds can use the system libraries as before.
+    println!("cargo:rerun-if-env-changed=XS_RS_STATIC_LIB_DIR");
+    if let Ok(dir) = std::env::var("XS_RS_STATIC_LIB_DIR") {
+        println!("cargo:rustc-link-search=native={dir}");
+        println!("cargo:rustc-link-lib=static=xxhash");
+        println!("cargo:rustc-link-lib=static=zstd");
+    } else {
+        println!("cargo:rustc-link-lib=dylib=xxhash");
+        println!("cargo:rustc-link-lib=dylib=zstd");
+    }
+    println!("cargo:rustc-env=XS_RS_GIT={}", git_revision());
+}
+
+fn git(args: &[&str]) -> Option<String> {
+    let output = Command::new("git").args(args).current_dir(env!("CARGO_MANIFEST_DIR")).output().ok()?;
+    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// The commit `--version` reports, with `-dirty` when the Rust sources differ from it, as
+/// the C++ `XSYNC_GIT_HASH` does. A source tree without git can pass `XS_RS_GIT_HASH`.
+fn git_revision() -> String {
+    println!("cargo:rerun-if-env-changed=XS_RS_GIT_HASH");
+    if let Ok(hash) = std::env::var("XS_RS_GIT_HASH") {
+        return hash;
+    }
+    let Some(hash) = git(&["rev-parse", "--short=12", "HEAD"]) else {
+        return "unknown".into();
+    };
+    // Rerun when HEAD moves or a source changes (which may make the tree dirty). Only
+    // existing paths: cargo reruns on every build for one that is missing.
+    let mut watched: Vec<PathBuf> = vec!["src".into(), "../xs-wire/src".into()];
+    if let (Some(dir), Some(common)) = (git(&["rev-parse", "--absolute-git-dir"]), git(&["rev-parse", "--git-common-dir"])) {
+        let common = Path::new(env!("CARGO_MANIFEST_DIR")).join(common);
+        watched.push(Path::new(&dir).join("HEAD"));
+        watched.push(common.join("packed-refs"));
+        if let Some(branch) = git(&["symbolic-ref", "-q", "HEAD"]) {
+            watched.push(common.join(branch));
+        }
+    }
+    for path in watched {
+        if Path::new(env!("CARGO_MANIFEST_DIR")).join(&path).exists() {
+            println!("cargo:rerun-if-changed={}", path.display());
+        }
+    }
+    let clean = Command::new("git")
+        .args(["diff", "--quiet", "HEAD", "--", "..", ":!../backlog*.md"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .status()
+        .is_ok_and(|status| status.success());
+    if clean {
+        hash
+    } else {
+        format!("{hash}-dirty")
+    }
+}

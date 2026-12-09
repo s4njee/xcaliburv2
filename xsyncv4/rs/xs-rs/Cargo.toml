@@ -1,0 +1,19 @@
+[package]
+name = "xs-rs"
+version = "0.1.0"
+description = "A Rust xs that copies trees to and from the C++ xs on the wire."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[dependencies]
+xs-wire = { path = "../xs-wire" }
+# `--direct` (direct.rs): AES-256-GCM and the system's randomness, as xs-helper uses them.
+ring = "=0.17.14"
+# Object storage (s3.rs): HTTPS with rustls on ring, and the web PKI roots.
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
+
+[[bin]]
+name = "xs-rs"
+path = "src/main.rs"

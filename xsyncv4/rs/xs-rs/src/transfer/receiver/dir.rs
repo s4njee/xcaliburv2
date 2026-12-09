@@ -1,0 +1,1014 @@
+//! Directory listings on the receiver: decode a DIR frame, compare its entries
+//! with the destination, create what needs no data and ask for the rest.
+//!
+//! In a dry run (`opts.dry_run`) the comparison and its events are the same, but nothing
+//! is created, removed or changed: a directory that would be made counts as made, so its
+//! entries compare against an empty listing, and needed files are reported and counted
+//! instead of requested (`if (o.dry_run)` in `Receiver::gen`, `remote.cpp`).
+
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
+use std::fs;
+use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use xs_wire::resume::ResumePrefix;
+use xs_wire::{Decoder, Encoder, Frame};
+
+use crate::acls;
+use crate::delta;
+use crate::ffi;
+use crate::idmap;
+use crate::protocol::{
+    self, bad, decode_err, feature, frame_type, Attrs, EntryMeta, Options, T_BLK, T_CHR, T_DIR, T_FIFO, T_LNK, T_REG, T_SOCK,
+};
+use crate::resume;
+use crate::scan;
+use crate::xattr;
+
+use crate::transfer::file::{
+    destination_listing, make_dir, remove_any, set_dir_working_mode_with, DestDir, MetadataDiffers, Stat,
+};
+use crate::transfer::hardlink::{hardlink_member, HardLinks};
+use crate::transfer::event::{
+    atime_differs, directory_event, link_code, metadata_code, taken_event, transferred_code, wanted_perms,
+};
+use super::Receiving;
+
+/// A DIR frame as the reader decodes it, in wire order, so xattr values and id maps apply
+/// as they arrived; a worker does the rest (`Receiver::gen`).
+pub(in crate::transfer) struct ParsedDir {
+    pub(in crate::transfer) id: u32,
+    pub(in crate::transfer) parent_plus1: u32,
+    pub(in crate::transfer) pidx: u32,
+    pub(in crate::transfer) flags: u8,
+    pub(in crate::transfer) rel: Vec<u8>,
+    pub(in crate::transfer) attrs: Attrs,
+    pub(in crate::transfer) attr_source: Vec<u8>,
+    pub(in crate::transfer) entries: Vec<EntryMeta>,
+}
+
+/// Directories whose generator has run, and directories waiting for their parent's.
+#[derive(Default)]
+pub(super) struct DirTable {
+    /// A generated directory's state, kept only while files it needs are still to come.
+    /// Boxed, so a slot that is empty (most of them, in a large tree) costs a pointer.
+    pub(super) dirs: Vec<Option<Box<RecvDir>>>,
+    /// Which directories' generators have run, kept for the whole transfer.
+    pub(super) generated: Vec<bool>,
+    /// What a subdirectory's generator needs from its parent's listing, by (parent id,
+    /// index), from the parent's generate until the subdirectory's own.
+    pub(super) children: HashMap<(u32, u32), ChildRow>,
+    pub(super) waiting: HashMap<u32, Vec<ParsedDir>>,
+}
+
+impl DirTable {
+    pub(super) fn generated(&self, id: u32) -> bool {
+        self.generated.get(id as usize).copied().unwrap_or(false)
+    }
+
+    fn mark_generated(&mut self, id: u32) {
+        if self.generated.len() <= id as usize {
+            self.generated.resize(id as usize + 1, false);
+        }
+        self.generated[id as usize] = true;
+    }
+}
+
+/// A subdirectory's row of its parent's listing, as its own generator needs it.
+pub(super) struct ChildRow {
+    path: PathBuf,
+    rel: Vec<u8>,
+    /// Made by this transfer (or, in a dry run, would be): nothing to list in it.
+    created: bool,
+    /// Made by this transfer, but its `mkdir` waits for its own generator.
+    deferred: bool,
+    /// What the destination had there, when it was a directory this transfer keeps.
+    before: Option<Stat>,
+    mode: u32,
+    /// Not made (--existing, --ignore-existing): its listing is ignored.
+    skipped: bool,
+}
+
+/// Rows for every subdirectory in a listing, so its parent's state need not outlive it.
+fn save_child_rows(table: &mut DirTable, id: u32, rel: &[u8], dest: &Path, entries: &[EntryMeta], rows: impl Fn(usize) -> (bool, bool, Option<Stat>, bool)) {
+    for (index, entry) in entries.iter().enumerate() {
+        if entry.kind != T_DIR {
+            continue;
+        }
+        let (created, deferred, before, skipped) = rows(index);
+        table.children.insert(
+            (id, index as u32),
+            ChildRow {
+                path: dest.join(OsStr::from_bytes(&entry.name)),
+                rel: scan::join_rel(rel, &entry.name),
+                created,
+                deferred,
+                before,
+                mode: entry.attrs.mode,
+                skipped,
+            },
+        );
+    }
+}
+
+pub(super) struct FinalDir {
+    pub(super) path: PathBuf,
+    pub(super) attrs: Attrs,
+    pub(super) apply: bool,
+    /// What already matches and needs no syscall in the final pass (`mode_ok`, `time_ok`, fs.cpp).
+    pub(super) mode_ok: bool,
+    pub(super) time_ok: bool,
+    pub(super) owner_ok: bool,
+}
+
+/// Clear `target`, which holds `existing`, for a new entry of another type (`what`, as
+/// the C++ message names it); nothing is removed in a dry run. As `make_way` in fs.cpp,
+/// without --force or --delete a directory in the way is replaced only when empty: a
+/// non-empty one is left alone, reported, and the entry skipped with a partial-transfer
+/// error (false). With either, it goes with everything in it that no rule protects. Deletions are counted as C++ counts them (DONE's
+/// deleted count, and `delete N`): a non-directory in the way of a directory is one;
+/// a non-directory overwritten by a file, symlink or special, and an empty directory,
+/// are none.
+fn make_way(r: &Receiving, target: &Path, existing: &Stat, what: &str, rel: &[u8]) -> io::Result<bool> {
+    if existing.is_dir() && (r.opts.force || r.opts.del) {
+        if super::delete::remove_tree(r, target, true, rel, false, false) {
+            return Ok(true);
+        }
+        eprintln!("xs-rs: could not make way for new {what}: {}", String::from_utf8_lossy(rel));
+        r.partial_failure.store(true, Ordering::Relaxed);
+        return Ok(false);
+    }
+    if existing.is_dir() {
+        // A dry run predicts success, as C++ does.
+        if r.opts.dry_run || fs::remove_dir(target).is_ok() {
+            return Ok(true);
+        }
+        eprintln!("xs-rs: could not make way for new {what}: {}", String::from_utf8_lossy(rel));
+        r.partial_failure.store(true, Ordering::Relaxed);
+        return Ok(false);
+    }
+    if what == "directory" {
+        r.deleted.fetch_add(1, Ordering::Relaxed);
+    }
+    if !r.opts.dry_run {
+        // As rsync: this name is not replaced, the rest go on.
+        if let Err(error) = remove_any(target) {
+            // The destination's own name, which a single file given another differs from.
+            let own = target.file_name().map(|name| name.as_bytes()).unwrap_or_default();
+            let rel = if rel.rsplit(|&byte| byte == b'/').next() == Some(own) { rel } else { own };
+            let name = String::from_utf8_lossy(rel);
+            eprintln!("xs-rs: delete_file: unlink({name}) failed: {}", crate::errors::describe(&error));
+            eprintln!("xs-rs: could not make way for new {what}: {name}");
+            r.partial_failure.store(true, Ordering::Relaxed);
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether two mtimes agree to the second, or within `--modify-window` (`same_secs`).
+/// rsync's generator: a link only with `-l`, a FIFO or socket only with `--specials`, and
+/// a device only with `--devices` and as root.
+fn skips_type(opts: &Options, kind: u8) -> bool {
+    match kind {
+        T_LNK => !opts.links && !opts.copy_links,
+        T_FIFO | T_SOCK => !opts.specials,
+        T_CHR | T_BLK => !opts.devices || !ffi::is_root(),
+        _ => false,
+    }
+}
+
+fn same_secs(opts: &Options, a: i64, b: i64) -> bool {
+    if opts.modify_window == 0 {
+        a == b
+    } else {
+        a.abs_diff(b) <= opts.modify_window.unsigned_abs()
+    }
+}
+
+/// The mtime check for an up-to-date file: to the nanosecond under -c, which compared
+/// contents and should leave the times exact (`same_time_exact`), otherwise to the second.
+fn same_time(opts: &Options, before: &Stat, entry: &EntryMeta) -> bool {
+    if opts.checksum && opts.modify_window == 0 {
+        before.mtime() == entry.attrs.mtime && before.mtime_nsec() == entry.attrs.mtime_ns as i64
+    } else {
+        same_secs(opts, before.mtime(), entry.attrs.mtime)
+    }
+}
+
+/// rsync's quick check, or the comparison an option asks for instead: -c compares an
+/// XXH3-128 of the contents, -I never matches, --size-only compares sizes alone.
+fn up_to_date(opts: &Options, before: &Stat, entry: &EntryMeta, target: &Path) -> bool {
+    if before.len() as i64 != entry.size {
+        return false;
+    }
+    if opts.checksum {
+        return scan::file_sum(target).is_ok_and(|sum| sum == entry.sum);
+    }
+    if opts.ignore_times {
+        return false;
+    }
+    opts.size_only || same_secs(opts, before.mtime(), entry.attrs.mtime)
+}
+
+/// The final attributes of a directory that no DIR frame will describe: a mount point under
+/// -x, or any directory without -r. Its mode as fs.cpp's `final_mode`, as for the others.
+fn leaf_final(opts: &Options, path: &Path, attrs: &Attrs, before: Option<&Stat>) -> FinalDir {
+    let mode = match (before, opts.perms) {
+        (_, true) => attrs.mode & 0o7777,
+        (Some(metadata), false) => metadata.mode() & 0o7777,
+        (None, false) => attrs.mode & 0o777 & !ffi::current_umask(),
+    };
+    let mut attrs = attrs.clone();
+    attrs.mode = mode;
+    let (uid, gid) = idmap::targets(opts, &attrs);
+    let (mode_ok, time_ok, owner_ok) = match before {
+        Some(metadata) => (
+            metadata.mode() & 0o7777 == mode,
+            metadata.mtime() == attrs.mtime && metadata.mtime_nsec() == attrs.mtime_ns as i64,
+            uid.is_none_or(|id| metadata.uid() == id) && gid.is_none_or(|id| metadata.gid() == id),
+        ),
+        // Made just now, by make_dir with a working mode.
+        None => (false, false, uid.is_none() && gid.is_none()),
+    };
+    FinalDir { path: path.to_path_buf(), attrs, apply: true, mode_ok, time_ok, owner_ok }
+}
+
+/// The listing of a directory that was not made: nothing in it is compared, made or
+/// requested, and its subdirectories' listings are skipped in turn.
+fn skip_listing(r: &Receiving, id: u32, rel: Vec<u8>, dest: PathBuf, entries: Vec<EntryMeta>) -> io::Result<()> {
+    let children = {
+        let mut table = r.table.lock().unwrap();
+        // Its subdirectories are skipped in turn; nothing in it is needed, so no state is kept.
+        save_child_rows(&mut table, id, &rel, &dest, &entries, |_| (false, false, None, true));
+        table.mark_generated(id);
+        table.waiting.remove(&id).unwrap_or_default()
+    };
+    let mut f = Encoder::new();
+    f.var(id as u64).var(0);
+    r.tx.send(frame_type::NEED, f.bytes)?;
+    for child in children {
+        r.queue_dir(child);
+    }
+    Ok(())
+}
+
+/// A directory's metadata only needs writing back when one of the attributes
+/// the transfer preserves differs. An unchanged directory costs no syscalls.
+fn dir_attrs_differ(opts: &Options, before: &Stat, attrs: &Attrs) -> bool {
+    (opts.times && before.mtime() != attrs.mtime)
+        || (opts.perms && before.mode() & 0o7777 != attrs.mode & 0o7777)
+        || (opts.owner && before.uid() != attrs.uid)
+        || (opts.group && before.gid() != attrs.gid)
+}
+
+/// Change ownership only when a target id differs from what the entry already
+/// has, as `tweak_attrs` does; a matching lchown still dirties the inode.
+fn chown_changed(path: &Path, opts: &Options, attrs: &Attrs, nofollow: bool, before: Option<&Stat>) {
+    let id_differs = match before {
+        Some(metadata) => {
+            (opts.owner && metadata.uid() != attrs.uid) || (opts.group && metadata.gid() != attrs.gid)
+        }
+        None => true,
+    };
+    if !id_differs {
+        return;
+    }
+    let (uid, gid) = idmap::targets(opts, attrs);
+    let needed = match before {
+        Some(metadata) => {
+            uid.is_some_and(|id| metadata.uid() != id) || gid.is_some_and(|id| metadata.gid() != id)
+        }
+        None => uid.is_some() || gid.is_some(),
+    };
+    if needed {
+        idmap::chown_path(path, opts, attrs, nofollow);
+    }
+}
+
+pub(super) struct RecvDir {
+    pub(super) rel: Vec<u8>,
+    pub(super) dest: PathBuf,
+    pub(super) entries: Vec<EntryMeta>,
+    pub(super) rename_to: Option<Vec<u8>>,
+    pub(super) need: HashSet<u32>,
+    pub(super) existing: Vec<Option<Stat>>,
+    pub(super) prefixes: HashMap<u32, ResumePrefix>,
+    pub(super) delta_candidates: HashSet<u32>,
+    pub(super) delta_requested: HashSet<u32>,
+    pub(super) bases: HashMap<u32, Arc<delta::DeltaBasis>>,
+    /// The directory, open while files it needs are still to come.
+    pub(super) out: Option<Arc<DestDir>>,
+}
+
+impl RecvDir {
+    /// A needed entry has arrived (or failed): once none is left, let the directory go.
+    pub(super) fn received(&mut self, idx: u32) {
+        self.need.remove(&idx);
+        if self.need.is_empty() {
+            self.out = None;
+        }
+    }
+}
+
+/// Drop a directory's state once every file it needed has arrived or failed: nothing
+/// looks it up after that, and a large tree would otherwise hold every listing to the end.
+pub(super) fn release_finished(dirs: &mut [Option<Box<RecvDir>>], id: u32, held: &AtomicUsize) {
+    if let Some(slot) = dirs.get_mut(id as usize) {
+        if slot.as_ref().is_some_and(|dir| dir.need.is_empty()) {
+            *slot = None;
+            held.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Decode a DIR frame on the reader: its xattr values and id maps apply in wire order.
+pub(in crate::transfer) fn parse_dir(
+    opts: &Options,
+    features: u64,
+    frame: &Frame,
+    streams: &mut xattr::Incoming,
+    ids: &idmap::Receiver,
+    seen: &mut Vec<bool>,
+) -> io::Result<ParsedDir> {
+    let mut header = Decoder::new(&frame.payload);
+    let id =
+        u32::try_from(header.var().map_err(decode_err)?).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad DIR id"))?;
+    let parent_plus1 = u32::try_from(header.var().map_err(decode_err)?)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad DIR parent"))?;
+    let pidx = u32::try_from(header.var().map_err(decode_err)?)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad DIR index"))?;
+    let flags = header.byte().map_err(decode_err)?;
+    if id > (1 << 28) || ((parent_plus1 == 0) != (id == 0)) {
+        return bad("protocol error: bad DIR header");
+    }
+    if seen.len() <= id as usize {
+        seen.resize(id as usize + 1, false);
+    }
+    if seen[id as usize] {
+        return bad("protocol error: duplicate directory");
+    }
+    if parent_plus1 != 0 && !seen.get(parent_plus1 as usize - 1).copied().unwrap_or(false) {
+        return bad("protocol error: DIR frame before its parent");
+    }
+    seen[id as usize] = true;
+    let body = protocol::unpack_body(header.rest(), flags & protocol::DF_ZSTD != 0, features)?;
+    let mut d = Decoder::new(&body);
+    let rel = d.str().map_err(decode_err)?.to_vec();
+    let mut attrs = protocol::get_dir_attrs(&mut d, features)?;
+    let mut attr_source = Vec::new();
+    if features & feature::DIR_OUTPUT != 0 {
+        attrs.size = i64::try_from(d.var().map_err(decode_err)?).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "protocol error: negative directory size"))?;
+        attr_source = d.str().map_err(decode_err)?.to_vec();
+    }
+    if features & feature::XATTRS != 0 {
+        attrs.xattrs = xattr::get_xattrs(&mut d, features, streams)?;
+    }
+    if features & acls::NATIVE_ACL != 0 {
+        attrs.acls = acls::get_acls(&mut d, T_DIR, opts)?;
+    }
+    if features & feature::DIR_CHILDREN != 0 {
+        let _children = d.var().map_err(decode_err)?;
+    }
+    let count = usize::try_from(d.var().map_err(decode_err)?)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad DIR entry count"))?;
+    if count > 1 << 28 {
+        return bad("protocol error: bad DIR frame");
+    }
+    let mut entries = Vec::with_capacity(count);
+    for _ in 0..count {
+        let mut entry = protocol::get_entry(&mut d, opts, features)?;
+        if features & feature::XATTRS != 0 {
+            entry.attrs.xattrs = xattr::get_xattrs(&mut d, features, streams)?;
+        }
+        if features & acls::NATIVE_ACL != 0 {
+            entry.attrs.acls = acls::get_acls(&mut d, entry.kind, opts)?;
+        }
+        entries.push(entry);
+    }
+    if !d.is_empty() {
+        return bad("protocol error: trailing DIR payload");
+    }
+    if opts.files_from_set && !opts.am_server {
+        let requests = scan::FileRequests::new(opts);
+        for entry in &entries {
+            let path = scan::join_rel(&rel, &entry.name);
+            if !requests.permits(&path, entry.kind == T_DIR) {
+                return bad(format!(
+                    "rejecting unrequested file-list name: {}",
+                    String::from_utf8_lossy(&path)
+                ));
+            }
+        }
+    }
+    ids.apply(&mut attrs, opts);
+    // --chmod on a receiving side. A subdirectory's mode is in its parent's listing and in
+    // its own frame; both are changed, which is safe as a directory's X never depends on
+    // the mode it is applied to, so the rules give the same result applied twice.
+    if id != 0 || flags & protocol::DF_ATTRS != 0 {
+        crate::perms::apply_attrs(&opts.chmod_rules, &mut attrs, T_DIR);
+    }
+    for entry in &mut entries {
+        ids.apply(&mut entry.attrs, opts);
+        crate::perms::apply_attrs(&opts.chmod_rules, &mut entry.attrs, entry.kind);
+        crate::progress::seen_entry(entry);
+    }
+    if id == 0 && flags & protocol::DF_ATTRS != 0 {
+        crate::progress::seen(protocol::T_DIR, 0);
+    }
+    Ok(ParsedDir { id, parent_plus1, pidx, flags, rel, attrs, attr_source, entries })
+}
+
+/// Compare `-A`/`-X` metadata with an existing entry of the same type before anything is
+/// written, for the `a` and `x` columns (`compare_xattrs` in fs.cpp).
+/// `xattr` is the comparison made before the directory's pass began, when there was one.
+fn note_metadata(opts: &Options, before: &mut Stat, target: &Path, kind: u8, attrs: &Attrs, xattr: Option<bool>) {
+    if (!opts.acls && opts.xattrs == 0) || before.kind() != kind {
+        return;
+    }
+    let (acl, access_acl) = acls::differs(&attrs.acls, target, kind, opts);
+    let xattr = xattr.unwrap_or_else(|| opts.xattrs != 0 && xattr::differs(&attrs.xattrs, target, kind, &opts.filters, opts));
+    before.set_differs(MetadataDiffers { acl, access_acl, xattr });
+}
+
+/// Give an existing entry the permission bits this transfer wants for it, if they differ.
+fn set_perms(opts: &Options, target: &Path, kind: u8, before: &Stat, source_mode: u32) {
+    if let Some(mode) = wanted_perms(opts, kind, before, source_mode) {
+        if mode != before.mode() & 0o7777 {
+            let _ = fs::set_permissions(target, fs::Permissions::from_mode(mode));
+        }
+    }
+}
+
+/// `Receiver::gen` for one directory, on a worker: find or make it, compare its listing
+/// with the destination's, create what needs no data, and ask for the rest with a NEED.
+/// Its parent's generator has run.
+pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
+    let (opts, features, dest_arg) = (r.opts, r.features, r.dest);
+    let ParsedDir { id, parent_plus1, pidx, flags, rel, attrs, attr_source, entries } = dir;
+    let mut working_changed = false;
+    let (dir_path, rename_to, apply_attrs, before, created, metadata) = if parent_plus1 == 0 {
+        if !rel.is_empty() || id != 0 {
+            return bad("protocol error: nonempty root path");
+        }
+        let trailing = dest_arg.as_os_str().as_bytes().ends_with(b"/");
+        let exists = fs::metadata(dest_arg).ok();
+        let is_dir = exists.as_ref().map(|m| m.is_dir()).unwrap_or(false);
+        if flags & protocol::DF_SINGLE != 0 && !trailing && !is_dir {
+            let parent = dest_arg.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            let name = dest_arg.file_name().map(|n| n.as_bytes().to_vec()).unwrap_or_default();
+            if name.is_empty() {
+                return bad("protocol error: bad single-file destination");
+            }
+            (parent.to_path_buf(), Some(name), false, None, false, None)
+        } else {
+            let created = if let Some(metadata) = &exists {
+                if !metadata.is_dir() {
+                    return bad("ERROR: destination must be a directory when copying more than 1 file");
+                }
+                false
+            } else {
+                if !opts.dry_run {
+                    fs::create_dir_all(dest_arg)?;
+                }
+                r.created_dirs.fetch_add(1, Ordering::Relaxed);
+                if opts.announce_created {
+                    // As rsync: the destination as given, without trailing slashes.
+                    let shown = dest_arg.as_os_str().as_bytes();
+                    let end = shown.iter().rposition(|&byte| byte != b'/').map_or(1.min(shown.len()), |last| last + 1);
+                    r.notice(format!("created directory {}", String::from_utf8_lossy(&shown[..end])));
+                }
+                true
+            };
+            let before = exists.as_ref().map(Stat::from);
+            (dest_arg.to_path_buf(), None, flags & protocol::DF_ATTRS != 0, before, created, exists)
+        }
+    } else {
+        let ChildRow { path, rel: expected, created, deferred, before, mode, skipped } = {
+            let mut table = r.table.lock().unwrap();
+            if !table.generated(parent_plus1 - 1) {
+                return bad("protocol error: DIR frame before its parent");
+            }
+            // The parent's destination listing already carried this entry's metadata; it is
+            // not stat'ed again just to decide whether it needs work.
+            table
+                .children
+                .remove(&(parent_plus1 - 1, pidx))
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "protocol error: bad parent in DIR frame"))?
+        };
+        if expected != rel {
+            return bad("protocol error: inconsistent directory path");
+        }
+        if skipped {
+            return skip_listing(r, id, rel, path, entries);
+        }
+        // --dest-index: the parent's listing may be the index's, from before this
+        // directory's own contents last changed. Its identity decides whether its index holds.
+        let (before, metadata) = match &r.index {
+            Some(_) if !created => {
+                let metadata = fs::symlink_metadata(&path).ok().filter(|m| m.is_dir());
+                (metadata.as_ref().map(Stat::from), metadata)
+            }
+            _ => (before, None),
+        };
+        let mut created = created;
+        let mut before = before;
+        if deferred {
+            // The parent left this directory to be made now, just before its own files are
+            // asked for. Something else may have made it meanwhile.
+            if make_dir(&path, mode)? {
+                r.created_dirs.fetch_add(1, Ordering::Relaxed);
+            } else {
+                created = false;
+                before = fs::symlink_metadata(&path).ok().map(|m| Stat::from(&m)).filter(|m| m.is_dir());
+            }
+        } else if let Some(metadata) = &before {
+            if !opts.dry_run {
+                working_changed = set_dir_working_mode_with(&path, metadata);
+            }
+        } else if opts.dry_run {
+            // Not a directory at the destination yet: it would be made, empty.
+            created = true;
+        } else if !created {
+            remove_any(&path)?;
+            if make_dir(&path, mode)? {
+                r.created_dirs.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        (path, None, true, before, created, metadata)
+    };
+    let mut before = before;
+    if let (0, Some(stat)) = (parent_plus1, before.as_mut()) {
+        note_metadata(opts, stat, &dir_path, T_DIR, &attrs, None);
+    }
+    let mut dir_modified = created;
+    // A root sent without attributes (`-R`, several sources) is the destination itself, not
+    // something transferred: nothing to report, as rsync reports nothing.
+    if rename_to.is_none() && apply_attrs {
+        let source = if attr_source.is_empty() { dir_path.as_os_str().as_bytes() } else { &attr_source };
+        if let Some(event) = directory_event(opts, &rel, source, &attrs, before.as_ref(), created) {
+            r.emit(event)?;
+        }
+    }
+
+    // A directory made just now is empty: nothing to list (`if (!w.created)`, fs.cpp).
+    let (listing, listed_key) = match (&r.index, created) {
+        (_, true) => (Default::default(), None),
+        (Some(index), false) if rename_to.is_none() => index.listing(&rel, &dir_path, metadata.as_ref()),
+        _ => (destination_listing(&dir_path), None),
+    };
+    let mut need = Vec::new();
+    let mut existing_entries = Vec::with_capacity(entries.len());
+    let mut dir_created = vec![false; entries.len()];
+    let mut dir_deferred = vec![false; entries.len()];
+    let mut skipped = vec![false; entries.len()];
+    // Inodes whose attributes this pass changed: another name for one is looked at afresh,
+    // so a hard link fixed through its first name is not reported again under the next.
+    let mut touched = HashSet::new();
+    // xattrs are compared for the whole directory before any are written, as rsync does:
+    // a later name for an inode updated through an earlier one still reports `x` (and is
+    // not written again), while its mode and times are looked at afresh.
+    let xattr_differs: Vec<bool> = if opts.xattrs == 0 {
+        Vec::new()
+    } else {
+        entries
+            .iter()
+            .map(|entry| {
+                let name = rename_to.as_ref().unwrap_or(&entry.name);
+                listing.get(name).is_some_and(|m| {
+                    m.kind() == entry.kind
+                        && xattr::differs(&entry.attrs.xattrs, &dir_path.join(OsStr::from_bytes(name)), entry.kind, &opts.filters, opts)
+                })
+            })
+            .collect()
+    };
+    for (index, entry) in entries.iter().enumerate() {
+        let name = rename_to.clone().unwrap_or_else(|| entry.name.clone());
+        let target = dir_path.join(OsStr::from_bytes(&name));
+        let mut before = listing.get(&name).cloned();
+        if before.as_ref().is_some_and(|m| touched.contains(&(m.dev(), m.ino()))) {
+            before = fs::symlink_metadata(&target).ok().map(|m| Stat::from(&m));
+        }
+        if let Some(stat) = before.as_mut() {
+            note_metadata(opts, stat, &target, entry.kind, &entry.attrs, xattr_differs.get(index).copied());
+        }
+        let existing = before.as_ref();
+        let event_path = scan::join_rel(&rel, &entry.name);
+        let link_key = HardLinks::key(entry, features);
+        if (opts.xattrs != 0 || opts.acls) && (!entry.attrs.xattrs.complete || !entry.attrs.acls.complete) {
+            r.partial_failure.store(true, Ordering::Relaxed);
+            existing_entries.push(before);
+            continue;
+        }
+        // What this side's options leave out is reported, not made, and its name still
+        // keeps --delete from the destination's.
+        if skips_type(opts, entry.kind) {
+            r.skipped.lock().unwrap().push(event_path.clone());
+            existing_entries.push(before);
+            continue;
+        }
+        match entry.kind {
+            T_DIR => {
+                let keep = existing.map(|m| m.is_dir()).unwrap_or(false);
+                // --existing makes no directory; --ignore-existing replaces nothing with one.
+                if !keep && (if existing.is_some() { opts.ignore_existing } else { opts.existing }) {
+                    skipped[index] = true;
+                    existing_entries.push(before);
+                    continue;
+                }
+                // No DIR frame follows for a mount point under -x, or any directory without -r:
+                // its attributes are finished here.
+                let leaf = entry.rdev == 1 || (!opts.recursive && !entry.selected);
+                let made = if !keep {
+                    dir_modified = true;
+                    if let Some(m) = existing {
+                        make_way(r, &target, m, "directory", &event_path)?;
+                    }
+                    if opts.dry_run {
+                        r.created_dirs.fetch_add(1, Ordering::Relaxed);
+                        true
+                    } else if !leaf {
+                        // Its own DIR frame always follows (an unreadable source directory is
+                        // sent empty), so it is made then, next to its files. Made here, a whole
+                        // listing's subdirectories would be written out empty long before their
+                        // files arrive, and each directory block written twice: on a card,
+                        // about 40% more writes for a tree of small directories.
+                        dir_deferred[index] = true;
+                        true
+                    } else {
+                        let made = make_dir(&target, entry.attrs.mode)?;
+                        if made {
+                            r.created_dirs.fetch_add(1, Ordering::Relaxed);
+                        }
+                        made
+                    }
+                } else {
+                    if let (Some(metadata), false) = (existing, opts.dry_run) {
+                        set_dir_working_mode_with(&target, metadata);
+                    }
+                    false
+                };
+                dir_created[index] = made;
+                if leaf && !opts.dry_run {
+                    r.finals.lock().unwrap().push(leaf_final(opts, &target, &entry.attrs, existing.filter(|_| keep)));
+                }
+            }
+            T_REG => {
+                let skip = match existing {
+                    None => opts.existing,
+                    Some(m) => {
+                        opts.ignore_existing
+                            || (opts.update
+                                && m.is_file()
+                                && (m.mtime(), m.mtime_nsec()) > (entry.attrs.mtime, entry.attrs.mtime_ns as i64))
+                    }
+                };
+                if skip {
+                    existing_entries.push(before);
+                    continue;
+                }
+                let same = existing.filter(|m| m.is_file()).is_some_and(|m| up_to_date(opts, m, entry, &target));
+                if same {
+                    if let (Some(metadata), false) = (existing, opts.dry_run) {
+                        set_perms(opts, &target, T_REG, metadata, entry.attrs.mode);
+                        let mtime = (opts.times && !same_time(opts, metadata, entry))
+                            .then_some((entry.attrs.mtime, entry.attrs.mtime_ns as i64));
+                        let atime = atime_differs(opts, T_REG, metadata, &entry.attrs).then_some(entry.attrs.atime);
+                        if mtime.is_some() || atime.is_some() {
+                            let _ = ffi::set_times(&target, atime, mtime, false);
+                        }
+                        chown_changed(&target, opts, &entry.attrs, false, Some(metadata));
+                    }
+                    if opts.xattrs != 0 && !opts.dry_run && existing.is_some_and(|m| m.differs().xattr) {
+                        xattr::apply(&entry.attrs.xattrs, &target, T_REG, &opts.filters, opts)?;
+                    }
+                    if opts.acls && !opts.dry_run {
+                        acls::apply(&entry.attrs.acls, &target, T_REG, entry.attrs.mode, opts)?;
+                    }
+                    if let Some(key) = link_key.clone() {
+                        r.hardlinks.lock().unwrap().register_ready(key, hardlink_member(entry, &event_path, &target, existing));
+                    }
+                    if let Some(before) = existing {
+                        if let Some(code) = metadata_code(opts, T_REG, before, entry) {
+                            touched.insert((before.dev(), before.ino()));
+                            let event = taken_event(&code, &event_path, &entry.output_source, T_REG, entry.size, 0);
+                            r.emit_or_defer(link_key.as_ref(), &event_path, event)?;
+                        }
+                    }
+                } else {
+                    dir_modified = true;
+                    // --write-devices writes into a device where the file goes, not over it.
+                    let into_device = opts.write_devices && existing.is_some_and(|m| matches!(m.kind(), T_CHR | T_BLK));
+                    if let Some(m) = existing.filter(|m| !m.is_file() && !into_device) {
+                        if !make_way(r, &target, m, "regular file", &event_path)? {
+                            existing_entries.push(before);
+                            continue;
+                        }
+                    }
+                    let follow = match link_key.clone() {
+                        Some(key) => {
+                            let member = hardlink_member(entry, &event_path, &target, existing);
+                            // A dry run follows nothing: each new name counts as a transfer.
+                            r.hardlinks.lock().unwrap().register_transfer(key, member, existing.is_none() && !opts.dry_run)
+                        }
+                        None => false,
+                    };
+                    if !follow {
+                        need.push(index as u32);
+                    }
+                }
+            }
+            T_LNK => {
+                if existing.is_some_and(|_| opts.ignore_existing) {
+                    existing_entries.push(before);
+                    continue;
+                }
+                let same = existing
+                    .and_then(|m| if m.is_symlink() { fs::read_link(&target).ok() } else { None })
+                    .map(|p| p.as_os_str().as_bytes() == entry.link.as_slice())
+                    .unwrap_or(false);
+                if !same && existing.is_none() && opts.existing {
+                    existing_entries.push(before);
+                    continue;
+                }
+                if let (false, Some(m)) = (same, existing) {
+                    if !make_way(r, &target, m, "symlink", &event_path)? {
+                        existing_entries.push(before);
+                        continue;
+                    }
+                }
+                if let Some(key) = link_key.clone() {
+                    r.hardlinks.lock().unwrap().register_ready(key, hardlink_member(entry, &event_path, &target, existing));
+                }
+                if !same {
+                    dir_modified = true;
+                    if !opts.dry_run {
+                        std::os::unix::fs::symlink(OsStr::from_bytes(&entry.link), &target)?;
+                    }
+                    r.created_links.fetch_add(1, Ordering::Relaxed);
+                    let code = link_code(opts, existing, entry);
+                    let mut event = taken_event(&code, &event_path, &entry.output_source, T_LNK, entry.size, 0);
+                    event.target = entry.link.clone();
+                    r.emit_or_defer(link_key.as_ref(), &event_path, event)?;
+                } else if let Some(before) = existing {
+                    if let Some(code) = metadata_code(opts, T_LNK, before, entry) {
+                        let mut event = taken_event(&code, &event_path, &entry.output_source, T_LNK, entry.size, 0);
+                        event.target = entry.link.clone();
+                        r.emit_or_defer(link_key.as_ref(), &event_path, event)?;
+                    }
+                }
+                if opts.dry_run {
+                    existing_entries.push(before);
+                    continue;
+                }
+                if opts.times {
+                    let need = match (same, existing) {
+                        (true, Some(metadata)) => metadata.mtime() != entry.attrs.mtime,
+                        _ => true,
+                    };
+                    if need {
+                        let _ = ffi::set_mtime(&target, entry.attrs.mtime, entry.attrs.mtime_ns as i64, true);
+                    }
+                }
+                chown_changed(&target, opts, &entry.attrs, true, if same { existing } else { None });
+                if opts.xattrs != 0 {
+                    xattr::apply(&entry.attrs.xattrs, &target, T_LNK, &opts.filters, opts)?;
+                }
+            }
+            // A device gets here only as root with --devices (`skips_type`).
+            T_FIFO | T_SOCK | T_CHR | T_BLK => {
+                let device = matches!(entry.kind, T_CHR | T_BLK);
+                let same = existing.is_some_and(|m| m.kind() == entry.kind)
+                    && (!device || fs::symlink_metadata(&target).is_ok_and(|m| std::os::unix::fs::MetadataExt::rdev(&m) as u32 == entry.rdev));
+                if if existing.is_some() { opts.ignore_existing } else { opts.existing } {
+                    existing_entries.push(before);
+                    continue;
+                }
+                if let (false, Some(m)) = (same, existing) {
+                    if !make_way(r, &target, m, if device { "device file" } else { "special file" }, &event_path)? {
+                        existing_entries.push(before);
+                        continue;
+                    }
+                }
+                if let Some(key) = link_key.clone() {
+                    r.hardlinks.lock().unwrap().register_ready(key, hardlink_member(entry, &event_path, &target, existing));
+                }
+                if !same {
+                    dir_modified = true;
+                    if !opts.dry_run {
+                        let made = if entry.kind == T_FIFO {
+                            ffi::make_fifo(&target, entry.attrs.mode)
+                        } else {
+                            ffi::make_node(&target, entry.kind, entry.attrs.mode, entry.rdev)
+                        };
+                        // As rsync: this name fails (a device needs real root), the rest go on.
+                        if let Err(error) = made {
+                            eprintln!("xs-rs: mknod \"{}\" failed: {}", target.display(), crate::errors::describe(&error));
+                            r.partial_failure.store(true, Ordering::Relaxed);
+                            existing_entries.push(before);
+                            continue;
+                        }
+                    }
+                    let code = if device { b"cD+++++++++" } else { b"cS+++++++++" };
+                    let event = taken_event(code, &event_path, &entry.output_source, entry.kind, entry.size, 0);
+                    r.emit_or_defer(link_key.as_ref(), &event_path, event)?;
+                } else if let Some(before) = existing {
+                    if let Some(code) = metadata_code(opts, entry.kind, before, entry) {
+                        touched.insert((before.dev(), before.ino()));
+                        let event = taken_event(&code, &event_path, &entry.output_source, entry.kind, entry.size, 0);
+                        r.emit_or_defer(link_key.as_ref(), &event_path, event)?;
+                    }
+                }
+                if opts.dry_run {
+                    existing_entries.push(before);
+                    continue;
+                }
+                if let (true, Some(metadata)) = (same, existing) {
+                    set_perms(opts, &target, entry.kind, metadata, entry.attrs.mode);
+                }
+                let (mtime_needed, atime_needed) = match (same, existing) {
+                    (true, Some(metadata)) => {
+                        (metadata.mtime() != entry.attrs.mtime, atime_differs(opts, entry.kind, metadata, &entry.attrs))
+                    }
+                    _ => (true, opts.atimes > 0),
+                };
+                let mtime = (opts.times && mtime_needed).then_some((entry.attrs.mtime, entry.attrs.mtime_ns as i64));
+                let atime = atime_needed.then_some(entry.attrs.atime);
+                if mtime.is_some() || atime.is_some() {
+                    let _ = ffi::set_times(&target, atime, mtime, false);
+                }
+                chown_changed(&target, opts, &entry.attrs, false, if same { existing } else { None });
+                if opts.xattrs != 0 && (!same || existing.is_some_and(|m| m.differs().xattr)) {
+                    xattr::apply(&entry.attrs.xattrs, &target, entry.kind, &opts.filters, opts)?;
+                }
+                if opts.acls {
+                    acls::apply(&entry.attrs.acls, &target, entry.kind, entry.attrs.mode, opts)?;
+                }
+            }
+            _ => {}
+        }
+        existing_entries.push(before);
+    }
+    // --delete: what the destination has here and the source does not, unless this
+    // directory is only partly listed or is a single file's.
+    if opts.del && flags & protocol::DF_NODELETE == 0 && rename_to.is_none() && !listing.is_empty() {
+        let names: HashSet<&[u8]> = entries.iter().map(|entry| entry.name.as_slice()).collect();
+        let filters = if opts.filters.has_merges() { opts.filters.in_directory(&dir_path, true) } else { opts.filters.clone() };
+        let listed = listing.iter().map(|(name, stat)| (name, stat.is_dir()));
+        if super::delete::note_extras(r, &dir_path, &rel, &names, listed, &filters) {
+            dir_modified = true;
+        }
+    }
+    // --dest-index: a directory this pass wrote nothing in still has the listing it had.
+    if let (Some(index), None, false) = (&r.index, &rename_to, opts.dry_run) {
+        let untouched = !created
+            && !dir_modified
+            && !working_changed
+            && need.is_empty()
+            && entries.iter().zip(&existing_entries).all(|(entry, before)| super::index::untouched(opts, before.as_ref(), entry));
+        let unchanged = listed_key.filter(|_| untouched).map(|key| (key, listing.clone()));
+        index.visited(rel.clone(), dir_path.clone(), unchanged);
+    }
+    let apply_attrs = !opts.dry_run
+        && apply_attrs
+        && (opts.xattrs != 0
+            || opts.acls
+            || dir_modified
+            || working_changed
+            || match &before {
+                Some(metadata) => dir_attrs_differ(opts, metadata, &attrs),
+                None => true,
+            });
+    if apply_attrs {
+        // fs.cpp's `final_mode`: the source's with -p. Without it, an existing directory keeps
+        // its own mode (put back if it was opened up to work in), and a new one gets the
+        // source's permission bits less the umask, with no set-id or sticky bits.
+        let mode = match (&before, opts.perms) {
+            (_, true) => attrs.mode & 0o7777,
+            (Some(metadata), false) => metadata.mode() & 0o7777,
+            (None, false) => attrs.mode & 0o777 & !ffi::current_umask(),
+        };
+        let mut attrs = attrs.clone();
+        attrs.mode = mode;
+        let (uid, gid) = idmap::targets(opts, &attrs);
+        let (mode_ok, time_ok, owner_ok) = match &before {
+            Some(metadata) => (
+                !working_changed && metadata.mode() & 0o7777 == mode,
+                !dir_modified && metadata.mtime() == attrs.mtime && metadata.mtime_nsec() == attrs.mtime_ns as i64,
+                uid.is_none_or(|id| metadata.uid() == id) && gid.is_none_or(|id| metadata.gid() == id),
+            ),
+            // Made by make_dir with mode | 0700 under the umask; its times changed as it filled.
+            None => (
+                mode & 0o7000 == 0 && (mode | 0o700) & !ffi::current_umask() == mode,
+                false,
+                uid.is_none() && gid.is_none(),
+            ),
+        };
+        r.finals.lock().unwrap().push(FinalDir {
+            path: dir_path.clone(),
+            attrs: attrs.clone(),
+            apply: true,
+            mode_ok,
+            time_ok,
+            owner_ok,
+        });
+    }
+    for &index in &need {
+        let entry = &entries[index as usize];
+        if entry.kind == T_REG {
+            crate::progress::planned(u64::try_from(entry.size).unwrap_or(0));
+        }
+    }
+    if opts.dry_run {
+        // Report and count what would be sent; the NEED then asks for nothing.
+        for &index in &need {
+            let entry = &entries[index as usize];
+            let event_path = scan::join_rel(&rel, &entry.name);
+            let code = transferred_code(opts, existing_entries[index as usize].as_ref(), entry);
+            r.progress_bytes.fetch_add(u64::try_from(entry.size).unwrap_or(0), Ordering::Relaxed);
+            r.created_files.fetch_add(1, Ordering::Relaxed);
+            crate::progress::STATS.done_bytes.fetch_add(u64::try_from(entry.size).unwrap_or(0), Ordering::Relaxed);
+            crate::progress::STATS.done_files.fetch_add(1, Ordering::Relaxed);
+            let event = taken_event(&code, &event_path, &entry.output_source, T_REG, entry.size, 0);
+            r.emit_or_defer(HardLinks::key(entry, features).as_ref(), &event_path, event)?;
+        }
+        need.clear();
+    }
+    let resume_enabled = opts.partial && features & feature::RESUME != 0;
+    let delta_enabled = features & feature::DELTA != 0;
+    let mut prefixes = HashMap::new();
+    let mut delta_candidates = HashSet::new();
+    let mut f = Encoder::new();
+    f.var(id as u64).var(need.len() as u64);
+    let mut previous = 0u32;
+    for &index in &need {
+        f.var((index - previous) as u64);
+        previous = index;
+        if resume_enabled {
+            let entry = &entries[index as usize];
+            // A kept partial file is resumed; a device written into is not.
+            let prefix = if entry.size > protocol::SMALL_MAX as i64 && existing_entries[index as usize].as_ref().is_none_or(|m| m.is_file()) {
+                let name = rename_to.as_deref().unwrap_or(&entry.name);
+                resume::destination_prefix(&dir_path.join(OsStr::from_bytes(name)), entry.size)
+            } else {
+                ResumePrefix::default()
+            };
+            prefix.put(&mut f);
+            if !prefix.is_empty() {
+                prefixes.insert(index, prefix);
+            }
+        }
+        if delta_enabled {
+            let eligible = existing_entries[index as usize].as_ref().map(|m| m.is_file()).unwrap_or(false);
+            f.byte(u8::from(eligible));
+            if eligible {
+                delta_candidates.insert(index);
+            }
+        }
+    }
+    // Known before its NEED goes out, since data for it may follow at once; then its
+    // children may run.
+    let need_set: HashSet<u32> = need.iter().copied().collect();
+    let out = (!need_set.is_empty()).then(|| Arc::new(DestDir::open(&dir_path)));
+    let children = {
+        let mut table = r.table.lock().unwrap();
+        save_child_rows(&mut table, id, &rel, &dir_path, &entries, |index| {
+            let created = dir_created[index];
+            let before = if created { None } else { existing_entries[index].filter(|m| m.is_dir()) };
+            (created, dir_deferred[index], before, skipped[index])
+        });
+        table.mark_generated(id);
+        // Kept only while files are still to come: DATA, delta requests and range writes
+        // look it up, and the last of them lets it go (`release_finished`).
+        if !need_set.is_empty() {
+            if table.dirs.len() <= id as usize {
+                table.dirs.resize_with(id as usize + 1, || None);
+            }
+            r.held.fetch_add(1, Ordering::Relaxed);
+            table.dirs[id as usize] = Some(Box::new(RecvDir {
+                out,
+                rel,
+                dest: dir_path,
+                entries,
+                rename_to,
+                need: need_set,
+                existing: existing_entries,
+                prefixes,
+                delta_candidates,
+                delta_requested: HashSet::new(),
+                bases: HashMap::new(),
+            }));
+        }
+        table.waiting.remove(&id).unwrap_or_default()
+    };
+    r.tx.send(frame_type::NEED, f.bytes)?;
+    for child in children {
+        r.queue_dir(child);
+    }
+    Ok(())
+}

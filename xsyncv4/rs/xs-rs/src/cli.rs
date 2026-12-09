@@ -1,0 +1,1065 @@
+//! The command line the MVP needs: archive bits, `-z`, `-j`, `-e`, `--rsync-path`,
+//! `--server`, and the host:path split `parse_remote_spec` performs in C++.
+//!
+//! As `main.cpp`'s parser does, an option this program does not know is a usage
+//! error; it is never silently ignored (the C++ has an explicit unsupported list
+//! and an `unknown option` fallthrough). `-j/--jobs` is the worker budget: an
+//! explicit value above one also permits splitting one large file into ranges.
+
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
+use crate::protocol::Options;
+
+#[derive(Clone, Debug, Default)]
+pub struct Cli {
+    pub server: bool,
+    pub options: Options,
+    pub rsh: Option<OsString>,
+    pub rsync_path: Option<OsString>,
+    pub files_from: Option<OsString>,
+    pub paths: Vec<OsString>,
+    /// `-v`'s count, or -1 with `-q`.
+    pub verbose: i64,
+    /// `-v`'s count even with `-q`: rsync's log file still gets `-v`'s totals.
+    pub verbose_given: i64,
+    pub quiet: bool,
+    pub help: bool,
+    pub version: bool,
+    /// `--install HOST`: put this version on HOST instead of transferring.
+    pub install: Option<OsString>,
+    /// `--fallback` / `--no-fallback`; unset leaves it to `$XSYNC_FALLBACK`.
+    pub fallback: Option<bool>,
+    /// `--require-pq` / `--no-require-pq`: the connection must use a post-quantum key exchange,
+    /// or fail (ssh's `KexAlgorithms`, xs-helper's XS_HELPER_REQUIRE_PQ). Unset leaves it to
+    /// `$XSYNC_REQUIRE_PQ`.
+    pub require_pq: Option<bool>,
+    recursive_setting: i8,
+    relative_explicit: bool,
+    dirs_explicit: bool,
+    /// Which `--delete-WHEN` options were given: rsync allows one.
+    delete_modes: u8,
+    /// `--progress`, `-P`, `--info=progress2` or their negations; unset is on for a terminal.
+    pub progress: Option<bool>,
+    pub progress_mode: crate::progress::Mode,
+    pub stats: bool,
+    /// `-h` levels: 1 is units of 1000, 2 units of 1024.
+    pub human: u8,
+    /// `--no-h`: listing sizes as plain digits, not grouped with commas.
+    pub human_ungrouped: bool,
+    /// `--log-file` and `--log-file-format`, on the client only.
+    pub log_file: Option<OsString>,
+    pub log_file_format: Option<Vec<u8>>,
+    /// `--watch`: after the first run, keep running as the source changes (watch.rs).
+    pub watch: bool,
+    /// `--watch-delay=SECONDS`: how long the source must be quiet before a run; unset is 1.
+    pub watch_delay: Option<std::time::Duration>,
+    /// `--watch-child[=FILE]`, internal: one run started by `--watch`, which does not watch.
+    /// FILE names the directories to list (`watch::Batch`); without it the run is full.
+    pub watch_child: bool,
+    pub watch_batch: Option<OsString>,
+}
+
+impl Cli {
+    fn archive(&mut self) {
+        self.options.recursive = true;
+        self.options.links = true;
+        self.options.perms = true;
+        self.options.times = true;
+        self.options.group = true;
+        self.options.owner = true;
+        self.options.devices = true;
+        self.options.specials = true;
+    }
+
+    fn set_progress(&mut self, on: bool, mode: crate::progress::Mode) {
+        self.progress = Some(on);
+        self.progress_mode = mode;
+    }
+
+    fn set_long(&mut self, name: &str, value: bool) {
+        let on = value;
+        match name {
+            "archive" => {
+                if on {
+                    self.archive();
+                }
+            }
+            "recursive" | "recursion" => {
+                self.options.recursive = on;
+                self.recursive_setting = if on { 1 } else { -1 };
+            }
+            "dirs" => {
+                self.options.dir_requested = on;
+                self.dirs_explicit = true;
+            }
+            "relative" => {
+                self.options.relative = on;
+                self.relative_explicit = true;
+            }
+            "from0" => self.options.from0 = on,
+            "links" => self.options.links = on,
+            "copy-links" => self.options.copy_links = on,
+            "perms" => self.options.perms = on,
+            "times" => self.options.times = on,
+            "group" => self.options.group = on,
+            "owner" => self.options.owner = on,
+            "devices" => self.options.devices = on,
+            "specials" => self.options.specials = on,
+            "copy-devices" => self.options.copy_devices = on,
+            "write-devices" => self.options.write_devices = on,
+            "compress" => self.options.compress = on,
+            "auto-compress" => self.options.auto_compress = on,
+            "numeric-ids" => self.options.numeric_ids = on,
+            "hard-links" => self.options.hard_links = on,
+            "xattrs" | "X" => {
+                if on {
+                    self.options.xattrs = (self.options.xattrs + 1).min(2);
+                } else {
+                    self.options.xattrs = 0;
+                }
+            }
+            "acls" => {
+                self.options.acls = on;
+                if on {
+                    self.options.perms = true;
+                }
+            }
+            "progress" => self.set_progress(on, crate::progress::Mode::Display),
+            "stats" => self.stats = on,
+            "human-readable" | "h" => {
+                self.human = if on { self.human.saturating_add(1) } else { 0 };
+                self.human_ungrouped = !on;
+            }
+            "list-only" => self.options.list_only = on,
+            "dry-run" => self.options.dry_run = on,
+            "partial" => self.options.partial = on,
+            "whole-file" | "W" => self.options.whole_file = on,
+            "ignore-times" => self.options.ignore_times = on,
+            "8-bit-output" => self.options.raw_names = on,
+            "local-peer" => self.options.local_peer = on,
+            "object-store" => self.options.object_store = on,
+            // Accepted no-ops that C++ also accepts: their behaviour is intrinsic
+            // to this engine, so there is nothing to switch off.
+            "fallback" => self.fallback = Some(on),
+            "require-pq" => self.require_pq = Some(on),
+            "update" => self.options.update = on,
+            "checksum" => self.options.checksum = on,
+            "size-only" => self.options.size_only = on,
+            "ignore-existing" => self.options.ignore_existing = on,
+            "existing" | "ignore-non-existing" => self.options.existing = on,
+            "one-file-system" => self.options.one_fs = if on { self.options.one_fs.saturating_add(1) } else { 0 },
+            "force" => self.options.force = on,
+            "ignore-errors" => self.options.ignore_errors = on,
+            "delete" => self.options.del = on,
+            "delete-excluded" => {
+                self.options.delete_excluded = on;
+                self.options.del |= on;
+            }
+            "del" | "delete-during" | "delete-before" | "delete-delay" | "delete-after" => {
+                self.options.del = on;
+                if on {
+                    self.delete_modes |= match name {
+                        "delete-before" => 1,
+                        "delete-delay" => 4,
+                        "delete-after" => 8,
+                        _ => 2,
+                    };
+                    self.options.delete_before = name == "delete-before";
+                    self.options.delete_after = name == "delete-after";
+                }
+            }
+            "open-noatime" => self.options.open_noatime = on,
+            "sparse" | "S" => self.options.sparse = on,
+            "fsync" => self.options.fsync = on,
+            "preallocate" => self.options.preallocate = on,
+            "journal" => self.options.journal = on,
+            "dest-index" => self.options.dest_index = on,
+            "watch" => self.watch = on,
+            "direct" => self.options.direct = on,
+            "executability" => self.options.executability = on,
+            "atimes" | "U" => {
+                if !on {
+                    self.options.atimes = 0;
+                } else {
+                    self.options.atimes = self.options.atimes.saturating_add(1);
+                    if self.options.atimes > 1 {
+                        self.options.open_noatime = true;
+                    }
+                }
+            }
+            "protect-args" | "secluded-args" | "blocking-io" | "motd"
+            | "clone" | "atomic" => {}
+            _ => {}
+        }
+    }
+
+    fn set_jobs(&mut self, value: &OsStr) -> Result<(), String> {
+        let text = text(value);
+        self.options.jobs = text.parse().map_err(|_| "--jobs requires an integer".to_string())?;
+        Ok(())
+    }
+}
+
+/// Options `main.cpp` names explicitly as unsupported. They are refused rather
+/// than ignored, before a destination is touched.
+const UNSUPPORTED: &[&str] = &[
+    "backup",
+    "backup-dir",
+    "suffix",
+    "compare-dest",
+    "copy-dest",
+    "usermap",
+    "groupmap",
+    "append",
+    "append-verify",
+    "partial-dir",
+    "delay-updates",
+    "fuzzy",
+    "remove-source-files",
+    "keep-dirlinks",
+    "copy-dirlinks",
+    "copy-unsafe-links",
+    "munge-links",
+    "daemon",
+    "port",
+    "password-file",
+    "write-batch",
+    "read-batch",
+    "only-write-batch",
+    "super",
+    "fake-super",
+    "temp-dir",
+    "iconv",
+    "checksum-seed",
+    "address",
+    "sockopts",
+    "stop-after",
+    "stop-at",
+    "max-alloc",
+    "delete-missing-args",
+    "ignore-missing-args",
+    "trust-sender",
+    "copy-as",
+    "early-input",
+    "remote-option",
+    "contimeout",
+    "block-size",
+    "checksum-choice",
+    "cc",
+    "debug",
+    "outbuf",
+    "inc-recursive",
+    "i-r",
+    "no-protect-args",
+    "ipv4",
+    "ipv6",
+    "msgs2stderr",
+    "new-compress",
+    "old-compress",
+    "implied-dirs",
+    "old-args",
+];
+
+fn unsupported(name: &str) -> bool {
+    let bare = name.strip_prefix("no-").unwrap_or(name);
+    UNSUPPORTED.contains(&name) || UNSUPPORTED.contains(&bare)
+}
+
+fn text(arg: &OsStr) -> String {
+    arg.to_string_lossy().into_owned()
+}
+
+pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
+    let mut cli = Cli::default();
+    let mut iter = args.into_iter().peekable();
+    let mut rest = false;
+    let mut compression_none = false;
+    while let Some(arg) = iter.next() {
+        let s = text(&arg);
+        if rest {
+            cli.paths.push(arg);
+            continue;
+        }
+        if s == "--" {
+            rest = true;
+            continue;
+        }
+        if s == "--server" {
+            cli.server = true;
+            continue;
+        }
+        if s == "--help" {
+            cli.help = true;
+            continue;
+        }
+        if s == "--version" {
+            cli.version = true;
+            continue;
+        }
+        if let Some(long) = s.strip_prefix("--") {
+            let (name, inline) = match long.split_once('=') {
+                Some((name, value)) => (name, Some(OsString::from(value))),
+                None => (long, None),
+            };
+            if unsupported(name) {
+                return Err(format!("--{} is not supported by xs", name.strip_prefix("no-").unwrap_or(name)));
+            }
+            if name == "jobs" {
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| "--jobs needs a value".to_string())?,
+                };
+                cli.set_jobs(&value)?;
+                continue;
+            }
+            if name == "rsh" || name == "rsync-path" {
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| format!("--{name} needs a value"))?,
+                };
+                if name == "rsh" {
+                    cli.rsh = Some(value);
+                } else {
+                    cli.rsync_path = Some(value);
+                }
+                continue;
+            }
+            if name == "chown" {
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| "--chown needs a value".to_string())?,
+                };
+                let supported = {
+                    let text = value.as_bytes();
+                    let colon = text.iter().position(|&byte| byte == b':');
+                    let user = &text[..colon.unwrap_or(text.len())];
+                    let group = colon.map(|at| &text[at + 1..]).unwrap_or(&[]);
+                    let ownership = &mut cli.options.ownership;
+                    if text.contains(&b',')
+                        || text.contains(&0)
+                        || (!user.is_empty() && ownership.user_set)
+                        || (!group.is_empty() && ownership.group_set)
+                    {
+                        false
+                    } else {
+                        if !user.is_empty() {
+                            ownership.user = user.to_vec();
+                            ownership.user_set = true;
+                            cli.options.owner = true;
+                        }
+                        if !group.is_empty() {
+                            ownership.group = group.to_vec();
+                            ownership.group_set = true;
+                            cli.options.group = true;
+                        }
+                        true
+                    }
+                };
+                if !supported {
+                    return Err(format!("Invalid or repeated --chown ({})", text(&value)));
+                }
+                continue;
+            }
+            if name == "bwlimit" || name == "timeout" {
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| format!("--{name} needs a value"))?,
+                };
+                let value = text(&value);
+                if name == "bwlimit" {
+                    cli.options.bwlimit = xs_wire::io_control::parse_rate(&value)?;
+                } else {
+                    cli.options.timeout = xs_wire::io_control::parse_timeout(&value)?;
+                }
+                continue;
+            }
+            if name == "compress-level" || name == "zl" {
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| "--compress-level needs a value".to_string())?,
+                };
+                cli.options.compress_level =
+                    text(&value).parse().map_err(|_| "--compress-level requires an integer".to_string())?;
+                cli.options.compress_level_explicit = true;
+                cli.options.compress = true;
+                continue;
+            }
+            if name == "skip-compress" {
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| "--skip-compress needs a value".to_string())?,
+                };
+                let list = value.as_bytes().to_vec();
+                if !xs_wire::Suffixes::default().assign(&list) {
+                    return Err("invalid --skip-compress suffix list".into());
+                }
+                cli.options.skip_compress = list;
+                cli.options.skip_compress_set = true;
+                continue;
+            }
+            if name == "compress-choice" || name == "zc" {
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| "--compress-choice needs a value".to_string())?,
+                };
+                match text(&value).as_str() {
+                    "zstd" => {
+                        cli.options.compress = true;
+                        compression_none = false;
+                    }
+                    "none" => compression_none = true,
+                    _ => return Err("--compress-choice supports only zstd or none".into()),
+                }
+                continue;
+            }
+            if name == "log-file" || name == "log-file-format" {
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| format!("--{name} needs a value"))?,
+                };
+                if name == "log-file" {
+                    cli.log_file = Some(value);
+                } else {
+                    cli.log_file_format = Some(value.as_bytes().to_vec());
+                }
+                continue;
+            }
+            if name == "out-format" || name == "log-format" {
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| format!("--{name} needs a value"))?,
+                };
+                cli.options.out_format = value.as_bytes().to_vec();
+                cli.options.out_format_set = true;
+                continue;
+            }
+            if name == "progress" {
+                if let Some(value) = &inline {
+                    if value.as_bytes() != b"json" {
+                        return Err("--progress accepts only =json".into());
+                    }
+                }
+                let mode = if inline.is_some() { crate::progress::Mode::Json } else { crate::progress::Mode::Display };
+                cli.set_progress(true, mode);
+                continue;
+            }
+            if name == "info" {
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| "--info needs a value".to_string())?,
+                };
+                for item in value.to_string_lossy().split(',').filter(|item| !item.is_empty()) {
+                    match item.to_ascii_lowercase().as_str() {
+                        "progress2" => cli.set_progress(true, crate::progress::Mode::Progress2),
+                        "progress" | "progress1" => cli.set_progress(true, crate::progress::Mode::Display),
+                        "progress0" => cli.progress = Some(false),
+                        "stats" | "stats1" | "stats2" | "stats3" => cli.stats = true,
+                        "stats0" => cli.stats = false,
+                        _ => return Err(format!("--info={item}: xs-rs supports progress0-2 and stats0-3")),
+                    }
+                }
+                continue;
+            }
+            if name == "cvs-exclude" {
+                cli.options.cvs_exclude = true;
+                continue;
+            }
+            if matches!(name, "filter" | "exclude" | "include") {
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| format!("--{name} needs a value"))?,
+                };
+                let result = match name {
+                    "filter" => cli.options.filters.add_filter(value.as_bytes()),
+                    "include" => {
+                        let _ = cli.options.filters.add_old_style(value.as_bytes(), true);
+                        Ok(())
+                    }
+                    _ => {
+                        let _ = cli.options.filters.add_old_style(value.as_bytes(), false);
+                        Ok(())
+                    }
+                };
+                result?;
+                continue;
+            }
+            if name == "install" {
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| "--install needs a host".to_string())?,
+                };
+                cli.install = Some(value);
+                continue;
+            }
+            if name == "watch-delay" {
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| "--watch-delay needs a value".to_string())?,
+                };
+                let seconds: f64 = text(&value).parse().map_err(|_| "--watch-delay needs a number of seconds".to_string())?;
+                if !(0.0..=3600.0).contains(&seconds) {
+                    return Err("--watch-delay must be between 0 and 3600 seconds".into());
+                }
+                cli.watch_delay = Some(std::time::Duration::from_secs_f64(seconds));
+                continue;
+            }
+            if name == "direct-port" {
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| "--direct-port needs a value".to_string())?,
+                };
+                cli.options.direct_port = text(&value).parse().map_err(|_| "--direct-port needs a port number".to_string())?;
+                cli.options.direct = true;
+                continue;
+            }
+            if name == "watch-child" {
+                // Only ever written by `--watch` itself, as `--watch-child` or `--watch-child=FILE`.
+                cli.watch_child = true;
+                cli.watch_batch = inline;
+                continue;
+            }
+            if name == "max-delete" || name == "modify-window" {
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| format!("--{name} needs a value"))?,
+                };
+                let number: i64 = text(&value).parse().map_err(|_| format!("--{name} requires an integer"))?;
+                if name == "max-delete" {
+                    if number < 0 {
+                        return Err("--max-delete requires a nonnegative integer".into());
+                    }
+                    cli.options.max_delete = number;
+                } else {
+                    cli.options.modify_window = number;
+                }
+                continue;
+            }
+            if name == "files-from" {
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| "--files-from needs a value".to_string())?,
+                };
+                cli.files_from = Some(value);
+                cli.options.files_from_set = true;
+                continue;
+            }
+            // Options xs itself supports but this port does not implement yet are
+            // refused rather than silently doing something else.
+            if matches!(
+                name,
+                "max-size"
+                    | "min-size"
+                    | "link-dest"
+            ) {
+                return Err(format!("--{name} is not supported by xs-rs"));
+            }
+            if name == "chmod" {
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| "--chmod needs a value".to_string())?,
+                };
+                if !crate::perms::parse(&value.to_string_lossy(), &mut cli.options.chmod_rules) {
+                    return Err(format!("Invalid argument passed to --chmod ({})", value.to_string_lossy()));
+                }
+                continue;
+            }
+            if matches!(name, "crtimes" | "no-crtimes" | "N") {
+                if name == "no-crtimes" {
+                    continue;
+                }
+                return Err("-N/--crtimes is not supported on this platform".into());
+            }
+            let (base, on) = match name.strip_prefix("no-") {
+                Some(base) => (base, false),
+                None => (name, true),
+            };
+            match base {
+                "verbose" => {
+                    if on {
+                        cli.verbose += 1;
+                    } else {
+                        cli.verbose = 0;
+                    }
+                }
+                "quiet" => cli.quiet = on,
+                "itemize-changes" => {
+                    if on {
+                        cli.options.itemize_level += 1;
+                    } else {
+                        cli.options.itemize_level = 0;
+                    }
+                }
+                "progress" => cli.set_progress(on, crate::progress::Mode::Display),
+                "D" => {
+                    cli.options.devices = on;
+                    cli.options.specials = on;
+                }
+                "R" | "relative" => {
+                    cli.options.relative = on;
+                    cli.relative_explicit = true;
+                }
+                // `set_long` owns every other boolean and documented no-op.
+                "archive"
+                | "recursive"
+                | "recursion"
+                | "dirs"
+                | "links"
+                | "copy-links"
+                | "perms"
+                | "times"
+                | "group"
+                | "owner"
+                | "devices"
+                | "specials"
+                | "copy-devices"
+                | "write-devices"
+                | "compress"
+                | "auto-compress"
+                | "numeric-ids"
+                | "hard-links"
+                | "xattrs"
+                | "X"
+                | "acls"
+                | "dry-run"
+                | "partial"
+                | "8-bit-output"
+                | "local-peer"
+                | "object-store"
+                | "whole-file"
+                | "W"
+                | "S"
+                | "ignore-times"
+                | "protect-args"
+                | "secluded-args"
+                | "blocking-io"
+                | "open-noatime"
+                | "sparse"
+                | "fsync"
+                | "preallocate"
+                | "journal"
+                | "dest-index"
+                | "watch"
+                | "direct"
+                | "require-pq"
+                | "executability"
+                | "atimes"
+                | "U"
+                | "motd"
+                | "clone"
+                | "atomic"
+                | "fallback"
+                | "from0"
+                | "update"
+                | "checksum"
+                | "size-only"
+                | "ignore-existing"
+                | "existing"
+                | "ignore-non-existing"
+                | "one-file-system"
+                | "force"
+                | "ignore-errors"
+                | "delete"
+                | "del"
+                | "delete-during"
+                | "delete-before"
+                | "delete-delay"
+                | "delete-after"
+                | "delete-excluded"
+                | "stats"
+                | "list-only"
+                | "human-readable" => cli.set_long(base, on),
+                // `--no-h`, as rsync spells `--no-human-readable`; there is no `--h`.
+                "h" if !on => cli.set_long(base, on),
+                _ => return Err(format!("--{name}: unknown option")),
+            }
+            continue;
+        }
+        if s.len() > 1 && s.starts_with('-') {
+            let bytes = arg.as_bytes();
+            let mut index = 1;
+            while index < bytes.len() {
+                let ch = bytes[index] as char;
+                index += 1;
+                match ch {
+                    'a' => cli.archive(),
+                    'r' => {
+                        cli.options.recursive = true;
+                        cli.recursive_setting = 1;
+                    }
+                    'l' => cli.options.links = true,
+                    'p' => cli.options.perms = true,
+                    't' => cli.options.times = true,
+                    'g' => cli.options.group = true,
+                    'o' => cli.options.owner = true,
+                    'D' => {
+                        cli.options.devices = true;
+                        cli.options.specials = true;
+                    }
+                    'd' => {
+                        cli.options.dir_requested = true;
+                        cli.dirs_explicit = true;
+                    }
+                    'R' => {
+                        cli.options.relative = true;
+                        cli.relative_explicit = true;
+                    }
+                    'L' => cli.options.copy_links = true,
+                    'W' => cli.options.whole_file = true,
+                    'I' => cli.options.ignore_times = true,
+                    'C' => cli.options.cvs_exclude = true,
+                    '0' => cli.options.from0 = true,
+                    // -s (protect-args) is what xs-rs always does.
+                    's' => {}
+                    // Not implemented yet, and each changes what a transfer does: refused like
+                    // their long forms, never silently ignored.
+                    'u' => cli.options.update = true,
+                    'E' => cli.options.executability = true,
+                    'U' => cli.set_long("atimes", true),
+                    'N' => return Err("-N/--crtimes is not supported on this platform".into()),
+                    'c' => cli.options.checksum = true,
+                    'x' => cli.options.one_fs = cli.options.one_fs.saturating_add(1),
+                    'O' => return Err("-O/--omit-dir-times is not supported by xs-rs yet".into()),
+                    'J' => return Err("-J/--omit-link-times is not supported by xs-rs yet".into()),
+                    'S' => cli.options.sparse = true,
+                    'm' => return Err("-m/--prune-empty-dirs is not supported by xs-rs yet".into()),
+                    'A' => {
+                        cli.options.acls = true;
+                        cli.options.perms = true;
+                    }
+                    'X' => cli.options.xattrs = (cli.options.xattrs + 1).min(2),
+                    'z' => cli.options.compress = true,
+                    'H' => cli.options.hard_links = true,
+                    'n' => cli.options.dry_run = true,
+                    'i' => cli.options.itemize_level += 1,
+                    '8' => cli.options.raw_names = true,
+                    'P' => {
+                        cli.options.partial = true;
+                        cli.set_progress(true, crate::progress::Mode::Display);
+                    }
+                    'h' => {
+                        cli.human = cli.human.saturating_add(1);
+                        cli.human_ungrouped = false;
+                    }
+                    'q' => cli.quiet = true,
+                    'v' => cli.verbose += 1,
+                    'j' => {
+                        let value = if index < bytes.len() {
+                            let value = OsString::from_vec(bytes[index..].to_vec());
+                            index = bytes.len();
+                            value
+                        } else {
+                            iter.next().ok_or_else(|| "-j needs a value".to_string())?
+                        };
+                        cli.set_jobs(&value)?;
+                    }
+                    'e' => {
+                        let value = if index < bytes.len() {
+                            let value = OsString::from_vec(bytes[index..].to_vec());
+                            index = bytes.len();
+                            value
+                        } else {
+                            iter.next().ok_or_else(|| "-e needs a command".to_string())?
+                        };
+                        cli.rsh = Some(value);
+                    }
+                    'f' => {
+                        let value = if index < bytes.len() {
+                            let value = OsString::from_vec(bytes[index..].to_vec());
+                            index = bytes.len();
+                            value
+                        } else {
+                            iter.next().ok_or_else(|| "-f needs a rule".to_string())?
+                        };
+                        cli.options.filters.add_filter(value.as_bytes())?;
+                    }
+                    '4' => return Err("--ipv4 is not supported by xs".into()),
+                    '6' => return Err("--ipv6 is not supported by xs".into()),
+                    'B' => return Err("--block-size is not supported by xs".into()),
+                    'T' => return Err("--temp-dir is not supported by xs".into()),
+                    'M' => return Err("--remote-option is not supported by xs".into()),
+                    'b' => return Err("--backup is not supported by xs".into()),
+                    'y' => return Err("--fuzzy is not supported by xs".into()),
+                    _ => return Err(format!("-{ch}: unknown option")),
+                }
+            }
+            continue;
+        }
+        cli.paths.push(arg);
+    }
+    if compression_none {
+        cli.options.compress = false;
+    }
+    // -A implies -p however the options were ordered: rsync settles it after parsing, so
+    // `-A --no-perms` still keeps permissions.
+    if cli.options.acls {
+        cli.options.perms = true;
+    }
+    // -C: rsync's CVS list and each directory's .cvsignore, after every other rule
+    // (`add_cvs_option`), so an include given anywhere can keep a name.
+    if cli.options.cvs_exclude {
+        let _ = cli.options.filters.add_filter(b":C");
+        let _ = cli.options.filters.add_filter(b"-C");
+    }
+    if cli.options.files_from_set {
+        cli.options.recursive = cli.recursive_setting == 1;
+        if !cli.relative_explicit {
+            cli.options.relative = true;
+        }
+        if !cli.dirs_explicit {
+            cli.options.dir_requested = true;
+        }
+    }
+    if cli.delete_modes & cli.delete_modes.wrapping_sub(1) != 0 {
+        return Err("You may not combine multiple --delete-WHEN options.".into());
+    }
+    if cli.install.is_some() && !cli.paths.is_empty() {
+        return Err("--install takes a host and no paths".into());
+    }
+    // One path and no destination lists it, as rsync does; an explicit --list-only
+    // ignores a destination given anyway.
+    if !cli.server && cli.install.is_none() && cli.paths.len() == 1 {
+        cli.options.list_only = true;
+    } else if cli.options.list_only && !cli.server && cli.paths.len() > 1 {
+        cli.paths.pop();
+    }
+    if cli.options.list_only && !cli.server && !cli.dirs_explicit && !cli.options.recursive {
+        cli.options.dir_requested = true;
+    }
+    if cli.log_file.is_some() && !cli.server {
+        let format = cli.log_file_format.clone().unwrap_or_else(|| b"%i %n%L".to_vec());
+        cli.options.log_format = (!format.is_empty()).then_some(format);
+    }
+    // As rsync, -q wins over -v whichever comes first.
+    cli.verbose_given = cli.verbose;
+    if cli.quiet {
+        cli.verbose = -1;
+    }
+    let itemized = cli.options.itemize_level > 0 || has_escape(&cli.options.out_format, b'i');
+    cli.options.announce_created = cli.verbose_given > 0 || itemized;
+    cli.options.configure_output();
+    Ok(cli)
+}
+
+/// Whether `format` has the escape `%[-][width]letter`.
+fn has_escape(format: &[u8], letter: u8) -> bool {
+    let mut index = 0;
+    while let Some(at) = format[index..].iter().position(|&byte| byte == b'%') {
+        index += at + 1;
+        while index < format.len() && (format[index] == b'-' || format[index] == b'\'' || format[index].is_ascii_digit()) {
+            index += 1;
+        }
+        match format.get(index) {
+            Some(&byte) if byte == letter => return true,
+            Some(_) => index += 1,
+            None => return false,
+        }
+    }
+    false
+}
+
+#[derive(Clone, Debug)]
+pub struct RemoteSpec {
+    pub remote: bool,
+    pub host: Vec<u8>,
+    pub path: Vec<u8>,
+    /// `iroh:ID/PATH` or `iroh:ID:PATH`: `host` is the peer's xs-helper ID, reached over iroh
+    /// with `xs-helper connect` as the remote shell (F8).
+    pub iroh: bool,
+}
+
+/// `iroh:` then the peer's ID, then `/PATH` (from the peer's home directory) or `:PATH` (as
+/// ssh's `host:PATH`, so it may be absolute). Nothing after the ID is the home directory.
+fn parse_iroh(rest: &[u8]) -> RemoteSpec {
+    let split = rest.iter().position(|&b| b == b'/' || b == b':');
+    let (id, path) = match split {
+        Some(at) => (&rest[..at], &rest[at + 1..]),
+        None => (rest, &[][..]),
+    };
+    let path = if path.is_empty() { b".".to_vec() } else { path.to_vec() };
+    RemoteSpec { remote: true, host: id.to_vec(), path, iroh: true }
+}
+
+/// `s3://BUCKET/PREFIX`: object storage (F12), which objstore.rs serves.
+pub fn object_url(arg: &OsStr) -> bool {
+    arg.as_bytes().starts_with(b"s3://")
+}
+
+pub fn parse_remote(arg: &OsStr) -> RemoteSpec {
+    let bytes = arg.as_bytes();
+    if object_url(arg) {
+        return RemoteSpec { remote: true, host: Vec::new(), path: bytes.to_vec(), iroh: false };
+    }
+    if bytes.starts_with(b"rsync://") {
+        return RemoteSpec { remote: true, host: Vec::new(), path: Vec::new(), iroh: false };
+    }
+    for (i, &ch) in bytes.iter().enumerate() {
+        if ch == b'/' {
+            break;
+        }
+        if ch == b':' {
+            if i + 1 < bytes.len() && bytes[i + 1] == b':' {
+                return RemoteSpec { remote: true, host: bytes[..i].to_vec(), path: bytes[i + 2..].to_vec(), iroh: false };
+            }
+            if &bytes[..i] == b"iroh" {
+                return parse_iroh(&bytes[i + 1..]);
+            }
+            let mut path = bytes[i + 1..].to_vec();
+            if path.is_empty() {
+                path.push(b'.');
+            }
+            return RemoteSpec { remote: true, host: bytes[..i].to_vec(), path, iroh: false };
+        }
+    }
+    RemoteSpec { remote: false, host: bytes.to_vec(), path: bytes.to_vec(), iroh: false }
+}
+
+pub fn split_words(command: &OsStr) -> Vec<OsString> {
+    let bytes = command.as_bytes();
+    let mut words = Vec::new();
+    let mut word = Vec::new();
+    let mut quote = 0u8;
+    let mut present = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let ch = bytes[i];
+        i += 1;
+        if ch == b'\\' && quote != b'\'' {
+            if i == bytes.len() {
+                break;
+            }
+            word.push(bytes[i]);
+            present = true;
+            i += 1;
+        } else if quote != 0 {
+            if ch == quote {
+                quote = 0;
+            } else {
+                word.push(ch);
+            }
+        } else if ch == b'\'' || ch == b'"' {
+            quote = ch;
+            present = true;
+        } else if matches!(ch, b' ' | b'\t' | b'\n') {
+            if present {
+                words.push(OsString::from_vec(std::mem::take(&mut word)));
+                present = false;
+            }
+        } else {
+            word.push(ch);
+            present = true;
+        }
+    }
+    if present {
+        words.push(OsString::from_vec(word));
+    }
+    words
+}
+
+pub fn expand_home(path: &[u8]) -> Vec<u8> {
+    if !path.starts_with(b"~") {
+        return path.to_vec();
+    }
+    let slash = path.iter().position(|&b| b == b'/');
+    let user = &path[1..slash.unwrap_or(path.len())];
+    let home = if user.is_empty() {
+        std::env::var_os("HOME").map(|v| v.into_vec()).unwrap_or_default()
+    } else {
+        // A user name lookup outside the MVP; leave it unchanged rather than guessing.
+        return path.to_vec();
+    };
+    if home.is_empty() {
+        return path.to_vec();
+    }
+    let mut out = home;
+    if let Some(slash) = slash {
+        out.extend_from_slice(&path[slash..]);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(values: &[&str]) -> Vec<OsString> {
+        values.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn iroh_addresses_name_the_peer_and_a_path() {
+        let spec = |text: &str| {
+            let spec = parse_remote(OsStr::new(text));
+            (spec.remote, spec.iroh, String::from_utf8(spec.host).unwrap(), String::from_utf8(spec.path).unwrap())
+        };
+        let r = |host: &str, path: &str| (true, true, host.to_string(), path.to_string());
+        assert_eq!(spec("iroh:abc123/dst/"), r("abc123", "dst/"), "from the peer's home");
+        assert_eq!(spec("iroh:abc123:/mnt/dst/"), r("abc123", "/mnt/dst/"), "as ssh's host:PATH");
+        assert_eq!(spec("iroh:abc123:dst"), r("abc123", "dst"));
+        assert_eq!(spec("iroh:abc123"), r("abc123", "."));
+        assert_eq!(spec("iroh:abc123/"), r("abc123", "."));
+        assert_eq!(spec("iroh:"), r("", "."), "no ID: refused when the run starts");
+        // Anything else is as before.
+        assert_eq!(spec("host:dst"), (true, false, "host".to_string(), "dst".to_string()));
+        assert_eq!(spec("./iroh:x"), (false, false, "./iroh:x".to_string(), "./iroh:x".to_string()));
+    }
+
+    #[test]
+    fn quiet_wins_over_verbose_and_the_log_keeps_its_own_format() {
+        for order in [["-q", "-v"], ["-v", "-q"]] {
+            let cli = parse(args(&[order[0], order[1], "src", "dst"])).unwrap();
+            assert_eq!((cli.verbose, cli.verbose_given), (-1, 1), "{order:?}");
+        }
+        let cli = parse(args(&["--log-file=l", "src", "dst"])).unwrap();
+        assert_eq!(cli.options.log_format.as_deref(), Some(&b"%i %n%L"[..]));
+        assert!(!cli.options.announce_created);
+        let cli = parse(args(&["--log-file=l", "--log-file-format=", "src", "dst"])).unwrap();
+        assert_eq!(cli.options.log_format, None);
+        for (option, announced) in [("-i", true), ("-v", true), ("--out-format=%-10i %n", true), ("--out-format=%n 100%%i", false)] {
+            assert_eq!(parse(args(&[option, "src", "dst"])).unwrap().options.announce_created, announced, "{option}");
+        }
+    }
+
+    #[test]
+    fn jobs_is_a_wire_integer_in_every_spelling() {
+        for value in ["-j4", "-aj4"] {
+            assert_eq!(parse(args(&[value, "src", "dst"])).unwrap().options.jobs, 4);
+        }
+        assert_eq!(parse(args(&["-j", "7", "src", "dst"])).unwrap().options.jobs, 7);
+        assert_eq!(parse(args(&["--jobs=2", "src", "dst"])).unwrap().options.jobs, 2);
+        assert_eq!(parse(args(&["--jobs", "3", "src", "dst"])).unwrap().options.jobs, 3);
+        assert_eq!(parse(args(&["-a", "src", "dst"])).unwrap().options.jobs, 0);
+    }
+
+    #[test]
+    fn an_unknown_or_unsupported_option_is_refused() {
+        for option in ["--bogus", "--bogus=1", "-Z"] {
+            assert!(parse(args(&[option, "src", "dst"])).is_err(), "{option}");
+        }
+        for option in ["--backup", "--block-size=4096", "--old-args", "--no-protect-args", "-B4096", "-T/tmp", "-4"] {
+            assert!(parse(args(&[option, "src", "dst"])).is_err(), "{option}");
+        }
+        assert!(parse(args(&["--jobs", "src", "dst"])).is_err());
+    }
+
+    #[test]
+    fn flags_that_change_a_transfer_are_refused_until_implemented() {
+        for option in ["-O", "-J", "-m", "-axhPO", "-avuJ"] {
+            let error = parse(args(&[option, "src", "dst"])).unwrap_err();
+            assert!(error.contains("not supported by xs-rs"), "{option}: {error}");
+        }
+        for option in ["-ah", "-u", "-c", "-x", "-xx", "-avuc", "-aS", "--no-W"] {
+            assert!(parse(args(&[option, "src", "dst"])).is_ok(), "{option}");
+        }
+        assert_eq!(parse(args(&["-axx", "src", "dst"])).unwrap().options.one_fs, 2);
+        let error = parse(args(&["--delete-before", "--delete-after", "src", "dst"])).unwrap_err();
+        assert!(error.contains("You may not combine multiple --delete-WHEN options."), "{error}");
+    }
+
+    #[test]
+    fn documented_no_ops_are_still_accepted() {
+        for option in ["-s", "-W", "--protect-args", "--blocking-io", "--no-blocking-io", "--no-motd", "--no-clone"] {
+            assert!(parse(args(&[option, "src", "dst"])).is_ok(), "{option}");
+        }
+    }
+}

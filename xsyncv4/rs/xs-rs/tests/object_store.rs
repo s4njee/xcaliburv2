@@ -1,0 +1,609 @@
+//! F12: object storage as an endpoint, `xs-rs SRC/ s3://BUCKET/PREFIX/` and back.
+//!
+//! The tests run against a small S3 stand-in in this process (plain HTTP, path-style, one
+//! bucket), reached through `AWS_ENDPOINT_URL_S3`. It checks that requests are signed but not
+//! the signature (s3.rs tests that against AWS's own example), lists in pages of three to
+//! exercise continuation, and can fail requests to exercise retries.
+//!
+//! `real_bucket_round_trip` runs against real S3 when `XS_TEST_S3_URL` names a prefix to use
+//! (`s3://BUCKET/some/prefix/`), with credentials from the environment or ~/.aws. It writes
+//! under that prefix and deletes what it wrote.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const BUCKET: &str = "test-bucket";
+
+fn xs_rs() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_xs-rs"))
+}
+
+#[derive(Clone, Default)]
+struct Obj {
+    data: Vec<u8>,
+    etag: String,
+    meta: BTreeMap<String, String>,
+}
+
+#[derive(Default)]
+struct Store {
+    objects: Mutex<BTreeMap<String, Obj>>,
+    uploads: Mutex<HashMap<String, BTreeMap<u32, Vec<u8>>>>,
+    /// Requests by method and kind, e.g. "PUT", "PUT part", "GET list".
+    counts: Mutex<HashMap<String, usize>>,
+    /// Answer this many of the next PUTs with 503 SlowDown.
+    fail_puts: AtomicUsize,
+    unsigned: AtomicUsize,
+}
+
+impl Store {
+    fn count(&self, what: &str) -> usize {
+        self.counts.lock().unwrap().get(what).copied().unwrap_or(0)
+    }
+
+    fn keys(&self) -> Vec<String> {
+        self.objects.lock().unwrap().keys().cloned().collect()
+    }
+}
+
+fn hash(bytes: &[u8]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+fn decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            out.push(u8::from_str_radix(&text[i + 1..i + 3], 16).unwrap());
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap()
+}
+
+fn encode_key(key: &str) -> String {
+    key.bytes()
+        .map(|b| if b.is_ascii_alphanumeric() || b"-_.~/".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+        .collect()
+}
+
+struct Request {
+    method: String,
+    key: String,
+    query: HashMap<String, String>,
+    headers: HashMap<String, String>,
+    body: Vec<u8>,
+}
+
+fn read_request(reader: &mut BufReader<TcpStream>) -> Option<Request> {
+    let mut line = String::new();
+    if reader.read_line(&mut line).ok()? == 0 {
+        return None;
+    }
+    let mut parts = line.split_whitespace();
+    let method = parts.next()?.to_string();
+    let target = parts.next()?.to_string();
+    let mut headers = HashMap::new();
+    loop {
+        let mut header = String::new();
+        reader.read_line(&mut header).ok()?;
+        let header = header.trim_end();
+        if header.is_empty() {
+            break;
+        }
+        let (name, value) = header.split_once(':')?;
+        headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
+    }
+    let length: usize = headers.get("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).ok()?;
+    let (path, query) = target.split_once('?').unwrap_or((&target, ""));
+    let query = query
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+        .map(|pair| {
+            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+            (decode(k), decode(v))
+        })
+        .collect();
+    let path = decode(path);
+    let rest = path.strip_prefix('/')?;
+    let (bucket, key) = rest.split_once('/').unwrap_or((rest, ""));
+    if bucket != BUCKET {
+        return Some(Request { method, key: "\u{0}no-bucket".into(), query, headers, body });
+    }
+    Some(Request { method, key: key.to_string(), query, headers, body })
+}
+
+fn respond(stream: &mut TcpStream, status: u16, headers: &[(String, String)], body: &[u8], head: bool, length: usize) {
+    let mut out = format!("HTTP/1.1 {status} X\r\nContent-Length: {length}\r\n");
+    for (name, value) in headers {
+        out.push_str(&format!("{name}: {value}\r\n"));
+    }
+    out.push_str("\r\n");
+    let _ = stream.write_all(out.as_bytes());
+    if !head {
+        let _ = stream.write_all(body);
+    }
+    let _ = stream.flush();
+}
+
+fn serve(store: Arc<Store>, stream: TcpStream) {
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut stream = stream;
+    while let Some(request) = read_request(&mut reader) {
+        let (status, headers, body) = handle(&store, &request);
+        let head = request.method == "HEAD";
+        let length = if head {
+            headers.iter().find(|(n, _)| n == "x-length").and_then(|(_, v)| v.parse().ok()).unwrap_or(0)
+        } else {
+            body.len()
+        };
+        let headers: Vec<_> = headers.into_iter().filter(|(n, _)| n != "x-length").collect();
+        respond(&mut stream, status, &headers, &body, head, length);
+    }
+}
+
+fn error(status: u16, code: &str) -> (u16, Vec<(String, String)>, Vec<u8>) {
+    (status, Vec::new(), format!("<Error><Code>{code}</Code><Message>{code}</Message></Error>").into_bytes())
+}
+
+fn handle(store: &Store, r: &Request) -> (u16, Vec<(String, String)>, Vec<u8>) {
+    let auth = r.headers.get("authorization").cloned().unwrap_or_default();
+    if !auth.starts_with("AWS4-HMAC-SHA256 Credential=") || !r.headers.contains_key("x-amz-content-sha256") {
+        store.unsigned.fetch_add(1, Ordering::Relaxed);
+        return error(403, "AccessDenied");
+    }
+    if r.key == "\u{0}no-bucket" {
+        return error(404, "NoSuchBucket");
+    }
+    let part = r.query.contains_key("partNumber");
+    let kind = match (r.method.as_str(), r.key.is_empty()) {
+        ("GET", true) => "GET list".to_string(),
+        (method, _) if part => format!("{method} part"),
+        (method, _) => method.to_string(),
+    };
+    *store.counts.lock().unwrap().entry(kind).or_default() += 1;
+    if r.method == "PUT" && store.fail_puts.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1)).is_ok() {
+        return error(503, "SlowDown");
+    }
+    match (r.method.as_str(), r.key.is_empty()) {
+        ("HEAD", true) => (200, Vec::new(), Vec::new()),
+        ("GET", true) => {
+            let prefix = r.query.get("prefix").cloned().unwrap_or_default();
+            let after = r.query.get("continuation-token").cloned().unwrap_or_default();
+            let objects = store.objects.lock().unwrap();
+            let matching: Vec<(&String, &Obj)> =
+                objects.iter().filter(|(k, _)| k.starts_with(&prefix) && (after.is_empty() || **k > after)).collect();
+            let page = &matching[..matching.len().min(3)];
+            let mut xml = String::from("<ListBucketResult>");
+            for (key, obj) in page {
+                xml.push_str(&format!(
+                    "<Contents><Key>{}</Key><LastModified>2024-01-02T03:04:05.000Z</LastModified><ETag>&quot;{}&quot;</ETag><Size>{}</Size></Contents>",
+                    encode_key(key),
+                    obj.etag,
+                    obj.data.len()
+                ));
+            }
+            let truncated = matching.len() > page.len();
+            xml.push_str(&format!("<IsTruncated>{truncated}</IsTruncated>"));
+            if truncated {
+                xml.push_str(&format!("<NextContinuationToken>{}</NextContinuationToken>", page.last().unwrap().0));
+            }
+            xml.push_str("</ListBucketResult>");
+            (200, Vec::new(), xml.into_bytes())
+        }
+        ("HEAD", false) | ("GET", false) => {
+            let Some(obj) = store.objects.lock().unwrap().get(&r.key).cloned() else {
+                return error(404, "NoSuchKey");
+            };
+            if let Some(want) = r.headers.get("if-match") {
+                if want.trim_matches('"') != obj.etag {
+                    return error(412, "PreconditionFailed");
+                }
+            }
+            let mut headers = vec![
+                ("ETag".to_string(), format!("\"{}\"", obj.etag)),
+                ("Last-Modified".to_string(), "Tue, 02 Jan 2024 03:04:05 GMT".to_string()),
+                ("x-length".to_string(), obj.data.len().to_string()),
+            ];
+            for (name, value) in &obj.meta {
+                headers.push((format!("x-amz-meta-{name}"), value.clone()));
+            }
+            let range = r.headers.get("range").and_then(|range| {
+                let (a, b) = range.strip_prefix("bytes=")?.split_once('-')?;
+                Some((a.parse::<usize>().ok()?, b.parse::<usize>().ok()?))
+            });
+            match range {
+                Some((start, end)) if r.method == "GET" => {
+                    let end = end.min(obj.data.len().saturating_sub(1));
+                    (206, headers, obj.data[start..=end].to_vec())
+                }
+                _ => (200, headers, if r.method == "GET" { obj.data } else { Vec::new() }),
+            }
+        }
+        ("PUT", false) if part => {
+            let id = r.query["uploadId"].clone();
+            let number: u32 = r.query["partNumber"].parse().unwrap();
+            let mut uploads = store.uploads.lock().unwrap();
+            let Some(parts) = uploads.get_mut(&id) else {
+                return error(404, "NoSuchUpload");
+            };
+            parts.insert(number, r.body.clone());
+            (200, vec![("ETag".into(), format!("\"{}\"", hash(&r.body)))], Vec::new())
+        }
+        ("PUT", false) => {
+            let meta =
+                r.headers.iter().filter_map(|(n, v)| n.strip_prefix("x-amz-meta-").map(|n| (n.to_string(), v.clone()))).collect();
+            let etag = hash(&r.body);
+            store.objects.lock().unwrap().insert(r.key.clone(), Obj { data: r.body.clone(), etag: etag.clone(), meta });
+            (200, vec![("ETag".into(), format!("\"{etag}\""))], Vec::new())
+        }
+        ("POST", false) if r.query.contains_key("uploads") => {
+            let id = format!("up{}", store.uploads.lock().unwrap().len() + 1);
+            store.uploads.lock().unwrap().insert(id.clone(), BTreeMap::new());
+            let meta: BTreeMap<String, String> =
+                r.headers.iter().filter_map(|(n, v)| n.strip_prefix("x-amz-meta-").map(|n| (n.to_string(), v.clone()))).collect();
+            // The metadata is kept with the upload, under a name no part can have.
+            let mut uploads = store.uploads.lock().unwrap();
+            let mut encoded = Vec::new();
+            for (n, v) in &meta {
+                encoded.extend_from_slice(format!("{n}\n{v}\n").as_bytes());
+            }
+            uploads.get_mut(&id).unwrap().insert(0, encoded);
+            (
+                200,
+                Vec::new(),
+                format!("<InitiateMultipartUploadResult><UploadId>{id}</UploadId></InitiateMultipartUploadResult>").into_bytes(),
+            )
+        }
+        ("POST", false) if r.query.contains_key("uploadId") => {
+            let id = &r.query["uploadId"];
+            let Some(mut parts) = store.uploads.lock().unwrap().remove(id) else {
+                return error(404, "NoSuchUpload");
+            };
+            let meta_bytes = parts.remove(&0).unwrap_or_default();
+            let text = String::from_utf8(meta_bytes).unwrap();
+            let lines: Vec<&str> = text.lines().collect();
+            let meta = lines.chunks(2).map(|pair| (pair[0].to_string(), pair[1].to_string())).collect();
+            let body = String::from_utf8_lossy(&r.body).into_owned();
+            let numbers: Vec<u32> =
+                body.split("<PartNumber>").skip(1).map(|rest| rest.split('<').next().unwrap().parse().unwrap()).collect();
+            if numbers.iter().any(|n| !parts.contains_key(n)) || numbers.windows(2).any(|w| w[0] >= w[1]) {
+                return error(400, "InvalidPart");
+            }
+            if numbers.iter().take(numbers.len().saturating_sub(1)).any(|n| parts[n].len() < 5 << 20) {
+                return error(400, "EntityTooSmall");
+            }
+            let data: Vec<u8> = numbers.iter().flat_map(|n| parts[n].clone()).collect();
+            let etag = format!("{}-{}", hash(&data), numbers.len());
+            store.objects.lock().unwrap().insert(r.key.clone(), Obj { data, etag: etag.clone(), meta });
+            (
+                200,
+                Vec::new(),
+                format!("<CompleteMultipartUploadResult><ETag>&quot;{etag}&quot;</ETag></CompleteMultipartUploadResult>")
+                    .into_bytes(),
+            )
+        }
+        ("DELETE", false) if r.query.contains_key("uploadId") => {
+            store.uploads.lock().unwrap().remove(&r.query["uploadId"]);
+            (204, Vec::new(), Vec::new())
+        }
+        ("DELETE", false) => {
+            store.objects.lock().unwrap().remove(&r.key);
+            (204, Vec::new(), Vec::new())
+        }
+        _ => error(405, "MethodNotAllowed"),
+    }
+}
+
+/// A stand-in S3 endpoint, serving until the test ends.
+fn stand_in() -> (Arc<Store>, String) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let store = Arc::new(Store::default());
+    let serving = store.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let store = serving.clone();
+            std::thread::spawn(move || serve(store, stream));
+        }
+    });
+    (store, address)
+}
+
+struct Run {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+fn run(endpoint: Option<&str>, args: &[&str]) -> Run {
+    let mut command = Command::new(xs_rs());
+    command.args(args);
+    if let Some(endpoint) = endpoint {
+        command
+            .env("AWS_ENDPOINT_URL_S3", endpoint)
+            .env("AWS_ACCESS_KEY_ID", "AKIDTEST")
+            .env("AWS_SECRET_ACCESS_KEY", "secret")
+            .env("AWS_REGION", "us-east-1")
+            .env_remove("AWS_SESSION_TOKEN")
+            .env_remove("AWS_PROFILE");
+    }
+    let output = command.output().unwrap();
+    Run {
+        code: output.status.code(),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    }
+}
+
+fn scratch(tag: &str) -> PathBuf {
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let root = std::env::temp_dir().join(format!("xs-rs-objstore-{tag}-{}-{nanos}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    root
+}
+
+/// A tree with what an object store has to stand for: modes, nanosecond times, a symlink, an
+/// empty directory and file, names with spaces and non-ASCII, and a file of several parts.
+fn make_tree(src: &Path) {
+    fs::create_dir_all(src.join("sub/deeper")).unwrap();
+    fs::create_dir_all(src.join("empty")).unwrap();
+    fs::create_dir_all(src.join("with space")).unwrap();
+    fs::write(src.join("a.txt"), "hello\n").unwrap();
+    fs::write(src.join("empty.txt"), "").unwrap();
+    fs::write(src.join("with space/p+q é.txt"), "plus\n").unwrap();
+    let mut big = Vec::with_capacity(20 << 20);
+    let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+    while big.len() < (20 << 20) + 12345 {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        big.extend_from_slice(&x.to_le_bytes());
+    }
+    fs::write(src.join("sub/deeper/big.bin"), &big).unwrap();
+    fs::write(src.join("sub/mid.bin"), &big[..700_000]).unwrap();
+    // Something -z compresses.
+    fs::write(src.join("sub/text.txt"), "a line of text\n".repeat(20_000)).unwrap();
+    std::os::unix::fs::symlink("a.txt", src.join("link")).unwrap();
+    fs::set_permissions(src.join("a.txt"), fs::Permissions::from_mode(0o600)).unwrap();
+    let status = Command::new("touch").args(["-d", "2020-01-02 03:04:05.123456789"]).arg(src.join("a.txt")).status().unwrap();
+    assert!(status.success());
+}
+
+/// Every path under `root` with its type, mode, mtime to the nanosecond and link target.
+fn describe(root: &Path) -> BTreeMap<String, String> {
+    let mut found = BTreeMap::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path).unwrap();
+            let rel = path.strip_prefix(root).unwrap().to_string_lossy().into_owned();
+            let what = if meta.file_type().is_symlink() {
+                format!("link {}", fs::read_link(&path).unwrap().display())
+            } else if meta.is_dir() {
+                stack.push(path.clone());
+                format!("dir {:o} {}", meta.mode() & 0o7777, meta.mtime())
+            } else {
+                format!(
+                    "file {:o} {}.{} {}",
+                    meta.mode() & 0o7777,
+                    meta.mtime(),
+                    meta.mtime_nsec(),
+                    hash(&fs::read(&path).unwrap())
+                )
+            };
+            found.insert(rel, what);
+        }
+    }
+    found
+}
+
+fn slash(path: &Path) -> String {
+    format!("{}/", path.display())
+}
+
+#[test]
+fn a_tree_goes_up_and_comes_back_the_same() {
+    let (store, endpoint) = stand_in();
+    let root = scratch("round");
+    let (src, back) = (root.join("src"), root.join("back"));
+    make_tree(&src);
+    let url = format!("s3://{BUCKET}/backups/t1/");
+
+    let up = run(Some(&endpoint), &["-a", "-i", &slash(&src), &url]);
+    assert_eq!(up.code, Some(0), "{}", up.stderr);
+    for line in [
+        "cd+++++++++ ./",
+        "<f+++++++++ a.txt",
+        "cL+++++++++ link -> a.txt",
+        "cd+++++++++ empty/",
+        "<f+++++++++ sub/deeper/big.bin",
+    ] {
+        assert!(up.stdout.contains(line), "missing {line:?} in:\n{}", up.stdout);
+    }
+    assert_eq!(
+        store.keys(),
+        [
+            "backups/t1/.xs-rs-index",
+            "backups/t1/a.txt",
+            "backups/t1/empty.txt",
+            "backups/t1/link",
+            "backups/t1/sub/deeper/big.bin",
+            "backups/t1/sub/mid.bin",
+            "backups/t1/sub/text.txt",
+            "backups/t1/with space/p+q é.txt",
+        ]
+    );
+    // The large file went up in parts; the object keeps rclone's mtime and the mode.
+    assert_eq!(store.count("PUT part"), 3);
+    let a = store.objects.lock().unwrap()["backups/t1/a.txt"].clone();
+    assert_eq!(a.meta["mode"], "100600");
+    assert!(a.meta["mtime"].ends_with(".123456789"));
+    assert_eq!(store.objects.lock().unwrap()["backups/t1/link"].data, b"a.txt");
+    assert_eq!(store.unsigned.load(Ordering::Relaxed), 0);
+
+    let down = run(Some(&endpoint), &["-a", "-i", &url, &slash(&back)]);
+    assert_eq!(down.code, Some(0), "{}", down.stderr);
+    assert_eq!(describe(&src), describe(&back));
+
+    // Nothing changed: the listing and the index settle it, with no object read or written.
+    let before: HashMap<String, usize> = store.counts.lock().unwrap().clone();
+    let again = run(Some(&endpoint), &["-a", "-i", &slash(&src), &url]);
+    assert_eq!(again.code, Some(0), "{}", again.stderr);
+    assert_eq!(again.stdout.trim(), "", "an unchanged tree reported changes");
+    let after = store.counts.lock().unwrap().clone();
+    for kind in ["PUT", "PUT part", "HEAD", "DELETE"] {
+        let (b, a) = (before.get(kind).copied().unwrap_or(0), after.get(kind).copied().unwrap_or(0));
+        // One HEAD is the bucket's, at connect.
+        let allowed = if kind == "HEAD" { 1 } else { 0 };
+        assert!(a - b <= allowed, "{kind}: {b} -> {a}");
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn changes_and_deletions_go_both_ways() {
+    let (store, endpoint) = stand_in();
+    let root = scratch("delete");
+    let (src, back) = (root.join("src"), root.join("back"));
+    make_tree(&src);
+    let url = format!("s3://{BUCKET}/t2/");
+    assert_eq!(run(Some(&endpoint), &["-a", &slash(&src), &url]).code, Some(0));
+    assert_eq!(run(Some(&endpoint), &["-a", &url, &slash(&back)]).code, Some(0));
+
+    fs::write(src.join("a.txt"), "changed\n").unwrap();
+    fs::remove_file(src.join("empty.txt")).unwrap();
+    fs::remove_dir(src.join("empty")).unwrap();
+    fs::remove_dir_all(src.join("sub/deeper")).unwrap();
+    fs::write(src.join("sub/new.txt"), "new\n").unwrap();
+    fs::set_permissions(src.join("sub/mid.bin"), fs::Permissions::from_mode(0o640)).unwrap();
+
+    // A dry run reports and changes nothing.
+    let keys = store.keys();
+    let dry = run(Some(&endpoint), &["-a", "-i", "-n", "--delete", &slash(&src), &url]);
+    assert_eq!(dry.code, Some(0), "{}", dry.stderr);
+    assert!(dry.stdout.contains("*deleting   sub/deeper/big.bin"), "{}", dry.stdout);
+    assert_eq!(store.keys(), keys);
+
+    let up = run(Some(&endpoint), &["-a", "-i", "--delete", &slash(&src), &url]);
+    assert_eq!(up.code, Some(0), "{}", up.stderr);
+    for line in [
+        "<f.st...... a.txt",
+        "*deleting   empty.txt",
+        "*deleting   empty/",
+        "*deleting   sub/deeper/",
+        "<f+++++++++ sub/new.txt",
+        ".f...p..... sub/mid.bin",
+    ] {
+        assert!(up.stdout.contains(line), "missing {line:?} in:\n{}", up.stdout);
+    }
+    assert!(!store.keys().iter().any(|key| key.contains("deeper") || key.ends_with("empty.txt")));
+
+    let down = run(Some(&endpoint), &["-a", "--delete", &url, &slash(&back)]);
+    assert_eq!(down.code, Some(0), "{}", down.stderr);
+    assert_eq!(describe(&src), describe(&back));
+
+    // A pull of one directory of the tree finds its attributes in the tree's index.
+    let part = root.join("part");
+    let sub = run(Some(&endpoint), &["-a", &format!("s3://{BUCKET}/t2/sub"), &slash(&part)]);
+    assert_eq!(sub.code, Some(0), "{}", sub.stderr);
+    assert_eq!(describe(&src.join("sub")), describe(&part.join("sub")));
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn throttled_requests_are_retried() {
+    let (store, endpoint) = stand_in();
+    let root = scratch("retry");
+    let src = root.join("src");
+    make_tree(&src);
+    store.fail_puts.store(3, Ordering::Relaxed);
+    // With -z, the data arrives compressed.
+    let up = run(Some(&endpoint), &["-a", "-z", &slash(&src), &format!("s3://{BUCKET}/t3/")]);
+    assert_eq!(up.code, Some(0), "{}", up.stderr);
+    assert_eq!(store.fail_puts.load(Ordering::Relaxed), 0);
+    assert!(store.keys().contains(&"t3/sub/deeper/big.bin".to_string()));
+    let back = root.join("back");
+    let down = run(Some(&endpoint), &["-a", "-z", &format!("s3://{BUCKET}/t3/"), &slash(&back)]);
+    assert_eq!(down.code, Some(0), "{}", down.stderr);
+    assert_eq!(describe(&src), describe(&back));
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn one_file_and_what_cannot_be_done() {
+    let (store, endpoint) = stand_in();
+    let root = scratch("single");
+    let src = root.join("src");
+    make_tree(&src);
+    // A file named as the destination is that object.
+    let file = src.join("a.txt");
+    let up = run(Some(&endpoint), &["-a", file.to_str().unwrap(), &format!("s3://{BUCKET}/one.txt")]);
+    assert_eq!(up.code, Some(0), "{}", up.stderr);
+    assert_eq!(store.objects.lock().unwrap()["one.txt"].data, b"hello\n");
+    let back = root.join("back");
+    let down = run(Some(&endpoint), &["-a", &format!("s3://{BUCKET}/one.txt"), &slash(&back)]);
+    assert_eq!(down.code, Some(0), "{}", down.stderr);
+    assert_eq!(fs::read(back.join("one.txt")).unwrap(), b"hello\n");
+    assert_eq!(fs::metadata(back.join("one.txt")).unwrap().mode() & 0o777, 0o600);
+
+    let missing = run(Some(&endpoint), &["-a", &format!("s3://{BUCKET}/no/such"), &slash(&back)]);
+    assert_eq!(missing.code, Some(23), "{}", missing.stderr);
+    assert!(missing.stderr.contains("no such object or prefix"), "{}", missing.stderr);
+    let bucket = run(Some(&endpoint), &["-a", &slash(&src), "s3://other-bucket/x/"]);
+    assert_eq!(bucket.code, Some(10), "{}", bucket.stderr);
+    assert!(bucket.stderr.contains("no such bucket"), "{}", bucket.stderr);
+    let both = run(Some(&endpoint), &["-a", &format!("s3://{BUCKET}/a/"), &format!("s3://{BUCKET}/b/")]);
+    assert_eq!(both.code, Some(1), "{}", both.stderr);
+    let links = run(Some(&endpoint), &["-a", "-H", &slash(&src), &format!("s3://{BUCKET}/h/")]);
+    assert_eq!(links.code, Some(4), "{}", links.stderr);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+#[ignore = "needs XS_TEST_S3_URL=s3://BUCKET/PREFIX/ and AWS credentials"]
+fn real_bucket_round_trip() {
+    let Ok(url) = std::env::var("XS_TEST_S3_URL") else {
+        return;
+    };
+    let url = if url.ends_with('/') { url } else { format!("{url}/") };
+    let root = scratch("real");
+    let (src, back) = (root.join("src"), root.join("back"));
+    make_tree(&src);
+    let up = run(None, &["-a", &slash(&src), &url]);
+    assert_eq!(up.code, Some(0), "{}", up.stderr);
+    let again = run(None, &["-a", "-i", &slash(&src), &url]);
+    assert_eq!(again.code, Some(0), "{}", again.stderr);
+    assert_eq!(again.stdout.trim(), "");
+    let down = run(None, &["-a", &url, &slash(&back)]);
+    assert_eq!(down.code, Some(0), "{}", down.stderr);
+    assert_eq!(describe(&src), describe(&back));
+    // Clean up: an empty source with --delete removes what this test wrote, then the index.
+    let empty = root.join("empty");
+    fs::create_dir_all(&empty).unwrap();
+    let clean = run(None, &["-r", "--delete", &slash(&empty), &url]);
+    assert_eq!(clean.code, Some(0), "{}", clean.stderr);
+    let _ = fs::remove_dir_all(&root);
+}
