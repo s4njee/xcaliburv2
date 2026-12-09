@@ -23,6 +23,7 @@ xdis-proto = { version = "0.1.0", path = "../xdis-proto" }
 xdis-transport = { version = "0.1.0", path = "../xdis-transport" }
 xdis-zip = { version = "0.1.0", path = "../xdis-zip" }
 x-hosts.workspace = true
+x-time.workspace = true
 xxhash-rust = { workspace = true, features = ["xxh3"] }
 
 [lints.rust]

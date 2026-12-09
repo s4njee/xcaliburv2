@@ -495,6 +495,22 @@ all know them.*
 - AC: formats durations and ETAs for `x-term`.
 - AC: property tests round-trip every format; DST transitions in `Europe/London` and
   `America/New_York` are tested.
+- Done: `crates/common/x-time`, on jiff. Durations are numbers with units (`ms s m h d w` or
+  words), together or apart (`1h30m`, `1h 30m`, `1.5h`); a bare number is refused, so `12` never
+  silently means seconds. Times are read in the zone of a given `now`: a clock time (`00:00`,
+  `9:30pm`, `noon`) or a weekday means the next occurrence; `today`, `tomorrow` and ISO dates can
+  name the past, and the caller decides. `every <duration>` and `in <duration>` make a `When`.
+- Done: across DST, a skipped wall-clock time moves forward by the gap (RFC 5545), a repeated one
+  is the first of the two unless a clock time alone falls between them, and durations are elapsed
+  time. `format_time` writes `14:05`, `tomorrow 09:00`, `Fri 17:00` or a date, and adds the UTC
+  offset (`2026-10-25 01:30:00+00:00`) only when a short form would name the other instant.
+  `format_short` and `eta` (`14:05 (in 25m)`) are the strings a progress line shows; x-term keeps
+  its own pip-style clock for bars.
+- Done: property tests (proptest) round-trip durations to the nanosecond, times to the second in
+  seven zones (also around each 2026 change in London, New York and Lord Howe), and every `When`.
+  Named tests cover both London and New York changes. xdis's `timeout_per_gb` reads through it.
+- Left: xt and xq do not exist yet; xc's `touch -d` keeps GNU `date` syntax (`parse_datetime`),
+  which is a compatibility promise, not the suite's syntax.
 
 **XC-CONFIG — `x-config`.** S
 *As a user, I want config, state and cache paths to follow XDG, so that the suite is tidy.*

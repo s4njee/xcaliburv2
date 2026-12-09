@@ -5,6 +5,7 @@ resolver = "3"
 members = [
     "crates/common/x-hosts",
     "crates/common/x-term",
+    "crates/common/x-time",
     "xc/crates/xc-cli",
     "xc/crates/xc-core",
     "xc/crates/xct",
@@ -55,6 +56,7 @@ members = [
 default-members = [
     "crates/common/x-hosts",
     "crates/common/x-term",
+    "crates/common/x-time",
     "xc/crates/xc-cli",
     "xc/crates/xc-core",
     "xc/crates/xct",
@@ -181,6 +183,7 @@ pbkdf2 = { version = "0.12" }
 percent-encoding = { version = "2" }
 pkg-config = { version = "0.3" }
 png = { version = "0.18" }
+proptest = { version = "1" }
 pollster = { version = "1" }
 pulldown-cmark = { version = "0.13", default-features = false }
 quick-xml = { version = "0.42" }
@@ -238,6 +241,7 @@ xc-core = { version = "0.1.0", path = "xc/crates/xc-core", default-features = fa
 xct = { version = "0.1.0", path = "xc/crates/xct", default-features = false }
 x-hosts = { version = "0.1.0", path = "crates/common/x-hosts" }
 x-term = { version = "0.1.0", path = "crates/common/x-term" }
+x-time = { version = "0.1.0", path = "crates/common/x-time" }
 xt-core = { path = "xxtract/crates/xt-core" }
 xt-ui = { path = "xxtract/crates/xt-ui" }
 xv-ctl = { path = "xv/crates/xv-ctl" }

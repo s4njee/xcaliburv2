@@ -15,5 +15,6 @@ command = ["ffmpeg", "-hide_banner", "-nostdin", "-i", "{input}", "-c:v", "libsv
 verify = ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "json", "{output}"]
 # Their paths and versions go into each worker's fingerprint (E8); a missing one stops a worker.
 tools = ["ffmpeg", "ffprobe"]
-# A task's deadline per GB of input, at least a minute: s, m or h.
+# A task's deadline per GB of input, at least a minute, as every xcalibur tool reads durations:
+# "90s", "30m", "1h30m", "1.5h".
 timeout_per_gb = "2h"

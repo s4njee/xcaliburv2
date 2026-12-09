@@ -1,0 +1,22 @@
+[package]
+name = "x-time"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/s4njee/xcaliburv2"
+description = "The xcalibur suite's times: durations, clock times, dates and `every`, read and written one way"
+
+[dependencies]
+jiff.workspace = true
+
+[dev-dependencies]
+# Fixed zone rules, so the DST tests do not depend on the machine's tzdata.
+jiff = { workspace = true, features = ["tzdb-bundle-always"] }
+proptest.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

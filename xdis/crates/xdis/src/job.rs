@@ -141,7 +141,7 @@ impl ExecJob {
         }
         let timeout_per_gb = match &f.timeout_per_gb {
             None => Duration::from_secs(2 * 3600),
-            Some(t) => parse_duration(t)?,
+            Some(t) => x_time::parse_duration(t).map_err(|e| anyhow::anyhow!("timeout_per_gb {e}"))?,
         };
         Ok(ExecJob {
             matches: f.matches.iter().map(|g| g.to_lowercase()).collect(),
@@ -160,23 +160,6 @@ impl ExecJob {
             .mul_f64(size as f64 / 1e9)
             .max(Duration::from_secs(60))
     }
-}
-
-/// `90s`, `30m`, `2h`.
-fn parse_duration(text: &str) -> anyhow::Result<Duration> {
-    let text = text.trim();
-    let (n, unit) = text.split_at(
-        text.find(|c: char| !c.is_ascii_digit() && c != '.')
-            .unwrap_or(text.len()),
-    );
-    let n: f64 = n.parse().with_context(|| format!("bad duration {text:?}"))?;
-    let secs = match unit {
-        "s" | "" => n,
-        "m" => n * 60.0,
-        "h" => n * 3600.0,
-        _ => bail!("bad duration {text:?}: use s, m or h"),
-    };
-    Ok(Duration::from_secs_f64(secs))
 }
 
 /// Matches `name` against `glob`, where `*` is any run of characters and `?` one character.
@@ -234,6 +217,14 @@ timeout_per_gb = "2h"
     }
 
     #[test]
+    fn timeouts_read_as_every_tool_reads_durations() {
+        let j = ExecJob::parse(&JOB.replace("\"2h\"", "\"1h 30m\"")).unwrap();
+        assert_eq!(j.timeout(1_000_000_000), Duration::from_secs(5400));
+        let e = ExecJob::parse(&JOB.replace("\"2h\"", "\"7200\"")).unwrap_err().to_string();
+        assert!(e.contains("timeout_per_gb \"7200\": add a unit"), "{e}");
+    }
+
+    #[test]
     fn bad_job_files_are_refused() {
         for (bad, why) in [
             (JOB.replace("\"command\"\n", "\"other\"\n"), "kind"),
@@ -242,7 +233,7 @@ timeout_per_gb = "2h"
                 "{output}",
             ),
             (JOB.replace("\"{input}\"", "\"x{input}\""), "whole"),
-            (JOB.replace("\"2h\"", "\"2 weeks\""), "duration"),
+            (JOB.replace("\"2h\"", "\"2 fortnights\""), "is not a unit"),
             (format!("{JOB}\nextra = 1\n"), "unknown field"),
         ] {
             let e = format!("{:#}", ExecJob::parse(&bad).unwrap_err());

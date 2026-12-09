@@ -180,6 +180,7 @@ xcalibur/
 ├── assets/      suite logo
 ├── crates/common/x-hosts the suite's machines: hosts.toml, host selectors, shared ssh connections
 ├── crates/common/x-term  the suite's terminal look: colours, live rows, NDJSON events, exit codes
+├── crates/common/x-time  the suite's times: durations, clock times, dates, `every`, ETAs
 ├── docs/        suite docs (migration.md: what is left in the old repositories)
 ├── plan.md      the suite plan: epics, user stories, milestones
 ├── xs/          xs: C++ engine (legacy), docs, benchmarks
@@ -241,7 +242,7 @@ cd xs && cmake --preset release-static && cmake --build build-release
 | Milestone | What lands |
 |---|---|
 | **X0 — Foundation** (current) | Done: the Rust xs in the tree, one Cargo workspace on Rust 1.100, one CI, one license, `xdo/` → `xdis/` and `xsyncv4/` → `xs/`. Left: xv back in the workspace build (MONO-12) and mkit's serde_json pin (MONO-13). |
-| **X1 — Contract and first new tools** | Shared progress, events, exit codes, hosts and time parsing; **`xt`** and **`xdu`** released. Started: `x-term`, with xc and xs on it; `x-hosts`, with xdis on it. |
+| **X1 — Contract and first new tools** | Shared progress, events, exit codes, hosts and time parsing; **`xt`** and **`xdu`** released. Started: `x-term`, with xc and xs on it; `x-hosts` and `x-time`, with xdis on them. |
 | **X2 — xs grows** | xs as a library; **downloads** and **device images** built into xs. |
 | **X3 — xq** | A reboot-proof job queue, then dispatch to other machines. |
 | **X4 — xsend** | Paired and one-time-code file transfer between machines. |
