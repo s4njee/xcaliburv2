@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/xdis-proto",
+    "crates/xdis-ledger",
+    "crates/xdis-jobs",
+    "crates/xdis-media",
+    "crates/xdis-zip",
+    "crates/xdis-transport",
+    "crates/xdis",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
