@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use xdis_proto::HostStats;
 
-use crate::display::{human_bytes, Snapshot, UnitRow, WorkerRow};
+use crate::display::{Snapshot, UnitRow, WorkerRow, human_bytes};
 
 // ---------------------------------------------------------------- style
 
@@ -235,11 +235,7 @@ fn char_width(c: char) -> usize {
         || (0x1f300..=0x1f64f).contains(&code)
         || (0x1f900..=0x1f9ff).contains(&code)
         || (0x20000..=0x3fffd).contains(&code);
-    if wide {
-        2
-    } else {
-        1
-    }
+    if wide { 2 } else { 1 }
 }
 
 pub fn width(text: &str) -> usize {
@@ -784,8 +780,73 @@ fn panel(wk: &WorkerRow, w: usize, detail: Detail, style: Style) -> Vec<Line> {
     out
 }
 
-/// A machine's panel: its title, and its lines `w` columns wide.
+/// Whether the coordinator has no link to the machine, so what it last sent is old.
+pub(crate) fn offline(wk: &WorkerRow) -> bool {
+    matches!(wk.state.as_str(), "connecting" | "excluded") || wk.state.starts_with("lost")
+}
+
+/// A machine with no link, as shown: nothing running, its bars and rates cleared, and its
+/// temperatures, clocks and power gone, since none of them is current (asked 2026-12-09: "clear
+/// out the CPU bars and activity when a computer disconnects").
+fn at_rest(wk: &WorkerRow) -> WorkerRow {
+    let mut wk = wk.clone();
+    wk.busy = 0;
+    wk.pages_per_min = 0.0;
+    wk.push_rate = wk.push_rate.map(|_| 0.0);
+    wk.pull_rate = wk.pull_rate.map(|_| 0.0);
+    if let Some(host) = &mut wk.host {
+        host.history.clear();
+        let h = &mut host.stats;
+        h.cpus.iter_mut().for_each(|c| *c = 0);
+        h.cpu_mhz.clear();
+        h.mhz = None;
+        h.cpu_watts = None;
+        h.temp_c = None;
+        h.temps.clear();
+        h.load = [0.0; 3];
+        h.psi = None;
+        h.procs_running = 0;
+        h.mem_available = h.mem_total;
+        h.mem_cached = 0;
+        h.zfs_arc = None;
+        h.swap_free = h.swap_total;
+        h.net_rx = 0;
+        h.net_tx = 0;
+        h.disk_read = 0;
+        h.disk_write = 0;
+        if let Some(d) = &mut h.top_disk {
+            d.busy = 0;
+        }
+    }
+    wk
+}
+
+impl Line {
+    /// Every word in grey; empty bar tracks and rules keep their own darker grey.
+    fn greyed(self) -> Line {
+        let mut out = Line::default();
+        for (ink, text) in self.0 {
+            let ink = match ink {
+                Ink::Track | Ink::Rule => ink,
+                _ => Ink::Dim,
+            };
+            out.push(ink, text);
+        }
+        out
+    }
+}
+
+/// A machine's panel: its title, and its lines `w` columns wide. A machine with no link is in
+/// grey, with nothing running (asked 2026-12-09: "grey out all the text").
 pub(crate) fn panel_parts(wk: &WorkerRow, w: usize, detail: Detail, style: Style) -> (Line, Vec<Line>) {
+    if offline(wk) {
+        let (title, body) = panel_lines(&at_rest(wk), w, detail, style);
+        return (title.greyed(), body.into_iter().map(Line::greyed).collect());
+    }
+    panel_lines(wk, w, detail, style)
+}
+
+fn panel_lines(wk: &WorkerRow, w: usize, detail: Detail, style: Style) -> (Line, Vec<Line>) {
     let dot = if style.unicode { " · " } else { " - " };
     let mut out = Vec::new();
     let mut title = Line::default();
@@ -1006,6 +1067,13 @@ fn core_grid(h: &HostStats, w: usize, style: Style) -> Vec<Line> {
 }
 
 pub(crate) fn compact_worker(wk: &WorkerRow, style: Style) -> Line {
+    if offline(wk) {
+        return compact_line(&at_rest(wk), style).greyed();
+    }
+    compact_line(wk, style)
+}
+
+fn compact_line(wk: &WorkerRow, style: Style) -> Line {
     let mut line = Line::default();
     line.push(Ink::Live, format!("  {:<8}", wk.name));
     if let Some(host) = &wk.host {
@@ -1185,6 +1253,59 @@ mod tests {
         );
         assert_eq!(saving(0.47, Style::PLAIN), "−53%");
         assert_eq!(saving(0.999, Style::PLAIN), "0%");
+    }
+
+    #[test]
+    fn a_machine_with_no_link_is_grey_with_its_bars_and_activity_cleared() {
+        let mut s = snapshot();
+        s.workers[1].state = "lost, retrying".into();
+        let apollo = &s.workers[1];
+        assert!(offline(apollo) && !offline(&s.workers[0]));
+        for state in ["connecting", "excluded"] {
+            assert!(offline(&WorkerRow {
+                state: state.into(),
+                ..apollo.clone()
+            }));
+        }
+
+        let (title, body) = panel_parts(apollo, 100, Detail::Full, Style::PLAIN);
+        let inks = || {
+            title
+                .0
+                .iter()
+                .chain(body.iter().flat_map(|l| l.0.iter()))
+                .map(|(ink, _)| *ink)
+        };
+        assert!(
+            inks().all(|ink| matches!(ink, Ink::Dim | Ink::Track | Ink::Rule)),
+            "{body:?}"
+        );
+        let text: Vec<String> = body
+            .iter()
+            .map(|l| l.0.iter().map(|(_, t)| t.as_str()).collect())
+            .collect();
+        let text = text.join("\n");
+        assert!(text.contains("0/24 encoding"), "{text}");
+        assert!(
+            text.contains("0 pages/min") && text.contains("push 0 B/s"),
+            "{text}"
+        );
+        // Every CPU at 0%, no history, clock, power or temperature from before the link went.
+        assert!(
+            !text.contains("GHz") && !text.contains("temp") && !text.contains('⣿'),
+            "{text}"
+        );
+        assert_eq!(text.matches("─────  0%").count(), 24, "{text}");
+        let compact = compact_worker(apollo, Style::PLAIN);
+        assert!(compact.0.iter().all(|(ink, _)| *ink == Ink::Dim), "{compact:?}");
+
+        // Connected machines keep their colours.
+        let (_, live) = panel_parts(&s.workers[0], 100, Detail::Full, Style::PLAIN);
+        assert!(
+            live.iter()
+                .flat_map(|l| l.0.iter())
+                .any(|(ink, _)| *ink != Ink::Dim)
+        );
     }
 
     #[test]
@@ -1395,7 +1516,8 @@ mod tests {
         let lines = render(&s, 100, 200, Style::PLAIN);
         let i = lines.iter().position(|l| l.starts_with("── apollo")).unwrap();
         assert!(lines[i].contains("connecting"), "{:?}", lines[i]);
-        assert!(lines[i + 1].starts_with(" xdis  24/24"), "{:?}", lines[i + 1]);
+        // Nothing runs on a machine with no link.
+        assert!(lines[i + 1].starts_with(" xdis  0/24"), "{:?}", lines[i + 1]);
     }
 
     #[test]
