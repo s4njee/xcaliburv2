@@ -71,6 +71,8 @@ pub struct Tui {
     stderr: bool,
     log: VecDeque<String>,
     partial: String,
+    /// This machine's GPUs, for the box in the bottom-left corner.
+    gpus: crate::gpu::Sampler,
 }
 
 impl Tui {
@@ -93,6 +95,7 @@ impl Tui {
             stderr,
             log: VecDeque::new(),
             partial: String::new(),
+            gpus: crate::gpu::Sampler::default(),
         }
     }
 
@@ -176,8 +179,16 @@ impl Tui {
         }
         self.size = size;
         let Tui {
-            terminal, log, sink, ..
+            terminal,
+            log,
+            sink,
+            gpus,
+            ..
         } = self;
+        let corner = Corner {
+            host: gpus.host().to_string(),
+            gpus: gpus.sample().to_vec(),
+        };
         let terminal = match terminal {
             Some(t) => t,
             None => terminal.insert(Terminal::with_options(
@@ -187,7 +198,7 @@ impl Tui {
                 },
             )?),
         };
-        terminal.draw(|f| frame(f, snapshot, log, style))?;
+        terminal.draw(|f| frame_with(f, snapshot, log, &corner, style))?;
         out.append(&mut sink.0.borrow_mut());
         out.extend_from_slice(b"\x1b[?2026l");
         Ok(out)
@@ -226,7 +237,19 @@ const BOTTOM_MIN: u16 = 8;
 /// Columns a machine's box needs to stand beside another.
 const PANEL_MIN: u16 = 96;
 
+/// What the bottom-left corner shows: this machine's GPUs.
+#[derive(Default)]
+struct Corner {
+    host: String,
+    gpus: Vec<crate::gpu::Gpu>,
+}
+
+#[cfg(test)]
 fn frame(f: &mut Frame, s: &Snapshot, log: &VecDeque<String>, style: Style) {
+    frame_with(f, s, log, &Corner::default(), style);
+}
+
+fn frame_with(f: &mut Frame, s: &Snapshot, log: &VecDeque<String>, corner: &Corner, style: Style) {
     let area = f.area();
     f.render_widget(Block::new().style(black()), area);
 
@@ -300,13 +323,36 @@ fn frame(f: &mut Frame, s: &Snapshot, log: &VecDeque<String>, style: Style) {
         }
     }
 
-    // The open archives, and the log.
-    let [units_area, log_area] = if bottom.width >= 140 {
-        Layout::horizontal([Constraint::Percentage(45), Constraint::Percentage(55)]).areas(bottom)
+    // The open archives, and the log; the GPUs under the archives (or under both when narrow).
+    let gpu_lines = 2 * corner.gpus.len() as u16;
+    let gpu_h = if gpu_lines == 0 { 0 } else { gpu_lines + 2 };
+    let (units_area, log_area, gpu_area) = if bottom.width >= 140 {
+        let [left, log_area] =
+            Layout::horizontal([Constraint::Percentage(45), Constraint::Percentage(55)]).areas(bottom);
+        let gpu_h = if left.height >= gpu_h + 6 { gpu_h } else { 0 };
+        let [units_area, gpu_area] =
+            Layout::vertical([Constraint::Min(0), Constraint::Length(gpu_h)]).areas(left);
+        (units_area, log_area, gpu_area)
     } else {
-        let units_h = (s.units.len() as u16 + 2).min(bottom.height / 2).max(3);
-        Layout::vertical([Constraint::Length(units_h), Constraint::Min(0)]).areas(bottom)
+        let gpu_h = if bottom.height >= gpu_h + 10 { gpu_h } else { 0 };
+        let units_h = (s.units.len() as u16 + 2)
+            .min(bottom.height.saturating_sub(gpu_h) / 2)
+            .max(3);
+        let [units_area, log_area, gpu_area] = Layout::vertical([
+            Constraint::Length(units_h),
+            Constraint::Min(0),
+            Constraint::Length(gpu_h),
+        ])
+        .areas(bottom);
+        (units_area, log_area, gpu_area)
     };
+    if gpu_area.height > 0 {
+        let lines = crate::gpu::lines(&corner.gpus, usize::from(gpu_area.width.saturating_sub(2)), style);
+        f.render_widget(
+            text(&lines).block(boxed(&crate::gpu::title(&corner.host))),
+            gpu_area,
+        );
+    }
     let mut fits = usize::from(units_area.height.saturating_sub(2));
     let mut units: Vec<Line> = Vec::new();
     if fits > 1 && !s.units.is_empty() {
@@ -456,6 +502,59 @@ mod tests {
         assert!(text.lines().count() == 40);
         let (text, _) = screen(80, 20);
         assert!(text.contains("╭ machines"), "{text}");
+    }
+
+    #[test]
+    fn the_gpus_take_the_bottom_left_corner() {
+        let corner = Corner {
+            host: "freya".into(),
+            gpus: vec![crate::gpu::Gpu {
+                name: "Radeon RX 9070 XT".into(),
+                busy: Some(42),
+                history: vec![10, 42],
+                temps: vec![("edge".into(), 50.0), ("junction".into(), 61.0)],
+                vram: Some((3 << 30, 16 << 30)),
+                ..Default::default()
+            }],
+        };
+        let style = Style {
+            palette: view::Palette::TrueColor,
+            unicode: true,
+        };
+        for (w, h) in [(220u16, 70u16), (100, 60)] {
+            let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+            t.draw(|f| frame_with(f, &snapshot(), &VecDeque::new(), &corner, style))
+                .unwrap();
+            let buf = t.backend().buffer();
+            let rows: Vec<String> = (0..h)
+                .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect())
+                .collect();
+            let top = rows
+                .iter()
+                .position(|r| r.contains("╭ gpu · freya"))
+                .unwrap_or_else(|| panic!("{}", rows.join("\n")));
+            // The box's four rows end at the bottom, at the left edge.
+            assert_eq!(top, usize::from(h) - 4, "{rows:#?}");
+            assert!(rows[top].starts_with("╭ gpu · freya"), "{rows:#?}");
+            assert!(
+                rows[top + 1].contains("Radeon RX 9070 XT  temp edge 50° junction 61°"),
+                "{rows:#?}"
+            );
+            assert!(rows[top + 1].contains("vram 3.0/16.0 GiB"), "{rows:#?}");
+            assert!(rows[top + 2].contains(" use  "), "{rows:#?}");
+            assert!(rows[top + 2].contains(" 42%"), "{rows:#?}");
+            assert!(rows.iter().any(|r| r.contains("╭ open archives")), "{rows:#?}");
+        }
+        // Wide: the log keeps the right side down to the bottom.
+        let mut t = Terminal::new(TestBackend::new(220, 70)).unwrap();
+        t.draw(|f| frame_with(f, &snapshot(), &VecDeque::new(), &corner, style))
+            .unwrap();
+        let buf = t.backend().buffer();
+        let last: String = (0..220).map(|x| buf[(x, 69)].symbol()).collect();
+        assert!(
+            last.starts_with('╰') && last.ends_with('╯') && last.contains("╯╰"),
+            "{last}"
+        );
     }
 
     #[test]

@@ -8,6 +8,7 @@ pub mod display;
 pub mod doctor;
 pub mod events;
 pub mod fingerprint;
+pub mod gpu;
 pub mod guard;
 pub mod host;
 pub mod job;
