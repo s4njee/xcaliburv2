@@ -362,7 +362,7 @@ fn par_each<T: Sync>(items: &[T], threads: usize, work: impl Fn(&T) + Sync) {
     let next = AtomicUsize::new(0);
     std::thread::scope(|scope| {
         for _ in 0..threads.min(items.len()) {
-            scope.spawn(|| loop {
+            crate::context::spawn_scoped(scope, || loop {
                 let at = next.fetch_add(1, Ordering::Relaxed);
                 let Some(item) = items.get(at) else {
                     break;
@@ -752,7 +752,7 @@ pub fn receive<R: Read, W: Write + Send + 'static>(
         let queue = &queue;
         let handles: Vec<_> = (0..threads)
             .map(|_| {
-                scope.spawn(move || loop {
+                crate::context::spawn_scoped(scope, move || loop {
                     let job = queue.lock().unwrap().recv();
                     match job {
                         Ok(job) => up.run(job),
@@ -1536,7 +1536,7 @@ pub fn send<R: Read, W: Write + Send + 'static>(
     let code = std::thread::scope(|scope| -> io::Result<i32> {
         let dirs = &dirs;
         let tx = &tx;
-        let walker = scope.spawn(move || -> io::Result<()> {
+        let walker = crate::context::spawn_scoped(scope, move || -> io::Result<()> {
             for dir in dirs {
                 tx.send_bounded(frame_type::DIR, dir.frame.clone())?;
             }
@@ -1546,7 +1546,7 @@ pub fn send<R: Read, W: Write + Send + 'static>(
         let mut handles: Vec<_> = (0..threads)
             .map(|_| {
                 let (queue, client, failed) = (&queue, &client, &failed);
-                scope.spawn(move || loop {
+                crate::context::spawn_scoped(scope, move || loop {
                     let task = queue.lock().unwrap().recv();
                     let Ok((id, indices)) = task else {
                         break;

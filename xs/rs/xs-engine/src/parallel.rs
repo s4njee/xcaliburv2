@@ -117,7 +117,7 @@ where
         for _ in 0..workers {
             let tx = tx.clone();
             let next = &next;
-            scope.spawn(move || {
+            crate::context::spawn_scoped(scope, move || {
                 let file = crate::scan::open_source(path);
                 loop {
                     let index = next.fetch_add(1, Ordering::Relaxed);
@@ -252,7 +252,7 @@ impl WritePool {
             let (tx, rx) = sync_channel::<WriteJob>(QUEUED_WRITES);
             jobs.push(tx);
             let done_tx = done_tx.clone();
-            workers.push(std::thread::spawn(move || {
+            workers.push(crate::context::spawn(move || {
                 let mut flight = VecDeque::new();
                 let mut in_flight = 0i64;
                 loop {

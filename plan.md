@@ -628,6 +628,20 @@ spawn and parse a subprocess (xdis's XDO-06).*
 - AC: `xs-engine` (library) holds what `xs-rs` does today; the `xs` binary is a thin CLI over it.
 - AC: xdis uses `xs-engine` in-process for push and pull; the subprocess path is removed.
 - AC: the wire protocol version is unchanged, so a library build talks to an installed `xs-rs`.
+- Done: `xs/rs/xs-engine` holds the engine; `xs-rs` is `xs_engine::main()`. `xs_engine::Transfer` is one
+  `xs-rs` command line run in the caller's process, with a `Cancel` token and a `Report` (exit code, files,
+  bytes, wire bytes, diagnostics), its messages to a callback. The program's process-wide state (exit
+  code, counters, progress, output settings, log file, data streams, ssh log) is now a per-run context
+  that the engine's threads inherit, so runs can overlap; the program itself uses one default context.
+  A library run's ssh gets its own process group, its stderr goes to the messages, and cancel sends it
+  SIGTERM. The umask is read from `/proc/self/status` instead of being set for a moment. xdis's
+  `XsRsTransport` runs it in-process, and its xs-rs subprocess, file lists and JSON parsing are gone. The
+  worker side is still the installed `xs-rs --server`; xdis's tests run against the installed build,
+  older than this change.
+- Left: the binary is still called `xs-rs`, until MONO-7 makes one `xs`. xxbackup has no transfers yet.
+  A library run's local copy needs the `xs-rs` program as its peer (`Transfer::program`), and
+  `XS_DATA_STREAMS` (iroh's extra pipes) is for the program, whose descriptors a concurrent run could
+  inherit.
 
 **XS-GET — Downloads (was `xget`).** M
 *As a user, I want `xs https://example.org/big.iso ~/Downloads/` to download in parallel, resume

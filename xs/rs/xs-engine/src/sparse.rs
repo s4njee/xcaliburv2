@@ -12,19 +12,17 @@ use std::io;
 use std::os::raw::c_int;
 use std::os::unix::fs::FileExt;
 use std::os::unix::io::AsRawFd;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 
 const BLOCK: u64 = 4096;
 
 /// The receiver's `--sparse`, for the write pool, which has no options.
-static ENABLED: AtomicBool = AtomicBool::new(false);
-
 pub fn set_enabled(on: bool) {
-    ENABLED.store(on, Ordering::Relaxed);
+    crate::context::with(|context| context.sparse.store(on, Ordering::Relaxed));
 }
 
 pub fn enabled() -> bool {
-    ENABLED.load(Ordering::Relaxed)
+    crate::context::with(|context| context.sparse.load(Ordering::Relaxed))
 }
 
 fn zero(bytes: &[u8]) -> bool {

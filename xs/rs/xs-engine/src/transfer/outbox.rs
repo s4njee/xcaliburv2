@@ -174,7 +174,7 @@ impl<W: Write + Send + 'static> FrameOut<W> {
         control.set_writer_active(true);
         let worker_control = control.clone();
         let writer_outbox = outbox.clone();
-        let handle = std::thread::spawn(move || -> io::Result<()> {
+        let handle = crate::context::spawn(move || -> io::Result<()> {
             let outbox = writer_outbox;
             let result = (|| -> io::Result<()> {
                 let mut output = BufWriter::with_capacity(256 << 10, output);

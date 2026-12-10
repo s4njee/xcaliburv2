@@ -1,0 +1,277 @@
+//! The engine as a library (plan.md XS-LIB): one [`Transfer`] is what one `xs-rs` command line
+//! does, run in the caller's process. xdis pushes and pulls this way.
+//!
+//! ```no_run
+//! use xs_engine::{Cancel, Transfer};
+//!
+//! let report = Transfer::new("staging/", "worker:/scratch/in/")
+//!     .archive()
+//!     .rsh("ssh -F /home/me/.cache/xdis/ssh/worker.conf")
+//!     .rsync_path("~/.local/bin/xs-rs")
+//!     .files(["7/tasks/3/page-001.png"])
+//!     .run(&Cancel::new(), |message| eprintln!("{}", message.text));
+//! assert!(report.success(), "{}", report.describe());
+//! ```
+//!
+//! A run has a context of its own (`context`): its counters, exit code, messages and remote
+//! shell are its own, so a caller can run several at once on its own threads. The far end is
+//! still a remote shell and the `xs-rs --server` installed there, over the same version 4
+//! protocol as the `xs-rs` program uses.
+//!
+//! What a run does not do, being a library: draw progress, ask on a terminal, fall back to
+//! rsync, install itself, watch, or serve. A local copy (no `host:` on either side) runs the
+//! `xs-rs` program as its peer, named with [`Transfer::program`].
+
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStrExt;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::{Arc, Mutex, Weak};
+
+use crate::context::{self, Context};
+
+/// Which of the program's streams a message would have gone to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stream {
+    /// Itemized changes (`-i`), `-v` lines and the summary.
+    Stdout,
+    /// Diagnostics: per-file errors, the far end's and ssh's messages.
+    Stderr,
+}
+
+/// One line the run would have printed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Message {
+    pub stream: Stream,
+    /// The line, without its newline: `xs-rs: file has vanished: "a/b"`.
+    pub text: String,
+    /// rsync's exit code this failure leads to, when the line reports one (23: partial).
+    pub code: Option<i32>,
+}
+
+/// Stops the runs it was given to, at once or later; [`Cancel::cancel`] is for another thread.
+/// A run started with a cancelled token does nothing and reports itself cancelled.
+#[derive(Clone, Default)]
+pub struct Cancel(Arc<Mutex<CancelState>>);
+
+#[derive(Default)]
+struct CancelState {
+    cancelled: bool,
+    runs: Vec<Weak<Context>>,
+}
+
+impl Cancel {
+    pub fn new() -> Cancel {
+        Cancel::default()
+    }
+
+    /// Stops every run using this token: each one's remote shell gets SIGTERM, so its reads and
+    /// writes fail and it returns, reporting itself cancelled.
+    pub fn cancel(&self) {
+        let runs = {
+            let mut state = self.0.lock().unwrap();
+            state.cancelled = true;
+            std::mem::take(&mut state.runs)
+        };
+        for run in runs.iter().filter_map(Weak::upgrade) {
+            run.cancel();
+        }
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.lock().unwrap().cancelled
+    }
+
+    /// Takes `run` on, unless the token is already cancelled.
+    fn add(&self, run: &Arc<Context>) -> bool {
+        let mut state = self.0.lock().unwrap();
+        if state.cancelled {
+            return false;
+        }
+        state.runs.retain(|weak| weak.strong_count() > 0);
+        state.runs.push(Arc::downgrade(run));
+        true
+    }
+}
+
+/// How a run ended.
+#[derive(Clone, Debug, Default)]
+pub struct Report {
+    /// What `xs-rs` would have exited with: 0, or rsync's codes (23 partial, 24 vanished, 12
+    /// protocol stream, ...).
+    pub exit_code: i32,
+    /// [`Cancel::cancel`] stopped it.
+    pub cancelled: bool,
+    /// Regular files and bytes this end sent or received.
+    pub files: u64,
+    pub bytes: u64,
+    /// Bytes on the wire, both ways.
+    pub wire_sent: u64,
+    pub wire_received: u64,
+    /// The diagnostics (stderr) it printed, oldest first; at most [`Report::KEPT`], the latest.
+    pub errors: Vec<Message>,
+}
+
+impl Report {
+    pub const KEPT: usize = 50;
+
+    pub fn success(&self) -> bool {
+        self.exit_code == 0 && !self.cancelled
+    }
+
+    /// One line for a log: `xs-rs exited 23: file has vanished: "a"`.
+    pub fn describe(&self) -> String {
+        let mut text = if self.cancelled { "cancelled".to_string() } else { format!("xs-rs exited {}", self.exit_code) };
+        if let Some(last) = self.errors.iter().rev().find(|m| m.code.is_some()).or(self.errors.last()) {
+            text.push_str(": ");
+            text.push_str(last.text.strip_prefix("xs-rs: ").unwrap_or(&last.text));
+        }
+        text
+    }
+}
+
+/// One transfer: `xs-rs [options] SRC... DEST`.
+#[derive(Clone, Debug, Default)]
+pub struct Transfer {
+    args: Vec<OsString>,
+    paths: Vec<OsString>,
+    files: Option<Vec<u8>>,
+    program: Option<PathBuf>,
+}
+
+impl Transfer {
+    /// From `src` to `dest`. Either may be `host:path`; a trailing `/` on `src` copies what is in
+    /// it, as with rsync.
+    pub fn new(src: impl Into<OsString>, dest: impl Into<OsString>) -> Transfer {
+        Transfer { paths: vec![src.into(), dest.into()], ..Transfer::default() }
+    }
+
+    /// Any `xs-rs` option, as on its command line: `--delete`, `-j8`, `--bwlimit=10M`.
+    pub fn arg(mut self, arg: impl Into<OsString>) -> Transfer {
+        self.args.push(arg.into());
+        self
+    }
+
+    /// `-a`.
+    pub fn archive(self) -> Transfer {
+        self.arg("-a")
+    }
+
+    /// `-e`: the remote shell, such as `ssh -F /path/to/config`.
+    pub fn rsh(self, command: impl Into<OsString>) -> Transfer {
+        let mut arg = OsString::from("--rsh=");
+        arg.push(command.into());
+        self.arg(arg)
+    }
+
+    /// `--rsync-path`: the far end's `xs-rs` (a remote shell expands a leading `~/`).
+    pub fn rsync_path(self, program: impl Into<OsString>) -> Transfer {
+        let mut arg = OsString::from("--rsync-path=");
+        arg.push(program.into());
+        self.arg(arg)
+    }
+
+    /// `-jN`: workers, and with N > 1 one large file split across N streams.
+    pub fn jobs(self, n: u32) -> Transfer {
+        self.arg(format!("-j{n}"))
+    }
+
+    /// `--files-from`: copy only these, relative to the source (`-0` separated, in memory).
+    pub fn files<I, P>(mut self, files: I) -> Transfer
+    where
+        I: IntoIterator<Item = P>,
+        P: Into<PathBuf>,
+    {
+        let mut list = Vec::new();
+        for file in files {
+            list.extend_from_slice(file.into().as_os_str().as_bytes());
+            list.push(0);
+        }
+        self.files = Some(list);
+        self
+    }
+
+    /// The `xs-rs` program a local copy runs as its peer (`xs-rs --server --local-peer`).
+    pub fn program(mut self, program: impl Into<PathBuf>) -> Transfer {
+        self.program = Some(program.into());
+        self
+    }
+
+    /// Runs the transfer on this thread, giving each line it prints to `on_message` (on any of
+    /// its threads) as it goes.
+    pub fn run(&self, cancel: &Cancel, on_message: impl Fn(&Message) + Send + Sync + 'static) -> Report {
+        let kept: Arc<Mutex<Vec<Message>>> = Arc::default();
+        let sink: context::Sink = {
+            let kept = kept.clone();
+            Arc::new(move |message: Message| {
+                on_message(&message);
+                if message.stream == Stream::Stderr {
+                    let mut kept = kept.lock().unwrap();
+                    if kept.len() == Report::KEPT {
+                        kept.remove(0);
+                    }
+                    kept.push(message);
+                }
+            })
+        };
+        let mut run = Context::new(Some(sink), true);
+        run.program = self.program.clone();
+        let run = Arc::new(run);
+        if !cancel.add(&run) {
+            return Report { exit_code: crate::signals::EXIT_SIGNAL, cancelled: true, ..Report::default() };
+        }
+        let exit_code = {
+            let _entered = context::enter(run.clone());
+            let code = self.run_here();
+            // ssh's last words, and its log's FIFO gone.
+            crate::transport::finish();
+            code
+        };
+        let stats = &run.stats;
+        let errors = std::mem::take(&mut *kept.lock().unwrap());
+        Report {
+            exit_code,
+            cancelled: run.cancelled.load(Relaxed),
+            files: stats.done_files.load(Relaxed),
+            bytes: stats.done_bytes.load(Relaxed),
+            wire_sent: stats.wire_sent.load(Relaxed),
+            wire_received: stats.wire_recv.load(Relaxed),
+            errors,
+        }
+    }
+
+    /// The run, in its context: `xs-rs`'s `main` for a client, less what a library leaves out.
+    fn run_here(&self) -> i32 {
+        let mut args = self.args.clone();
+        if self.files.is_some() {
+            args.push("--from0".into());
+            args.push("--files-from=<memory>".into());
+        }
+        args.push("--".into());
+        args.extend(self.paths.iter().cloned());
+        let mut cli = match crate::cli::parse(args) {
+            Ok(cli) => cli,
+            Err(message) => {
+                eprintln!("xs-rs: {message}");
+                return 1;
+            }
+        };
+        if cli.server || cli.help || cli.version || cli.install.is_some() || cli.watch {
+            eprintln!("xs-rs: --server, --help, --version, --install and --watch are for the xs-rs program");
+            return 1;
+        }
+        if let Some(content) = &self.files {
+            cli.files_from = None;
+            cli.files_from_content = Some(content.clone());
+        }
+        cli.fallback = Some(false);
+        cli.progress = Some(false);
+        match crate::run_client(&mut cli) {
+            Ok(code) => code,
+            Err(error) => {
+                eprintln!("xs-rs: {error}");
+                if error.kind() == std::io::ErrorKind::InvalidData { 2 } else { 12 }
+            }
+        }
+    }
+}

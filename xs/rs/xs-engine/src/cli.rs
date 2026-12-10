@@ -18,6 +18,8 @@ pub struct Cli {
     pub rsh: Option<OsString>,
     pub rsync_path: Option<OsString>,
     pub files_from: Option<OsString>,
+    /// A library run's `--files-from` list, given in memory (`api::Transfer::files`).
+    pub files_from_content: Option<Vec<u8>>,
     pub paths: Vec<OsString>,
     /// `-v`'s count, or -1 with `-q`.
     pub verbose: i64,

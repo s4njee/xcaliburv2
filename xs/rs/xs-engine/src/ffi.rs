@@ -655,6 +655,13 @@ pub fn can_set_gid(gid: u32) -> bool {
 pub fn current_umask() -> u32 {
     static UMASK: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *UMASK.get_or_init(|| {
+        // Linux says it without changing it, which matters in a library caller's process: its
+        // other threads may be creating files (XS-LIB).
+        if let Some(mask) = std::fs::read_to_string("/proc/self/status").ok().and_then(|status| {
+            status.lines().find_map(|line| line.strip_prefix("Umask:")).and_then(|value| u32::from_str_radix(value.trim(), 8).ok())
+        }) {
+            return mask & 0o777;
+        }
         // SAFETY: umask cannot fail; the old mask is put straight back.
         unsafe {
             let old = umask(0o077);

@@ -1,7 +1,7 @@
 //! Moving task inputs and outputs between the coordinator and workers (plan.md E4). The scheduler
 //! sees only the [`Transport`] trait. [`LocalTransport`] moves nothing: the local worker reads and
-//! writes the coordinator's staging directly. [`XsRsTransport`] runs the xs-rs CLI, one process
-//! per batch.
+//! writes the coordinator's staging directly. [`XsRsTransport`] runs xs-engine in this process, one
+//! transfer per batch.
 //!
 //! Paths: a task's directories are given relative to the coordinator's staging root
 //! (`<run>/units`): `<unit>/tasks/<idx>` for its input and `<unit>/incoming/<idx>` for its output. A

@@ -40,10 +40,25 @@ pub struct Seen {
     pub ssh_warned: bool,
 }
 
-static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
-static RELAY: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
-/// The user has not turned ssh's weak-crypto warning off (`WarnWeakCrypto no`).
-static WARN_WEAK: AtomicBool = AtomicBool::new(true);
+/// One run's ssh log (`context::Context::ssh`).
+pub(crate) struct State {
+    seen: Mutex<Option<Seen>>,
+    relay: Mutex<Option<JoinHandle<()>>>,
+    /// The user has not turned ssh's weak-crypto warning off (`WarnWeakCrypto no`).
+    warn_weak: AtomicBool,
+    /// The private directory holding the FIFO, until ssh has opened it.
+    fifo_dir: Mutex<Option<PathBuf>>,
+}
+
+impl State {
+    pub(crate) fn new() -> State {
+        State { seen: Mutex::new(None), relay: Mutex::new(None), warn_weak: AtomicBool::new(true), fifo_dir: Mutex::new(None) }
+    }
+}
+
+fn state<R>(f: impl FnOnce(&State) -> R) -> R {
+    crate::context::with(|context| f(&context.ssh))
+}
 
 /// The lines DEBUG1 adds that carry no `debug1:` prefix (ssh's VERBOSE level).
 const VERBOSE_LINES: [&[u8]; 3] = [b"Authenticated to ", b"Transferred: sent ", b"Bytes per second: "];
@@ -95,11 +110,8 @@ pub struct Watch {
     level: Level,
 }
 
-/// The private directory holding the FIFO, until ssh has opened it.
-static FIFO_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
-
 fn remove_fifo() {
-    if let Some(dir) = FIFO_DIR.lock().unwrap().take() {
+    if let Some(dir) = state(|state| state.fifo_dir.lock().unwrap().take()) {
         let _ = std::fs::remove_file(dir.join("log"));
         let _ = std::fs::remove_dir(&dir);
     }
@@ -120,9 +132,12 @@ const O_NONBLOCK: c_int = 0x0004;
 /// waiting) and with a keeper write end.
 fn fifo() -> Option<(PathBuf, File, File)> {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.subsec_nanos();
-    let dir = std::env::temp_dir().join(format!("xs-rs-ssh-log.{}.{nanos}", std::process::id()));
+    // A count too: a library caller runs several transfers at once in one process.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let count = NEXT.fetch_add(1, Relaxed);
+    let dir = std::env::temp_dir().join(format!("xs-rs-ssh-log.{}.{count}.{nanos}", std::process::id()));
     std::fs::DirBuilder::new().mode(0o700).create(&dir).ok()?;
-    *FIFO_DIR.lock().unwrap() = Some(dir.clone());
+    state(|state| *state.fifo_dir.lock().unwrap() = Some(dir.clone()));
     let path = dir.join("log");
     let name = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
     // SAFETY: `name` is a NUL-terminated path that outlives the call.
@@ -154,7 +169,7 @@ fn fifo() -> Option<(PathBuf, File, File)> {
 pub fn watch(command: &mut Command, words: &[OsString], config: Option<&[u8]>) -> Option<Watch> {
     let config = config?;
     let level = level(words, config)?;
-    WARN_WEAK.store(config_value(config, b"warnweakcrypto") != Some(b"no"), Relaxed);
+    state(|state| state.warn_weak.store(config_value(config, b"warnweakcrypto") != Some(b"no"), Relaxed));
     let (path, reader, keeper) = fifo()?;
     if level == Level::Default {
         command.arg("-o").arg("LogLevel=DEBUG1");
@@ -167,10 +182,10 @@ impl Watch {
     /// After ssh has started: read its log.
     pub fn start(mut self) {
         let (Some(reader), keeper, level) = (self.reader.take(), self.keeper.take(), self.level) else { return };
-        *SEEN.lock().unwrap() = Some(Seen::default());
-        let thread = std::thread::Builder::new().name("ssh-log".into()).spawn(move || relay(reader, keeper, level));
+        state(|state| *state.seen.lock().unwrap() = Some(Seen::default()));
+        let thread = std::thread::Builder::new().name("ssh-log".into()).spawn(crate::context::wrap(move || relay(reader, keeper, level)));
         if let Ok(thread) = thread {
-            *RELAY.lock().unwrap() = Some(thread);
+            state(|state| *state.relay.lock().unwrap() = Some(thread));
         }
     }
 }
@@ -191,10 +206,7 @@ fn relay(reader: File, mut keeper: Option<File>, level: Level) {
             remove_fifo();
         }
         let Ok(line) = line else { break };
-        let pass = {
-            let mut seen = SEEN.lock().unwrap();
-            take(&line, level, seen.get_or_insert_with(Seen::default))
-        };
+        let pass = state(|state| take(&line, level, state.seen.lock().unwrap().get_or_insert_with(Seen::default)));
         if pass {
             let mut text = line;
             text.push(b'\n');
@@ -233,7 +245,7 @@ fn find(line: &[u8], needle: &[u8]) -> Option<usize> {
 /// Wait a little for ssh's last log lines (an error it exited with) to reach the user. A
 /// ControlPersist master can keep the pipe open, so the wait is bounded.
 pub fn finish() {
-    let thread = RELAY.lock().unwrap().take();
+    let thread = state(|state| state.relay.lock().unwrap().take());
     let Some(thread) = thread else {
         remove_fifo();
         return;
@@ -256,7 +268,7 @@ pub fn post_quantum(kex: &str) -> bool {
 
 /// What this run's ssh negotiated, if it was watched.
 pub fn seen() -> Option<Seen> {
-    SEEN.lock().unwrap().clone()
+    state(|state| state.seen.lock().unwrap().clone())
 }
 
 /// One line for `-v` and `--stats`: `ssh mlkem768x25519-sha256 (post-quantum), cipher aes128-gcm`.
@@ -364,7 +376,7 @@ pub fn confirm_pq(host: &str) -> Option<String> {
 /// Without `--require-pq`: a warning when the exchange was classical, unless ssh already
 /// gave one or the user turned ssh's off.
 pub fn classical_warning(host: &str) -> Option<String> {
-    classical_warning_for(&settled()?, WARN_WEAK.load(Relaxed), host)
+    classical_warning_for(&settled()?, state(|state| state.warn_weak.load(Relaxed)), host)
 }
 
 fn classical_warning_for(seen: &Seen, warn_weak: bool, host: &str) -> Option<String> {

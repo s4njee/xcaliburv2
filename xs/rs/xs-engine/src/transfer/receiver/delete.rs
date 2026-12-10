@@ -68,14 +68,14 @@ pub(super) fn run(r: &Receiving, sender_failed: bool) {
     }
     // rsync processes a directory's extras from the end of its sorted list.
     candidates.sort_by(|a, b| b.path.cmp(&a.path));
-    crate::progress::STATS.deleting.store(true, Ordering::Relaxed);
+    crate::progress::stats().deleting.store(true, Ordering::Relaxed);
     for candidate in candidates {
         let _ = remove_tree(r, &candidate.path, candidate.is_dir, &candidate.rel, true, true);
         if r.delete_limited.load(Ordering::Relaxed) {
             break;
         }
     }
-    crate::progress::STATS.deleting.store(false, Ordering::Relaxed);
+    crate::progress::stats().deleting.store(false, Ordering::Relaxed);
 }
 
 /// Whether one more deletion is allowed under `--max-delete` (only `limited` ones count).
@@ -153,7 +153,7 @@ pub(super) fn remove_tree(r: &Receiving, path: &Path, is_dir: bool, rel: &[u8], 
         let _ = r.emit(taken_event(b"*deleting  ", rel, b"", kind, 0, 0));
     }
     r.deleted.fetch_add(1, Ordering::Relaxed);
-    crate::progress::STATS.deleted.fetch_add(1, Ordering::Relaxed);
+    crate::progress::stats().deleted.fetch_add(1, Ordering::Relaxed);
     if limited && opts.max_delete >= 0 {
         r.delete_count.fetch_add(1, Ordering::Relaxed);
     }

@@ -57,7 +57,7 @@ fn run(tool: &str) -> ExitCode {
         "xd" => xdis::xd::main(),
         "xdis" => xdis::cli::main(),
         "xs-rs" => {
-            xs_rs::main();
+            xs_engine::main();
             ExitCode::SUCCESS
         }
         "xtop" => xtop::run::main(),

@@ -126,11 +126,9 @@ pub(crate) fn run(cli: &mut cli::Cli, specs: &[cli::RemoteSpec], files_content: 
     }
 
     if cli.verbose > 0 {
-        let mut stdout = io::stdout().lock();
-        let _ = stdout.write_all(b"sending incremental file list\n");
-        let _ = stdout.flush();
+        progress::ui_write(false, b"sending incremental file list\n");
     }
-    progress::STATS.acknowledged.store(receiver.features & feature::PROGRESS_ACK != 0, Ordering::Relaxed);
+    progress::stats().acknowledged.store(receiver.features & feature::PROGRESS_ACK != 0, Ordering::Relaxed);
     if progress_on {
         progress::start(progress::Settings {
             mode: cli.progress_mode,
@@ -159,7 +157,7 @@ pub(crate) fn run(cli: &mut cli::Cli, specs: &[cli::RemoteSpec], files_content: 
     let code = std::thread::scope(|scope| {
         let from_sender = &mut sender_input;
         let control = &receiver_control;
-        let forward = scope.spawn(move || {
+        let forward = crate::context::spawn_scoped(scope, move || {
             let mut ending = Ending::default();
             relay(from_sender, receiver_output, control, &mut ending, |_, _| Ok(true));
             ending
@@ -184,9 +182,7 @@ pub(crate) fn run(cli: &mut cli::Cli, specs: &[cli::RemoteSpec], files_content: 
     }
     if finished {
         let text = progress::summary(cli.stats, cli.verbose, cli.options.dry_run, cli.human > 0);
-        let mut stdout = io::stdout().lock();
-        let _ = stdout.write_all(text.as_bytes());
-        let _ = stdout.flush();
+        progress::ui_write(false, text.as_bytes());
         crate::logfile::totals(&progress::summary(cli.stats, cli.verbose_given, cli.options.dry_run, cli.human > 0));
     }
     Ok(code)
@@ -304,7 +300,7 @@ fn keep_from_receiver(frame: &Frame, ending: &mut Ending, events: &mut output::O
         }
         frame_type::TOTALS => {
             let mut d = Decoder::new(&frame.payload);
-            let stats = &progress::STATS;
+            let stats = progress::stats();
             for counter in [
                 &stats.files_seen,
                 &stats.dirs_seen,

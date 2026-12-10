@@ -1,7 +1,7 @@
 //! The progress display, `--stats` and the transfer summary: `src/progress.cpp` and
 //! `print_summary` in `src/main.cpp`.
 //!
-//! Counters are process-wide and only the client draws them. On a terminal a live region on
+//! Counters are the run's (`context`) and only the client draws them; a library run draws nothing. On a terminal a live region on
 //! stderr shows up to four files in flight, a `small files` row and a bar for the whole
 //! transfer, drawn like pip's but in Evangelion's NERV colors: red bars on a crimson track
 //! that turn green when full, sizes amber, times purple, in 24-bit color where `COLORTERM`
@@ -22,6 +22,7 @@ use x_term::text::width;
 use x_term::event::{Events, Kind, Value};
 use x_term::{ColorChoice, Line, Live, Role, Theme};
 
+use crate::api::{Message, Stream};
 use crate::output::{fmt_count, fmt_num, fmt_size, human_base};
 use crate::protocol::{EntryMeta, T_DIR, T_LNK, T_REG};
 
@@ -65,7 +66,7 @@ pub struct Stats {
 }
 
 impl Stats {
-    const fn new() -> Stats {
+    pub(crate) const fn new() -> Stats {
         Stats {
             files_seen: AtomicU64::new(0),
             dirs_seen: AtomicU64::new(0),
@@ -93,22 +94,36 @@ impl Stats {
     }
 }
 
-pub static STATS: Stats = Stats::new();
+/// This run's counters (`context::Context::stats`), while the handle lives.
+pub struct StatsRef(std::sync::Arc<crate::context::Context>);
+
+impl std::ops::Deref for StatsRef {
+    type Target = Stats;
+    fn deref(&self) -> &Stats {
+        &self.0.stats
+    }
+}
+
+/// This run's counters.
+pub fn stats() -> StatsRef {
+    StatsRef(crate::context::current())
+}
 
 /// An entry of the source listing, counted for `Number of files` and `Total file size`.
 pub fn seen(kind: u8, size: i64) {
+    let stats = stats();
     let counter = match kind {
         T_REG => {
-            STATS.bytes_seen.fetch_add(size.max(0) as u64, Relaxed);
-            &STATS.files_seen
+            stats.bytes_seen.fetch_add(size.max(0) as u64, Relaxed);
+            &stats.files_seen
         }
-        T_DIR => &STATS.dirs_seen,
+        T_DIR => &stats.dirs_seen,
         // rsync's total size counts a symlink's target length too.
         T_LNK => {
-            STATS.bytes_seen.fetch_add(size.max(0) as u64, Relaxed);
-            &STATS.links_seen
+            stats.bytes_seen.fetch_add(size.max(0) as u64, Relaxed);
+            &stats.links_seen
         }
-        _ => &STATS.specials_seen,
+        _ => &stats.specials_seen,
     };
     counter.fetch_add(1, Relaxed);
 }
@@ -121,21 +136,20 @@ pub fn seen_entry(entry: &EntryMeta) {
 
 /// A regular file the receiver asked for, less what it already has.
 pub fn planned(bytes: u64) {
-    STATS.planned_files.fetch_add(1, Relaxed);
-    STATS.planned_bytes.fetch_add(bytes, Relaxed);
+    stats().planned_files.fetch_add(1, Relaxed);
+    stats().planned_bytes.fetch_add(bytes, Relaxed);
 }
 
 /// The receiver's created counts, from DONE or its own.
 pub fn created(files: u64, dirs: u64, links: u64, specials: u64) {
-    STATS.created_files.store(files, Relaxed);
-    STATS.created_dirs.store(dirs, Relaxed);
-    STATS.created_links.store(links, Relaxed);
-    STATS.created_specials.store(specials, Relaxed);
+    stats().created_files.store(files, Relaxed);
+    stats().created_dirs.store(dirs, Relaxed);
+    stats().created_links.store(links, Relaxed);
+    stats().created_specials.store(specials, Relaxed);
 }
 
 fn start_time() -> Instant {
-    static START: OnceLock<Instant> = OnceLock::new();
-    *START.get_or_init(Instant::now)
+    crate::context::with(|context| *context.progress.start.get_or_init(Instant::now))
 }
 
 fn now_ns() -> u64 {
@@ -165,12 +179,39 @@ struct Slot {
     meta: Mutex<SlotMeta>,
 }
 
-static SLOT_TABLE: [Slot; SLOTS] = [const {
-    Slot { active: AtomicBool::new(false), done: AtomicI64::new(0), meta: Mutex::new(SlotMeta { name: Vec::new(), size: 0, started: 0 }) }
-}; SLOTS];
-static CLAIM: Mutex<()> = Mutex::new(());
-static SMALL_COMPLETED: AtomicU64 = AtomicU64::new(0);
-static ON: AtomicBool = AtomicBool::new(false);
+/// One run's progress display (`context::Context::progress`).
+pub(crate) struct State {
+    slots: [Slot; SLOTS],
+    claim: Mutex<()>,
+    small_completed: AtomicU64,
+    on: AtomicBool,
+    ui: Mutex<Option<Ui>>,
+    stop: AtomicBool,
+    thread: Mutex<Option<JoinHandle<()>>>,
+    start: OnceLock<Instant>,
+}
+
+impl State {
+    pub(crate) fn new() -> State {
+        State {
+            slots: [const {
+                Slot { active: AtomicBool::new(false), done: AtomicI64::new(0), meta: Mutex::new(SlotMeta { name: Vec::new(), size: 0, started: 0 }) }
+            }; SLOTS],
+            claim: Mutex::new(()),
+            small_completed: AtomicU64::new(0),
+            on: AtomicBool::new(false),
+            ui: Mutex::new(None),
+            stop: AtomicBool::new(false),
+            thread: Mutex::new(None),
+            start: OnceLock::new(),
+        }
+    }
+}
+
+/// `f` with this run's progress display.
+fn state<R>(f: impl FnOnce(&State) -> R) -> R {
+    crate::context::with(|context| f(&context.progress))
+}
 
 /// A file shown in flight while this lives; one that finished within 200 ms counts toward
 /// the `small files` row instead.
@@ -178,11 +219,13 @@ pub struct FileSlot(Option<usize>);
 
 impl FileSlot {
     pub fn claim(name: &[u8], size: i64) -> FileSlot {
-        if !ON.load(Relaxed) {
+        let context = crate::context::current();
+        let state = &context.progress;
+        if !state.on.load(Relaxed) {
             return FileSlot(None);
         }
-        let _claim = CLAIM.lock().unwrap();
-        for (index, slot) in SLOT_TABLE.iter().enumerate() {
+        let _claim = state.claim.lock().unwrap();
+        for (index, slot) in state.slots.iter().enumerate() {
             if slot.active.load(Relaxed) {
                 continue;
             }
@@ -200,7 +243,7 @@ impl FileSlot {
 
     pub fn add(&self, bytes: u64) {
         if let Some(index) = self.0 {
-            SLOT_TABLE[index].done.fetch_add(bytes as i64, Relaxed);
+            state(|state| state.slots[index].done.fetch_add(bytes as i64, Relaxed));
         }
     }
 }
@@ -208,20 +251,25 @@ impl FileSlot {
 impl Drop for FileSlot {
     fn drop(&mut self) {
         let Some(index) = self.0 else { return };
-        let slot = &SLOT_TABLE[index];
-        let meta = slot.meta.lock().unwrap();
-        if now_ns().saturating_sub(meta.started) < ROW_DELAY {
-            SMALL_COMPLETED.fetch_add(1, Relaxed);
-        }
-        slot.active.store(false, Relaxed);
+        let now = now_ns();
+        state(|state| {
+            let slot = &state.slots[index];
+            let meta = slot.meta.lock().unwrap();
+            if now.saturating_sub(meta.started) < ROW_DELAY {
+                state.small_completed.fetch_add(1, Relaxed);
+            }
+            slot.active.store(false, Relaxed);
+        });
     }
 }
 
 /// A file small enough to go whole, done at once.
 pub fn small_file_done() {
-    if ON.load(Relaxed) {
-        SMALL_COMPLETED.fetch_add(1, Relaxed);
-    }
+    state(|state| {
+        if state.on.load(Relaxed) {
+            state.small_completed.fetch_add(1, Relaxed);
+        }
+    });
 }
 
 thread_local! {
@@ -247,10 +295,12 @@ impl Drop for Sending {
 
 /// Bytes of file data this sender has read and queued.
 pub fn sent(bytes: u64) {
-    STATS.done_bytes.fetch_add(bytes, Relaxed);
-    if let Some(index) = SENDING.with(Cell::get) {
-        SLOT_TABLE[index].done.fetch_add(bytes as i64, Relaxed);
-    }
+    crate::context::with(|context| {
+        context.stats.done_bytes.fetch_add(bytes, Relaxed);
+        if let Some(index) = SENDING.with(Cell::get) {
+            context.progress.slots[index].done.fetch_add(bytes as i64, Relaxed);
+        }
+    });
 }
 
 // ---------------------------------------------------------------- wire counting
@@ -261,7 +311,7 @@ pub struct Counted<T>(pub T);
 impl<T: Read> Read for Counted<T> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let n = self.0.read(buf)?;
-        STATS.wire_recv.fetch_add(n as u64, Relaxed);
+        crate::context::with(|context| context.stats.wire_recv.fetch_add(n as u64, Relaxed));
         Ok(n)
     }
 }
@@ -275,7 +325,7 @@ impl<T: std::os::unix::io::AsRawFd> std::os::unix::io::AsRawFd for Counted<T> {
 impl<T: Write> Write for Counted<T> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let n = self.0.write(buf)?;
-        STATS.wire_sent.fetch_add(n as u64, Relaxed);
+        crate::context::with(|context| context.stats.wire_sent.fetch_add(n as u64, Relaxed));
         Ok(n)
     }
     fn flush(&mut self) -> io::Result<()> {
@@ -408,7 +458,10 @@ struct Snap {
 }
 
 fn sample(index: usize) -> Snap {
-    let slot = &SLOT_TABLE[index];
+    state(|state| sample_slot(&state.slots[index]))
+}
+
+fn sample_slot(slot: &Slot) -> Snap {
     match slot.meta.try_lock() {
         Ok(meta) => Snap {
             active: slot.active.load(Relaxed),
@@ -432,15 +485,16 @@ struct Totals {
 }
 
 fn totals(pushing: bool) -> Totals {
-    let acked = STATS.acknowledged.load(Relaxed);
+    let stats = stats();
+    let acked = stats.acknowledged.load(Relaxed);
     let (files, bytes) = if acked {
-        (STATS.acked_files.load(Relaxed), STATS.acked_bytes.load(Relaxed))
+        (stats.acked_files.load(Relaxed), stats.acked_bytes.load(Relaxed))
     } else {
-        (STATS.done_files.load(Relaxed), STATS.done_bytes.load(Relaxed))
+        (stats.done_files.load(Relaxed), stats.done_bytes.load(Relaxed))
     };
-    let files_total = STATS.planned_files.load(Relaxed).max(files);
-    let bytes_total = STATS.planned_bytes.load(Relaxed).max(bytes);
-    let scanning = !STATS.scan_done.load(Relaxed);
+    let files_total = stats.planned_files.load(Relaxed).max(files);
+    let bytes_total = stats.planned_bytes.load(Relaxed).max(bytes);
+    let scanning = !stats.scan_done.load(Relaxed);
     let mut frac = if bytes_total > 0 {
         bytes as f64 / bytes_total as f64
     } else if files_total > 0 {
@@ -453,7 +507,7 @@ fn totals(pushing: bool) -> Totals {
     if pushing && files < files_total {
         frac = frac.min(0.99);
     }
-    Totals { files, files_total, bytes, bytes_total, seen: STATS.files_seen.load(Relaxed), scanning, frac }
+    Totals { files, files_total, bytes, bytes_total, seen: stats.files_seen.load(Relaxed), scanning, frac }
 }
 
 struct Ui {
@@ -484,11 +538,11 @@ struct Ui {
     events: Events<io::Sink>,
 }
 
-static UI: Mutex<Option<Ui>> = Mutex::new(None);
-static STOP: AtomicBool = AtomicBool::new(false);
-static THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 
 fn raw(text: &str) {
+    if to_sink(Stream::Stderr, text.as_bytes(), None) {
+        return;
+    }
     let mut stderr = io::stderr().lock();
     let _ = stderr.write_all(text.as_bytes());
     let _ = stderr.flush();
@@ -536,10 +590,10 @@ impl Ui {
 
     /// A `progress` event, or with `complete` (whether it succeeded, its exit code) the `done` one.
     fn json_totals(&self, t: &Totals, now: u64, complete: Option<(bool, i32)>) {
-        let wire = if self.pushing { STATS.wire_sent.load(Relaxed) } else { STATS.wire_recv.load(Relaxed) };
+        let wire = if self.pushing { stats().wire_sent.load(Relaxed) } else { stats().wire_recv.load(Relaxed) };
         let phase = match complete {
             Some(_) => "complete",
-            None if STATS.deleting.load(Relaxed) => "deleting",
+            None if stats().deleting.load(Relaxed) => "deleting",
             None if t.scanning => "scanning",
             None => "transferring",
         };
@@ -556,7 +610,7 @@ impl Ui {
             ("files_seen", t.seen.into()),
             ("wire_bytes", wire.into()),
             ("phase", phase.into()),
-            ("deleted", STATS.deleted.load(Relaxed).into()),
+            ("deleted", stats().deleted.load(Relaxed).into()),
             ("verified", 0u64.into()),
             ("scanning", t.scanning.into()),
             ("dry_run", self.dry_run.into()),
@@ -588,10 +642,10 @@ impl Ui {
             let inf = t.files.saturating_sub(self.last_files) as f64 / dt;
             self.rate_b += (ib - self.rate_b) * alpha;
             self.rate_f += (inf - self.rate_f) * alpha;
-            let wire = if self.pushing { STATS.wire_sent.load(Relaxed) } else { STATS.wire_recv.load(Relaxed) };
+            let wire = if self.pushing { stats().wire_sent.load(Relaxed) } else { stats().wire_recv.load(Relaxed) };
             self.rate_wire += (wire.saturating_sub(self.last_wire) as f64 / dt - self.rate_wire) * alpha;
             self.last_wire = wire;
-            let small = SMALL_COMPLETED.load(Relaxed);
+            let small = state(|state| state.small_completed.load(Relaxed));
             self.rate_small += (small.saturating_sub(self.last_small) as f64 / dt - self.rate_small) * alpha;
             self.last_small = small;
             self.last_bytes = t.bytes;
@@ -614,11 +668,11 @@ impl Ui {
         let theme = self.theme;
         let sep = if !theme.colored() { self.separator() } else { "  " };
         let mut total = Line::default();
-        if STATS.deleting.load(Relaxed) {
+        if stats().deleting.load(Relaxed) {
             let spin = self.spinner();
             total.push(Ink::Plain, " ");
             total.push(Ink::Speed, spin);
-            total.push(Ink::Plain, format!(" deleting  {}", fmt_num(STATS.deleted.load(Relaxed))));
+            total.push(Ink::Plain, format!(" deleting  {}", fmt_num(stats().deleted.load(Relaxed))));
         } else if t.scanning && t.files == 0 && t.bytes == 0 {
             let spin = self.spinner();
             total.push(Ink::Plain, " ");
@@ -653,7 +707,7 @@ impl Ui {
                 fields.push((Ink::Dim, format!("wire {}/s", rate_size(self.rate_wire))));
             }
             if self.pushing {
-                fields.push((Ink::Dim, format!("sent {} wire", fmt_size(STATS.wire_sent.load(Relaxed)))));
+                fields.push((Ink::Dim, format!("sent {} wire", fmt_size(stats().wire_sent.load(Relaxed)))));
             }
             fields.push((Ink::Speed, format!("{}/s", rate_size(self.rate_b))));
             fields.push((Ink::Speed, format!("{} files/s", fmt_count(self.rate_f))));
@@ -730,7 +784,7 @@ impl Ui {
             }
         }
         visible.sort_by_key(|&index| snaps[index].started);
-        let small = SMALL_COMPLETED.load(Relaxed);
+        let small = state(|state| state.small_completed.load(Relaxed));
         let show_small = rows > 0 && (self.small_shown || small_active || small > 0);
         self.small_shown = show_small;
         if show_small {
@@ -835,7 +889,7 @@ impl Ui {
         } else {
             line.push(Ink::Plain, format!("{} {}{sep}", fmt_num(t.files), if t.files == 1 { "file" } else { "files" }));
             if self.compress {
-                let wire = if self.pushing { STATS.wire_sent.load(Relaxed) } else { STATS.wire_recv.load(Relaxed) };
+                let wire = if self.pushing { stats().wire_sent.load(Relaxed) } else { stats().wire_recv.load(Relaxed) };
                 line.push(Ink::Plain, "wire ");
                 line.push(Ink::Speed, format!("{}/s", rate_size(wire as f64 / elapsed)));
                 line.push(Ink::Plain, sep);
@@ -914,31 +968,35 @@ pub fn start(settings: Settings) {
         raw(&ui.events.line(Kind::Start, &[("direction", direction.into()), ("dry_run", ui.dry_run.into())]));
         ui.json_totals(&totals(ui.pushing), now_ns(), None);
     }
-    *UI.lock().unwrap() = Some(ui);
-    ON.store(true, Relaxed);
-    let thread = std::thread::Builder::new().name("progress".into()).spawn(|| {
-        while !STOP.load(Relaxed) {
+    state(|state| {
+        *state.ui.lock().unwrap() = Some(ui);
+        state.on.store(true, Relaxed);
+    });
+    let thread = std::thread::Builder::new().name("progress".into()).spawn(crate::context::wrap(|| {
+        while !state(|state| state.stop.load(Relaxed)) {
             std::thread::sleep(Duration::from_millis(60));
-            if STOP.load(Relaxed) {
+            if state(|state| state.stop.load(Relaxed)) {
                 break;
             }
-            if let Some(ui) = UI.lock().unwrap().as_mut() {
-                ui.draw();
-            }
+            state(|state| {
+                if let Some(ui) = state.ui.lock().unwrap().as_mut() {
+                    ui.draw();
+                }
+            });
         }
-    });
-    *THREAD.lock().unwrap() = thread.ok();
+    }));
+    state(|state| *state.thread.lock().unwrap() = thread.ok());
 }
 
 /// Stop drawing and print the completion line (`ok`: the transfer finished, perhaps with
 /// per-file errors; `code` its exit code).
 pub fn stop(ok: bool, code: i32) {
-    STOP.store(true, Relaxed);
-    if let Some(thread) = THREAD.lock().unwrap().take() {
+    state(|state| state.stop.store(true, Relaxed));
+    if let Some(thread) = state(|state| state.thread.lock().unwrap().take()) {
         let _ = thread.join();
     }
-    ON.store(false, Relaxed);
-    let Some(mut ui) = UI.lock().unwrap().take() else { return };
+    state(|state| state.on.store(false, Relaxed));
+    let Some(mut ui) = state(|state| state.ui.lock().unwrap().take()) else { return };
     let now = now_ns();
     if ui.mode == Mode::Json {
         ui.json_totals(&totals(ui.pushing), now, Some((ok && code == 0, code)));
@@ -968,7 +1026,11 @@ pub fn restore_cursor() {
 
 /// Print `text` on stdout or stderr above the live region.
 pub fn ui_write(to_stderr: bool, text: &[u8]) {
-    let mut guard = UI.lock().unwrap();
+    if to_sink(if to_stderr { Stream::Stderr } else { Stream::Stdout }, text, None) {
+        return;
+    }
+    let context = crate::context::current();
+    let mut guard = context.progress.ui.lock().unwrap();
     if let Some(ui) = guard.as_mut().filter(|ui| ui.live && ui.region.is_drawn()) {
         let _ = ui.region.clear();
     }
@@ -980,6 +1042,26 @@ pub fn ui_write(to_stderr: bool, text: &[u8]) {
         let mut stdout = io::stdout().lock();
         let _ = stdout.write_all(text);
         let _ = stdout.flush();
+    }
+}
+
+/// A library run's output goes to its sink, a line at a time: whether it had one.
+fn to_sink(stream: Stream, text: &[u8], code: Option<i32>) -> bool {
+    crate::context::with(|context| {
+        if context.sink.is_none() {
+            return false;
+        }
+        for line in text.split(|&byte| byte == b'\n').filter(|line| !line.is_empty()) {
+            context.say(Message { stream, text: String::from_utf8_lossy(line).into_owned(), code });
+        }
+        true
+    })
+}
+
+/// A line for stderr as it is (`eprintln!` in this crate): a library run's sink gets it.
+pub fn stderr_line(line: &str) {
+    if !to_sink(Stream::Stderr, line.as_bytes(), None) {
+        std::eprintln!("{line}");
     }
 }
 
@@ -996,7 +1078,11 @@ pub fn eprint_code(code: i32, line: &str) {
 
 fn eprint_as(code: Option<i32>, line: &str) {
     crate::logfile::line(line);
-    let guard = UI.lock().unwrap();
+    if to_sink(Stream::Stderr, format!("{line}\n").as_bytes(), code) {
+        return;
+    }
+    let context = crate::context::current();
+    let guard = context.progress.ui.lock().unwrap();
     if let Some(ui) = guard.as_ref().filter(|ui| ui.mode == Mode::Json) {
         let message = line.strip_prefix("xs-rs: ").unwrap_or(line);
         let mut fields = vec![("code", Value::from(code_name(code))), ("message", message.into())];
@@ -1037,16 +1123,17 @@ fn code_name(code: Option<i32>) -> &'static str {
 /// Bytes sent and received on the wire, and the total size of the files seen: rsync's
 /// closing log line.
 pub fn wire_totals() -> (u64, u64, u64) {
-    let s = &STATS;
+    let s = stats();
     (s.wire_sent.load(Relaxed), s.wire_recv.load(Relaxed), s.bytes_seen.load(Relaxed))
 }
 
 /// An `item` event for each regular file sent (or that would be) in JSON mode.
 pub fn file_event(event: &OutputEvent) {
-    if !ON.load(Relaxed) || event.kind != T_REG || !matches!(event.code.first(), Some(b'>' | b'<' | b'h')) {
+    let context = crate::context::current();
+    if !context.progress.on.load(Relaxed) || event.kind != T_REG || !matches!(event.code.first(), Some(b'>' | b'<' | b'h')) {
         return;
     }
-    let guard = UI.lock().unwrap();
+    let guard = context.progress.ui.lock().unwrap();
     let Some(ui) = guard.as_ref().filter(|ui| ui.mode == Mode::Json) else { return };
     let hex: String = event.path.iter().map(|byte| format!("{byte:02x}")).collect();
     raw(&ui.events.line(
@@ -1087,7 +1174,7 @@ fn json_string(value: &[u8]) -> String {
 
 /// `--stats`, the `-v` summary and the dry-run plan, as `print_summary` prints them.
 pub fn summary(stats: bool, verbose: i64, dry_run: bool, human: bool) -> String {
-    let s = &STATS;
+    let s = self::stats();
     let load = |counter: &AtomicU64| counter.load(Relaxed);
     let elapsed = start_time().elapsed().as_secs_f64().max(1e-6);
     let (sent, recv) = (load(&s.wire_sent), load(&s.wire_recv));

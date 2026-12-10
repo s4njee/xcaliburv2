@@ -19,7 +19,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::Ordering;
 
 use crate::protocol::{feature, Options};
 
@@ -33,15 +33,13 @@ pub const MARK_MAX: usize = 4096;
 const SNAPSHOT_PREFIX: &str = "xs-";
 
 /// The client's `-v` count: decisions are told at `-v`, problems always.
-static VERBOSE: AtomicI64 = AtomicI64::new(0);
-
 pub fn set_verbose(verbose: i64) {
-    VERBOSE.store(verbose, Ordering::Relaxed);
+    crate::context::with(|context| context.verbose.store(verbose, Ordering::Relaxed));
 }
 
 /// A decision worth telling at `-v`.
 fn note(text: &str) {
-    if VERBOSE.load(Ordering::Relaxed) > 0 {
+    if crate::context::with(|context| context.verbose.load(Ordering::Relaxed)) > 0 {
         crate::output::info(&format!("journal: {text}"));
     }
 }
@@ -49,7 +47,7 @@ fn note(text: &str) {
 /// Something the user should fix, said on stderr even without `-v`.
 fn warn(text: &str) {
     crate::logfile::line(&format!("journal: {text}"));
-    if VERBOSE.load(Ordering::Relaxed) >= 0 {
+    if crate::context::with(|context| context.verbose.load(Ordering::Relaxed)) >= 0 {
         eprintln!("xs-rs: journal: {text}");
     }
 }
@@ -511,7 +509,7 @@ impl Run {
         // the transfer does, with any this destination's earlier runs left behind.
         let cleanup = {
             let (dataset, keep) = (dataset.name.clone(), snapshot.clone());
-            std::thread::spawn(move || {
+            std::thread::spawn(crate::context::wrap(move || {
                 if let Some(base) = &base {
                     destroy(base);
                 }
@@ -520,7 +518,7 @@ impl Run {
                         destroy(&stale);
                     }
                 }
-            })
+            }))
         };
         Some(Run { snapshot: Some(snapshot), changes, begin: Some(begin), cleanup: Some(cleanup) })
     }

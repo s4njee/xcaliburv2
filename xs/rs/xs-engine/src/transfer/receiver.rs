@@ -526,9 +526,9 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
         for worker in 0..jobs {
             // Half of them, at least one, prefer listings (`pool.scan_workers`).
             let prefers_dirs = worker < (jobs / 2).max(1);
-            scope.spawn(move || receive_worker(r, prefers_dirs));
+            crate::context::spawn_scoped(scope, move || receive_worker(r, prefers_dirs));
         }
-        let readers: Vec<_> = data_in.into_iter().map(|file| scope.spawn(move || data_reader(r, file, keepalive))).collect();
+        let readers: Vec<_> = data_in.into_iter().map(|file| crate::context::spawn_scoped(scope, move || data_reader(r, file, keepalive))).collect();
         let received = receive(r, &mut output, input, keepalive, readers);
         r.close();
         received
@@ -628,7 +628,7 @@ fn receive<R: Read, W: Write + Send + 'static>(
                 }
             }
             frame_type::LIST_END => {
-                crate::progress::STATS.scan_done.store(true, Ordering::Relaxed);
+                crate::progress::stats().scan_done.store(true, Ordering::Relaxed);
                 Ok(())
             }
             frame_type::DATA_END => {
@@ -717,12 +717,12 @@ fn receive<R: Read, W: Write + Send + 'static>(
         if let Some(key) = apply_write(Some(r), done, infiles)? {
             let finished = finish_ready(r, &mut table.dirs, infiles, key)?;
             r.created_files.fetch_add(finished, Ordering::Relaxed);
-            crate::progress::STATS.done_files.fetch_add(finished, Ordering::Relaxed);
+            crate::progress::stats().done_files.fetch_add(finished, Ordering::Relaxed);
         }
     }
     let finished = drain_writes(r, &mut table.dirs, infiles, pool)?;
     r.created_files.fetch_add(finished, Ordering::Relaxed);
-    crate::progress::STATS.done_files.fetch_add(finished, Ordering::Relaxed);
+    crate::progress::stats().done_files.fetch_add(finished, Ordering::Relaxed);
     let missing = !table.waiting.is_empty() || table.dirs.iter().flatten().any(|dir| !dir.need.is_empty());
     if !infiles.is_empty() || missing {
         let _ = send_fatal(output, "protocol error: incomplete file data");
@@ -827,7 +827,7 @@ fn receive<R: Read, W: Write + Send + 'static>(
     }
     if opts.am_server && features & feature::TOTALS != 0 {
         // A client between two hosts (F11) sees neither end's files: these are its --stats.
-        let stats = &crate::progress::STATS;
+        let stats = crate::progress::stats();
         let mut totals = Encoder::new();
         for counter in [
             &stats.files_seen,

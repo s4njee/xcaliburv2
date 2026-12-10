@@ -242,7 +242,7 @@ impl Sending<'_> {
             state.walking == 0
         };
         if last {
-            crate::progress::STATS.scan_done.store(true, Ordering::Relaxed);
+            crate::progress::stats().scan_done.store(true, Ordering::Relaxed);
             self.tx.send_bounded(frame_type::LIST_END, Vec::new())?;
             let dirs = self.next_dir.load(Ordering::Relaxed);
             self.update_work(|state| state.dirs = Some(dirs))?;
@@ -789,7 +789,7 @@ fn send_delta(
     };
     if let Ok(result) = &matched {
         let reused = (result.processed - result.literal_bytes).max(0) as u64;
-        crate::progress::STATS.matched_bytes.fetch_add(reused, Ordering::Relaxed);
+        crate::progress::stats().matched_bytes.fetch_add(reused, Ordering::Relaxed);
     }
     let (processed, status, sum) = match matched {
         Ok(result) if result.ok => (result.processed, 0u8, result.sum),
@@ -842,7 +842,7 @@ fn send_task(s: &Sending, task: &ReadTask, block: &mut Vec<u8>, contents: &mut V
                         Ok(())
                     })?;
                     crate::progress::sent(contents.len() as u64);
-                    crate::progress::STATS.done_files.fetch_add(1, Ordering::Relaxed);
+                    crate::progress::stats().done_files.fetch_add(1, Ordering::Relaxed);
                     crate::progress::small_file_done();
                     if block.len() >= DATA_BATCH {
                         flush_data(s, block, s.compress && !block_skip)?;
@@ -867,7 +867,7 @@ fn send_task(s: &Sending, task: &ReadTask, block: &mut Vec<u8>, contents: &mut V
                 task.prefixes.get(&idx),
                 task.eligible[position],
             )?;
-            crate::progress::STATS.done_files.fetch_add(1, Ordering::Relaxed);
+            crate::progress::stats().done_files.fetch_add(1, Ordering::Relaxed);
         }
         if skip {
             flush_data(s, block, false)?;
@@ -1199,7 +1199,7 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
         for worker in 0..jobs {
             // Half of them, at least one, prefer walking (`scan_workers`).
             let prefers_walk = worker < (jobs / 2).max(1);
-            scope.spawn(move || send_worker(s, prefers_walk, worker));
+            crate::context::spawn_scoped(scope, move || send_worker(s, prefers_walk, worker));
         }
         let code = read_replies(s, input, keepalive, local_output);
         // Whatever ended it, the walk and the workers stop now; frames already queued still go out.

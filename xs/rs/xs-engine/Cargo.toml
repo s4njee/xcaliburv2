@@ -1,0 +1,21 @@
+[package]
+name = "xs-engine"
+version = "0.1.0"
+description = "xs's sync engine: the xs-rs program as a library, which xdis runs in-process."
+edition = "2021"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
+build = "build.rs"
+
+[dependencies]
+xs-wire = { path = "../xs-wire" }
+x-term.workspace = true
+# `--direct` (direct.rs): AES-256-GCM and the system's randomness, as xs-helper uses them.
+ring.workspace = true
+# Object storage (s3.rs): HTTPS with rustls on ring, and the web PKI roots.
+ureq = { workspace = true, features = ["rustls"] }
+
+[dev-dependencies]
+x-docs.workspace = true
+tempfile.workspace = true

@@ -54,8 +54,8 @@ worker must build and run on macOS (`flock`, `statvfs` and process groups all ex
   member safety, naming, encoder arguments, verification, packing and publication. Keep the file in the repo for
   reference. Do not build it as part of the workspace.
 - **xs-rs** is the Rust rsync work-alike in `../xs/rs/`: the maintained implementation, with the integration
-  line on `main`. xdis runs it as a subprocess for every byte that crosses the network, using the rsync-style CLI
-  with `--files-from`, `--progress=json` and `--no-fallback`. The deprecated C++ `xs` in `../xs/src/` and its
+  line on `main`. Every byte that crosses the network goes through it: since XS-LIB (the suite's plan.md) xdis runs
+  its engine, `xs-engine`, in-process, with what was the rsync-style CLI's `--files-from` and `--no-fallback`. The deprecated C++ `xs` in `../xs/src/` and its
   `--app` protocol are **not** used. `~/Projects/xsyncv4-rs*` are stale copies; ignore them. The changes xdis needs
   from xs-rs are planned in `../xs/plan-xdo.md` (stories `XDO-nn`).
 
@@ -67,10 +67,10 @@ These were settled with the owner. Do not reopen them in v1.
 2. **Topology:** one coordinator on the storage host. It is the only process that reads or writes the library.
    Workers run on the coordinator host and on `apollo`. Each worker only reads and writes its own scratch
    directory.
-3. **Transport:** data moves through xs-rs over ssh, one `xs-rs` process per batch of files. All transfers start
+3. **Transport:** data moves through xs-rs over ssh, one transfer per batch of files. All transfers start
    on the coordinator, which pushes inputs and pulls results. The local worker reads and writes coordinator staging
-   directly and does not use xs-rs. A library and session form of xs-rs (XDO-06) may replace the subprocess later,
-   behind the same `Transport` trait.
+   directly and does not use xs-rs. The library form of xs-rs (XDO-06, the suite's XS-LIB) replaced the subprocess
+   behind the same `Transport` trait: `XsRsTransport` runs `xs_engine::Transfer` in the coordinator's process.
 4. **Control plane:** the coordinator starts each remote worker as `ssh <host> <xdis-path> worker --stdio` and
    speaks NDJSON over that channel. The local worker is the same binary, started as a child process with
    pipes. There are no listening sockets, no HTTP and no shared filesystem.
@@ -365,7 +365,8 @@ Port the behavior of `czbtoavif.rs`. Where this section and the reference differ
 - **E4.1: The Transport trait.** As the implementer, I want the scheduler to stay independent of how bytes move.
   *AC:* `Transport::push(batch) -> Vec<(task, Outcome)>` and `Transport::pull(batch) -> Vec<(task, Outcome)>`,
   where `Outcome` is `Success`, `Failed(e)`, `Cancelled` or `Unknown`. `LocalTransport` is a no-op that hands out
-  the staging paths. `XsRsTransport` runs one xs-rs process per batch:
+  the staging paths. `XsRsTransport` runs one xs-rs process per batch (since XS-LIB, the same transfer in-process
+  with `xs_engine::Transfer`):
   ```sh
   xs-rs -a --no-fallback --rsync-path=<worker xs_rs_path> -e "ssh -F <private ssh config>" \
         --progress=json -0 --files-from=<list> <src-root>/ <dst-root>/

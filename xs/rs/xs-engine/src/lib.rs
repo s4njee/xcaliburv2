@@ -2,6 +2,16 @@
 //! The MVP carries regular files, directories, symlinks and FIFOs with modes
 //! and nanosecond mtimes; unchanged files are compared on size and whole seconds.
 
+/// Every message the engine prints on stderr: to a library run's sink (`api`), else to stderr as
+/// std's `eprintln!` does. Defined before the modules, so that it is the `eprintln!` they see.
+macro_rules! eprintln {
+    ($($arg:tt)*) => {
+        $crate::progress::stderr_line(&::std::format!($($arg)*))
+    };
+}
+
+pub mod api;
+mod context;
 mod acls;
 mod buffers;
 mod ciphers;
@@ -57,7 +67,7 @@ use crate::transfer::{run_receiver, run_sender, DataIn, DataOut};
 /// asks for N of each with XS_DATA_STREAMS=N; it makes the pipes and hands its remote shell the far
 /// ends as XS_HELPER_SEND_FDS (what the shell reads and sends) and XS_HELPER_RECV_FDS (what it fills).
 #[derive(Default)]
-struct DataStreams {
+pub(crate) struct DataStreams {
     out: Vec<std::fs::File>,
     input: Vec<std::fs::File>,
     /// A client's far ends, for its remote shell; closed here once the shell has them.
@@ -65,16 +75,19 @@ struct DataStreams {
     peer_recv: Vec<std::fs::File>,
 }
 
-static DATA_STREAMS: std::sync::Mutex<Option<DataStreams>> = std::sync::Mutex::new(None);
+/// This run's data streams (`context::Context::data_streams`).
+fn run_data_streams<R>(f: impl FnOnce(&mut Option<DataStreams>) -> R) -> R {
+    context::with(|context| f(&mut context.data_streams.lock().unwrap()))
+}
 
 impl DataStreams {
     fn available() -> bool {
-        DATA_STREAMS.lock().unwrap().as_ref().is_some_and(|d| !d.out.is_empty() && d.out.len() == d.input.len())
+        run_data_streams(|streams| streams.as_ref().is_some_and(|d| !d.out.is_empty() && d.out.len() == d.input.len()))
     }
 
     /// What this end uses, taken once: the sender's data outputs and the receiver's data inputs.
     fn take() -> DataStreams {
-        DATA_STREAMS.lock().unwrap().take().unwrap_or_default()
+        run_data_streams(|streams| streams.take().unwrap_or_default())
     }
 
     fn inherited() {
@@ -94,7 +107,7 @@ impl DataStreams {
         };
         let streams = DataStreams { out: list("XS_DATA_OUT_FDS"), input: list("XS_DATA_IN_FDS"), ..Default::default() };
         if !streams.out.is_empty() || !streams.input.is_empty() {
-            *DATA_STREAMS.lock().unwrap() = Some(streams);
+            run_data_streams(|slot| *slot = Some(streams));
         }
     }
 
@@ -112,36 +125,39 @@ impl DataStreams {
             streams.input.push(read);
             streams.peer_recv.push(write);
         }
-        *DATA_STREAMS.lock().unwrap() = Some(streams);
+        run_data_streams(|slot| *slot = Some(streams));
         Ok(())
     }
 
     /// The remote shell's environment and inherited descriptors, set on its command before spawn.
     fn hand_to(command: &mut Command) -> io::Result<()> {
         use std::os::unix::io::AsRawFd;
-        let guard = DATA_STREAMS.lock().unwrap();
-        let Some(streams) = guard.as_ref() else {
-            return Ok(());
-        };
-        let join = |files: &[std::fs::File]| -> io::Result<String> {
-            let mut fds = Vec::new();
-            for file in files {
-                ffi::inheritable(file.as_raw_fd(), true)?;
-                fds.push(file.as_raw_fd().to_string());
-            }
-            Ok(fds.join(","))
-        };
-        command.env("XS_HELPER_SEND_FDS", join(&streams.peer_send)?);
-        command.env("XS_HELPER_RECV_FDS", join(&streams.peer_recv)?);
-        Ok(())
+        run_data_streams(|streams| {
+            let Some(streams) = streams.as_ref() else {
+                return Ok(());
+            };
+            let join = |files: &[std::fs::File]| -> io::Result<String> {
+                let mut fds = Vec::new();
+                for file in files {
+                    ffi::inheritable(file.as_raw_fd(), true)?;
+                    fds.push(file.as_raw_fd().to_string());
+                }
+                Ok(fds.join(","))
+            };
+            command.env("XS_HELPER_SEND_FDS", join(&streams.peer_send)?);
+            command.env("XS_HELPER_RECV_FDS", join(&streams.peer_recv)?);
+            Ok(())
+        })
     }
 
     /// After the shell started: its ends are its own now.
     fn close_peer_ends() {
-        if let Some(streams) = DATA_STREAMS.lock().unwrap().as_mut() {
-            streams.peer_send.clear();
-            streams.peer_recv.clear();
-        }
+        run_data_streams(|streams| {
+            if let Some(streams) = streams.as_mut() {
+                streams.peer_send.clear();
+                streams.peer_recv.clear();
+            }
+        });
     }
 }
 
@@ -934,9 +950,44 @@ fn require_pq_of_helper(command: &mut Command, cli: &cli::Cli) {
     }
 }
 
+pub use api::{Cancel, Message, Report, Stream, Transfer};
+
+/// Starts a peer: its remote shell, or the local `xs-rs --server`. In a library run it gets a
+/// process group of its own (the caller's terminal's Ctrl-C is the caller's to handle), its
+/// stderr goes to the run's messages, and the run's cancel stops it.
+fn start_peer(command: &mut Command) -> io::Result<Child> {
+    let context = context::current();
+    command.stdin(Stdio::piped()).stdout(Stdio::piped());
+    if !context.library {
+        return command.stderr(Stdio::inherit()).spawn();
+    }
+    use std::os::unix::process::CommandExt;
+    let mut child = command.process_group(0).stderr(Stdio::piped()).spawn()?;
+    if let Some(stderr) = child.stderr.take() {
+        let _ = context::spawn_named("peer-stderr", move || {
+            for line in io::BufRead::split(BufReader::new(stderr), b'\n') {
+                let Ok(line) = line else { break };
+                progress::stderr_line(&String::from_utf8_lossy(&line));
+            }
+        });
+    }
+    context.started(child.id());
+    Ok(child)
+}
+
 fn spawn_peer(cli: &cli::Cli, host: &[u8], local: bool, iroh: bool) -> io::Result<Child> {
     if local {
-        let mut command = Command::new(std::env::current_exe()?);
+        let program = match context::with(|context| context.library.then(|| context.program.clone())) {
+            Some(Some(program)) => program,
+            Some(None) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "a local copy needs the xs-rs program as its peer: name it with Transfer::program",
+                ))
+            }
+            None => std::env::current_exe()?,
+        };
+        let mut command = Command::new(program);
         // An object store (F12) pushes and pulls as a remote server does: no --local-peer.
         command.arg("--server").arg(if cli.options.object_store { "--object-store" } else { "--local-peer" });
         if cli.options.ownership.requested() {
@@ -949,7 +1000,7 @@ fn spawn_peer(cli: &cli::Cli, host: &[u8], local: bool, iroh: bool) -> io::Resul
             argument.extend_from_slice(&value);
             command.arg(OsString::from_vec(argument));
         }
-        return command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn();
+        return start_peer(&mut command);
     }
     let (mut command, watch) = if iroh { (helper_command(host), None) } else { remote::transfer_command(cli, host)? };
     require_pq_of_helper(&mut command, cli);
@@ -964,7 +1015,7 @@ fn spawn_peer(cli: &cli::Cli, host: &[u8], local: bool, iroh: bool) -> io::Resul
     }
     command.arg("--server");
     DataStreams::hand_to(&mut command)?;
-    let child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn();
+    let child = start_peer(&mut command);
     DataStreams::close_peer_ends();
     // ssh's log (transport.rs), once ssh is running; dropped unread, its FIFO goes.
     if let (Ok(_), Some(watch)) = (&child, watch) {
@@ -980,6 +1031,9 @@ fn spawn_peer(cli: &cli::Cli, host: &[u8], local: bool, iroh: bool) -> io::Resul
 }
 
 fn load_files_from(cli: &mut cli::Cli) -> io::Result<Vec<u8>> {
+    if let Some(content) = cli.files_from_content.take() {
+        return Ok(content);
+    }
     let Some(path) = cli.files_from.clone() else {
         return Ok(Vec::new());
     };
@@ -1016,9 +1070,7 @@ fn listing_printer(cli: &cli::Cli) -> listing::Printer {
 /// After a listing: `--stats` and `-v` totals, which count what was listed and nothing sent.
 fn listing_summary(cli: &cli::Cli) {
     let text = progress::summary(cli.stats, cli.verbose, false, cli.human > 0);
-    let mut stdout = io::stdout().lock();
-    let _ = stdout.write_all(text.as_bytes());
-    let _ = stdout.flush();
+    progress::ui_write(false, text.as_bytes());
     logfile::totals(&progress::summary(cli.stats, cli.verbose_given, false, cli.human > 0));
 }
 
@@ -1391,7 +1443,7 @@ fn configure_peer(peer: &mut Peer, cli: &cli::Cli, role: u8, files_content: &[u8
     Ok(Ok(()))
 }
 
-fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
+pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
     if cli.watch && !cli.watch_child {
         return watch::run(cli);
     }
@@ -1604,16 +1656,14 @@ fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
 
     if cli.verbose > 0 {
         let line: &[u8] = if push { b"sending incremental file list\n" } else { b"receiving incremental file list\n" };
-        let mut stdout = io::stdout().lock();
-        let _ = stdout.write_all(line);
-        let _ = stdout.flush();
+        progress::ui_write(false, line);
     }
     let mut events = output::Output::new(&cli.options, cli.verbose);
     if !push {
         events.set_destination(std::path::Path::new(OsStr::from_bytes(&local_dest)));
     }
     // A push's bar follows what the receiver acknowledges as written.
-    progress::STATS.acknowledged.store(push && features & feature::PROGRESS_ACK != 0, std::sync::atomic::Ordering::Relaxed);
+    progress::stats().acknowledged.store(push && features & feature::PROGRESS_ACK != 0, std::sync::atomic::Ordering::Relaxed);
     if progress_on {
         progress::start(progress::Settings {
             mode: cli.progress_mode,
@@ -1637,9 +1687,7 @@ fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
     }
     if finished {
         let text = progress::summary(cli.stats, cli.verbose, cli.options.dry_run, cli.human > 0);
-        let mut stdout = io::stdout().lock();
-        let _ = stdout.write_all(text.as_bytes());
-        let _ = stdout.flush();
+        progress::ui_write(false, text.as_bytes());
         logfile::totals(&progress::summary(cli.stats, cli.verbose_given, cli.options.dry_run, cli.human > 0));
     }
     if matches!(result, Ok(0)) {
@@ -1799,7 +1847,7 @@ mod docs_tests {
             OPTIONS,
             Some("SRC... DEST"),
         );
-        x_docs::check(cmd, include_str!("../man/xs-rs.roff"));
+        x_docs::check(cmd, include_str!("../../xs-rs/man/xs-rs.roff"));
     }
 }
 

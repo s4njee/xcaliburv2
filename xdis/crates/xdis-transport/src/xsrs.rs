@@ -1,35 +1,21 @@
-//! [`XsRsTransport`]: one xs-rs process per batch (plan.md E4.1):
+//! [`XsRsTransport`]: xs-engine in this process, one transfer per batch (plan.md E4.1, XS-LIB):
+//! what `xs-rs -a --rsync-path=<worker xs-rs> -e "<ssh> -F <private config>" -0
+//! --files-from=<list> <src-root>/ <dst-root>/` does, without the process.
 //!
-//! ```sh
-//! xs-rs -a --no-fallback --rsync-path=<worker xs-rs> -e "<ssh> -F <private config>" \
-//!       --progress=json -0 --files-from=<list> <src-root>/ <dst-root>/
-//! ```
-//!
-//! The NUL-separated list names every file, never a directory. xs-rs writes its JSON records on
-//! stderr, between its text messages: the suite's events (`docs/events.md`), or the `complete`
-//! and `error` records of an xs-rs from before them (xsyncv4 `docs/json.md`), so a host with an
-//! older xs-rs still works. The `done` (or `complete`) record and the exit code decide the batch's
-//! outcome; error events and text lines explain a failure.
+//! The list names every file, never a directory. The engine's report decides the batch's
+//! outcome: its exit code, whether it was cancelled, and the messages that explain a failure. The
+//! far end is the worker's installed `xs-rs --server`, over the same protocol as before, so a
+//! worker with an older xs-rs still works.
 
-use std::collections::HashMap;
 use std::fs;
-use std::io::{BufRead, BufReader, Read};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::thread;
 
-use nix::sys::signal::{killpg, Signal};
-use nix::unistd::Pid;
+use xs_engine::{Cancel, Report, Transfer};
 
 use crate::{utf8, Error, Outcome, TaskDirs, Transport, WorkerDirs};
 
 pub struct XsRsTransport {
-    /// The coordinator's xs-rs.
-    pub xs_rs: PathBuf,
     /// The worker's xs-rs, given to `--rsync-path` (a remote shell expands a leading `~/`).
     pub remote_xs_rs: String,
     /// The remote shell for `-e`, such as `ssh -F /home/me/.cache/xdis/ssh/apollo.conf`.
@@ -37,135 +23,40 @@ pub struct XsRsTransport {
     pub host: String,
     /// The coordinator's staging root (`<run>/units`).
     pub root: PathBuf,
-    /// Where batch file lists are written.
-    pub tmp: PathBuf,
-    running: Mutex<HashMap<u64, u32>>,
-    next_batch: AtomicU64,
-    /// Raised by `cancel_all`; a batch that started under an older value was cancelled.
-    generation: AtomicU64,
-}
-
-/// What one xs-rs run reported.
-#[derive(Debug)]
-struct Run {
-    exit: Option<i32>,
-    complete: bool,
-    errors: Vec<String>,
-    stderr: String,
-    cancelled: bool,
-}
-
-impl Run {
-    fn describe(&self) -> String {
-        let mut text = match self.exit {
-            Some(code) => format!("xs-rs exited {code}"),
-            None => "xs-rs was killed".into(),
-        };
-        if !self.complete {
-            text.push_str(" without a done event");
-        }
-        for e in &self.errors {
-            text.push_str(&format!("; {e}"));
-        }
-        let stderr = self.stderr.trim();
-        if !stderr.is_empty() {
-            text.push_str(&format!(": {}", stderr.lines().last().unwrap_or(stderr)));
-        }
-        text
-    }
+    /// The batches running now stop when this is cancelled; `cancel_all` puts a new one in its
+    /// place for the batches after.
+    cancel: Mutex<Cancel>,
 }
 
 impl XsRsTransport {
-    pub fn new(
-        xs_rs: PathBuf,
-        remote_xs_rs: String,
-        rsh: String,
-        host: String,
-        root: PathBuf,
-        tmp: PathBuf,
-    ) -> Self {
-        XsRsTransport {
-            xs_rs,
-            remote_xs_rs,
-            rsh,
-            host,
-            root,
-            tmp,
-            running: Mutex::new(HashMap::new()),
-            next_batch: AtomicU64::new(0),
-            generation: AtomicU64::new(0),
-        }
+    pub fn new(remote_xs_rs: String, rsh: String, host: String, root: PathBuf) -> Self {
+        XsRsTransport { remote_xs_rs, rsh, host, root, cancel: Mutex::new(Cancel::new()) }
     }
 
     /// Copies the listed files (relative to `src`) to `dst`. Either side may be `host:path`.
     /// `streams` sets `-j` (xs-rs splits one large file across that many streams).
-    fn run(&self, files: &[PathBuf], src: &str, dst: &str, streams: Option<u32>) -> Result<Run, String> {
-        let generation = self.generation.load(Ordering::SeqCst);
-        let batch = self.next_batch.fetch_add(1, Ordering::SeqCst);
-        fs::create_dir_all(&self.tmp).map_err(|e| format!("create {}: {e}", self.tmp.display()))?;
-        let list_path = self
-            .tmp
-            .join(format!("xs-rs-list-{}-{batch}", std::process::id()));
-        let mut list = Vec::new();
-        for f in files {
-            list.extend_from_slice(f.as_os_str().as_bytes());
-            list.push(0);
+    fn run(&self, files: &[PathBuf], src: &str, dst: &str, streams: Option<u32>) -> Report {
+        let cancel = self.cancel.lock().expect("cancel lock").clone();
+        let mut transfer = Transfer::new(src, dst)
+            .archive()
+            .rsh(&self.rsh)
+            .rsync_path(&self.remote_xs_rs)
+            .files(files.iter().cloned());
+        if let Some(n) = streams {
+            transfer = transfer.jobs(n);
         }
-        fs::write(&list_path, list).map_err(|e| format!("write {}: {e}", list_path.display()))?;
-        let spawned = Command::new(&self.xs_rs)
-            .arg("-a")
-            .arg("--no-fallback")
-            .arg(format!("--rsync-path={}", self.remote_xs_rs))
-            .arg("-e")
-            .arg(&self.rsh)
-            .arg("--progress=json")
-            .arg("-0")
-            .arg(format!("--files-from={}", list_path.display()))
-            .args(streams.map(|n| format!("-j{n}")))
-            .arg(src)
-            .arg(dst)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0)
-            .spawn();
-        let mut child = match spawned {
-            Ok(c) => c,
-            Err(e) => {
-                let _ = fs::remove_file(&list_path);
-                return Err(format!("could not run {}: {e}", self.xs_rs.display()));
-            }
-        };
-        self.running
-            .lock()
-            .expect("running lock")
-            .insert(batch, child.id());
-        if self.generation.load(Ordering::SeqCst) != generation {
-            // cancel_all ran between the check above and the registration.
-            let _ = killpg(Pid::from_raw(child.id() as i32), Signal::SIGTERM);
-        }
-        let mut stderr_pipe = child.stderr.take().expect("piped");
-        let stderr = thread::spawn(move || {
-            let mut text = String::new();
-            let _ = stderr_pipe.read_to_string(&mut text);
-            text
-        });
-        let stdout: Vec<String> = BufReader::new(child.stdout.take().expect("piped"))
-            .lines()
-            .map_while(Result::ok)
-            .collect();
-        let status = child.wait().map_err(|e| format!("wait for xs-rs: {e}"))?;
-        self.running.lock().expect("running lock").remove(&batch);
-        let _ = fs::remove_file(&list_path);
-        let stderr = stderr.join().unwrap_or_default();
-        let (complete, errors, text) = read_records(&stdout, &stderr);
-        Ok(Run {
-            exit: status.code(),
-            complete,
-            errors,
-            stderr: text,
-            cancelled: self.generation.load(Ordering::SeqCst) != generation,
-        })
+        transfer.run(&cancel, |_| {})
+    }
+}
+
+/// A finished batch: success, cancelled, or (any other exit) unknown or failed per `fail`.
+fn outcome(report: &Report, fail: impl FnOnce(String) -> Outcome) -> Outcome {
+    if report.cancelled {
+        Outcome::Cancelled
+    } else if report.success() {
+        Outcome::Success
+    } else {
+        fail(report.describe())
     }
 }
 
@@ -175,12 +66,7 @@ impl XsRsTransport {
     pub fn send_files(&self, src_root: &Path, files: &[PathBuf], remote_dir: &str) -> Outcome {
         let src = format!("{}/", src_root.display());
         let dst = format!("{}:{}/", self.host, remote_dir.trim_end_matches('/'));
-        match self.run(files, &src, &dst, None) {
-            Err(e) => Outcome::Failed(e),
-            Ok(run) if run.cancelled => Outcome::Cancelled,
-            Ok(run) if run.exit == Some(0) && run.complete => Outcome::Success,
-            Ok(run) => Outcome::Failed(run.describe()),
-        }
+        outcome(&self.run(files, &src, &dst, None), Outcome::Failed)
     }
 }
 
@@ -238,12 +124,7 @@ impl Transport for XsRsTransport {
             .map(|m| m.len())
             .max()
             .unwrap_or(0);
-        match self.run(&files, &src, &dst, push_streams(largest)) {
-            Err(e) => all(ids(), Outcome::Failed(e)),
-            Ok(run) if run.cancelled => all(ids(), Outcome::Cancelled),
-            Ok(run) if run.exit == Some(0) && run.complete => all(ids(), Outcome::Success),
-            Ok(run) => all(ids(), Outcome::Unknown(run.describe())),
-        }
+        all(ids(), outcome(&self.run(&files, &src, &dst, push_streams(largest)), Outcome::Unknown))
     }
 
     fn pull(&self, scratch: &str, batch: &[(TaskDirs, Vec<String>)]) -> Vec<(i64, Outcome)> {
@@ -254,76 +135,20 @@ impl Transport for XsRsTransport {
             .collect();
         let src = format!("{}:{scratch}/out/", self.host);
         let dst = format!("{}/", self.root.display());
-        match self.run(&files, &src, &dst, None) {
-            Err(e) => all(ids(), Outcome::Failed(e)),
-            Ok(run) if run.cancelled => all(ids(), Outcome::Cancelled),
-            Ok(run) if run.exit == Some(0) && run.complete => all(ids(), Outcome::Success),
-            // Exit 23 or 24 means some files did not arrive: the caller checks each task (E4.1).
-            Ok(run) => all(ids(), Outcome::Unknown(run.describe())),
-        }
+        // Exit 23 or 24 means some files did not arrive: the caller checks each task (E4.1).
+        all(ids(), outcome(&self.run(&files, &src, &dst, None), Outcome::Unknown))
     }
 
     fn cancel_all(&self) {
-        self.generation.fetch_add(1, Ordering::SeqCst);
-        for pid in self.running.lock().expect("running lock").values() {
-            // xs-rs exits 20 on SIGTERM and removes its temporary files on both hosts.
-            let _ = killpg(Pid::from_raw(*pid as i32), Signal::SIGTERM);
-        }
+        // The engine stops each batch's ssh; the far end's xs-rs removes its temporary files.
+        let running = std::mem::take(&mut *self.cancel.lock().expect("cancel lock"));
+        running.cancel();
     }
-}
-
-/// What xs-rs's output says: whether the transfer completed successfully (a `done` event, or an
-/// older xs-rs's `complete` record, with `success`), the error messages it reported, and its
-/// other stderr lines.
-fn read_records(stdout: &[String], stderr: &str) -> (bool, Vec<String>, String) {
-    // The records are on stderr (stdout is read too, in case a build moves them there); the
-    // other stderr lines are kept as the error text.
-    let mut complete = false;
-    let mut errors = Vec::new();
-    let mut text = String::new();
-    for line in stdout.iter().map(String::as_str).chain(stderr.lines()) {
-        match serde_json::from_str::<serde_json::Value>(line) {
-            Ok(record) if record.get("type").is_some() => match record["type"].as_str() {
-                Some("done" | "complete") => complete = record["success"].as_bool().unwrap_or(false),
-                Some("error") => errors.push(record["message"].as_str().unwrap_or(line).to_string()),
-                _ => {}
-            },
-            _ if stderr.contains(line) => {
-                text.push_str(line);
-                text.push('\n');
-            }
-            _ => {}
-        }
-    }
-    (complete, errors, text)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn reads_the_suites_events_and_older_records() {
-        let done = r#"{"type":"done","tool":"xs-rs","version":"0.1.0","ts":"2026-12-09T10:00:00.000Z","job":"j","exit_code":0,"success":true}"#;
-        let (complete, errors, text) = read_records(&[], &format!("{done}\n"));
-        assert!(complete && errors.is_empty() && text.is_empty());
-
-        let failed = concat!(
-            r#"{"type":"error","tool":"xs-rs","version":"0.1.0","ts":"t","job":"j","code":"partial","message":"send_files failed to open \"a\""}"#,
-            "\nssh: connection closed\n",
-            r#"{"type":"done","tool":"xs-rs","version":"0.1.0","ts":"t","job":"j","exit_code":23,"success":false}"#,
-            "\n"
-        );
-        let (complete, errors, text) = read_records(&[], failed);
-        assert!(!complete);
-        assert_eq!(errors, ["send_files failed to open \"a\""]);
-        assert_eq!(text, "ssh: connection closed\n");
-
-        // An xs-rs from before the suite's events.
-        let older = "{\"type\":\"progress\",\"files\":1}\n{\"type\":\"complete\",\"success\":true,\"exit_code\":0}\n";
-        let (complete, _, text) = read_records(&[], older);
-        assert!(complete && text.is_empty());
-    }
 
     #[test]
     fn large_files_get_eight_streams() {

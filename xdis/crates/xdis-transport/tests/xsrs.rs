@@ -1,5 +1,5 @@
-//! XsRsTransport against the real xs-rs, with a stand-in for ssh that runs the "remote" side on
-//! this machine. Skipped (with a note) where `~/.local/bin/xs-rs` is missing; set `XDIS_TEST_XS_RS`
+//! XsRsTransport (xs-engine in this process) against a real xs-rs server, with a stand-in for ssh
+//! that runs the "remote" side on this machine. Skipped (with a note) where `~/.local/bin/xs-rs` is missing; set `XDIS_TEST_XS_RS`
 //! to use another build.
 
 use std::os::unix::fs::PermissionsExt;
@@ -33,12 +33,10 @@ fn transport(dir: &Path, xs: PathBuf) -> XsRsTransport {
     std::fs::write(&ssh, FAKE_SSH).unwrap();
     std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
     XsRsTransport::new(
-        xs.clone(),
         xs.display().to_string(),
         format!("{} -F /dev/null", ssh.display()),
         "fakehost".into(),
         dir.join("units"),
-        dir.join("tmp"),
     )
 }
 

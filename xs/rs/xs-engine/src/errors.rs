@@ -4,14 +4,12 @@
 
 use std::io;
 use std::path::Path;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::Ordering;
 
 /// rsync's `RERR_PARTIAL`: some files or attributes were not transferred.
 pub const PARTIAL: i32 = 23;
 /// rsync's `RERR_VANISHED`: a source file vanished before it could be sent.
 pub const VANISHED: i32 = 24;
-
-static CODE: AtomicI32 = AtomicI32::new(0);
 
 /// A hard error outranks "partial transfer", which outranks "vanished files" (`record_code`).
 fn rank(code: i32) -> u8 {
@@ -26,18 +24,20 @@ fn rank(code: i32) -> u8 {
 /// Print `xs-rs: message` and keep `code` if it is the worst so far.
 pub fn report(code: i32, message: &str) {
     crate::progress::eprint_code(code, &format!("xs-rs: {message}"));
-    let mut current = CODE.load(Ordering::Relaxed);
-    while rank(code) > rank(current) {
-        match CODE.compare_exchange_weak(current, code, Ordering::Relaxed, Ordering::Relaxed) {
-            Ok(_) => break,
-            Err(seen) => current = seen,
+    crate::context::with(|context| {
+        let mut current = context.code.load(Ordering::Relaxed);
+        while rank(code) > rank(current) {
+            match context.code.compare_exchange_weak(current, code, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => break,
+                Err(seen) => current = seen,
+            }
         }
-    }
+    });
 }
 
 /// The worst code reported so far, or 0.
 pub fn code() -> i32 {
-    CODE.load(Ordering::Relaxed)
+    crate::context::with(|context| context.code.load(Ordering::Relaxed))
 }
 
 /// An OS error as rsync prints it: `Permission denied (13)`.

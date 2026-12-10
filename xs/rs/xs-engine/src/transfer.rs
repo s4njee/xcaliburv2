@@ -31,7 +31,7 @@ fn msg_code(frame: &Frame) -> io::Result<Option<i32>> {
 /// totals, and a pushing client the receiver's latest progress acknowledgment (as the C++
 /// client sets `xfer` from the acknowledged counts).
 pub(crate) fn record_totals(bytes: u64, files: u64) {
-    let stats = &crate::progress::STATS;
+    let stats = crate::progress::stats();
     stats.acked_bytes.store(bytes, Ordering::Relaxed);
     stats.acked_files.store(files, Ordering::Relaxed);
     stats.acknowledged.store(true, Ordering::Relaxed);
@@ -39,7 +39,7 @@ pub(crate) fn record_totals(bytes: u64, files: u64) {
 
 /// Entries the receiver deleted (or would delete): its own count, or DONE's.
 pub(crate) fn record_deleted(deleted: u64) {
-    crate::progress::STATS.deleted.store(deleted, Ordering::Relaxed);
+    crate::progress::stats().deleted.store(deleted, Ordering::Relaxed);
 }
 
 mod event;

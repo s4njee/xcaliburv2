@@ -152,8 +152,8 @@ struct Xxh128 {
     high64: u64,
 }
 
-// xxhash comes with the xs-rs library: build.rs links it (static or system) to the library.
-use xs_rs as _;
+// xxhash comes with xs-engine: its build.rs links it (static or system) to the library.
+use xs_engine as _;
 
 extern "C" {
     fn XXH3_64bits(input: *const c_void, length: usize) -> u64;

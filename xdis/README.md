@@ -142,8 +142,8 @@ L3 cache group (CCD) at a time. A desktop can convert a library and stay respons
 
 - **Control** runs over `ssh <host> xdis worker --stdio`: newline-delimited JSON on the ssh
   channel. The coordinator's own worker is the same binary, started as a child process with pipes.
-- **Data** moves with [xs-rs](https://github.com/s4njee/xsyncv4), an rsync work-alike, one process per batch
-  of files. Every transfer starts on the coordinator, which pushes task inputs and pulls results. The
+- **Data** moves with xs-rs, an rsync work-alike: its engine (`xs-engine`) runs inside xdis, one transfer
+  per batch of files, to the `xs-rs` installed on each worker. Every transfer starts on the coordinator, which pushes task inputs and pulls results. The
   local worker reads and writes staging directly, with no copy.
 - Each ssh worker gets a private ssh config with its own control master, `BatchMode` and strict
   host keys. Connections are reused, and nothing ever prompts.

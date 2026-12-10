@@ -7,37 +7,38 @@ use std::io::{self, IsTerminal, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::Ordering;
 
 use xs_wire::output::file_type;
 use xs_wire::OutputEvent;
 
 use crate::protocol::Options;
 
-static HUMAN: AtomicU8 = AtomicU8::new(0);
-static QUIET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn human() -> u8 {
+    crate::context::with(|context| context.human.load(Ordering::Relaxed))
+}
 
 /// `-q` on the client: rsync's informational lines are left out too.
 pub fn set_quiet(on: bool) {
-    QUIET.store(on, Ordering::Relaxed);
+    crate::context::with(|context| context.quiet.store(on, Ordering::Relaxed));
 }
 
 /// One of rsync's informational lines (`skipping directory NAME`), on stdout unless `-q`.
 pub fn info(text: &str) {
     crate::logfile::line(text);
-    if !QUIET.load(Ordering::Relaxed) {
+    if !crate::context::with(|context| context.quiet.load(Ordering::Relaxed)) {
         crate::progress::ui_write(false, format!("{text}\n").as_bytes());
     }
 }
 
 /// `-h` levels: 1 prints counts in units of 1000, 2 in units of 1024.
 pub fn set_human(level: u8) {
-    HUMAN.store(level, Ordering::Relaxed);
+    crate::context::with(|context| context.human.store(level, Ordering::Relaxed));
 }
 
 /// The size base: 1000, or 1024 with `-hh` (`human_base` in `src/util.cpp`).
 pub fn human_base() -> f64 {
-    base_at(HUMAN.load(Ordering::Relaxed))
+    base_at(human())
 }
 
 fn base_at(level: u8) -> f64 {
@@ -51,7 +52,7 @@ fn base_at(level: u8) -> f64 {
 /// A count with thousands separators, or with `-h` a scaled `1.23M`: `fmt_num` in
 /// `src/util.cpp`.
 pub fn fmt_num(value: u64) -> String {
-    fmt_num_at(value, HUMAN.load(Ordering::Relaxed))
+    fmt_num_at(value, human())
 }
 
 fn fmt_num_at(value: u64, level: u8) -> String {
@@ -82,7 +83,7 @@ fn fmt_num_at(value: u64, level: u8) -> String {
 
 /// A compact size such as `12.3M`, in the `-h` base: `fmt_size` in `src/util.cpp`.
 pub fn fmt_size(bytes: u64) -> String {
-    fmt_size_at(bytes, HUMAN.load(Ordering::Relaxed))
+    fmt_size_at(bytes, human())
 }
 
 fn fmt_size_at(bytes: u64, level: u8) -> String {
@@ -224,6 +225,12 @@ impl Output {
             crate::logfile::raw(&text);
         }
         self.lines.sort_by(order);
+        if crate::context::with(|context| context.sink.is_some()) {
+            for (_, text) in self.lines.drain(..) {
+                crate::progress::ui_write(false, &text);
+            }
+            return;
+        }
         let mut stdout = io::stdout().lock();
         for (_, text) in self.lines.drain(..) {
             if stdout.write_all(&text).is_err() {

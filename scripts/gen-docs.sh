@@ -15,6 +15,6 @@ run() { env -u CI -u GITHUB_ACTIONS cargo test --locked -q "$@"; }
 run -p xc-cli --lib docs::
 run -p xct man_page_and_completions
 run -p xdis --lib -- docs:: xd::tests::man_page_and_completions
-run -p xs-rs --lib docs_tests
+run -p xs-engine --lib docs_tests
 run -p xtop --lib man_page_and_completions
 git status --short -- man completions

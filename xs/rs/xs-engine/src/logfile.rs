@@ -7,17 +7,14 @@
 //! log that cannot be opened is reported and ignored.
 
 use std::ffi::OsStr;
-use std::fs::{File, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::Write;
-use std::sync::Mutex;
-
-static LOG: Mutex<Option<File>> = Mutex::new(None);
 
 /// Open `path` for appending; false (after rsync's two warnings) when it cannot be.
 pub fn open(path: &OsStr) -> bool {
     match OpenOptions::new().append(true).create(true).open(path) {
         Ok(file) => {
-            *LOG.lock().unwrap() = Some(file);
+            crate::context::with(|context| *context.log.lock().unwrap() = Some(file));
             true
         }
         Err(error) => {
@@ -33,7 +30,7 @@ pub fn open(path: &OsStr) -> bool {
 }
 
 pub fn active() -> bool {
-    LOG.lock().unwrap().is_some()
+    crate::context::with(|context| context.log.lock().unwrap().is_some())
 }
 
 /// `text` as one log line, stamped now.
@@ -42,13 +39,15 @@ pub fn line(text: &str) {
 }
 
 pub fn line_bytes(text: &[u8]) {
-    let mut guard = LOG.lock().unwrap();
-    let Some(file) = guard.as_mut() else { return };
-    let mut out = stamp().into_bytes();
-    out.extend_from_slice(text);
-    out.push(b'\n');
-    // As rsync, a failed log write never fails the transfer.
-    let _ = file.write_all(&out);
+    crate::context::with(|context| {
+        let mut guard = context.log.lock().unwrap();
+        let Some(file) = guard.as_mut() else { return };
+        let mut out = stamp().into_bytes();
+        out.extend_from_slice(text);
+        out.push(b'\n');
+        // As rsync, a failed log write never fails the transfer.
+        let _ = file.write_all(&out);
+    });
 }
 
 /// The prefix of a line written now: `2026/12/06 13:22:05 [2872952] `.
@@ -59,9 +58,11 @@ pub fn stamp() -> String {
 
 /// Lines already stamped (an ordered transfer's items, flushed at the end).
 pub fn raw(text: &[u8]) {
-    if let Some(file) = LOG.lock().unwrap().as_mut() {
-        let _ = file.write_all(text);
-    }
+    crate::context::with(|context| {
+        if let Some(file) = context.log.lock().unwrap().as_mut() {
+            let _ = file.write_all(text);
+        }
+    });
 }
 
 /// The end of a run: the summary as printed, one line each, or rsync's one-line totals

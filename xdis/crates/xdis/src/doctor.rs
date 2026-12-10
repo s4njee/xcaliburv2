@@ -158,14 +158,7 @@ fn check_ssh(
         }
     };
     let root = opts.state_dir.join("tmp").join(session).join(&spec.name);
-    let xs = XsRsTransport::new(
-        opts.xs_rs.clone(),
-        remote_xs_rs.to_string(),
-        ssh.rsh(),
-        host.to_string(),
-        root.clone(),
-        opts.state_dir.join("tmp"),
-    );
+    let xs = XsRsTransport::new(remote_xs_rs.to_string(), ssh.rsh(), host.to_string(), root.clone());
     let deployed = match deploy(&ssh, &xs, scratch, deploy_source, &cancel) {
         Ok(d) => d,
         Err(e) => {

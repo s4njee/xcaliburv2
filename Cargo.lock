@@ -13274,7 +13274,7 @@ dependencies = [
  "tempfile",
  "xc-cli",
  "xdis",
- "xs-rs",
+ "xs-engine",
  "xtop",
 ]
 
@@ -13396,10 +13396,9 @@ dependencies = [
 name = "xdis-transport"
 version = "0.1.0"
 dependencies = [
- "nix 0.32.0",
- "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "xs-engine",
 ]
 
 [[package]]
@@ -13497,6 +13496,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "xs-engine"
+version = "0.1.0"
+dependencies = [
+ "ring",
+ "tempfile",
+ "ureq",
+ "x-docs",
+ "x-term",
+ "xs-wire",
+]
+
+[[package]]
 name = "xs-helper"
 version = "0.1.0"
 dependencies = [
@@ -13513,10 +13524,8 @@ dependencies = [
 name = "xs-rs"
 version = "0.1.0"
 dependencies = [
- "ring",
- "ureq",
- "x-docs",
- "x-term",
+ "tempfile",
+ "xs-engine",
  "xs-wire",
 ]
 

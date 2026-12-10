@@ -932,8 +932,8 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
             let code = transferred_code(opts, existing_entries[index as usize].as_ref(), entry);
             r.progress_bytes.fetch_add(u64::try_from(entry.size).unwrap_or(0), Ordering::Relaxed);
             r.created_files.fetch_add(1, Ordering::Relaxed);
-            crate::progress::STATS.done_bytes.fetch_add(u64::try_from(entry.size).unwrap_or(0), Ordering::Relaxed);
-            crate::progress::STATS.done_files.fetch_add(1, Ordering::Relaxed);
+            crate::progress::stats().done_bytes.fetch_add(u64::try_from(entry.size).unwrap_or(0), Ordering::Relaxed);
+            crate::progress::stats().done_files.fetch_add(1, Ordering::Relaxed);
             let event = taken_event(&code, &event_path, &entry.output_source, T_REG, entry.size, 0);
             r.emit_or_defer(HardLinks::key(entry, features).as_ref(), &event_path, event)?;
         }

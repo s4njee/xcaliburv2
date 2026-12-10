@@ -1272,14 +1272,7 @@ fn make_workers(opts: &Options, layout: &Layout) -> anyhow::Result<Vec<Worker>> 
                     Ssh::new(&opts.state_dir.join("ssh"), &spec.name, host)
                         .with_context(|| format!("write the ssh config for worker {}", spec.name))?,
                 );
-                let xs = Arc::new(XsRsTransport::new(
-                    opts.xs_rs.clone(),
-                    xs_rs.clone(),
-                    ssh.rsh(),
-                    host.clone(),
-                    units_root.clone(),
-                    opts.state_dir.join("tmp"),
-                ));
+                let xs = Arc::new(XsRsTransport::new(xs_rs.clone(), ssh.rsh(), host.clone(), units_root.clone()));
                 let remote = Remote {
                     ssh,
                     xs: xs.clone(),

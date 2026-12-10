@@ -319,7 +319,7 @@ pub fn listen(address: IpAddr, port: u16, streams: u32) -> io::Result<Listening>
     let accepted: Arc<Mutex<Vec<Option<TcpStream>>>> = Arc::new(Mutex::new((0..streams).map(|_| None).collect()));
     let thread = {
         let (stop, accepted, key) = (stop.clone(), accepted.clone(), key.clone());
-        std::thread::Builder::new().name("direct-accept".into()).spawn(move || accept_all(listener, &key, &accepted, &stop))?
+        crate::context::spawn_named("direct-accept", move || accept_all(listener, &key, &accepted, &stop))?
     };
     Ok(Listening { offer: Offer { address: Some(address), port, key: key_bytes }, stop, accepted, thread: Some(thread), key })
 }
@@ -334,7 +334,7 @@ fn accept_all(listener: TcpListener, key: &Arc<LessSafeKey>, accepted: &Arc<Mute
             match listener.accept() {
                 Ok((stream, _)) => {
                     // Each on its own thread: one slow or hostile connection holds up no other.
-                    scope.spawn(move || {
+                    crate::context::spawn_scoped(scope, move || {
                         let _ = server_handshake(stream, key, accepted);
                     });
                 }
@@ -443,7 +443,7 @@ pub fn connect(offer: &Offer, streams: u32, sending: bool) -> io::Result<Streams
         let handles: Vec<_> = (0..streams)
             .map(|index| {
                 let key = &key;
-                scope.spawn(move || -> io::Result<TcpStream> {
+                crate::context::spawn_scoped(scope, move || -> io::Result<TcpStream> {
                     let index = index as u8;
                     let mut stream = TcpStream::connect_timeout(&target, CONNECT_TIMEOUT)?;
                     stream.set_nodelay(true)?;

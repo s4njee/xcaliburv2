@@ -66,10 +66,10 @@ pub(super) fn data_job(r: &Receiving, payload: Vec<u8>) -> io::Result<()> {
         process_data(&records, base, r.opts, r.features, &mut streams, &ids, &mut table.dirs, &mut data.infiles, &mut data.pool, r)?
     };
     r.progress_bytes.fetch_add(bytes, Ordering::Relaxed);
-    crate::progress::STATS.done_bytes.fetch_add(bytes, Ordering::Relaxed);
+    crate::progress::stats().done_bytes.fetch_add(bytes, Ordering::Relaxed);
     let finished = drain_writes(r, &mut table.dirs, &mut data.infiles, &data.pool)?;
     r.created_files.fetch_add(finished, Ordering::Relaxed);
-    crate::progress::STATS.done_files.fetch_add(finished, Ordering::Relaxed);
+    crate::progress::stats().done_files.fetch_add(finished, Ordering::Relaxed);
     Ok(())
 }
 
@@ -97,7 +97,7 @@ pub(super) fn write_job(r: &Receiving, job: WholeJob) -> io::Result<()> {
     let bytes = &job.records[job.bytes.clone()];
     write_whole(&job.dir, &job.name, &job.final_path, &job.attrs, bytes, r.opts, job.fresh)?;
     r.created_files.fetch_add(1, Ordering::Relaxed);
-    crate::progress::STATS.done_files.fetch_add(1, Ordering::Relaxed);
+    crate::progress::stats().done_files.fetch_add(1, Ordering::Relaxed);
     crate::progress::small_file_done();
     r.emit_or_defer(job.link_key.as_ref(), &job.event_path, job.event)
 }
@@ -402,7 +402,7 @@ pub(super) fn process_data(
                     added_bytes += length as u64;
                     infile.slot.add(length as u64);
                     if kind == rec::COPY {
-                        crate::progress::STATS.matched_bytes.fetch_add(length as u64, Ordering::Relaxed);
+                        crate::progress::stats().matched_bytes.fetch_add(length as u64, Ordering::Relaxed);
                     }
                 } else {
                     infile.pending += 1;
@@ -501,7 +501,7 @@ pub(super) fn apply_write(
     let count = |bytes: u64| {
         if let Some(r) = r {
             r.progress_bytes.fetch_add(bytes, Ordering::Relaxed);
-            crate::progress::STATS.done_bytes.fetch_add(bytes, Ordering::Relaxed);
+            crate::progress::stats().done_bytes.fetch_add(bytes, Ordering::Relaxed);
         }
     };
     let Some(infile) = infiles.get_mut(&done.key) else {

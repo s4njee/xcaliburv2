@@ -6,8 +6,8 @@ rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 publish = false
 [dependencies]
-nix = { workspace = true, features = ["signal", "process"] }
-serde_json.workspace = true
+# The sync engine, in this process (plan.md XS-LIB).
+xs-engine = { path = "../../../xs/rs/xs-engine" }
 thiserror.workspace = true
 
 [lints.rust]
