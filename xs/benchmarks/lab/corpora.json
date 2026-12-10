@@ -365,6 +365,70 @@
   "quick_digest": "65994469699350cde8ad45842d686fe1a01d87e64ed26de283fb0c860fae01e3",
   "utc": "2026-10-11T22:55:09+00:00"
  },
+ "split-large-late:full": {
+  "generator": 1,
+  "files": 6,
+  "directories": 1,
+  "bytes": 6442450944,
+  "digest": "2b5780bd661ae5ed75bcaa3a46899ab03d560565a9908e6de601491d5a635047",
+  "quick_digest": "e8205e553ee4b9e6dca49d7977ff8dd93f376c5d4606933f00e272fc559936b6"
+ },
+ "split-large-late:test": {
+  "generator": 1,
+  "files": 1,
+  "directories": 1,
+  "bytes": 1073741824,
+  "digest": "f724d8e0d3fd9ce8b6cd1bd34653c1898b506e8d4f0d093f709124bacfb7ad46",
+  "quick_digest": "2981b7bf7bb12e95ff6c262e0a211915cb90980591d83744947d5f9058dd3547"
+ },
+ "split-large:full": {
+  "generator": 1,
+  "files": 6,
+  "directories": 6,
+  "bytes": 6442450944,
+  "digest": "4e508eefc70cb3e591a3b8cb74f2573f53a75c8a27dd2bc6a499dad8566e3ac5",
+  "quick_digest": "e791093c473f259990de0a73a5f6b5ca8ecd80bb114d47c7b767d16efd6fb29c"
+ },
+ "split-large:test": {
+  "generator": 1,
+  "files": 1,
+  "directories": 1,
+  "bytes": 1073741824,
+  "digest": "a0d1589f43f57731541010da728a21464a2b0a634812d73967325582a6b90311",
+  "quick_digest": "efa77e04a975c720fd3c7ef9011a5a20fdfe6990e3b25a1bab13024541fb332a"
+ },
+ "split-mixed-late:full": {
+  "generator": 1,
+  "files": 100006,
+  "directories": 116668,
+  "bytes": 6761675021,
+  "digest": "56d6dc39f28f7328238f3a94580a9552446b399d509649746f2fd9a4fd76330d",
+  "quick_digest": "099ae734a1758de64647f127ea2e5d388b49553bf65179dc8a791b8d07718e77"
+ },
+ "split-mixed-late:test": {
+  "generator": 1,
+  "files": 201,
+  "directories": 238,
+  "bytes": 1074311918,
+  "digest": "462ae4c009bfe61d62208f694978fa25f46848288eade355f1a3913ee091704b",
+  "quick_digest": "7986a05729bd4abd182018309932117a15738ea29984790deea04cbfbcf3c76f"
+ },
+ "split-mixed:full": {
+  "generator": 1,
+  "files": 100006,
+  "directories": 116673,
+  "bytes": 6761675021,
+  "digest": "dbdffdfb926bad7f7841c615045003a07f6b162ab765700a44b20b84b98fbbc3",
+  "quick_digest": "40336978f82f4cacbdaa41be8a4f18c7d44fb8d1d246f1bc48d839f6ff261c91"
+ },
+ "split-mixed:test": {
+  "generator": 1,
+  "files": 201,
+  "directories": 238,
+  "bytes": 1074311918,
+  "digest": "d21d0338d99fb4ffc03eaf280bf9aec5f7337958b79545e7b7c5bb78c639ccf2",
+  "quick_digest": "3c564cefed0e04f7987fb40ecf5f6750277379643a24f604133ecf6b426b6816"
+ },
  "tiny-one:full": {
   "generator": 1,
   "files": 1,

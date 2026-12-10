@@ -172,6 +172,12 @@ class InventoryVerdicts(unittest.TestCase):
     def test_unreachable_host_is_one_problem(self):
         self.assertEqual(self.problems({'error': 'ssh: connect timed out'}), ['neo: ssh: connect timed out'])
 
+    def test_a_mac_may_be_reached_over_ssh(self):
+        mac = dict(HOSTS['neo'], helper=False)
+        report = inventory(system='Darwin', tools={'rsync': '/opt/homebrew/bin/rsync', 'ping': '/sbin/ping'})
+        self.assertEqual(self.problems(report, mac), [])
+        self.assertEqual(self.problems(inventory(system='Windows'), mac), ['neo: a Windows endpoint is not supported'])
+
 
 class Configuration(unittest.TestCase):
     def load(self, text):
@@ -183,6 +189,9 @@ class Configuration(unittest.TestCase):
     def test_checked_in_hosts_file_loads(self):
         config = preflight.load(HERE / 'hosts.toml')
         self.assertEqual(config['links']['lan']['hosts'], ['neo', 'freya'])
+        link = config['links']['mac-apollo-10g']
+        self.assertEqual((link['hosts'], link['initiator'], link['driver']), (['mac', 'apollo'], 'mac', 'mac'))
+        self.assertTrue(config['links']['mac-mars-10g']['retired'])
 
     def test_bad_entries_are_rejected(self):
         host = '[hosts.a]\nssh="u@a"\nname="a.local"\nhostname="a"\n'
@@ -262,6 +271,39 @@ class Corpora(unittest.TestCase):
             header = self.generate(name)
             self.assertEqual(header['digest'], pinned[f'{name}:test']['digest'], name)
             self.assertEqual(header['bytes'], pinned[f'{name}:test']['bytes'], name)
+        for name in corpus.UNIONS:  # from the parts just made, by hard links
+            header = corpus.generate_union(name, 'test', self.root, 1, False)
+            self.assertEqual(header['digest'], pinned[f'{name}:test']['digest'], name)
+
+    def test_a_union_is_its_parts_and_two_copies_into_one_folder_make_it(self):
+        unions = {'u': {'small': 'small-deep', 'large': 'tiny-one'}, 'twice': {'small': 'small-deep', 'large': 'small-deep'}}
+        with unittest.mock.patch.dict(corpus.UNIONS, unions):
+            header = corpus.generate_union('u', 'test', self.root, 1, False)
+            parts = [json.loads((self.root / f'{part}-test.manifest.json').read_text()) for part in ('small-deep', 'tiny-one')]
+            self.assertEqual(header['files'], sum(part['files'] for part in parts))
+            self.assertEqual(header['bytes'], sum(part['bytes'] for part in parts))
+            self.assertEqual((self.root / 'u-test/f0000000.txt').stat().st_ino,
+                             (self.root / 'tiny-one-test/f0000000.txt').stat().st_ino)
+            # What a two-part arm does: each part into the same destination, in either order.
+            for order in (('small-deep', 'tiny-one'), ('tiny-one', 'small-deep')):
+                destination = pathlib.Path(self.tmp.name) / ('copy-' + order[0])
+                for part in order:
+                    shutil.copytree(self.root / f'{part}-test', destination, dirs_exist_ok=True)
+                ok, _, different = corpus.verify(destination, self.root / 'u-test.manifest.json', False, 1)
+                self.assertTrue(ok, different)
+            with self.assertRaisesRegex(SystemExit, 'exists'):
+                corpus.generate_union('u', 'test', self.root, 1, False)
+            with self.assertRaisesRegex(SystemExit, 'is in both'):
+                corpus.generate_union('twice', 'test', self.root, 1, False)
+
+    def test_split_parts_never_share_a_folder(self):
+        small = {pathlib.PurePosixPath(path).parts[0] for _, path, _, _ in corpus.plan('small-deep')[1]}
+        for name, roles in corpus.UNIONS.items():
+            large = {pathlib.PurePosixPath(path).parts[0] for _, path, _, _ in corpus.plan(roles['large'])[1]}
+            self.assertFalse(small & large, name)
+        self.assertEqual({pathlib.PurePosixPath(path).parent.name for _, path, _, _ in corpus.plan('split-large-late')[1]},
+                         {'zz-late'})
+        self.assertGreater('zz-late', max(small))  # walked last in name order
 
     def test_worker_count_does_not_change_the_corpus(self):
         first = self.generate('small-flat')['digest']
@@ -423,6 +465,33 @@ class StagedBuilds(unittest.TestCase):
                             stage.check_host('mac', record, self.SCRIPTS, self.report(system='Darwin', machine='arm64'))))
         self.assertEqual(self.problems({'error': 'ssh timed out'}), ['neo: ssh timed out'])
 
+    XS_RS = {'engine': 'xs-rs', 'rev12': 'abcdef012345', 'git': '0123456789ab', 'tunables': False,
+             'artifacts': {'xs-rs-linux-amd64': {'sha256': 'amd'}, 'xs-rs-darwin-arm64': {'sha256': 'mac'}}}
+    XS_RS_VERSION = 'xs-rs 0.1.0 (protocol 4, git 0123456789ab)'
+
+    def test_xs_rs_is_staged_under_its_own_name_and_checked_by_its_stamp(self):
+        self.assertEqual(stage.artifact_for('Darwin', 'arm64', 'xs-rs'), 'xs-rs-darwin-arm64')
+        self.assertEqual(stage.binary_name(self.XS_RS), 'xs-rs-abcdef012345')
+        self.assertEqual(stage.binary_name(self.RECORD), 'xs-abcdef012345')
+        report = lambda version, digest='amd', machine='x86_64', system='Linux': self.report(
+            system=system, machine=machine, files={'xs-rs-abcdef012345': digest}, versions={'xs-rs-abcdef012345': version})
+        check = lambda report: stage.check_host('apollo', self.XS_RS, self.SCRIPTS, report)
+        self.assertEqual(check(report(self.XS_RS_VERSION)), [])
+        self.assertEqual(check(report(self.XS_RS_VERSION, 'mac', 'arm64', 'Darwin')), [])
+        self.assertTrue(any('stale or replaced' in p for p in check(report(self.XS_RS_VERSION, 'mac'))))
+        self.assertTrue(any('dirty tree' in p for p in check(report(self.XS_RS_VERSION.replace(')', '-dirty)')))))
+        # The commit built is not the stamp: xs-rs names the newest commit that touched xs/rs/.
+        self.assertTrue(any('expected git 0123456789ab' in p
+                            for p in check(report(self.XS_RS_VERSION.replace('0123456789ab', 'abcdef012345')))))
+        self.assertTrue(any('does not run' in p for p in check(report(None))))
+        self.assertTrue(any('no build for a Linux aarch64' in p for p in check(report(self.XS_RS_VERSION, machine='aarch64'))))
+
+    def test_xs_rs_stamp_is_the_newest_commit_under_xs_rs(self):
+        stamp = stage.xs_rs_stamp(stage.resolve('HEAD'))
+        newest = subprocess.run(['git', '-C', str(stage.REPO.parent), 'log', '-1', '--format=%h', '--abbrev=12',
+                                 'HEAD', '--', 'xs/rs'], capture_output=True, text=True).stdout.strip()
+        self.assertEqual(stamp, newest)
+
     def test_only_commits_can_be_built(self):
         with self.assertRaises(SystemExit):
             stage.resolve('no-such-revision')
@@ -536,6 +605,52 @@ class Plans(unittest.TestCase):
             with self.assertRaises(plan.SpecError, msg=bad):
                 self.xs_plan(tunables, tune=bad)
 
+    MIXED = {'link': 'mac-apollo-10g', 'corpus': ['split-mixed', 'split-mixed-late'], 'scenario': ['fresh'],
+             'direction': ['mac>apollo', 'apollo>mac'], 'client': ['initiator'], 'cache': ['warm']}
+
+    def mixed_plan(self, **arms):
+        arms = arms or {'mix': {'tool': 'xs-rs', 'rev': 'abcdef012345'},
+                        'large-first': {'tool': 'xs-rs', 'rev': 'abcdef012345', 'parts': ['large', 'small'], 'mode': 'serial'},
+                        'concurrent': {'tool': 'xs-rs', 'rev': 'abcdef012345', 'parts': ['small', 'large'], 'mode': 'concurrent'},
+                        'rsync': {'tool': 'rsync', 'flags': ['-a']}}
+        record = {'engine': 'xs-rs', 'rev12': 'abcdef012345', 'git': '0123456789ab',
+                  'artifacts': {'xs-rs-linux-amd64': {'sha256': 'amd'}, 'xs-rs-darwin-arm64': {'sha256': 'mac'}}}
+        with unittest.mock.patch.object(plan.stage, 'load_build', return_value=record) as load:
+            made = self.make(arms=arms, matrix=self.MIXED, control='mix' if 'mix' in arms else next(iter(arms)))
+        return made, load
+
+    def test_xs_rs_arms_run_their_own_build(self):
+        made, load = self.mixed_plan()
+        load.assert_any_call('abcdef012345', 'xs-rs')
+        arm = {arm['name']: arm for arm in made['arms']}['mix']
+        self.assertEqual(arm['binary'], {'mac': '/Users/sanjee/benchmarks/xsbench.noindex/bin/xs-rs-abcdef012345',
+                                         'apollo': '/home/sanjee/benchmarks/xs/lab/bin/xs-rs-abcdef012345'})
+        self.assertEqual(arm['artifacts'], {'xs-rs-linux-amd64': 'amd', 'xs-rs-darwin-arm64': 'mac'})
+        self.assertEqual({cell['client'] for cell in made['cells']}, {'sender', 'receiver'})  # the Mac starts both ways
+        self.assertEqual(made['driver'], 'mac')
+        with self.assertRaisesRegex(plan.SpecError, 'for the C\+\+ xs'):
+            self.mixed_plan(mix={'tool': 'xs-rs', 'rev': 'r', 'metrics': True}, rsync={'tool': 'rsync'})
+
+    def test_two_part_arms_copy_a_union_corpus_part_by_part(self):
+        made, _ = self.mixed_plan()
+        arms = {arm['name']: arm for arm in made['arms']}
+        self.assertEqual((arms['large-first']['parts'], arms['large-first']['mode']), (['large', 'small'], 'serial'))
+        self.assertEqual(arms['concurrent']['mode'], 'concurrent')
+        self.assertNotIn('parts', arms['mix'])
+        self.assertEqual(made['parts'], {'split-mixed': {'small': 'small-deep', 'large': 'split-large'},
+                                         'split-mixed-late': {'small': 'small-deep', 'large': 'split-large-late'}})
+        for name in ('small-deep', 'split-large', 'split-large-late'):
+            self.assertEqual(made['corpora'][name]['digest'], self.pins[f'{name}:full']['digest'])
+        # A part is written once per sample, like the union it makes: the budget counts the union.
+        union = sum(self.pins[f'{name}:full']['bytes'] for name in self.MIXED['corpus'])
+        self.assertEqual(made['writes']['apollo'], union * 4 * 4)
+        self.assertEqual(self.make()['parts'], {})
+        with self.assertRaisesRegex(plan.SpecError, 'union corpora only'):
+            with unittest.mock.patch.object(plan.stage, 'load_build', return_value={'rev12': 'r', 'artifacts': {}}):
+                self.make(arms={'rsync': {'tool': 'rsync'}, 'two': {'tool': 'rsync', 'parts': ['large', 'small'],
+                                                                     'mode': 'serial'}},
+                          matrix=dict(self.MIXED, corpus=['split-mixed', 'small-deep']))
+
     def test_a_plan_names_its_script_bundle_and_what_it_will_write(self):
         made = self.make()
         self.assertEqual(made['bundle'], stage.bundle_id())
@@ -609,6 +724,7 @@ class Plans(unittest.TestCase):
     def test_one_way_link_makes_its_initiator_the_client(self):
         spec = dict(self.SPEC, matrix={'link': 'mac-mars', 'corpus': ['tiny-one'], 'scenario': ['fresh'],
                                        'direction': ['mac>mars', 'mars>mac'], 'client': ['initiator']})
+        self.config['hosts']['mac']['local'] = True  # as when the Mac was the controller
         made = self.make(matrix=spec['matrix'])
         self.assertEqual({cell['sender']: cell['client'] for cell in made['cells']}, {'mac': 'sender', 'mars': 'receiver'})
         self.assertEqual((made['driver'], made['results'], made['background']), ('mac', 'supplementary', True))
@@ -629,7 +745,12 @@ class Plans(unittest.TestCase):
         for text in ('id="x"\n', 'id="E1"\nhypothesis="h"\nkind="guess"\nprimary="wall_s"\ncontrol="a"\nblocks=1\n'
                      '[arms.a]\ntool="rsync"\n[arms.b]\ntool="rsync"\n[matrix]\n',
                      'id="E1"\nhypothesis="h"\nkind="screening"\nprimary="wall_s"\ncontrol="a"\nblocks=1\n'
-                     '[arms.a]\ntool="rsync"\n[arms.b]\ntool="xs"\n[matrix]\n'):
+                     '[arms.a]\ntool="rsync"\n[arms.b]\ntool="xs"\n[matrix]\n',
+                     *('id="E1"\nhypothesis="h"\nkind="screening"\nprimary="wall_s"\ncontrol="a"\nblocks=1\n'
+                       '[arms.a]\ntool="rsync"\n[arms.b]\n' + arm + '\n[matrix]\n'
+                       for arm in ('tool="xs-rs"', 'tool="rsync"\nparts=["large","large"]\nmode="serial"',
+                                   'tool="rsync"\nparts=["large","small"]', 'tool="rsync"\nparts=["large","small"]\nmode="later"',
+                                   'tool="pipe"\nparts=["large","small"]\nmode="serial"'))):
             with tempfile.NamedTemporaryFile('w', suffix='.toml') as stream:
                 stream.write(text)
                 stream.flush()
@@ -700,6 +821,46 @@ class AgentPieces(unittest.TestCase):
         self.assertEqual(argv[-2:], ['/n/corpora/tiny-one/',
                                      'u@freya.local:/f/work/run1/tiny-one.fresh.neo-freya.sender.warm/xs/'])
         self.assertTrue(script.endswith('> /n/work/run1/logs/tag.out 2> /n/work/run1/logs/tag.err'))
+
+    def test_xs_rs_runs_without_progress_or_fallback(self):
+        arm = dict(self.XS, tool='xs-rs', binary={'neo': '/n/bin/xs-rs-r', 'freya': '/f/bin/xs-rs-r'})
+        _, _, argv, _ = agent.transfer_command(arm, self.CELL, self.hosts(), 'run1', 'tag')
+        self.assertEqual(argv[8:13], ['/n/bin/xs-rs-r', '-a', '--stats', '--no-fallback', '--progress=never'])
+        self.assertIn('--rsync-path=python3 /f/bin/measure.py --metrics /f/work/run1/logs/tag.peer.json -- /f/bin/xs-rs-r', argv)
+
+    def test_a_two_part_arm_runs_each_part_into_one_destination_under_one_measure(self):
+        cell = dict(self.CELL, id='split-mixed.fresh.neo-freya.sender.warm', corpus='split-mixed')
+        parts = {'split-mixed': {'small': 'small-deep', 'large': 'split-large'}}
+        for mode in ('serial', 'concurrent'):
+            arm = dict(self.XS, name='two', parts=['large', 'small'], mode=mode)
+            client, peer, argv, script = agent.transfer_command(arm, cell, self.hosts(), 'run1', 'tag', parts=parts)
+            self.assertEqual((client.name, peer.name), ('neo', 'freya'))
+            self.assertEqual(argv[3:10], ['python3', '/n/bin/measure.py', '--metrics', '/n/work/run1/logs/tag.client.json',
+                                          '--', 'sh', '-c'])
+            inner = argv[10]
+            self.assertEqual(inner.count('/n/bin/xs-r -a --stats'), 2)
+            # The large part first, each with its own measured run, logs and peer metrics, into one destination.
+            self.assertLess(inner.index('/n/corpora/split-large/'), inner.index('/n/corpora/small-deep/'))
+            for index in (0, 1):
+                self.assertIn(f'/n/work/run1/logs/tag.p{index}.client.json', inner)
+                self.assertIn(f'/f/work/run1/logs/tag.p{index}.peer.json', inner)
+                self.assertIn(f'> /n/work/run1/logs/tag.p{index}.out 2> /n/work/run1/logs/tag.p{index}.err', inner)
+            self.assertEqual(inner.count(f'u@freya.local:/f/work/run1/{cell["id"]}/two/'), 2)
+            self.assertIn(' && ' if mode == 'serial' else ' & p1=$!', inner)
+            self.assertTrue(script.endswith('> /n/work/run1/logs/tag.out 2> /n/work/run1/logs/tag.err'))
+
+    def test_parts_run_in_order_or_together_and_fail_if_either_does(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for mode, first, status, second_ran in (('serial', 'exit 3', 3, False), ('serial', 'true', 0, True),
+                                                    ('concurrent', 'exit 3', 1, True), ('concurrent', 'true', 0, True)):
+                mark = pathlib.Path(folder) / f'{mode}-{status}'
+                done = subprocess.run(['sh', '-c', agent.combined([f'sleep 0.1; {first}', f'touch {mark}'], mode)])
+                self.assertEqual((done.returncode, mark.exists()), (status, second_ran), (mode, first))
+
+    def test_two_runs_stats_add_up(self):
+        self.assertEqual(agent.summed_stats([{'number_of_files': 6, 'total_bytes_sent': 10, 'sent_rate': 2.0},
+                                             {'number_of_files': 100, 'total_bytes_sent': 5}]),
+                         {'number_of_files': 106, 'total_bytes_sent': 15})
 
     def test_each_end_of_a_tunables_build_gets_its_own_constants_and_metrics_file(self):
         arm = dict(self.XS, tune={'sender': 'jobs=1,write_chunk=262144', 'receiver': 'jobs=4'}, metrics=True)
@@ -1420,7 +1581,8 @@ class Controller(unittest.TestCase):
             preflight.load(HERE / 'hosts.toml')
         with unittest.mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop('XSBENCH_CONTROLLER', None)
-            self.assertEqual([n for n, h in preflight.load(HERE / 'hosts.toml')['hosts'].items() if h.get('local')], ['mac'])
+            # Since 2026-12-09 the controller is freya, which is on no active link: every host is reached by SSH.
+            self.assertEqual([n for n, h in preflight.load(HERE / 'hosts.toml')['hosts'].items() if h.get('local')], [])
 
 
 class PlannerGate(unittest.TestCase):

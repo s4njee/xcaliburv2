@@ -1,0 +1,73 @@
+# MX1 (plan-mixed-order.md, step 5): in a mixed tree, does xs-rs lose time by not overlapping
+# its small-file work with its large-file work? Between the Mac (APFS) and apollo (ext4, QLC NVMe)
+# on the direct 10GbE cable, both ways.
+#
+# The corpora are unions: split-mixed is small-deep (100,000 files, about 0.3 GB) and six 1 GiB
+# incompressible files, one in a top-level folder of its own between small-deep's; split-mixed-late
+# has the six in zz-late/, which xs-rs's name-ordered walk reaches last. The two-part arms copy the
+# parts (small-deep and the large part) into one destination as two runs, which must then match the
+# union. From the same blocks:
+#   T_s, T_l  the two-part arms' own part times (record['parts'])
+#   T_mix     the control
+#   overlap = (T_s + T_l - T_mix) / min(T_s, T_l): 1 is full overlap, 0 none.
+# large-first and small-first are the strict orders the question asks about; concurrent is the
+# overlap two runs get for free; mix-j8 lets xs-rs split a lone large file into ranges.
+#
+# durable_s counts the receiver's sync, so a large part is not flattered by the page cache. On the
+# Mac the sync is system-wide (macOS has no per-filesystem sync), which adds some noise to apollo>mac.
+# apollo's QLC drive: plan-mixed-order.md step 2 must show that 6.8 GB per sample stays inside
+# its SLC cache and how long it takes to recover; raise the gates or add a pause if it does not.
+# Each receiver takes about 325 GB over the run: 2 cells x 4 blocks x 6 arms x 6.8 GB.
+id = "MX1-mixed-order"
+kind = "screening"
+hypothesis = "On the Mac/apollo 10GbE link, xs-rs -a copies a mixed tree (100,000 small files and six 1 GiB files) no slower than the faster of large-first and concurrent two-part copies, fresh, in both directions."
+primary = "durable_s"
+delta = 0.05
+blocks = 4
+control = "mix"
+verify = "first-last"
+cleanup = "eager"
+sample_timeout_s = 1800
+
+[arms.mix]
+tool = "xs-rs"
+rev = "7ef014aff7df"
+flags = ["-a"]
+
+[arms.large-first]
+tool = "xs-rs"
+rev = "7ef014aff7df"
+flags = ["-a"]
+parts = ["large", "small"]
+mode = "serial"
+
+[arms.small-first]
+tool = "xs-rs"
+rev = "7ef014aff7df"
+flags = ["-a"]
+parts = ["small", "large"]
+mode = "serial"
+
+[arms.concurrent]
+tool = "xs-rs"
+rev = "7ef014aff7df"
+flags = ["-a"]
+parts = ["large", "small"]
+mode = "concurrent"
+
+[arms.mix-j8]
+tool = "xs-rs"
+rev = "7ef014aff7df"
+flags = ["-a", "-j8"]
+
+[arms.rsync]
+tool = "rsync"
+flags = ["-a"]
+
+[matrix]
+link = "mac-apollo-10g"
+corpus = ["split-mixed", "split-mixed-late"]
+scenario = ["fresh"]
+direction = ["mac>apollo", "apollo>mac"]
+client = ["initiator"]
+cache = ["warm"]

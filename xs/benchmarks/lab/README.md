@@ -11,7 +11,7 @@ agent and the sample record) and milestone M5 (analysis and reports).
 | `hosts.toml` | controller | Hosts, benchmark roots, and the interface each host must use on each link |
 | `probe.py` | endpoint | JSON reports: `inventory`, `snapshot`, `route`, `staged`, `sample` for a once-a-second series, and `storage`, a write test |
 | `preflight.py` | controller | Runs the probes over SSH, checks them against `hosts.toml`, and writes a record under `benchmarks/results/lab/preflight/` |
-| `stage.py` | controller | Builds `xs` from a commit, stages it and the lab scripts on the hosts, and checks what they hold |
+| `stage.py` | controller | Builds `xs` or `xs-rs` from a commit, stages it and the lab scripts on the hosts, and checks what they hold |
 | `plan.py` | controller | Expands an experiment spec into a randomized block plan; starts, follows and fetches a run |
 | `agent.py` | driver endpoint | Executes a plan detached and writes one record per sample |
 | `runner.py` | driver endpoint | Works the driver's backlog and sentinel list around the clock, one plan at a time |
@@ -55,6 +55,23 @@ binaries go to `.bench/lab/builds/<rev12>/` and their hashes to
 `benchmarks/results/lab/builds/<rev12>.json`, which is tracked. An existing
 build is kept unless `--rebuild` is given, since a rebuild need not be
 bit-identical.
+
+xs-rs is built the same way, from `git archive` of a commit, with `--engine xs-rs`:
+
+```sh
+python3 benchmarks/lab/stage.py build --engine xs-rs --rev REV --on mac
+python3 benchmarks/lab/stage.py push --engine xs-rs --rev REV --host mac --host apollo
+```
+
+`build` runs `cargo build --release --locked -p xs-rs` here (a linux/amd64
+machine, for the Linux hosts) and, with `--on HOST`, on that host for its
+own platform (the Mac, where rustup picks the pinned toolchain), in
+`~/.cache/xsbench-build`. The binaries link each host's own zstd and
+xxhash, as an installed xs-rs does. They go to `.bench/lab/builds/xs-rs-<rev12>/`,
+their hashes to `benchmarks/results/lab/builds/xs-rs-<rev12>.json`, and a
+host keeps one as `ROOT/bin/xs-rs-<rev12>`, never anywhere on its `PATH`.
+Its `--version` names the newest commit that touched `xs/rs/`, not the
+commit built, and that is what `check` expects.
 
 `push` copies the binary for each host's architecture to
 `ROOT/bin/xs-<rev12>`, checking its SHA-256 on the host before it takes that
@@ -167,6 +184,20 @@ their own, so their modes and times survive. Pipes push from the sender and
 run only fresh cells. Any arm may set `writeback = "eager"`: the receiver's
 helper starts flushing dirty pages after 64 MiB around each of its samples,
 so less is left for the final sync (helper version 3).
+
+An arm with `tool = "xs-rs"` runs the Rust engine's build of its `rev`,
+with `--stats --no-fallback --progress=never`.
+
+An arm with `parts` copies a union corpus (`corpus.py`'s `UNIONS`, such as
+`split-mixed`: `small-deep` and a large part, hard-linked into one tree) as
+two runs of its tool, one per part, into the same destination, which then
+must match the union. `parts = ["large", "small"]` is the order, and
+`mode = "serial"` runs them one after the other while `mode = "concurrent"`
+starts them together. The sample's time is the whole of it, from the first
+start to the last exit, measured on the client around both; each part's own
+measured run is kept in the record's `parts`, with its stats and both ends'
+metrics. It runs on network links and union corpora only
+(`plan-mixed-order.md`, `MX1-mixed-order.toml`).
 
 ## Running around the clock
 

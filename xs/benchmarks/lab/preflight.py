@@ -46,7 +46,8 @@ def load(path):
     hosts, links = config.get('hosts', {}), config.get('links', {})
     # The controller is the machine the harness runs on: its hosts are reached in place, never over
     # SSH. XSBENCH_CONTROLLER names one of its host entries (mars on the lab's controller); every entry
-    # with the same `ssh` is the same machine. Unset, hosts.toml's own `local` flags stand (the Mac).
+    # with the same `ssh` is the same machine. Unset, hosts.toml's own `local` flags stand: none since
+    # 2026-12-09, when freya became the controller and the Mac a host it reaches by SSH.
     controller = os.environ.get('XSBENCH_CONTROLLER')
     if controller:
         if controller not in hosts:
@@ -111,8 +112,8 @@ def check_inventory(name, host, report, now=None):
     if report.get('hostname') != host['hostname']:
         problems.append(f'{name}: reached a host called {report.get("hostname")}, expected {host["hostname"]}')
     linux = report.get('system') == 'Linux'
-    if not linux and not host.get('local'):
-        problems.append(f'{name}: a {report.get("system")} endpoint must be the local host')
+    if report.get('system') not in ('Linux', 'Darwin'):
+        problems.append(f'{name}: a {report.get("system")} endpoint is not supported')
     if now is not None and report.get('utc'):
         skew = abs((datetime.datetime.fromisoformat(report['utc']) - now).total_seconds())
         if skew > MAX_CLOCK_SKEW_S:

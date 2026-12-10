@@ -26,6 +26,7 @@ SSH = ('ssh', '-oBatchMode=yes', '-oConnectTimeout=10')
 # What the transfer itself uses to reach the peer, as benchmarks/run.py does.
 RSH = 'ssh -oBatchMode=yes -oCompression=no -oControlMaster=no -oConnectTimeout=10'
 CLEAN_ENV = ('env', 'XSYNC_CONFIG=', 'XSYNC_OPTS=')
+ENGINES = ('xs', 'xs-rs')  # tools staged from a recorded build, checked by hash
 GATES = {'max_busy': 0.10, 'max_dirty_bytes': 16 << 20, 'max_temp_c': 70.0, 'settle_timeout_s': 120}
 # vcgencmd get_throttled: bits 0-3 are current conditions, 16-19 "has occurred".
 THROTTLE_NOW, THROTTLE_EVER = 0xF, 0xF0000
@@ -230,8 +231,55 @@ def merged_metrics(text):
             'streams': len(parts)}
 
 
-def transfer_command(arm, cell, hosts, run_id, tag, addresses=None, local_link=False):
+def fixed_flags(arm):
+    """Options every sample of a tool gets: its report, no fallback to rsync, and no progress display."""
+    return {'xs': ['--stats', '--no-fallback', '--no-progress'],
+            'xs-rs': ['--stats', '--no-fallback', '--progress=never']}.get(arm['tool'], ['--stats'])
+
+
+def parts_command(arm, cell, hosts, run_id, tag, parts, addresses=None):
+    """A two-part arm's transfer: one run per part of the cell's union corpus, into one destination.
+
+    `serial` runs them one after the other in the arm's order and stops at a failure; `concurrent`
+    starts them together. The sample's time is the whole script's, measured on the client, from the
+    first start to the last exit. Each run is measured on its own as well, as tag.pN.
+    """
+    runs = []
+    for index, role in enumerate(arm['parts']):
+        part = {key: value for key, value in arm.items() if key not in ('parts', 'mode')}
+        client, peer, _, script = transfer_command(part, dict(cell, corpus=parts[cell['corpus']][role]), hosts,
+                                                   run_id, f'{tag}.p{index}', addresses)
+        runs.append(script)
+    argv = [*CLEAN_ENV, 'python3', client.bin('measure.py'), '--metrics',
+            work_path(client, run_id, 'logs', f'{tag}.client.json'), '--', 'sh', '-c', combined(runs, arm['mode'])]
+    log = work_path(client, run_id, 'logs', tag)
+    return client, peer, argv, f'{shlex.join(argv)} > {shlex.quote(log + ".out")} 2> {shlex.quote(log + ".err")}'
+
+
+def combined(scripts, mode):
+    """One sh script that runs several: `serial` in order, stopping at the first failure, or
+    `concurrent` all at once. It fails if any of them does."""
+    if mode == 'serial':
+        return ' && '.join(f'{{ {script}; }}' for script in scripts)
+    started = ' '.join(f'{{ {script}; }} & p{index}=$!;' for index, script in enumerate(scripts))
+    waited = ' '.join(f'wait $p{index} || status=1;' for index in range(len(scripts)))
+    return f'{started} status=0; {waited} exit $status'
+
+
+def summed_stats(reports):
+    """One --stats report from several runs' (a two-part arm's): counts and byte totals added up."""
+    total = {}
+    for report in reports:
+        for key, value in report.items():
+            if not any(word in key for word in ('rate', 'speedup', 'per_sec', 'time')):
+                total[key] = total.get(key, 0) + value
+    return total
+
+
+def transfer_command(arm, cell, hosts, run_id, tag, addresses=None, local_link=False, parts=None):
     """(client host, shell script) for one timed transfer, measured on both ends."""
+    if arm.get('parts'):
+        return parts_command(arm, cell, hosts, run_id, tag, parts, addresses)
     if arm['tool'] == 'pipe':
         return pipe_command(arm, cell, hosts, run_id, tag, addresses, local_link)
     sender, receiver = hosts[cell['sender']], hosts[cell['receiver']]
@@ -239,7 +287,7 @@ def transfer_command(arm, cell, hosts, run_id, tag, addresses=None, local_link=F
         # One machine, two drives: the tool copies between its own paths, as one measured process.
         source = f'{sender.root}/corpora/{cell["corpus"]}/'
         destination = work_path(receiver, run_id, cell['id'], arm['name']) + '/'
-        fixed = ['--stats'] + (['--no-fallback', '--no-progress'] if arm['tool'] == 'xs' else [])
+        fixed = fixed_flags(arm)
         paths = [source, destination]
         if arm['tool'] == 'cp':
             # cp copies a directory's contents with SRC/. into a DEST it creates; it has no --stats.
@@ -260,7 +308,7 @@ def transfer_command(arm, cell, hosts, run_id, tag, addresses=None, local_link=F
                                work_path(peer, run_id, 'logs', f'{tag}.peer.json'),
                                *engine_env(arm, 'receiver' if role == 'sender' else 'sender', peer, run_id, tag, 'peer'),
                                '--', program])
-    fixed = ['--stats'] + (['--no-fallback', '--no-progress'] if arm['tool'] == 'xs' else [])
+    fixed = fixed_flags(arm)
     target, alias = ssh_target(client, peer, addresses)
     remote = lambda path: f'{target}:{path}'
     paths = [source, remote(destination)] if client is sender else [remote(source), destination]
@@ -335,7 +383,7 @@ if any(found.get(key) != pinned[key] for key in ('digest', 'quick_digest')):
         self.status('preparing')
         for host in self.hosts.values():
             names = sorted({pathlib.PurePosixPath(arm['binary'][host.name]).name for arm in self.arms.values()
-                            if arm['tool'] == 'xs'} | set(self.plan['scripts']))
+                            if arm['tool'] in ENGINES} | set(self.plan['scripts']))
             rsync_programs = {arm['binary'][host.name] for arm in self.arms.values() if arm['tool'] == 'rsync'}
             if len(rsync_programs) > 1:
                 raise RuntimeError(f'{host.name}: multiple rsync executables need separate provenance')
@@ -343,7 +391,7 @@ if any(found.get(key) != pinned[key] for key in ('digest', 'quick_digest')):
                                 *(['--rsync', next(iter(rsync_programs))] if rsync_programs else []), *names)
             for arm in self.arms.values():
                 name = pathlib.PurePosixPath(arm['binary'][host.name]).name
-                if arm['tool'] == 'xs' and report['files'].get(name) != arm['sha256'][host.name]:
+                if arm['tool'] in ENGINES and report['files'].get(name) != arm['sha256'][host.name]:
                     raise RuntimeError(f'{host.name}: {name} is not the recorded build')
             for name, digest in self.plan['scripts'].items():
                 if report['files'].get(name) != digest:
@@ -369,7 +417,9 @@ if any(found.get(key) != pinned[key] for key in ('digest', 'quick_digest')):
                 host.run('touch', f'{host.root}/runs/.foreground-{self.run_id}')
         for name, corpus in self.plan['corpora'].items():
             # A local pipe reads the receiver's own copy, so that copy must be the pinned one as well.
-            readers = {cell['sender'] for cell in self.cells.values() if cell['corpus'] == name}
+            # A union's parts are read wherever the union is: a two-part arm copies them.
+            unions = {union for union, roles in self.plan.get('parts', {}).items() if name in roles.values()}
+            readers = {cell['sender'] for cell in self.cells.values() if cell['corpus'] == name or cell['corpus'] in unions}
             if any(arm.get('local') for arm in self.arms.values()) and not self.local_link:
                 readers |= {cell['receiver'] for cell in self.cells.values() if cell['corpus'] == name}
             for sender in sorted(readers):
@@ -549,8 +599,11 @@ if any(found.get(key) != pinned[key] for key in ('digest', 'quick_digest')):
                 record['update'] = json.loads(prepared.stdout)
             record['cache_warmed'] = self.apply_cache(cell, destination, arm, block, attempt)
             before, record['settle_s'] = self.settle(cell, destination)
+            if arm.get('parts'):
+                # Both parts' runs write into it, possibly at once: it exists before either starts.
+                receiver.run('mkdir', '-p', destination)
             client, peer, argv, script = transfer_command(arm, cell, self.hosts, self.run_id, tag, self.addresses,
-                                                          self.local_link)
+                                                          self.local_link, self.plan.get('parts'))
             record.update(client_host=client.name, peer_host=peer.name, argv=argv, utc_start=utc())
             exit_status = client.shell(script, check=False, timeout=self.plan['sample_timeout_s']).returncode
             record['utc_end'] = utc()
@@ -569,10 +622,29 @@ if any(found.get(key) != pinned[key] for key in ('digest', 'quick_digest')):
             no_peer = arm.get('local') or self.local_link  # one process on one machine
             if arm['tool'] == 'pipe' or no_peer:
                 wanted['peer'] = {}  # one record per receiving stream, merged below; a local pipe has no peer at all
+            parts = arm.get('parts') or []
+            for index in range(len(parts)):
+                wanted['client'].update({f'p{index}.out': log + f'.p{index}.out', f'p{index}.err': (log + f'.p{index}.err', 2000),
+                                         f'p{index}.metrics': logs['client'] + f'.p{index}.client.json'})
+                wanted['peer'][f'p{index}.metrics'] = logs['peer'] + f'.p{index}.peer.json'
             got = {'client': client.read_files(wanted['client']),
                    'peer': peer.read_files(wanted['peer']) if wanted['peer'] else {}}
             record['stdout'], record['stderr'] = got['client']['out'] or '', got['client']['err'] or ''
             record['stats'] = parse_stats(record['stdout'])
+            if parts:
+                # Each part's own run; the sample's stats are theirs added up, its peer theirs merged.
+                load = lambda text: json.loads(text) if text else None
+                record['parts'] = [{'part': role, 'corpus': self.plan['parts'][cell['corpus']][role],
+                                    'stats': parse_stats(got['client'][f'p{index}.out'] or ''),
+                                    'stderr': got['client'][f'p{index}.err'] or '',
+                                    'client': load(got['client'][f'p{index}.metrics']),
+                                    'peer': load(got['peer'][f'p{index}.metrics'])}
+                                   for index, role in enumerate(parts)]
+                for entry in record['parts']:
+                    entry['wall_s'] = (entry['client'] or {}).get('wall_seconds')
+                record['mode'] = arm['mode']
+                record['stats'] = summed_stats([entry['stats'] for entry in record['parts']])
+                record['stderr'] += ''.join(entry['stderr'] for entry in record['parts'])
             for role, host in (('client', client), ('peer', peer)):
                 if role == 'peer' and no_peer:
                     record[role] = None
@@ -581,6 +653,11 @@ if any(found.get(key) != pinned[key] for key in ('digest', 'quick_digest')):
                     found = None if arm['local'] else host.shell(
                         'cat ' + shlex.quote(logs['peer']) + '.peer.*.json', check=False)
                     record[role] = merged_metrics(found.stdout) if found and found.returncode == 0 else None
+                    continue
+                if parts and role == 'peer':
+                    found = [entry['peer'] for entry in record['parts']]
+                    record[role] = None if None in found else merged_metrics(
+                        '\n'.join(json.dumps(metrics) for metrics in found))
                     continue
                 text = got[role].get('metrics')
                 record[role] = json.loads(text) if text else None

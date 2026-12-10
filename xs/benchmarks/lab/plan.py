@@ -28,6 +28,10 @@ import corpus
 import preflight
 import stage
 
+TOOLS = ('xs', 'xs-rs', 'rsync', 'pipe', 'cp')
+ENGINES = ('xs', 'xs-rs')  # tools built from a commit and staged by stage.py
+PART_ROLES = ('large', 'small')
+
 HERE = pathlib.Path(__file__).resolve().parent
 RESULTS = HERE.parent / 'results' / 'lab'  # path experiments; a link may name another folder
 SCENARIOS = ('fresh', 'noop', 'update-0p1pct', 'update-1pct', 'update-10pct')
@@ -54,10 +58,16 @@ def load_spec(path):
     if len(spec['arms']) > 6:
         raise SpecError('at most six arms fit in a block')
     for name, arm in spec['arms'].items():
-        if not SAFE.fullmatch(name) or arm.get('tool') not in ('xs', 'rsync', 'pipe', 'cp'):
-            raise SpecError(f'arm {name}: needs a plain name and tool xs, rsync, pipe or cp')
-        if arm['tool'] == 'xs' and not arm.get('rev'):
-            raise SpecError(f'arm {name}: an xs arm names the commit it runs')
+        if not SAFE.fullmatch(name) or arm.get('tool') not in TOOLS:
+            raise SpecError(f'arm {name}: needs a plain name and tool xs, xs-rs, rsync, pipe or cp')
+        if arm['tool'] in ENGINES and not arm.get('rev'):
+            raise SpecError(f'arm {name}: an {arm["tool"]} arm names the commit it runs')
+        if 'parts' in arm or 'mode' in arm:
+            # Two runs, one per part of a union corpus, into one destination (plan-mixed-order.md).
+            if sorted(arm.get('parts', [])) != sorted(PART_ROLES) or arm.get('mode') not in ('serial', 'concurrent') \
+                    or arm['tool'] not in ('xs', 'xs-rs', 'rsync'):
+                raise SpecError(f'arm {name}: `parts` orders {" and ".join(PART_ROLES)}, `mode` is serial or '
+                                'concurrent, and the tool is xs, xs-rs or rsync')
         if arm['tool'] == 'pipe':
             # tar streams by xspipe.py: `streams` at once, through `codec`, and with `local` both ends
             # on the receiver (its own ceiling, no network).
@@ -153,7 +163,15 @@ def make_plan(spec, config, pins, seed, run_id, baseline=None):
                 raise SpecError(f'arm {name}: no baseline time for {", ".join(missing)}')
             entry['inject_fraction'] = fraction
             entry['delay_s'] = {cell['id']: fraction * baseline[cell['id']] for cell in cells}
-        if arm['tool'] == 'xs':
+        if arm['tool'] == 'xs-rs':
+            build = stage.load_build(arm['rev'], 'xs-rs')
+            if arm.get('tune') or arm.get('metrics'):
+                raise SpecError(f'arm {name}: `tune` and `metrics` are for the C++ xs')
+            entry.update(rev=build['rev12'], engine='xs-rs',
+                         binary={host: f'{hosts[host]["root"]}/bin/{stage.binary_name(build)}' for host in hosts},
+                         sha256={},  # filled per host platform by `start`
+                         artifacts={name: artifact['sha256'] for name, artifact in build['artifacts'].items()})
+        elif arm['tool'] == 'xs':
             build = stage.load_build(arm['rev'])
             entry['rev'] = build['rev12']
             # Engine constants for each end, and the engine's own counters: tunables builds only.
@@ -188,6 +206,12 @@ def make_plan(spec, config, pins, seed, run_id, baseline=None):
             entry.update(flags=list(arm.get('flags', ['-r'])), binary={host: 'cp' for host in hosts})
         else:
             entry['binary'] = {host: config['hosts'][host].get('rsync', 'rsync') for host in hosts}
+        if 'parts' in arm:
+            unions = [name for name in spec['matrix']['corpus'] if name not in corpus.UNIONS]
+            if local_link or unions:
+                raise SpecError(f'arm {name}: a two-part arm runs on a network link, on union corpora only '
+                                f'(not {", ".join(unions)})' if unions else f'arm {name}: a two-part arm needs a network link')
+            entry.update(parts=list(arm['parts']), mode=arm['mode'])
         if arm.get('verify', 'full') == 'content':
             if not local_link:
                 raise SpecError(f'arm {name}: content-only verification reads the sender\'s listing: local links only')
@@ -201,6 +225,17 @@ def make_plan(spec, config, pins, seed, run_id, baseline=None):
         if not pin:
             raise SpecError(f'corpus {name} is not pinned in corpora.json')
         corpora[name] = {key: pin[key] for key in ('files', 'directories', 'bytes', 'digest', 'quick_digest')}
+    # The parts a two-part arm copies: each pinned too, and checked on the sender beside its union.
+    parts = {}
+    if any('parts' in arm for arm in arms):
+        for name in spec['matrix']['corpus']:
+            parts[name] = dict(corpus.UNIONS[name])
+            for part in parts[name].values():
+                pin = pins.get(f'{part}:full')
+                if not pin:
+                    raise SpecError(f'corpus {part} (a part of {name}) is not pinned in corpora.json')
+                corpora.setdefault(part, {key: pin[key] for key in ('files', 'directories', 'bytes', 'digest',
+                                                                     'quick_digest')})
     stream = corpus.Stream('plan', spec['id'], seed)
     names = [arm['name'] for arm in arms]
     blocks = []
@@ -231,7 +266,7 @@ def make_plan(spec, config, pins, seed, run_id, baseline=None):
             'results': link.get('results', 'lab'), 'background': bool(link.get('background')), 'local_link': local_link,
             'eager_cleanup': spec.get('cleanup') == 'eager', 'hours': hours_of(spec),
             'hosts': hosts, 'links': {spec['matrix']['link']: {key: link[key] for key in link if key != 'interface'}},
-            'arms': arms, 'cells': cells, 'corpora': corpora, 'blocks': blocks,
+            'arms': arms, 'cells': cells, 'corpora': corpora, 'parts': parts, 'blocks': blocks,
             'scripts': {path.name: stage.sha256(path) for path in stage.SCRIPTS}}
 
 
@@ -311,11 +346,12 @@ def prepare_run(spec_path, config, seed, suffix=''):
     for name, host in plan['hosts'].items():
         stage.push_bundle(name, host)  # the scripts this plan was made with, if the host lacks them
         host['system'], machine = remote(host, 'uname -s; uname -m', timeout=30).stdout.split()
-        artifact = stage.artifact_for(host['system'], machine)
         for arm in plan['arms']:
-            if arm['tool'] == 'xs':
+            if arm['tool'] in ENGINES:
+                artifact = stage.artifact_for(host['system'], machine, arm['tool'])
                 if artifact not in arm['artifacts']:
-                    raise SystemExit(f'{name}: {arm["rev"]} has no {artifact}; run stage.py build --rev {arm["rev"]}')
+                    option = ' --engine xs-rs --on HOST' if arm['tool'] == 'xs-rs' else ''
+                    raise SystemExit(f'{name}: {arm["rev"]} has no {artifact}; run stage.py build{option} --rev {arm["rev"]}')
                 arm['sha256'][name] = arm['artifacts'][artifact]
     driver = driver_of(plan)
     directory = f'{driver["root"]}/runs/{plan["run_id"]}'
@@ -358,8 +394,11 @@ def detach(host, directory, argv, log):
                              stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
         return
     # The backgrounded command must be the script alone, with every descriptor redirected, or SSH waits for it.
-    launch = (f'cd {shlex.quote(directory)} || exit 1; setsid nohup python3 {shlex.join(argv)} '
-              f'> {shlex.quote(log)} 2>&1 < /dev/null & echo started')
+    # A Mac has no setsid; nohup keeps the script past the session, and caffeinate keeps the Mac awake for it.
+    command, redirect = shlex.join(['python3', *argv]), f'> {shlex.quote(log)} 2>&1 < /dev/null'
+    launch = (f'cd {shlex.quote(directory)} || exit 1; '
+              f'if [ "$(uname -s)" = Darwin ]; then nohup caffeinate -i {command} {redirect} & '
+              f'else setsid nohup {command} {redirect} & fi; echo started')
     remote(host, launch, check=True, timeout=60)
 
 

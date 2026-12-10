@@ -64,6 +64,22 @@ SPECS = {
                    'parts': [{'weight': 1000, 'size': ('fixed', 1024 * MIB), 'text': 1000}]},
     'large-half': {'files': 32, 'family': 'large', 'layout': ('flat', 0),
                    'parts': [{'weight': 1000, 'size': ('loguniform', 24, 30), 'text': 500}]},
+    # The large part of a split mixed tree (plan-mixed-order.md): six 1 GiB incompressible files,
+    # each in a top-level folder of its own between small-deep's (d0x after d0, ...), or all six in
+    # `zz-late`, which a walk in name order (xs-rs's, on every platform) reaches last. Their folders
+    # are never small-deep's, so two runs writing the two parts into one destination never share one.
+    'split-large': {'files': 6, 'family': 'split-large', 'layout': ('beside', 'x'),
+                    'parts': [{'weight': 1000, 'size': ('fixed', 1024 * MIB), 'text': 0}]},
+    'split-large-late': {'files': 6, 'family': 'split-large', 'layout': ('folder', 'zz-late'),
+                         'parts': [{'weight': 1000, 'size': ('fixed', 1024 * MIB), 'text': 0}]},
+}
+
+# Trees made of other corpora, file for file: hard links to the parts' own files, so the bytes are the
+# same, the tree costs no space, and reading one warms the other's cache. A two-part arm copies the
+# parts, named by role, into one destination, which must then match the union.
+UNIONS = {
+    'split-mixed': {'small': 'small-deep', 'large': 'split-large'},
+    'split-mixed-late': {'small': 'small-deep', 'large': 'split-large-late'},
 }
 
 
@@ -131,6 +147,10 @@ def relative_path(layout, files, index, suffix):
         return f'd{index % value:04d}/{name}' if value else name
     if kind == 'tree':
         return f'd{index % value:02d}/d{index // value % value:02d}/{name}'
+    if kind == 'beside':
+        return f'd{index}{value}/{name}'
+    if kind == 'folder':
+        return f'{value}/{name}'
     base = 2  # deep: one directory per file, `value` levels, the narrowest tree that holds them all
     while base ** value < files:
         base += 1
@@ -395,6 +415,59 @@ def generate(name, tier, root, workers, replace):
     return header
 
 
+def generate_union(name, tier, root, workers, replace):
+    """A union corpus: each part generated (if it is not already), then hard-linked into one tree."""
+    parts = tuple(UNIONS[name].values())
+    root = pathlib.Path(root)
+    label_of = lambda part: part if tier == 'full' else f'{part}-{tier}'
+    listings = {}
+    for part in parts:
+        tree, listing = root / label_of(part), root / f'{label_of(part)}.files.jsonl'
+        if not tree.exists() or not listing.exists():
+            generate(part, tier, root, workers, replace=False)
+        expected = pinned(part, tier)
+        header = json.loads((root / f'{label_of(part)}.manifest.json').read_text())
+        if expected and expected.get('generator') == GENERATOR and expected['digest'] != header['digest']:
+            raise SystemExit(f'{label_of(part)}: digest {header["digest"]} differs from the pinned {expected["digest"]}')
+        listings[part] = [json.loads(line) for line in listing.read_text().splitlines()]
+    tree = root / label_of(name)
+    if tree.exists():
+        if not replace:
+            raise SystemExit(f'{tree} exists; pass --replace to rebuild it')
+        shutil.rmtree(tree)
+    tree.mkdir()
+    owner, data = {}, {}
+    for part in parts:
+        for entry in listings[part]:
+            if entry['path'] in owner and not (entry['type'] == 'd' and owner[entry['path']][1] == 'd'):
+                raise SystemExit(f'{name}: {entry["path"]} is in both {owner[entry["path"]][0]} and {part}')
+            owner[entry['path']] = (part, entry['type'])
+            data[entry['path']] = entry
+    for path in sorted(path for path, entry in data.items() if entry['type'] == 'd'):
+        (tree / path).mkdir(parents=True, exist_ok=True)
+    for path, entry in data.items():
+        if entry['type'] == 'f':
+            os.link(root / label_of(owner[path][0]) / path, tree / path)
+        elif entry['type'] != 'd':
+            raise SystemExit(f'{name}: {path}: a union holds only files and directories')
+    for path in sorted((path for path, entry in data.items() if entry['type'] == 'd'), key=lambda path: -path.count('/')):
+        os.chmod(tree / path, data[path]['mode'])
+        os.utime(tree / path, (data[path]['mtime'], data[path]['mtime']))
+    entries = scan(tree, hashes=False, workers=1)
+    for entry in entries:
+        if entry['type'] == 'f':
+            entry['data'] = data[entry['path']]['data']
+            entry['class'] = data[entry['path']].get('class')
+    if sum(entry['type'] == 'f' for entry in entries) != sum(entry['type'] == 'f' for entry in data.values()):
+        raise SystemExit(f'{tree}: the union does not hold every part\'s files')
+    header = describe(name, tier, tree, entries, {'generator': GENERATOR, 'seed': SEED, 'union': list(parts)})
+    save(root / label_of(name), header, entries)
+    expected = pinned(name, tier)
+    if expected and expected.get('generator') == GENERATOR and expected['digest'] != header['digest']:
+        raise SystemExit(f'{label_of(name)}: digest {header["digest"]} differs from the pinned {expected["digest"]}')
+    return header
+
+
 def content_only(entry, hashes=True):
     """An entry's name, type, size and contents: what a copy keeps that does not preserve metadata (cp -r)."""
     data = entry['data'] if hashes or entry['type'] != 'f' else None
@@ -546,6 +619,11 @@ def main(argv=None):
         for name in SPECS:
             _, files = plan(name)
             print(f'{name:16} {len(files):>7} files {sum(size for _, _, size, _ in files) / MIB:>8.0f} MiB')
+        for name, roles in UNIONS.items():
+            parts = tuple(roles.values())
+            files = [item for part in parts for item in plan(part)[1]]
+            print(f'{name:16} {len(files):>7} files {sum(size for _, _, size, _ in files) / MIB:>8.0f} MiB'
+                  f'  ({" + ".join(parts)}, hard-linked)')
         print('scale-size-BYTES  256 MiB in equal files; scale-count-FILES  the first files of small-flat')
         return
     if args.command == 'pin':
@@ -553,7 +631,8 @@ def main(argv=None):
         return
     if args.command == 'generate':
         try:
-            header = generate(args.name, args.tier, args.root, args.jobs, args.replace)
+            make = generate_union if args.name in UNIONS else generate
+            header = make(args.name, args.tier, args.root, args.jobs, args.replace)
         except ValueError as error:
             parser.error(str(error))
     elif args.command == 'manifest':

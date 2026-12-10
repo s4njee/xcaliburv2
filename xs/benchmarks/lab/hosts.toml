@@ -62,18 +62,15 @@ root = "/home/sanjee/benchmarks/xsyncv4/lab"
 root_fstype = "ext4"
 helper = true
 
-# The controller itself, as an endpoint for the supplementary Mac experiments.
-# `local` hosts are driven without SSH. It is a busy workstation with no
-# helper; the .noindex suffix keeps Spotlight out of the benchmark root.
+# The MacBook Pro (M1 Max, 64 GB), an endpoint and the driver of its links. It is a busy
+# workstation with no helper; the .noindex suffix keeps Spotlight out of the benchmark root.
+# Since 2026-12-09 the controller is freya, which reaches the Mac over the LAN (192.168.1.84,
+# Wi-Fi); until then the Mac was the controller (`local = true`) and was reached at 10.27.0.2.
 [hosts.mac]
-local = true
 rsync = "/opt/homebrew/bin/rsync"  # GNU rsync; Apple's openrsync stalled on the large psample pull
-# The controller (mars) reaches the Mac over the direct cable, whatever network the Mac's Wi-Fi is on.
-# The Mac's sshd allows only this: key logins for sanjee from 10.27.0.1, with Homebrew first on PATH
-# (/etc/ssh/sshd_config.d/200-xsbench.conf).
-ssh = "sanjee@10.27.0.2"
-name = "mbp-3.local"
-hostname = "sanjees-MacBook-Pro.local" # verified current hostname
+ssh = "sanjee@192.168.1.84"
+name = "192.168.1.84"
+hostname = "mbp"
 root = "/Users/sanjee/benchmarks/xsbench.noindex"
 helper = false
 
@@ -214,6 +211,7 @@ interface = { mac = "en4", mars = "enp1s0f0" }
 # NIC is enp24s0f0 and the old enp1s0f0/10.25.0.2 pair is gone. (It was enp25s0f0 until mars was
 # reinstalled on another drive on 2026-10-19, which moved the PCI bus numbering.)
 [links.mac-mars-10g]
+retired = true    # mars became apollo; the Mac's cable goes to apollo's TX401 (mac-apollo-10g, 2026-12-09)
 hosts = ["mac", "mars"]
 medium = "wired"
 min_speed_mbps = 10000
@@ -357,3 +355,32 @@ medium = "local"
 driver = "neo-ssd"
 results = "local"
 background = true
+
+# apollo is mars, renamed and reinstalled (Ryzen 9 7900X, 32 GB). Its root is on the Kingston NV3
+# (1 TB QLC NVMe without DRAM, ext4): a large write runs at full speed only until the drive's SLC
+# cache fills (plan-mixed-order.md, step 2). It also runs xdis's jobs: ~/.local/bin/xs-rs is xdis's
+# worker copy and is never replaced by the lab, whose binaries live under ROOT/bin.
+# Reached by the controller (freya) and by the Mac at its LAN address (Wi-Fi, wlp15s0); freya's own
+# 10G link to it (192.168.3.1) is not reachable from the Mac, which drives.
+[hosts.apollo]
+ssh = "sanjee@192.168.1.95"
+name = "192.168.1.95"
+hostname = "apollo"
+root = "/home/sanjee/benchmarks/xs/lab"
+root_fstype = "ext4"
+helper = true
+
+# The Mac's OWC Thunderbolt 10G adapter (en4, 192.168.2.1) to apollo's TP-Link TX401 (Aquantia,
+# enp20s0), direct, 10GBASE-T, MTU 9000 at both ends (2026-12-09). apollo's address is on the bond
+# mac10g, whose one member is enp20s0; the bond reports the member's speed. The Mac drives and
+# starts every connection. For the mixed-order experiments (plan-mixed-order.md).
+[links.mac-apollo-10g]
+hosts = ["mac", "apollo"]
+medium = "wired"
+min_speed_mbps = 10000
+max_rtt_ms = 2.0
+initiator = "mac"
+driver = "mac"
+results = "macapollo"
+address = { mac = "192.168.2.1", apollo = "192.168.2.3" }
+interface = { mac = "en4", apollo = "mac10g" }
