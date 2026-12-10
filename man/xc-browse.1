@@ -1,0 +1,78 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XC-BROWSE 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xc\-browse \- Browse, preview and mark archive members in a terminal
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxc browse\fR [\fB\-C\fR|\fB\-\-directory\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-progress\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-strict\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-no\-config\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Browse, preview and mark archive members in a terminal
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-C\fR, \fB\-\-directory\fR \fI<DIR>\fR [default: .]
+Extract marked members into this directory (default: current directory)
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+Hide progress and routine messages. Errors and warning summaries still print
+.TP
+\fB\-\-progress\fR \fI<MODE>\fR
+Control progress on stderr (default: auto)
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+auto: Show a live display when stderr is a terminal
+.IP \(bu 2
+always: Also log progress when stderr is redirected
+.IP \(bu 2
+plain: Print periodic, screen\-reader\-friendly sentences without redraws
+.IP \(bu 2
+never: Do not show progress
+.IP \(bu 2
+json: Write the suite\*(Aqs NDJSON events to stderr instead (docs/events.md)
+.RE
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Print processed entries to stderr. Repeat to explain decisions
+.TP
+\fB\-\-strict\fR
+Fail if the operation encounters any warnings
+.TP
+\fB\-\-warnings\-file\fR \fI<FILE>\fR
+Write every warning to a new file
+.TP
+\fB\-\-color\fR \fI<WHEN>\fR
+Control terminal color (default: auto)
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+auto
+.IP \(bu 2
+always
+.IP \(bu 2
+never
+.RE
+.TP
+\fB\-\-no\-config\fR
+Ignore the configuration file. XC_* variables still apply
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+<\fIARCHIVE\fR>
+Archive file to open
+.SH "SEE ALSO"
+.BR xc (1)

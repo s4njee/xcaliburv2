@@ -1,0 +1,87 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XC-APPEND 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xc\-append \- Append members to an xc seekable tar.zst archive
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxc append\fR [\fB\-\-level\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-T\fR|\fB\-\-threads\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-memory\-limit\fR] [\fB\-\-strict\fR] [\fB\-\-progress\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-no\-config\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> <\fIPATHS\fR> 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Append members to an xc seekable tar.zst archive
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-\-level\fR \fI<LEVEL>\fR
+Zstandard level for the new frames
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+Hide progress and routine messages. Errors and warning summaries still print
+.TP
+\fB\-T\fR, \fB\-\-threads\fR \fI<N>\fR
+Use at most N compression threads (default: one per processor)
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Print processed entries to stderr. Repeat to explain decisions
+.TP
+\fB\-\-memory\-limit\fR \fI<SIZE>\fR
+Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+.TP
+\fB\-\-strict\fR
+Fail if the operation encounters any warnings
+.TP
+\fB\-\-progress\fR \fI<MODE>\fR
+Control progress on stderr (default: auto)
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+auto: Show a live display when stderr is a terminal
+.IP \(bu 2
+always: Also log progress when stderr is redirected
+.IP \(bu 2
+plain: Print periodic, screen\-reader\-friendly sentences without redraws
+.IP \(bu 2
+never: Do not show progress
+.IP \(bu 2
+json: Write the suite\*(Aqs NDJSON events to stderr instead (docs/events.md)
+.RE
+.TP
+\fB\-\-warnings\-file\fR \fI<FILE>\fR
+Write every warning to a new file
+.TP
+\fB\-\-color\fR \fI<WHEN>\fR
+Control terminal color (default: auto)
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+auto
+.IP \(bu 2
+always
+.IP \(bu 2
+never
+.RE
+.TP
+\fB\-\-no\-config\fR
+Ignore the configuration file. XC_* variables still apply
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+<\fIARCHIVE\fR>
+Seekable tar.zst archive to update
+.TP
+<\fIPATHS\fR>
+Files or directories to append
+.SH "SEE ALSO"
+.BR xc (1)

@@ -435,13 +435,15 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 continue;
             }
             if name == "progress" {
-                if let Some(value) = &inline {
-                    if value.as_bytes() != b"json" {
-                        return Err("--progress accepts only =json".into());
-                    }
+                // rsync's flag, or the suite's --progress=WHEN (plan.md §5.2): auto leaves the
+                // default, always is the flag, never turns it off, json writes the events.
+                match inline.as_ref().map(|value| value.as_bytes()) {
+                    None | Some(b"always") => cli.set_progress(true, crate::progress::Mode::Display),
+                    Some(b"json") => cli.set_progress(true, crate::progress::Mode::Json),
+                    Some(b"never") => cli.set_progress(false, crate::progress::Mode::Display),
+                    Some(b"auto") => {}
+                    Some(_) => return Err("--progress accepts auto, always, never or json".into()),
                 }
-                let mode = if inline.is_some() { crate::progress::Mode::Json } else { crate::progress::Mode::Display };
-                cli.set_progress(true, mode);
                 continue;
             }
             if name == "info" {

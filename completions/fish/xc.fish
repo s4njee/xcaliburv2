@@ -1,0 +1,653 @@
+# Print an optspec for argparse to handle cmd's options that are independent of any subcommand.
+function __fish_xc_global_optspecs
+    string join \n q/quiet v/verbose strict warnings-file= color= no-config progress= h/help V/version
+end
+
+function __fish_xc_needs_command
+    # Figure out if the current invocation already has a command.
+    set -l cmd (commandline -opc)
+    set -e cmd[1]
+    argparse -s (__fish_xc_global_optspecs) -- $cmd 2>/dev/null
+    or return
+    if set -q argv[1]
+        # Also print the command, so this can be used to figure out what it is.
+        echo $argv[1]
+        return 1
+    end
+    return 0
+end
+
+function __fish_xc_using_subcommand
+    set -l cmd (__fish_xc_needs_command)
+    test -z "$cmd"
+    and return 1
+    contains -- $cmd[1] $argv
+end
+
+complete -c xc -n "__fish_xc_needs_command" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_needs_command" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_needs_command" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
+always\t'Also log progress when stderr is redirected'
+plain\t'Print periodic, screen-reader-friendly sentences without redraws'
+never\t'Do not show progress'
+json\t'Write the suite\'s NDJSON events to stderr instead (docs/events.md)'"
+complete -c xc -n "__fish_xc_needs_command" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_needs_command" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_needs_command" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_needs_command" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_needs_command" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xc -n "__fish_xc_needs_command" -s V -l version -d 'Print version'
+complete -c xc -n "__fish_xc_needs_command" -f -a "create" -d 'Create an archive from one or more files or directories'
+complete -c xc -n "__fish_xc_needs_command" -f -a "c" -d 'Create an archive from one or more files or directories'
+complete -c xc -n "__fish_xc_needs_command" -f -a "verify" -d 'Check an archive against its SHA-256 sidecar'
+complete -c xc -n "__fish_xc_needs_command" -f -a "convert" -d 'Convert an archive to another writable format'
+complete -c xc -n "__fish_xc_needs_command" -f -a "recompress" -d 'Compress an archive again, keeping the original'
+complete -c xc -n "__fish_xc_needs_command" -f -a "append" -d 'Append members to an xc seekable tar.zst archive'
+complete -c xc -n "__fish_xc_needs_command" -f -a "add" -d 'Add or replace members in an existing archive'
+complete -c xc -n "__fish_xc_needs_command" -f -a "rm" -d 'Remove selected members from an existing archive'
+complete -c xc -n "__fish_xc_needs_command" -f -a "mv" -d 'Rename an archive member or directory'
+complete -c xc -n "__fish_xc_needs_command" -f -a "grep" -d 'Search the contents of archived files'
+complete -c xc -n "__fish_xc_needs_command" -f -a "list" -d 'List entries in an archive, detecting the format from its contents'
+complete -c xc -n "__fish_xc_needs_command" -f -a "l" -d 'List entries in an archive, detecting the format from its contents'
+complete -c xc -n "__fish_xc_needs_command" -f -a "ls" -d 'List entries in an archive, detecting the format from its contents'
+complete -c xc -n "__fish_xc_needs_command" -f -a "info" -d 'Show an archive\'s format, entry counts, sizes, and metadata'
+complete -c xc -n "__fish_xc_needs_command" -f -a "i" -d 'Show an archive\'s format, entry counts, sizes, and metadata'
+complete -c xc -n "__fish_xc_needs_command" -f -a "cat" -d 'Write one or more archive members to stdout'
+complete -c xc -n "__fish_xc_needs_command" -f -a "view" -d 'Read an archive member as text in a terminal pager'
+complete -c xc -n "__fish_xc_needs_command" -f -a "browse" -d 'Browse, preview and mark archive members in a terminal'
+complete -c xc -n "__fish_xc_needs_command" -f -a "extract" -d 'Extract an archive or unpack one compressed file'
+complete -c xc -n "__fish_xc_needs_command" -f -a "x" -d 'Extract an archive or unpack one compressed file'
+complete -c xc -n "__fish_xc_needs_command" -f -a "compress" -d 'Compress files without wrapping them in a tar archive'
+complete -c xc -n "__fish_xc_needs_command" -f -a "decompress" -d 'Decompress files, detecting each codec from the input bytes'
+complete -c xc -n "__fish_xc_needs_command" -f -a "test" -d 'Read every archive member and check its integrity without extracting it'
+complete -c xc -n "__fish_xc_needs_command" -f -a "t" -d 'Read every archive member and check its integrity without extracting it'
+complete -c xc -n "__fish_xc_needs_command" -f -a "worker" -d 'Run one job for a GUI using the JSON worker protocol'
+complete -c xc -n "__fish_xc_needs_command" -f -a "config" -d 'Show the settings in effect and where each one comes from'
+complete -c xc -n "__fish_xc_needs_command" -f -a "help" -d 'Show help for a command or a topic such as formats, levels, or presets'
+complete -c xc -n "__fish_xc_using_subcommand create" -s f -l format -d 'Choose a format instead of inferring it from the archive suffix' -r -f -a "tar\t''
+tar.gz\t''
+tar.bz2\t''
+tar.bz3\t'Experimental bzip3-compressed tar (requires the experimental-bzip3 feature)'
+tar.xz\t''
+tar.zst\t''
+zip\t''
+7z\t''
+rar\t''"
+complete -c xc -n "__fish_xc_using_subcommand create" -l level -d 'Override the format\'s default compression level. See xc help levels' -r
+complete -c xc -n "__fish_xc_using_subcommand create" -l for -d 'Use desktop-compatible ZIP names and metadata' -r -f -a "windows\t''
+mac\t''
+portable\t''"
+complete -c xc -n "__fish_xc_using_subcommand create" -l prefix -d 'Prepend this relative path to member names' -r -F
+complete -c xc -n "__fish_xc_using_subcommand create" -l split-size -d 'Write independent tar shards of at most this size (for example 1G)' -r
+complete -c xc -n "__fish_xc_using_subcommand create" -l encrypt -d 'Encrypt a ZIP with AES or the legacy ZipCrypto method' -r -f -a "aes\t''
+zipcrypto\t''"
+complete -c xc -n "__fish_xc_using_subcommand create" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
+complete -c xc -n "__fish_xc_using_subcommand create" -l password-fd -d 'Read the password from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand create" -s T -l threads -d 'Use at most N compression threads (default: one per processor)' -r
+complete -c xc -n "__fish_xc_using_subcommand create" -l memory-limit -d 'Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)' -r
+complete -c xc -n "__fish_xc_using_subcommand create" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
+always\t'Also log progress when stderr is redirected'
+plain\t'Print periodic, screen-reader-friendly sentences without redraws'
+never\t'Do not show progress'
+json\t'Write the suite\'s NDJSON events to stderr instead (docs/events.md)'"
+complete -c xc -n "__fish_xc_using_subcommand create" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand create" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand create" -l overwrite -d 'Replace an existing archive after creation succeeds'
+complete -c xc -n "__fish_xc_using_subcommand create" -l verify -d 'Read back and verify every member before publishing the new archive'
+complete -c xc -n "__fish_xc_using_subcommand create" -l no-verify -d 'Don\'t verify, even when create.verify is set'
+complete -c xc -n "__fish_xc_using_subcommand create" -l checksum -d 'Write a SHA-256 checksum to ARCHIVE.sha256'
+complete -c xc -n "__fish_xc_using_subcommand create" -l keep-mac-metadata -d 'Include .DS_Store when creating a ZIP'
+complete -c xc -n "__fish_xc_using_subcommand create" -l print-size-hint -d 'Print the exact encoded byte count for the receiver of a pipe'
+complete -c xc -n "__fish_xc_using_subcommand create" -l reproducible -d 'Sort entries and normalize release metadata using SOURCE_DATE_EPOCH'
+complete -c xc -n "__fish_xc_using_subcommand create" -l git -d 'Archive tracked working-tree files, ignoring untracked files'
+complete -c xc -n "__fish_xc_using_subcommand create" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand create" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand create" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand create" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand create" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xc -n "__fish_xc_using_subcommand c" -s f -l format -d 'Choose a format instead of inferring it from the archive suffix' -r -f -a "tar\t''
+tar.gz\t''
+tar.bz2\t''
+tar.bz3\t'Experimental bzip3-compressed tar (requires the experimental-bzip3 feature)'
+tar.xz\t''
+tar.zst\t''
+zip\t''
+7z\t''
+rar\t''"
+complete -c xc -n "__fish_xc_using_subcommand c" -l level -d 'Override the format\'s default compression level. See xc help levels' -r
+complete -c xc -n "__fish_xc_using_subcommand c" -l for -d 'Use desktop-compatible ZIP names and metadata' -r -f -a "windows\t''
+mac\t''
+portable\t''"
+complete -c xc -n "__fish_xc_using_subcommand c" -l prefix -d 'Prepend this relative path to member names' -r -F
+complete -c xc -n "__fish_xc_using_subcommand c" -l split-size -d 'Write independent tar shards of at most this size (for example 1G)' -r
+complete -c xc -n "__fish_xc_using_subcommand c" -l encrypt -d 'Encrypt a ZIP with AES or the legacy ZipCrypto method' -r -f -a "aes\t''
+zipcrypto\t''"
+complete -c xc -n "__fish_xc_using_subcommand c" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
+complete -c xc -n "__fish_xc_using_subcommand c" -l password-fd -d 'Read the password from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand c" -s T -l threads -d 'Use at most N compression threads (default: one per processor)' -r
+complete -c xc -n "__fish_xc_using_subcommand c" -l memory-limit -d 'Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)' -r
+complete -c xc -n "__fish_xc_using_subcommand c" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
+always\t'Also log progress when stderr is redirected'
+plain\t'Print periodic, screen-reader-friendly sentences without redraws'
+never\t'Do not show progress'
+json\t'Write the suite\'s NDJSON events to stderr instead (docs/events.md)'"
+complete -c xc -n "__fish_xc_using_subcommand c" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand c" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand c" -l overwrite -d 'Replace an existing archive after creation succeeds'
+complete -c xc -n "__fish_xc_using_subcommand c" -l verify -d 'Read back and verify every member before publishing the new archive'
+complete -c xc -n "__fish_xc_using_subcommand c" -l no-verify -d 'Don\'t verify, even when create.verify is set'
+complete -c xc -n "__fish_xc_using_subcommand c" -l checksum -d 'Write a SHA-256 checksum to ARCHIVE.sha256'
+complete -c xc -n "__fish_xc_using_subcommand c" -l keep-mac-metadata -d 'Include .DS_Store when creating a ZIP'
+complete -c xc -n "__fish_xc_using_subcommand c" -l print-size-hint -d 'Print the exact encoded byte count for the receiver of a pipe'
+complete -c xc -n "__fish_xc_using_subcommand c" -l reproducible -d 'Sort entries and normalize release metadata using SOURCE_DATE_EPOCH'
+complete -c xc -n "__fish_xc_using_subcommand c" -l git -d 'Archive tracked working-tree files, ignoring untracked files'
+complete -c xc -n "__fish_xc_using_subcommand c" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand c" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand c" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand c" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand c" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xc -n "__fish_xc_using_subcommand verify" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
+always\t'Also log progress when stderr is redirected'
+plain\t'Print periodic, screen-reader-friendly sentences without redraws'
+never\t'Do not show progress'
+json\t'Write the suite\'s NDJSON events to stderr instead (docs/events.md)'"
+complete -c xc -n "__fish_xc_using_subcommand verify" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand verify" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand verify" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand verify" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand verify" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand verify" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand verify" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xc -n "__fish_xc_using_subcommand convert" -s f -l format -d 'Choose a format instead of inferring it from the output suffix' -r -f -a "tar\t''
+tar.gz\t''
+tar.bz2\t''
+tar.bz3\t'Experimental bzip3-compressed tar (requires the experimental-bzip3 feature)'
+tar.xz\t''
+tar.zst\t''
+zip\t''
+7z\t''
+rar\t''"
+complete -c xc -n "__fish_xc_using_subcommand convert" -l level -d 'Override the output codec\'s default level' -r
+complete -c xc -n "__fish_xc_using_subcommand convert" -s T -l threads -d 'Use at most N compression threads (default: one per processor)' -r
+complete -c xc -n "__fish_xc_using_subcommand convert" -l memory-limit -d 'Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)' -r
+complete -c xc -n "__fish_xc_using_subcommand convert" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
+always\t'Also log progress when stderr is redirected'
+plain\t'Print periodic, screen-reader-friendly sentences without redraws'
+never\t'Do not show progress'
+json\t'Write the suite\'s NDJSON events to stderr instead (docs/events.md)'"
+complete -c xc -n "__fish_xc_using_subcommand convert" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand convert" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand convert" -l overwrite -d 'Replace an existing output after verification'
+complete -c xc -n "__fish_xc_using_subcommand convert" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand convert" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand convert" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand convert" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand convert" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xc -n "__fish_xc_using_subcommand recompress" -s o -l output -d 'Name the new archive explicitly' -r -F
+complete -c xc -n "__fish_xc_using_subcommand recompress" -s f -l format -d 'Choose another archive format or keep the original format' -r -f -a "tar\t''
+tar.gz\t''
+tar.bz2\t''
+tar.bz3\t'Experimental bzip3-compressed tar (requires the experimental-bzip3 feature)'
+tar.xz\t''
+tar.zst\t''
+zip\t''
+7z\t''
+rar\t''"
+complete -c xc -n "__fish_xc_using_subcommand recompress" -l level -d 'Override the output codec\'s default level' -r
+complete -c xc -n "__fish_xc_using_subcommand recompress" -s T -l threads -d 'Use at most N compression threads (default: one per processor)' -r
+complete -c xc -n "__fish_xc_using_subcommand recompress" -l memory-limit -d 'Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)' -r
+complete -c xc -n "__fish_xc_using_subcommand recompress" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
+always\t'Also log progress when stderr is redirected'
+plain\t'Print periodic, screen-reader-friendly sentences without redraws'
+never\t'Do not show progress'
+json\t'Write the suite\'s NDJSON events to stderr instead (docs/events.md)'"
+complete -c xc -n "__fish_xc_using_subcommand recompress" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand recompress" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand recompress" -l overwrite -d 'Replace an existing output after verification'
+complete -c xc -n "__fish_xc_using_subcommand recompress" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand recompress" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand recompress" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand recompress" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand recompress" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xc -n "__fish_xc_using_subcommand append" -l level -d 'Zstandard level for the new frames' -r
+complete -c xc -n "__fish_xc_using_subcommand append" -s T -l threads -d 'Use at most N compression threads (default: one per processor)' -r
+complete -c xc -n "__fish_xc_using_subcommand append" -l memory-limit -d 'Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)' -r
+complete -c xc -n "__fish_xc_using_subcommand append" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
+always\t'Also log progress when stderr is redirected'
+plain\t'Print periodic, screen-reader-friendly sentences without redraws'
+never\t'Do not show progress'
+json\t'Write the suite\'s NDJSON events to stderr instead (docs/events.md)'"
+complete -c xc -n "__fish_xc_using_subcommand append" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand append" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand append" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand append" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand append" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand append" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand append" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xc -n "__fish_xc_using_subcommand add" -l exclude -d 'Exclude members matching this glob (repeatable)' -r
+complete -c xc -n "__fish_xc_using_subcommand add" -l exclude-from -d 'Read excludes from a newline-delimited file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand add" -s T -l threads -d 'Use at most N compression threads (default: one per processor)' -r
+complete -c xc -n "__fish_xc_using_subcommand add" -l memory-limit -d 'Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)' -r
+complete -c xc -n "__fish_xc_using_subcommand add" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
+always\t'Also log progress when stderr is redirected'
+plain\t'Print periodic, screen-reader-friendly sentences without redraws'
+never\t'Do not show progress'
+json\t'Write the suite\'s NDJSON events to stderr instead (docs/events.md)'"
+complete -c xc -n "__fish_xc_using_subcommand add" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand add" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand add" -l dry-run -d 'Show what would change without writing an archive'
+complete -c xc -n "__fish_xc_using_subcommand add" -s i -l ignore-case -d 'Ignore case when matching member names'
+complete -c xc -n "__fish_xc_using_subcommand add" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand add" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand add" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand add" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand add" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xc -n "__fish_xc_using_subcommand rm" -l exclude -d 'Exclude members matching this glob (repeatable)' -r
+complete -c xc -n "__fish_xc_using_subcommand rm" -l exclude-from -d 'Read excludes from a newline-delimited file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand rm" -s T -l threads -d 'Use at most N compression threads (default: one per processor)' -r
+complete -c xc -n "__fish_xc_using_subcommand rm" -l memory-limit -d 'Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)' -r
+complete -c xc -n "__fish_xc_using_subcommand rm" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
+always\t'Also log progress when stderr is redirected'
+plain\t'Print periodic, screen-reader-friendly sentences without redraws'
+never\t'Do not show progress'
+json\t'Write the suite\'s NDJSON events to stderr instead (docs/events.md)'"
+complete -c xc -n "__fish_xc_using_subcommand rm" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand rm" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand rm" -l dry-run -d 'Show what would change without writing an archive'
+complete -c xc -n "__fish_xc_using_subcommand rm" -s i -l ignore-case -d 'Ignore case when matching member names'
+complete -c xc -n "__fish_xc_using_subcommand rm" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand rm" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand rm" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand rm" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand rm" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xc -n "__fish_xc_using_subcommand mv" -l exclude -d 'Exclude members matching this glob (repeatable)' -r
+complete -c xc -n "__fish_xc_using_subcommand mv" -l exclude-from -d 'Read excludes from a newline-delimited file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand mv" -s T -l threads -d 'Use at most N compression threads (default: one per processor)' -r
+complete -c xc -n "__fish_xc_using_subcommand mv" -l memory-limit -d 'Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)' -r
+complete -c xc -n "__fish_xc_using_subcommand mv" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
+always\t'Also log progress when stderr is redirected'
+plain\t'Print periodic, screen-reader-friendly sentences without redraws'
+never\t'Do not show progress'
+json\t'Write the suite\'s NDJSON events to stderr instead (docs/events.md)'"
+complete -c xc -n "__fish_xc_using_subcommand mv" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand mv" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand mv" -l dry-run -d 'Show what would change without writing an archive'
+complete -c xc -n "__fish_xc_using_subcommand mv" -s i -l ignore-case -d 'Ignore case when matching member names'
+complete -c xc -n "__fish_xc_using_subcommand mv" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand mv" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand mv" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand mv" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand mv" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xc -n "__fish_xc_using_subcommand grep" -l member -d 'Search only members matching this glob (repeatable)' -r
+complete -c xc -n "__fish_xc_using_subcommand grep" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
+always\t'Also log progress when stderr is redirected'
+plain\t'Print periodic, screen-reader-friendly sentences without redraws'
+never\t'Do not show progress'
+json\t'Write the suite\'s NDJSON events to stderr instead (docs/events.md)'"
+complete -c xc -n "__fish_xc_using_subcommand grep" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand grep" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand grep" -s i -l ignore-case -d 'Match without regard to case'
+complete -c xc -n "__fish_xc_using_subcommand grep" -s l -l files-with-matches -d 'Print only matching member names'
+complete -c xc -n "__fish_xc_using_subcommand grep" -s c -l count -d 'Count matching lines for each member'
+complete -c xc -n "__fish_xc_using_subcommand grep" -s n -l line-number -d 'Include line numbers'
+complete -c xc -n "__fish_xc_using_subcommand grep" -s a -l text -d 'Search binary members too'
+complete -c xc -n "__fish_xc_using_subcommand grep" -l nested -d 'Look inside nested archives with recognized archive suffixes'
+complete -c xc -n "__fish_xc_using_subcommand grep" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand grep" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand grep" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand grep" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand grep" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xc -n "__fish_xc_using_subcommand list" -l sort -d 'Sort by name, size, or modification date' -r -f -a "name\t''
+size\t''
+date\t''"
+complete -c xc -n "__fish_xc_using_subcommand list" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
+always\t'Also log progress when stderr is redirected'
+plain\t'Print periodic, screen-reader-friendly sentences without redraws'
+never\t'Do not show progress'
+json\t'Write the suite\'s NDJSON events to stderr instead (docs/events.md)'"
+complete -c xc -n "__fish_xc_using_subcommand list" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand list" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand list" -l json -d 'Write a JSON array containing one index per archive'
+complete -c xc -n "__fish_xc_using_subcommand list" -s l -l long -d 'Show permissions, ownership, sizes, and dates'
+complete -c xc -n "__fish_xc_using_subcommand list" -s h -l human-readable -d 'Show sizes in binary units (the terminal default)'
+complete -c xc -n "__fish_xc_using_subcommand list" -l bytes -d 'Show exact byte counts even on a terminal'
+complete -c xc -n "__fish_xc_using_subcommand list" -l tree -d 'Show the archive as an indented directory tree'
+complete -c xc -n "__fish_xc_using_subcommand list" -s r -l reverse -d 'Reverse the listing order'
+complete -c xc -n "__fish_xc_using_subcommand list" -l no-pager -d 'Do not page long terminal output'
+complete -c xc -n "__fish_xc_using_subcommand list" -l help -d 'Print help'
+complete -c xc -n "__fish_xc_using_subcommand list" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand list" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand list" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand list" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand l" -l sort -d 'Sort by name, size, or modification date' -r -f -a "name\t''
+size\t''
+date\t''"
+complete -c xc -n "__fish_xc_using_subcommand l" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
+always\t'Also log progress when stderr is redirected'
+plain\t'Print periodic, screen-reader-friendly sentences without redraws'
+never\t'Do not show progress'
+json\t'Write the suite\'s NDJSON events to stderr instead (docs/events.md)'"
+complete -c xc -n "__fish_xc_using_subcommand l" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand l" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand l" -l json -d 'Write a JSON array containing one index per archive'
+complete -c xc -n "__fish_xc_using_subcommand l" -s l -l long -d 'Show permissions, ownership, sizes, and dates'
+complete -c xc -n "__fish_xc_using_subcommand l" -s h -l human-readable -d 'Show sizes in binary units (the terminal default)'
+complete -c xc -n "__fish_xc_using_subcommand l" -l bytes -d 'Show exact byte counts even on a terminal'
+complete -c xc -n "__fish_xc_using_subcommand l" -l tree -d 'Show the archive as an indented directory tree'
+complete -c xc -n "__fish_xc_using_subcommand l" -s r -l reverse -d 'Reverse the listing order'
+complete -c xc -n "__fish_xc_using_subcommand l" -l no-pager -d 'Do not page long terminal output'
+complete -c xc -n "__fish_xc_using_subcommand l" -l help -d 'Print help'
+complete -c xc -n "__fish_xc_using_subcommand l" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand l" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand l" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand l" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand ls" -l sort -d 'Sort by name, size, or modification date' -r -f -a "name\t''
+size\t''
+date\t''"
+complete -c xc -n "__fish_xc_using_subcommand ls" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
+always\t'Also log progress when stderr is redirected'
+plain\t'Print periodic, screen-reader-friendly sentences without redraws'
+never\t'Do not show progress'
+json\t'Write the suite\'s NDJSON events to stderr instead (docs/events.md)'"
+complete -c xc -n "__fish_xc_using_subcommand ls" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand ls" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand ls" -l json -d 'Write a JSON array containing one index per archive'
+complete -c xc -n "__fish_xc_using_subcommand ls" -s l -l long -d 'Show permissions, ownership, sizes, and dates'
+complete -c xc -n "__fish_xc_using_subcommand ls" -s h -l human-readable -d 'Show sizes in binary units (the terminal default)'
+complete -c xc -n "__fish_xc_using_subcommand ls" -l bytes -d 'Show exact byte counts even on a terminal'
+complete -c xc -n "__fish_xc_using_subcommand ls" -l tree -d 'Show the archive as an indented directory tree'
+complete -c xc -n "__fish_xc_using_subcommand ls" -s r -l reverse -d 'Reverse the listing order'
+complete -c xc -n "__fish_xc_using_subcommand ls" -l no-pager -d 'Do not page long terminal output'
+complete -c xc -n "__fish_xc_using_subcommand ls" -l help -d 'Print help'
+complete -c xc -n "__fish_xc_using_subcommand ls" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand ls" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand ls" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand ls" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand info" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
+always\t'Also log progress when stderr is redirected'
+plain\t'Print periodic, screen-reader-friendly sentences without redraws'
+never\t'Do not show progress'
+json\t'Write the suite\'s NDJSON events to stderr instead (docs/events.md)'"
+complete -c xc -n "__fish_xc_using_subcommand info" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand info" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand info" -l json -d 'Print archive details as JSON instead of a human-readable report'
+complete -c xc -n "__fish_xc_using_subcommand info" -l no-pager -d 'Do not page long terminal output'
+complete -c xc -n "__fish_xc_using_subcommand info" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand info" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand info" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand info" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand info" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xc -n "__fish_xc_using_subcommand i" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
+always\t'Also log progress when stderr is redirected'
+plain\t'Print periodic, screen-reader-friendly sentences without redraws'
+never\t'Do not show progress'
+json\t'Write the suite\'s NDJSON events to stderr instead (docs/events.md)'"
+complete -c xc -n "__fish_xc_using_subcommand i" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand i" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand i" -l json -d 'Print archive details as JSON instead of a human-readable report'
+complete -c xc -n "__fish_xc_using_subcommand i" -l no-pager -d 'Do not page long terminal output'
+complete -c xc -n "__fish_xc_using_subcommand i" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand i" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand i" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand i" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand i" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xc -n "__fish_xc_using_subcommand cat" -l tail -d 'Write the last N bytes of each member' -r
+complete -c xc -n "__fish_xc_using_subcommand cat" -l range -d 'Write an inclusive zero-based byte range A-B for each member' -r
+complete -c xc -n "__fish_xc_using_subcommand cat" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
+complete -c xc -n "__fish_xc_using_subcommand cat" -l password-fd -d 'Read the password from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand cat" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
+always\t'Also log progress when stderr is redirected'
+plain\t'Print periodic, screen-reader-friendly sentences without redraws'
+never\t'Do not show progress'
+json\t'Write the suite\'s NDJSON events to stderr instead (docs/events.md)'"
+complete -c xc -n "__fish_xc_using_subcommand cat" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand cat" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand cat" -l pager -d 'Page text when stdout is a terminal'
+complete -c xc -n "__fish_xc_using_subcommand cat" -l force -d 'Allow binary data on the terminal when using --pager'
+complete -c xc -n "__fish_xc_using_subcommand cat" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand cat" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand cat" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand cat" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand cat" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xc -n "__fish_xc_using_subcommand view" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
+complete -c xc -n "__fish_xc_using_subcommand view" -l password-fd -d 'Read the password from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand view" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
+always\t'Also log progress when stderr is redirected'
+plain\t'Print periodic, screen-reader-friendly sentences without redraws'
+never\t'Do not show progress'
+json\t'Write the suite\'s NDJSON events to stderr instead (docs/events.md)'"
+complete -c xc -n "__fish_xc_using_subcommand view" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand view" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand view" -l force -d 'Allow binary data on the terminal'
+complete -c xc -n "__fish_xc_using_subcommand view" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand view" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand view" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand view" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand view" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xc -n "__fish_xc_using_subcommand browse" -s C -l directory -d 'Extract marked members into this directory (default: current directory)' -r -F
+complete -c xc -n "__fish_xc_using_subcommand browse" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
+always\t'Also log progress when stderr is redirected'
+plain\t'Print periodic, screen-reader-friendly sentences without redraws'
+never\t'Do not show progress'
+json\t'Write the suite\'s NDJSON events to stderr instead (docs/events.md)'"
+complete -c xc -n "__fish_xc_using_subcommand browse" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand browse" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand browse" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand browse" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand browse" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand browse" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand browse" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xc -n "__fish_xc_using_subcommand extract" -s C -l directory -d 'Use this destination instead of choosing one automatically' -r -F
+complete -c xc -n "__fish_xc_using_subcommand extract" -l on-conflict -d 'Choose the conflict policy by name, overriding extract.on-conflict' -r -f -a "ask\t'Ask on a terminal; otherwise stop at the first conflict'
+overwrite\t''
+skip\t''
+keep-newer\t''
+rename\t''
+backup\t''"
+complete -c xc -n "__fish_xc_using_subcommand extract" -l size-hint -d 'Expected number of archive bytes when reading a pipe' -r
+complete -c xc -n "__fish_xc_using_subcommand extract" -l strip-components -d 'Drop this many leading path components from each member name' -r
+complete -c xc -n "__fish_xc_using_subcommand extract" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
+complete -c xc -n "__fish_xc_using_subcommand extract" -l password-fd -d 'Read the password from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand extract" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
+always\t'Also log progress when stderr is redirected'
+plain\t'Print periodic, screen-reader-friendly sentences without redraws'
+never\t'Do not show progress'
+json\t'Write the suite\'s NDJSON events to stderr instead (docs/events.md)'"
+complete -c xc -n "__fish_xc_using_subcommand extract" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand extract" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand extract" -l here -d 'Extract into the current directory, the same as -C '
+complete -c xc -n "__fish_xc_using_subcommand extract" -l overwrite -d 'Replace existing files when they conflict with archive members'
+complete -c xc -n "__fish_xc_using_subcommand extract" -l skip-existing -d 'Keep existing files and continue extracting other members'
+complete -c xc -n "__fish_xc_using_subcommand extract" -l keep-newer -d 'Replace an existing entry only if the archive\'s copy is newer'
+complete -c xc -n "__fish_xc_using_subcommand extract" -l rename -d 'Keep both versions, naming the incoming file like a (2).txt'
+complete -c xc -n "__fish_xc_using_subcommand extract" -l backup -d 'Replace existing files after saving them under a name like a.txt~'
+complete -c xc -n "__fish_xc_using_subcommand extract" -l skip-identical -d 'Leave byte-for-byte identical files untouched, regardless of policy'
+complete -c xc -n "__fish_xc_using_subcommand extract" -l keep-mac-metadata -d 'Keep AppleDouble and Finder metadata when unpacking ZIPs'
+complete -c xc -n "__fish_xc_using_subcommand extract" -l no-input -d 'Never prompt for a conflict, even on a terminal'
+complete -c xc -n "__fish_xc_using_subcommand extract" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand extract" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand extract" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand extract" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand extract" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xc -n "__fish_xc_using_subcommand x" -s C -l directory -d 'Use this destination instead of choosing one automatically' -r -F
+complete -c xc -n "__fish_xc_using_subcommand x" -l on-conflict -d 'Choose the conflict policy by name, overriding extract.on-conflict' -r -f -a "ask\t'Ask on a terminal; otherwise stop at the first conflict'
+overwrite\t''
+skip\t''
+keep-newer\t''
+rename\t''
+backup\t''"
+complete -c xc -n "__fish_xc_using_subcommand x" -l size-hint -d 'Expected number of archive bytes when reading a pipe' -r
+complete -c xc -n "__fish_xc_using_subcommand x" -l strip-components -d 'Drop this many leading path components from each member name' -r
+complete -c xc -n "__fish_xc_using_subcommand x" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
+complete -c xc -n "__fish_xc_using_subcommand x" -l password-fd -d 'Read the password from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand x" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
+always\t'Also log progress when stderr is redirected'
+plain\t'Print periodic, screen-reader-friendly sentences without redraws'
+never\t'Do not show progress'
+json\t'Write the suite\'s NDJSON events to stderr instead (docs/events.md)'"
+complete -c xc -n "__fish_xc_using_subcommand x" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand x" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand x" -l here -d 'Extract into the current directory, the same as -C '
+complete -c xc -n "__fish_xc_using_subcommand x" -l overwrite -d 'Replace existing files when they conflict with archive members'
+complete -c xc -n "__fish_xc_using_subcommand x" -l skip-existing -d 'Keep existing files and continue extracting other members'
+complete -c xc -n "__fish_xc_using_subcommand x" -l keep-newer -d 'Replace an existing entry only if the archive\'s copy is newer'
+complete -c xc -n "__fish_xc_using_subcommand x" -l rename -d 'Keep both versions, naming the incoming file like a (2).txt'
+complete -c xc -n "__fish_xc_using_subcommand x" -l backup -d 'Replace existing files after saving them under a name like a.txt~'
+complete -c xc -n "__fish_xc_using_subcommand x" -l skip-identical -d 'Leave byte-for-byte identical files untouched, regardless of policy'
+complete -c xc -n "__fish_xc_using_subcommand x" -l keep-mac-metadata -d 'Keep AppleDouble and Finder metadata when unpacking ZIPs'
+complete -c xc -n "__fish_xc_using_subcommand x" -l no-input -d 'Never prompt for a conflict, even on a terminal'
+complete -c xc -n "__fish_xc_using_subcommand x" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand x" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand x" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand x" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand x" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xc -n "__fish_xc_using_subcommand compress" -s o -l output -d 'Write a single input to this path instead of deriving its name' -r -F
+complete -c xc -n "__fish_xc_using_subcommand compress" -s f -l format -d 'Choose a codec instead of using the output suffix or the zstd default' -r -f -a "gz\t''
+bz2\t''
+bz3\t'Experimental bzip3 stream (requires the experimental-bzip3 feature)'
+xz\t''
+zst\t''"
+complete -c xc -n "__fish_xc_using_subcommand compress" -l level -d 'Override the codec\'s default compression level. See xc help levels' -r
+complete -c xc -n "__fish_xc_using_subcommand compress" -s T -l threads -d 'Use at most N compression threads (default: one per processor)' -r
+complete -c xc -n "__fish_xc_using_subcommand compress" -l memory-limit -d 'Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)' -r
+complete -c xc -n "__fish_xc_using_subcommand compress" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
+always\t'Also log progress when stderr is redirected'
+plain\t'Print periodic, screen-reader-friendly sentences without redraws'
+never\t'Do not show progress'
+json\t'Write the suite\'s NDJSON events to stderr instead (docs/events.md)'"
+complete -c xc -n "__fish_xc_using_subcommand compress" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand compress" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand compress" -s c -l stdout -d 'Write to stdout. With several inputs, concatenate the streams in order'
+complete -c xc -n "__fish_xc_using_subcommand compress" -s k -l keep -d 'Keep the input files (the default)'
+complete -c xc -n "__fish_xc_using_subcommand compress" -l rm -d 'Remove each input after verifying its named output'
+complete -c xc -n "__fish_xc_using_subcommand compress" -l overwrite -d 'Replace an existing output after processing succeeds'
+complete -c xc -n "__fish_xc_using_subcommand compress" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand compress" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand compress" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand compress" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand compress" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xc -n "__fish_xc_using_subcommand decompress" -s o -l output -d 'Write a single input to this path instead of deriving its name' -r -F
+complete -c xc -n "__fish_xc_using_subcommand decompress" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
+always\t'Also log progress when stderr is redirected'
+plain\t'Print periodic, screen-reader-friendly sentences without redraws'
+never\t'Do not show progress'
+json\t'Write the suite\'s NDJSON events to stderr instead (docs/events.md)'"
+complete -c xc -n "__fish_xc_using_subcommand decompress" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand decompress" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand decompress" -s c -l stdout -d 'Write to stdout. With several inputs, concatenate the streams in order'
+complete -c xc -n "__fish_xc_using_subcommand decompress" -s k -l keep -d 'Keep the input files (the default)'
+complete -c xc -n "__fish_xc_using_subcommand decompress" -l rm -d 'Remove each input after verifying its named output'
+complete -c xc -n "__fish_xc_using_subcommand decompress" -l overwrite -d 'Replace an existing output after processing succeeds'
+complete -c xc -n "__fish_xc_using_subcommand decompress" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand decompress" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand decompress" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand decompress" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand decompress" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xc -n "__fish_xc_using_subcommand test" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
+complete -c xc -n "__fish_xc_using_subcommand test" -l password-fd -d 'Read the password from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand test" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
+always\t'Also log progress when stderr is redirected'
+plain\t'Print periodic, screen-reader-friendly sentences without redraws'
+never\t'Do not show progress'
+json\t'Write the suite\'s NDJSON events to stderr instead (docs/events.md)'"
+complete -c xc -n "__fish_xc_using_subcommand test" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand test" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand test" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand test" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand test" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand test" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand test" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xc -n "__fish_xc_using_subcommand t" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
+complete -c xc -n "__fish_xc_using_subcommand t" -l password-fd -d 'Read the password from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand t" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
+always\t'Also log progress when stderr is redirected'
+plain\t'Print periodic, screen-reader-friendly sentences without redraws'
+never\t'Do not show progress'
+json\t'Write the suite\'s NDJSON events to stderr instead (docs/events.md)'"
+complete -c xc -n "__fish_xc_using_subcommand t" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand t" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand t" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand t" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand t" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand t" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand t" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xc -n "__fish_xc_using_subcommand worker" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand worker" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand worker" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand worker" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand worker" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand worker" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand worker" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xc -n "__fish_xc_using_subcommand config" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand config" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand config" -l json -d 'Print the settings as JSON'
+complete -c xc -n "__fish_xc_using_subcommand config" -l path -d 'Print only the configuration file\'s path'
+complete -c xc -n "__fish_xc_using_subcommand config" -l example -d 'Print a configuration file with every setting explained'
+complete -c xc -n "__fish_xc_using_subcommand config" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand config" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand config" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand config" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand config" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xc -n "__fish_xc_using_subcommand help" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand help" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand help" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand help" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand help" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand help" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand help" -s h -l help -d 'Print help (see more with \'--help\')'

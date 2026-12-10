@@ -13094,6 +13094,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "x-docs"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "clap_complete",
+ "clap_mangen",
+]
+
+[[package]]
 name = "x-hosts"
 version = "0.1.0"
 dependencies = [
@@ -13224,6 +13233,7 @@ dependencies = [
  "toml 1.2.3+spec-1.1.0",
  "ureq",
  "x-config",
+ "x-docs",
  "x-term",
  "xattr",
  "xc-core",
@@ -13284,6 +13294,8 @@ dependencies = [
  "shlex 2.0.1",
  "tar",
  "tempfile",
+ "x-docs",
+ "x-term",
  "xc-core",
  "xz2",
  "zstd 0.13.6",
@@ -13311,7 +13323,9 @@ dependencies = [
  "thiserror 2.0.21",
  "toml 1.2.3+spec-1.1.0",
  "x-config",
+ "x-docs",
  "x-hosts",
+ "x-term",
  "x-time",
  "xdis-jobs",
  "xdis-ledger",
@@ -13490,6 +13504,7 @@ version = "0.1.0"
 dependencies = [
  "ring",
  "ureq",
+ "x-docs",
  "x-term",
  "xs-wire",
 ]
@@ -13572,6 +13587,7 @@ dependencies = [
  "unicode-width",
  "vt100",
  "x-config",
+ "x-docs",
 ]
 
 [[package]]

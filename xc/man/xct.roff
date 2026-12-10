@@ -1,16 +1,3 @@
-.TH XCT 1 "" "xct" "User Commands"
-.SH NAME
-xct \- archive files with a GNU tar-compatible command-line preview
-.SH SYNOPSIS
-.SY xct
-.RI [ options ]
-.I operation
-.RI [ file \|...]
-.YS
-.SY xct
-.I old-style-letters
-.RI [ arguments \|...]
-.YS
 .SH DESCRIPTION
 .B xct
 reads and writes tar archives without running GNU tar.
@@ -67,7 +54,7 @@ Rewriting a tape file can discard subsequent tape files on the medium.
 .TP
 .B \-\-test-label
 Print or match the first volume label.
-.SH COMMON OPTIONS
+.SH "COMMON OPTIONS IN DETAIL"
 .TP
 .BR \-f ", " \-\-file =\fIARCHIVE\fP
 Name the archive.
@@ -286,6 +273,13 @@ Add a checkpoint action. An executable action sees the current volume in
 Report archive byte counts on completion or on the requested signal.
 Multi-volume input totals omit the first full record fetched as part of
 a volume switch, as in GNU tar 1.35.
+.TP
+.BI \-\-progress= WHEN
+xct's one option beyond GNU tar's.
+.B json
+writes the xcalibur suite's NDJSON events to stderr: start, progress from the
+record counter, each diagnostic as a warning, an error if the run fails, and
+done with the exit status. Other values change nothing: xct draws no live display.
 .SH ENVIRONMENT
 .TP
 .B TAR_OPTIONS

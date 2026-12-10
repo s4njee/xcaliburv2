@@ -1,0 +1,140 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XC-EXTRACT 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xc\-extract \- Extract an archive or unpack one compressed file
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxc extract\fR [\fB\-C\fR|\fB\-\-directory\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-here\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-overwrite\fR] [\fB\-\-strict\fR] [\fB\-\-skip\-existing\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-keep\-newer\fR] [\fB\-\-no\-config\fR] [\fB\-\-rename\fR] [\fB\-\-backup\fR] [\fB\-\-on\-conflict\fR] [\fB\-\-skip\-identical\fR] [\fB\-\-keep\-mac\-metadata\fR] [\fB\-\-size\-hint\fR] [\fB\-\-no\-input\fR] [\fB\-\-strip\-components\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Extract an archive or unpack one compressed file.
+.PP
+A lone top\-level folder is kept as is. Other archives get a new folder named after the archive. A raw compressed file unpacks next to itself.
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-C\fR, \fB\-\-directory\fR \fI<DIR>\fR
+Use this destination instead of choosing one automatically
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+Hide progress and routine messages. Errors and warning summaries still print
+.TP
+\fB\-\-here\fR
+Extract into the current directory, the same as \-C 
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Print processed entries to stderr. Repeat to explain decisions
+.TP
+\fB\-\-overwrite\fR
+Replace existing files when they conflict with archive members
+.TP
+\fB\-\-strict\fR
+Fail if the operation encounters any warnings
+.TP
+\fB\-\-skip\-existing\fR
+Keep existing files and continue extracting other members
+.TP
+\fB\-\-warnings\-file\fR \fI<FILE>\fR
+Write every warning to a new file
+.TP
+\fB\-\-color\fR \fI<WHEN>\fR
+Control terminal color (default: auto)
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+auto
+.IP \(bu 2
+always
+.IP \(bu 2
+never
+.RE
+.TP
+\fB\-\-keep\-newer\fR
+Replace an existing entry only if the archive\*(Aqs copy is newer
+.TP
+\fB\-\-no\-config\fR
+Ignore the configuration file. XC_* variables still apply
+.TP
+\fB\-\-rename\fR
+Keep both versions, naming the incoming file like a (2).txt
+.TP
+\fB\-\-backup\fR
+Replace existing files after saving them under a name like a.txt~
+.TP
+\fB\-\-on\-conflict\fR \fI<POLICY>\fR
+Choose the conflict policy by name, overriding extract.on\-conflict
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+ask: Ask on a terminal; otherwise stop at the first conflict
+.IP \(bu 2
+overwrite
+.IP \(bu 2
+skip
+.IP \(bu 2
+keep\-newer
+.IP \(bu 2
+rename
+.IP \(bu 2
+backup
+.RE
+.TP
+\fB\-\-skip\-identical\fR
+Leave byte\-for\-byte identical files untouched, regardless of policy
+.TP
+\fB\-\-keep\-mac\-metadata\fR
+Keep AppleDouble and Finder metadata when unpacking ZIPs
+.TP
+\fB\-\-size\-hint\fR \fI<BYTES>\fR
+Expected number of archive bytes when reading a pipe
+.TP
+\fB\-\-no\-input\fR
+Never prompt for a conflict, even on a terminal
+.TP
+\fB\-\-strip\-components\fR \fI<STRIP_COMPONENTS>\fR [default: 0]
+Drop this many leading path components from each member name
+.TP
+\fB\-\-password\-file\fR \fI<FILE>\fR
+Read one password from a file. A final newline is optional
+.TP
+\fB\-\-password\-fd\fR \fI<FD>\fR
+Read the password from an already\-open descriptor
+.TP
+\fB\-\-progress\fR \fI<MODE>\fR
+Control progress on stderr (default: auto)
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+auto: Show a live display when stderr is a terminal
+.IP \(bu 2
+always: Also log progress when stderr is redirected
+.IP \(bu 2
+plain: Print periodic, screen\-reader\-friendly sentences without redraws
+.IP \(bu 2
+never: Do not show progress
+.IP \(bu 2
+json: Write the suite\*(Aqs NDJSON events to stderr instead (docs/events.md)
+.RE
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+<\fIARCHIVE\fR>
+Archive to extract. Use \- to read a tar stream from stdin
+.SH "SEE ALSO"
+.BR xc (1)

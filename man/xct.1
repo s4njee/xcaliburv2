@@ -1,0 +1,831 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XCT 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xct \- GNU tar 1.35\*(Aqs command line on xc\*(Aqs engine
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxct\fR [\fB\-0 \fR] [\fB\-1 \fR] [\fB\-2 \fR] [\fB\-3 \fR] [\fB\-4 \fR] [\fB\-5 \fR] [\fB\-6 \fR] [\fB\-7 \fR] [\fB\-8 \fR] [\fB\-9 \fR] [\fB\-o \fR] [\fB\-P\fR|\fB\-\-absolute\-names\fR] [\fB\-\-acls\fR] [\fB\-\-add\-file\fR] [\fB\-\-anchored\fR] [\fB\-r\fR|\fB\-\-append\fR] [\fB\-\-atime\-preserve\fR] [\fB\-a\fR|\fB\-\-auto\-compress\fR] [\fB\-\-backup\fR] [\fB\-R\fR|\fB\-\-block\-number\fR] [\fB\-b\fR|\fB\-\-blocking\-factor\fR] [\fB\-j\fR|\fB\-\-bzip2\fR] [\fB\-A\fR|\fB\-\-catenate\fR] [\fB\-\-check\-device\fR] [\fB\-l\fR|\fB\-\-check\-links\fR] [\fB\-\-checkpoint\fR] [\fB\-\-checkpoint\-action\fR] [\fB\-\-clamp\-mtime\fR] [\fB\-Z\fR|\fB\-\-compress\fR] [\fB\-c\fR|\fB\-\-create\fR] [\fB\-\-delay\-directory\-restore\fR] [\fB\-\-delete\fR] [\fB\-h\fR|\fB\-\-dereference\fR] [\fB\-d\fR|\fB\-\-diff\fR] [\fB\-C\fR|\fB\-\-directory\fR] [\fB\-\-exclude\fR] [\fB\-\-exclude\-backups\fR] [\fB\-\-exclude\-caches\fR] [\fB\-\-exclude\-caches\-all\fR] [\fB\-\-exclude\-caches\-under\fR] [\fB\-X\fR|\fB\-\-exclude\-from\fR] [\fB\-\-exclude\-ignore\fR] [\fB\-\-exclude\-ignore\-recursive\fR] [\fB\-\-exclude\-tag\fR] [\fB\-\-exclude\-tag\-all\fR] [\fB\-\-exclude\-tag\-under\fR] [\fB\-\-exclude\-vcs\fR] [\fB\-\-exclude\-vcs\-ignores\fR] [\fB\-x\fR|\fB\-\-extract\fR] [\fB\-f\fR|\fB\-\-file\fR] [\fB\-T\fR|\fB\-\-files\-from\fR] [\fB\-\-force\-local\fR] [\fB\-H\fR|\fB\-\-format\fR] [\fB\-\-full\-time\fR] [\fB\-\-group\fR] [\fB\-\-group\-map\fR] [\fB\-z\fR|\fB\-\-gzip\fR] [\fB\-\-hard\-dereference\fR] [\fB\-?\fR|\fB\-\-help\fR] [\fB\-\-hole\-detection\fR] [\fB\-\-ignore\-case\fR] [\fB\-\-ignore\-command\-error\fR] [\fB\-\-ignore\-failed\-read\fR] [\fB\-i\fR|\fB\-\-ignore\-zeros\fR] [\fB\-G\fR|\fB\-\-incremental\fR] [\fB\-\-index\-file\fR] [\fB\-F\fR|\fB\-\-info\-script\fR] [\fB\-w\fR|\fB\-\-interactive\fR] [\fB\-\-keep\-directory\-symlink\fR] [\fB\-\-keep\-newer\-files\fR] [\fB\-k\fR|\fB\-\-keep\-old\-files\fR] [\fB\-V\fR|\fB\-\-label\fR] [\fB\-\-level\fR] [\fB\-t\fR|\fB\-\-list\fR] [\fB\-g\fR|\fB\-\-listed\-incremental\fR] [\fB\-\-lzip\fR] [\fB\-\-lzma\fR] [\fB\-\-lzop\fR] [\fB\-\-mode\fR] [\fB\-\-mtime\fR] [\fB\-M\fR|\fB\-\-multi\-volume\fR] [\fB\-N\fR|\fB\-\-newer\fR] [\fB\-\-newer\-mtime\fR] [\fB\-\-no\-acls\fR] [\fB\-\-no\-anchored\fR] [\fB\-\-no\-auto\-compress\fR] [\fB\-\-no\-check\-device\fR] [\fB\-\-no\-delay\-directory\-restore\fR] [\fB\-\-no\-ignore\-case\fR] [\fB\-\-no\-ignore\-command\-error\fR] [\fB\-\-no\-null\fR] [\fB\-\-no\-overwrite\-dir\fR] [\fB\-\-no\-quote\-chars\fR] [\fB\-\-no\-recursion\fR] [\fB\-\-no\-same\-owner\fR] [\fB\-\-no\-same\-permissions\fR] [\fB\-\-no\-seek\fR] [\fB\-\-no\-selinux\fR] [\fB\-\-no\-unquote\fR] [\fB\-\-no\-verbatim\-files\-from\fR] [\fB\-\-no\-wildcards\fR] [\fB\-\-no\-wildcards\-match\-slash\fR] [\fB\-\-no\-xattrs\fR] [\fB\-\-null\fR] [\fB\-\-numeric\-owner\fR] [\fB\-\-occurrence\fR] [\fB\-\-old\-archive\fR] [\fB\-\-one\-file\-system\fR] [\fB\-\-one\-top\-level\fR] [\fB\-\-overwrite\fR] [\fB\-\-overwrite\-dir\fR] [\fB\-\-owner\fR] [\fB\-\-owner\-map\fR] [\fB\-\-pax\-option\fR] [\fB\-\-posix\fR] [\fB\-s\fR|\fB\-\-preserve\-order\fR] [\fB\-p\fR|\fB\-\-preserve\-permissions\fR] [\fB\-\-quote\-chars\fR] [\fB\-\-quoting\-style\fR] [\fB\-B\fR|\fB\-\-read\-full\-records\fR] [\fB\-\-record\-size\fR] [\fB\-\-recursion\fR] [\fB\-\-recursive\-unlink\fR] [\fB\-\-remove\-files\fR] [\fB\-\-restrict\fR] [\fB\-\-rmt\-command\fR] [\fB\-\-rsh\-command\fR] [\fB\-\-same\-owner\fR] [\fB\-n\fR|\fB\-\-seek\fR] [\fB\-\-selinux\fR] [\fB\-\-show\-defaults\fR] [\fB\-\-show\-omitted\-dirs\fR] [\fB\-\-show\-snapshot\-field\-ranges\fR] [\fB\-\-show\-transformed\-names\fR] [\fB\-\-skip\-old\-files\fR] [\fB\-\-sort\fR] [\fB\-S\fR|\fB\-\-sparse\fR] [\fB\-\-sparse\-version\fR] [\fB\-K\fR|\fB\-\-starting\-file\fR] [\fB\-\-strip\-components\fR] [\fB\-\-suffix\fR] [\fB\-L\fR|\fB\-\-tape\-length\fR] [\fB\-\-test\-label\fR] [\fB\-\-to\-command\fR] [\fB\-O\fR|\fB\-\-to\-stdout\fR] [\fB\-\-totals\fR] [\fB\-m\fR|\fB\-\-touch\fR] [\fB\-\-transform\fR] [\fB\-U\fR|\fB\-\-unlink\-first\fR] [\fB\-\-unquote\fR] [\fB\-u\fR|\fB\-\-update\fR] [\fB\-\-usage\fR] [\fB\-I\fR|\fB\-\-use\-compress\-program\fR] [\fB\-\-utc\fR] [\fB\-\-verbatim\-files\-from\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-W\fR|\fB\-\-verify\fR] [\fB\-\-version\fR] [\fB\-\-volno\-file\fR] [\fB\-\-warning\fR] [\fB\-\-wildcards\fR] [\fB\-\-wildcards\-match\-slash\fR] [\fB\-\-xattrs\fR] [\fB\-\-xattrs\-exclude\fR] [\fB\-\-xattrs\-include\fR] [\fB\-J\fR|\fB\-\-xz\fR] [\fB\-\-zstd\fR] [\fB\-\-progress\fR] [\fIFILE\fR] 
+.SH DESCRIPTION
+.B xct
+reads and writes tar archives without running GNU tar.
+It accepts long options, grouped short options, and old-style commands
+such as
+.BR "xct cvf archive.tar directory" .
+GNU tar 1.35 is the compatibility reference.
+This version is a preview; some modes, media, metadata, and diagnostics
+are not yet equivalent.
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-0\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-1\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-2\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-3\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-4\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-5\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-6\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-7\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-8\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-9\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-o\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-P\fR, \fB\-\-absolute\-names\fR
+Preserve absolute paths and parent components
+.TP
+\fB\-\-acls\fR
+Preserve Linux attributes and POSIX ACLs
+.TP
+\fB\-\-add\-file\fR \fI<VALUE>\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-anchored\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-r\fR, \fB\-\-append\fR
+Append files to an uncompressed archive
+.TP
+\fB\-\-atime\-preserve\fR[=\fI<VALUE>\fR]
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-a\fR, \fB\-\-auto\-compress\fR
+Use the archive suffix when creating
+.TP
+\fB\-\-backup\fR[=\fI<VALUE>\fR]
+Back up existing files before replacement
+.TP
+\fB\-R\fR, \fB\-\-block\-number\fR
+Report 512\-byte archive block positions
+.TP
+\fB\-b\fR, \fB\-\-blocking\-factor\fR \fI<VALUE>\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-j\fR, \fB\-\-bzip2\fR
+bzip2 filter
+.TP
+\fB\-A\fR, \fB\-\-catenate\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-check\-device\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-l\fR, \fB\-\-check\-links\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-checkpoint\fR[=\fI<VALUE>\fR]
+Report record checkpoints
+.TP
+\fB\-\-checkpoint\-action\fR \fI<VALUE>\fR
+Add an action at each checkpoint
+.TP
+\fB\-\-clamp\-mtime\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-Z\fR, \fB\-\-compress\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-c\fR, \fB\-\-create\fR
+Create a tar archive
+.TP
+\fB\-\-delay\-directory\-restore\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-delete\fR
+Remove members from an uncompressed archive
+.TP
+\fB\-h\fR, \fB\-\-dereference\fR
+Archive symbolic\-link targets
+.TP
+\fB\-d\fR, \fB\-\-diff\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-C\fR, \fB\-\-directory\fR \fI<VALUE>\fR
+Change directory for following operands
+.TP
+\fB\-\-exclude\fR \fI<VALUE>\fR
+Skip matching members
+.TP
+\fB\-\-exclude\-backups\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-exclude\-caches\fR
+Skip tagged caches
+.TP
+\fB\-\-exclude\-caches\-all\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-exclude\-caches\-under\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-X\fR, \fB\-\-exclude\-from\fR \fI<VALUE>\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-exclude\-ignore\fR \fI<VALUE>\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-exclude\-ignore\-recursive\fR \fI<VALUE>\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-exclude\-tag\fR \fI<VALUE>\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-exclude\-tag\-all\fR \fI<VALUE>\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-exclude\-tag\-under\fR \fI<VALUE>\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-exclude\-vcs\fR
+Skip version\-control directories and files
+.TP
+\fB\-\-exclude\-vcs\-ignores\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-x\fR, \fB\-\-extract\fR
+Extract members
+.TP
+\fB\-f\fR, \fB\-\-file\fR \fI<VALUE>\fR
+Name an archive, or use \- for stdin/stdout
+.TP
+\fB\-T\fR, \fB\-\-files\-from\fR \fI<VALUE>\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-force\-local\fR
+Treat colons in archive paths as local
+.TP
+\fB\-H\fR, \fB\-\-format\fR \fI<VALUE>\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-full\-time\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-group\fR \fI<VALUE>\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-group\-map\fR \fI<VALUE>\fR
+Rewrite ownership in new members
+.TP
+\fB\-z\fR, \fB\-\-gzip\fR
+gzip filter
+.TP
+\fB\-\-hard\-dereference\fR
+Store regular hardlinks as separate files
+.TP
+\fB\-?\fR, \fB\-\-help\fR
+Show this help
+.TP
+\fB\-\-hole\-detection\fR \fI<VALUE>\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-ignore\-case\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-ignore\-command\-error\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-ignore\-failed\-read\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-i\fR, \fB\-\-ignore\-zeros\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-G\fR, \fB\-\-incremental\fR
+Create a full incremental\-format archive or restore a backup
+.TP
+\fB\-\-index\-file\fR \fI<VALUE>\fR
+Write member listings and reports to FILE
+.TP
+\fB\-F\fR, \fB\-\-info\-script\fR \fI<VALUE>\fR
+Run a command when the volume list wraps
+.TP
+\fB\-w\fR, \fB\-\-interactive\fR
+Ask before adding or extracting a member
+.TP
+\fB\-\-keep\-directory\-symlink\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-keep\-newer\-files\fR
+Keep local files at least as new as the archive
+.TP
+\fB\-k\fR, \fB\-\-keep\-old\-files\fR
+Report existing files without replacing them
+.TP
+\fB\-V\fR, \fB\-\-label\fR \fI<VALUE>\fR
+Write or check an archive label
+.TP
+\fB\-\-level\fR \fI<VALUE>\fR
+Start a new backup series
+.TP
+\fB\-t\fR, \fB\-\-list\fR
+List members
+.TP
+\fB\-g\fR, \fB\-\-listed\-incremental\fR \fI<VALUE>\fR
+Create or restore incremental backups
+.TP
+\fB\-\-lzip\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-lzma\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-lzop\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-mode\fR \fI<VALUE>\fR
+Store an octal or symbolic permission mode
+.TP
+\fB\-\-mtime\fR \fI<VALUE>\fR
+Set member modification times when writing
+.TP
+\fB\-M\fR, \fB\-\-multi\-volume\fR
+Use multiple named archive volumes
+.TP
+\fB\-N\fR, \fB\-\-newer\fR \fI<VALUE>\fR
+Select files modified or changed at or after DATE
+.TP
+\fB\-\-newer\-mtime\fR \fI<VALUE>\fR
+Select files modified at or after DATE
+.TP
+\fB\-\-no\-acls\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-no\-anchored\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-no\-auto\-compress\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-no\-check\-device\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-no\-delay\-directory\-restore\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-no\-ignore\-case\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-no\-ignore\-command\-error\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-no\-null\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-no\-overwrite\-dir\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-no\-quote\-chars\fR \fI<VALUE>\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-no\-recursion\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-no\-same\-owner\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-no\-same\-permissions\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-no\-seek\fR
+Read skipped payload sequentially
+.TP
+\fB\-\-no\-selinux\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-no\-unquote\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-no\-verbatim\-files\-from\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-no\-wildcards\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-no\-wildcards\-match\-slash\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-no\-xattrs\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-null\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-numeric\-owner\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-occurrence\fR[=\fI<VALUE>\fR]
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-old\-archive\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-one\-file\-system\fR
+Do not descend across filesystem boundaries
+.TP
+\fB\-\-one\-top\-level\fR[=\fI<VALUE>\fR]
+Extract into a dedicated directory
+.TP
+\fB\-\-overwrite\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-overwrite\-dir\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-owner\fR \fI<VALUE>\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-owner\-map\fR \fI<VALUE>\fR
+Rewrite ownership in new members
+.TP
+\fB\-\-pax\-option\fR \fI<VALUE>\fR
+Write or override POSIX extended metadata
+.TP
+\fB\-\-posix\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-s\fR, \fB\-\-preserve\-order\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-p\fR, \fB\-\-preserve\-permissions\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-quote\-chars\fR \fI<VALUE>\fR
+\-\-no\-quote\-chars=STRING
+.TP
+\fB\-\-quoting\-style\fR \fI<VALUE>\fR
+Select literal, shell, shell\-always,
+.TP
+\fB\-B\fR, \fB\-\-read\-full\-records\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-record\-size\fR \fI<VALUE>\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-recursion\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-recursive\-unlink\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-remove\-files\fR
+Remove sources after storing them in the archive
+.TP
+\fB\-\-restrict\fR
+Disable the subshell at the volume\-change prompt
+.TP
+\fB\-\-rmt\-command\fR \fI<VALUE>\fR
+Remote archive server command
+.TP
+\fB\-\-rsh\-command\fR \fI<VALUE>\fR
+Transport for [USER@]HOST:ARCHIVE
+.TP
+\fB\-\-same\-owner\fR
+Restore the archive user and group
+.TP
+\fB\-n\fR, \fB\-\-seek\fR
+Allow skipping payload on seekable archive input
+.TP
+\fB\-\-selinux\fR
+Preserve SELinux file contexts in POSIX/PAX archives
+.TP
+\fB\-\-show\-defaults\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-show\-omitted\-dirs\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-show\-snapshot\-field\-ranges\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-show\-transformed\-names\fR
+Display effective member names
+.TP
+\fB\-\-skip\-old\-files\fR
+Skip existing files without error
+.TP
+\fB\-\-sort\fR \fI<VALUE>\fR
+Directory order: none, name or inode
+.TP
+\fB\-S\fR, \fB\-\-sparse\fR
+Preserve holes in GNU or POSIX/PAX archives
+.TP
+\fB\-\-sparse\-version\fR \fI<VALUE>\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-K\fR, \fB\-\-starting\-file\fR \fI<VALUE>\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-strip\-components\fR \fI<VALUE>\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-suffix\fR \fI<VALUE>\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-L\fR, \fB\-\-tape\-length\fR \fI<VALUE>\fR
+Rotate after SIZE KiB (or use a size suffix)
+.TP
+\fB\-\-test\-label\fR
+Print or match the first volume label
+.TP
+\fB\-\-to\-command\fR \fI<VALUE>\fR
+Send each extracted file to the command
+.TP
+\fB\-O\fR, \fB\-\-to\-stdout\fR
+Extract payloads to stdout
+.TP
+\fB\-\-totals\fR[=\fI<VALUE>\fR]
+Print archive byte totals
+.TP
+\fB\-m\fR, \fB\-\-touch\fR
+Do not restore modification times
+.TP
+\fB\-\-transform\fR \fI<VALUE>\fR
+Rewrite member and link names with a sed expression
+.TP
+\fB\-U\fR, \fB\-\-unlink\-first\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-unquote\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-u\fR, \fB\-\-update\fR
+Append new and changed files
+.TP
+\fB\-\-usage\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-I\fR, \fB\-\-use\-compress\-program\fR \fI<VALUE>\fR
+Use an external filter
+.TP
+\fB\-\-utc\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-verbatim\-files\-from\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+List files processed
+.TP
+\fB\-W\fR, \fB\-\-verify\fR
+Verify an uncompressed archive after writing
+.TP
+\fB\-\-version\fR
+Show the xct version
+.TP
+\fB\-\-volno\-file\fR \fI<VALUE>\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-warning\fR \fI<VALUE>\fR
+Enable or suppress a warning category
+.TP
+\fB\-\-wildcards\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-wildcards\-match\-slash\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-xattrs\fR
+Preserve Linux attributes and POSIX ACLs
+.TP
+\fB\-\-xattrs\-exclude\fR \fI<VALUE>\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-\-xattrs\-include\fR \fI<VALUE>\fR
+As in GNU tar 1.35; see tar(1).
+.TP
+\fB\-J\fR, \fB\-\-xz\fR
+xz filter
+.TP
+\fB\-\-zstd\fR
+Zstandard filter
+.TP
+\fB\-\-progress\fR \fI<VALUE>\fR
+Write the suite\*(Aqs NDJSON events to stderr
+.TP
+[\fIFILE\fR]
+
+.SH OPERATIONS
+.TP
+.BR \-c ", " \-\-create
+Create a tar archive.
+.TP
+.BR \-t ", " \-\-list
+List archive members.
+.TP
+.BR \-x ", " \-\-extract ", " \-\-get
+Extract selected members or, without operands, all members.
+.TP
+.BR \-d ", " \-\-diff ", " \-\-compare
+Compare archive members to the filesystem.
+.TP
+.BR \-r ", " \-\-append
+Append files to a named uncompressed archive.
+.TP
+.BR \-u ", " \-\-update
+Append new or changed files to a named uncompressed archive.
+.TP
+.BR \-A ", " \-\-concatenate
+Append records from other uncompressed tar files.
+The input files' end markers are retained. Use
+.B \-i
+to read beyond those markers when listing or extracting.
+.TP
+.B \-\-delete
+Remove selected members from an uncompressed archive.
+With
+.BR "\-f \-" ,
+read from stdin and write the rewritten records to stdout.
+As with GNU tar 1.35, no match on this stream path can produce empty
+output. For a safe no-op on an existing archive, use a named file.
+Deletion supports checkpoints and totals for input, rewritten, and deleted
+archive bytes. On direct tape, the staging reads precede the write
+checkpoints.
+.PP
+For single-volume mutation on a named Linux tape device, position the
+drive at the start of the tape file and use the archive's blocking factor.
+Append, update, and concatenate require record backspacing.
+Deletion and verification require the drive to report the starting file
+number and return to it after rewinding. Deletion also needs enough
+temporary space to copy the archive through its end markers.
+Rewriting a tape file can discard subsequent tape files on the medium.
+.TP
+.B \-\-test-label
+Print or match the first volume label.
+.SH "COMMON OPTIONS IN DETAIL"
+.TP
+.BR \-f ", " \-\-file =\fIARCHIVE\fP
+Name the archive.
+.B \-
+selects stdin for reads or stdout for creation.
+.TP
+.BR \-C ", " \-\-directory =\fIDIR\fP
+Change the directory for following operands.
+.TP
+.BR \-T ", " \-\-files-from =\fIFILE\fP
+Take member names from a file.
+.B \-\-null
+reads NUL-delimited names literally.
+.B \-\-no-verbatim-files-from
+re-enables escape and directive handling without changing the delimiter.
+.B \-\-no-null
+restores the defaults for newline-delimited lists.
+.TP
+.BR \-s ", " \-\-same-order ", " \-\-preserve-order
+Match operands in archive order when listing, extracting, or comparing.
+This does not sort names.
+File lists are read as needed unless
+.B \-\-index-file
+is used.
+.TP
+.BR \-v ", " \-\-verbose
+List members as they are processed. Repeat for more detail.
+.TP
+.BI \-\-quoting-style= STYLE
+Select how names appear in reports. Styles are literal, shell, shell-always,
+shell-escape, shell-escape-always, c, c-maybe, escape (the default), locale,
+and clocale. This does not change stored or selected names.
+.TP
+.BI \-\-quote-chars= STRING
+Request additional quoting for characters in
+.IR STRING .
+.B \-\-no-quote-chars
+takes them off the extra list without changing the style's default escapes.
+.TP
+.B \-o
+Select v7 format when creating an archive or skip restoration of ownership
+when extracting.
+.TP
+.B \-\-show-snapshot-field-ranges
+Print accepted numeric ranges for incremental snapshot fields and exit.
+.TP
+.BR \-\-atime-preserve "[=" \fIMETHOD\fP "]"
+Preserve source access times when archiving or comparing.
+.B replace
+is the default method when no argument is supplied. It restores the access
+time, which can change the inode's status-change time.
+.B system
+uses Linux's no-atime open flag.
+.TP
+.BR \-R ", " \-\-block-number
+Display 512-byte archive block positions.
+.TP
+.BI "\-b " BLOCKS ", \-\-blocking-factor=" BLOCKS
+Use this many 512-byte blocks per I/O record. The default is 20.
+.TP
+.BI \-\-record-size= SIZE
+Set the I/O record size in bytes. It must be a multiple of 512.
+Use a single GNU tar size suffix if needed, for example
+.BR 2k .
+The last record-size or blocking-factor option wins.
+.TP
+.BR \-B ", " \-\-read-full-records
+Combine short reads into full records when reading an archive from a stream.
+.TP
+.BI \-\-index-file= FILE
+Send listing and report text to
+.IR FILE .
+Archive bytes, extracted data, warnings, and errors stay on their respective
+streams.
+.TP
+.BR \-w ", " \-\-interactive
+Ask for confirmation before adding or extracting a member.
+With an archive on stdin, replies come from the controlling terminal.
+Neither
+.B xct
+nor GNU tar 1.35 prompts for
+.BR "\-\-delete \-w" .
+.TP
+.BR \-O ", " \-\-to-stdout
+Write extracted file data to stdout.
+On a pipe, multiple members are concatenated in archive order.
+When stdout is redirected to a regular file, each sparse member seeks
+relative to the beginning of that file.
+.TP
+.BR \-k ", " \-\-keep-old-files
+Do not replace existing files during extraction. Report conflicts.
+.TP
+.BI \-\-exclude= GLOB
+Exclude members that match
+.IR GLOB .
+In ordinary create mode the exclusion applies to subsequent operands.
+.TP
+.BR \-\-no-recursion ", " \-\-recursion
+Disable or re-enable directory descent.
+Ordinary create uses the setting in effect at each operand.
+Append, update, and incremental create use the final setting when writing.
+Update can still visit the immediate children of an existing archive directory.
+.TP
+.BR \-P ", " \-\-absolute-names
+Preserve absolute member names and parent components on creation and extraction.
+When extracting, members and links may resolve outside the destination.
+Use only with trusted archives.
+Cannot be combined with
+.BR \-\-one-top-level .
+.TP
+.BI \-\-strip-components= N
+Strip leading components from member paths on extraction.
+Select members by their stored names. Selected members with too few
+components are skipped.
+.TP
+.BR \-\-selinux ", " \-\-no-selinux
+Enable or disable handling of SELinux file contexts.
+When creating an archive, enabling contexts selects POSIX/PAX format.
+Extraction requires a destination that supports the recorded context and
+permits relabeling. Contexts are disabled by default.
+.TP
+.BR \-W ", " \-\-verify
+Verify after writing a named, uncompressed single-volume archive.
+As in GNU tar, verification is rejected with multi-volume mode.
+Use a separate compare operation to check a multi-volume archive.
+For remote archives, the check uses the same RMT session as the write.
+.TP
+.BR \-g ", " \-\-listed-incremental =\fIFILE\fP
+Create an incremental backup using
+.I FILE
+as a snapshot.
+Use
+.B \-G
+to restore GNU or POSIX/PAX incremental archives.
+Incremental restore can remove files absent from the backed-up directories.
+.TP
+.BR \-M ", " \-\-multi-volume
+Use multiple named local or remote files as volumes.
+Remote reads advance after a nonfatal ENOSPC response.
+Writes advance after a block-aligned short count or a recoverable
+end-of-media error, replaying only the unwritten blocks.
+Named Linux tape devices use physical-record I/O.
+Append, update, and concatenate scan to the first end block and then
+rewrite its record. You can start an edit on the last volume alone when
+its continuation and end marker can be identified. Update cannot compare
+timestamps for member headers on volumes that were not supplied.
+Deletion and verification require a single volume.
+With \fB\-\-backup\fR, existing local volumes are saved before their
+replacement opens. Tape devices and remote volumes are not backed up.
+Incremental backups can span multiple named volumes. Restore each
+volume set in backup order using \fB-xGM\fR.
+.TP
+.B \-\-restrict
+Disable the subshell choice at the volume-change prompt.
+An explicitly configured new-volume script remains enabled.
+.TP
+.BI \-\-rsh-command= PROGRAM
+Select the transport for a remote archive named
+.IR [USER@]HOST:PATH .
+The default is
+.BR ssh .
+.TP
+.BI \-\-rmt-command= COMMAND
+Select the remote tape server command. The default is
+.BR /usr/libexec/rmt .
+.TP
+.B \-\-force-local
+Treat archive names containing colons as local paths.
+.SH COMPRESSION
+.B \-z
+uses gzip;
+.B \-j
+uses bzip2;
+.B \-J
+uses xz;
+.B \-\-zstd
+uses Zstandard.
+On creation,
+.B \-a
+selects compression from the case-sensitive filename suffix.
+.B \-\-no-auto-compress
+cancels suffix selection without clearing an explicit filter. Named
+archive reads still detect their format. Archive edits ignore
+.BR \-a .
+If used with
+.BR \-M ,
+only the first volume is compressed. Decompress it before reading the
+set. With
+.BR \-W ,
+an inferred compressor prevents verification and a seek warning is issued.
+Compressed named pipes are reblocked to the configured record size and
+can be read without reopening the pipe. A pipe cannot be verified.
+.BI \-I " COMMAND"
+uses an external filter, including for remote archives. The command
+receives an extra
+.B \-d
+when reading. Legacy filters including
+.BR \-Z ,
+.BR \-\-lzip ,
+.BR \-\-lzma ,
+and
+.B \-\-lzop
+require appropriate programs on PATH.
+.SH RECORD REPORTING
+.TP
+.BI \-\-checkpoint[= N ]
+Run checkpoint actions before every Nth archive record request.
+The same sequence continues across volume changes.
+The default interval is ten records.
+.TP
+.BI \-\-checkpoint-action= ACTION
+Add a checkpoint action. An executable action sees the current volume in
+.BR TAR_ARCHIVE .
+.TP
+.BI \-\-totals[= SIGNAL ]
+Report archive byte counts on completion or on the requested signal.
+Multi-volume input totals omit the first full record fetched as part of
+a volume switch, as in GNU tar 1.35.
+.TP
+.BI \-\-progress= WHEN
+xct's one option beyond GNU tar's.
+.B json
+writes the xcalibur suite's NDJSON events to stderr: start, progress from the
+record counter, each diagnostic as a warning, an error if the run fails, and
+done with the exit status. Other values change nothing: xct draws no live display.
+.SH ENVIRONMENT
+.TP
+.B TAR_OPTIONS
+Default options applied before command-line options.
+.TP
+.B TAPE
+Default archive name when no
+.B \-f
+is supplied. If unset, the default is
+.BR \- .
+.SH EXIT STATUS
+Zero indicates success.
+One can indicate comparison or verification differences.
+Two indicates a failed or unsupported operation.
+.SH EXAMPLES
+.EX
+xct cvf backup.tar project/
+xct \-tvf backup.tar
+xct \-xf backup.tar \-C restored
+xct \-\-delete \-f \- old.txt < backup.tar > filtered.tar
+xct \-czf \- project/ | xct \-tzf \-
+.EE
+.SH SEE ALSO
+.BR xc (1),
+.BR tar (1)
+.PP
+The shipped documentation contains the GNU tar option inventory and its
+known compatibility limits.

@@ -25,7 +25,7 @@ fn rank(code: i32) -> u8 {
 
 /// Print `xs-rs: message` and keep `code` if it is the worst so far.
 pub fn report(code: i32, message: &str) {
-    crate::progress::eprint(&format!("xs-rs: {message}"));
+    crate::progress::eprint_code(code, &format!("xs-rs: {message}"));
     let mut current = CODE.load(Ordering::Relaxed);
     while rank(code) > rank(current) {
         match CODE.compare_exchange_weak(current, code, Ordering::Relaxed, Ordering::Relaxed) {

@@ -24,6 +24,7 @@ x-config.workspace = true
 signal-hook.workspace = true
 
 [dev-dependencies]
+x-docs.workspace = true
 tempfile.workspace = true
 vt100.workspace = true
 

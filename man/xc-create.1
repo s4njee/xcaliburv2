@@ -1,0 +1,191 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XC-CREATE 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xc\-create \- Create an archive from one or more files or directories
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxc create\fR [\fB\-f\fR|\fB\-\-format\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-level\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-overwrite\fR] [\fB\-\-strict\fR] [\fB\-\-verify\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-no\-verify\fR] [\fB\-\-checksum\fR] [\fB\-\-no\-config\fR] [\fB\-\-for\fR] [\fB\-\-keep\-mac\-metadata\fR] [\fB\-\-print\-size\-hint\fR] [\fB\-\-reproducible\fR] [\fB\-\-prefix\fR] [\fB\-\-git\fR] [\fB\-\-split\-size\fR] [\fB\-\-encrypt\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-T\fR|\fB\-\-threads\fR] [\fB\-\-memory\-limit\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> [\fIPATHS\fR] 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Create an archive from one or more files or directories
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-f\fR, \fB\-\-format\fR \fI<FORMAT>\fR
+Choose a format instead of inferring it from the archive suffix.
+Use this for anything other than plain tar on stdout (\-). See xc help formats.
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+tar
+.IP \(bu 2
+tar.gz
+.IP \(bu 2
+tar.bz2
+.IP \(bu 2
+tar.bz3: Experimental bzip3\-compressed tar (requires the experimental\-bzip3 feature)
+.IP \(bu 2
+tar.xz
+.IP \(bu 2
+tar.zst
+.IP \(bu 2
+zip
+.IP \(bu 2
+7z
+.IP \(bu 2
+rar
+.RE
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+Hide progress and routine messages. Errors and warning summaries still print
+.TP
+\fB\-\-level\fR \fI<LEVEL>\fR
+Override the format\*(Aqs default compression level. Omit \-\-level for the default.
+
+tar       none (uncompressed)
+tar.gz    0\[u2013]9 (default 6)
+tar.bz2   1\[u2013]9 (default 6)
+tar.bz3   1\[u2013]32 MiB blocks (default 16 MiB)
+tar.xz    0\[u2013]9 (default 6)
+tar.zst   0\[u2013]22 (default 3)
+ZIP       0\[u2013]9 (default 6)
+7z        0\[u2013]9 (default 6)
+RAR       0\[u2013]5 (default 3)
+
+ZIP level 0 stores files without compression. See xc help levels for measured trade\-offs.
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Print processed entries to stderr. Repeat to explain decisions
+.TP
+\fB\-\-overwrite\fR
+Replace an existing archive after creation succeeds
+.TP
+\fB\-\-strict\fR
+Fail if the operation encounters any warnings
+.TP
+\fB\-\-verify\fR
+Read back and verify every member before publishing the new archive
+.TP
+\fB\-\-warnings\-file\fR \fI<FILE>\fR
+Write every warning to a new file
+.TP
+\fB\-\-color\fR \fI<WHEN>\fR
+Control terminal color (default: auto)
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+auto
+.IP \(bu 2
+always
+.IP \(bu 2
+never
+.RE
+.TP
+\fB\-\-no\-verify\fR
+Don\*(Aqt verify, even when create.verify is set
+.TP
+\fB\-\-checksum\fR
+Write a SHA\-256 checksum to ARCHIVE.sha256
+.TP
+\fB\-\-no\-config\fR
+Ignore the configuration file. XC_* variables still apply
+.TP
+\fB\-\-for\fR \fI<PLATFORM>\fR
+Use desktop\-compatible ZIP names and metadata
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+windows
+.IP \(bu 2
+mac
+.IP \(bu 2
+portable
+.RE
+.TP
+\fB\-\-keep\-mac\-metadata\fR
+Include .DS_Store when creating a ZIP
+.TP
+\fB\-\-print\-size\-hint\fR
+Print the exact encoded byte count for the receiver of a pipe
+.TP
+\fB\-\-reproducible\fR
+Sort entries and normalize release metadata using SOURCE_DATE_EPOCH
+.TP
+\fB\-\-prefix\fR \fI<PATH>\fR
+Prepend this relative path to member names
+.TP
+\fB\-\-git\fR
+Archive tracked working\-tree files, ignoring untracked files
+.TP
+\fB\-\-split\-size\fR \fI<SIZE>\fR
+Write independent tar shards of at most this size (for example 1G)
+.TP
+\fB\-\-encrypt\fR \fI<ENCRYPT>\fR
+Encrypt a ZIP with AES or the legacy ZipCrypto method
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+aes
+.IP \(bu 2
+zipcrypto
+.RE
+.TP
+\fB\-\-password\-file\fR \fI<FILE>\fR
+Read one password from a file. A final newline is optional
+.TP
+\fB\-\-password\-fd\fR \fI<FD>\fR
+Read the password from an already\-open descriptor
+.TP
+\fB\-T\fR, \fB\-\-threads\fR \fI<N>\fR
+Use at most N compression threads (default: one per processor)
+.TP
+\fB\-\-memory\-limit\fR \fI<SIZE>\fR
+Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+.TP
+\fB\-\-progress\fR \fI<MODE>\fR
+Control progress on stderr (default: auto)
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+auto: Show a live display when stderr is a terminal
+.IP \(bu 2
+always: Also log progress when stderr is redirected
+.IP \(bu 2
+plain: Print periodic, screen\-reader\-friendly sentences without redraws
+.IP \(bu 2
+never: Do not show progress
+.IP \(bu 2
+json: Write the suite\*(Aqs NDJSON events to stderr instead (docs/events.md)
+.RE
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+<\fIARCHIVE\fR>
+Archive to write. Use \- for stdout
+.TP
+[\fIPATHS\fR]
+Files or directories to add to the archive
+.SH "SEE ALSO"
+.BR xc (1)

@@ -22,6 +22,9 @@ const REDRAW_EVERY: Duration = Duration::from_millis(200);
 /// How often a summary line is printed when stderr is not a terminal.
 const SUMMARY_EVERY: Duration = Duration::from_secs(10);
 
+/// How often a `progress` event goes out with `--progress=json`.
+const JSON_EVERY: Duration = Duration::from_secs(1);
+
 /// How often the full-screen view's frame is written for `xdis view`.
 const PUBLISH_EVERY: Duration = Duration::from_secs(1);
 /// Log lines a published frame carries, for the viewer's log box.
@@ -141,6 +144,25 @@ struct LiveFrameRef<'a> {
 }
 
 impl Snapshot {
+    /// The fields of a `progress` event.
+    pub fn progress_fields(&self) -> Vec<(&'static str, x_term::event::Value)> {
+        let ms = |d: Duration| u64::try_from(d.as_millis()).unwrap_or(u64::MAX);
+        vec![
+            ("state", self.state.into()),
+            ("units_total", self.units_total.into()),
+            ("units_settled", self.units_settled.into()),
+            ("units_failed", self.units_failed.into()),
+            ("pages_done", self.pages_done.into()),
+            ("bytes_before", self.bytes_before.into()),
+            ("bytes_after", self.bytes_after.into()),
+            ("workers", self.workers.len().into()),
+            ("busy", self.workers.iter().map(|w| w.busy).sum::<usize>().into()),
+            ("questions", self.questions.into()),
+            ("elapsed_ms", ms(self.elapsed).into()),
+            ("eta_ms", self.eta.map(ms).into()),
+        ]
+    }
+
     /// The live block in plain text, each line at most `width` columns.
     pub fn lines(&self, width: usize) -> Vec<String> {
         crate::view::render(self, width, usize::MAX, crate::view::Style::PLAIN)
@@ -253,6 +275,9 @@ pub enum Mode {
     Lines { every: Duration },
     /// Nothing (`xd` on a pipe, E13.5).
     Off,
+    /// The suite's NDJSON events (`--progress=json`, [`crate::events`]): a `progress` event a
+    /// second; lines go to the run log, a command's stderr becomes `warning` events.
+    Json,
 }
 
 impl Mode {
@@ -264,7 +289,14 @@ impl Mode {
             .and_then(|s| s.parse::<f64>().ok())
             .filter(|s| s.is_finite() && *s > 0.0)
             .map_or(SUMMARY_EVERY, Duration::from_secs_f64);
+        match crate::events::chosen() {
+            crate::events::Progress::Json => return Mode::Json,
+            crate::events::Progress::Never => return Mode::Off,
+            crate::events::Progress::Always if !io::stderr().is_terminal() => return Mode::Lines { every },
+            _ => {}
+        }
         match crate::cli::env_string("display").as_deref() {
+            Some("json") => Mode::Json,
             Some("tui") => Mode::Tui,
             Some("live") => Mode::Live,
             Some("lines") => Mode::Lines { every },
@@ -297,6 +329,9 @@ pub struct Display<W: Write> {
     /// Where frames for `xdis view` go, and when the last one did.
     live: Option<PathBuf>,
     last_live: Option<Instant>,
+    /// With `--progress=json`: the line being written, and the questions asked so far.
+    open_line: Vec<u8>,
+    questions: u64,
 }
 
 impl<W: Write> Display<W> {
@@ -320,6 +355,8 @@ impl<W: Write> Display<W> {
             tui: (mode == Mode::Tui).then(|| crate::tui::Tui::new(true)),
             live: None,
             last_live: None,
+            open_line: Vec::new(),
+            questions: 0,
         }
     }
 
@@ -388,8 +425,16 @@ impl<W: Write> Display<W> {
         }
     }
 
-    /// Bytes shown whether quiet or not, such as a command's stderr.
+    /// Bytes shown whether quiet or not, such as a command's stderr: with `--progress=json`, a
+    /// `warning` event a line.
     pub fn loud(&mut self, bytes: &[u8]) {
+        if self.mode == Mode::Json {
+            if let Some(log) = &mut self.log {
+                log.write(bytes);
+            }
+            crate::events::warnings(&String::from_utf8_lossy(bytes), &[]);
+            return;
+        }
         let _ = self.write_all(bytes);
         let _ = self.flush();
     }
@@ -447,6 +492,7 @@ impl<W: Write> Display<W> {
                         .is_none_or(|t| now.duration_since(t) >= REDRAW_EVERY)
             }
             Mode::Lines { every } => now.duration_since(self.last_summary) >= every,
+            Mode::Json => now.duration_since(self.last_summary) >= JSON_EVERY,
             Mode::Off => false,
         }
     }
@@ -494,6 +540,10 @@ impl<W: Write> Display<W> {
                 self.last_summary = now;
                 let _ = writeln!(self, "{}", snapshot.summary_line());
             }
+            Mode::Json => {
+                self.last_summary = now;
+                crate::events::emit(x_term::event::Kind::Progress, &snapshot.progress_fields());
+            }
             Mode::Off => {}
         }
     }
@@ -515,6 +565,30 @@ impl<W: Write> Write for Display<W> {
             return Ok(0);
         }
         let ends = buf.ends_with(b"\n");
+        if self.mode == Mode::Json {
+            // Lines go to the run log; a line left open is a question waiting on stdin.
+            if let Some(log) = &mut self.log {
+                log.write(buf);
+            }
+            self.open_line.extend_from_slice(buf);
+            if ends {
+                self.open_line.clear();
+            } else {
+                // The whole question, written at once: its text, its choices, then "> ".
+                let text = String::from_utf8_lossy(&self.open_line);
+                let prompt = text.trim().trim_end_matches('>').trim_end().to_owned();
+                if !prompt.is_empty() {
+                    self.questions += 1;
+                    crate::events::emit(
+                        x_term::event::Kind::Question,
+                        &[("id", self.questions.into()), ("prompt", prompt.into())],
+                    );
+                }
+                self.open_line.clear();
+            }
+            self.mid_line = !ends;
+            return Ok(buf.len());
+        }
         if let Some(tui) = &mut self.tui {
             // Lines go to the log box. A question steps out of the full screen to be answered.
             tui.record(&String::from_utf8_lossy(buf));

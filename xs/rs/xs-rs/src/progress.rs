@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use xs_wire::OutputEvent;
 
 use x_term::text::width;
+use x_term::event::{Events, Kind, Value};
 use x_term::{ColorChoice, Line, Live, Role, Theme};
 
 use crate::output::{fmt_count, fmt_num, fmt_size, human_base};
@@ -479,6 +480,8 @@ struct Ui {
     rows: Vec<(Option<usize>, u64)>,
     small_shown: bool,
     file_rates: [FileRate; SLOTS],
+    /// The suite's event envelope for `--progress=json` (plan.md §5.2, `docs/events.md`).
+    events: Events<io::Sink>,
 }
 
 static UI: Mutex<Option<Ui>> = Mutex::new(None);
@@ -531,7 +534,8 @@ impl Ui {
         ));
     }
 
-    fn json_totals(&self, t: &Totals, now: u64, complete: Option<(bool, Option<i32>)>) {
+    /// A `progress` event, or with `complete` (whether it succeeded, its exit code) the `done` one.
+    fn json_totals(&self, t: &Totals, now: u64, complete: Option<(bool, i32)>) {
         let wire = if self.pushing { STATS.wire_sent.load(Relaxed) } else { STATS.wire_recv.load(Relaxed) };
         let phase = match complete {
             Some(_) => "complete",
@@ -539,29 +543,28 @@ impl Ui {
             None if t.scanning => "scanning",
             None => "transferring",
         };
-        let mut out = format!(
-            "{{\"type\":\"{}\",\"elapsed_ms\":{},\"files\":{},\"files_total\":{},\"bytes\":{},\"bytes_total\":{},\"files_seen\":{},\"wire_bytes\":{},\"phase\":\"{phase}\",\"deleted\":{},\"verified\":0,\"scanning\":{},\"dry_run\":{}",
-            if complete.is_some() { "complete" } else { "progress" },
-            now / 1_000_000,
-            t.files,
-            t.files_total,
-            t.bytes,
-            t.bytes_total,
-            t.seen,
-            wire,
-            STATS.deleted.load(Relaxed),
-            t.scanning,
-            self.dry_run
-        );
+        let mut fields: Vec<(&str, Value)> = Vec::new();
         if let Some((success, code)) = complete {
-            out.push_str(&format!(
-                ",\"success\":{success},\"exit_code\":{},\"transport\":{}",
-                code.map_or_else(|| "null".to_string(), |code| code.to_string()),
-                crate::transport::json()
-            ));
+            fields.extend([("exit_code", code.into()), ("success", success.into())]);
         }
-        out.push_str("}\n");
-        raw(&out);
+        fields.extend([
+            ("elapsed_ms", (now / 1_000_000).into()),
+            ("files", t.files.into()),
+            ("files_total", t.files_total.into()),
+            ("bytes", t.bytes.into()),
+            ("bytes_total", t.bytes_total.into()),
+            ("files_seen", t.seen.into()),
+            ("wire_bytes", wire.into()),
+            ("phase", phase.into()),
+            ("deleted", STATS.deleted.load(Relaxed).into()),
+            ("verified", 0u64.into()),
+            ("scanning", t.scanning.into()),
+            ("dry_run", self.dry_run.into()),
+        ]);
+        if complete.is_some() {
+            fields.push(("transport", Value::Raw(crate::transport::json())));
+        }
+        raw(&self.events.line(if complete.is_some() { Kind::Done } else { Kind::Progress }, &fields));
     }
 
     fn spinner(&mut self) -> &'static str {
@@ -904,8 +907,11 @@ pub fn start(settings: Settings) {
         rows: Vec::new(),
         small_shown: false,
         file_rates: [FileRate::default(); SLOTS],
+        events: Events::new(io::sink(), "xs-rs", env!("CARGO_PKG_VERSION"), None),
     };
     if ui.mode == Mode::Json {
+        let direction = if ui.pushing { "push" } else { "pull" };
+        raw(&ui.events.line(Kind::Start, &[("direction", direction.into()), ("dry_run", ui.dry_run.into())]));
         ui.json_totals(&totals(ui.pushing), now_ns(), None);
     }
     *UI.lock().unwrap() = Some(ui);
@@ -935,7 +941,7 @@ pub fn stop(ok: bool, code: i32) {
     let Some(mut ui) = UI.lock().unwrap().take() else { return };
     let now = now_ns();
     if ui.mode == Mode::Json {
-        ui.json_totals(&totals(ui.pushing), now, Some((ok && code == 0, (ok || code != 0).then_some(code))));
+        ui.json_totals(&totals(ui.pushing), now, Some((ok && code == 0, code)));
         return;
     }
     if !ui.tty && ui.mode == Mode::Progress2 {
@@ -977,10 +983,55 @@ pub fn ui_write(to_stderr: bool, text: &[u8]) {
     }
 }
 
-/// A diagnostic line on stderr, above the live region.
+/// A diagnostic line on stderr, above the live region; while `--progress=json` runs, an `error`
+/// event instead.
 pub fn eprint(line: &str) {
-    ui_write(true, format!("{line}\n").as_bytes());
+    eprint_as(None, line);
+}
+
+/// As [`eprint`], for a failure that leads to rsync's exit `code`: its event says which.
+pub fn eprint_code(code: i32, line: &str) {
+    eprint_as(Some(code), line);
+}
+
+fn eprint_as(code: Option<i32>, line: &str) {
     crate::logfile::line(line);
+    let guard = UI.lock().unwrap();
+    if let Some(ui) = guard.as_ref().filter(|ui| ui.mode == Mode::Json) {
+        let message = line.strip_prefix("xs-rs: ").unwrap_or(line);
+        let mut fields = vec![("code", Value::from(code_name(code))), ("message", message.into())];
+        if let Some(code) = code {
+            fields.push(("exit_code", code.into()));
+        }
+        raw(&ui.events.line(Kind::Error, &fields));
+        return;
+    }
+    drop(guard);
+    ui_write(true, format!("{line}\n").as_bytes());
+}
+
+/// The `code` of an error event: what rsync's exit code `code` means, in a word.
+fn code_name(code: Option<i32>) -> &'static str {
+    match code {
+        Some(1) => "usage",
+        Some(2) => "protocol",
+        Some(3) => "file-selection",
+        Some(4) => "unsupported",
+        Some(5) => "startup",
+        Some(10) => "socket",
+        Some(11) => "io",
+        Some(12) => "stream",
+        Some(13) => "diagnostics",
+        Some(14) => "ipc",
+        Some(20) => "interrupted",
+        Some(21) => "waitpid",
+        Some(22) => "memory",
+        Some(23) => "partial",
+        Some(24) => "vanished",
+        Some(25) => "max-delete",
+        Some(30 | 35) => "timeout",
+        _ => "error",
+    }
 }
 
 /// Bytes sent and received on the wire, and the total size of the files seen: rsync's
@@ -990,7 +1041,7 @@ pub fn wire_totals() -> (u64, u64, u64) {
     (s.wire_sent.load(Relaxed), s.wire_recv.load(Relaxed), s.bytes_seen.load(Relaxed))
 }
 
-/// A `file` record for each regular file sent (or that would be) in JSON mode.
+/// An `item` event for each regular file sent (or that would be) in JSON mode.
 pub fn file_event(event: &OutputEvent) {
     if !ON.load(Relaxed) || event.kind != T_REG || !matches!(event.code.first(), Some(b'>' | b'<' | b'h')) {
         return;
@@ -998,13 +1049,16 @@ pub fn file_event(event: &OutputEvent) {
     let guard = UI.lock().unwrap();
     let Some(ui) = guard.as_ref().filter(|ui| ui.mode == Mode::Json) else { return };
     let hex: String = event.path.iter().map(|byte| format!("{byte:02x}")).collect();
-    raw(&format!(
-        "{{\"type\":\"file\",\"path\":{},\"path_bytes_hex\":\"{hex}\",\"code\":{},\"size\":{},\"bytes\":{},\"dry_run\":{}}}\n",
-        json_string(&event.path),
-        json_string(&event.code),
-        event.size,
-        event.bytes,
-        ui.dry_run
+    raw(&ui.events.line(
+        Kind::Item,
+        &[
+            ("path", Value::Raw(json_string(&event.path))),
+            ("path_bytes_hex", hex.into()),
+            ("code", Value::Raw(json_string(&event.code))),
+            ("size", event.size.into()),
+            ("bytes", event.bytes.into()),
+            ("dry_run", ui.dry_run.into()),
+        ],
     ));
 }
 

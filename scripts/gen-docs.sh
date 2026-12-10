@@ -1,0 +1,20 @@
+#!/bin/sh
+# Regenerate the man pages (man/) and shell completions (completions/) from each tool's command
+# line (plan.md CONTRACT-2). Each tool's tests check them; XCAL_BLESS=1 makes those tests write
+# them instead. Pass --check to only check, as CI does.
+set -eu
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+cd -- "$root"
+if [ "${1:-}" = "--check" ]; then
+    unset XCAL_BLESS
+else
+    export XCAL_BLESS=1
+fi
+# xc reads CI and GITHUB_ACTIONS; its tests expect a plain environment.
+run() { env -u CI -u GITHUB_ACTIONS cargo test --locked -q "$@"; }
+run -p xc-cli --bin xc docs::
+run -p xct man_page_and_completions
+run -p xdis --lib -- docs:: xd::tests::man_page_and_completions
+run -p xs-rs --bin xs-rs docs_tests
+run -p xtop --lib man_page_and_completions
+git status --short -- man completions

@@ -3,6 +3,8 @@
 A job reports progress as a stream of typed events (`xc_core::progress::Event`).
 The engine never draws anything: the `xc` terminal display is one consumer of
 these events, and a GUI is another. This page is the contract for consumers.
+`xc --progress=json` writes them to stderr in the suite's NDJSON schema
+([docs/events.md](../../docs/events.md)).
 
 ## Delivery
 

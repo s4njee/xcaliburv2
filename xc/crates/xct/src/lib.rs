@@ -6,6 +6,7 @@ mod commands;
 mod dates;
 mod delete;
 mod edit_names;
+mod events;
 mod exclusions;
 mod file_list;
 mod filters;
@@ -105,6 +106,23 @@ enum Action {
     Delete,
     Concatenate,
     TestLabel,
+}
+
+impl Action {
+    /// The operation's long option, for the `start` event.
+    fn name(self) -> &'static str {
+        match self {
+            Action::Create => "create",
+            Action::List => "list",
+            Action::Extract => "extract",
+            Action::Compare => "diff",
+            Action::Append => "append",
+            Action::Update => "update",
+            Action::Delete => "delete",
+            Action::Concatenate => "concatenate",
+            Action::TestLabel => "test-label",
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -360,6 +378,7 @@ GNU tar compatibility preview. Supports old-style, short, and long options.
       --checkpoint[=N]  Report record checkpoints
       --checkpoint-action=ACTION     Add an action at each checkpoint
       --totals          Print archive byte totals
+      --progress=json   Write the suite's NDJSON events to stderr
   -g, --listed-incremental=FILE  Create or restore incremental backups
   -G, --incremental     Create a full incremental-format archive or restore a backup
       --level=0         Start a new backup series
@@ -910,6 +929,7 @@ impl Options {
             "add-file" => self.operand(value.unwrap().as_bytes(), false),
             "checkpoint" => self.checkpoint.interval(value.as_deref())?,
             "checkpoint-action" => self.checkpoint.action(value.as_deref().unwrap())?,
+            "progress" => self.checkpoint.progress(value.as_deref().unwrap())?,
             "check-device" => self.check_device = true,
             "no-check-device" => self.check_device = false,
             "level" => self.level = Some(number(value.as_deref())?),
@@ -1720,6 +1740,12 @@ fn report_engine_warning(warning: &xc_core::diagnostics::Warning) {
     }
 }
 
+/// End `--progress=json`'s events, if this run writes them, with the exit `code`: call it after
+/// the last diagnostic and before exiting.
+pub fn finish_events(code: i32) {
+    events::finish(code);
+}
+
 pub fn run(args: Vec<OsString>) -> Result<i32> {
     xc_core::diagnostics::scope(report_engine_warning, || run_with(args))
 }
@@ -1749,6 +1775,9 @@ fn run_with(args: Vec<OsString>) -> Result<i32> {
     let action = options
         .action
         .context("you must specify one of -c, -t, -x, or -d (try --help)")?;
+    if options.checkpoint.json() {
+        events::start(action.name()).context("starting --progress=json")?;
+    }
     same_order::resolve(&mut options, action)?;
     if action == Action::TestLabel {
         if options.members.is_empty() {

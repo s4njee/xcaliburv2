@@ -19,3 +19,6 @@ ureq = { workspace = true, features = ["rustls"] }
 [[bin]]
 name = "xs-rs"
 path = "src/main.rs"
+
+[dev-dependencies]
+x-docs.workspace = true

@@ -1,0 +1,259 @@
+#compdef xct
+
+autoload -U is-at-least
+
+_xct() {
+    typeset -A opt_args
+    typeset -a _arguments_options
+    local ret=1
+
+    if is-at-least 5.2; then
+        _arguments_options=(-s -S -C)
+    else
+        _arguments_options=(-s -C)
+    fi
+
+    local context curcontext="$curcontext" state line
+    _arguments "${_arguments_options[@]}" : \
+'*--add-file=[As in GNU tar 1.35; see tar(1).]:VALUE:_default' \
+'*--atime-preserve=[As in GNU tar 1.35; see tar(1).]::VALUE:_default' \
+'*--backup=[Back up existing files before replacement]::VALUE:_default' \
+'*-b+[As in GNU tar 1.35; see tar(1).]:VALUE:_default' \
+'*--blocking-factor=[As in GNU tar 1.35; see tar(1).]:VALUE:_default' \
+'*--checkpoint=[Report record checkpoints]::VALUE:_default' \
+'*--checkpoint-action=[Add an action at each checkpoint]:VALUE:_default' \
+'*-C+[Change directory for following operands]:VALUE:_default' \
+'*--directory=[Change directory for following operands]:VALUE:_default' \
+'*--exclude=[Skip matching members]:VALUE:_default' \
+'*-X+[As in GNU tar 1.35; see tar(1).]:VALUE:_default' \
+'*--exclude-from=[As in GNU tar 1.35; see tar(1).]:VALUE:_default' \
+'*--exclude-ignore=[As in GNU tar 1.35; see tar(1).]:VALUE:_default' \
+'*--exclude-ignore-recursive=[As in GNU tar 1.35; see tar(1).]:VALUE:_default' \
+'*--exclude-tag=[As in GNU tar 1.35; see tar(1).]:VALUE:_default' \
+'*--exclude-tag-all=[As in GNU tar 1.35; see tar(1).]:VALUE:_default' \
+'*--exclude-tag-under=[As in GNU tar 1.35; see tar(1).]:VALUE:_default' \
+'*-f+[Name an archive, or use - for stdin/stdout]:VALUE:_default' \
+'*--file=[Name an archive, or use - for stdin/stdout]:VALUE:_default' \
+'*-T+[As in GNU tar 1.35; see tar(1).]:VALUE:_default' \
+'*--files-from=[As in GNU tar 1.35; see tar(1).]:VALUE:_default' \
+'*-H+[As in GNU tar 1.35; see tar(1).]:VALUE:_default' \
+'*--format=[As in GNU tar 1.35; see tar(1).]:VALUE:_default' \
+'*--group=[As in GNU tar 1.35; see tar(1).]:VALUE:_default' \
+'*--group-map=[Rewrite ownership in new members]:VALUE:_default' \
+'*--hole-detection=[As in GNU tar 1.35; see tar(1).]:VALUE:_default' \
+'*--index-file=[Write member listings and reports to FILE]:VALUE:_default' \
+'*-F+[Run a command when the volume list wraps]:VALUE:_default' \
+'*--info-script=[Run a command when the volume list wraps]:VALUE:_default' \
+'*--new-volume-script=[Run a command when the volume list wraps]:VALUE:_default' \
+'*-V+[Write or check an archive label]:VALUE:_default' \
+'*--label=[Write or check an archive label]:VALUE:_default' \
+'*--level=[Start a new backup series]:VALUE:_default' \
+'*-g+[Create or restore incremental backups]:VALUE:_default' \
+'*--listed-incremental=[Create or restore incremental backups]:VALUE:_default' \
+'*--mode=[Store an octal or symbolic permission mode]:VALUE:_default' \
+'*--mtime=[Set member modification times when writing]:VALUE:_default' \
+'*-N+[Select files modified or changed at or after DATE]:VALUE:_default' \
+'*--newer=[Select files modified or changed at or after DATE]:VALUE:_default' \
+'*--after-date=[Select files modified or changed at or after DATE]:VALUE:_default' \
+'*--newer-mtime=[Select files modified at or after DATE]:VALUE:_default' \
+'*--no-quote-chars=[As in GNU tar 1.35; see tar(1).]:VALUE:_default' \
+'*--occurrence=[As in GNU tar 1.35; see tar(1).]::VALUE:_default' \
+'*--one-top-level=[Extract into a dedicated directory]::VALUE:_default' \
+'*--owner=[As in GNU tar 1.35; see tar(1).]:VALUE:_default' \
+'*--owner-map=[Rewrite ownership in new members]:VALUE:_default' \
+'*--pax-option=[Write or override POSIX extended metadata]:VALUE:_default' \
+'*--quote-chars=[--no-quote-chars=STRING]:VALUE:_default' \
+'*--quoting-style=[Select literal, shell, shell-always,]:VALUE:_default' \
+'*--record-size=[As in GNU tar 1.35; see tar(1).]:VALUE:_default' \
+'*--rmt-command=[Remote archive server command]:VALUE:_default' \
+'*--rsh-command=[Transport for \[USER@\]HOST\:ARCHIVE]:VALUE:_default' \
+'*--sort=[Directory order\: none, name or inode]:VALUE:_default' \
+'*--sparse-version=[As in GNU tar 1.35; see tar(1).]:VALUE:_default' \
+'*-K+[As in GNU tar 1.35; see tar(1).]:VALUE:_default' \
+'*--starting-file=[As in GNU tar 1.35; see tar(1).]:VALUE:_default' \
+'*--strip-components=[As in GNU tar 1.35; see tar(1).]:VALUE:_default' \
+'*--suffix=[As in GNU tar 1.35; see tar(1).]:VALUE:_default' \
+'*-L+[Rotate after SIZE KiB (or use a size suffix)]:VALUE:_default' \
+'*--tape-length=[Rotate after SIZE KiB (or use a size suffix)]:VALUE:_default' \
+'*--to-command=[Send each extracted file to the command]:VALUE:_default' \
+'*--totals=[Print archive byte totals]::VALUE:_default' \
+'*--transform=[Rewrite member and link names with a sed expression]:VALUE:_default' \
+'*--xform=[Rewrite member and link names with a sed expression]:VALUE:_default' \
+'*-I+[Use an external filter]:VALUE:_default' \
+'*--use-compress-program=[Use an external filter]:VALUE:_default' \
+'*--volno-file=[As in GNU tar 1.35; see tar(1).]:VALUE:_default' \
+'*--warning=[Enable or suppress a warning category]:VALUE:_default' \
+'*--xattrs-exclude=[As in GNU tar 1.35; see tar(1).]:VALUE:_default' \
+'*--xattrs-include=[As in GNU tar 1.35; see tar(1).]:VALUE:_default' \
+'*--progress=[Write the suite'\''s NDJSON events to stderr]:VALUE:_default' \
+'-0[As in GNU tar 1.35; see tar(1).]' \
+'-1[As in GNU tar 1.35; see tar(1).]' \
+'-2[As in GNU tar 1.35; see tar(1).]' \
+'-3[As in GNU tar 1.35; see tar(1).]' \
+'-4[As in GNU tar 1.35; see tar(1).]' \
+'-5[As in GNU tar 1.35; see tar(1).]' \
+'-6[As in GNU tar 1.35; see tar(1).]' \
+'-7[As in GNU tar 1.35; see tar(1).]' \
+'-8[As in GNU tar 1.35; see tar(1).]' \
+'-9[As in GNU tar 1.35; see tar(1).]' \
+'-o[As in GNU tar 1.35; see tar(1).]' \
+'-P[Preserve absolute paths and parent components]' \
+'--absolute-names[Preserve absolute paths and parent components]' \
+'--acls[Preserve Linux attributes and POSIX ACLs]' \
+'--anchored[As in GNU tar 1.35; see tar(1).]' \
+'-r[Append files to an uncompressed archive]' \
+'--append[Append files to an uncompressed archive]' \
+'-a[Use the archive suffix when creating]' \
+'--auto-compress[Use the archive suffix when creating]' \
+'-R[Report 512-byte archive block positions]' \
+'--block-number[Report 512-byte archive block positions]' \
+'-j[bzip2 filter]' \
+'--bzip2[bzip2 filter]' \
+'-A[As in GNU tar 1.35; see tar(1).]' \
+'--catenate[As in GNU tar 1.35; see tar(1).]' \
+'--concatenate[As in GNU tar 1.35; see tar(1).]' \
+'--check-device[As in GNU tar 1.35; see tar(1).]' \
+'-l[As in GNU tar 1.35; see tar(1).]' \
+'--check-links[As in GNU tar 1.35; see tar(1).]' \
+'--clamp-mtime[As in GNU tar 1.35; see tar(1).]' \
+'-Z[As in GNU tar 1.35; see tar(1).]' \
+'--compress[As in GNU tar 1.35; see tar(1).]' \
+'--uncompress[As in GNU tar 1.35; see tar(1).]' \
+'-c[Create a tar archive]' \
+'--create[Create a tar archive]' \
+'--delay-directory-restore[As in GNU tar 1.35; see tar(1).]' \
+'--delete[Remove members from an uncompressed archive]' \
+'-h[Archive symbolic-link targets]' \
+'--dereference[Archive symbolic-link targets]' \
+'-d[As in GNU tar 1.35; see tar(1).]' \
+'--diff[As in GNU tar 1.35; see tar(1).]' \
+'--compare[As in GNU tar 1.35; see tar(1).]' \
+'--exclude-backups[As in GNU tar 1.35; see tar(1).]' \
+'--exclude-caches[Skip tagged caches]' \
+'--exclude-caches-all[As in GNU tar 1.35; see tar(1).]' \
+'--exclude-caches-under[As in GNU tar 1.35; see tar(1).]' \
+'--exclude-vcs[Skip version-control directories and files]' \
+'--exclude-vcs-ignores[As in GNU tar 1.35; see tar(1).]' \
+'-x[Extract members]' \
+'--extract[Extract members]' \
+'--get[Extract members]' \
+'--force-local[Treat colons in archive paths as local]' \
+'--full-time[As in GNU tar 1.35; see tar(1).]' \
+'-z[gzip filter]' \
+'--gzip[gzip filter]' \
+'--gunzip[gzip filter]' \
+'--ungzip[gzip filter]' \
+'--hard-dereference[Store regular hardlinks as separate files]' \
+'-?[Show this help]' \
+'--help[Show this help]' \
+'--ignore-case[As in GNU tar 1.35; see tar(1).]' \
+'--ignore-command-error[As in GNU tar 1.35; see tar(1).]' \
+'--ignore-failed-read[As in GNU tar 1.35; see tar(1).]' \
+'-i[As in GNU tar 1.35; see tar(1).]' \
+'--ignore-zeros[As in GNU tar 1.35; see tar(1).]' \
+'-G[Create a full incremental-format archive or restore a backup]' \
+'--incremental[Create a full incremental-format archive or restore a backup]' \
+'-w[Ask before adding or extracting a member]' \
+'--interactive[Ask before adding or extracting a member]' \
+'--confirmation[Ask before adding or extracting a member]' \
+'--keep-directory-symlink[As in GNU tar 1.35; see tar(1).]' \
+'--keep-newer-files[Keep local files at least as new as the archive]' \
+'-k[Report existing files without replacing them]' \
+'--keep-old-files[Report existing files without replacing them]' \
+'-t[List members]' \
+'--list[List members]' \
+'--lzip[As in GNU tar 1.35; see tar(1).]' \
+'--lzma[As in GNU tar 1.35; see tar(1).]' \
+'--lzop[As in GNU tar 1.35; see tar(1).]' \
+'-M[Use multiple named archive volumes]' \
+'--multi-volume[Use multiple named archive volumes]' \
+'--no-acls[As in GNU tar 1.35; see tar(1).]' \
+'--no-anchored[As in GNU tar 1.35; see tar(1).]' \
+'--no-auto-compress[As in GNU tar 1.35; see tar(1).]' \
+'--no-check-device[As in GNU tar 1.35; see tar(1).]' \
+'--no-delay-directory-restore[As in GNU tar 1.35; see tar(1).]' \
+'--no-ignore-case[As in GNU tar 1.35; see tar(1).]' \
+'--no-ignore-command-error[As in GNU tar 1.35; see tar(1).]' \
+'--no-null[As in GNU tar 1.35; see tar(1).]' \
+'--no-overwrite-dir[As in GNU tar 1.35; see tar(1).]' \
+'--no-recursion[As in GNU tar 1.35; see tar(1).]' \
+'--no-same-owner[As in GNU tar 1.35; see tar(1).]' \
+'--no-same-permissions[As in GNU tar 1.35; see tar(1).]' \
+'--no-seek[Read skipped payload sequentially]' \
+'--no-selinux[As in GNU tar 1.35; see tar(1).]' \
+'--no-unquote[As in GNU tar 1.35; see tar(1).]' \
+'--no-verbatim-files-from[As in GNU tar 1.35; see tar(1).]' \
+'--no-wildcards[As in GNU tar 1.35; see tar(1).]' \
+'--no-wildcards-match-slash[As in GNU tar 1.35; see tar(1).]' \
+'--no-xattrs[As in GNU tar 1.35; see tar(1).]' \
+'--null[As in GNU tar 1.35; see tar(1).]' \
+'--numeric-owner[As in GNU tar 1.35; see tar(1).]' \
+'--old-archive[As in GNU tar 1.35; see tar(1).]' \
+'--portability[As in GNU tar 1.35; see tar(1).]' \
+'--one-file-system[Do not descend across filesystem boundaries]' \
+'--overwrite[As in GNU tar 1.35; see tar(1).]' \
+'--overwrite-dir[As in GNU tar 1.35; see tar(1).]' \
+'--posix[As in GNU tar 1.35; see tar(1).]' \
+'-s[As in GNU tar 1.35; see tar(1).]' \
+'--preserve-order[As in GNU tar 1.35; see tar(1).]' \
+'--same-order[As in GNU tar 1.35; see tar(1).]' \
+'-p[As in GNU tar 1.35; see tar(1).]' \
+'--preserve-permissions[As in GNU tar 1.35; see tar(1).]' \
+'--same-permissions[As in GNU tar 1.35; see tar(1).]' \
+'-B[As in GNU tar 1.35; see tar(1).]' \
+'--read-full-records[As in GNU tar 1.35; see tar(1).]' \
+'--recursion[As in GNU tar 1.35; see tar(1).]' \
+'--recursive-unlink[As in GNU tar 1.35; see tar(1).]' \
+'--remove-files[Remove sources after storing them in the archive]' \
+'--restrict[Disable the subshell at the volume-change prompt]' \
+'--same-owner[Restore the archive user and group]' \
+'-n[Allow skipping payload on seekable archive input]' \
+'--seek[Allow skipping payload on seekable archive input]' \
+'--selinux[Preserve SELinux file contexts in POSIX/PAX archives]' \
+'--show-defaults[As in GNU tar 1.35; see tar(1).]' \
+'--show-omitted-dirs[As in GNU tar 1.35; see tar(1).]' \
+'--show-snapshot-field-ranges[As in GNU tar 1.35; see tar(1).]' \
+'--show-transformed-names[Display effective member names]' \
+'--show-stored-names[Display effective member names]' \
+'--skip-old-files[Skip existing files without error]' \
+'-S[Preserve holes in GNU or POSIX/PAX archives]' \
+'--sparse[Preserve holes in GNU or POSIX/PAX archives]' \
+'--test-label[Print or match the first volume label]' \
+'-O[Extract payloads to stdout]' \
+'--to-stdout[Extract payloads to stdout]' \
+'-m[Do not restore modification times]' \
+'--touch[Do not restore modification times]' \
+'-U[As in GNU tar 1.35; see tar(1).]' \
+'--unlink-first[As in GNU tar 1.35; see tar(1).]' \
+'--unquote[As in GNU tar 1.35; see tar(1).]' \
+'-u[Append new and changed files]' \
+'--update[Append new and changed files]' \
+'--usage[As in GNU tar 1.35; see tar(1).]' \
+'--utc[As in GNU tar 1.35; see tar(1).]' \
+'--verbatim-files-from[As in GNU tar 1.35; see tar(1).]' \
+'-v[List files processed]' \
+'--verbose[List files processed]' \
+'-W[Verify an uncompressed archive after writing]' \
+'--verify[Verify an uncompressed archive after writing]' \
+'--version[Show the xct version]' \
+'--wildcards[As in GNU tar 1.35; see tar(1).]' \
+'--wildcards-match-slash[As in GNU tar 1.35; see tar(1).]' \
+'--xattrs[Preserve Linux attributes and POSIX ACLs]' \
+'-J[xz filter]' \
+'--xz[xz filter]' \
+'--zstd[Zstandard filter]' \
+'*::operands:_files' \
+&& ret=0
+}
+
+(( $+functions[_xct_commands] )) ||
+_xct_commands() {
+    local commands; commands=()
+    _describe -t commands 'xct commands' commands "$@"
+}
+
+if [ "$funcstack[1]" = "_xct" ]; then
+    _xct "$@"
+else
+    compdef _xct xct
+fi

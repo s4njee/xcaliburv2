@@ -1,0 +1,59 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XDIS-SPLIT 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xdis\-split \- Cut one video source into checked segments for chunked encoding, with the chunk layout
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxdis split\fR [\fB\-\-config\fR] <\fB\-\-out\fR> [\fB\-\-db\fR] [\fB\-\-method\fR] [\fB\-\-chunk\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-dry\-run\fR] [\fB\-\-ffmpeg\fR] [\fB\-\-ffprobe\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fISOURCE\fR> 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Cut one video source into checked segments for chunked encoding, with the chunk layout
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-\-config\fR \fI<FILE>\fR
+Config file (also XDIS_CONFIG) [default: ~/.config/xcalibur/xdis.toml, or ~/.config/xdis/xdis.toml while only that exists, or built\-in local\-only settings]
+.RS
+May also be specified with the \fBXCAL_XDIS_CONFIG\fR environment variable. 
+.RE
+.TP
+\fB\-\-out\fR \fI<DIR>\fR
+Directory for the segments and chunks.json
+.TP
+\fB\-\-db\fR \fI<FILE>\fR
+Ledger database (also XDIS_DB) [default: ~/.local/state/xcalibur/xdis/xdis.db, or ~/.local/state/xdis/xdis.db while only that exists]
+.RS
+May also be specified with the \fBXCAL_XDIS_DB\fR environment variable. 
+.RE
+.TP
+\fB\-\-method\fR \fI<METHOD>\fR [default: auto]
+auto, whole, keyframes or scenes (scenes uses the list from xdis scenes)
+.TP
+\fB\-\-chunk\fR \fI<SECS>\fR [default: 30]
+Seconds a chunk aims for; the shortest is a third of it, the longest twice it
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Debug detail in the run log (logs/RUN.log beside the ledger)
+.TP
+\fB\-\-dry\-run\fR
+Print the plan, the layout and the ffmpeg command, and cut nothing
+.TP
+\fB\-\-ffmpeg\fR \fI<PATH>\fR [default: ffmpeg]
+The ffmpeg to run
+.TP
+\fB\-\-ffprobe\fR \fI<PATH>\fR [default: ffprobe]
+The ffprobe to run
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fISOURCE\fR>
+The video file
+.SH "SEE ALSO"
+.BR xdis (1)

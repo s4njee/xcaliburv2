@@ -1,0 +1,128 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XC-COMPRESS 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xc\-compress \- Compress files without wrapping them in a tar archive
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxc compress\fR [\fB\-o\fR|\fB\-\-output\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-c\fR|\fB\-\-stdout\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-k\fR|\fB\-\-keep\fR] [\fB\-\-strict\fR] [\fB\-\-rm\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-overwrite\fR] [\fB\-f\fR|\fB\-\-format\fR] [\fB\-\-no\-config\fR] [\fB\-\-level\fR] [\fB\-T\fR|\fB\-\-threads\fR] [\fB\-\-memory\-limit\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUT\fR] [\fIINPUT\fR] 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Compress files without wrapping them in a tar archive.
+.PP
+With no output name, append the codec suffix to each input. The default is .zst. For one explicit output, prefer \-o OUTPUT. The older INPUT OUTPUT form still works when the second path is missing, has a codec suffix, or either path is \-. Use \-\- before the paths to treat them all as inputs.
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-o\fR, \fB\-\-output\fR \fI<OUTPUT>\fR
+Write a single input to this path instead of deriving its name
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+Hide progress and routine messages. Errors and warning summaries still print
+.TP
+\fB\-c\fR, \fB\-\-stdout\fR
+Write to stdout. With several inputs, concatenate the streams in order
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Print processed entries to stderr. Repeat to explain decisions
+.TP
+\fB\-k\fR, \fB\-\-keep\fR
+Keep the input files (the default)
+.TP
+\fB\-\-strict\fR
+Fail if the operation encounters any warnings
+.TP
+\fB\-\-rm\fR
+Remove each input after verifying its named output
+.TP
+\fB\-\-warnings\-file\fR \fI<FILE>\fR
+Write every warning to a new file
+.TP
+\fB\-\-color\fR \fI<WHEN>\fR
+Control terminal color (default: auto)
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+auto
+.IP \(bu 2
+always
+.IP \(bu 2
+never
+.RE
+.TP
+\fB\-\-overwrite\fR
+Replace an existing output after processing succeeds
+.TP
+\fB\-f\fR, \fB\-\-format\fR \fI<FORMAT>\fR
+Choose a codec instead of using the output suffix or the zstd default
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+gz
+.IP \(bu 2
+bz2
+.IP \(bu 2
+bz3: Experimental bzip3 stream (requires the experimental\-bzip3 feature)
+.IP \(bu 2
+xz
+.IP \(bu 2
+zst
+.RE
+.TP
+\fB\-\-no\-config\fR
+Ignore the configuration file. XC_* variables still apply
+.TP
+\fB\-\-level\fR \fI<LEVEL>\fR
+Override the codec\*(Aqs default compression level. Omit \-\-level for the default.
+
+gzip      0\[u2013]9 (default 6)
+bzip2     1\[u2013]9 (default 6)
+bzip3     1\[u2013]32 MiB blocks (default 16 MiB)
+xz        0\[u2013]9 (default 6)
+zstd      0\[u2013]22 (default 3)
+
+See xc help levels for measured trade\-offs.
+.TP
+\fB\-T\fR, \fB\-\-threads\fR \fI<N>\fR
+Use at most N compression threads (default: one per processor)
+.TP
+\fB\-\-memory\-limit\fR \fI<SIZE>\fR
+Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+.TP
+\fB\-\-progress\fR \fI<MODE>\fR
+Control progress on stderr (default: auto)
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+auto: Show a live display when stderr is a terminal
+.IP \(bu 2
+always: Also log progress when stderr is redirected
+.IP \(bu 2
+plain: Print periodic, screen\-reader\-friendly sentences without redraws
+.IP \(bu 2
+never: Do not show progress
+.IP \(bu 2
+json: Write the suite\*(Aqs NDJSON events to stderr instead (docs/events.md)
+.RE
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+[\fIINPUT\fR]
+Files to process. Use \- to read from stdin
+.SH "SEE ALSO"
+.BR xc (1)

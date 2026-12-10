@@ -1,0 +1,606 @@
+.SH DESCRIPTION
+.B xc
+creates, lists, and extracts tar, ZIP, 7z, and RAR archives.
+Use
+.B compress
+or
+.B decompress
+for individual gzip, bzip2, xz, and Zstandard streams without a tar container.
+Experimental bzip3 streams and tar archives require a build with the
+.B experimental-bzip3
+Cargo feature and shared libbzip3 1.5.5 or newer.
+.PP
+Visible command aliases are
+.BR c " (create),"
+.BR x " (extract),"
+.BR l " and " ls " (list),"
+.BR i " (info), and"
+.BR t " (test)."
+.B test
+reads archive members and checks integrity without extracting any files.
+For GNU tar-style flag bundles, use
+.B xct
+instead.
+.PP
+Creation selects the format from the output suffix unless
+.B \-\-format
+is supplied.
+Listing and extraction detect the format from the input bytes.
+.B info
+reports unsafe member paths and links, expansion, the default extraction
+layout, the largest members, and the size by filename extension.
+The same fields are available with
+.BR \-\-json .
+.PP
+By default,
+.B extract
+keeps a lone top-level archive folder as is, puts other archives in a new
+folder named after the archive, and unpacks raw compressed files next to themselves.
+A taken folder name gets a numeric suffix starting at 2.
+When reading from a pipe without an explicit destination, extraction buffers
+the input to find its layout. Use
+.B \-C
+or
+.B \-\-here
+to extract a tar stream without a temporary copy.
+.PP
+A tar.zst is written as independent Zstandard frames of 16 to 64 MiB,
+compressed on several threads, followed by a seek table in the Zstandard
+seekable format.
+Any Zstandard decoder reads it as one stream.
+.B xc cat
+and the engine's browsing use the table to read one member by decoding only
+the frames that hold it.
+.B cat
+writes members to standard output; it keeps an index of each archive in
+.IR $XDG_CACHE_HOME/xc/index ,
+or
+.I ~/.cache/xc/index
+without that variable.
+.B view
+and
+.B cat \-\-pager
+page terminal text, including UTF-16 with a byte-order mark. The pager is
+selected by
+.BR XC_PAGER ,
+then
+.BR PAGER ,
+then available
+.B bat
+or
+.BR less .
+Binary data is summarized unless
+.B \-\-force
+is passed. Redirected output keeps the original bytes.
+.PP
+.B browse
+shows a folder tree and a preview in a terminal. Use the arrow keys to select
+an entry, Enter to open a folder or nested archive, Backspace to go back,
+and / to search. Space marks members.
+.B x
+extracts the marked paths into the current directory or the directory given by
+.BR \-C .
+Existing files use the normal extraction conflict prompt.
+.B q
+quits.
+Use a path of
+.B \-
+for streaming tar or raw compressor input or output.
+ZIP, 7z, and RAR archives require a named input file.
+When creating a non-tar archive on stdout, specify its format explicitly.
+Such writers can use temporary storage before sending bytes to stdout.
+.SH RAW STREAM OUTPUTS
+By default,
+.B compress
+appends
+.B .zst
+to each input name, or uses the codec suffix selected by
+.BR \-\-format .
+.B decompress
+detects the codec from the bytes and removes the known compression suffix
+from the name, ignoring case. With an unknown suffix it appends
+.B .out
+and warns. The output goes beside its input. Several inputs get one output
+each and a combined summary. A lone standard input
+.RB ( \- )
+defaults to standard output.
+.PP
+Use
+.B \-o
+for a single explicit output. The old two-path form
+.I input output
+is still accepted when either path is
+.BR \- ,
+the second path does not exist, or it looks like an output (a known codec
+suffix for compress, or not a compressed stream for decompress).
+Place
+.B \-\-
+before the paths to treat them all as inputs.
+.SH "OPTIONS IN DETAIL"
+.TP
+.B \-\-reproducible
+Sort tar and ZIP members and normalize metadata using
+.BR SOURCE_DATE_EPOCH .
+.B \-\-prefix
+adds a relative path to stored names, and
+.B \-\-git
+uses tracked working-tree files.
+.TP
+.BI \-\-split\-size= SIZE
+Write independent tar shards such as data-000.tar.zst, with member boundaries
+preserved. A single member larger than the limit gets its own shard.
+List several shards using
+.BR "xc list \-\-json" .
+.TP
+.BI \-\-size\-hint= BYTES
+Give extraction an encoded input length when reading a pipe.
+.B create \-\-print\-size\-hint
+reports the encoded length on standard error, staging streaming output first.
+.TP
+.BR \-\-tail =\fIN\fP ", " \-\-range =\fIA-B\fP
+Write the last N bytes, or an inclusive zero-based range, of each selected
+.B cat
+member.
+.TP
+.BR \-\-password\-file =\fIFILE\fP ", " \-\-password\-fd =\fIFD\fP
+Read one passphrase from a file or an open descriptor. When applicable, an
+interactive prompt reads it without echo. Literal command-line passwords
+are refused.
+.B create \-\-encrypt aes
+encrypts ZIP output. ZipCrypto is available for legacy compatibility and
+emits a warning.
+.TP
+.B \-\-dry\-run
+Show the plan for
+.BR add ,
+.BR rm ,
+or
+.B mv
+without rewriting the archive.
+.TP
+.BI \-\-for= PLATFORM
+Create a desktop-compatible ZIP for
+.BR windows ,
+.BR mac ,
+or
+.BR portable .
+Names are made portable, and link targets are stored as text.
+.TP
+.B \-\-keep\-mac\-metadata
+Keep Finder and AppleDouble metadata when extracting a ZIP, or include
+.B .DS_Store
+when creating one.
+.TP
+.B \-\-verify
+Read a newly created archive back before publishing it and report the number
+of verified entries. Archive names can use the UTC placeholders
+.BR {date} ,
+.BR {time} ,
+and
+.BR {host} .
+.TP
+.B \-\-no\-verify
+Don't verify, even when the configuration sets
+.BR create.verify .
+.TP
+.B \-\-checksum
+Save an archive's SHA-256 checksum in the neighboring
+.I archive.sha256
+file. Use
+.B xc verify
+to check the archive later.
+.TP
+.B \-\-strict
+Fail creation on an unreadable input instead of skipping it with a warning.
+.TP
+.BR \-l ", " \-\-long
+List permissions, ownership, sizes, compression ratio where known, and UTC dates.
+Use
+.B \-h
+for binary units (the terminal default) or
+.B \-\-bytes
+for exact byte counts. Use
+.B \-\-help
+for list help.
+.TP
+.B \-\-tree
+List members as an indented tree, including implicit parent directories.
+.TP
+.BR \-\-sort =\fIname|size|date\fP ", " \-r
+Sort entries (siblings in tree view), or reverse the order.
+.TP
+.B \-\-no\-pager
+Do not page long terminal output from
+.B list
+or
+.BR info .
+By default these commands page output that is taller than the terminal.
+They use
+.BR XC_PAGER ,
+then
+.BR PAGER ,
+and default to
+.BR "less \-FRX" .
+Redirected output is never paged.
+.TP
+.BR \-f ", " \-\-format =\fIFORMAT\fP
+Choose a format for
+.B create
+or
+.BR compress .
+Archive format names are
+.BR tar ,
+.BR tar.gz ,
+.BR tar.bz2 ,
+.BR tar.bz3 " (experimental),"
+.BR tar.xz ,
+.BR tar.zst ,
+.BR zip ,
+.BR 7z ,
+and
+.BR rar .
+Single-stream format names are
+.BR gz ,
+.BR bz2 ,
+.BR bz3 " (experimental),"
+.BR xz ,
+and
+.BR zst .
+.TP
+.BI \-\-level= LEVEL
+Set the compression level for
+.B create
+or
+.BR compress .
+Supported ranges are 0\(en9 for gzip, xz, ZIP, and 7z (default 6),
+1\(en9 for bzip2 (default 6), 0\(en22 for Zstandard (default 3),
+and 0\(en5 for RAR (default 3).
+Plain tar has no level.
+ZIP level zero stores entries without compression.
+For experimental bzip3 the level is the block size in MiB (1\(en32,
+default 16). Reading bzip3 streams with blocks larger than 32 MiB is unsupported.
+.TP
+.BR \-o ", " \-\-output =\fIOUTPUT\fP
+Write raw compression or decompression of a single input to
+.IR OUTPUT .
+.TP
+.BR \-c ", " \-\-stdout
+Write raw compression or decompression to standard output. For multiple inputs,
+the encoded or decoded streams are concatenated in input order.
+Bzip3 compression to standard output accepts only one input.
+.TP
+.BR \-k ", " \-\-keep
+Keep the input files after compressing or decompressing them. This is the default.
+.TP
+.B \-\-rm
+For each named regular input, reread and verify its named output before removing
+the input. Incompatible with standard input or output.
+.TP
+.BR \-C ", " \-\-directory =\fIDIR\fP
+Extract into
+.IR DIR ,
+overriding automatic destination selection.
+.TP
+.B \-\-here
+Extract directly into the current directory, the same as
+.BR "\-C ." .
+.TP
+.BI \-\-strip-components= N
+During extraction, strip
+.I N
+leading path components.
+.TP
+.B \-\-overwrite
+Allow replacement of existing outputs.
+Named archives and single-stream files are published only after successful
+completion. For extraction, selects replacement without prompting.
+.TP
+.B \-\-skip\-existing
+Extract missing members without replacing existing files.
+.TP
+.B \-\-keep\-newer
+Keep existing entries at least as new as the archive's entries. If the
+archive does not provide a timestamp, keep the existing entry.
+.TP
+.B \-\-rename
+Keep both entries, using a name such as
+.IR "a (2).txt"
+for the incoming one.
+.TP
+.B \-\-backup
+Save the previous file as
+.IR a.txt~
+before replacing it. If that name is taken, use a numbered backup.
+.TP
+.BI \-\-on\-conflict= POLICY
+Choose the conflict policy by name:
+.BR ask ,
+.BR overwrite ,
+.BR skip ,
+.BR keep\-newer ,
+.BR rename ,
+or
+.BR backup .
+.B ask
+prompts on a terminal and otherwise stops at the first conflict, as when no
+policy is given. Overrides
+.BR extract.on\-conflict .
+.TP
+.B \-\-skip\-identical
+Leave matching regular files untouched after comparing their size and bytes.
+Can be combined with any conflict policy.
+.TP
+.B \-\-no\-input
+Do not prompt about extraction conflicts.
+.PP
+Choose at most one conflict policy. Without one,
+.B extract
+asks only when stdin and stderr are terminals and the archive is not on stdin.
+At a prompt, Enter skips the entry,
+.B a
+overwrites all later conflicts of the same kind,
+.B n
+skips them,
+.B d
+shows a diff for readable UTF-8 files up to 64 KiB each, and
+.B q
+quits.
+.TP
+.BI \-\-progress= MODE
+Control progress and routine summaries on stderr.
+.B auto
+uses live rows on a terminal and plain progress in CI.
+.B always
+also reports progress on redirected stderr.
+.B plain
+prints periodic sentences without redraws or colour.
+.B never
+disables progress and routine summaries.
+.B json
+writes the suite's NDJSON events to stderr instead: start, progress, item,
+warning, error and done, as docs/events.md describes.
+An enabled display also uses plain output on a dumb terminal.
+The scan counts discovered files and bytes. An estimate of time remaining
+requires a stable rate. Commands sharing a terminal with their data output
+wait until the data is written before printing a summary.
+.TP
+.BR \-q ", " \-\-quiet
+Suppress progress, verbose output and routine summaries. Errors and grouped
+warning totals still print.
+.TP
+.BR \-v ", " \-\-verbose
+Print processed entries on stderr. Repeat as
+.B \-vv
+to explain decisions such as exclusions and conflict handling.
+.TP
+.BI \-\-warnings-file " FILE"
+Write every warning, one per line, to a new file. The file is never overwritten.
+.TP
+.B \-\-strict
+Make warnings fail the command. For archive creation, warnings prevent
+publication. Extraction may already have restored files.
+.TP
+.BI \-\-color= WHEN
+Use
+.BR auto , always ,
+or
+.BR never .
+An explicit setting overrides the environment. Plain progress is always uncoloured.
+.TP
+.BR \-h ", " \-\-help
+Show a short summary with
+.BR \-h .
+Use a subcommand followed by
+.B \-\-help
+for detailed arguments and examples.
+.TP
+.BR \-V ", " \-\-version
+Show the program version.
+.TP
+.BR \-T ", " \-\-threads =\fIN\fP
+Use at most
+.I N
+compression threads. The default is one per processor this process may run
+on, which follows a cgroup CPU quota and the CPU affinity mask. Only the
+seekable tar.zst writer uses threads.
+.TP
+.BI \-\-memory\-limit= SIZE
+Keep compression memory under
+.IR SIZE ,
+such as 512M or 2G (powers of 1024; at least 16M). The default is 2 GiB, or
+half of the memory the process may use when that is smaller: the tightest
+cgroup memory limit, else physical memory. Under a small limit, tar.zst uses
+fewer threads and then smaller frames, which changes the output bytes but not
+their contents.
+.B \-v
+prints the choice, for example
+.IR "zstd level 3: 8 threads, 16 MiB frames, 1.5 GiB budget" .
+.TP
+.B \-\-no\-config
+Ignore the configuration file.
+.B XC_*
+variables still apply.
+.SH CONFIGURATION
+.B xc
+reads defaults from
+.IR ~/.config/xc/config.toml ,
+or
+.I $XDG_CONFIG_HOME/xc/config.toml
+when that is set. Each setting is taken from the first of: a command-line
+flag, its
+.B XC_*
+variable, the configuration file, a variable another tool reads (listed
+under ENVIRONMENT), and the built-in default.
+.B xc config
+shows every setting, its value and where it came from;
+.B xc config \-\-example
+prints a file that explains each one. Unknown settings are warnings. An
+invalid value stops every command with exit status 2 and names the file and
+line, or the variable.
+.PP
+.EX
+progress = "auto"          # XC_PROGRESS; also color, pager
+threads = "auto"           # XC_THREADS; also memory-limit
+
+[create]
+format = "tar.zst"         # when the archive name has no known suffix
+verify = true              # --no-verify turns it off
+
+[compress]
+format = "zst"             # when the output name has no known suffix
+
+[extract]
+on-conflict = "skip"       # ask, overwrite, skip, keep-newer, rename, backup
+
+[level]
+zstd = 19                  # also gzip, bzip2, bzip3, xz, zip, 7z, rar
+.EE
+.PP
+A variable's name is the setting's in capitals with
+.B XC_
+in front and dots and dashes as underscores:
+.BR XC_LEVEL_ZSTD ,
+.BR XC_EXTRACT_ON_CONFLICT .
+.B xc create \-
+(standard output) is plain tar unless
+.B \-\-format
+says otherwise, and is never verified.
+.SH HELP TOPICS
+.TP
+.B xc help formats
+Show recognized suffixes, default levels, and operations supported by this
+build and its installed helpers.
+.TP
+.B xc help levels
+Show valid compression levels, defaults, and measured size and time trade-offs.
+.TP
+.B xc help presets
+Show measured tar settings and example commands for fast, balanced, and
+smallest outputs. These names are recommendations, not flags.
+.SH FORMAT LIMITS
+.B xc
+uses libarchive for ZIP and 7z and for reading RAR.
+These formats require an installed UTF-8 locale.
+RAR creation requires the separate RARLAB
+.B rar
+executable on PATH; RAR reading does not.
+The RAR writer stages ordinary files and directories and does not accept
+symlinks. The external encoder does not provide live per-file byte rates.
+Encrypted, split, and self-extracting archives are not supported.
+.SH ENVIRONMENT
+.TP
+.B XC_CONFIG
+Read this configuration file instead of the default; it must exist.
+.TP
+.B XC_NO_CONFIG
+Set to a nonzero value to ignore the configuration file, like
+.BR \-\-no\-config .
+.TP
+.BR XC_COLOR ", " XC_PROGRESS ", " XC_PAGER ", " XC_THREADS ", " XC_MEMORY_LIMIT ", " XC_CREATE_FORMAT ", " XC_CREATE_VERIFY ", " XC_COMPRESS_FORMAT ", " XC_EXTRACT_ON_CONFLICT ", " XC_LEVEL_\fICODEC\fP
+Override the matching configuration setting (see CONFIGURATION).
+.I CODEC
+is GZIP, BZIP2, BZIP3, XZ, ZSTD, ZIP, 7Z or RAR. An empty
+.B XC_PAGER
+turns paging off.
+.TP
+.B ZSTD_CLEVEL
+The zstd level when neither a flag,
+.BR XC_LEVEL_ZSTD ,
+nor the configuration file sets one, as for the zstd tool. An invalid value
+is ignored with a warning.
+.TP
+.B ZSTD_NBTHREADS
+The thread limit when neither
+.BR \-\-threads ,
+.BR XC_THREADS ,
+nor the configuration file sets one. 0 means one per processor.
+.TP
+.BR XZ_DEFAULTS ", " XZ_OPT
+The xz level, taken from a preset option such as
+.B \-9
+or
+.BR \-6e ;
+other options are ignored.
+.B XZ_OPT
+wins over
+.BR XZ_DEFAULTS ,
+as in xz, and both sit below the configuration file.
+.TP
+.B PAGER
+The pager when neither
+.B XC_PAGER
+nor the configuration file names one. Without any, xc tries
+.BR bat ,
+then
+.BR "less \-FRX" .
+.TP
+.B SOURCE_DATE_EPOCH
+The timestamp, in seconds, that
+.B create \-\-reproducible
+gives every member. Without it, members get the epoch.
+.TP
+.B TMPDIR
+Where xc stages temporary files: a raw stream decoded before conflicts are
+settled, members compared by
+.BR \-\-skip\-identical ,
+long listings before paging, and archives opened inside archives. Outputs
+are staged next to their destination instead, so they can be renamed into
+place.
+.TP
+.B NO_COLOR
+Disable automatic colour when nonempty unless CLICOLOR_FORCE is set.
+.TP
+.B CLICOLOR
+Set to 0 to disable automatic colour.
+.TP
+.B CLICOLOR_FORCE
+Set to a nonzero value to enable automatic colour even with redirected stderr
+or NO_COLOR.
+.TP
+.B COLORFGBG
+The last semicolon-separated colour index describes the background and selects
+the light or dark palette.
+.TP
+.B XC_COLORS
+Override comma-separated roles using an RGB hex value or an xterm index, for
+example accent=#9b1732,muted=240. Roles are accent, done, track, muted, size,
+time and strong.
+.TP
+.BR CI ", " GITHUB_ACTIONS
+Use plain progress. On GitHub Actions, wrap verbose lines in a log group.
+.TP
+.B COLORTERM
+.B truecolor
+or
+.B 24bit
+selects 24-bit colour; otherwise 256 colours are used.
+.TP
+.BR LC_ALL ", " LC_CTYPE ", " LANG
+Outside a UTF-8 locale, bars, spinners and marks are drawn in ASCII.
+.SH FILES
+.TP
+.I ~/.config/xc/config.toml
+Defaults for every user command; see CONFIGURATION.
+.SH EXIT STATUS
+Zero indicates success.
+A nonzero status indicates an error.
+An invalid configuration file or
+.B XC_*
+variable, like a usage error, returns 2.
+An interrupt returns 130. A second interrupt exits immediately.
+Bytes already delivered on stdout cannot be recalled after an error.
+.SH EXAMPLES
+.EX
+xc create backup.tar.zst project/
+xc list backup.tar.zst
+xc cat backup.tar.zst project/README.md
+xc extract backup.tar.zst \-C restored
+xc compress trace.log trace.log.xz
+xc create \- \-\-format tar.gz project/ | xc list \-
+.EE
+.SH SEE ALSO
+.BR xct (1),
+.BR tar (1),
+.BR gzip (1),
+.BR xz (1),
+.BR zstd (1)

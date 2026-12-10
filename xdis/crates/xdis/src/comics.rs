@@ -1118,13 +1118,13 @@ pub fn run(
             for _ in signals.forever() {
                 let Some(tx) = interrupts.lock().ok().and_then(|t| t.clone()) else {
                     crate::tui::restore_terminal();
-                    eprintln!("Interrupted before any work started. Rerun the same command to resume.");
+                    crate::events::interrupted("Interrupted before any work started. Rerun the same command to resume.");
                     std::process::exit(130);
                 };
                 count += 1;
                 if count >= 3 {
                     crate::tui::restore_terminal();
-                    eprintln!("Interrupted. Rerun the same command to resume.");
+                    crate::events::interrupted("Interrupted. Rerun the same command to resume.");
                     std::process::exit(130);
                 }
                 let _ = tx.send(Event::Interrupt(count));
@@ -3240,6 +3240,22 @@ impl<W: Write> Driver<'_, W> {
                 format!("{progress} FAILED {name}: {}", e.lines().next().unwrap_or(""))
             }
         };
+        let shown_path = match &self.opts.job {
+            Job::Xd(x) => x.printed.get(path).map_or(path, Path::new),
+            _ => path,
+        };
+        let mut item: Vec<(&str, x_term::event::Value)> =
+            vec![("path", shown_path.to_string_lossy().into_owned().into())];
+        match &end {
+            UnitEnd::Committed { bytes_before, bytes_after } => item.extend([
+                ("outcome", "committed".into()),
+                ("bytes_before", (*bytes_before).into()),
+                ("bytes_after", (*bytes_after).into()),
+            ]),
+            UnitEnd::Skipped(reason) => item.extend([("outcome", "skipped".into()), ("reason", skip_text(*reason).into())]),
+            UnitEnd::Failed(e) => item.extend([("outcome", "failed".into()), ("error", e.as_str().into())]),
+        }
+        crate::events::emit(x_term::event::Kind::Item, &item);
         // Only conversions and failures are worth a line each; skips are counted in the summary.
         if !matches!(end, UnitEnd::Skipped(_)) {
             self.out.info(&line);

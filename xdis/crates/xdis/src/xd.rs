@@ -39,6 +39,9 @@ under that mirror come back; writes anywhere else (absolute paths, /tmp, the net
   --xd-env VAR            pass VAR from here to remote commands (repeatable)
   --xd-apply-deletes      delete a file here when its remote command deleted it (if unchanged)
   --xd-dry-run            print each command and where it may run, and run nothing
+  --progress WHEN         auto, always, never, or json: the suite's NDJSON events on stderr
+                          (docs/events.md); also --xd-progress
+  --xd-help               show this help
 ";
 
 /// The command line, split into fd's part and xd's.
@@ -58,6 +61,8 @@ pub struct XdArgs {
     pub dry_run: bool,
     pub apply_deletes: bool,
     pub help: bool,
+    /// `--progress`: json for the suite's events.
+    pub progress: Option<crate::events::Progress>,
 }
 
 fn value(
@@ -145,6 +150,7 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<XdArgs, St
             "--xd-dry-run" => out.dry_run = true,
             "--xd-apply-deletes" => out.apply_deletes = true,
             "--xd-help" => out.help = true,
+            "--progress" | "--xd-progress" => out.progress = Some(value(&mut args, inline, flag)?.parse()?),
             _ if flag.starts_with("--xd-") => {
                 return Err(format!("unknown option {flag} (see xd --xd-help)"))
             }
@@ -387,13 +393,19 @@ pub fn main() -> ExitCode {
             return ExitCode::from(exit::USAGE);
         }
     };
-    match run(xa) {
-        Ok(code) => ExitCode::from(code),
+    let code = match run(xa) {
+        Ok(code) => code,
         Err(e) => {
-            eprintln!("xd: {e:#}");
-            ExitCode::from(exit::FAILED)
+            if crate::events::on() {
+                crate::events::error("failed", &format!("{e:#}"));
+            } else {
+                eprintln!("xd: {e:#}");
+            }
+            exit::FAILED
         }
-    }
+    };
+    crate::events::done(code);
+    ExitCode::from(code)
 }
 
 fn run(xa: XdArgs) -> anyhow::Result<u8> {
@@ -440,6 +452,8 @@ fn run(xa: XdArgs) -> anyhow::Result<u8> {
         eprintln!("xd: remote commands see a mirror of each file's path; only files they create or change there come back.");
         return Ok(exit::OK);
     }
+    crate::events::choose(xa.progress.unwrap_or_default());
+    crate::events::start("xd", "exec", &[("files", paths.len().into())]);
     let mut env = Vec::new();
     for var in &xa.env {
         match std::env::var(var) {
@@ -507,9 +521,10 @@ fn run(xa: XdArgs) -> anyhow::Result<u8> {
             .iter()
             .filter(|u| u.state == UnitState::Committed)
             .count();
-        eprintln!("resuming: {done} of {} done", paths.len());
+        crate::events::say(format!("resuming: {done} of {} done", paths.len()), false);
     }
     let summary = comics::run(&mut ledger, &opened.run, &opts, signals, std::io::stderr())?;
+    crate::events::totals(crate::events::summary_fields(&summary));
     if summary.interrupted {
         return Ok(exit::INTERRUPTED);
     }
@@ -522,9 +537,66 @@ fn run(xa: XdArgs) -> anyhow::Result<u8> {
     })
 }
 
+/// xd's own options, for the man page and completions (plan.md CONTRACT-2); a test checks that
+/// [`parse_args`] takes each one and that [`HELP`] lists it. The rest go to fd.
+#[cfg(test)]
+const OPTIONS: &[x_docs::Opt] = &[
+    x_docs::Opt::value(Some('x'), "exec", "COMMAND", "run COMMAND for each file, on xdis's workers (ends at ;)"),
+    x_docs::Opt::value(Some('X'), "exec-batch", "COMMAND", "run COMMAND once with every file: fd runs it, here"),
+    x_docs::Opt::value(Some('j'), "threads", "N", "commands at once, over all workers [default: all workers' slots]"),
+    x_docs::Opt::value(None, "xd-hosts", "A=N,B=M", "use these workers, with this many commands each"),
+    x_docs::Opt::flag(None, "xd-local-only", "run plain fd"),
+    x_docs::Opt::flag(None, "xd-fresh", "do not resume an interrupted run"),
+    x_docs::Opt::value(None, "xd-env", "VAR", "pass VAR from here to remote commands (repeatable)"),
+    x_docs::Opt::flag(None, "xd-apply-deletes", "delete a file here when its remote command deleted it (if unchanged)"),
+    x_docs::Opt::flag(None, "xd-dry-run", "print each command and where it may run, and run nothing"),
+    x_docs::Opt {
+        short: None,
+        long: Some("progress"),
+        value: Some("WHEN"),
+        optional: false,
+        help: "auto, always, never, or json: the suite's NDJSON events on stderr (docs/events.md)",
+        aliases: &["xd-progress"],
+    },
+    x_docs::Opt::flag(None, "xd-help", "show this help"),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn man_page_and_completions_follow_the_options() {
+        for opt in OPTIONS {
+            let mut spellings = opt.spellings(match opt.long {
+                Some("progress") => "json",
+                Some("xd-hosts") => "local=1",
+                _ => "1",
+            });
+            if let Some(long @ ("exec" | "exec-batch")) = opt.long {
+                // The command is the words after it, up to `;`.
+                spellings = vec![vec![format!("--{long}"), "true".into()], vec![format!("-{}", opt.short.unwrap()), "true".into()]];
+            }
+            for spelling in spellings {
+                let parsed = parse_args(spelling.iter().map(OsString::from));
+                assert!(parsed.is_ok(), "{spelling:?}: {parsed:?}");
+                let parsed = parsed.unwrap();
+                // -X is xd's to notice and fd's to run.
+                assert!(parsed.fd_args.is_empty() || parsed.batch, "{spelling:?} went to fd");
+            }
+            let long = opt.long.unwrap();
+            let listed = HELP.contains(&format!("--{long}")) || ["exec", "exec-batch"].contains(&long);
+            assert!(listed, "--{long} is not in xd's help");
+        }
+        let cmd = x_docs::command(
+            "xd",
+            "fd -x, with the commands spread over xdis's workers",
+            "xd [fd options and arguments] -x COMMAND... [;] [-j N] [--xd-...]",
+            OPTIONS,
+            Some("FD ARGUMENTS"),
+        );
+        x_docs::check(cmd, include_str!("../../../man/xd.roff"));
+    }
 
     fn os(v: &[&str]) -> Vec<OsString> {
         v.iter().map(OsString::from).collect()

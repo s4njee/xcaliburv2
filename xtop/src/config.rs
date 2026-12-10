@@ -497,6 +497,98 @@ pub const HELP: &str = "xtop — compact terminal resource monitor\n\nUsage: xto
 
 #[cfg(test)]
 mod default_path_tests {
+    /// xtop's options, as [`HELP`] lists them, for the man page and completions (plan.md
+    /// CONTRACT-2); the test checks that [`Config::parse`] knows each one.
+    const OPTIONS: &[x_docs::Opt] = &[
+        x_docs::Opt::value(
+            None,
+            "interval",
+            "SEC",
+            "Sampling interval: 0.5, 1, 2, or 5 (default: 1)",
+        ),
+        x_docs::Opt::value(
+            None,
+            "interface",
+            "IF",
+            "Network interface (default: automatic selection)",
+        ),
+        x_docs::Opt::flag(
+            None,
+            "fixture",
+            "Display deterministic sample data instead of live metrics",
+        ),
+        x_docs::Opt::value(None, "btop-theme", "PATH", "Import a btop .theme file"),
+        x_docs::Opt::value(
+            None,
+            "theme",
+            "NAME",
+            "Initial theme (default: xtop, or YAML preference)",
+        ),
+        x_docs::Opt::value(
+            None,
+            "config",
+            "PATH",
+            "Settings/theme YAML (default: ~/.config/xcalibur/xtop.yaml, or ~/.config/xtop/config.yaml while only that exists)",
+        ),
+        x_docs::Opt::flag(None, "list-themes", "List bundled and configured themes"),
+        x_docs::Opt::value(
+            None,
+            "layout",
+            "MODE",
+            "auto, compact, or processes (default: auto)",
+        ),
+        x_docs::Opt::value(
+            None,
+            "color",
+            "MODE",
+            "auto, rgb, indexed, or never (default: auto)",
+        ),
+        x_docs::Opt::flag(None, "ascii", "Use ASCII borders, meters, and graphs"),
+        x_docs::Opt::flag(
+            None,
+            "no-mouse",
+            "Keep the terminal's normal mouse behavior",
+        ),
+        x_docs::Opt::flag(Some('h'), "help", "Show this help"),
+        x_docs::Opt::flag(Some('V'), "version", "Show version"),
+    ];
+
+    #[test]
+    fn man_page_and_completions_follow_the_options() {
+        for opt in OPTIONS {
+            let sample = match opt.long {
+                Some("interval") => "1",
+                Some("layout" | "color") => "auto",
+                _ => "x",
+            };
+            // `--option VALUE`, as the man page shows it; some also take `--option=VALUE`.
+            let long = format!("--{}", opt.long.unwrap());
+            let spelling: Vec<String> = match opt.value {
+                Some(_) => vec![long, sample.into()],
+                None => vec![long],
+            };
+            if let Err(error) = Config::parse(spelling.clone()) {
+                assert!(
+                    !error.starts_with("unknown option"),
+                    "{spelling:?}: {error}"
+                );
+            }
+            assert!(
+                HELP.contains(&spelling[0]),
+                "{:?} is not in --help",
+                opt.long
+            );
+        }
+        let cmd = x_docs::command(
+            "xtop",
+            "compact terminal resource monitor",
+            "xtop [OPTIONS]",
+            OPTIONS,
+            None,
+        );
+        x_docs::check(cmd, include_str!("../man/xtop.roff"));
+    }
+
     use super::*;
 
     #[test]

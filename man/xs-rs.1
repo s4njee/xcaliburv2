@@ -1,0 +1,99 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XS-RS 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xs\-rs \- copy files like rsync, faster, over ssh
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxs\-rs\fR [\fB\-a\fR|\fB\-\-archive\fR] [\fB\-n\fR|\fB\-\-dry\-run\fR] [\fB\-j\fR|\fB\-\-jobs\fR] [\fB\-z\fR|\fB\-\-compress\fR] [\fB\-\-no\-auto\-compress\fR] [\fB\-e\fR|\fB\-\-rsh\fR] [\fB\-\-rsync\-path\fR] [\fB\-\-progress\fR] [\fB\-\-install\fR] [\fB\-\-force\fR] [\fB\-\-no\-fallback\fR] [\fB\-\-require\-pq\fR] [\fB\-\-server\fR] [\fISRC... DEST\fR] 
+.SH DESCRIPTION
+.B xs-rs
+copies files and trees like
+.BR rsync (1),
+with rsync's command line: it takes rsync's options as well as the ones below, and refuses
+the few it does not support by name. Between two machines it speaks its own stream over ssh,
+with several streams at once, zstd compression and resumable transfers; when the remote has
+no xs-rs, it runs rsync instead unless
+.B \-\-no\-fallback
+is given.
+.PP
+On a terminal it draws a live display with a bar for each file, the small-file rate, the wire
+rate, the compression ratio and the time left.
+.B \-\-progress=json
+writes the xcalibur suite's NDJSON events to stderr instead: start, progress, an item for each
+file with
+.BR \-i ,
+an error for each failure, and done with the exit status and the totals.
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-a\fR, \fB\-\-archive\fR
+archive mode
+.TP
+\fB\-n\fR, \fB\-\-dry\-run\fR
+show what would change and write nothing
+.TP
+\fB\-j\fR, \fB\-\-jobs\fR \fI<N>\fR
+worker threads (default 4; \-jN splits one large file)
+.TP
+\fB\-z\fR, \fB\-\-compress\fR
+zstd frames
+.TP
+\fB\-\-no\-auto\-compress\fR
+pushing without \-z, never compress (by default a pushing client compresses while the link is slower than compression)
+.TP
+\fB\-e\fR, \fB\-\-rsh\fR \fI<COMMAND>\fR
+remote shell (or $XSYNC_RSH, $RSYNC_RSH)
+.TP
+\fB\-\-rsync\-path\fR \fI<P>\fR
+remote program (default: xs\-rs, ~/.local/bin/xs\-rs, $XSYNC_REMOTE_PATH, then the C++ xs)
+.TP
+\fB\-\-progress\fR[=\fI<WHEN>\fR]
+the live display; =json writes the suite\*(Aqs NDJSON events to stderr (docs/events.md); =never turns it off
+.TP
+\fB\-\-install\fR \fI<HOST>\fR
+install this version at HOST:~/.local/bin/xs\-rs
+.TP
+\fB\-\-force\fR
+with \-\-install, replace a newer or unknown version
+.TP
+\fB\-\-no\-fallback\fR
+fail, rather than run rsync, when the remote has no xs\-rs
+.TP
+\fB\-\-require\-pq\fR
+refuse a connection without a post\-quantum key exchange (or $XSYNC_REQUIRE_PQ=1)
+.TP
+\fB\-\-server\fR
+speak the server side on stdin/stdout
+.TP
+[\fISRC... DEST\fR]
+
+.SH ENVIRONMENT
+.TP
+.BR XSYNC_RSH ", " RSYNC_RSH
+The remote shell, as
+.BR \-e .
+.TP
+.B XSYNC_REMOTE_PATH
+The remote program, as
+.BR \-\-rsync\-path .
+.TP
+.B XSYNC_REQUIRE_PQ
+1 refuses a connection without a post-quantum key exchange.
+.TP
+.B XSYNC_FALLBACK
+0 turns the fallback to rsync off.
+.TP
+.B XSYNC_PROGRESS
+The progress display when no option chooses one.
+.SH EXIT STATUS
+rsync's: 0 on success, 1 for a usage error, 23 when some files could not be transferred,
+24 when some vanished, and rsync's other codes for the rest.
+.SH "SEE ALSO"
+.BR rsync (1),
+.BR xdis (1);
+docs/events.md in the xcalibur repository.

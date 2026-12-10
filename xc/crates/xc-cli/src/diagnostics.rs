@@ -63,7 +63,28 @@ impl Diagnostic {
         );
     }
 
+    /// The error's stable code, its message (every layer, outermost first) and its hint.
+    pub fn parts(&self) -> (&'static str, String, Option<String>) {
+        let layers: Vec<_> = self
+            .error
+            .layers()
+            .iter()
+            .map(|layer| single_line(layer))
+            .collect();
+        let hint = self
+            .hint
+            .as_deref()
+            .or_else(|| self.error.suggestion())
+            .map(single_line);
+        (self.error.code(), layers.join(": "), hint)
+    }
+
     pub fn report(&self) {
+        if crate::events::on() {
+            let (code, message, hint) = self.parts();
+            crate::events::error(code, &message, hint.as_deref());
+            return;
+        }
         let layers: Vec<_> = self
             .error
             .layers()

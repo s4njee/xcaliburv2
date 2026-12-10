@@ -1,0 +1,20 @@
+[package]
+name = "x-docs"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/s4njee/xcaliburv2"
+description = "The xcalibur suite's man pages and shell completions, generated from each tool's options"
+publish = false
+
+[dependencies]
+clap = { workspace = true, features = ["std", "help", "usage", "error-context", "string"] }
+clap_complete.workspace = true
+clap_mangen.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

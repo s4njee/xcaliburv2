@@ -167,6 +167,9 @@ fn now_ms() -> u64 {
         .map_or(0, |time| time.as_millis() as u64)
 }
 
+/// The fields every event has; an event's own fields take other names.
+pub const ENVELOPE: [&str; 5] = ["type", "tool", "version", "ts", "job"];
+
 /// Writes one run's events.
 pub struct Events<W: Write = io::Stderr> {
     out: W,
@@ -219,6 +222,10 @@ impl<W: Write> Events<W> {
             quote(&self.job)
         );
         for (name, value) in fields {
+            debug_assert!(
+                !ENVELOPE.contains(name),
+                "{name:?} is one of the envelope's fields"
+            );
             out.push(',');
             out.push_str(&quote(name));
             out.push(':');

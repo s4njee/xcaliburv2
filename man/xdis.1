@@ -1,0 +1,109 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XDIS 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xdis \- Distributed, resumable batch runs over several machines
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxdis\fR [\fB\-\-config\fR] [\fB\-\-db\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIsubcommands\fR>
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Distributed, resumable batch runs over several machines
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-\-config\fR \fI<FILE>\fR
+Config file (also XDIS_CONFIG) [default: ~/.config/xcalibur/xdis.toml, or ~/.config/xdis/xdis.toml while only that exists, or built\-in local\-only settings]
+.RS
+May also be specified with the \fBXCAL_XDIS_CONFIG\fR environment variable. 
+.RE
+.TP
+\fB\-\-db\fR \fI<FILE>\fR
+Ledger database (also XDIS_DB) [default: ~/.local/state/xcalibur/xdis/xdis.db, or ~/.local/state/xdis/xdis.db while only that exists]
+.RS
+May also be specified with the \fBXCAL_XDIS_DB\fR environment variable. 
+.RE
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Debug detail in the run log (logs/RUN.log beside the ledger)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SUBCOMMANDS
+.TP
+xdis\-run(1)
+Start a run, or resume the unfinished run with the same input, output and options
+.TP
+xdis\-runs(1)
+List recorded runs, newest first
+.TP
+xdis\-status(1)
+Show a run\*(Aqs progress from the ledger, also while it runs [default: the newest active run]
+.TP
+xdis\-view(1)
+Show the running coordinator\*(Aqs full\-screen view, at this terminal\*(Aqs size, from the frame it writes once a second: on another screen, or from another machine with `ssh \-t host xdis view`
+.TP
+xdis\-failures(1)
+List the files that failed, with their xxh3, kept for processing later (runs skip them)
+.TP
+xdis\-doctor(1)
+Reach every worker: fingerprints, differences, and a push and pull over ssh
+.TP
+xdis\-clean(1)
+Remove a finished or abandoned run\*(Aqs staging, and its scratch on ssh workers
+.TP
+xdis\-probe(1)
+Probe video sources with ffprobe once, and keep what it finds in the ledger
+.TP
+xdis\-scenes(1)
+Find the scene cuts of video sources and keep them in the ledger (decodes each one: CPU work)
+.TP
+xdis\-plan(1)
+Show how video sources would be split into chunks for encoding, and why
+.TP
+xdis\-split(1)
+Cut one video source into checked segments for chunked encoding, with the chunk layout
+.TP
+xdis\-help(1)
+Print this message or the help of the given subcommand(s)
+.SH "EXIT STATUS"
+.TP
+.B 0
+Every unit settled without a failure.
+.TP
+.B 1
+Some units failed;
+.B xdis failures
+lists them, and a rerun leaves them alone unless
+.BR \-\-retry\-failures .
+.TP
+.B 2
+A usage or configuration error.
+.TP
+.B 3
+Every worker was excluded because its fingerprint differs.
+.TP
+.B 130
+Interrupted; rerunning the same command resumes the run.
+.SH FILES
+.TP
+.I ~/.config/xcalibur/xdis.toml
+Workers and settings.
+.TP
+.I ~/.local/state/xcalibur/xdis/xdis.db
+The ledger: runs, units, failures.
+.SH "SEE ALSO"
+.BR xd (1),
+.BR xs-rs (1);
+docs/events.md in the xcalibur repository, for
+.BR "xdis run \-\-progress=json" .

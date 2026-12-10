@@ -1,71 +1,14 @@
-.TH XC 1 "" "xc" "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XC 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
 .SH NAME
-xc \- create, inspect, and extract archives with live compression progress
+xc \- Archive files with live compression progress
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
 .SH SYNOPSIS
-.SY xc
-.B create
-.RI [ options ]
-.I archive path
-.RI [ path \|...]
-.YS
-.SY xc
-.B list
-.RI [ options ]
-.I archive
-.YS
-.SY xc
-.B extract
-.RI [ options ]
-.I archive
-.YS
-.SY xc
-.B info
-.RB [ \-\-json ]
-.I archive
-.YS
-.SY xc
-.B cat
-.I archive member
-.RI [ member \|...]
-.YS
-.SY xc
-.B view
-.RI [ \-\-force ]
-.I archive member
-.YS
-.SY xc
-.B browse
-.RI [ \-C\~ dir ]
-.I archive
-.YS
-.SY xc
-.B compress
-.RI [ options ]
-.I input
-.RI [ input \|...]
-.YS
-.SY xc
-.B decompress
-.RI [ options ]
-.I input
-.RI [ input \|...]
-.YS
-.SY xc
-.B test
-.I archive
-.YS
-.SY xc
-.B verify
-.I archive
-.YS
-.SY xc
-.B config
-.RB [ \-\-json | \-\-path | \-\-example ]
-.YS
-.SY xc
-.B help
-.RI [ command | formats | levels | presets ]
-.YS
+\fBxc\fR [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-strict\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-no\-config\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIsubcommands\fR>
 .SH DESCRIPTION
 .B xc
 creates, lists, and extracts tar, ZIP, 7z, and RAR archives.
@@ -157,6 +100,130 @@ for streaming tar or raw compressor input or output.
 ZIP, 7z, and RAR archives require a named input file.
 When creating a non-tar archive on stdout, specify its format explicitly.
 Such writers can use temporary storage before sending bytes to stdout.
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+Hide progress and routine messages. Errors and warning summaries still print
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Print processed entries to stderr. Repeat to explain decisions
+.TP
+\fB\-\-strict\fR
+Fail if the operation encounters any warnings
+.TP
+\fB\-\-warnings\-file\fR \fI<FILE>\fR
+Write every warning to a new file
+.TP
+\fB\-\-color\fR \fI<WHEN>\fR
+Control terminal color (default: auto)
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+auto
+.IP \(bu 2
+always
+.IP \(bu 2
+never
+.RE
+.TP
+\fB\-\-no\-config\fR
+Ignore the configuration file. XC_* variables still apply
+.TP
+\fB\-\-progress\fR \fI<MODE>\fR
+Control progress on stderr (default: auto)
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+auto: Show a live display when stderr is a terminal
+.IP \(bu 2
+always: Also log progress when stderr is redirected
+.IP \(bu 2
+plain: Print periodic, screen\-reader\-friendly sentences without redraws
+.IP \(bu 2
+never: Do not show progress
+.IP \(bu 2
+json: Write the suite\*(Aqs NDJSON events to stderr instead (docs/events.md)
+.RE
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SUBCOMMANDS
+.TP
+xc\-create(1)
+Create an archive from one or more files or directories
+.TP
+xc\-verify(1)
+Check an archive against its SHA\-256 sidecar
+.TP
+xc\-convert(1)
+Convert an archive to another writable format
+.TP
+xc\-recompress(1)
+Compress an archive again, keeping the original
+.TP
+xc\-append(1)
+Append members to an xc seekable tar.zst archive
+.TP
+xc\-add(1)
+Add or replace members in an existing archive
+.TP
+xc\-rm(1)
+Remove selected members from an existing archive
+.TP
+xc\-mv(1)
+Rename an archive member or directory
+.TP
+xc\-grep(1)
+Search the contents of archived files
+.TP
+xc\-list(1)
+List entries in an archive, detecting the format from its contents
+.TP
+xc\-info(1)
+Show an archive\*(Aqs format, entry counts, sizes, and metadata
+.TP
+xc\-cat(1)
+Write one or more archive members to stdout
+.TP
+xc\-view(1)
+Read an archive member as text in a terminal pager
+.TP
+xc\-browse(1)
+Browse, preview and mark archive members in a terminal
+.TP
+xc\-extract(1)
+Extract an archive or unpack one compressed file
+.TP
+xc\-compress(1)
+Compress files without wrapping them in a tar archive
+.TP
+xc\-decompress(1)
+Decompress files, detecting each codec from the input bytes
+.TP
+xc\-test(1)
+Read every archive member and check its integrity without extracting it
+.TP
+xc\-worker(1)
+Run one job for a GUI using the JSON worker protocol
+.TP
+xc\-config(1)
+Show the settings in effect and where each one comes from
+.TP
+xc\-help(1)
+Show help for a command or a topic such as formats, levels, or presets
 .SH RAW STREAM OUTPUTS
 By default,
 .B compress
@@ -184,7 +251,7 @@ suffix for compress, or not a compressed stream for decompress).
 Place
 .B \-\-
 before the paths to treat them all as inputs.
-.SH OPTIONS
+.SH "OPTIONS IN DETAIL"
 .TP
 .B \-\-reproducible
 Sort tar and ZIP members and normalize metadata using
@@ -424,6 +491,9 @@ also reports progress on redirected stderr.
 prints periodic sentences without redraws or colour.
 .B never
 disables progress and routine summaries.
+.B json
+writes the suite's NDJSON events to stderr instead: start, progress, item,
+warning, error and done, as docs/events.md describes.
 An enabled display also uses plain output on a dumb terminal.
 The scan counts discovered files and bytes. An estimate of time remaining
 requires a stable rate. Commands sharing a terminal with their data output

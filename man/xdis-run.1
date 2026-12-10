@@ -1,0 +1,67 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XDIS-RUN 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xdis\-run \- Start a run, or resume the unfinished run with the same input, output and options
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxdis run\fR [\fB\-\-config\fR] [\fB\-\-progress\fR] [\fB\-\-db\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIsubcommands\fR>
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Start a run, or resume the unfinished run with the same input, output and options
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-\-config\fR \fI<FILE>\fR
+Config file (also XDIS_CONFIG) [default: ~/.config/xcalibur/xdis.toml, or ~/.config/xdis/xdis.toml while only that exists, or built\-in local\-only settings]
+.RS
+May also be specified with the \fBXCAL_XDIS_CONFIG\fR environment variable. 
+.RE
+.TP
+\fB\-\-progress\fR \fI<WHEN>\fR
+Status display: auto (full screen on a terminal), always (summary lines even on a pipe), never, or json (the suite\*(Aqs NDJSON events on stderr, docs/events.md)
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+auto: Full screen on a terminal, summary lines otherwise
+.IP \(bu 2
+always: Summary lines even when stderr is not a terminal
+.IP \(bu 2
+never: No status display
+.IP \(bu 2
+json: The suite\*(Aqs NDJSON events on stderr, in place of the display
+.RE
+.TP
+\fB\-\-db\fR \fI<FILE>\fR
+Ledger database (also XDIS_DB) [default: ~/.local/state/xcalibur/xdis/xdis.db, or ~/.local/state/xdis/xdis.db while only that exists]
+.RS
+May also be specified with the \fBXCAL_XDIS_DB\fR environment variable. 
+.RE
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Debug detail in the run log (logs/RUN.log beside the ledger)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SUBCOMMANDS
+.TP
+xdis\-run\-comics\-avif(1)
+Convert the JPEG and PNG pages of CBZ/ZIP archives to AVIF
+.TP
+xdis\-run\-command(1)
+Run a command from a job file on every matching file, one task per file (plan.md E9)
+.TP
+xdis\-run\-help(1)
+Print this message or the help of the given subcommand(s)
+.SH "SEE ALSO"
+.BR xdis (1)

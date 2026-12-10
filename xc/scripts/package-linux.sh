@@ -35,9 +35,14 @@ trap 'rm -r -- "$stage"' EXIT
 trap 'exit 1' HUP INT TERM
 bundle="$stage/$name"
 docs="$bundle/share/doc/xc"
-install -d "$bundle/bin" "$bundle/share/man/man1" "$docs/docs" "$docs/bench" "$docs/tests/fixtures"
+install -d "$bundle/bin" "$bundle/share/man/man1" "$docs/docs" "$docs/bench" "$docs/tests/fixtures" \
+    "$bundle/share/bash-completion/completions" "$bundle/share/zsh/site-functions" "$bundle/share/fish/vendor_completions.d"
 install -m 755 "$target_dir/$rust_host/release/xc" "$target_dir/$rust_host/release/xct" "$bundle/bin/"
-install -m 644 man/xc.1 man/xct.1 "$bundle/share/man/man1/"
+# Generated from the command lines (plan.md CONTRACT-2) at the workspace's root.
+install -m 644 ../man/xc.1 ../man/xc-*.1 ../man/xct.1 "$bundle/share/man/man1/"
+install -m 644 ../completions/bash/xc ../completions/bash/xct "$bundle/share/bash-completion/completions/"
+install -m 644 ../completions/zsh/_xc ../completions/zsh/_xct "$bundle/share/zsh/site-functions/"
+install -m 644 ../completions/fish/xc.fish ../completions/fish/xct.fish "$bundle/share/fish/vendor_completions.d/"
 install -m 644 README.md LICENSE plan.md "$docs/"
 install -m 644 docs/*.md docs/*.tsv "$docs/docs/"
 install -m 644 bench/streaming.py bench/xc_progress.py bench/waitrss.c "$docs/bench/"

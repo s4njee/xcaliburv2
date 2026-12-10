@@ -14,6 +14,7 @@ mod config;
 mod config_view;
 mod diagnostics;
 mod edit;
+mod events;
 mod extract;
 mod help;
 mod info;
@@ -675,6 +676,9 @@ fn main() {
             )
             .exit();
     }
+    if wants_events(&cli) {
+        events::start(subcommand().as_deref());
+    }
     let job = CancelToken::new();
     let result = stdout::install_interrupt_handler(&job)
         .map_err(diagnostics::Diagnostic::from)
@@ -687,11 +691,16 @@ fn main() {
     if let Err(error) = result {
         x_term::live::restore_cursor();
         if error.error.is_cancelled() || job.is_cancelled() {
-            error.report_interruption();
-            std::process::exit(128 + libc::SIGINT);
+            if events::on() {
+                let (code, message, _) = error.parts();
+                events::error(code, &message, None);
+            } else {
+                error.report_interruption();
+            }
+            exit(128 + libc::SIGINT);
         }
         if error.error.is::<logs::NoMatches>() {
-            std::process::exit(1);
+            exit(1);
         }
         if stdout::is_stdout_closed(&error.error) {
             // The reader of stdout went away (`xc list archive | head`).
@@ -702,11 +711,42 @@ fn main() {
                 libc::signal(libc::SIGPIPE, libc::SIG_DFL);
                 libc::raise(libc::SIGPIPE);
             }
-            std::process::exit(128 + libc::SIGPIPE);
+            exit(128 + libc::SIGPIPE);
         }
         error.report();
-        std::process::exit(1);
+        exit(1);
     }
+    exit(0);
+}
+
+/// End the process with `code`, after the `done` event when events are on.
+fn exit(code: i32) -> ! {
+    events::done(code);
+    std::process::exit(code);
+}
+
+/// Whether this run writes the suite's events: `--progress=json` on the command line, or, with
+/// no `--progress` there, `XC_PROGRESS=json` or `progress = "json"` in the configuration. Not for
+/// commands that report no progress.
+fn wants_events(cli: &Cli) -> bool {
+    if matches!(
+        cli.command,
+        Action::Worker | Action::Help { .. } | Action::Config { .. }
+    ) {
+        return false;
+    }
+    let args: Vec<String> = std::env::args().collect();
+    events::asked(&args)
+        || !args.iter().any(|arg| arg.starts_with("--progress"))
+            && matches!(config::get().progress(), Some(progress::Mode::Json))
+}
+
+/// The subcommand's name, for the `start` event.
+fn subcommand() -> Option<String> {
+    Cli::command()
+        .try_get_matches_from(std::env::args_os())
+        .ok()
+        .and_then(|matches| matches.subcommand_name().map(str::to_owned))
 }
 
 /// Note the global flags in the settings, so they win and `xc config`
@@ -1529,5 +1569,15 @@ mod error_kinds {
             }
         }
         assert!(failures.is_empty(), "{failures:#?}");
+    }
+}
+
+#[cfg(test)]
+mod docs {
+    /// The man pages and completions (plan.md CONTRACT-2), from the clap definitions.
+    #[test]
+    fn man_pages_and_completions_follow_the_cli() {
+        use clap::CommandFactory;
+        x_docs::check(super::Cli::command(), include_str!("../../../man/xc.roff"));
     }
 }

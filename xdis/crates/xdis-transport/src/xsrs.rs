@@ -6,8 +6,10 @@
 //! ```
 //!
 //! The NUL-separated list names every file, never a directory. xs-rs writes its JSON records on
-//! stderr, between its text messages (xsyncv4 `docs/json.md`); the `complete` record and the exit
-//! code decide the batch's outcome, and the text lines explain a failure.
+//! stderr, between its text messages: the suite's events (`docs/events.md`), or the `complete`
+//! and `error` records of an xs-rs from before them (xsyncv4 `docs/json.md`), so a host with an
+//! older xs-rs still works. The `done` (or `complete`) record and the exit code decide the batch's
+//! outcome; error events and text lines explain a failure.
 
 use std::collections::HashMap;
 use std::fs;
@@ -60,7 +62,7 @@ impl Run {
             None => "xs-rs was killed".into(),
         };
         if !self.complete {
-            text.push_str(" without a complete record");
+            text.push_str(" without a done event");
         }
         for e in &self.errors {
             text.push_str(&format!("; {e}"));
@@ -156,25 +158,7 @@ impl XsRsTransport {
         self.running.lock().expect("running lock").remove(&batch);
         let _ = fs::remove_file(&list_path);
         let stderr = stderr.join().unwrap_or_default();
-        // The records are on stderr (stdout is read too, in case a build moves them there); the
-        // other stderr lines are kept as the error text.
-        let mut complete = false;
-        let mut errors = Vec::new();
-        let mut text = String::new();
-        for line in stdout.iter().map(String::as_str).chain(stderr.lines()) {
-            match serde_json::from_str::<serde_json::Value>(line) {
-                Ok(record) if record.get("type").is_some() => match record["type"].as_str() {
-                    Some("complete") => complete = record["success"].as_bool().unwrap_or(false),
-                    Some("error") => errors.push(record["message"].as_str().unwrap_or(line).to_string()),
-                    _ => {}
-                },
-                _ if stderr.contains(line) => {
-                    text.push_str(line);
-                    text.push('\n');
-                }
-                _ => {}
-            }
-        }
+        let (complete, errors, text) = read_records(&stdout, &stderr);
         Ok(Run {
             exit: status.code(),
             complete,
@@ -288,9 +272,58 @@ impl Transport for XsRsTransport {
     }
 }
 
+/// What xs-rs's output says: whether the transfer completed successfully (a `done` event, or an
+/// older xs-rs's `complete` record, with `success`), the error messages it reported, and its
+/// other stderr lines.
+fn read_records(stdout: &[String], stderr: &str) -> (bool, Vec<String>, String) {
+    // The records are on stderr (stdout is read too, in case a build moves them there); the
+    // other stderr lines are kept as the error text.
+    let mut complete = false;
+    let mut errors = Vec::new();
+    let mut text = String::new();
+    for line in stdout.iter().map(String::as_str).chain(stderr.lines()) {
+        match serde_json::from_str::<serde_json::Value>(line) {
+            Ok(record) if record.get("type").is_some() => match record["type"].as_str() {
+                Some("done" | "complete") => complete = record["success"].as_bool().unwrap_or(false),
+                Some("error") => errors.push(record["message"].as_str().unwrap_or(line).to_string()),
+                _ => {}
+            },
+            _ if stderr.contains(line) => {
+                text.push_str(line);
+                text.push('\n');
+            }
+            _ => {}
+        }
+    }
+    (complete, errors, text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_suites_events_and_older_records() {
+        let done = r#"{"type":"done","tool":"xs-rs","version":"0.1.0","ts":"2026-12-09T10:00:00.000Z","job":"j","exit_code":0,"success":true}"#;
+        let (complete, errors, text) = read_records(&[], &format!("{done}\n"));
+        assert!(complete && errors.is_empty() && text.is_empty());
+
+        let failed = concat!(
+            r#"{"type":"error","tool":"xs-rs","version":"0.1.0","ts":"t","job":"j","code":"partial","message":"send_files failed to open \"a\""}"#,
+            "\nssh: connection closed\n",
+            r#"{"type":"done","tool":"xs-rs","version":"0.1.0","ts":"t","job":"j","exit_code":23,"success":false}"#,
+            "\n"
+        );
+        let (complete, errors, text) = read_records(&[], failed);
+        assert!(!complete);
+        assert_eq!(errors, ["send_files failed to open \"a\""]);
+        assert_eq!(text, "ssh: connection closed\n");
+
+        // An xs-rs from before the suite's events.
+        let older = "{\"type\":\"progress\",\"files\":1}\n{\"type\":\"complete\",\"success\":true,\"exit_code\":0}\n";
+        let (complete, _, text) = read_records(&[], older);
+        assert!(complete && text.is_empty());
+    }
 
     #[test]
     fn large_files_get_eight_streams() {

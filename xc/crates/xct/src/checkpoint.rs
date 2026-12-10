@@ -23,6 +23,8 @@ pub(super) struct Config {
     actions: Vec<Step>,
     totals: bool,
     totals_signals: Vec<libc::c_int>,
+    /// `--progress=json`: progress events from the record counter.
+    json: bool,
 }
 
 enum Step {
@@ -128,7 +130,25 @@ impl Config {
     }
 
     pub fn active(&self) -> bool {
-        self.rate() > 0 || self.totals || !self.totals_signals.is_empty()
+        self.rate() > 0 || self.totals || !self.totals_signals.is_empty() || self.json
+    }
+
+    /// `--progress=WHEN`: `json` for the suite's events; xct draws no live display, so `auto`,
+    /// `always` and `never` change nothing.
+    pub fn progress(&mut self, value: &OsStr) -> Result<()> {
+        match value.as_bytes() {
+            b"json" => self.json = true,
+            b"auto" | b"always" | b"never" => self.json = false,
+            _ => bail!(
+                "invalid argument '{}' for '--progress'\nValid arguments are:\n  - 'auto'\n  - 'always'\n  - 'never'\n  - 'json'",
+                value.to_string_lossy()
+            ),
+        }
+        Ok(())
+    }
+
+    pub fn json(&self) -> bool {
+        self.json
     }
 }
 
@@ -336,6 +356,8 @@ pub(super) struct Run<'a> {
     draining: Cell<bool>,
     clean_tty: Cell<bool>,
     started: Instant,
+    /// When the last progress event went out.
+    reported: Cell<Option<Instant>>,
     _reporter: Option<Reporter>,
     waiting: Option<Waiting>,
 }
@@ -381,6 +403,7 @@ impl<'a> Run<'a> {
             draining: Cell::new(false),
             clean_tty: Cell::new(false),
             started,
+            reported: Cell::new(None),
             _reporter: reporter,
             waiting,
         })
@@ -432,6 +455,9 @@ impl<'a> Run<'a> {
     fn acted(&self, writing: bool, archive: &Path) -> Result<()> {
         let number = self.number.get().saturating_add(1);
         self.number.set(number);
+        if self.config.json {
+            self.progress_event(false);
+        }
         if self.config.rate() == 0 || !number.is_multiple_of(self.config.rate()) {
             return Ok(());
         }
@@ -521,7 +547,39 @@ impl<'a> Run<'a> {
         if self.config.totals {
             writeln!(io::stderr().lock(), "{}", self.totals.summary(self.started))?;
         }
+        if self.config.json {
+            self.progress_event(true);
+        }
         Ok(())
+    }
+
+    /// A `progress` event, at most four a second unless `last`.
+    fn progress_event(&self, last: bool) {
+        let now = Instant::now();
+        if !last
+            && self
+                .reported
+                .get()
+                .is_some_and(|at| now.duration_since(at) < Duration::from_millis(250))
+        {
+            return;
+        }
+        self.reported.set(Some(now));
+        let elapsed =
+            u64::try_from(now.duration_since(self.started).as_millis()).unwrap_or(u64::MAX);
+        super::events::progress(&[
+            ("records", self.number.get().into()),
+            ("record_size", self.size.into()),
+            (
+                "bytes_read",
+                self.totals.read.load(Ordering::Relaxed).into(),
+            ),
+            (
+                "bytes_written",
+                self.totals.written.load(Ordering::Relaxed).into(),
+            ),
+            ("elapsed_ms", elapsed.into()),
+        ]);
     }
 
     fn expand(&self, text: &[u8], initial_column: usize, writing: bool) -> Result<Vec<u8>> {

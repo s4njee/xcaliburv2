@@ -206,7 +206,7 @@ A live display is on by default when stderr is a terminal: up to four per-file r
 ```
 
 ```bash
-xs -a --progress=json src/ dst/ 2> events.ndjson   # machine-readable progress for GUIs and scripts
+xs -a --progress=json src/ dst/ 2> events.ndjson   # the suite's events (../docs/events.md), for GUIs and scripts
 xs -a --info=progress2 src/ dst/ 2> progress.log   # rsync-style progress lines when not a terminal
 ```
 

@@ -1,0 +1,1010 @@
+#compdef xc
+
+autoload -U is-at-least
+
+_xc() {
+    typeset -A opt_args
+    typeset -a _arguments_options
+    local ret=1
+
+    if is-at-least 5.2; then
+        _arguments_options=(-s -S -C)
+    else
+        _arguments_options=(-s -C)
+    fi
+
+    local context curcontext="$curcontext" state line
+    _arguments "${_arguments_options[@]}" : \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
+always\:"Also log progress when stderr is redirected"
+plain\:"Print periodic, screen-reader-friendly sentences without redraws"
+never\:"Do not show progress"
+json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+'-V[Print version]' \
+'--version[Print version]' \
+":: :_xc_commands" \
+"*::: :->xc" \
+&& ret=0
+    case $state in
+    (xc)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xc-command-$line[1]:"
+        case $line[1] in
+            (create)
+_arguments "${_arguments_options[@]}" : \
+'-f+[Choose a format instead of inferring it from the archive suffix]:FORMAT:((tar\:""
+tar.gz\:""
+tar.bz2\:""
+tar.bz3\:"Experimental bzip3-compressed tar (requires the experimental-bzip3 feature)"
+tar.xz\:""
+tar.zst\:""
+zip\:""
+7z\:""
+rar\:""))' \
+'--format=[Choose a format instead of inferring it from the archive suffix]:FORMAT:((tar\:""
+tar.gz\:""
+tar.bz2\:""
+tar.bz3\:"Experimental bzip3-compressed tar (requires the experimental-bzip3 feature)"
+tar.xz\:""
+tar.zst\:""
+zip\:""
+7z\:""
+rar\:""))' \
+'--level=[Override the format'\''s default compression level. See xc help levels]:LEVEL:_default' \
+'--for=[Use desktop-compatible ZIP names and metadata]:PLATFORM:(windows mac portable)' \
+'--prefix=[Prepend this relative path to member names]:PATH:_files' \
+'--split-size=[Write independent tar shards of at most this size (for example 1G)]:SIZE:_default' \
+'--encrypt=[Encrypt a ZIP with AES or the legacy ZipCrypto method]:ENCRYPT:(aes zipcrypto)' \
+'(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
+'--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
+'-T+[Use at most N compression threads (default\: one per processor)]:N:_default' \
+'--threads=[Use at most N compression threads (default\: one per processor)]:N:_default' \
+'--memory-limit=[Keep compression memory under SIZE, such as 512M (default\: half the memory limit, at most 2G)]:SIZE:_default' \
+'--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
+always\:"Also log progress when stderr is redirected"
+plain\:"Print periodic, screen-reader-friendly sentences without redraws"
+never\:"Do not show progress"
+json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--overwrite[Replace an existing archive after creation succeeds]' \
+'--verify[Read back and verify every member before publishing the new archive]' \
+'--no-verify[Don'\''t verify, even when create.verify is set]' \
+'--checksum[Write a SHA-256 checksum to ARCHIVE.sha256]' \
+'--keep-mac-metadata[Include .DS_Store when creating a ZIP]' \
+'--print-size-hint[Print the exact encoded byte count for the receiver of a pipe]' \
+'--reproducible[Sort entries and normalize release metadata using SOURCE_DATE_EPOCH]' \
+'--git[Archive tracked working-tree files, ignoring untracked files]' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':archive -- Archive to write. Use - for stdout:_files' \
+'*::paths -- Files or directories to add to the archive:_files' \
+&& ret=0
+;;
+(c)
+_arguments "${_arguments_options[@]}" : \
+'-f+[Choose a format instead of inferring it from the archive suffix]:FORMAT:((tar\:""
+tar.gz\:""
+tar.bz2\:""
+tar.bz3\:"Experimental bzip3-compressed tar (requires the experimental-bzip3 feature)"
+tar.xz\:""
+tar.zst\:""
+zip\:""
+7z\:""
+rar\:""))' \
+'--format=[Choose a format instead of inferring it from the archive suffix]:FORMAT:((tar\:""
+tar.gz\:""
+tar.bz2\:""
+tar.bz3\:"Experimental bzip3-compressed tar (requires the experimental-bzip3 feature)"
+tar.xz\:""
+tar.zst\:""
+zip\:""
+7z\:""
+rar\:""))' \
+'--level=[Override the format'\''s default compression level. See xc help levels]:LEVEL:_default' \
+'--for=[Use desktop-compatible ZIP names and metadata]:PLATFORM:(windows mac portable)' \
+'--prefix=[Prepend this relative path to member names]:PATH:_files' \
+'--split-size=[Write independent tar shards of at most this size (for example 1G)]:SIZE:_default' \
+'--encrypt=[Encrypt a ZIP with AES or the legacy ZipCrypto method]:ENCRYPT:(aes zipcrypto)' \
+'(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
+'--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
+'-T+[Use at most N compression threads (default\: one per processor)]:N:_default' \
+'--threads=[Use at most N compression threads (default\: one per processor)]:N:_default' \
+'--memory-limit=[Keep compression memory under SIZE, such as 512M (default\: half the memory limit, at most 2G)]:SIZE:_default' \
+'--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
+always\:"Also log progress when stderr is redirected"
+plain\:"Print periodic, screen-reader-friendly sentences without redraws"
+never\:"Do not show progress"
+json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--overwrite[Replace an existing archive after creation succeeds]' \
+'--verify[Read back and verify every member before publishing the new archive]' \
+'--no-verify[Don'\''t verify, even when create.verify is set]' \
+'--checksum[Write a SHA-256 checksum to ARCHIVE.sha256]' \
+'--keep-mac-metadata[Include .DS_Store when creating a ZIP]' \
+'--print-size-hint[Print the exact encoded byte count for the receiver of a pipe]' \
+'--reproducible[Sort entries and normalize release metadata using SOURCE_DATE_EPOCH]' \
+'--git[Archive tracked working-tree files, ignoring untracked files]' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':archive -- Archive to write. Use - for stdout:_files' \
+'*::paths -- Files or directories to add to the archive:_files' \
+&& ret=0
+;;
+(verify)
+_arguments "${_arguments_options[@]}" : \
+'--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
+always\:"Also log progress when stderr is redirected"
+plain\:"Print periodic, screen-reader-friendly sentences without redraws"
+never\:"Do not show progress"
+json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':archive -- Archive with a matching ARCHIVE.sha256 file:_files' \
+&& ret=0
+;;
+(convert)
+_arguments "${_arguments_options[@]}" : \
+'-f+[Choose a format instead of inferring it from the output suffix]:FORMAT:((tar\:""
+tar.gz\:""
+tar.bz2\:""
+tar.bz3\:"Experimental bzip3-compressed tar (requires the experimental-bzip3 feature)"
+tar.xz\:""
+tar.zst\:""
+zip\:""
+7z\:""
+rar\:""))' \
+'--format=[Choose a format instead of inferring it from the output suffix]:FORMAT:((tar\:""
+tar.gz\:""
+tar.bz2\:""
+tar.bz3\:"Experimental bzip3-compressed tar (requires the experimental-bzip3 feature)"
+tar.xz\:""
+tar.zst\:""
+zip\:""
+7z\:""
+rar\:""))' \
+'--level=[Override the output codec'\''s default level]:LEVEL:_default' \
+'-T+[Use at most N compression threads (default\: one per processor)]:N:_default' \
+'--threads=[Use at most N compression threads (default\: one per processor)]:N:_default' \
+'--memory-limit=[Keep compression memory under SIZE, such as 512M (default\: half the memory limit, at most 2G)]:SIZE:_default' \
+'--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
+always\:"Also log progress when stderr is redirected"
+plain\:"Print periodic, screen-reader-friendly sentences without redraws"
+never\:"Do not show progress"
+json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--overwrite[Replace an existing output after verification]' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':input -- Archive to read:_files' \
+':output -- New archive to write and verify:_files' \
+&& ret=0
+;;
+(recompress)
+_arguments "${_arguments_options[@]}" : \
+'-o+[Name the new archive explicitly]:OUTPUT:_files' \
+'--output=[Name the new archive explicitly]:OUTPUT:_files' \
+'-f+[Choose another archive format or keep the original format]:FORMAT:((tar\:""
+tar.gz\:""
+tar.bz2\:""
+tar.bz3\:"Experimental bzip3-compressed tar (requires the experimental-bzip3 feature)"
+tar.xz\:""
+tar.zst\:""
+zip\:""
+7z\:""
+rar\:""))' \
+'--format=[Choose another archive format or keep the original format]:FORMAT:((tar\:""
+tar.gz\:""
+tar.bz2\:""
+tar.bz3\:"Experimental bzip3-compressed tar (requires the experimental-bzip3 feature)"
+tar.xz\:""
+tar.zst\:""
+zip\:""
+7z\:""
+rar\:""))' \
+'--level=[Override the output codec'\''s default level]:LEVEL:_default' \
+'-T+[Use at most N compression threads (default\: one per processor)]:N:_default' \
+'--threads=[Use at most N compression threads (default\: one per processor)]:N:_default' \
+'--memory-limit=[Keep compression memory under SIZE, such as 512M (default\: half the memory limit, at most 2G)]:SIZE:_default' \
+'--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
+always\:"Also log progress when stderr is redirected"
+plain\:"Print periodic, screen-reader-friendly sentences without redraws"
+never\:"Do not show progress"
+json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--overwrite[Replace an existing output after verification]' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':input -- Archive to read:_files' \
+&& ret=0
+;;
+(append)
+_arguments "${_arguments_options[@]}" : \
+'--level=[Zstandard level for the new frames]:LEVEL:_default' \
+'-T+[Use at most N compression threads (default\: one per processor)]:N:_default' \
+'--threads=[Use at most N compression threads (default\: one per processor)]:N:_default' \
+'--memory-limit=[Keep compression memory under SIZE, such as 512M (default\: half the memory limit, at most 2G)]:SIZE:_default' \
+'--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
+always\:"Also log progress when stderr is redirected"
+plain\:"Print periodic, screen-reader-friendly sentences without redraws"
+never\:"Do not show progress"
+json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':archive -- Seekable tar.zst archive to update:_files' \
+'*::paths -- Files or directories to append:_files' \
+&& ret=0
+;;
+(add)
+_arguments "${_arguments_options[@]}" : \
+'*--exclude=[Exclude members matching this glob (repeatable)]:GLOB:_default' \
+'*--exclude-from=[Read excludes from a newline-delimited file]:FILE:_files' \
+'-T+[Use at most N compression threads (default\: one per processor)]:N:_default' \
+'--threads=[Use at most N compression threads (default\: one per processor)]:N:_default' \
+'--memory-limit=[Keep compression memory under SIZE, such as 512M (default\: half the memory limit, at most 2G)]:SIZE:_default' \
+'--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
+always\:"Also log progress when stderr is redirected"
+plain\:"Print periodic, screen-reader-friendly sentences without redraws"
+never\:"Do not show progress"
+json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--dry-run[Show what would change without writing an archive]' \
+'-i[Ignore case when matching member names]' \
+'--ignore-case[Ignore case when matching member names]' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':archive -- Archive to update:_files' \
+'*::paths -- Files and directories to add or replace:_files' \
+&& ret=0
+;;
+(rm)
+_arguments "${_arguments_options[@]}" : \
+'*--exclude=[Exclude members matching this glob (repeatable)]:GLOB:_default' \
+'*--exclude-from=[Read excludes from a newline-delimited file]:FILE:_files' \
+'-T+[Use at most N compression threads (default\: one per processor)]:N:_default' \
+'--threads=[Use at most N compression threads (default\: one per processor)]:N:_default' \
+'--memory-limit=[Keep compression memory under SIZE, such as 512M (default\: half the memory limit, at most 2G)]:SIZE:_default' \
+'--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
+always\:"Also log progress when stderr is redirected"
+plain\:"Print periodic, screen-reader-friendly sentences without redraws"
+never\:"Do not show progress"
+json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--dry-run[Show what would change without writing an archive]' \
+'-i[Ignore case when matching member names]' \
+'--ignore-case[Ignore case when matching member names]' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':archive -- Archive to update:_files' \
+'*::members -- Member names and globs to remove:_default' \
+&& ret=0
+;;
+(mv)
+_arguments "${_arguments_options[@]}" : \
+'*--exclude=[Exclude members matching this glob (repeatable)]:GLOB:_default' \
+'*--exclude-from=[Read excludes from a newline-delimited file]:FILE:_files' \
+'-T+[Use at most N compression threads (default\: one per processor)]:N:_default' \
+'--threads=[Use at most N compression threads (default\: one per processor)]:N:_default' \
+'--memory-limit=[Keep compression memory under SIZE, such as 512M (default\: half the memory limit, at most 2G)]:SIZE:_default' \
+'--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
+always\:"Also log progress when stderr is redirected"
+plain\:"Print periodic, screen-reader-friendly sentences without redraws"
+never\:"Do not show progress"
+json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--dry-run[Show what would change without writing an archive]' \
+'-i[Ignore case when matching member names]' \
+'--ignore-case[Ignore case when matching member names]' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':archive -- Archive to update:_files' \
+':from -- Member name or glob to move:_default' \
+':to -- New member path, or a directory ending in /:_files' \
+&& ret=0
+;;
+(grep)
+_arguments "${_arguments_options[@]}" : \
+'*--member=[Search only members matching this glob (repeatable)]:GLOB:_default' \
+'--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
+always\:"Also log progress when stderr is redirected"
+plain\:"Print periodic, screen-reader-friendly sentences without redraws"
+never\:"Do not show progress"
+json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'-i[Match without regard to case]' \
+'--ignore-case[Match without regard to case]' \
+'(-c --count)-l[Print only matching member names]' \
+'(-c --count)--files-with-matches[Print only matching member names]' \
+'-c[Count matching lines for each member]' \
+'--count[Count matching lines for each member]' \
+'-n[Include line numbers]' \
+'--line-number[Include line numbers]' \
+'-a[Search binary members too]' \
+'--text[Search binary members too]' \
+'--nested[Look inside nested archives with recognized archive suffixes]' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':pattern -- Regular expression to search for:_default' \
+'*::archives -- Archives to search:_files' \
+&& ret=0
+;;
+(list)
+_arguments "${_arguments_options[@]}" : \
+'--sort=[Sort by name, size, or modification date]:SORT:(name size date)' \
+'--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
+always\:"Also log progress when stderr is redirected"
+plain\:"Print periodic, screen-reader-friendly sentences without redraws"
+never\:"Do not show progress"
+json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'(-l --long -h --human-readable --bytes --tree --sort -r --reverse)--json[Write a JSON array containing one index per archive]' \
+'-l[Show permissions, ownership, sizes, and dates]' \
+'--long[Show permissions, ownership, sizes, and dates]' \
+'(--bytes)-h[Show sizes in binary units (the terminal default)]' \
+'(--bytes)--human-readable[Show sizes in binary units (the terminal default)]' \
+'--bytes[Show exact byte counts even on a terminal]' \
+'--tree[Show the archive as an indented directory tree]' \
+'-r[Reverse the listing order]' \
+'--reverse[Reverse the listing order]' \
+'--no-pager[Do not page long terminal output]' \
+'--help[Print help]' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'*::archives -- Archive to list. Use - to read a tar stream from stdin:_files' \
+&& ret=0
+;;
+(l)
+_arguments "${_arguments_options[@]}" : \
+'--sort=[Sort by name, size, or modification date]:SORT:(name size date)' \
+'--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
+always\:"Also log progress when stderr is redirected"
+plain\:"Print periodic, screen-reader-friendly sentences without redraws"
+never\:"Do not show progress"
+json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'(-l --long -h --human-readable --bytes --tree --sort -r --reverse)--json[Write a JSON array containing one index per archive]' \
+'-l[Show permissions, ownership, sizes, and dates]' \
+'--long[Show permissions, ownership, sizes, and dates]' \
+'(--bytes)-h[Show sizes in binary units (the terminal default)]' \
+'(--bytes)--human-readable[Show sizes in binary units (the terminal default)]' \
+'--bytes[Show exact byte counts even on a terminal]' \
+'--tree[Show the archive as an indented directory tree]' \
+'-r[Reverse the listing order]' \
+'--reverse[Reverse the listing order]' \
+'--no-pager[Do not page long terminal output]' \
+'--help[Print help]' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'*::archives -- Archive to list. Use - to read a tar stream from stdin:_files' \
+&& ret=0
+;;
+(ls)
+_arguments "${_arguments_options[@]}" : \
+'--sort=[Sort by name, size, or modification date]:SORT:(name size date)' \
+'--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
+always\:"Also log progress when stderr is redirected"
+plain\:"Print periodic, screen-reader-friendly sentences without redraws"
+never\:"Do not show progress"
+json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'(-l --long -h --human-readable --bytes --tree --sort -r --reverse)--json[Write a JSON array containing one index per archive]' \
+'-l[Show permissions, ownership, sizes, and dates]' \
+'--long[Show permissions, ownership, sizes, and dates]' \
+'(--bytes)-h[Show sizes in binary units (the terminal default)]' \
+'(--bytes)--human-readable[Show sizes in binary units (the terminal default)]' \
+'--bytes[Show exact byte counts even on a terminal]' \
+'--tree[Show the archive as an indented directory tree]' \
+'-r[Reverse the listing order]' \
+'--reverse[Reverse the listing order]' \
+'--no-pager[Do not page long terminal output]' \
+'--help[Print help]' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'*::archives -- Archive to list. Use - to read a tar stream from stdin:_files' \
+&& ret=0
+;;
+(info)
+_arguments "${_arguments_options[@]}" : \
+'--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
+always\:"Also log progress when stderr is redirected"
+plain\:"Print periodic, screen-reader-friendly sentences without redraws"
+never\:"Do not show progress"
+json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--json[Print archive details as JSON instead of a human-readable report]' \
+'--no-pager[Do not page long terminal output]' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':archive -- Archive file to inspect. This command needs a named file:_files' \
+&& ret=0
+;;
+(i)
+_arguments "${_arguments_options[@]}" : \
+'--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
+always\:"Also log progress when stderr is redirected"
+plain\:"Print periodic, screen-reader-friendly sentences without redraws"
+never\:"Do not show progress"
+json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--json[Print archive details as JSON instead of a human-readable report]' \
+'--no-pager[Do not page long terminal output]' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':archive -- Archive file to inspect. This command needs a named file:_files' \
+&& ret=0
+;;
+(cat)
+_arguments "${_arguments_options[@]}" : \
+'(--range --pager)--tail=[Write the last N bytes of each member]:N:_default' \
+'(--pager)--range=[Write an inclusive zero-based byte range A-B for each member]:A-B:_default' \
+'(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
+'--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
+'--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
+always\:"Also log progress when stderr is redirected"
+plain\:"Print periodic, screen-reader-friendly sentences without redraws"
+never\:"Do not show progress"
+json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--pager[Page text when stdout is a terminal]' \
+'--force[Allow binary data on the terminal when using --pager]' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':archive -- Archive file to read. This command needs a named file:_files' \
+'*::members -- Member names, exactly as xc list shows them:_files' \
+&& ret=0
+;;
+(view)
+_arguments "${_arguments_options[@]}" : \
+'(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
+'--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
+'--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
+always\:"Also log progress when stderr is redirected"
+plain\:"Print periodic, screen-reader-friendly sentences without redraws"
+never\:"Do not show progress"
+json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--force[Allow binary data on the terminal]' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':archive -- Archive to read:_files' \
+':member -- Member name, exactly as xc list shows it:_files' \
+&& ret=0
+;;
+(browse)
+_arguments "${_arguments_options[@]}" : \
+'-C+[Extract marked members into this directory (default\: current directory)]:DIR:_files' \
+'--directory=[Extract marked members into this directory (default\: current directory)]:DIR:_files' \
+'--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
+always\:"Also log progress when stderr is redirected"
+plain\:"Print periodic, screen-reader-friendly sentences without redraws"
+never\:"Do not show progress"
+json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':archive -- Archive file to open:_files' \
+&& ret=0
+;;
+(extract)
+_arguments "${_arguments_options[@]}" : \
+'-C+[Use this destination instead of choosing one automatically]:DIR:_files' \
+'--directory=[Use this destination instead of choosing one automatically]:DIR:_files' \
+'--on-conflict=[Choose the conflict policy by name, overriding extract.on-conflict]:POLICY:((ask\:"Ask on a terminal; otherwise stop at the first conflict"
+overwrite\:""
+skip\:""
+keep-newer\:""
+rename\:""
+backup\:""))' \
+'--size-hint=[Expected number of archive bytes when reading a pipe]:BYTES:_default' \
+'--strip-components=[Drop this many leading path components from each member name]:STRIP_COMPONENTS:_default' \
+'(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
+'--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
+'--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
+always\:"Also log progress when stderr is redirected"
+plain\:"Print periodic, screen-reader-friendly sentences without redraws"
+never\:"Do not show progress"
+json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'(-C --directory)--here[Extract into the current directory, the same as -C ]' \
+'--overwrite[Replace existing files when they conflict with archive members]' \
+'--skip-existing[Keep existing files and continue extracting other members]' \
+'--keep-newer[Replace an existing entry only if the archive'\''s copy is newer]' \
+'--rename[Keep both versions, naming the incoming file like a (2).txt]' \
+'--backup[Replace existing files after saving them under a name like a.txt~]' \
+'--skip-identical[Leave byte-for-byte identical files untouched, regardless of policy]' \
+'--keep-mac-metadata[Keep AppleDouble and Finder metadata when unpacking ZIPs]' \
+'--no-input[Never prompt for a conflict, even on a terminal]' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':archive -- Archive to extract. Use - to read a tar stream from stdin:_files' \
+&& ret=0
+;;
+(x)
+_arguments "${_arguments_options[@]}" : \
+'-C+[Use this destination instead of choosing one automatically]:DIR:_files' \
+'--directory=[Use this destination instead of choosing one automatically]:DIR:_files' \
+'--on-conflict=[Choose the conflict policy by name, overriding extract.on-conflict]:POLICY:((ask\:"Ask on a terminal; otherwise stop at the first conflict"
+overwrite\:""
+skip\:""
+keep-newer\:""
+rename\:""
+backup\:""))' \
+'--size-hint=[Expected number of archive bytes when reading a pipe]:BYTES:_default' \
+'--strip-components=[Drop this many leading path components from each member name]:STRIP_COMPONENTS:_default' \
+'(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
+'--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
+'--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
+always\:"Also log progress when stderr is redirected"
+plain\:"Print periodic, screen-reader-friendly sentences without redraws"
+never\:"Do not show progress"
+json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'(-C --directory)--here[Extract into the current directory, the same as -C ]' \
+'--overwrite[Replace existing files when they conflict with archive members]' \
+'--skip-existing[Keep existing files and continue extracting other members]' \
+'--keep-newer[Replace an existing entry only if the archive'\''s copy is newer]' \
+'--rename[Keep both versions, naming the incoming file like a (2).txt]' \
+'--backup[Replace existing files after saving them under a name like a.txt~]' \
+'--skip-identical[Leave byte-for-byte identical files untouched, regardless of policy]' \
+'--keep-mac-metadata[Keep AppleDouble and Finder metadata when unpacking ZIPs]' \
+'--no-input[Never prompt for a conflict, even on a terminal]' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':archive -- Archive to extract. Use - to read a tar stream from stdin:_files' \
+&& ret=0
+;;
+(compress)
+_arguments "${_arguments_options[@]}" : \
+'(-c --stdout)-o+[Write a single input to this path instead of deriving its name]:OUTPUT:_files' \
+'(-c --stdout)--output=[Write a single input to this path instead of deriving its name]:OUTPUT:_files' \
+'-f+[Choose a codec instead of using the output suffix or the zstd default]:FORMAT:((gz\:""
+bz2\:""
+bz3\:"Experimental bzip3 stream (requires the experimental-bzip3 feature)"
+xz\:""
+zst\:""))' \
+'--format=[Choose a codec instead of using the output suffix or the zstd default]:FORMAT:((gz\:""
+bz2\:""
+bz3\:"Experimental bzip3 stream (requires the experimental-bzip3 feature)"
+xz\:""
+zst\:""))' \
+'--level=[Override the codec'\''s default compression level. See xc help levels]:LEVEL:_default' \
+'-T+[Use at most N compression threads (default\: one per processor)]:N:_default' \
+'--threads=[Use at most N compression threads (default\: one per processor)]:N:_default' \
+'--memory-limit=[Keep compression memory under SIZE, such as 512M (default\: half the memory limit, at most 2G)]:SIZE:_default' \
+'--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
+always\:"Also log progress when stderr is redirected"
+plain\:"Print periodic, screen-reader-friendly sentences without redraws"
+never\:"Do not show progress"
+json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'(--rm)-c[Write to stdout. With several inputs, concatenate the streams in order]' \
+'(--rm)--stdout[Write to stdout. With several inputs, concatenate the streams in order]' \
+'(--rm)-k[Keep the input files (the default)]' \
+'(--rm)--keep[Keep the input files (the default)]' \
+'--rm[Remove each input after verifying its named output]' \
+'--overwrite[Replace an existing output after processing succeeds]' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+'*::paths -- Files to process. Use - to read from stdin:_files' \
+&& ret=0
+;;
+(decompress)
+_arguments "${_arguments_options[@]}" : \
+'(-c --stdout)-o+[Write a single input to this path instead of deriving its name]:OUTPUT:_files' \
+'(-c --stdout)--output=[Write a single input to this path instead of deriving its name]:OUTPUT:_files' \
+'--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
+always\:"Also log progress when stderr is redirected"
+plain\:"Print periodic, screen-reader-friendly sentences without redraws"
+never\:"Do not show progress"
+json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'(--rm)-c[Write to stdout. With several inputs, concatenate the streams in order]' \
+'(--rm)--stdout[Write to stdout. With several inputs, concatenate the streams in order]' \
+'(--rm)-k[Keep the input files (the default)]' \
+'(--rm)--keep[Keep the input files (the default)]' \
+'--rm[Remove each input after verifying its named output]' \
+'--overwrite[Replace an existing output after processing succeeds]' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+'*::paths -- Files to process. Use - to read from stdin:_files' \
+&& ret=0
+;;
+(test)
+_arguments "${_arguments_options[@]}" : \
+'(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
+'--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
+'--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
+always\:"Also log progress when stderr is redirected"
+plain\:"Print periodic, screen-reader-friendly sentences without redraws"
+never\:"Do not show progress"
+json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':archive -- Archive to test. Use - to read a tar stream from stdin:_files' \
+&& ret=0
+;;
+(t)
+_arguments "${_arguments_options[@]}" : \
+'(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
+'--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
+'--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
+always\:"Also log progress when stderr is redirected"
+plain\:"Print periodic, screen-reader-friendly sentences without redraws"
+never\:"Do not show progress"
+json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':archive -- Archive to test. Use - to read a tar stream from stdin:_files' \
+&& ret=0
+;;
+(worker)
+_arguments "${_arguments_options[@]}" : \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+&& ret=0
+;;
+(config)
+_arguments "${_arguments_options[@]}" : \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'(--path --example)--json[Print the settings as JSON]' \
+'(--example)--path[Print only the configuration file'\''s path]' \
+'--example[Print a configuration file with every setting explained]' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+'::topic -- Command or topic to explain. Omit to show top-level help:(create verify convert recompress append add rm mv grep list info cat view browse extract compress decompress test worker config help formats levels presets)' \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+}
+
+(( $+functions[_xc_commands] )) ||
+_xc_commands() {
+    local commands; commands=(
+'create:Create an archive from one or more files or directories' \
+'c:Create an archive from one or more files or directories' \
+'verify:Check an archive against its SHA-256 sidecar' \
+'convert:Convert an archive to another writable format' \
+'recompress:Compress an archive again, keeping the original' \
+'append:Append members to an xc seekable tar.zst archive' \
+'add:Add or replace members in an existing archive' \
+'rm:Remove selected members from an existing archive' \
+'mv:Rename an archive member or directory' \
+'grep:Search the contents of archived files' \
+'list:List entries in an archive, detecting the format from its contents' \
+'l:List entries in an archive, detecting the format from its contents' \
+'ls:List entries in an archive, detecting the format from its contents' \
+'info:Show an archive'\''s format, entry counts, sizes, and metadata' \
+'i:Show an archive'\''s format, entry counts, sizes, and metadata' \
+'cat:Write one or more archive members to stdout' \
+'view:Read an archive member as text in a terminal pager' \
+'browse:Browse, preview and mark archive members in a terminal' \
+'extract:Extract an archive or unpack one compressed file' \
+'x:Extract an archive or unpack one compressed file' \
+'compress:Compress files without wrapping them in a tar archive' \
+'decompress:Decompress files, detecting each codec from the input bytes' \
+'test:Read every archive member and check its integrity without extracting it' \
+'t:Read every archive member and check its integrity without extracting it' \
+'worker:Run one job for a GUI using the JSON worker protocol' \
+'config:Show the settings in effect and where each one comes from' \
+'help:Show help for a command or a topic such as formats, levels, or presets' \
+    )
+    _describe -t commands 'xc commands' commands "$@"
+}
+(( $+functions[_xc__subcmd__add_commands] )) ||
+_xc__subcmd__add_commands() {
+    local commands; commands=()
+    _describe -t commands 'xc add commands' commands "$@"
+}
+(( $+functions[_xc__subcmd__append_commands] )) ||
+_xc__subcmd__append_commands() {
+    local commands; commands=()
+    _describe -t commands 'xc append commands' commands "$@"
+}
+(( $+functions[_xc__subcmd__browse_commands] )) ||
+_xc__subcmd__browse_commands() {
+    local commands; commands=()
+    _describe -t commands 'xc browse commands' commands "$@"
+}
+(( $+functions[_xc__subcmd__cat_commands] )) ||
+_xc__subcmd__cat_commands() {
+    local commands; commands=()
+    _describe -t commands 'xc cat commands' commands "$@"
+}
+(( $+functions[_xc__subcmd__compress_commands] )) ||
+_xc__subcmd__compress_commands() {
+    local commands; commands=()
+    _describe -t commands 'xc compress commands' commands "$@"
+}
+(( $+functions[_xc__subcmd__config_commands] )) ||
+_xc__subcmd__config_commands() {
+    local commands; commands=()
+    _describe -t commands 'xc config commands' commands "$@"
+}
+(( $+functions[_xc__subcmd__convert_commands] )) ||
+_xc__subcmd__convert_commands() {
+    local commands; commands=()
+    _describe -t commands 'xc convert commands' commands "$@"
+}
+(( $+functions[_xc__subcmd__create_commands] )) ||
+_xc__subcmd__create_commands() {
+    local commands; commands=()
+    _describe -t commands 'xc create commands' commands "$@"
+}
+(( $+functions[_xc__subcmd__decompress_commands] )) ||
+_xc__subcmd__decompress_commands() {
+    local commands; commands=()
+    _describe -t commands 'xc decompress commands' commands "$@"
+}
+(( $+functions[_xc__subcmd__extract_commands] )) ||
+_xc__subcmd__extract_commands() {
+    local commands; commands=()
+    _describe -t commands 'xc extract commands' commands "$@"
+}
+(( $+functions[_xc__subcmd__grep_commands] )) ||
+_xc__subcmd__grep_commands() {
+    local commands; commands=()
+    _describe -t commands 'xc grep commands' commands "$@"
+}
+(( $+functions[_xc__subcmd__help_commands] )) ||
+_xc__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'xc help commands' commands "$@"
+}
+(( $+functions[_xc__subcmd__info_commands] )) ||
+_xc__subcmd__info_commands() {
+    local commands; commands=()
+    _describe -t commands 'xc info commands' commands "$@"
+}
+(( $+functions[_xc__subcmd__list_commands] )) ||
+_xc__subcmd__list_commands() {
+    local commands; commands=()
+    _describe -t commands 'xc list commands' commands "$@"
+}
+(( $+functions[_xc__subcmd__mv_commands] )) ||
+_xc__subcmd__mv_commands() {
+    local commands; commands=()
+    _describe -t commands 'xc mv commands' commands "$@"
+}
+(( $+functions[_xc__subcmd__recompress_commands] )) ||
+_xc__subcmd__recompress_commands() {
+    local commands; commands=()
+    _describe -t commands 'xc recompress commands' commands "$@"
+}
+(( $+functions[_xc__subcmd__rm_commands] )) ||
+_xc__subcmd__rm_commands() {
+    local commands; commands=()
+    _describe -t commands 'xc rm commands' commands "$@"
+}
+(( $+functions[_xc__subcmd__test_commands] )) ||
+_xc__subcmd__test_commands() {
+    local commands; commands=()
+    _describe -t commands 'xc test commands' commands "$@"
+}
+(( $+functions[_xc__subcmd__verify_commands] )) ||
+_xc__subcmd__verify_commands() {
+    local commands; commands=()
+    _describe -t commands 'xc verify commands' commands "$@"
+}
+(( $+functions[_xc__subcmd__view_commands] )) ||
+_xc__subcmd__view_commands() {
+    local commands; commands=()
+    _describe -t commands 'xc view commands' commands "$@"
+}
+(( $+functions[_xc__subcmd__worker_commands] )) ||
+_xc__subcmd__worker_commands() {
+    local commands; commands=()
+    _describe -t commands 'xc worker commands' commands "$@"
+}
+
+if [ "$funcstack[1]" = "_xc" ]; then
+    _xc "$@"
+else
+    compdef _xc xc
+fi

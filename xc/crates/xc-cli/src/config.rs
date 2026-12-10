@@ -82,7 +82,7 @@ const KEYS: &[Key] = &[
         env: "XC_PROGRESS",
         flag: "--progress",
         default: "auto",
-        check: Check::Choice(&["auto", "always", "plain", "never"]),
+        check: Check::Choice(&["auto", "always", "plain", "never", "json"]),
         about: "progress on stderr",
     },
     Key {

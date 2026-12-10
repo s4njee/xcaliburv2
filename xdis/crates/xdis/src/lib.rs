@@ -6,6 +6,7 @@ pub mod config;
 pub mod cpus;
 pub mod display;
 pub mod doctor;
+pub mod events;
 pub mod fingerprint;
 pub mod guard;
 pub mod host;

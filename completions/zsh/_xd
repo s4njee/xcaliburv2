@@ -1,0 +1,47 @@
+#compdef xd
+
+autoload -U is-at-least
+
+_xd() {
+    typeset -A opt_args
+    typeset -a _arguments_options
+    local ret=1
+
+    if is-at-least 5.2; then
+        _arguments_options=(-s -S -C)
+    else
+        _arguments_options=(-s -C)
+    fi
+
+    local context curcontext="$curcontext" state line
+    _arguments "${_arguments_options[@]}" : \
+'*-x+[run COMMAND for each file, on xdis'\''s workers (ends at ;)]:COMMAND:_default' \
+'*--exec=[run COMMAND for each file, on xdis'\''s workers (ends at ;)]:COMMAND:_default' \
+'*-X+[run COMMAND once with every file\: fd runs it, here]:COMMAND:_default' \
+'*--exec-batch=[run COMMAND once with every file\: fd runs it, here]:COMMAND:_default' \
+'*-j+[commands at once, over all workers \[default\: all workers'\'' slots\]]:N:_default' \
+'*--threads=[commands at once, over all workers \[default\: all workers'\'' slots\]]:N:_default' \
+'*--xd-hosts=[use these workers, with this many commands each]:A=N,B=M:_default' \
+'*--xd-env=[pass VAR from here to remote commands (repeatable)]:VAR:_default' \
+'*--progress=[auto, always, never, or json\: the suite'\''s NDJSON events on stderr (docs/events.md)]:WHEN:_default' \
+'*--xd-progress=[auto, always, never, or json\: the suite'\''s NDJSON events on stderr (docs/events.md)]:WHEN:_default' \
+'--xd-local-only[run plain fd]' \
+'--xd-fresh[do not resume an interrupted run]' \
+'--xd-apply-deletes[delete a file here when its remote command deleted it (if unchanged)]' \
+'--xd-dry-run[print each command and where it may run, and run nothing]' \
+'--xd-help[show this help]' \
+'*::operands:_files' \
+&& ret=0
+}
+
+(( $+functions[_xd_commands] )) ||
+_xd_commands() {
+    local commands; commands=()
+    _describe -t commands 'xd commands' commands "$@"
+}
+
+if [ "$funcstack[1]" = "_xd" ]; then
+    _xd "$@"
+else
+    compdef _xd xd
+fi

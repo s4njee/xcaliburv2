@@ -50,6 +50,8 @@ pub enum Mode {
     Plain,
     /// Do not show progress.
     Never,
+    /// Write the suite's NDJSON events to stderr instead (docs/events.md).
+    Json,
     #[value(skip)]
     Summary,
 }
@@ -60,7 +62,7 @@ fn env_flag(name: &str) -> bool {
 
 pub fn enabled(mode: Mode) -> bool {
     !quiet()
-        && !matches!(mode, Mode::Never)
+        && !matches!(mode, Mode::Never | Mode::Json)
         && (io::stderr().is_terminal()
             || matches!(mode, Mode::Always | Mode::Plain)
             || env_flag("CI")
@@ -69,7 +71,9 @@ pub fn enabled(mode: Mode) -> bool {
 
 /// Avoid redraws while page or member data is going to the terminal.
 pub fn only_summary(mode: Mode) -> Mode {
-    if enabled(mode) {
+    if matches!(mode, Mode::Json) {
+        Mode::Json
+    } else if enabled(mode) {
         Mode::Summary
     } else {
         Mode::Never
@@ -127,6 +131,11 @@ thread_local! {
 }
 
 pub fn warning_line(message: String) {
+    if crate::events::on() {
+        let text = message.strip_prefix("xc: warning: ").unwrap_or(&message);
+        crate::events::warning("other", text.strip_prefix("xc: ").unwrap_or(text));
+        return;
+    }
     if let Some(terminal) = CURRENT.with(|slot| slot.borrow().as_ref().and_then(Weak::upgrade)) {
         terminal.with(|state| state.line(message));
     } else {
@@ -297,6 +306,14 @@ impl Drop for State {
 /// Start rendering progress for `job` on standard error, as `mode` and the
 /// terminal allow. Returns an inactive display when nothing should be shown.
 pub fn terminal(mode: Mode, job: Job) -> Display {
+    if matches!(mode, Mode::Json) || crate::events::on() {
+        return Display {
+            progress: Progress::new(Arc::new(crate::events::Observe::new(&job))),
+            terminal: None,
+            started: Instant::now(),
+            previous: None,
+        };
+    }
     let tty = io::stderr().is_terminal();
     let github = env_flag("GITHUB_ACTIONS");
     let ci = github || env_flag("CI");

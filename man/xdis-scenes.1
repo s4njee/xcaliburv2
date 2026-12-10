@@ -1,0 +1,62 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XDIS-SCENES 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xdis\-scenes \- Find the scene cuts of video sources and keep them in the ledger (decodes each one: CPU work)
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxdis scenes\fR [\fB\-\-config\fR] [\fB\-\-threshold\fR] [\fB\-\-db\fR] [\fB\-\-height\fR] [\fB\-\-ffmpeg\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-refresh\fR] [\fB\-j\fR|\fB\-\-jobs\fR] [\fB\-\-ffprobe\fR] [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIPATH\fR> 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Find the scene cuts of video sources and keep them in the ledger (decodes each one: CPU work)
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-\-config\fR \fI<FILE>\fR
+Config file (also XDIS_CONFIG) [default: ~/.config/xcalibur/xdis.toml, or ~/.config/xdis/xdis.toml while only that exists, or built\-in local\-only settings]
+.RS
+May also be specified with the \fBXCAL_XDIS_CONFIG\fR environment variable. 
+.RE
+.TP
+\fB\-\-threshold\fR \fI<THRESHOLD>\fR [default: 10]
+scdet\*(Aqs threshold, 0 to 100: higher finds fewer cuts
+.TP
+\fB\-\-db\fR \fI<FILE>\fR
+Ledger database (also XDIS_DB) [default: ~/.local/state/xcalibur/xdis/xdis.db, or ~/.local/state/xdis/xdis.db while only that exists]
+.RS
+May also be specified with the \fBXCAL_XDIS_DB\fR environment variable. 
+.RE
+.TP
+\fB\-\-height\fR \fI<HEIGHT>\fR [default: 360]
+Lines to scale each frame to before detecting
+.TP
+\fB\-\-ffmpeg\fR \fI<PATH>\fR [default: ffmpeg]
+The ffmpeg to run
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Debug detail in the run log (logs/RUN.log beside the ledger)
+.TP
+\fB\-\-refresh\fR
+Probe again even where the ledger has a probe of the unchanged file
+.TP
+\fB\-j\fR, \fB\-\-jobs\fR \fI<JOBS>\fR [default: 2]
+Files probed at once (each read is a whole file, so this is mostly disk bandwidth)
+.TP
+\fB\-\-ffprobe\fR \fI<PATH>\fR [default: ffprobe]
+The ffprobe to run
+.TP
+\fB\-\-json\fR
+One JSON object a line instead of text
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fIPATH\fR>
+Video files, or directories searched recursively for them
+.SH "SEE ALSO"
+.BR xdis (1)

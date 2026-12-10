@@ -288,3 +288,172 @@ fn plain_dumb_and_ci_progress_use_complete_lines_without_redraws() {
     );
     assert!(grouped.stdout.starts_with(b"source/0"));
 }
+
+/// `--progress=json`: the suite's events (docs/events.md) on stderr, and stdout unchanged.
+#[test]
+fn json_progress_writes_the_suites_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("file"), PAYLOAD).unwrap();
+    let events = |output: &Output| -> Vec<serde_json::Value> {
+        String::from_utf8(output.stderr.clone())
+            .unwrap()
+            .lines()
+            .map(|line| {
+                serde_json::from_str(line).unwrap_or_else(|_| panic!("not an event: {line}"))
+            })
+            .collect()
+    };
+    let kinds = |events: &[serde_json::Value]| -> Vec<String> {
+        events
+            .iter()
+            .map(|event| event["type"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    let created = events(&ok(
+        root,
+        &["create", "--progress=json", "backup.tar.gz", "file"],
+    ));
+    let names = kinds(&created);
+    assert_eq!(
+        names.first().map(String::as_str),
+        Some("start"),
+        "{names:?}"
+    );
+    assert_eq!(names.last().map(String::as_str), Some("done"), "{names:?}");
+    assert!(names.iter().any(|name| name == "progress"), "{names:?}");
+    let job = &created[0]["job"];
+    for event in &created {
+        assert_eq!(event["tool"], "xc");
+        assert_eq!(&event["job"], job);
+        assert!(event["ts"].as_str().unwrap().ends_with('Z'), "{event}");
+    }
+    assert_eq!(created[0]["command"], "create");
+    let item = created
+        .iter()
+        .find(|event| event["type"] == "item")
+        .unwrap();
+    assert_eq!(item["path"], "file");
+    assert_eq!(item["outcome"], "done");
+    let done = created.last().unwrap();
+    assert_eq!(done["exit_code"], 0);
+    assert_eq!(done["success"], true);
+    assert_eq!(done["entries"], 1);
+    assert_eq!(done["input_bytes"], PAYLOAD.len());
+
+    // Listing: the listing on stdout as ever, the events on stderr; the global flag works too.
+    let listed = ok(root, &["--progress", "json", "list", "backup.tar.gz"]);
+    assert_eq!(String::from_utf8_lossy(&listed.stdout), "file\n");
+    assert_eq!(
+        kinds(&events(&listed)).last().map(String::as_str),
+        Some("done")
+    );
+
+    // A failure: an error event with xc's stable code, then done with the exit code.
+    let failed = run(root, &["extract", "--progress=json", "missing.zip"]);
+    assert_eq!(failed.status.code(), Some(1));
+    let failed = events(&failed);
+    let error = failed
+        .iter()
+        .find(|event| event["type"] == "error")
+        .unwrap();
+    assert_eq!(error["code"], "io");
+    assert!(
+        error["message"].as_str().unwrap().contains("missing.zip"),
+        "{error}"
+    );
+    assert_eq!(failed.last().unwrap()["exit_code"], 1);
+
+    // Set in the environment, it applies unless the command line picks another mode.
+    let output = Command::new(XC)
+        .current_dir(root)
+        .env("XC_PROGRESS", "json")
+        .env("XDG_CACHE_HOME", root.join("cache"))
+        .args(["list", "backup.tar.gz"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        kinds(&events(&output)).first().map(String::as_str),
+        Some("start")
+    );
+    let output = Command::new(XC)
+        .current_dir(root)
+        .env("XC_PROGRESS", "json")
+        .env("XDG_CACHE_HOME", root.join("cache"))
+        .args(["list", "--progress=never", "backup.tar.gz"])
+        .output()
+        .unwrap();
+    assert!(
+        output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// xct's `--progress=json`, its one option beyond GNU tar's: start, progress from the record
+/// counter, each diagnostic as a warning, an error for a failure, and done.
+#[test]
+fn xct_progress_json_writes_the_suites_events() {
+    const XCT: &str = env!("CARGO_BIN_EXE_xct");
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("file"), PAYLOAD).unwrap();
+    let xct = |args: &[&str]| {
+        Command::new(XCT)
+            .current_dir(root)
+            .env_remove("TAR_OPTIONS")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let events = |output: &Output| -> Vec<serde_json::Value> {
+        String::from_utf8(output.stderr.clone())
+            .unwrap()
+            .lines()
+            .map(|line| {
+                serde_json::from_str(line).unwrap_or_else(|_| panic!("not an event: {line}"))
+            })
+            .collect()
+    };
+
+    let created = xct(&["--progress=json", "-cf", "a.tar", "file"]);
+    assert!(created.status.success(), "{created:?}");
+    let created = events(&created);
+    assert_eq!(created[0]["type"], "start");
+    assert_eq!(created[0]["tool"], "xct");
+    assert_eq!(created[0]["command"], "create");
+    let progress = created
+        .iter()
+        .rev()
+        .find(|event| event["type"] == "progress")
+        .unwrap();
+    assert_eq!(progress["bytes_written"], 10240);
+    let done = created.last().unwrap();
+    assert_eq!(
+        (done["type"].as_str(), done["exit_code"].as_i64()),
+        (Some("done"), Some(0))
+    );
+
+    // A member that is not there: GNU tar's message as a warning, then the error and exit 2.
+    let listed = xct(&["-tf", "a.tar", "--progress=json", "missing"]);
+    assert_eq!(listed.status.code(), Some(2));
+    assert_eq!(String::from_utf8_lossy(&listed.stdout), "");
+    let listed = events(&listed);
+    assert!(
+        listed
+            .iter()
+            .any(|e| e["type"] == "warning" && e["message"] == "missing: Not found in archive")
+    );
+    let error = listed
+        .iter()
+        .find(|event| event["type"] == "error")
+        .unwrap();
+    assert_eq!(error["message"], "missing: Not found in archive");
+    assert_eq!(listed.last().unwrap()["exit_code"], 2);
+
+    // Without json, nothing changes.
+    let plain = xct(&["-tf", "a.tar", "--progress=never"]);
+    assert_eq!(String::from_utf8_lossy(&plain.stdout), "file\n");
+    assert!(plain.stderr.is_empty());
+}

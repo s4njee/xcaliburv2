@@ -119,14 +119,25 @@ fn progress_modes_on_a_pipe() {
         assert!(last.trim_start().starts_with("1,000,006 100%"), "{peer:?}: {stderr}");
         assert!(last.ends_with("(xfr#3, to-chk=0/3)"), "{peer:?}: {stderr}");
 
-        // --progress=json: one object per line, ending with the complete record.
+        // --progress=json: the suite's events (plan.md §5.2), one object per line, from start to done,
+        // every one with the same envelope and job.
         let _ = fs::remove_dir_all(root.join("dst"));
         let stderr = text(&run(&root, &["-a", "--progress=json"], peer.as_deref()).stderr);
         assert!(stderr.lines().all(|line| line.starts_with('{') && line.ends_with('}')), "{stderr}");
+        let first = stderr.lines().next().unwrap_or_default();
+        assert!(first.starts_with("{\"type\":\"start\",\"tool\":\"xs-rs\",\"version\":"), "{first}");
+        let job = &first[first.find("\"job\":").unwrap()..];
+        let job = &job[..job.find(',').unwrap()];
+        assert!(stderr.lines().all(|line| line.contains(job) && line.contains("\"ts\":\"")), "{stderr}");
         let last = stderr.lines().last().unwrap_or_default();
-        assert!(last.starts_with("{\"type\":\"complete\""), "{last}");
+        assert!(last.starts_with("{\"type\":\"done\""), "{last}");
         assert!(last.contains("\"files\":3,\"files_total\":3,\"bytes\":1000006"), "{last}");
-        assert!(last.contains("\"success\":true,\"exit_code\":0"), "{last}");
+        assert!(last.contains("\"exit_code\":0,\"success\":true"), "{last}");
+
+        // With -i, an item event for each file sent.
+        let _ = fs::remove_dir_all(root.join("dst"));
+        let stderr = text(&run(&root, &["-ai", "--progress=json"], peer.as_deref()).stderr);
+        assert_eq!(stderr.lines().filter(|line| line.starts_with("{\"type\":\"item\"")).count(), 3, "{stderr}");
 
         // -q wins over --progress.
         let _ = fs::remove_dir_all(root.join("dst"));
@@ -134,6 +145,32 @@ fn progress_modes_on_a_pipe() {
         assert!(output.stderr.is_empty(), "{}", text(&output.stderr));
         let _ = fs::remove_dir_all(&root);
     }
+}
+
+#[test]
+fn a_file_that_fails_is_an_error_event() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = fixture("json-error");
+    let locked = root.join("src/locked");
+    fs::write(&locked, b"secret").unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let output = Command::new(xs_rs())
+        .env("XSYNC_CONFIG", "")
+        .env("XSYNC_FALLBACK", "0")
+        .args(["-a", "--progress=json"])
+        .arg(format!("{}/src/", root.display()))
+        .arg(format!("{}/dst/", root.display()))
+        .output()
+        .unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o600)).unwrap();
+    let stderr = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(23), "{stderr}");
+    let error = stderr.lines().find(|line| line.starts_with("{\"type\":\"error\"")).unwrap_or_default();
+    assert!(error.contains("\"code\":\"partial\"") || error.contains("\"code\":\"io\""), "{stderr}");
+    assert!(error.contains("locked"), "{error}");
+    let last = stderr.lines().last().unwrap_or_default();
+    assert!(last.starts_with("{\"type\":\"done\"") && last.contains("\"exit_code\":23,\"success\":false"), "{last}");
+    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]

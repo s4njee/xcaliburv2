@@ -33,7 +33,7 @@ Options:
       --warnings-file <FILE>  Write every warning to a new file
       --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
       --no-config             Ignore the configuration file. XC_* variables still apply
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never]
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help                  Print help (see more with '--help')
   -V, --version               Print version
 
@@ -96,6 +96,7 @@ Options:
           - always: Also log progress when stderr is redirected
           - plain:  Print periodic, screen-reader-friendly sentences without redraws
           - never:  Do not show progress
+          - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -148,7 +149,7 @@ Options:
       --password-fd <FD>      Read the password from an already-open descriptor
   -T, --threads <N>           Use at most N compression threads (default: one per processor)
       --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never]
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help                  Print help (see more with '--help')
 
 See also: man xc.
@@ -276,6 +277,7 @@ Options:
           - always: Also log progress when stderr is redirected
           - plain:  Print periodic, screen-reader-friendly sentences without redraws
           - never:  Do not show progress
+          - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -296,7 +298,7 @@ Arguments:
   <ARCHIVE>  Archive with a matching ARCHIVE.sha256 file
 
 Options:
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never]
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
   -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
       --strict                Fail if the operation encounters any warnings
@@ -325,6 +327,7 @@ Options:
           - always: Also log progress when stderr is redirected
           - plain:  Print periodic, screen-reader-friendly sentences without redraws
           - never:  Do not show progress
+          - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
 
   -q, --quiet
           Hide progress and routine messages. Errors and warning summaries still print
@@ -376,7 +379,7 @@ Options:
       --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
       --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
       --no-config             Ignore the configuration file. XC_* variables still apply
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never]
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help                  Print help (see more with '--help')
 
 See also: man xc.
@@ -448,6 +451,7 @@ Options:
           - always: Also log progress when stderr is redirected
           - plain:  Print periodic, screen-reader-friendly sentences without redraws
           - never:  Do not show progress
+          - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -479,7 +483,7 @@ Options:
   -T, --threads <N>           Use at most N compression threads (default: one per processor)
       --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
       --no-config             Ignore the configuration file. XC_* variables still apply
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never]
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help                  Print help (see more with '--help')
 
 See also: man xc.
@@ -551,6 +555,7 @@ Options:
           - always: Also log progress when stderr is redirected
           - plain:  Print periodic, screen-reader-friendly sentences without redraws
           - never:  Do not show progress
+          - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -577,7 +582,7 @@ Options:
   -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
       --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
       --strict                Fail if the operation encounters any warnings
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never]
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
       --warnings-file <FILE>  Write every warning to a new file
       --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
       --no-config             Ignore the configuration file. XC_* variables still apply
@@ -624,6 +629,7 @@ Options:
           - always: Also log progress when stderr is redirected
           - plain:  Print periodic, screen-reader-friendly sentences without redraws
           - never:  Do not show progress
+          - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
 
       --warnings-file <FILE>
           Write every warning to a new file
@@ -667,7 +673,7 @@ Options:
   -T, --threads <N>           Use at most N compression threads (default: one per processor)
       --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
       --no-config             Ignore the configuration file. XC_* variables still apply
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never]
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help                  Print help (see more with '--help')
 
 See also: man xc.
@@ -731,6 +737,7 @@ Options:
           - always: Also log progress when stderr is redirected
           - plain:  Print periodic, screen-reader-friendly sentences without redraws
           - never:  Do not show progress
+          - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -763,7 +770,7 @@ Options:
   -T, --threads <N>           Use at most N compression threads (default: one per processor)
       --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
       --no-config             Ignore the configuration file. XC_* variables still apply
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never]
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help                  Print help (see more with '--help')
 
 See also: man xc.
@@ -827,6 +834,7 @@ Options:
           - always: Also log progress when stderr is redirected
           - plain:  Print periodic, screen-reader-friendly sentences without redraws
           - never:  Do not show progress
+          - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -860,7 +868,7 @@ Options:
   -T, --threads <N>           Use at most N compression threads (default: one per processor)
       --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
       --no-config             Ignore the configuration file. XC_* variables still apply
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never]
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help                  Print help (see more with '--help')
 
 See also: man xc.
@@ -927,6 +935,7 @@ Options:
           - always: Also log progress when stderr is redirected
           - plain:  Print periodic, screen-reader-friendly sentences without redraws
           - never:  Do not show progress
+          - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -960,7 +969,7 @@ Options:
       --member <GLOB>         Search only members matching this glob (repeatable)
       --no-config             Ignore the configuration file. XC_* variables still apply
       --nested                Look inside nested archives with recognized archive suffixes
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never]
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help                  Print help (see more with '--help')
 
 See also: man xc.
@@ -1027,6 +1036,7 @@ Options:
           - always: Also log progress when stderr is redirected
           - plain:  Print periodic, screen-reader-friendly sentences without redraws
           - never:  Do not show progress
+          - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -1106,6 +1116,7 @@ Options:
           - always: Also log progress when stderr is redirected
           - plain:  Print periodic, screen-reader-friendly sentences without redraws
           - never:  Do not show progress
+          - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
 
 Examples:
   xc list backup.tar.zst
@@ -1126,7 +1137,7 @@ Options:
   -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
       --no-pager              Do not page long terminal output
   -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never]
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
       --strict                Fail if the operation encounters any warnings
       --warnings-file <FILE>  Write every warning to a new file
       --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
@@ -1165,6 +1176,7 @@ Options:
           - always: Also log progress when stderr is redirected
           - plain:  Print periodic, screen-reader-friendly sentences without redraws
           - never:  Do not show progress
+          - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
 
       --strict
           Fail if the operation encounters any warnings
@@ -1211,7 +1223,7 @@ Options:
       --password-file <FILE>  Read one password from a file. A final newline is optional
       --no-config             Ignore the configuration file. XC_* variables still apply
       --password-fd <FD>      Read the password from an already-open descriptor
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never]
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help                  Print help (see more with '--help')
 
 See also: man xc.
@@ -1277,6 +1289,7 @@ Options:
           - always: Also log progress when stderr is redirected
           - plain:  Print periodic, screen-reader-friendly sentences without redraws
           - never:  Do not show progress
+          - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -1303,7 +1316,7 @@ Options:
   -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
       --password-fd <FD>      Read the password from an already-open descriptor
       --strict                Fail if the operation encounters any warnings
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never]
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
       --warnings-file <FILE>  Write every warning to a new file
       --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
       --no-config             Ignore the configuration file. XC_* variables still apply
@@ -1350,6 +1363,7 @@ Options:
           - always: Also log progress when stderr is redirected
           - plain:  Print periodic, screen-reader-friendly sentences without redraws
           - never:  Do not show progress
+          - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
 
       --warnings-file <FILE>
           Write every warning to a new file
@@ -1382,7 +1396,7 @@ Arguments:
 Options:
   -C, --directory <DIR>       Extract marked members into this directory (default: current directory) [default: .]
   -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never]
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
       --strict                Fail if the operation encounters any warnings
       --warnings-file <FILE>  Write every warning to a new file
@@ -1418,6 +1432,7 @@ Options:
           - always: Also log progress when stderr is redirected
           - plain:  Print periodic, screen-reader-friendly sentences without redraws
           - never:  Do not show progress
+          - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
 
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions
@@ -1497,7 +1512,7 @@ Options:
       --password-fd <FD>
           Read the password from an already-open descriptor
       --progress <MODE>
-          Control progress on stderr (default: auto) [possible values: auto, always, plain, never]
+          Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help
           Print help (see more with '--help')
 
@@ -1598,6 +1613,7 @@ Options:
           - always: Also log progress when stderr is redirected
           - plain:  Print periodic, screen-reader-friendly sentences without redraws
           - never:  Do not show progress
+          - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -1633,7 +1649,7 @@ Options:
       --level <LEVEL>         Override the codec's default compression level. See xc help levels
   -T, --threads <N>           Use at most N compression threads (default: one per processor)
       --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never]
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help                  Print help (see more with '--help')
 
 See also: man xc.
@@ -1720,6 +1736,7 @@ Options:
           - always: Also log progress when stderr is redirected
           - plain:  Print periodic, screen-reader-friendly sentences without redraws
           - never:  Do not show progress
+          - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -1751,7 +1768,7 @@ Options:
       --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
       --overwrite             Replace an existing output after processing succeeds
       --no-config             Ignore the configuration file. XC_* variables still apply
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never]
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help                  Print help (see more with '--help')
 
 See also: man xc.
@@ -1811,6 +1828,7 @@ Options:
           - always: Also log progress when stderr is redirected
           - plain:  Print periodic, screen-reader-friendly sentences without redraws
           - never:  Do not show progress
+          - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -1834,7 +1852,7 @@ Options:
   -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
       --password-fd <FD>      Read the password from an already-open descriptor
   -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never]
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
       --strict                Fail if the operation encounters any warnings
       --warnings-file <FILE>  Write every warning to a new file
       --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
@@ -1873,6 +1891,7 @@ Options:
           - always: Also log progress when stderr is redirected
           - plain:  Print periodic, screen-reader-friendly sentences without redraws
           - never:  Do not show progress
+          - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
 
       --strict
           Fail if the operation encounters any warnings

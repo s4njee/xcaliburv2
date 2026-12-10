@@ -21,5 +21,6 @@ fn main() {
             }
         }
     };
+    xct::finish_events(code);
     std::process::exit(code);
 }

@@ -1,0 +1,34 @@
+.SH DESCRIPTION
+.B xtop
+is a compact terminal resource monitor for macOS and Linux: CPU and GPU panels across the top,
+memory, disks and network down the left, and a process table beside them. It needs a terminal
+of at least 40 by 12; 120 by 40 shows everything.
+.SH KEYS
+.TP
+.BR t ", " T
+Cycle the themes.
+.TP
+.BR q ", " Ctrl+C
+Quit.
+.TP
+.B ?
+Show the keys.
+.TP
+.BR Up ", " Down ", " j ", " k
+Select a process.
+.TP
+.B Enter
+Show the selected process's detail.
+.SH FILES
+.TP
+.I ~/.config/xcalibur/xtop.yaml
+Settings and themes (or
+.I ~/.config/xtop/config.yaml
+while only that exists).
+.SH NOTES
+xtop runs no job, so it has no
+.B \-\-progress
+option and writes no events.
+.SH "SEE ALSO"
+.BR top (1),
+.BR btop (1)

@@ -1,0 +1,87 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XTOP 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xtop \- compact terminal resource monitor
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxtop\fR [\fB\-\-interval\fR] [\fB\-\-interface\fR] [\fB\-\-fixture\fR] [\fB\-\-btop\-theme\fR] [\fB\-\-theme\fR] [\fB\-\-config\fR] [\fB\-\-list\-themes\fR] [\fB\-\-layout\fR] [\fB\-\-color\fR] [\fB\-\-ascii\fR] [\fB\-\-no\-mouse\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] 
+.SH DESCRIPTION
+.B xtop
+is a compact terminal resource monitor for macOS and Linux: CPU and GPU panels across the top,
+memory, disks and network down the left, and a process table beside them. It needs a terminal
+of at least 40 by 12; 120 by 40 shows everything.
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-\-interval\fR \fI<SEC>\fR
+Sampling interval: 0.5, 1, 2, or 5 (default: 1)
+.TP
+\fB\-\-interface\fR \fI<IF>\fR
+Network interface (default: automatic selection)
+.TP
+\fB\-\-fixture\fR
+Display deterministic sample data instead of live metrics
+.TP
+\fB\-\-btop\-theme\fR \fI<PATH>\fR
+Import a btop .theme file
+.TP
+\fB\-\-theme\fR \fI<NAME>\fR
+Initial theme (default: xtop, or YAML preference)
+.TP
+\fB\-\-config\fR \fI<PATH>\fR
+Settings/theme YAML (default: ~/.config/xcalibur/xtop.yaml, or ~/.config/xtop/config.yaml while only that exists)
+.TP
+\fB\-\-list\-themes\fR
+List bundled and configured themes
+.TP
+\fB\-\-layout\fR \fI<MODE>\fR
+auto, compact, or processes (default: auto)
+.TP
+\fB\-\-color\fR \fI<MODE>\fR
+auto, rgb, indexed, or never (default: auto)
+.TP
+\fB\-\-ascii\fR
+Use ASCII borders, meters, and graphs
+.TP
+\fB\-\-no\-mouse\fR
+Keep the terminal\*(Aqs normal mouse behavior
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Show this help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Show version
+.SH KEYS
+.TP
+.BR t ", " T
+Cycle the themes.
+.TP
+.BR q ", " Ctrl+C
+Quit.
+.TP
+.B ?
+Show the keys.
+.TP
+.BR Up ", " Down ", " j ", " k
+Select a process.
+.TP
+.B Enter
+Show the selected process's detail.
+.SH FILES
+.TP
+.I ~/.config/xcalibur/xtop.yaml
+Settings and themes (or
+.I ~/.config/xtop/config.yaml
+while only that exists).
+.SH NOTES
+xtop runs no job, so it has no
+.B \-\-progress
+option and writes no events.
+.SH "SEE ALSO"
+.BR top (1),
+.BR btop (1)

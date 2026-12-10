@@ -1,0 +1,50 @@
+#compdef xs-rs
+
+autoload -U is-at-least
+
+_xs-rs() {
+    typeset -A opt_args
+    typeset -a _arguments_options
+    local ret=1
+
+    if is-at-least 5.2; then
+        _arguments_options=(-s -S -C)
+    else
+        _arguments_options=(-s -C)
+    fi
+
+    local context curcontext="$curcontext" state line
+    _arguments "${_arguments_options[@]}" : \
+'*-j+[worker threads (default 4; -jN splits one large file)]:N:_default' \
+'*--jobs=[worker threads (default 4; -jN splits one large file)]:N:_default' \
+'*-e+[remote shell (or \$XSYNC_RSH, \$RSYNC_RSH)]:COMMAND:_default' \
+'*--rsh=[remote shell (or \$XSYNC_RSH, \$RSYNC_RSH)]:COMMAND:_default' \
+'*--rsync-path=[remote program (default\: xs-rs, ~/.local/bin/xs-rs, \$XSYNC_REMOTE_PATH, then the C++ xs)]:P:_default' \
+'*--progress=[the live display; =json writes the suite'\''s NDJSON events to stderr (docs/events.md); =never turns it off]::WHEN:_default' \
+'*--install=[install this version at HOST\:~/.local/bin/xs-rs]:HOST:_default' \
+'-a[archive mode]' \
+'--archive[archive mode]' \
+'-n[show what would change and write nothing]' \
+'--dry-run[show what would change and write nothing]' \
+'-z[zstd frames]' \
+'--compress[zstd frames]' \
+'--no-auto-compress[pushing without -z, never compress (by default a pushing client compresses while the link is slower than compression)]' \
+'--force[with --install, replace a newer or unknown version]' \
+'--no-fallback[fail, rather than run rsync, when the remote has no xs-rs]' \
+'--require-pq[refuse a connection without a post-quantum key exchange (or \$XSYNC_REQUIRE_PQ=1)]' \
+'--server[speak the server side on stdin/stdout]' \
+'*::operands:_files' \
+&& ret=0
+}
+
+(( $+functions[_xs-rs_commands] )) ||
+_xs-rs_commands() {
+    local commands; commands=()
+    _describe -t commands 'xs-rs commands' commands "$@"
+}
+
+if [ "$funcstack[1]" = "_xs-rs" ]; then
+    _xs-rs "$@"
+else
+    compdef _xs-rs xs-rs
+fi

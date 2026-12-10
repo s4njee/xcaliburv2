@@ -1,0 +1,620 @@
+#compdef xdis
+
+autoload -U is-at-least
+
+_xdis() {
+    typeset -A opt_args
+    typeset -a _arguments_options
+    local ret=1
+
+    if is-at-least 5.2; then
+        _arguments_options=(-s -S -C)
+    else
+        _arguments_options=(-s -C)
+    fi
+
+    local context curcontext="$curcontext" state line
+    _arguments "${_arguments_options[@]}" : \
+'--config=[Config file (also XDIS_CONFIG) \[default\: ~/.config/xcalibur/xdis.toml, or ~/.config/xdis/xdis.toml while only that exists, or built-in local-only settings\]]:FILE:_files' \
+'--db=[Ledger database (also XDIS_DB) \[default\: ~/.local/state/xcalibur/xdis/xdis.db, or ~/.local/state/xdis/xdis.db while only that exists\]]:FILE:_files' \
+'-v[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'--verbose[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+":: :_xdis_commands" \
+"*::: :->xdis" \
+&& ret=0
+    case $state in
+    (xdis)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xdis-command-$line[1]:"
+        case $line[1] in
+            (run)
+_arguments "${_arguments_options[@]}" : \
+'--progress=[Status display\: auto (full screen on a terminal), always (summary lines even on a pipe), never, or json (the suite'\''s NDJSON events on stderr, docs/events.md)]:WHEN:((auto\:"Full screen on a terminal, summary lines otherwise"
+always\:"Summary lines even when stderr is not a terminal"
+never\:"No status display"
+json\:"The suite'\''s NDJSON events on stderr, in place of the display"))' \
+'--config=[Config file (also XDIS_CONFIG) \[default\: ~/.config/xcalibur/xdis.toml, or ~/.config/xdis/xdis.toml while only that exists, or built-in local-only settings\]]:FILE:_files' \
+'--db=[Ledger database (also XDIS_DB) \[default\: ~/.local/state/xcalibur/xdis/xdis.db, or ~/.local/state/xdis/xdis.db while only that exists\]]:FILE:_files' \
+'-v[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'--verbose[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+":: :_xdis__subcmd__run_commands" \
+"*::: :->run" \
+&& ret=0
+
+    case $state in
+    (run)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xdis-run-command-$line[1]:"
+        case $line[1] in
+            (comics-avif)
+_arguments "${_arguments_options[@]}" : \
+'--output=[Write the results under this directory instead]:DIR:_files' \
+'--chunk-pages=[Pages per task (comics-avif)]:CHUNK_PAGES:_default' \
+'--open-units=[Most archives planned and staged at once (fewer are opened when the encoders have enough work)]:OPEN_UNITS:_default' \
+'--cores=[Physical cores xdis may use on this machine, its encoders, packing and transfers included \[default\: \`cores\` in \[coordinator\], or all\]]:CORES:_default' \
+'-j+[Pages encoded at once on this machine \[default\: the local worker'\''s slots\]]:JOBS:_default' \
+'--jobs=[Pages encoded at once on this machine \[default\: the local worker'\''s slots\]]:JOBS:_default' \
+'*--worker=[Use only this worker from the config; repeat for several \[default\: every worker\]]:NAME:_default' \
+'*--accept-mismatch=[Accept a worker whose fingerprint differs from the baseline, by fingerprint ID; repeatable]:ID:_default' \
+'*--exclude-worker=[Exclude this worker, without asking, if its fingerprint differs; repeatable]:NAME:_default' \
+'--page-timeout=[Seconds a task may run per page before it is cancelled and retried]:SECS:_default' \
+'--drain-timeout=[Seconds the first Ctrl-C waits for tasks in flight before aborting]:SECS:_default' \
+'--progress=[Status display\: auto (full screen on a terminal), always (summary lines even on a pipe), never, or json (the suite'\''s NDJSON events on stderr, docs/events.md)]:WHEN:((auto\:"Full screen on a terminal, summary lines otherwise"
+always\:"Summary lines even when stderr is not a terminal"
+never\:"No status display"
+json\:"The suite'\''s NDJSON events on stderr, in place of the display"))' \
+'--config=[Config file (also XDIS_CONFIG) \[default\: ~/.config/xcalibur/xdis.toml, or ~/.config/xdis/xdis.toml while only that exists, or built-in local-only settings\]]:FILE:_files' \
+'--db=[Ledger database (also XDIS_DB) \[default\: ~/.local/state/xcalibur/xdis/xdis.db, or ~/.local/state/xdis/xdis.db while only that exists\]]:FILE:_files' \
+'--in-place[Replace each file at its own path once its replacement verifies (no backup); a command whose output has another extension writes beside its input instead]' \
+'(--output)--smaller-only[Keep the original when the replacement is not smaller (requires --in-place)]' \
+'--fresh[Abandon the unfinished run with these settings and start a new one]' \
+'--retry-failures[Encode files that failed before again\: those this run settled as failed, and those in the failure record (\`xdis failures\`), which are otherwise left alone]' \
+'--ignore-czbtoavif[Start even though czbtoavif seems to be running]' \
+'-v[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'--verbose[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':input -- A file, or a directory searched recursively:_files' \
+&& ret=0
+;;
+(command)
+_arguments "${_arguments_options[@]}" : \
+'--job=[The job file\: match globs, the command, verify, tools (see docs/job.example.toml)]:FILE:_files' \
+'--output=[Write the results under this directory instead]:DIR:_files' \
+'--chunk-pages=[Pages per task (comics-avif)]:CHUNK_PAGES:_default' \
+'--open-units=[Most archives planned and staged at once (fewer are opened when the encoders have enough work)]:OPEN_UNITS:_default' \
+'--cores=[Physical cores xdis may use on this machine, its encoders, packing and transfers included \[default\: \`cores\` in \[coordinator\], or all\]]:CORES:_default' \
+'-j+[Pages encoded at once on this machine \[default\: the local worker'\''s slots\]]:JOBS:_default' \
+'--jobs=[Pages encoded at once on this machine \[default\: the local worker'\''s slots\]]:JOBS:_default' \
+'*--worker=[Use only this worker from the config; repeat for several \[default\: every worker\]]:NAME:_default' \
+'*--accept-mismatch=[Accept a worker whose fingerprint differs from the baseline, by fingerprint ID; repeatable]:ID:_default' \
+'*--exclude-worker=[Exclude this worker, without asking, if its fingerprint differs; repeatable]:NAME:_default' \
+'--page-timeout=[Seconds a task may run per page before it is cancelled and retried]:SECS:_default' \
+'--drain-timeout=[Seconds the first Ctrl-C waits for tasks in flight before aborting]:SECS:_default' \
+'--progress=[Status display\: auto (full screen on a terminal), always (summary lines even on a pipe), never, or json (the suite'\''s NDJSON events on stderr, docs/events.md)]:WHEN:((auto\:"Full screen on a terminal, summary lines otherwise"
+always\:"Summary lines even when stderr is not a terminal"
+never\:"No status display"
+json\:"The suite'\''s NDJSON events on stderr, in place of the display"))' \
+'--config=[Config file (also XDIS_CONFIG) \[default\: ~/.config/xcalibur/xdis.toml, or ~/.config/xdis/xdis.toml while only that exists, or built-in local-only settings\]]:FILE:_files' \
+'--db=[Ledger database (also XDIS_DB) \[default\: ~/.local/state/xcalibur/xdis/xdis.db, or ~/.local/state/xdis/xdis.db while only that exists\]]:FILE:_files' \
+'--in-place[Replace each file at its own path once its replacement verifies (no backup); a command whose output has another extension writes beside its input instead]' \
+'(--output)--smaller-only[Keep the original when the replacement is not smaller (requires --in-place)]' \
+'--fresh[Abandon the unfinished run with these settings and start a new one]' \
+'--retry-failures[Encode files that failed before again\: those this run settled as failed, and those in the failure record (\`xdis failures\`), which are otherwise left alone]' \
+'--ignore-czbtoavif[Start even though czbtoavif seems to be running]' \
+'-v[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'--verbose[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':input -- A file, or a directory searched recursively:_files' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_xdis__subcmd__run__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xdis-run-help-command-$line[1]:"
+        case $line[1] in
+            (comics-avif)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(command)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+;;
+(runs)
+_arguments "${_arguments_options[@]}" : \
+'--config=[Config file (also XDIS_CONFIG) \[default\: ~/.config/xcalibur/xdis.toml, or ~/.config/xdis/xdis.toml while only that exists, or built-in local-only settings\]]:FILE:_files' \
+'--db=[Ledger database (also XDIS_DB) \[default\: ~/.local/state/xcalibur/xdis/xdis.db, or ~/.local/state/xdis/xdis.db while only that exists\]]:FILE:_files' \
+'-v[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'--verbose[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(status)
+_arguments "${_arguments_options[@]}" : \
+'--config=[Config file (also XDIS_CONFIG) \[default\: ~/.config/xcalibur/xdis.toml, or ~/.config/xdis/xdis.toml while only that exists, or built-in local-only settings\]]:FILE:_files' \
+'--db=[Ledger database (also XDIS_DB) \[default\: ~/.local/state/xcalibur/xdis/xdis.db, or ~/.local/state/xdis/xdis.db while only that exists\]]:FILE:_files' \
+'-v[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'--verbose[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'::run:_default' \
+&& ret=0
+;;
+(view)
+_arguments "${_arguments_options[@]}" : \
+'--file=[The frame file \[default\: live.json beside the ledger\]]:PATH:_files' \
+'--config=[Config file (also XDIS_CONFIG) \[default\: ~/.config/xcalibur/xdis.toml, or ~/.config/xdis/xdis.toml while only that exists, or built-in local-only settings\]]:FILE:_files' \
+'--db=[Ledger database (also XDIS_DB) \[default\: ~/.local/state/xcalibur/xdis/xdis.db, or ~/.local/state/xdis/xdis.db while only that exists\]]:FILE:_files' \
+'-v[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'--verbose[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(failures)
+_arguments "${_arguments_options[@]}" : \
+'--job=[Only this job'\''s failures, such as comics-avif \[default\: every job\]]:JOB:_default' \
+'--config=[Config file (also XDIS_CONFIG) \[default\: ~/.config/xcalibur/xdis.toml, or ~/.config/xdis/xdis.toml while only that exists, or built-in local-only settings\]]:FILE:_files' \
+'--db=[Ledger database (also XDIS_DB) \[default\: ~/.local/state/xcalibur/xdis/xdis.db, or ~/.local/state/xdis/xdis.db while only that exists\]]:FILE:_files' \
+'--tsv[Tab-separated, one file a line\: job, xxh3, size, mtime_ns, failed_at, run, path, error]' \
+'-v[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'--verbose[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(doctor)
+_arguments "${_arguments_options[@]}" : \
+'*--worker=[Check only this worker; repeat for several \[default\: every worker\]]:NAME:_default' \
+'--config=[Config file (also XDIS_CONFIG) \[default\: ~/.config/xcalibur/xdis.toml, or ~/.config/xdis/xdis.toml while only that exists, or built-in local-only settings\]]:FILE:_files' \
+'--db=[Ledger database (also XDIS_DB) \[default\: ~/.local/state/xcalibur/xdis/xdis.db, or ~/.local/state/xdis/xdis.db while only that exists\]]:FILE:_files' \
+'-v[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'--verbose[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(clean)
+_arguments "${_arguments_options[@]}" : \
+'--config=[Config file (also XDIS_CONFIG) \[default\: ~/.config/xcalibur/xdis.toml, or ~/.config/xdis/xdis.toml while only that exists, or built-in local-only settings\]]:FILE:_files' \
+'--db=[Ledger database (also XDIS_DB) \[default\: ~/.local/state/xcalibur/xdis/xdis.db, or ~/.local/state/xdis/xdis.db while only that exists\]]:FILE:_files' \
+'-y[Do not ask first]' \
+'--yes[Do not ask first]' \
+'--abandon[Abandon the run first if it is still active (its committed archives stay)]' \
+'-v[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'--verbose[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':run:_default' \
+&& ret=0
+;;
+(probe)
+_arguments "${_arguments_options[@]}" : \
+'-j+[Files probed at once (each read is a whole file, so this is mostly disk bandwidth)]:JOBS:_default' \
+'--jobs=[Files probed at once (each read is a whole file, so this is mostly disk bandwidth)]:JOBS:_default' \
+'--ffprobe=[The ffprobe to run]:PATH:_files' \
+'--config=[Config file (also XDIS_CONFIG) \[default\: ~/.config/xcalibur/xdis.toml, or ~/.config/xdis/xdis.toml while only that exists, or built-in local-only settings\]]:FILE:_files' \
+'--db=[Ledger database (also XDIS_DB) \[default\: ~/.local/state/xcalibur/xdis/xdis.db, or ~/.local/state/xdis/xdis.db while only that exists\]]:FILE:_files' \
+'--refresh[Probe again even where the ledger has a probe of the unchanged file]' \
+'--json[One JSON object a line instead of text]' \
+'-v[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'--verbose[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::paths -- Video files, or directories searched recursively for them:_files' \
+&& ret=0
+;;
+(scenes)
+_arguments "${_arguments_options[@]}" : \
+'--threshold=[scdet'\''s threshold, 0 to 100\: higher finds fewer cuts]:THRESHOLD:_default' \
+'--height=[Lines to scale each frame to before detecting]:HEIGHT:_default' \
+'--ffmpeg=[The ffmpeg to run]:PATH:_files' \
+'-j+[Files probed at once (each read is a whole file, so this is mostly disk bandwidth)]:JOBS:_default' \
+'--jobs=[Files probed at once (each read is a whole file, so this is mostly disk bandwidth)]:JOBS:_default' \
+'--ffprobe=[The ffprobe to run]:PATH:_files' \
+'--config=[Config file (also XDIS_CONFIG) \[default\: ~/.config/xcalibur/xdis.toml, or ~/.config/xdis/xdis.toml while only that exists, or built-in local-only settings\]]:FILE:_files' \
+'--db=[Ledger database (also XDIS_DB) \[default\: ~/.local/state/xcalibur/xdis/xdis.db, or ~/.local/state/xdis/xdis.db while only that exists\]]:FILE:_files' \
+'--refresh[Probe again even where the ledger has a probe of the unchanged file]' \
+'--json[One JSON object a line instead of text]' \
+'-v[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'--verbose[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::paths -- Video files, or directories searched recursively for them:_files' \
+&& ret=0
+;;
+(plan)
+_arguments "${_arguments_options[@]}" : \
+'--method=[auto, whole, keyframes or scenes (scenes falls back to keyframes until scene detection)]:METHOD:_default' \
+'--chunk=[Seconds a chunk aims for; the shortest is a third of it, the longest twice it]:SECS:_default' \
+'-j+[Files probed at once (each read is a whole file, so this is mostly disk bandwidth)]:JOBS:_default' \
+'--jobs=[Files probed at once (each read is a whole file, so this is mostly disk bandwidth)]:JOBS:_default' \
+'--ffprobe=[The ffprobe to run]:PATH:_files' \
+'--config=[Config file (also XDIS_CONFIG) \[default\: ~/.config/xcalibur/xdis.toml, or ~/.config/xdis/xdis.toml while only that exists, or built-in local-only settings\]]:FILE:_files' \
+'--db=[Ledger database (also XDIS_DB) \[default\: ~/.local/state/xcalibur/xdis/xdis.db, or ~/.local/state/xdis/xdis.db while only that exists\]]:FILE:_files' \
+'--explain[Print each file'\''s split and the reasons for it (the only mode until chunked jobs run)]' \
+'--refresh[Probe again even where the ledger has a probe of the unchanged file]' \
+'--json[One JSON object a line instead of text]' \
+'-v[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'--verbose[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::paths -- Video files, or directories searched recursively for them:_files' \
+&& ret=0
+;;
+(split)
+_arguments "${_arguments_options[@]}" : \
+'--out=[Directory for the segments and chunks.json]:DIR:_files' \
+'--method=[auto, whole, keyframes or scenes (scenes uses the list from xdis scenes)]:METHOD:_default' \
+'--chunk=[Seconds a chunk aims for; the shortest is a third of it, the longest twice it]:SECS:_default' \
+'--ffmpeg=[The ffmpeg to run]:PATH:_files' \
+'--ffprobe=[The ffprobe to run]:PATH:_files' \
+'--config=[Config file (also XDIS_CONFIG) \[default\: ~/.config/xcalibur/xdis.toml, or ~/.config/xdis/xdis.toml while only that exists, or built-in local-only settings\]]:FILE:_files' \
+'--db=[Ledger database (also XDIS_DB) \[default\: ~/.local/state/xcalibur/xdis/xdis.db, or ~/.local/state/xdis/xdis.db while only that exists\]]:FILE:_files' \
+'--dry-run[Print the plan, the layout and the ffmpeg command, and cut nothing]' \
+'-v[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'--verbose[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':source -- The video file:_files' \
+&& ret=0
+;;
+(worker)
+_arguments "${_arguments_options[@]}" : \
+'--slots=[Tasks to run at once \[default\: the CPU count\]]:SLOTS:_default' \
+'--scratch=[Scratch root for task files copied to this host]:DIR:_files' \
+'--xs-rs=[This host'\''s xs-rs, reported in the fingerprint]:PATH:_files' \
+'--job=[The run'\''s job, which decides what the fingerprint covers]:JOB:_default' \
+'*--tool=[A tool the job needs, for the fingerprint (exec jobs); repeatable]:NAME:_default' \
+'--config=[Config file (also XDIS_CONFIG) \[default\: ~/.config/xcalibur/xdis.toml, or ~/.config/xdis/xdis.toml while only that exists, or built-in local-only settings\]]:FILE:_files' \
+'--db=[Ledger database (also XDIS_DB) \[default\: ~/.local/state/xcalibur/xdis/xdis.db, or ~/.local/state/xdis/xdis.db while only that exists\]]:FILE:_files' \
+'--stdio[Speak the control protocol on stdin and stdout (the only mode)]' \
+'-v[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'--verbose[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_xdis__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xdis-help-command-$line[1]:"
+        case $line[1] in
+            (run)
+_arguments "${_arguments_options[@]}" : \
+":: :_xdis__subcmd__help__subcmd__run_commands" \
+"*::: :->run" \
+&& ret=0
+
+    case $state in
+    (run)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xdis-help-run-command-$line[1]:"
+        case $line[1] in
+            (comics-avif)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(command)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+(runs)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(status)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(view)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(failures)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(doctor)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(clean)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(probe)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(scenes)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(plan)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(split)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(worker)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+}
+
+(( $+functions[_xdis_commands] )) ||
+_xdis_commands() {
+    local commands; commands=(
+'run:Start a run, or resume the unfinished run with the same input, output and options' \
+'runs:List recorded runs, newest first' \
+'status:Show a run'\''s progress from the ledger, also while it runs \[default\: the newest active run\]' \
+'view:Show the running coordinator'\''s full-screen view, at this terminal'\''s size, from the frame it writes once a second\: on another screen, or from another machine with \`ssh -t host xdis view\`' \
+'failures:List the files that failed, with their xxh3, kept for processing later (runs skip them)' \
+'doctor:Reach every worker\: fingerprints, differences, and a push and pull over ssh' \
+'clean:Remove a finished or abandoned run'\''s staging, and its scratch on ssh workers' \
+'probe:Probe video sources with ffprobe once, and keep what it finds in the ledger' \
+'scenes:Find the scene cuts of video sources and keep them in the ledger (decodes each one\: CPU work)' \
+'plan:Show how video sources would be split into chunks for encoding, and why' \
+'split:Cut one video source into checked segments for chunked encoding, with the chunk layout' \
+'worker:Run tasks for a coordinator over stdin and stdout (started by xdis itself)' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'xdis commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__clean_commands] )) ||
+_xdis__subcmd__clean_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis clean commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__doctor_commands] )) ||
+_xdis__subcmd__doctor_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis doctor commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__failures_commands] )) ||
+_xdis__subcmd__failures_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis failures commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__help_commands] )) ||
+_xdis__subcmd__help_commands() {
+    local commands; commands=(
+'run:Start a run, or resume the unfinished run with the same input, output and options' \
+'runs:List recorded runs, newest first' \
+'status:Show a run'\''s progress from the ledger, also while it runs \[default\: the newest active run\]' \
+'view:Show the running coordinator'\''s full-screen view, at this terminal'\''s size, from the frame it writes once a second\: on another screen, or from another machine with \`ssh -t host xdis view\`' \
+'failures:List the files that failed, with their xxh3, kept for processing later (runs skip them)' \
+'doctor:Reach every worker\: fingerprints, differences, and a push and pull over ssh' \
+'clean:Remove a finished or abandoned run'\''s staging, and its scratch on ssh workers' \
+'probe:Probe video sources with ffprobe once, and keep what it finds in the ledger' \
+'scenes:Find the scene cuts of video sources and keep them in the ledger (decodes each one\: CPU work)' \
+'plan:Show how video sources would be split into chunks for encoding, and why' \
+'split:Cut one video source into checked segments for chunked encoding, with the chunk layout' \
+'worker:Run tasks for a coordinator over stdin and stdout (started by xdis itself)' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'xdis help commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__help__subcmd__clean_commands] )) ||
+_xdis__subcmd__help__subcmd__clean_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis help clean commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__help__subcmd__doctor_commands] )) ||
+_xdis__subcmd__help__subcmd__doctor_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis help doctor commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__help__subcmd__failures_commands] )) ||
+_xdis__subcmd__help__subcmd__failures_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis help failures commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__help__subcmd__help_commands] )) ||
+_xdis__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis help help commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__help__subcmd__plan_commands] )) ||
+_xdis__subcmd__help__subcmd__plan_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis help plan commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__help__subcmd__probe_commands] )) ||
+_xdis__subcmd__help__subcmd__probe_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis help probe commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__help__subcmd__run_commands] )) ||
+_xdis__subcmd__help__subcmd__run_commands() {
+    local commands; commands=(
+'comics-avif:Convert the JPEG and PNG pages of CBZ/ZIP archives to AVIF' \
+'command:Run a command from a job file on every matching file, one task per file (plan.md E9)' \
+    )
+    _describe -t commands 'xdis help run commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__help__subcmd__run__subcmd__comics-avif_commands] )) ||
+_xdis__subcmd__help__subcmd__run__subcmd__comics-avif_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis help run comics-avif commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__help__subcmd__run__subcmd__command_commands] )) ||
+_xdis__subcmd__help__subcmd__run__subcmd__command_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis help run command commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__help__subcmd__runs_commands] )) ||
+_xdis__subcmd__help__subcmd__runs_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis help runs commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__help__subcmd__scenes_commands] )) ||
+_xdis__subcmd__help__subcmd__scenes_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis help scenes commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__help__subcmd__split_commands] )) ||
+_xdis__subcmd__help__subcmd__split_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis help split commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__help__subcmd__status_commands] )) ||
+_xdis__subcmd__help__subcmd__status_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis help status commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__help__subcmd__view_commands] )) ||
+_xdis__subcmd__help__subcmd__view_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis help view commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__help__subcmd__worker_commands] )) ||
+_xdis__subcmd__help__subcmd__worker_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis help worker commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__plan_commands] )) ||
+_xdis__subcmd__plan_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis plan commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__probe_commands] )) ||
+_xdis__subcmd__probe_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis probe commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__run_commands] )) ||
+_xdis__subcmd__run_commands() {
+    local commands; commands=(
+'comics-avif:Convert the JPEG and PNG pages of CBZ/ZIP archives to AVIF' \
+'command:Run a command from a job file on every matching file, one task per file (plan.md E9)' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'xdis run commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__run__subcmd__comics-avif_commands] )) ||
+_xdis__subcmd__run__subcmd__comics-avif_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis run comics-avif commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__run__subcmd__command_commands] )) ||
+_xdis__subcmd__run__subcmd__command_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis run command commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__run__subcmd__help_commands] )) ||
+_xdis__subcmd__run__subcmd__help_commands() {
+    local commands; commands=(
+'comics-avif:Convert the JPEG and PNG pages of CBZ/ZIP archives to AVIF' \
+'command:Run a command from a job file on every matching file, one task per file (plan.md E9)' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'xdis run help commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__run__subcmd__help__subcmd__comics-avif_commands] )) ||
+_xdis__subcmd__run__subcmd__help__subcmd__comics-avif_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis run help comics-avif commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__run__subcmd__help__subcmd__command_commands] )) ||
+_xdis__subcmd__run__subcmd__help__subcmd__command_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis run help command commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__run__subcmd__help__subcmd__help_commands] )) ||
+_xdis__subcmd__run__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis run help help commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__runs_commands] )) ||
+_xdis__subcmd__runs_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis runs commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__scenes_commands] )) ||
+_xdis__subcmd__scenes_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis scenes commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__split_commands] )) ||
+_xdis__subcmd__split_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis split commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__status_commands] )) ||
+_xdis__subcmd__status_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis status commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__view_commands] )) ||
+_xdis__subcmd__view_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis view commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__worker_commands] )) ||
+_xdis__subcmd__worker_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis worker commands' commands "$@"
+}
+
+if [ "$funcstack[1]" = "_xdis" ]; then
+    _xdis "$@"
+else
+    compdef _xdis xdis
+fi

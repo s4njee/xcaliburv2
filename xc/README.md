@@ -241,7 +241,8 @@ An ETA appears only once recent throughput is consistent. For compression, `~` m
 ratio while the encoder is buffering, and `—` means the ratio is not available yet.
 
 Use `--progress=always` for redirected stderr, `--progress=plain` for periodic sentences without
-redraws, or `--progress=never` to turn progress and routine summaries off. CI uses plain progress
+redraws, or `--progress=never` to turn progress and routine summaries off. `--progress=json`
+writes the suite's NDJSON events to stderr instead ([docs/events.md](../docs/events.md)). CI uses plain progress
 and caps periodic updates. On a dumb terminal, enabled progress is also plain. On a shared terminal,
 commands such as `xc list` and `xc cat` wait until after the data before showing a summary.
 

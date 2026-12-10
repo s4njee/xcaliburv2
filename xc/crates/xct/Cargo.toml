@@ -23,6 +23,7 @@ cap-std.workspace = true
 filetime.workspace = true
 flate2.workspace = true
 libc.workspace = true
+x-term.workspace = true
 parse_datetime.workspace = true
 shlex.workspace = true
 tar = { workspace = true, features = ["default"] }
@@ -32,3 +33,6 @@ zstd = { workspace = true, features = ["default"] }
 
 [build-dependencies]
 cc.workspace = true
+
+[dev-dependencies]
+x-docs.workspace = true

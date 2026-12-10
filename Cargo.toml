@@ -5,6 +5,7 @@ resolver = "3"
 members = [
     "crates/gui/blackbird",
     "crates/common/x-config",
+    "crates/common/x-docs",
     "crates/common/x-hosts",
     "crates/common/x-term",
     "crates/common/x-time",
@@ -58,6 +59,7 @@ members = [
 default-members = [
     "crates/gui/blackbird",
     "crates/common/x-config",
+    "crates/common/x-docs",
     "crates/common/x-hosts",
     "crates/common/x-term",
     "crates/common/x-time",
@@ -247,6 +249,7 @@ blackbird = { version = "0.1.0", path = "crates/gui/blackbird" }
 x-config = { version = "0.1.0", path = "crates/common/x-config" }
 x-hosts = { version = "0.1.0", path = "crates/common/x-hosts" }
 x-term = { version = "0.1.0", path = "crates/common/x-term" }
+x-docs = { version = "0.1.0", path = "crates/common/x-docs" }
 x-time = { version = "0.1.0", path = "crates/common/x-time" }
 xt-core = { path = "xxtract/crates/xt-core" }
 xt-ui = { path = "xxtract/crates/xt-ui" }

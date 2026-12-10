@@ -201,6 +201,10 @@ struct SplitArgs {
 
 #[derive(Debug, Args)]
 struct RunArgs {
+    /// Status display: auto (full screen on a terminal), always (summary lines even on a pipe),
+    /// never, or json (the suite's NDJSON events on stderr, docs/events.md)
+    #[arg(long, global = true, value_enum, value_name = "WHEN")]
+    progress: Option<crate::events::Progress>,
     #[command(subcommand)]
     job: Job,
 }
@@ -282,21 +286,27 @@ struct ComicsAvifArgs {
 pub fn main() -> ExitCode {
     crate::legacy_env();
     let cli = Cli::parse();
-    match run(cli) {
-        Ok(code) => ExitCode::from(code),
+    let code = match run(cli) {
+        Ok(code) => code,
         Err(e) => {
-            let code =
+            let (code, name) =
                 if e.downcast_ref::<ConfigError>().is_some() || e.downcast_ref::<UsageError>().is_some() {
-                    exit::USAGE
+                    (exit::USAGE, "usage")
                 } else if e.downcast_ref::<comics::NoWorkers>().is_some() {
-                    exit::NO_WORKERS
+                    (exit::NO_WORKERS, "no_workers")
                 } else {
-                    exit::FAILED
+                    (exit::FAILED, "failed")
                 };
-            eprintln!("xdis: {e:#}");
-            ExitCode::from(code)
+            if crate::events::on() {
+                crate::events::error(name, &format!("{e:#}"));
+            } else {
+                eprintln!("xdis: {e:#}");
+            }
+            code
         }
-    }
+    };
+    crate::events::done(code);
+    ExitCode::from(code)
 }
 
 /// xdis's setting `name` from the environment: `XCAL_XDIS_<NAME>` (plan.md §5.4), else the older
@@ -330,12 +340,22 @@ fn run(cli: Cli) -> anyhow::Result<u8> {
         None => Ledger::default_path()
             .context("cannot find the ledger: set XDG_STATE_HOME or HOME, or pass --db")?,
     };
+    if let Command::Run(run) = &cli.command {
+        crate::events::choose(run.progress.unwrap_or_default());
+        let job = match run.job {
+            Job::ComicsAvif(_) => "comics-avif",
+            Job::Command(_) => "command",
+        };
+        crate::events::start("xdis", "run", &[("kind", job.into())]);
+    }
     match cli.command {
         Command::Run(RunArgs {
             job: Job::ComicsAvif(args),
+            ..
         }) => comics_avif(&config, &db, args, cli.verbose, crate::job::Job::Comics),
         Command::Run(RunArgs {
             job: Job::Command(args),
+            ..
         }) => {
             let exec = crate::job::ExecJob::load(&args.job_file).map_err(|e| UsageError(format!("{e:#}")))?;
             if args.run.smaller_only {
@@ -559,32 +579,32 @@ fn comics_avif(
     let mut ledger = Ledger::open(db)?;
     let opened = ledger.open_run(&spec, args.fresh)?;
     if let Some(old) = &opened.abandoned {
-        eprintln!("Abandoned run {old}. Its committed archives stay as they are.");
+        crate::events::say(format!("Abandoned run {old}. Its committed archives stay as they are."), false);
     }
     if opened.resumed {
-        eprintln!(
-            "Resuming run {} (started {}).",
-            opened.run.id,
-            format_utc_ms(opened.run.created_at_ms)
+        crate::events::say(
+            format!("Resuming run {} (started {}).", opened.run.id, format_utc_ms(opened.run.created_at_ms)),
+            false,
         );
     } else {
-        eprintln!("Started run {}.", opened.run.id);
+        crate::events::say(format!("Started run {}.", opened.run.id), false);
     }
+    crate::events::totals(vec![("run", opened.run.id.clone().into()), ("resumed", opened.resumed.into())]);
     let summary = comics::run(&mut ledger, &opened.run, &opts, signals, std::io::stderr())?;
-    eprintln!("{}", comics::summary_text(&summary));
+    crate::events::totals(crate::events::summary_fields(&summary));
+    crate::events::say(comics::summary_text(&summary), false);
     if summary.interrupted {
-        eprintln!("Interrupted. Rerun the same command to resume.");
+        crate::events::say("Interrupted. Rerun the same command to resume.", false);
         return Ok(exit::INTERRUPTED);
     }
     if summary.failed > 0 {
-        eprintln!(
-            "Errors are in {}. `xdis failures` lists the failed files with their xxh3; a rerun leaves \
-             them alone, and --retry-failures encodes them again.",
-            guard::work_dir(opts.root())
-                .join("runs")
-                .join(&opened.run.id)
-                .join("errors.log")
-                .display()
+        crate::events::say(
+            format!(
+                "Errors are in {}. `xdis failures` lists the failed files with their xxh3; a rerun leaves \
+                 them alone, and --retry-failures encodes them again.",
+                guard::work_dir(opts.root()).join("runs").join(&opened.run.id).join("errors.log").display()
+            ),
+            true,
         );
         return Ok(exit::FAILED);
     }
@@ -1068,4 +1088,14 @@ fn write_runs_table(out: &mut impl Write, summaries: &[RunSummary]) -> std::io::
         writeln!(out, "{}", line.trim_end())?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod docs {
+    /// The man pages and completions (plan.md CONTRACT-2), from the clap definitions.
+    #[test]
+    fn man_pages_and_completions_follow_the_cli() {
+        use clap::CommandFactory;
+        x_docs::check(super::Cli::command(), include_str!("../../../man/xdis.roff"));
+    }
 }

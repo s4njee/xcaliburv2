@@ -14,7 +14,7 @@ fn msg_code(frame: &Frame) -> io::Result<Option<i32>> {
     let message = xs_wire::Message::decode(&frame.payload).map_err(decode_err)?;
     if message.kind == msg_kind::FATAL {
         if !message.text.is_empty() {
-            crate::progress::eprint(&format!("xs-rs: {}", message.text));
+            crate::progress::eprint_code(message.code as i32, &format!("xs-rs: {}", message.text));
         }
         return Ok(Some(message.code as i32));
     }

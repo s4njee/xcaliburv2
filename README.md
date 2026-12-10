@@ -167,7 +167,7 @@ These rules make separate binaries feel like one suite. The full contract is in
 |---|---|
 | **Naming** | `x` + a few letters is a command-line tool (`xs`, `xt`). `xx` + a word is a desktop app (`xxplorer`). `x-` + a word is a shared library. |
 | **Engines are libraries** | Every engine is a headless, tested crate. CLIs and GUIs are thin layers over it. Only desktop apps depend on GPUI. |
-| **One progress contract** | `--progress=auto\|always\|never\|json` everywhere, with one NDJSON event schema. One look from `x-term`: a crimson bar that turns green when done; `XCAL_COLORS=bar=#ff2052,size=214` recolours any part for every tool. |
+| **One progress contract** | `--progress=auto\|always\|never\|json` everywhere, with one NDJSON event schema ([docs/events.md](docs/events.md)). One look from `x-term`: a crimson bar that turns green when done; `XCAL_COLORS=bar=#ff2052,size=214` recolours any part for every tool. |
 | **One exit-code table** | 0 success, 1 partial failure, 2 usage, 3 refused for safety, 20 interrupted. Compatible fronts keep their classic tool's codes. |
 | **One config home** | `~/.config/xcalibur/`, with one `hosts.toml` describing your machines for every multi-machine tool. |
 | **Plain ssh** | Remote features need ssh access only. Peer-to-peer is an option, never a requirement. |
@@ -180,11 +180,13 @@ xcalibur/
 ├── rust-toolchain.toml  Rust 1.100.1
 ├── assets/      suite logo
 ├── crates/common/x-config where the tools keep config, state and cache; XCAL_<TOOL>_<SETTING>
+├── crates/common/x-docs  man pages and shell completions, generated from each tool's options
 ├── crates/common/x-hosts the suite's machines: hosts.toml, host selectors, shared ssh connections
 ├── crates/common/x-term  the suite's terminal look: colours, live rows, NDJSON events, exit codes
 ├── crates/common/x-time  the suite's times: durations, clock times, dates, `every`, ETAs
 ├── crates/gui/blackbird  the GUI kit: Blackbird and mkit themes, dark and light; decorations, widgets
-├── docs/        suite docs (migration.md: what is left in the old repositories; themes.md)
+├── docs/        suite docs (migration.md: what is left in the old repositories; themes.md; events.md)
+├── man/         man pages, generated (scripts/gen-docs.sh); completions/ for bash, zsh and fish
 ├── plan.md      the suite plan: epics, user stories, milestones
 ├── xs/          xs: C++ engine (legacy), docs, benchmarks
 │   └── rs/      xs-rs, the maintained Rust engine (xs-wire, xs-rs, xs-helper, xs-blast)

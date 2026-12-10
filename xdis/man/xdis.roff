@@ -1,0 +1,31 @@
+.SH "EXIT STATUS"
+.TP
+.B 0
+Every unit settled without a failure.
+.TP
+.B 1
+Some units failed;
+.B xdis failures
+lists them, and a rerun leaves them alone unless
+.BR \-\-retry\-failures .
+.TP
+.B 2
+A usage or configuration error.
+.TP
+.B 3
+Every worker was excluded because its fingerprint differs.
+.TP
+.B 130
+Interrupted; rerunning the same command resumes the run.
+.SH FILES
+.TP
+.I ~/.config/xcalibur/xdis.toml
+Workers and settings.
+.TP
+.I ~/.local/state/xcalibur/xdis/xdis.db
+The ledger: runs, units, failures.
+.SH "SEE ALSO"
+.BR xd (1),
+.BR xs-rs (1);
+docs/events.md in the xcalibur repository, for
+.BR "xdis run \-\-progress=json" .

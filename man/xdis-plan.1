@@ -1,0 +1,62 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XDIS-PLAN 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xdis\-plan \- Show how video sources would be split into chunks for encoding, and why
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxdis plan\fR [\fB\-\-config\fR] <\fB\-\-explain\fR> [\fB\-\-db\fR] [\fB\-\-method\fR] [\fB\-\-chunk\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-refresh\fR] [\fB\-j\fR|\fB\-\-jobs\fR] [\fB\-\-ffprobe\fR] [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIPATH\fR> 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Show how video sources would be split into chunks for encoding, and why
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-\-config\fR \fI<FILE>\fR
+Config file (also XDIS_CONFIG) [default: ~/.config/xcalibur/xdis.toml, or ~/.config/xdis/xdis.toml while only that exists, or built\-in local\-only settings]
+.RS
+May also be specified with the \fBXCAL_XDIS_CONFIG\fR environment variable. 
+.RE
+.TP
+\fB\-\-explain\fR
+Print each file\*(Aqs split and the reasons for it (the only mode until chunked jobs run)
+.TP
+\fB\-\-db\fR \fI<FILE>\fR
+Ledger database (also XDIS_DB) [default: ~/.local/state/xcalibur/xdis/xdis.db, or ~/.local/state/xdis/xdis.db while only that exists]
+.RS
+May also be specified with the \fBXCAL_XDIS_DB\fR environment variable. 
+.RE
+.TP
+\fB\-\-method\fR \fI<METHOD>\fR [default: auto]
+auto, whole, keyframes or scenes (scenes falls back to keyframes until scene detection)
+.TP
+\fB\-\-chunk\fR \fI<SECS>\fR [default: 30]
+Seconds a chunk aims for; the shortest is a third of it, the longest twice it
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Debug detail in the run log (logs/RUN.log beside the ledger)
+.TP
+\fB\-\-refresh\fR
+Probe again even where the ledger has a probe of the unchanged file
+.TP
+\fB\-j\fR, \fB\-\-jobs\fR \fI<JOBS>\fR [default: 2]
+Files probed at once (each read is a whole file, so this is mostly disk bandwidth)
+.TP
+\fB\-\-ffprobe\fR \fI<PATH>\fR [default: ffprobe]
+The ffprobe to run
+.TP
+\fB\-\-json\fR
+One JSON object a line instead of text
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fIPATH\fR>
+Video files, or directories searched recursively for them
+.SH "SEE ALSO"
+.BR xdis (1)

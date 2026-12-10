@@ -1676,25 +1676,7 @@ fn main() {
         }
     };
     if cli.help {
-        println!(
-            "xs-rs: a Rust xs speaking the version 4 stream\n\n\
-             usage: xs-rs [options] SRC... DEST\n       xs-rs --server\n\n\
-             -a, --archive         archive mode\n\
-             -n, --dry-run         show what would change and write nothing\n\
-             -j, --jobs=N          worker threads (default 4; -jN splits one large file)\n\
-             -z, --compress        zstd frames\n\
-                 --no-auto-compress  pushing without -z, never compress (by default a pushing\n\
-                                   client compresses while the link is slower than compression)\n\
-             -e COMMAND            remote shell (or $XSYNC_RSH, $RSYNC_RSH)\n\
-                 --rsync-path=P    remote program (default: xs-rs, ~/.local/bin/xs-rs,\n\
-                                   $XSYNC_REMOTE_PATH, then the C++ xs)\n\
-                 --install HOST    install this version at HOST:~/.local/bin/xs-rs\n\
-                 --force           with --install, replace a newer or unknown version\n\
-                 --no-fallback     fail, rather than run rsync, when the remote has no xs-rs\n\
-                 --require-pq      refuse a connection without a post-quantum key exchange\n\
-                                   (or $XSYNC_REQUIRE_PQ=1)\n\
-                 --server          speak the server side on stdin/stdout"
-        );
+        println!("{HELP}");
         return;
     }
     if cli.version {
@@ -1733,6 +1715,90 @@ fn main() {
             let code = if error.kind() == io::ErrorKind::InvalidData { 2 } else { 12 };
             std::process::exit(code);
         }
+    }
+}
+
+/// `xs-rs --help`. Each option here is in [`OPTIONS`], which the man page is made from.
+const HELP: &str = "xs-rs: a Rust xs speaking the version 4 stream
+
+usage: xs-rs [options] SRC... DEST
+       xs-rs --server
+
+  -a, --archive             archive mode
+  -n, --dry-run             show what would change and write nothing
+  -j, --jobs=N              worker threads (default 4; -jN splits one large file)
+  -z, --compress            zstd frames
+      --no-auto-compress    pushing without -z, never compress (by default a pushing
+                            client compresses while the link is slower than compression)
+  -e COMMAND                remote shell (or $XSYNC_RSH, $RSYNC_RSH)
+      --rsync-path=P        remote program (default: xs-rs, ~/.local/bin/xs-rs,
+                            $XSYNC_REMOTE_PATH, then the C++ xs)
+      --progress[=WHEN]     the live display; =json writes the suite's NDJSON events
+                            to stderr (docs/events.md); =never turns it off
+      --install HOST        install this version at HOST:~/.local/bin/xs-rs
+      --force               with --install, replace a newer or unknown version
+      --no-fallback         fail, rather than run rsync, when the remote has no xs-rs
+      --require-pq          refuse a connection without a post-quantum key exchange
+                            (or $XSYNC_REQUIRE_PQ=1)
+      --server              speak the server side on stdin/stdout";
+
+/// The options `--help` lists, for the man page and completions (plan.md CONTRACT-2); a test
+/// checks that the parser takes each one and that `--help` lists it. xs-rs takes rsync's other
+/// options too (see the man page's DESCRIPTION).
+#[cfg(test)]
+const OPTIONS: &[x_docs::Opt] = &[
+    x_docs::Opt::flag(Some('a'), "archive", "archive mode"),
+    x_docs::Opt::flag(Some('n'), "dry-run", "show what would change and write nothing"),
+    x_docs::Opt::value(Some('j'), "jobs", "N", "worker threads (default 4; -jN splits one large file)"),
+    x_docs::Opt::flag(Some('z'), "compress", "zstd frames"),
+    x_docs::Opt::flag(
+        None,
+        "no-auto-compress",
+        "pushing without -z, never compress (by default a pushing client compresses while the link is slower than compression)",
+    ),
+    x_docs::Opt::value(Some('e'), "rsh", "COMMAND", "remote shell (or $XSYNC_RSH, $RSYNC_RSH)"),
+    x_docs::Opt::value(None, "rsync-path", "P", "remote program (default: xs-rs, ~/.local/bin/xs-rs, $XSYNC_REMOTE_PATH, then the C++ xs)"),
+    x_docs::Opt {
+        short: None,
+        long: Some("progress"),
+        value: Some("WHEN"),
+        optional: true,
+        help: "the live display; =json writes the suite's NDJSON events to stderr (docs/events.md); =never turns it off",
+        aliases: &[],
+    },
+    x_docs::Opt::value(None, "install", "HOST", "install this version at HOST:~/.local/bin/xs-rs"),
+    x_docs::Opt::flag(None, "force", "with --install, replace a newer or unknown version"),
+    x_docs::Opt::flag(None, "no-fallback", "fail, rather than run rsync, when the remote has no xs-rs"),
+    x_docs::Opt::flag(None, "require-pq", "refuse a connection without a post-quantum key exchange (or $XSYNC_REQUIRE_PQ=1)"),
+    x_docs::Opt::flag(None, "server", "speak the server side on stdin/stdout"),
+];
+
+#[cfg(test)]
+mod docs_tests {
+    use super::{HELP, OPTIONS};
+
+    /// The man page and completions follow [`OPTIONS`], and the parser and `--help` agree with it.
+    #[test]
+    fn man_page_and_completions_follow_the_options() {
+        for opt in OPTIONS {
+            for spelling in opt.spellings("1") {
+                let mut args: Vec<std::ffi::OsString> = spelling.iter().map(Into::into).collect();
+                args.extend(["src/".into(), "dst/".into()]);
+                if let Err(error) = crate::cli::parse(args) {
+                    assert!(!error.contains("unknown option") && !error.contains("not supported"), "{spelling:?}: {error}");
+                }
+            }
+            let long = format!("--{}", opt.long.unwrap());
+            assert!(HELP.contains(&long) || opt.short.is_some_and(|s| HELP.contains(&format!("-{s} "))), "{long} is not in --help");
+        }
+        let cmd = x_docs::command(
+            "xs-rs",
+            "copy files like rsync, faster, over ssh",
+            "xs-rs [options] SRC... DEST\n       xs-rs --server",
+            OPTIONS,
+            Some("SRC... DEST"),
+        );
+        x_docs::check(cmd, include_str!("../man/xs-rs.roff"));
     }
 }
 

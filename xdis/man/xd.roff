@@ -1,0 +1,22 @@
+.SH DESCRIPTION
+.B xd
+is
+.B fd \-x
+with the commands spread over xdis's workers. Everything but
+.BR \-x / \-\-exec ,
+.BR \-j / \-\-threads ,
+.B \-\-progress
+and the
+.B \-\-xd\-
+options goes to
+.BR fd (1),
+which finds the files on this machine. Each command runs on a worker: here in the current
+directory, as fd would run it, or on an ssh worker in a mirror of the file's path. Files a
+remote command creates or changes under that mirror come back; writes anywhere else do not.
+.SH "EXIT STATUS"
+0 when every command succeeded, 1 when one failed, 2 for a usage error, 130 when interrupted.
+.SH "SEE ALSO"
+.BR fd (1),
+.BR xdis (1);
+docs/events.md in the xcalibur repository, for
+.BR "xd \-\-progress=json" .

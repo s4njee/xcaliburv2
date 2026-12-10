@@ -155,7 +155,7 @@ xcalibur/
     engine/   xc-core, xs-wire, xs-engine, xdis-ledger, xdis-proto, xdis-transport, xdis-jobs,
               xdis-media, xdis-zip, xx-du, xx-search, xx-ops, xx-image, xx-watch, xx-thumb,
               xx-meta, xx-archive, xx-convert, xx-gallery, xx-preview, xx-desktop, xx-sys …
-    common/   x-term, x-hosts, x-time, x-config
+    common/   x-term, x-hosts, x-time, x-config, x-docs
     cli/      xs, xc (xc + xct), xdis (xdis + xd), xv, xtop, xt, xdu, xq, xsend, xon, xsum, xrm
     gui/      blackbird (theme, client-side decorations, shared widgets), xxplorer, xxtract,
               xxbackup, xxdu
@@ -463,8 +463,7 @@ feels like one product.*
   (`xterm`) without `COLORTERM` now gets the 16 basic colours in xc, as it did in xs.
 - Done: snapshots at 80, 100 and 160 columns in `crates/common/x-term/tests/snapshots/look.txt`
   and `xc/crates/xc-cli/tests/snapshots/progress-rows.txt` (`XCAL_BLESS=1`, `XC_BLESS=1`).
-- Left to CONTRACT-1: the tools still write their own JSON (`xs --progress=json`); moving them to
-  `x_term::event` and `docs/events.md` is that story's.
+- Done in CONTRACT-1: the tools' JSON is `x_term::event`'s (`docs/events.md`).
 
 **XC-HOSTS — `x-hosts`.** M
 *As a user, I want to describe my machines once, so that xdis, xs, xq, xon, xsend, xv and xtop
@@ -573,11 +572,35 @@ that fixing a widget fixes it everywhere.*
 the same way.*
 - AC: xs, xc, xct, xdis, xd and xtop (where it applies) emit the §5.2 schema.
 - AC: a `docs/events.md` documents the schema with one example per event.
+- Done: `--progress=json` writes `x_term::event`'s envelope (`type`, `tool`, `version`, `ts`,
+  `job`) from xs-rs, xc, xct, `xdis run` and xd; `docs/events.md` has one example per event and
+  each tool's fields. xs-rs's `file` and `complete` records became `item` and `done` (same
+  counters), and its failures `error` events named after rsync's exit codes; xdis reads both, so
+  a host with an older xs-rs still works. xc's events come from the engine's observer (every
+  warning, where the terminal shows three of a kind; `XC_PROGRESS=json` too). xct keeps GNU tar's
+  command line: `--progress=json` is its one extra option, kept out of `xct-options.tsv`, and
+  its GNU diagnostics become `warning` events. xdis and xd: a `progress` event a second from the
+  display's snapshot, an `item` per unit, a command's stderr as `warning`s, and `question` for a
+  fingerprint mismatch. xtop runs no job, so it has no events (said in the doc and its man page).
+  x-term refuses (debug builds) a field that reuses an envelope name.
+- Left: exit codes stay each tool's own (xc's 130 for an interrupt, xdis's 3 for no workers);
+  §5.3's table is XC-TERM's, and moving to it changes scripts that read them.
 
 **CONTRACT-2 — Man pages and completions.** S
 *As a user, I want `man xs` and tab completion for every tool, so that I never need the README to
 remember an option.*
 - AC: `man/` and `completions/` are generated in CI from clap definitions and checked in.
+- Done: `crates/common/x-docs` renders `man/<tool>.1` (and `man/<tool>-<command>.1` for each
+  subcommand) and `completions/{bash,zsh,fish}/` for xc, xct, xdis, xd, xs-rs and xtop. clap
+  tools give their `Cli::command()`; xs-rs, xd and xtop keep their own parsers and describe their
+  `--help` options in a table whose test checks that the parser takes each one and `--help`
+  lists it; xct's page comes from `xct-options.tsv`, the table its parser reads. Each tool's
+  tests compare the checked-in files with what its options give now, so CI fails on drift;
+  `scripts/gen-docs.sh` (or `XCAL_BLESS=1`) rewrites them. A tool's own sections (DESCRIPTION,
+  ENVIRONMENT, EXIT STATUS, EXAMPLES…) are roff beside it (`xc/man/xc.roff`), and xc's
+  hand-written pages became those, their option notes kept as OPTIONS IN DETAIL. xc's Linux
+  package installs the generated pages and the completions.
+- Left: xv, once it is back in CI (MONO-12); it has `xv man` and `xv completions` meanwhile.
 
 **CONTRACT-3 — Optional multi-call binary.** S · P3
 *As a user, I want an optional single `xcalibur` binary, so that I can drop the command-line tools on

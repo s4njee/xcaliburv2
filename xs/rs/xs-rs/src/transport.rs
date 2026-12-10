@@ -276,7 +276,7 @@ fn describe_seen(seen: &Seen) -> Option<String> {
     }
 }
 
-/// The `transport` member of `--progress=json`'s complete record: an object, or `null`
+/// The `transport` member of `--progress=json`'s `done` event: an object, or `null`
 /// when the transport was not ssh or ssh's log was not watched.
 pub fn json() -> String {
     let Some(seen) = seen() else { return "null".to_string() };

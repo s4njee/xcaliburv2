@@ -36,6 +36,10 @@ PROJECTS = {
     "xxplorer": {"run": None, "deny": False, "fmt": True, "apt": "gui"},
     "xxtract": {"run": None, "deny": True, "fmt": True, "apt": "gui"},
 }
+# The generated man pages and completions (plan.md CONTRACT-2): each of these projects' tests
+# checks its own against its command line, so a change there checks them all.
+DOCS_FOLDERS = ("man/", "completions/")
+DOCS_PROJECTS = ("xc", "xdis", "xs", "xtop")
 # Files whose change can affect every project.
 WORKSPACE_FILES = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".github/")
 # Crates kept out of CI's default build (heavy or throwaway), matching the workspace's default-members.
@@ -88,6 +92,8 @@ def main():
             for f in diff.stdout.split():
                 if f.startswith(WORKSPACE_FILES):
                     everything = True
+                if f.startswith(DOCS_FOLDERS):
+                    changed.update(DOCS_PROJECTS)
                 top = project_for(f)
                 if top in PROJECTS:
                     changed.add(top)

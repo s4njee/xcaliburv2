@@ -29,6 +29,25 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// The kind's name in a warning event.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Unreadable => "unreadable",
+            Self::Vanished => "vanished",
+            Self::Special => "special",
+            Self::SelfArchive => "self_archive",
+            Self::Mount => "mount",
+            Self::SecurityContext => "security_context",
+            Self::ZipNames => "zip_names",
+            Self::ZipLongPath => "zip_long_path",
+            Self::ZipLink => "zip_link",
+            Self::WeakEncryption => "weak_encryption",
+            Self::UnknownSuffix => "unknown_suffix",
+            Self::MetadataLoss => "metadata_loss",
+            Self::Other => "other",
+        }
+    }
+
     fn summary(self, n: usize) -> String {
         match self {
             Self::Unreadable => format!("skipped {n} unreadable inputs"),
@@ -83,7 +102,9 @@ pub fn note(kind: Kind, message: impl AsRef<str>) {
             show
         })
     });
-    if show {
+    if crate::events::on() {
+        crate::events::warning(kind.name(), &message);
+    } else if show {
         crate::progress::warning_line(format!("xc: warning: {message}"));
     }
 }

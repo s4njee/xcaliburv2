@@ -173,3 +173,31 @@ fn runs_with_no_ledger_says_so() {
         "listing never creates the ledger"
     );
 }
+
+/// `--progress=json`: the suite's events on stderr and nothing else (docs/events.md).
+#[test]
+fn json_progress_writes_the_suites_events() {
+    let env = Env::new();
+    let out = env.xdis(&["run", "comics-avif", "library", "--in-place", "--progress=json"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let events: Vec<serde_json::Value> = stderr(&out)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap_or_else(|_| panic!("not an event: {line}")))
+        .collect();
+    let first = &events[0];
+    assert_eq!((first["type"].as_str(), first["tool"].as_str()), (Some("start"), Some("xdis")));
+    assert_eq!(first["job"], events.last().unwrap()["job"]);
+    let item = events.iter().find(|e| e["type"] == "item").expect("an item event");
+    assert_eq!(item["outcome"], "failed");
+    assert!(item["path"].as_str().unwrap().ends_with("broken.cbz"), "{item}");
+    assert!(events.iter().any(|e| e["type"] == "warning"), "the errors.log note");
+    let done = events.last().unwrap();
+    assert_eq!(done["type"], "done");
+    assert_eq!(done["exit_code"], 1);
+    assert_eq!(done["failed"], 1);
+    assert!(done["run"].as_str().is_some_and(|run| !run.is_empty()), "{done}");
+
+    // A bad value is a usage error, before any event.
+    let bad = env.xdis(&["run", "comics-avif", "library", "--in-place", "--progress=loud"]);
+    assert_eq!(bad.status.code(), Some(2));
+}

@@ -4,6 +4,9 @@ use anyhow::Result;
 use std::sync::OnceLock;
 
 const TABLE: &str = include_str!("../../../docs/xct-options.tsv");
+/// xct's own options, beyond GNU tar's, in the same columns (`docs/xct-options.tsv` is GNU's alone).
+pub(super) const EXTENSIONS: &str = "progress\tprogress\t-\trequired\tpreview\tCONTRACT-1\tread and write\t\
+     xct_progress_json_writes_the_suites_events\n";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Arity {
@@ -28,6 +31,7 @@ fn rows() -> &'static [Spec] {
         TABLE
             .lines()
             .skip(1)
+            .chain(EXTENSIONS.lines())
             .map(|line| {
                 let mut fields = line.split('\t');
                 let key = fields.next().expect("option key");
@@ -116,7 +120,59 @@ pub(super) fn long_for(key: &str, available: impl Fn(&Spec) -> bool) -> Result<&
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
+
+    /// The man page and completions (plan.md CONTRACT-2), from this catalog: the options the
+    /// parser reads, described by `--help` where it describes them.
+    #[test]
+    fn man_page_and_completions_follow_the_catalog() {
+        let mut described: HashMap<&'static str, &'static str> = HashMap::new();
+        for line in super::super::HELP
+            .lines()
+            .filter(|l| l.starts_with("  -") || l.starts_with("      --"))
+        {
+            let line = line.trim_start();
+            let Some(at) = line.find("  ").or_else(|| line.find(" ")) else {
+                continue;
+            };
+            let (spec, help) = (&line[..at], line[at..].trim());
+            for name in spec
+                .split([',', ' '])
+                .filter_map(|word| word.strip_prefix("--"))
+            {
+                described.insert(name.split(['=', '[']).next().unwrap(), help);
+            }
+        }
+        let opts: Vec<x_docs::Opt> = rows()
+            .iter()
+            .map(|row| {
+                let mut names = row.names.split(',').filter(|name| *name != "-");
+                let long = names.next();
+                let aliases: Vec<&'static str> = names.collect();
+                x_docs::Opt {
+                    short: row.short,
+                    long,
+                    value: match row.arity {
+                        Arity::None => None,
+                        _ => Some("VALUE"),
+                    },
+                    optional: row.arity == Arity::Optional,
+                    help: long
+                        .and_then(|l| described.get(l).copied())
+                        .unwrap_or("As in GNU tar 1.35; see tar(1)."),
+                    aliases: Box::leak(aliases.into_boxed_slice()),
+                }
+            })
+            .collect();
+        let cmd = x_docs::command(
+            "xct",
+            "GNU tar 1.35's command line on xc's engine",
+            "xct [OPTION...] [FILE]...",
+            &opts,
+            Some("FILE"),
+        );
+        x_docs::check(cmd, include_str!("../../../man/xct.roff"));
+    }
 
     #[test]
     fn unique_catalog_spellings_and_valid_aliases() {
@@ -134,8 +190,13 @@ mod tests {
                 assert!(shorts.insert(short_name), "{short_name}");
                 assert_eq!(short(short_name).unwrap().key, row.key);
             }
-            assert!(row.owner.starts_with("XCT-"));
+            assert!(
+                row.owner.starts_with("XCT-") || row.owner == "CONTRACT-1",
+                "{}",
+                row.key
+            );
         }
+        assert_eq!(long("progress").unwrap().arity, Arity::Required);
         assert_eq!(long("cat").unwrap().key, "catenate");
         assert_eq!(long("ac").unwrap().key, "acls");
         assert_eq!(long("restr").unwrap().key, "restrict");
