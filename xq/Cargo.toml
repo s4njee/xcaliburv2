@@ -1,0 +1,32 @@
+[package]
+name = "xq"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+description = "A job queue: long commands run one after another in the background, on this machine or another"
+publish = false
+
+[dependencies]
+clap = { workspace = true, features = ["derive"] }
+libc.workspace = true
+rusqlite = { workspace = true, features = ["bundled"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+x-config.workspace = true
+x-hosts.workspace = true
+x-term.workspace = true
+x-time.workspace = true
+# The ledger's rules for xq's own database (plan.md XQ-1).
+xdis-ledger = { path = "../xdis/crates/xdis-ledger" }
+
+[dev-dependencies]
+tempfile.workspace = true
+x-docs.workspace = true
+
+[[bin]]
+name = "xq"
+path = "src/main.rs"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

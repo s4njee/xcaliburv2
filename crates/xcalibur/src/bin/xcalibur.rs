@@ -60,6 +60,7 @@ fn run(tool: &str) -> ExitCode {
             xs_engine::main();
             ExitCode::SUCCESS
         }
+        "xq" => xq::main(),
         "xtop" => xtop::run::main(),
         _ => unreachable!("xcalibur::TOOLS lists {tool}"),
     }

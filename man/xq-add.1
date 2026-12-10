@@ -1,0 +1,62 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XQ-ADD 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xq\-add \- Queue a command
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxq add\fR [\fB\-g\fR|\fB\-\-group\fR] [\fB\-l\fR|\fB\-\-label\fR] [\fB\-\-after\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-after\-any\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-at\fR] [\fB\-\-color\fR] [\fB\-\-on\fR] [\fB\-\-retry\-interrupted\fR] [\fB\-e\fR|\fB\-\-env\fR] [\fB\-s\fR|\fB\-\-shell\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fICOMMAND\fR> 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Queue a command
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-g\fR, \fB\-\-group\fR \fI<GROUP>\fR [default: default]
+The job\*(Aqs group; each group has its own number of slots
+.TP
+\fB\-l\fR, \fB\-\-label\fR \fI<LABEL>\fR
+A name to show in the queue
+.TP
+\fB\-\-after\fR \fI<IDS>\fR
+Start after these jobs have succeeded; blocked if one does not
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+Print less: errors only
+.TP
+\fB\-\-after\-any\fR \fI<IDS>\fR
+Start after these jobs have finished, however they ended
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Print more
+.TP
+\fB\-\-at\fR \fI<TIME>\fR
+Not before TIME: 02:00, tomorrow 9:00, in 2h, 2026\-12\-24 18:00
+.TP
+\fB\-\-color\fR \fI<WHEN>\fR [default: auto]
+Colour: auto, always or never
+.TP
+\fB\-\-on\fR \fI<HOST>\fR
+Run on a host from hosts.toml, or `any` for the least loaded one
+.TP
+\fB\-\-retry\-interrupted\fR
+Queue it again if it was running when the daemon stopped
+.TP
+\fB\-e\fR, \fB\-\-env\fR \fI<NAME=VALUE>\fR
+Set a variable for the job (also passed to a remote host)
+.TP
+\fB\-s\fR, \fB\-\-shell\fR
+Run the command as one line of /bin/sh (pipes, redirections)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fICOMMAND\fR>
+The command and its arguments
+.SH "SEE ALSO"
+.BR xq (1)

@@ -1,0 +1,153 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XQ 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xq \- A job queue: long commands run one after another in the background
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxq\fR [\fB\-j\fR|\fB\-\-parallel\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIsubcommands\fR]
+.SH DESCRIPTION
+.B xq
+queues commands and runs them in the background, one after another or a few at once, kept by a
+per\-user daemon. A job keeps the folder and environment it was added from; its output goes to a
+log that
+.B xq log
+prints. With no command,
+.B xq
+shows the queue.
+.PP
+The daemon starts by itself when a client finds none, or through systemd socket activation after
+.BR "xq service install" .
+Jobs that were running when the daemon stopped are reported
+.BR interrupted ,
+or queued again when they were added with
+.BR \-\-retry\-interrupted .
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-j\fR, \fB\-\-parallel\fR \fI<[GROUP=]N>\fR
+Jobs at once: N for the default group, GROUP=N for another
+.TP
+\fB\-\-json\fR
+Print the queue as JSON
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+Print less: errors only
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Print more
+.TP
+\fB\-\-color\fR \fI<WHEN>\fR [default: auto]
+Colour: auto, always or never
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SUBCOMMANDS
+.TP
+xq\-add(1)
+Queue a command
+.TP
+xq\-list(1)
+Show the queue (what `xq` alone does)
+.TP
+xq\-log(1)
+Print a job\*(Aqs output
+.TP
+xq\-pause(1)
+Stop starting jobs (all, or a group\*(Aqs); with IDs, stop those running jobs (SIGSTOP)
+.TP
+xq\-resume(1)
+Start jobs again; with IDs, continue those paused jobs (SIGCONT)
+.TP
+xq\-kill(1)
+Stop running jobs (SIGTERM, then SIGKILL after 10s); a queued job is taken out
+.TP
+xq\-restart(1)
+Queue finished jobs again, as they were added
+.TP
+xq\-remove(1)
+Remove finished or queued jobs, and their output
+.TP
+xq\-clean(1)
+Remove succeeded jobs (with \-\-all, every finished one)
+.TP
+xq\-wait(1)
+Wait for jobs to finish (all queued and running ones, without IDs); exit as they did
+.TP
+xq\-daemon(1)
+Run the daemon in the foreground (clients start it when it is not running)
+.TP
+xq\-shutdown(1)
+Stop the daemon
+.TP
+xq\-service(1)
+Install or remove the systemd user units (socket activation)
+.SH STATES
+.TP
+.B queued
+waiting for a slot in its group, its time (\fB\-\-at\fR) or its dependencies (\fB\-\-after\fR).
+.TP
+.B running
+.TP
+.B paused
+stopped with SIGSTOP by \fBxq pause ID\fR.
+.TP
+.BR succeeded ", " failed
+exited 0, or with another code or a signal.
+.TP
+.B killed
+stopped by \fBxq kill\fR.
+.TP
+.B blocked
+a job it was \fB\-\-after\fR did not succeed.
+.TP
+.B interrupted
+running when the daemon stopped.
+.SH ENVIRONMENT
+.TP
+.B XCAL_XQ_DIR
+one folder for the ledger, the logs and the socket (default: the ledger and logs in
+~/.local/state/xcalibur/xq, the socket in $XDG_RUNTIME_DIR/xcalibur/xq.sock).
+.TP
+.B XCAL_XQ_LOG_MAX
+the output kept for each job, with the newest kept: bytes, or with K, M or G (default 16M).
+.TP
+.B XQ_COLORS
+colours, as the suite's other tools take them.
+.SH FILES
+.TP
+.I ~/.local/state/xcalibur/xq/xq.db
+the queue: a SQLite ledger.
+.TP
+.I ~/.local/state/xcalibur/xq/logs/ID.log
+each job's output.
+.TP
+.I ~/.config/xcalibur/hosts.toml
+the hosts \fB\-\-on\fR may name.
+.SH "EXIT STATUS"
+0 on success; 1 when some of the jobs named could not be changed, or \fBxq wait\fR saw a job not
+succeed (with one job, its own exit code); 2 for a usage error; 3 when refused (\fBxq shutdown\fR
+with jobs running); 66 for a job that does not exist; 69 when the daemon cannot be reached.
+.SH EXAMPLES
+.nf
+xq add \-\- ffmpeg \-i talk.mkv talk.mp4
+xq add \-g encode \-\- x265 ...          # a group with its own slots
+xq \-j encode=4                          # four encodes at once
+xq add \-\-after 12 \-\- ./publish.sh      # once job 12 has succeeded
+xq add \-\-at 02:00 \-\- backup.sh
+xq add \-\-on apollo \-\- make \-j32         # on a host from hosts.toml
+xq log 12 \-f
+xq kill 12; xq restart 12
+.fi
+.SH "SEE ALSO"
+.BR xdis (1),
+.BR xs\-rs (1)

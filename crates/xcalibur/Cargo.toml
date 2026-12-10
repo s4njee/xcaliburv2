@@ -11,12 +11,13 @@ publish = false
 # Off by default: `cargo build --release -p xcalibur --features multicall` (docs/portable.md).
 # The library (dispatch and links) builds and tests without it.
 [features]
-multicall = ["dep:xc-cli", "dep:xs-engine", "dep:xdis", "dep:xtop"]
+multicall = ["dep:xc-cli", "dep:xs-engine", "dep:xdis", "dep:xq", "dep:xtop"]
 
 [dependencies]
 xc-cli = { path = "../../xc/crates/xc-cli", optional = true }
 xs-engine = { path = "../../xs/rs/xs-engine", optional = true }
 xdis = { path = "../../xdis/crates/xdis", optional = true }
+xq = { path = "../../xq", optional = true }
 xtop = { path = "../../xtop", optional = true }
 
 [dev-dependencies]

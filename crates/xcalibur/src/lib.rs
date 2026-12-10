@@ -10,7 +10,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// The tools in the binary, by the names they are run as. GUI apps are never in it.
-pub const TOOLS: &[&str] = &["xc", "xct", "xd", "xdis", "xs-rs", "xtop"];
+pub const TOOLS: &[&str] = &["xc", "xct", "xd", "xdis", "xq", "xs-rs", "xtop"];
 
 /// Set to the tool being run, and inherited by what it starts: a program that runs this binary
 /// again under its own name (`xs-rs`'s local peer, `xdis`'s local worker) gets the same tool.

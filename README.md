@@ -68,6 +68,7 @@ xcalibur keeps the command lines people already know and replaces what is undern
 | [**`xdis`**](xdis/) | Distributed, resumable batch runs across your machines over ssh | GNU `parallel`, across hosts | ![production](https://img.shields.io/badge/-in%20production-2ea44f?style=flat-square) |
 | [**`xd`**](xdis/) | `fd -x`, with the commands spread over xdis's workers | `fd -x` | ![working](https://img.shields.io/badge/-working-2ea44f?style=flat-square) |
 | [**`xv`**](xv/) | Private, peer-to-peer remote desktop with hardware video, driven from the terminal | Parsec, RustDesk | ![early](https://img.shields.io/badge/-early%20development-e6a700?style=flat-square) |
+| [**`xq`**](xq/) | A job queue: long commands run in the background, survive reboots, wait for each other, run on other machines | `pueue` | ![new](https://img.shields.io/badge/-new-e6a700?style=flat-square) |
 | [**`xtop`**](xtop/) | Terminal resource monitor with CPU and GPU panels side by side | `btop` | ![M3](https://img.shields.io/badge/-M1--M3%20done-2ea44f?style=flat-square) |
 
 ### Desktop apps
@@ -86,7 +87,6 @@ xcalibur keeps the command lines people already know and replaces what is undern
 | **`xdu`** | Parallel disk-usage scanner and browser in the terminal | `ncdu` | Next |
 | **`xs https://…`** | Parallel, resumable, verified downloads, built into xs | `aria2`, `wget` | Next |
 | **`xs --write-devices`** | Safe disk-image writing with on-the-fly decompression and verification, built into xs | `dd`, Etcher | Next |
-| **`xq`** | A job queue that survives reboots and can dispatch to other machines | `pueue` | Multi-machine, 1st |
 | **`xsend`** / **`xrecv`** | Send files between your paired machines, LAN or internet | LocalSend, magic-wormhole | Multi-machine, 2nd |
 | **`xon`** | Run a command on many hosts at once | `pssh`, `pdsh` | Multi-machine |
 | **`xsum`** | Parallel tree hashing, manifests, and local-to-remote tree comparison | `b3sum`, `hashdeep` | Multi-machine |
@@ -195,6 +195,7 @@ xcalibur/
 ├── xc/          xc, xct and the xc-core archive engine
 ├── xdis/        xdis, xd and the xdis-* crates
 ├── xv/          xv
+├── xq/          xq, the job queue
 ├── xtop/        xtop
 ├── xxplorer/    xxplorer and its headless xx-* engine crates
 ├── xxtract/     xxtract

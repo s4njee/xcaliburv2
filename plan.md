@@ -833,6 +833,30 @@ I own.*
 *As a user, I want `xq add --at 02:00 -- cmd`, so that queueing and timing work together.*
 - AC: uses `x-time`; equivalent to `xt --detach 02:00 -x xq add -- cmd`.
 
+**E6.1 status (2026-12-09).** `xq/` (README.md explains the design and use).
+- Done: XQ-1 to XQ-6 and XQ-8. A per-user daemon on `$XDG_RUNTIME_DIR/xcalibur/xq.sock` starts
+  when a client finds none, or by socket activation (`xq service install` writes the systemd user
+  units). The queue is SQLite in `~/.local/state/xcalibur/xq/xq.db`, opened by the new
+  `xdis_ledger::open_database` (the ledger's WAL, `synchronous=FULL` and migration rules for
+  another tool's tables). Jobs keep argv, folder and environment as bytes. `xq` shows ID, state,
+  start, duration and command. Logs are capped per job (16 MiB, `XCAL_XQ_LOG_MAX`) with the tail
+  kept by rotating two halves, and `log -f` follows across rotations. Pause/resume (all, a group,
+  or SIGSTOP/SIGCONT to a job's process group), kill (TERM, KILL after 10 s), restart, remove,
+  clean, wait. `-j N` / `-j GROUP=N` and `add -g`. `--after` blocks dependents (down the chain)
+  on failure; `--after-any` runs regardless. On start, running jobs become `interrupted` (an old
+  process still alive is killed, checked by its start time) or are queued again with
+  `--retry-interrupted`. `--at` reads x-time (`02:00`, `in 2h`); repeats stay xt's.
+- Done, XQ-7 first version: `--on HOST`, `--on any` (the remote host with the most free slots,
+  from hosts.toml `slots`) and x-hosts selectors (`@gpu`) run the job over x-hosts' shared ssh, in
+  the same folder, with `-e` variables; kill and pause reach the remote process group.
+- Done: xq is in the multicall binary, CI (`changed-projects.py`), man pages and completions.
+  Tests: 9 unit, 10 end to end (a real daemon each; remote jobs through an ssh stand-in).
+- Left (XQ-7): inputs and outputs with `xs-engine`, and xdis's worker protocol in place of a plain
+  ssh command; finding a remote job again after a daemon crash. Not tried on a real second host
+  yet (apollo is busy with xdis), so milestone X3 is not met.
+- Left: macOS recovery (the pid check and `PR_SET_PDEATHSIG` are Linux only); `--progress=json`
+  events for `log -f` and `wait`.
+
 #### E6.2 — xsend and xrecv, file transfer between your machines · second · M
 
 **XSEND-1 — Pair once.** S

@@ -92,20 +92,7 @@ impl Ledger {
 
     /// Opens (creating it and its directory if needed) and migrates the ledger at `path`.
     pub fn open(path: &Path) -> Result<Self> {
-        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent).map_err(|source| Error::Io {
-                path: parent.into(),
-                source,
-            })?;
-        }
-        let mut conn = Connection::open(path)?;
-        conn.busy_timeout(Duration::from_secs(10))?;
-        let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
-        if !mode.eq_ignore_ascii_case("wal") {
-            return Err(Error::NotWal(mode));
-        }
-        conn.execute_batch("PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;")?;
-        schema::migrate(&mut conn)?;
+        let conn = open_database(path, schema::MIGRATIONS)?;
         Ok(Self {
             conn,
             path: path.to_path_buf(),
@@ -178,9 +165,47 @@ impl Ledger {
     }
 }
 
+/// A database kept by the ledger's rules, for another tool's own tables (xq, plan.md XQ-1): opened
+/// (created with its directory if needed) in WAL mode with `synchronous=FULL` and foreign keys on,
+/// and migrated to `migrations.len()`, one migration per transaction, tracked in `user_version`.
+/// Append migrations; never edit a released one.
+pub fn open_database(path: &Path, migrations: &[&str]) -> Result<Connection> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|source| Error::Io {
+            path: parent.into(),
+            source,
+        })?;
+    }
+    let mut conn = Connection::open(path)?;
+    conn.busy_timeout(Duration::from_secs(10))?;
+    let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
+    if !mode.eq_ignore_ascii_case("wal") {
+        return Err(Error::NotWal(mode));
+    }
+    conn.execute_batch("PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;")?;
+    schema::migrate_with(&mut conn, migrations)?;
+    Ok(conn)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_tools_database_follows_the_same_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("q/q.db");
+        let migrations = ["CREATE TABLE a (x INTEGER) STRICT;", "CREATE TABLE b (y TEXT) STRICT;"];
+        let conn = open_database(&path, &migrations[..1]).unwrap();
+        assert_eq!(schema::version(&conn).unwrap(), 1);
+        drop(conn);
+        let conn = open_database(&path, &migrations).unwrap();
+        assert_eq!(schema::version(&conn).unwrap(), 2);
+        let mode: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
+        assert_eq!(mode, "wal");
+        drop(conn);
+        assert!(matches!(open_database(&path, &migrations[..1]), Err(Error::SchemaTooNew { .. })));
+    }
 
     #[test]
     fn opens_in_wal_mode_with_current_schema() {

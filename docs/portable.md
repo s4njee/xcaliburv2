@@ -1,7 +1,7 @@
 # One binary: `xcalibur`
 
-`xcalibur` is the suite's command-line tools in one file: **xc, xct, xd, xdis, xs-rs and
-xtop**. Copy it to a machine, make the links, and every tool is there, the same version as the
+`xcalibur` is the suite's command-line tools in one file: **xc, xct, xd, xdis, xq, xs-rs
+and xtop**. Copy it to a machine, make the links, and every tool is there, the same version as the
 others. It runs the tool its name says, the way busybox does (plan.md CONTRACT-3).
 
 It is optional. The tools are still built and installed one by one as before. The single binary
@@ -23,7 +23,7 @@ dispatch and the links), so a plain `cargo build` or `cargo test` of the workspa
 compile every tool twice.
 
 `strip` matters: release builds keep line tables for backtraces, which makes the unstripped file
-about 160 MB. Stripped, on x86_64 Linux:
+about 160 MB. Stripped, on x86_64 Linux (measured before xq joined; it adds SQLite and little else):
 
 | | Size |
 |---|---|
@@ -63,6 +63,7 @@ xc: linked
 xct: linked
 xd: linked
 xdis: linked
+xq: linked
 xs-rs: linked
 xtop: linked
 ```
@@ -85,8 +86,12 @@ With the links, nothing changes: run `xc`, `xs-rs`, `xdis` as you would the sepa
 ```sh
 xc create backup.tar.zst project/
 xs-rs -a --progress=json photos/ nas:photos/ 2> events.ndjson
+xq add -- xc create backup.tar.zst project/
 xtop
 ```
+
+xq starts its daemon from the same binary (`XCALIBUR_TOOL=xq`), and `xq service install` writes
+that binary's path into the systemd unit.
 
 Without links, name the tool first:
 
@@ -94,7 +99,7 @@ Without links, name the tool first:
 xcalibur xc list backup.tar.zst
 xcalibur xs-rs -a src/ host:dst/
 xcalibur --help        # the tools, and how to call them
-xcalibur --version     # xcalibur 0.1.0 (xc, xct, xd, xdis, xs-rs, xtop)
+xcalibur --version     # xcalibur 0.1.0 (xc, xct, xd, xdis, xq, xs-rs, xtop)
 ```
 
 Each tool's `--version`, `--help`, exit codes and `--progress=json` events

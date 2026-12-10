@@ -17,4 +17,5 @@ run -p xct man_page_and_completions
 run -p xdis --lib -- docs:: xd::tests::man_page_and_completions
 run -p xs-engine --lib docs_tests
 run -p xtop --lib man_page_and_completions
+run -p xq --lib docs_tests
 git status --short -- man completions

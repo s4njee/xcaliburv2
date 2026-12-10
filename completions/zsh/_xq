@@ -1,0 +1,384 @@
+#compdef xq
+
+autoload -U is-at-least
+
+_xq() {
+    typeset -A opt_args
+    typeset -a _arguments_options
+    local ret=1
+
+    if is-at-least 5.2; then
+        _arguments_options=(-s -S -C)
+    else
+        _arguments_options=(-s -C)
+    fi
+
+    local context curcontext="$curcontext" state line
+    _arguments "${_arguments_options[@]}" : \
+'-j+[Jobs at once\: N for the default group, GROUP=N for another]:[GROUP=]N:_default' \
+'--parallel=[Jobs at once\: N for the default group, GROUP=N for another]:[GROUP=]N:_default' \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'--json[Print the queue as JSON]' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+'-V[Print version]' \
+'--version[Print version]' \
+":: :_xq_commands" \
+"*::: :->xq" \
+&& ret=0
+    case $state in
+    (xq)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xq-command-$line[1]:"
+        case $line[1] in
+            (add)
+_arguments "${_arguments_options[@]}" : \
+'-g+[The job'\''s group; each group has its own number of slots]:GROUP:_default' \
+'--group=[The job'\''s group; each group has its own number of slots]:GROUP:_default' \
+'-l+[A name to show in the queue]:LABEL:_default' \
+'--label=[A name to show in the queue]:LABEL:_default' \
+'(--after-any)*--after=[Start after these jobs have succeeded; blocked if one does not]:IDS:_default' \
+'*--after-any=[Start after these jobs have finished, however they ended]:IDS:_default' \
+'--at=[Not before TIME\: 02\:00, tomorrow 9\:00, in 2h, 2026-12-24 18\:00]:TIME:_default' \
+'--on=[Run on a host from hosts.toml, or \`any\` for the least loaded one]:HOST:_default' \
+'*-e+[Set a variable for the job (also passed to a remote host)]:NAME=VALUE:_default' \
+'*--env=[Set a variable for the job (also passed to a remote host)]:NAME=VALUE:_default' \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'--retry-interrupted[Queue it again if it was running when the daemon stopped]' \
+'-s[Run the command as one line of /bin/sh (pipes, redirections)]' \
+'--shell[Run the command as one line of /bin/sh (pipes, redirections)]' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::command -- The command and its arguments:_default' \
+&& ret=0
+;;
+(list)
+_arguments "${_arguments_options[@]}" : \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'--json[Print it as JSON]' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(ls)
+_arguments "${_arguments_options[@]}" : \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'--json[Print it as JSON]' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(log)
+_arguments "${_arguments_options[@]}" : \
+'-n+[Only the last N lines]:N:_default' \
+'--lines=[Only the last N lines]:N:_default' \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'-f[Keep printing what it writes until it ends]' \
+'--follow[Keep printing what it writes until it ends]' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':id:_default' \
+&& ret=0
+;;
+(pause)
+_arguments "${_arguments_options[@]}" : \
+'()-g+[Only this group]:GROUP:_default' \
+'()--group=[Only this group]:GROUP:_default' \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::ids:_default' \
+&& ret=0
+;;
+(resume)
+_arguments "${_arguments_options[@]}" : \
+'()-g+[Only this group]:GROUP:_default' \
+'()--group=[Only this group]:GROUP:_default' \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::ids:_default' \
+&& ret=0
+;;
+(kill)
+_arguments "${_arguments_options[@]}" : \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'--all[Every running job]' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::ids:_default' \
+&& ret=0
+;;
+(restart)
+_arguments "${_arguments_options[@]}" : \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::ids:_default' \
+&& ret=0
+;;
+(remove)
+_arguments "${_arguments_options[@]}" : \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::ids:_default' \
+&& ret=0
+;;
+(rm)
+_arguments "${_arguments_options[@]}" : \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::ids:_default' \
+&& ret=0
+;;
+(clean)
+_arguments "${_arguments_options[@]}" : \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'--all[Failed, killed, blocked and interrupted ones too]' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(wait)
+_arguments "${_arguments_options[@]}" : \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::ids:_default' \
+&& ret=0
+;;
+(daemon)
+_arguments "${_arguments_options[@]}" : \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(shutdown)
+_arguments "${_arguments_options[@]}" : \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'--force[Even with jobs running\: they end, and are interrupted]' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(service)
+_arguments "${_arguments_options[@]}" : \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_xq__subcmd__service_commands" \
+"*::: :->service" \
+&& ret=0
+
+    case $state in
+    (service)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xq-service-command-$line[1]:"
+        case $line[1] in
+            (install)
+_arguments "${_arguments_options[@]}" : \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'-n[Only print the units]' \
+'--dry-run[Only print the units]' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(uninstall)
+_arguments "${_arguments_options[@]}" : \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+}
+
+(( $+functions[_xq_commands] )) ||
+_xq_commands() {
+    local commands; commands=(
+'add:Queue a command' \
+'list:Show the queue (what \`xq\` alone does)' \
+'ls:Show the queue (what \`xq\` alone does)' \
+'log:Print a job'\''s output' \
+'pause:Stop starting jobs (all, or a group'\''s); with IDs, stop those running jobs (SIGSTOP)' \
+'resume:Start jobs again; with IDs, continue those paused jobs (SIGCONT)' \
+'kill:Stop running jobs (SIGTERM, then SIGKILL after 10s); a queued job is taken out' \
+'restart:Queue finished jobs again, as they were added' \
+'remove:Remove finished or queued jobs, and their output' \
+'rm:Remove finished or queued jobs, and their output' \
+'clean:Remove succeeded jobs (with --all, every finished one)' \
+'wait:Wait for jobs to finish (all queued and running ones, without IDs); exit as they did' \
+'daemon:Run the daemon in the foreground (clients start it when it is not running)' \
+'shutdown:Stop the daemon' \
+'service:Install or remove the systemd user units (socket activation)' \
+    )
+    _describe -t commands 'xq commands' commands "$@"
+}
+(( $+functions[_xq__subcmd__add_commands] )) ||
+_xq__subcmd__add_commands() {
+    local commands; commands=()
+    _describe -t commands 'xq add commands' commands "$@"
+}
+(( $+functions[_xq__subcmd__clean_commands] )) ||
+_xq__subcmd__clean_commands() {
+    local commands; commands=()
+    _describe -t commands 'xq clean commands' commands "$@"
+}
+(( $+functions[_xq__subcmd__daemon_commands] )) ||
+_xq__subcmd__daemon_commands() {
+    local commands; commands=()
+    _describe -t commands 'xq daemon commands' commands "$@"
+}
+(( $+functions[_xq__subcmd__kill_commands] )) ||
+_xq__subcmd__kill_commands() {
+    local commands; commands=()
+    _describe -t commands 'xq kill commands' commands "$@"
+}
+(( $+functions[_xq__subcmd__list_commands] )) ||
+_xq__subcmd__list_commands() {
+    local commands; commands=()
+    _describe -t commands 'xq list commands' commands "$@"
+}
+(( $+functions[_xq__subcmd__log_commands] )) ||
+_xq__subcmd__log_commands() {
+    local commands; commands=()
+    _describe -t commands 'xq log commands' commands "$@"
+}
+(( $+functions[_xq__subcmd__pause_commands] )) ||
+_xq__subcmd__pause_commands() {
+    local commands; commands=()
+    _describe -t commands 'xq pause commands' commands "$@"
+}
+(( $+functions[_xq__subcmd__remove_commands] )) ||
+_xq__subcmd__remove_commands() {
+    local commands; commands=()
+    _describe -t commands 'xq remove commands' commands "$@"
+}
+(( $+functions[_xq__subcmd__restart_commands] )) ||
+_xq__subcmd__restart_commands() {
+    local commands; commands=()
+    _describe -t commands 'xq restart commands' commands "$@"
+}
+(( $+functions[_xq__subcmd__resume_commands] )) ||
+_xq__subcmd__resume_commands() {
+    local commands; commands=()
+    _describe -t commands 'xq resume commands' commands "$@"
+}
+(( $+functions[_xq__subcmd__service_commands] )) ||
+_xq__subcmd__service_commands() {
+    local commands; commands=(
+'install:Write xq.socket and xq.service to ~/.config/systemd/user and enable the socket' \
+'uninstall:Disable the socket and remove the units' \
+    )
+    _describe -t commands 'xq service commands' commands "$@"
+}
+(( $+functions[_xq__subcmd__service__subcmd__install_commands] )) ||
+_xq__subcmd__service__subcmd__install_commands() {
+    local commands; commands=()
+    _describe -t commands 'xq service install commands' commands "$@"
+}
+(( $+functions[_xq__subcmd__service__subcmd__uninstall_commands] )) ||
+_xq__subcmd__service__subcmd__uninstall_commands() {
+    local commands; commands=()
+    _describe -t commands 'xq service uninstall commands' commands "$@"
+}
+(( $+functions[_xq__subcmd__shutdown_commands] )) ||
+_xq__subcmd__shutdown_commands() {
+    local commands; commands=()
+    _describe -t commands 'xq shutdown commands' commands "$@"
+}
+(( $+functions[_xq__subcmd__wait_commands] )) ||
+_xq__subcmd__wait_commands() {
+    local commands; commands=()
+    _describe -t commands 'xq wait commands' commands "$@"
+}
+
+if [ "$funcstack[1]" = "_xq" ]; then
+    _xq "$@"
+else
+    compdef _xq xq
+fi

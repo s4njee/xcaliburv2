@@ -207,8 +207,9 @@ pub(crate) fn version(conn: &Connection) -> Result<i64> {
     Ok(conn.query_row("PRAGMA user_version", [], |r| r.get(0))?)
 }
 
-pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
-    let supported = MIGRATIONS.len() as i64;
+/// Brings `conn` up to `migrations.len()`, one migration per transaction.
+pub(crate) fn migrate_with(conn: &mut Connection, migrations: &[&str]) -> Result<()> {
+    let supported = migrations.len() as i64;
     loop {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Exclusive)?;
         // Read the version inside the lock, so two processes never apply the same migration.
@@ -219,7 +220,7 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
         if found == supported {
             return Ok(());
         }
-        tx.execute_batch(MIGRATIONS[found as usize])?;
+        tx.execute_batch(migrations[found as usize])?;
         tx.execute_batch(&format!("PRAGMA user_version = {}", found + 1))?;
         tx.commit()?;
     }

@@ -1,0 +1,76 @@
+.SH DESCRIPTION
+.B xq
+queues commands and runs them in the background, one after another or a few at once, kept by a
+per\-user daemon. A job keeps the folder and environment it was added from; its output goes to a
+log that
+.B xq log
+prints. With no command,
+.B xq
+shows the queue.
+.PP
+The daemon starts by itself when a client finds none, or through systemd socket activation after
+.BR "xq service install" .
+Jobs that were running when the daemon stopped are reported
+.BR interrupted ,
+or queued again when they were added with
+.BR \-\-retry\-interrupted .
+.SH STATES
+.TP
+.B queued
+waiting for a slot in its group, its time (\fB\-\-at\fR) or its dependencies (\fB\-\-after\fR).
+.TP
+.B running
+.TP
+.B paused
+stopped with SIGSTOP by \fBxq pause ID\fR.
+.TP
+.BR succeeded ", " failed
+exited 0, or with another code or a signal.
+.TP
+.B killed
+stopped by \fBxq kill\fR.
+.TP
+.B blocked
+a job it was \fB\-\-after\fR did not succeed.
+.TP
+.B interrupted
+running when the daemon stopped.
+.SH ENVIRONMENT
+.TP
+.B XCAL_XQ_DIR
+one folder for the ledger, the logs and the socket (default: the ledger and logs in
+~/.local/state/xcalibur/xq, the socket in $XDG_RUNTIME_DIR/xcalibur/xq.sock).
+.TP
+.B XCAL_XQ_LOG_MAX
+the output kept for each job, with the newest kept: bytes, or with K, M or G (default 16M).
+.TP
+.B XQ_COLORS
+colours, as the suite's other tools take them.
+.SH FILES
+.TP
+.I ~/.local/state/xcalibur/xq/xq.db
+the queue: a SQLite ledger.
+.TP
+.I ~/.local/state/xcalibur/xq/logs/ID.log
+each job's output.
+.TP
+.I ~/.config/xcalibur/hosts.toml
+the hosts \fB\-\-on\fR may name.
+.SH "EXIT STATUS"
+0 on success; 1 when some of the jobs named could not be changed, or \fBxq wait\fR saw a job not
+succeed (with one job, its own exit code); 2 for a usage error; 3 when refused (\fBxq shutdown\fR
+with jobs running); 66 for a job that does not exist; 69 when the daemon cannot be reached.
+.SH EXAMPLES
+.nf
+xq add \-\- ffmpeg \-i talk.mkv talk.mp4
+xq add \-g encode \-\- x265 ...          # a group with its own slots
+xq \-j encode=4                          # four encodes at once
+xq add \-\-after 12 \-\- ./publish.sh      # once job 12 has succeeded
+xq add \-\-at 02:00 \-\- backup.sh
+xq add \-\-on apollo \-\- make \-j32         # on a host from hosts.toml
+xq log 12 \-f
+xq kill 12; xq restart 12
+.fi
+.SH "SEE ALSO"
+.BR xdis (1),
+.BR xs\-rs (1)
