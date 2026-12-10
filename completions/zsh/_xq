@@ -73,18 +73,6 @@ _arguments "${_arguments_options[@]}" : \
 '--help[Print help]' \
 && ret=0
 ;;
-(ls)
-_arguments "${_arguments_options[@]}" : \
-'--color=[Colour\: auto, always or never]:WHEN:_default' \
-'--json[Print it as JSON]' \
-'-q[Print less\: errors only]' \
-'--quiet[Print less\: errors only]' \
-'-v[Print more]' \
-'--verbose[Print more]' \
-'-h[Print help]' \
-'--help[Print help]' \
-&& ret=0
-;;
 (log)
 _arguments "${_arguments_options[@]}" : \
 '-n+[Only the last N lines]:N:_default' \
@@ -155,18 +143,6 @@ _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
 (remove)
-_arguments "${_arguments_options[@]}" : \
-'--color=[Colour\: auto, always or never]:WHEN:_default' \
-'-q[Print less\: errors only]' \
-'--quiet[Print less\: errors only]' \
-'-v[Print more]' \
-'--verbose[Print more]' \
-'-h[Print help]' \
-'--help[Print help]' \
-'*::ids:_default' \
-&& ret=0
-;;
-(rm)
 _arguments "${_arguments_options[@]}" : \
 '--color=[Colour\: auto, always or never]:WHEN:_default' \
 '-q[Print less\: errors only]' \
@@ -282,14 +258,12 @@ _xq_commands() {
     local commands; commands=(
 'add:Queue a command' \
 'list:Show the queue (what \`xq\` alone does)' \
-'ls:Show the queue (what \`xq\` alone does)' \
 'log:Print a job'\''s output' \
 'pause:Stop starting jobs (all, or a group'\''s); with IDs, stop those running jobs (SIGSTOP)' \
 'resume:Start jobs again; with IDs, continue those paused jobs (SIGCONT)' \
 'kill:Stop running jobs (SIGTERM, then SIGKILL after 10s); a queued job is taken out' \
 'restart:Queue finished jobs again, as they were added' \
 'remove:Remove finished or queued jobs, and their output' \
-'rm:Remove finished or queued jobs, and their output' \
 'clean:Remove succeeded jobs (with --all, every finished one)' \
 'wait:Wait for jobs to finish (all queued and running ones, without IDs); exit as they did' \
 'daemon:Run the daemon in the foreground (clients start it when it is not running)' \

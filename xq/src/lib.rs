@@ -1,4 +1,4 @@
-//! xq: a job queue (plan.md E6.1). `xq add -- CMD` queues a command; a per-user daemon runs the
+//! xq: a job queue (plan.md E6.1). `xq CMD` queues a command; a per-user daemon runs the
 //! queue in the background, keeps each job's output, and survives the terminal that added it.
 //! README.md explains the design.
 
@@ -36,7 +36,10 @@ pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("XQ_GIT"
     long_about = "A job queue: long commands run one after another in the background, kept by a \
                   per-user daemon, on this machine or another. With no command, shows the queue.",
     disable_help_subcommand = true,
-    after_help = "Examples:\n  xq add -- ffmpeg -i a.mkv a.mp4      queue a command\n  xq                                   show the queue\n  xq log 3 -f                          follow job 3's output\n  xq add --after 3 -- ./publish.sh     run once job 3 has succeeded\n  xq -j 4                              run four at once"
+    override_usage = "xq [ADD OPTIONS] [--] COMMAND [ARGS]...   queue a command (xq add)\n       xq [OPTIONS] [SUBCOMMAND]",
+    after_help = "Anything that is not a subcommand is queued: xq CMD is xq add CMD. To queue a program \
+                  named like a subcommand, write xq -- log ... or xq add log ...\n\n\
+                  Examples:\n  xq ffmpeg -i a.mkv a.mp4             queue a command\n  xq                                   show the queue\n  xq log 3 -f                          follow job 3's output\n  xq --after 3 ./publish.sh            run once job 3 has succeeded\n  xq -g encode x265 ...                queue in the group encode\n  xq -j 4                              run four at once"
 )]
 pub struct Cli {
     /// Jobs at once: N for the default group, GROUP=N for another
@@ -63,7 +66,6 @@ enum Cmd {
     /// Queue a command
     Add(AddArgs),
     /// Show the queue (what `xq` alone does)
-    #[command(visible_alias = "ls")]
     List {
         /// Print it as JSON
         #[arg(long)]
@@ -107,7 +109,6 @@ enum Cmd {
         ids: Vec<i64>,
     },
     /// Remove finished or queued jobs, and their output
-    #[command(visible_alias = "rm")]
     Remove {
         #[arg(required = true)]
         ids: Vec<i64>,
@@ -195,8 +196,61 @@ pub fn command() -> clap::Command {
     Cli::command()
 }
 
+/// `xq CMD …` means `xq add CMD …`: puts `add` in front of a command line whose first word is
+/// not a subcommand. Options before the command go to `add` (and the global ones still work
+/// there); `--` always starts a command; xq's own options (`-j`, `--json`, `--help`,
+/// `--version`) leave the line as it is.
+pub fn queue_shorthand(mut args: Vec<OsString>) -> Vec<OsString> {
+    let cli = Cli::command();
+    let mut subcommands: Vec<String> = vec!["help".into()];
+    for sub in cli.get_subcommands() {
+        subcommands.push(sub.get_name().into());
+        subcommands.extend(sub.get_all_aliases().map(String::from));
+    }
+    let add = cli.find_subcommand("add").expect("the add subcommand");
+    let mut takes_value: Vec<String> = Vec::new();
+    for arg in add
+        .get_arguments()
+        .chain(cli.get_arguments().filter(|a| a.is_global_set()))
+    {
+        if arg.is_positional() || !arg.get_action().takes_values() {
+            continue;
+        }
+        takes_value.extend(arg.get_long().map(|l| format!("--{l}")));
+        takes_value.extend(arg.get_short().map(|c| format!("-{c}")));
+    }
+    let own = |a: &str| {
+        matches!(a, "--json" | "-h" | "--help" | "-V" | "--version")
+            || a == "--parallel"
+            || a.starts_with("--parallel=")
+            || a.starts_with("-j")
+    };
+    let mut i = 1;
+    while i < args.len() {
+        let arg = args[i].to_string_lossy().into_owned();
+        if arg == "--" {
+            break;
+        }
+        if arg.starts_with('-') && arg.len() > 1 {
+            if own(&arg) {
+                return args;
+            }
+            i += if takes_value.contains(&arg) { 2 } else { 1 };
+            continue;
+        }
+        if subcommands.contains(&arg) {
+            return args;
+        }
+        break;
+    }
+    if i < args.len() {
+        args.insert(1, OsString::from("add"));
+    }
+    args
+}
+
 pub fn main() -> ExitCode {
-    let cli = match Cli::try_parse() {
+    let cli = match Cli::try_parse_from(queue_shorthand(std::env::args_os().collect())) {
         Ok(cli) => cli,
         Err(e) => {
             let code = if e.use_stderr() {
@@ -440,7 +494,7 @@ fn at(text: &str) -> Result<i64, (String, i32)> {
         Ok(x_time::When::At(time)) => Ok(time.timestamp().as_millisecond()),
         Ok(x_time::When::After(d)) => Ok(x_time::after(&now, d).timestamp().as_millisecond()),
         Ok(x_time::When::Every(_)) => Err((
-            "--at takes one time; for a repeat, xt every 1h -x xq add -- CMD".into(),
+            "--at takes one time; for a repeat, xt every 1h -x xq CMD".into(),
             exit::USAGE,
         )),
         Err(e) => Err((format!("--at {text}: {e}"), exit::USAGE)),
@@ -816,6 +870,68 @@ fn wait(paths: &Paths, out: &Out, ids: &[i64]) -> Outcome {
             });
         }
         std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+#[cfg(test)]
+mod shorthand_tests {
+    use super::queue_shorthand;
+
+    fn line(words: &str) -> Vec<String> {
+        let args = std::iter::once("xq")
+            .chain(words.split_whitespace())
+            .map(Into::into)
+            .collect();
+        queue_shorthand(args)
+            .into_iter()
+            .map(|a| a.into_string().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_command_that_is_not_a_subcommand_is_queued() {
+        assert_eq!(
+            line("ffmpeg -i a.mkv"),
+            ["xq", "add", "ffmpeg", "-i", "a.mkv"]
+        );
+        assert_eq!(
+            line("-g encode --after 3 x265 -o x"),
+            [
+                "xq", "add", "-g", "encode", "--after", "3", "x265", "-o", "x"
+            ]
+        );
+        assert_eq!(
+            line("-q -s echo hi"),
+            ["xq", "add", "-q", "-s", "echo", "hi"]
+        );
+        assert_eq!(
+            line("--color never ls -la"),
+            ["xq", "add", "--color", "never", "ls", "-la"]
+        );
+        assert_eq!(line("-- log 3"), ["xq", "add", "--", "log", "3"]);
+        assert_eq!(line("rm -rf build"), ["xq", "add", "rm", "-rf", "build"]);
+    }
+
+    #[test]
+    fn subcommands_and_xqs_own_options_are_left_alone() {
+        for words in [
+            "",
+            "log 3 -f",
+            "add -- true",
+            "-q list",
+            "-j 4",
+            "-j4",
+            "--json",
+            "--version",
+            "help",
+            "-v",
+        ] {
+            let expected: Vec<String> = std::iter::once("xq")
+                .chain(words.split_whitespace())
+                .map(Into::into)
+                .collect();
+            assert_eq!(line(words), expected, "{words:?}");
+        }
     }
 }
 

@@ -33,14 +33,12 @@ complete -c xq -n "__fish_xq_needs_command" -s h -l help -d 'Print help (see mor
 complete -c xq -n "__fish_xq_needs_command" -s V -l version -d 'Print version'
 complete -c xq -n "__fish_xq_needs_command" -f -a "add" -d 'Queue a command'
 complete -c xq -n "__fish_xq_needs_command" -f -a "list" -d 'Show the queue (what `xq` alone does)'
-complete -c xq -n "__fish_xq_needs_command" -f -a "ls" -d 'Show the queue (what `xq` alone does)'
 complete -c xq -n "__fish_xq_needs_command" -f -a "log" -d 'Print a job\'s output'
 complete -c xq -n "__fish_xq_needs_command" -f -a "pause" -d 'Stop starting jobs (all, or a group\'s); with IDs, stop those running jobs (SIGSTOP)'
 complete -c xq -n "__fish_xq_needs_command" -f -a "resume" -d 'Start jobs again; with IDs, continue those paused jobs (SIGCONT)'
 complete -c xq -n "__fish_xq_needs_command" -f -a "kill" -d 'Stop running jobs (SIGTERM, then SIGKILL after 10s); a queued job is taken out'
 complete -c xq -n "__fish_xq_needs_command" -f -a "restart" -d 'Queue finished jobs again, as they were added'
 complete -c xq -n "__fish_xq_needs_command" -f -a "remove" -d 'Remove finished or queued jobs, and their output'
-complete -c xq -n "__fish_xq_needs_command" -f -a "rm" -d 'Remove finished or queued jobs, and their output'
 complete -c xq -n "__fish_xq_needs_command" -f -a "clean" -d 'Remove succeeded jobs (with --all, every finished one)'
 complete -c xq -n "__fish_xq_needs_command" -f -a "wait" -d 'Wait for jobs to finish (all queued and running ones, without IDs); exit as they did'
 complete -c xq -n "__fish_xq_needs_command" -f -a "daemon" -d 'Run the daemon in the foreground (clients start it when it is not running)'
@@ -64,11 +62,6 @@ complete -c xq -n "__fish_xq_using_subcommand list" -l json -d 'Print it as JSON
 complete -c xq -n "__fish_xq_using_subcommand list" -s q -l quiet -d 'Print less: errors only'
 complete -c xq -n "__fish_xq_using_subcommand list" -s v -l verbose -d 'Print more'
 complete -c xq -n "__fish_xq_using_subcommand list" -s h -l help -d 'Print help'
-complete -c xq -n "__fish_xq_using_subcommand ls" -l color -d 'Colour: auto, always or never' -r
-complete -c xq -n "__fish_xq_using_subcommand ls" -l json -d 'Print it as JSON'
-complete -c xq -n "__fish_xq_using_subcommand ls" -s q -l quiet -d 'Print less: errors only'
-complete -c xq -n "__fish_xq_using_subcommand ls" -s v -l verbose -d 'Print more'
-complete -c xq -n "__fish_xq_using_subcommand ls" -s h -l help -d 'Print help'
 complete -c xq -n "__fish_xq_using_subcommand log" -s n -l lines -d 'Only the last N lines' -r
 complete -c xq -n "__fish_xq_using_subcommand log" -l color -d 'Colour: auto, always or never' -r
 complete -c xq -n "__fish_xq_using_subcommand log" -s f -l follow -d 'Keep printing what it writes until it ends'
@@ -98,10 +91,6 @@ complete -c xq -n "__fish_xq_using_subcommand remove" -l color -d 'Colour: auto,
 complete -c xq -n "__fish_xq_using_subcommand remove" -s q -l quiet -d 'Print less: errors only'
 complete -c xq -n "__fish_xq_using_subcommand remove" -s v -l verbose -d 'Print more'
 complete -c xq -n "__fish_xq_using_subcommand remove" -s h -l help -d 'Print help'
-complete -c xq -n "__fish_xq_using_subcommand rm" -l color -d 'Colour: auto, always or never' -r
-complete -c xq -n "__fish_xq_using_subcommand rm" -s q -l quiet -d 'Print less: errors only'
-complete -c xq -n "__fish_xq_using_subcommand rm" -s v -l verbose -d 'Print more'
-complete -c xq -n "__fish_xq_using_subcommand rm" -s h -l help -d 'Print help'
 complete -c xq -n "__fish_xq_using_subcommand clean" -l color -d 'Colour: auto, always or never' -r
 complete -c xq -n "__fish_xq_using_subcommand clean" -l all -d 'Failed, killed, blocked and interrupted ones too'
 complete -c xq -n "__fish_xq_using_subcommand clean" -s q -l quiet -d 'Print less: errors only'

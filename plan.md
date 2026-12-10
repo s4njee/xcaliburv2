@@ -833,7 +833,8 @@ I own.*
 *As a user, I want `xq add --at 02:00 -- cmd`, so that queueing and timing work together.*
 - AC: uses `x-time`; equivalent to `xt --detach 02:00 -x xq add -- cmd`.
 
-**E6.1 status (2026-12-09).** `xq/` (README.md explains the design and use).
+**E6.1 status (2026-12-09).** `xq/` (README.md explains the design and use; xq/plan.md is the plan
+to grow it into a full process manager: resources, scheduling, pm2-style services, views, and xdis).
 - Done: XQ-1 to XQ-6 and XQ-8. A per-user daemon on `$XDG_RUNTIME_DIR/xcalibur/xq.sock` starts
   when a client finds none, or by socket activation (`xq service install` writes the systemd user
   units). The queue is SQLite in `~/.local/state/xcalibur/xq/xq.db`, opened by the new

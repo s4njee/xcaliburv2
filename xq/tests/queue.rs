@@ -551,3 +551,42 @@ fn usage_errors_and_the_version() {
     assert!(!q.daemon_running(), "usage errors do not start the daemon");
     assert_eq!(q.ok(&["shutdown"]), "the daemon is not running\n");
 }
+
+#[test]
+fn xq_cmd_queues_the_command() {
+    let q = Queue::new();
+    let id: i64 = q.ok(&["sh", "-c", "echo bare"]).trim().parse().unwrap();
+    let grouped: i64 = q
+        .ok(&[
+            "-g",
+            "encode",
+            "--after",
+            &id.to_string(),
+            "echo",
+            "-n",
+            "grouped",
+        ])
+        .trim()
+        .parse()
+        .unwrap();
+    // A program named like a subcommand, after --.
+    let named: i64 = q
+        .ok(&["-l", "named", "--", "log", "--not-xq"])
+        .trim()
+        .parse()
+        .unwrap();
+    q.run(&[
+        "wait",
+        &id.to_string(),
+        &grouped.to_string(),
+        &named.to_string(),
+    ]);
+    assert_eq!(q.log(id), "bare\n");
+    assert_eq!(q.log(grouped), "grouped");
+    let job = q.job(named);
+    assert_eq!(
+        (job["label"].as_str(), job["argv"][0].as_str()),
+        (Some("named"), Some("log"))
+    );
+    assert_eq!(q.job(grouped)["group"], "encode");
+}

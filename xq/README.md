@@ -1,13 +1,14 @@
 # xq
 
-A job queue for long commands. `xq add -- CMD` queues a command, and a per-user daemon runs the
+A job queue for long commands. `xq CMD` queues a command, and a per-user daemon runs the
 queue in the background: one job at a time, or as many as you allow. Each job keeps its output.
 Jobs survive the terminal that added them, can wait for one another, and can run on another
-machine from `hosts.toml`. The stories are plan.md E6.1 (XQ-1 to XQ-8).
+machine from `hosts.toml`. The stories are the suite plan's E6.1 (XQ-1 to XQ-8); [plan.md](plan.md)
+is the plan to grow it into a full process manager.
 
 ```sh
-xq add -- ffmpeg -i talk.mkv -c:v libx265 talk.mp4
-xq add --after 1 -- rsync -a talk.mp4 nas:videos/
+xq ffmpeg -i talk.mkv -c:v libx265 talk.mp4
+xq --after 1 rsync -a talk.mp4 nas:videos/
 xq                      # the queue
 xq log 1 -f             # follow job 1's output
 ```
@@ -17,11 +18,16 @@ xq log 1 -f             # follow job 1's output
 ### Queue commands
 
 ```sh
-xq add -- make -j8 release          # everything after -- is the command, word for word
-xq add -s -- 'gzip -9 *.log && ls'  # -s: one line for /bin/sh (globs, pipes, &&)
-xq add -l nightly -- ./build.sh     # a label, shown in the queue
-id=$(xq add -- ./long.sh)           # on a pipe, add prints only the new id
+xq make -j8 release                 # the command, word for word
+xq -s 'gzip -9 *.log && ls'         # -s: one line for /bin/sh (globs, pipes, &&)
+xq -l nightly ./build.sh            # a label, shown in the queue
+id=$(xq ./long.sh)                  # on a pipe, xq prints only the new id
+xq -- log 3                         # a program named like a subcommand: after --
 ```
+
+Anything that is not one of xq's subcommands is queued: `xq CMD` is short for `xq add CMD`, and
+the options before the command are `add`'s. To queue a program named `log`, `kill` or another
+subcommand, put `--` before it (or write `xq add log`).
 
 A job runs in the folder you added it from, with the environment you had then: the same `PATH`,
 the same variables, even if you change them or close the terminal afterwards. `-e NAME=VALUE`
@@ -75,10 +81,10 @@ log starts with `[xq: earlier output was not kept]`.
 ### Run several at once
 
 ```sh
-xq -j 4                         # four jobs at once in the default group
-xq add -g encode -- x265 ...    # a job in the group "encode" (made on first use, 1 slot)
-xq -j encode=2                  # two encodes at once, beside the default group's four
-xq pause -g encode              # hold the encodes; other groups go on
+xq -j 4                # four jobs at once in the default group
+xq -g encode x265 ...  # a job in the group "encode" (made on first use, 1 slot)
+xq -j encode=2         # two encodes at once, beside the default group's four
+xq pause -g encode     # hold the encodes; other groups go on
 ```
 
 Each group has its own slots, so a pile of encodes never holds up a quick job in another group.
@@ -86,16 +92,16 @@ Each group has its own slots, so a pile of encodes never holds up a quick job in
 ### Order and time
 
 ```sh
-xq add --after 12 -- ./publish.sh        # after job 12 succeeds; blocked if it fails
-xq add --after 12,13 -- ./merge.sh       # after both
-xq add --after-any 12 -- ./cleanup.sh    # after 12 ends, however it ended
-xq add --at 02:00 -- ./backup.sh         # not before 2 am
-xq add --at 'in 30m' -- ./retry.sh       # or after a delay
+xq --after 12 ./publish.sh      # after job 12 succeeds; blocked if it fails
+xq --after 12,13 ./merge.sh     # after both
+xq --after-any 12 ./cleanup.sh  # after 12 ends, however it ended
+xq --at 02:00 ./backup.sh       # not before 2 am
+xq --at 'in 30m' ./retry.sh     # or after a delay
 ```
 
 Times are read as the rest of the suite reads them (x-time): `02:00` is the next 2 am, `tomorrow
 9:00`, `fri 17:00`, `2026-12-24 18:00`, `in 2h`. A repeat (`every 1h`) is xt's job:
-`xt every 1h -x xq add -- CMD`.
+`xt every 1h -x xq CMD`.
 
 When a dependency fails, is killed, or is itself blocked, the jobs after it become `blocked`, and
 the jobs after those too. Restart the failed job and then the blocked ones once it has succeeded.
@@ -110,9 +116,9 @@ it is safe, and it is queued again instead.
 ### Run on another machine
 
 ```sh
-xq add --on apollo -- make -j32     # a host named in ~/.config/xcalibur/hosts.toml
-xq add --on any -- ./render.sh      # the remote host with the most free slots
-xq add --on @gpu -- ./train.sh      # any x-hosts selector: @group, a,b, all,-zeus
+xq --on apollo make -j32  # a host named in ~/.config/xcalibur/hosts.toml
+xq --on any ./render.sh   # the remote host with the most free slots
+xq --on @gpu ./train.sh   # any x-hosts selector: @group, a,b, all,-zeus
 ```
 
 The job runs over ssh, in the same folder on that machine, so the folder must exist there (a

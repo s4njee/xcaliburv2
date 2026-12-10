@@ -34,9 +34,6 @@ _xq() {
             xq,log)
                 cmd="xq__subcmd__log"
                 ;;
-            xq,ls)
-                cmd="xq__subcmd__list"
-                ;;
             xq,pause)
                 cmd="xq__subcmd__pause"
                 ;;
@@ -48,9 +45,6 @@ _xq() {
                 ;;
             xq,resume)
                 cmd="xq__subcmd__resume"
-                ;;
-            xq,rm)
-                cmd="xq__subcmd__remove"
                 ;;
             xq,service)
                 cmd="xq__subcmd__service"
@@ -74,7 +68,7 @@ _xq() {
 
     case "${cmd}" in
         xq)
-            opts="-j -q -v -h -V --parallel --json --quiet --verbose --color --help --version add list ls log pause resume kill restart remove rm clean wait daemon shutdown service"
+            opts="-j -q -v -h -V --parallel --json --quiet --verbose --color --help --version add list log pause resume kill restart remove clean wait daemon shutdown service"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

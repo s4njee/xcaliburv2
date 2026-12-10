@@ -139,12 +139,13 @@ succeed (with one job, its own exit code); 2 for a usage error; 3 when refused (
 with jobs running); 66 for a job that does not exist; 69 when the daemon cannot be reached.
 .SH EXAMPLES
 .nf
-xq add \-\- ffmpeg \-i talk.mkv talk.mp4
-xq add \-g encode \-\- x265 ...          # a group with its own slots
-xq \-j encode=4                          # four encodes at once
-xq add \-\-after 12 \-\- ./publish.sh      # once job 12 has succeeded
-xq add \-\-at 02:00 \-\- backup.sh
-xq add \-\-on apollo \-\- make \-j32         # on a host from hosts.toml
+xq ffmpeg \-i talk.mkv talk.mp4  # queue a command (xq add)
+xq \-g encode x265 ...           # a group with its own slots
+xq \-j encode=4                  # four encodes at once
+xq \-\-after 12 ./publish.sh      # once job 12 has succeeded
+xq \-\-at 02:00 ./backup.sh
+xq \-\-on apollo make \-j32        # on a host from hosts.toml
+xq \-\- log 3                     # a program named like a subcommand
 xq log 12 \-f
 xq kill 12; xq restart 12
 .fi

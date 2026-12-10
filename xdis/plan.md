@@ -1313,3 +1313,10 @@ Not designed yet. Questions to settle with the owner:
 
 The v1 schema already keys everything by `run_id`, so these questions can be answered without a migration that
 rewrites v1 data.
+
+Proposed answer (2026-12-09, xq/plan.md §5): xdis stays a coordinator for one run, and xq is the queue of runs.
+`xq xdis run …` queues runs (persistence, order, priorities), `xq kill` drains through SIGTERM, and host capacity
+leases shared with xq's jobs (QH-5) give fairness without merging the two. What xdis would add: a general command
+task in the worker protocol with live output, signals, per-task CPUs and reattachable sessions (QH-3); exit codes
+and a final event that tell drained from failed (QH-4); and its `cpus.rs` and host-stats sampler moved to common
+crates (QH-6).
