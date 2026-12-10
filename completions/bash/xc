@@ -532,7 +532,7 @@ _xc() {
             return 0
             ;;
         xc__subcmd__extract)
-            opts="-C -q -v -h --directory --here --overwrite --skip-existing --keep-newer --rename --backup --on-conflict --skip-identical --keep-mac-metadata --size-hint --no-input --strip-components --password-file --password-fd --progress --quiet --verbose --strict --warnings-file --color --no-config --help"
+            opts="-C -q -v -h --directory --here --overwrite --skip-existing --keep-newer --rename --backup --on-conflict --skip-identical --keep-mac-metadata --size-hint --no-input --strip-components --glob --re-root --password-file --password-fd --progress --quiet --verbose --strict --warnings-file --color --no-config --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -555,6 +555,10 @@ _xc() {
                     return 0
                     ;;
                 --strip-components)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --glob)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;

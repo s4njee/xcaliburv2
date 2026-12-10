@@ -7,6 +7,14 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr;
 
+#[cfg(not(target_os = "macos"))]
+use libc::nl_langinfo_l;
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn nl_langinfo_l(item: libc::nl_item, locale: libc::locale_t) -> *mut libc::c_char;
+}
+
 unsafe extern "C" {
     fn xc_locale_character(
         locale: libc::locale_t,
@@ -54,7 +62,7 @@ impl Locale {
             return b"";
         }
         // SAFETY: The locale owns the NUL-terminated result and outlives this borrow.
-        unsafe { CStr::from_ptr(libc::nl_langinfo_l(libc::CODESET, self.0)).to_bytes() }
+        unsafe { CStr::from_ptr(nl_langinfo_l(libc::CODESET, self.0)).to_bytes() }
     }
 
     fn unit(&self, input: &[u8]) -> (usize, bool) {

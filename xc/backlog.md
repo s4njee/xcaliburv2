@@ -887,6 +887,14 @@ Expose the same selection in `xc extract ARCHIVE [MEMBER…]`.
 pattern each write exactly the expected set, and members outside the
 selection are not decoded where the format allows skipping them.
 
+**Progress (2026-12-10).** `Request::ExtractSelected` accepts member IDs, exact
+paths, subtrees and globs. `xc extract ARCHIVE [MEMBER…]` accepts paths and
+subtrees, with `--glob` for patterns and `--re-root` for drag-out paths. Selected
+hard links can copy an unselected target from the archive. The index lets
+plain tar, ZIP and seekable tar.zst avoid decoding unrelated member payloads
+where their access mode supports it. Compressed streams without random access
+use a sequential pass.
+
 ### EXT-2 — Extraction plan and preflight · P0 · M
 
 **Why:** before writing, the GUI shows "3 files will be replaced, 1.2 GB

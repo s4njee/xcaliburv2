@@ -7,7 +7,7 @@
 
 use std::fs::File;
 use std::io::{BufRead, BufReader};
-use std::os::fd::{FromRawFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::sync::{Mutex, OnceLock};
 use std::thread::JoinHandle;
 
@@ -33,18 +33,19 @@ fn with<T>(f: impl FnOnce(&mut State) -> T) -> Option<T> {
 
 /// Start the events: the `start` event, naming the operation, and stderr's text through the pipe.
 pub(crate) fn start(command: &str) -> std::io::Result<()> {
+    let (pipe, writer) = std::io::pipe()?;
     // SAFETY: plain descriptor calls; every descriptor used is checked, and each File owns one.
     unsafe {
         let original = libc::dup(2);
         if original < 0 {
             return Err(std::io::Error::last_os_error());
         }
-        let mut fds = [0; 2];
-        if libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) != 0 || libc::dup2(fds[1], 2) < 0 {
+        if libc::dup2(writer.as_raw_fd(), 2) < 0 {
+            let error = std::io::Error::last_os_error();
             libc::close(original);
-            return Err(std::io::Error::last_os_error());
+            return Err(error);
         }
-        libc::close(fds[1]);
+        drop(writer);
         let copy = libc::fcntl(original, libc::F_DUPFD_CLOEXEC, 3);
         if copy < 0 {
             libc::dup2(original, 2);
@@ -58,7 +59,6 @@ pub(crate) fn start(command: &str) -> std::io::Result<()> {
             events,
             first: None,
         }));
-        let pipe = File::from_raw_fd(fds[0]);
         let reader = std::thread::spawn(move || {
             for line in BufReader::new(pipe).split(b'\n').map_while(Result::ok) {
                 let line = String::from_utf8_lossy(&line).into_owned();

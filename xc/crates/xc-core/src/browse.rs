@@ -684,6 +684,18 @@ impl ArchiveIndex {
         Some(self.entry_info(id, record))
     }
 
+    pub(crate) fn extraction_entry(&self, info: &EntryInfo) -> crate::entry::Entry {
+        use crate::job::selection::{indexed_entry, raw_path};
+        let record = &self.store.records[info.id.0 as usize];
+        let name = if self.format == Format::Zip {
+            PathBuf::from(&info.name)
+        } else {
+            raw_path(&info.raw_name)
+        };
+        let target = raw_path(self.store.link(record).unwrap_or_default());
+        indexed_entry(info, name, target)
+    }
+
     /// Every entry, in archive order.
     pub fn entries(&self) -> impl ExactSizeIterator<Item = EntryInfo> + '_ {
         self.store

@@ -235,8 +235,10 @@ fn level_error(name: &str, level: u32, levels: Option<Levels>, tar: bool) -> Dia
 }
 
 pub fn job_error(request: &Request, error: Error) -> Diagnostic {
-    if let Request::Extract(extract) = request {
-        return extract_error(&extract.archive, error);
+    match request {
+        Request::Extract(extract) => return extract_error(&extract.archive, error),
+        Request::ExtractSelected(request) => return extract_error(&request.extract.archive, error),
+        _ => {}
     }
     if *error.kind() == ErrorKind::Conflict {
         return Diagnostic::with_hint(

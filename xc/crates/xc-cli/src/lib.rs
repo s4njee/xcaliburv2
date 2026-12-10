@@ -459,6 +459,15 @@ enum Action {
         /// Drop this many leading path components from each member name.
         #[arg(long, default_value_t = 0)]
         strip_components: usize,
+        /// Extract only these archive members or directory subtrees.
+        #[arg(value_name = "MEMBER")]
+        members: Vec<PathBuf>,
+        /// Match a glob against archive paths. May be repeated.
+        #[arg(long = "glob", value_name = "PATTERN")]
+        member_globs: Vec<String>,
+        /// Drop the parent of each selected member or subtree.
+        #[arg(long)]
+        re_root: bool,
         #[command(flatten)]
         password: passwd::Input,
         #[command(flatten)]
@@ -1222,6 +1231,9 @@ fn run(cli: Cli) -> Result<()> {
             size_hint,
             no_input,
             strip_components,
+            members,
+            member_globs,
+            re_root,
             password,
             progress,
         } => {
@@ -1233,15 +1245,33 @@ fn run(cli: Cli) -> Result<()> {
             let automatic = directory.is_none();
             let input = archive.clone();
             return password.access(&input, !no_input, || {
+                let request = job::Extract {
+                    archive,
+                    destination: directory.unwrap_or_else(|| PathBuf::from(".")),
+                    conflicts: conflict.policy(),
+                    strip_components,
+                    members,
+                    keep_going: false,
+                };
+                if !request.members.is_empty() || !member_globs.is_empty() || re_root {
+                    return extract::run_selection(
+                        job::ExtractSelected {
+                            extract: request,
+                            selection: member_globs
+                                .into_iter()
+                                .map(job::MemberSelector::Glob)
+                                .collect(),
+                            re_root,
+                        },
+                        automatic,
+                        progress.mode(root),
+                        skip_identical,
+                        no_input,
+                        keep_mac_metadata,
+                    );
+                }
                 extract::run(
-                    job::Extract {
-                        archive,
-                        destination: directory.unwrap_or_else(|| PathBuf::from(".")),
-                        conflicts: conflict.policy(),
-                        strip_components,
-                        members: Vec::new(),
-                        keep_going: false,
-                    },
+                    request,
                     automatic,
                     progress.mode(root),
                     skip_identical,

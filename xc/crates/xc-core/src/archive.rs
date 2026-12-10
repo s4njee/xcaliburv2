@@ -649,7 +649,7 @@ fn visit_tar_data(
 ) -> Result<()> {
     let mut decoded = decode_tar(filter, input)?;
     tarball::visit_metadata(&mut decoded, false, |entry, header, _, data| {
-        if header.entry_type().as_byte() == b'V' {
+        if matches!(header.entry_type().as_byte(), b'V' | b'g') {
             return Ok(());
         }
         visitor(entry, data)

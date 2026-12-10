@@ -418,15 +418,15 @@ pub(crate) fn scan<R: Read + Seek>(
 
         let unix = made_by >> 8 == 3 || made_by >> 8 == 19;
         let mode = unix.then_some(attributes >> 16).filter(|&mode| mode != 0);
-        let file_type = mode.map(|mode| mode & libc::S_IFMT);
-        let kind = if file_type == Some(libc::S_IFLNK) {
+        let file_type = mode.map(|mode| u64::from(mode) & u64::from(libc::S_IFMT));
+        let kind = if file_type == Some(u64::from(libc::S_IFLNK)) {
             kind::SYMLINK
         } else if name.ends_with(b"/")
-            || file_type == Some(libc::S_IFDIR)
+            || file_type == Some(u64::from(libc::S_IFDIR))
             || (file_type.is_none() && attributes & 0x10 != 0)
         {
             kind::DIRECTORY
-        } else if file_type.is_none_or(|kind| kind == libc::S_IFREG) {
+        } else if file_type.is_none_or(|kind| kind == u64::from(libc::S_IFREG)) {
             kind::FILE
         } else {
             kind::OTHER

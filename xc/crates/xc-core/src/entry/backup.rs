@@ -1,8 +1,11 @@
 //! GNU-style backup names, with all renames relative to an opened directory.
 use crate::error::{Context, Result, ensure};
 use cap_std::fs::Dir;
-use std::ffi::{CString, OsStr, OsString};
+#[cfg(target_os = "linux")]
+use std::ffi::CString;
+use std::ffi::{OsStr, OsString};
 use std::io;
+#[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};

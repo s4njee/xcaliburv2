@@ -178,6 +178,9 @@ xc extract backup.tar.zst                  # keep its top-level folder or make b
 xc extract backup.7z -C restored           # into a directory
 xc extract backup.tar.gz --here            # directly into this directory
 xc extract backup.tar.gz --strip-components 1 -C src
+xc extract backup.tar.zst -C restored docs/reference.md
+xc extract backup.tar.zst --re-root -C restored docs/examples
+xc extract backup.zip --glob '**/*.md' -C restored
 xc extract backup.zip --overwrite          # replace existing files
 xc extract backup.zip --skip-existing      # keep existing files and continue
 cat backup.tar.zst | xc list -             # tar from stdin
@@ -188,7 +191,11 @@ folder named after the archive, and unpacks raw compressed files next to themsel
 folder name gets `-2`, `-3`, and so on. Use `-C .` or `--here` to extract directly into the current
 directory. Raw compressed files lose their codec suffix or get `.out` if the suffix is unknown.
 With no explicit destination, stdin is buffered to inspect its layout. Use `-C` or `--here` to
-stream a tar from stdin without that temporary copy.
+stream a whole tar from stdin without that temporary copy.
+
+Pass archive member names after the archive to extract files or subtrees. Repeat `--glob` to
+combine path patterns, and use `--re-root` to drop the parent of each named selection.
+Selections from stdin are buffered so the extractor can resolve names and hard-link targets.
 
 When both stdin and stderr are terminals, conflicts prompt for overwrite, skip, rename, or quit.
 Press `a` to overwrite all later conflicts of the same kind, `n` to skip them, or `d` for a

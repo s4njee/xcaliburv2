@@ -258,6 +258,52 @@ pub fn run(
     Ok(())
 }
 
+pub(crate) fn run_selection(
+    mut request: job::ExtractSelected,
+    automatic: bool,
+    mode: Mode,
+    skip_identical: bool,
+    no_input: bool,
+    keep_mac_metadata: bool,
+) -> Result<()> {
+    let archive = request.extract.archive.clone();
+    if request.extract.conflicts == OnConflict::Fail
+        && archive != Path::new("-")
+        && !no_input
+        && io::stdin().is_terminal()
+        && io::stderr().is_terminal()
+    {
+        request.extract.conflicts = OnConflict::Ask;
+    }
+    let selected = job::prepare_selection(&request, &xc_core::progress::Progress::default())
+        .map_err(|error| diagnostics::extract_error(&archive, error))?;
+    let skip_mac_metadata = selected.is_zip() && !keep_mac_metadata;
+    let target = if automatic {
+        if let Some(root) = selected.root(skip_mac_metadata) {
+            PathBuf::from(root)
+        } else {
+            request.extract.destination = reserve_directory(&archive_stem(&archive))?;
+            request.extract.destination.clone()
+        }
+    } else {
+        request.extract.destination.clone()
+    };
+    let display = extracting(&archive, show(&target), mode);
+    let summary = run_with_prompt(
+        &request.extract,
+        &display,
+        skip_identical,
+        skip_mac_metadata,
+        None,
+        |options| {
+            job::extract_selected_frontend(&request.extract, &selected, display.progress(), options)
+        },
+    )
+    .map_err(|error| restore_error(&request.extract, &display, error))?;
+    finish(display, summary, &show(&target), None);
+    Ok(())
+}
+
 pub(crate) fn selected(
     index: &ArchiveIndex,
     destination: PathBuf,

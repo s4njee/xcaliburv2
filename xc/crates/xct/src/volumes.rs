@@ -10,7 +10,7 @@ use std::collections::{HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Cursor, Read, Seek, SeekFrom, Write};
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
@@ -265,13 +265,7 @@ impl<'a> Sequence<'a> {
     }
 
     fn script(&self, command: &CommandLine, next: u64) -> Result<Option<PathBuf>> {
-        let mut ends = [-1, -1];
-        // SAFETY: pipe2 initializes the two descriptor slots, with both ends closed on exec.
-        if unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
-            return Err(io::Error::last_os_error()).context("opening volume script channel");
-        }
-        // SAFETY: The successful pipe call provided two owned descriptors.
-        let (read, write) = unsafe { (File::from_raw_fd(ends[0]), File::from_raw_fd(ends[1])) };
+        let (read, write) = io::pipe().context("opening volume script channel")?;
         let fd = write.as_raw_fd();
         let format = if self.action != Action::Create && self.style == Style::Gnu {
             // GNU tar identifies the common GNU wire header as oldgnu when reading.

@@ -484,6 +484,7 @@ rename\t''
 backup\t''"
 complete -c xc -n "__fish_xc_using_subcommand extract" -l size-hint -d 'Expected number of archive bytes when reading a pipe' -r
 complete -c xc -n "__fish_xc_using_subcommand extract" -l strip-components -d 'Drop this many leading path components from each member name' -r
+complete -c xc -n "__fish_xc_using_subcommand extract" -l glob -d 'Match a glob against archive paths. May be repeated' -r
 complete -c xc -n "__fish_xc_using_subcommand extract" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
 complete -c xc -n "__fish_xc_using_subcommand extract" -l password-fd -d 'Read the password from an already-open descriptor' -r
 complete -c xc -n "__fish_xc_using_subcommand extract" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
@@ -504,6 +505,7 @@ complete -c xc -n "__fish_xc_using_subcommand extract" -l backup -d 'Replace exi
 complete -c xc -n "__fish_xc_using_subcommand extract" -l skip-identical -d 'Leave byte-for-byte identical files untouched, regardless of policy'
 complete -c xc -n "__fish_xc_using_subcommand extract" -l keep-mac-metadata -d 'Keep AppleDouble and Finder metadata when unpacking ZIPs'
 complete -c xc -n "__fish_xc_using_subcommand extract" -l no-input -d 'Never prompt for a conflict, even on a terminal'
+complete -c xc -n "__fish_xc_using_subcommand extract" -l re-root -d 'Drop the parent of each selected member or subtree'
 complete -c xc -n "__fish_xc_using_subcommand extract" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
 complete -c xc -n "__fish_xc_using_subcommand extract" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
 complete -c xc -n "__fish_xc_using_subcommand extract" -l strict -d 'Fail if the operation encounters any warnings'
@@ -518,6 +520,7 @@ rename\t''
 backup\t''"
 complete -c xc -n "__fish_xc_using_subcommand x" -l size-hint -d 'Expected number of archive bytes when reading a pipe' -r
 complete -c xc -n "__fish_xc_using_subcommand x" -l strip-components -d 'Drop this many leading path components from each member name' -r
+complete -c xc -n "__fish_xc_using_subcommand x" -l glob -d 'Match a glob against archive paths. May be repeated' -r
 complete -c xc -n "__fish_xc_using_subcommand x" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
 complete -c xc -n "__fish_xc_using_subcommand x" -l password-fd -d 'Read the password from an already-open descriptor' -r
 complete -c xc -n "__fish_xc_using_subcommand x" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
@@ -538,6 +541,7 @@ complete -c xc -n "__fish_xc_using_subcommand x" -l backup -d 'Replace existing 
 complete -c xc -n "__fish_xc_using_subcommand x" -l skip-identical -d 'Leave byte-for-byte identical files untouched, regardless of policy'
 complete -c xc -n "__fish_xc_using_subcommand x" -l keep-mac-metadata -d 'Keep AppleDouble and Finder metadata when unpacking ZIPs'
 complete -c xc -n "__fish_xc_using_subcommand x" -l no-input -d 'Never prompt for a conflict, even on a terminal'
+complete -c xc -n "__fish_xc_using_subcommand x" -l re-root -d 'Drop the parent of each selected member or subtree'
 complete -c xc -n "__fish_xc_using_subcommand x" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
 complete -c xc -n "__fish_xc_using_subcommand x" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
 complete -c xc -n "__fish_xc_using_subcommand x" -l strict -d 'Fail if the operation encounters any warnings'

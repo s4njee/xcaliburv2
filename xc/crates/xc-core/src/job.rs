@@ -78,8 +78,12 @@ use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 mod conflicts;
+pub(crate) mod selection;
 #[doc(hidden)]
 pub use conflicts::Comparison;
+#[doc(hidden)]
+pub use selection::Selected;
+pub use selection::{ExtractSelected, MemberSelector};
 
 /// Synchronous frontend for the same conflict questions used by a worker.
 #[doc(hidden)]
@@ -125,6 +129,8 @@ pub enum Request {
     List(List),
     /// Extract an archive.
     Extract(Extract),
+    /// Extract an explicit archive selection.
+    ExtractSelected(ExtractSelected),
     /// Create an archive.
     Create(Create),
     /// Check an archive's integrity.
@@ -395,6 +401,7 @@ impl Request {
                 filter.check_available()?;
                 filter.check_level(compress.level)
             }
+            Self::ExtractSelected(request) => request.validate(),
             Self::Edit(_) => Err(Error::unsupported_format(
                 "editing archives is not implemented yet",
             )),
@@ -411,7 +418,11 @@ impl Request {
     /// Whether the job may ask its caller questions, which only a job
     /// started with [`Engine::start`] can answer.
     pub fn asks_questions(&self) -> bool {
-        matches!(self, Self::Extract(extract) if extract.conflicts == OnConflict::Ask)
+        match self {
+            Self::Extract(extract) => extract.conflicts == OnConflict::Ask,
+            Self::ExtractSelected(request) => request.extract.conflicts == OnConflict::Ask,
+            _ => false,
+        }
     }
 
     /// Whether the job writes to standard output: a path of `-` for its
@@ -424,7 +435,11 @@ impl Request {
             Self::Convert(convert) => dash(&convert.output),
             Self::Compress(compress) => dash(&compress.output),
             Self::Decompress(decompress) => dash(&decompress.output),
-            Self::Open(_) | Self::Extract(_) | Self::Test(_) | Self::Edit(_) => false,
+            Self::Open(_)
+            | Self::Extract(_)
+            | Self::ExtractSelected(_)
+            | Self::Test(_)
+            | Self::Edit(_) => false,
         }
     }
 }
@@ -525,6 +540,71 @@ pub fn extract_frontend(
     } else {
         Err(partial_error(&ledger.failed))
     }
+}
+
+/// Prepare an indexed selection before the CLI chooses where to extract it.
+#[doc(hidden)]
+pub fn prepare_selection(request: &ExtractSelected, progress: &Progress) -> Result<Selected> {
+    Selected::open(request, progress)
+}
+
+/// Restore an indexed selection with the CLI's synchronous conflict prompts.
+#[doc(hidden)]
+pub fn extract_selected_frontend(
+    request: &Extract,
+    selected: &Selected,
+    progress: &Progress,
+    options: ExtractOptions<'_>,
+) -> Result<ExtractSummary> {
+    if request.conflicts == OnConflict::Ask && options.prompt.is_none() {
+        return Err(Error::invalid_request(NO_ANSWERS));
+    }
+    let mut ledger = Ledger::default();
+    let entries = restore_selection(
+        request,
+        selected,
+        progress,
+        None,
+        Some(options),
+        &mut ledger,
+    )?;
+    if ledger.failed.is_empty() {
+        Ok(ledger.summary(entries))
+    } else {
+        Err(partial_error(&ledger.failed))
+    }
+}
+
+fn restore_selection(
+    request: &Extract,
+    selected: &Selected,
+    progress: &Progress,
+    asker: Option<&Asker>,
+    mut frontend: Option<ExtractOptions<'_>>,
+    ledger: &mut Ledger,
+) -> Result<u64> {
+    let skip_mac_metadata = frontend
+        .as_ref()
+        .is_some_and(|options| options.skip_mac_metadata);
+    if let Some(options) = &mut frontend {
+        // The indexed visitor sees original names before they are re-rooted.
+        options.skip_mac_metadata = false;
+    }
+    let selection = Selection {
+        conflicts: request.conflicts,
+        keep_going: request.keep_going,
+        report_restored: true,
+        ..Selection::default()
+    };
+    restore_entries(
+        &request.destination,
+        selection,
+        progress,
+        asker,
+        frontend,
+        ledger,
+        |visit| selected.read(progress, skip_mac_metadata, visit),
+    )
 }
 
 /// Fully decode a raw compressed file before settling destination conflicts.
@@ -674,6 +754,12 @@ fn run_recording(
                 None,
                 ledger,
             )?;
+            Ok(Outcome::Extracted { entries })
+        }
+        Request::ExtractSelected(request) => {
+            let selected = Selected::open(request, progress)?;
+            let entries =
+                restore_selection(&request.extract, &selected, progress, asker, None, ledger)?;
             Ok(Outcome::Extracted { entries })
         }
         Request::Test(test) => {

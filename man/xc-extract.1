@@ -8,7 +8,7 @@ xc\-extract \- Extract an archive or unpack one compressed file
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc extract\fR [\fB\-C\fR|\fB\-\-directory\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-here\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-overwrite\fR] [\fB\-\-strict\fR] [\fB\-\-skip\-existing\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-keep\-newer\fR] [\fB\-\-no\-config\fR] [\fB\-\-rename\fR] [\fB\-\-backup\fR] [\fB\-\-on\-conflict\fR] [\fB\-\-skip\-identical\fR] [\fB\-\-keep\-mac\-metadata\fR] [\fB\-\-size\-hint\fR] [\fB\-\-no\-input\fR] [\fB\-\-strip\-components\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> 
+\fBxc extract\fR [\fB\-C\fR|\fB\-\-directory\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-here\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-overwrite\fR] [\fB\-\-strict\fR] [\fB\-\-skip\-existing\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-keep\-newer\fR] [\fB\-\-no\-config\fR] [\fB\-\-rename\fR] [\fB\-\-backup\fR] [\fB\-\-on\-conflict\fR] [\fB\-\-skip\-identical\fR] [\fB\-\-keep\-mac\-metadata\fR] [\fB\-\-size\-hint\fR] [\fB\-\-no\-input\fR] [\fB\-\-strip\-components\fR] [\fB\-\-glob\fR] [\fB\-\-re\-root\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> [\fIMEMBER\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -106,6 +106,12 @@ Never prompt for a conflict, even on a terminal
 \fB\-\-strip\-components\fR \fI<STRIP_COMPONENTS>\fR [default: 0]
 Drop this many leading path components from each member name
 .TP
+\fB\-\-glob\fR \fI<PATTERN>\fR
+Match a glob against archive paths. May be repeated
+.TP
+\fB\-\-re\-root\fR
+Drop the parent of each selected member or subtree
+.TP
 \fB\-\-password\-file\fR \fI<FILE>\fR
 Read one password from a file. A final newline is optional
 .TP
@@ -136,5 +142,8 @@ Print help (see a summary with \*(Aq\-h\*(Aq)
 .TP
 <\fIARCHIVE\fR>
 Archive to extract. Use \- to read a tar stream from stdin
+.TP
+[\fIMEMBER\fR]
+Extract only these archive members or directory subtrees
 .SH "SEE ALSO"
 .BR xc (1)

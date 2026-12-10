@@ -629,6 +629,7 @@ rename\:""
 backup\:""))' \
 '--size-hint=[Expected number of archive bytes when reading a pipe]:BYTES:_default' \
 '--strip-components=[Drop this many leading path components from each member name]:STRIP_COMPONENTS:_default' \
+'*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
@@ -647,6 +648,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--skip-identical[Leave byte-for-byte identical files untouched, regardless of policy]' \
 '--keep-mac-metadata[Keep AppleDouble and Finder metadata when unpacking ZIPs]' \
 '--no-input[Never prompt for a conflict, even on a terminal]' \
+'--re-root[Drop the parent of each selected member or subtree]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
 '*-v[Print processed entries to stderr. Repeat to explain decisions]' \
@@ -656,6 +658,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':archive -- Archive to extract. Use - to read a tar stream from stdin:_files' \
+'*::members -- Extract only these archive members or directory subtrees:_files' \
 && ret=0
 ;;
 (x)
@@ -670,6 +673,7 @@ rename\:""
 backup\:""))' \
 '--size-hint=[Expected number of archive bytes when reading a pipe]:BYTES:_default' \
 '--strip-components=[Drop this many leading path components from each member name]:STRIP_COMPONENTS:_default' \
+'*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
@@ -688,6 +692,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--skip-identical[Leave byte-for-byte identical files untouched, regardless of policy]' \
 '--keep-mac-metadata[Keep AppleDouble and Finder metadata when unpacking ZIPs]' \
 '--no-input[Never prompt for a conflict, even on a terminal]' \
+'--re-root[Drop the parent of each selected member or subtree]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
 '*-v[Print processed entries to stderr. Repeat to explain decisions]' \
@@ -697,6 +702,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':archive -- Archive to extract. Use - to read a tar stream from stdin:_files' \
+'*::members -- Extract only these archive members or directory subtrees:_files' \
 && ret=0
 ;;
 (compress)
