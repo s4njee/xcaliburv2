@@ -8,7 +8,7 @@ xq\-log \- Print a job\*(Aqs output
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxq log\fR [\fB\-f\fR|\fB\-\-follow\fR] [\fB\-n\fR|\fB\-\-lines\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIID\fR> 
+\fBxq log\fR [\fB\-f\fR|\fB\-\-follow\fR] [\fB\-n\fR|\fB\-\-lines\fR] [\fB\-\-progress\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIJOB\fR> 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -18,10 +18,13 @@ Print a job\*(Aqs output
 .SH OPTIONS
 .TP
 \fB\-f\fR, \fB\-\-follow\fR
-Keep printing what it writes until it ends
+Keep printing what it writes until it ends; exit as it did
 .TP
 \fB\-n\fR, \fB\-\-lines\fR \fI<N>\fR
 Only the last N lines
+.TP
+\fB\-\-progress\fR \fI<WHEN>\fR
+`json`: the suite\*(Aqs events on stderr (docs/events.md)
 .TP
 \fB\-q\fR, \fB\-\-quiet\fR
 Print less: errors only
@@ -35,7 +38,7 @@ Colour: auto, always or never
 \fB\-h\fR, \fB\-\-help\fR
 Print help
 .TP
-<\fIID\fR>
+<\fIJOB\fR>
 
 .SH "SEE ALSO"
 .BR xq (1)

@@ -61,9 +61,9 @@ impl LogWriter {
     /// Appends to the log at `path`, keeping about `max` bytes.
     pub fn open(path: &Path, max: u64) -> io::Result<LogWriter> {
         if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)?;
+            private_dir(dir)?;
         }
-        let file = OpenOptions::new().create(true).append(true).open(path)?;
+        let file = private_append(path)?;
         let written = file.metadata()?.len();
         Ok(LogWriter {
             path: path.to_path_buf(),
@@ -93,13 +93,34 @@ impl LogWriter {
             File::create(dropped(&self.path))?;
         }
         fs::rename(&self.path, &older)?;
-        self.file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)?;
+        self.file = private_append(&self.path)?;
         self.written = 0;
         Ok(())
     }
+}
+
+/// A folder only its owner can read (QI-2): job output often holds what the job saw.
+pub fn private_dir(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    let meta = fs::metadata(dir)?;
+    if meta.permissions().mode() & 0o077 != 0 {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// Opens `path` to append to, created readable by its owner only.
+pub fn private_append(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(path)
 }
 
 /// What is kept of a job's output, with a line saying when earlier output was dropped.

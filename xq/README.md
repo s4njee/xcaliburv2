@@ -2,15 +2,17 @@
 
 A job queue for long commands. `xq CMD` queues a command, and a per-user daemon runs the
 queue in the background: one job at a time, or as many as you allow. Each job keeps its output.
-Jobs survive the terminal that added them, can wait for one another, and can run on another
-machine from `hosts.toml`. The stories are the suite plan's E6.1 (XQ-1 to XQ-8); [plan.md](plan.md)
-is the plan to grow it into a full process manager.
+Jobs survive the terminal that added them. They can have names and priorities, wait for one
+another, time out, retry, run hooks, send notifications, and run on another machine from
+`hosts.toml`. The stories are the suite plan's E6.1 (XQ-1 to XQ-8) and phase 1 of
+[plan.md](plan.md), the plan to grow it into a full process manager.
 
 ```sh
-xq ffmpeg -i talk.mkv -c:v libx265 talk.mp4
-xq --after 1 rsync -a talk.mp4 nas:videos/
+xq -n talk ffmpeg -i talk.mkv -c:v libx265 talk.mp4
+xq --after talk rsync -a talk.mp4 nas:videos/
 xq                      # the queue
-xq log 1 -f             # follow job 1's output
+xq log talk -f          # follow its output
+xq -w make test         # queue, wait, and exit as it did
 ```
 
 ## Use it
@@ -20,7 +22,8 @@ xq log 1 -f             # follow job 1's output
 ```sh
 xq make -j8 release                 # the command, word for word
 xq -s 'gzip -9 *.log && ls'         # -s: one line for /bin/sh (globs, pipes, &&)
-xq -l nightly ./build.sh            # a label, shown in the queue
+xq -n nightly ./build.sh            # a name to refer to it by
+xq -l 'before the release' ./x.sh   # a note, shown in the queue
 id=$(xq ./long.sh)                  # on a pipe, xq prints only the new id
 xq -- log 3                         # a program named like a subcommand: after --
 ```
@@ -33,21 +36,88 @@ A job runs in the folder you added it from, with the environment you had then: t
 the same variables, even if you change them or close the terminal afterwards. `-e NAME=VALUE`
 sets one more variable for that job.
 
+### Wait for it
+
+```sh
+xq -w make test         # queue it, wait for it, exit with its exit code
+xq -f ./deploy.sh       # the same, printing its output as it runs
+xq --now ./quick.sh     # start at once, past the group's slots and pause
+```
+
+With `-w` and `-f`, "job 12 queued" goes to stderr and the exit status is the job's own: its exit
+code, 128+N for signal N, 124 for a timeout. Ctrl-C stops waiting; the job goes on.
+
+### Name jobs
+
+Every command that takes a job takes any of these:
+
+| | |
+|---|---|
+| `12` | its id |
+| `talk` | its name (`-n talk`) |
+| `last` | the newest job |
+| `3-7` | ids 3 to 7 |
+| `@encode` | every job in the group `encode` |
+
+A name is unique among the jobs that have not finished. Once its job has, the name is free, and
+it means the newest job that had it. A range or a group passes over jobs an action does not apply
+to: `xq kill @encode` stops the running and queued encodes and leaves finished ones alone.
+
 ### See the queue
 
 ```
 $ xq
-ID  STATE             START           TIME    COMMAND
-1   succeeded         today 21:12:45  1.0 s   sh -c 'echo hello; sleep 1'
-2   failed (3)        today 21:12:46  0.00 s  two: ./check.sh
-3   blocked           -               -       ./publish.sh
-4   running           today 21:12:46  4:10    ffmpeg -i talk.mkv talk.mp4
-5   queued (after 4)  -               -       rsync -a talk.mp4 nas:videos/
-6   queued (at 02:00) -               -       ./backup.sh
+groups: default 1, encode 2
+1520 jobs ended over a day ago: 1490 succeeded, 30 failed (xq --all)
+ID  NAME  STATE                        PRI  GROUP    START           TIME    COMMAND
+41  -     succeeded                    0    default  today 21:12:45  1.0 s   sh -c 'echo hello; sleep 1'
+42  -     failed (3)                   0    default  today 21:12:46  0.00 s  ./check.sh
+44  talk  running                      0    encode   today 21:12:46  4:10    ffmpeg -i talk.mkv talk.mp4
+47  -     queued                       5    default  -               -       ./urgent.sh
+45  -     queued (after 44)            0    default  -               -       rsync -a talk.mp4 nas:videos/
+46  -     queued (at 02:00)            0    default  -               -       ./backup.sh
+48  -     queued (retry 1/3 at 21:20)  0    default  -               -       curl -fO https://example.com/a
 ```
 
-`xq list` is the same. `--json` prints it for scripts. `-v` also shows the groups and how busy
-each host is.
+Jobs that ran come first, then the queue in the order it will start. Finished jobs older than a
+day fold into one line. The NAME, PRI, GROUP and HOST columns appear when they say something.
+
+```sh
+xq --all                       # every job, however old
+xq --state failed,timed_out    # only these states
+xq --since 2d                  # what ended in the last two days
+xq list -g encode              # one group
+xq --format id,name,state,cmd  # these columns
+xq -W                          # redraw every 2 seconds, like watch (-W 5: every 5)
+xq --json                      # for scripts
+```
+
+`-v` also shows how busy each host is.
+
+### Everything about one job
+
+```
+$ xq show nightly
+job 12 (nightly)  failed (3)
+command     ./build.sh
+folder      /home/me/src/app
+group       default  priority 0
+times       added today 21:56:04, started today 21:57:34, ended today 21:57:34, ran 2:13
+timeout     1h
+retries     2 of 2 used, delay 30s, doubling
+on-failure  notify-send 'build failed'
+attempts    1 failed (3), 2:10 at today 21:51:04
+            2 failed (3), 2:11 at today 21:53:44
+            3 failed (3), 2:13 at today 21:55:34
+log         /home/me/.local/state/xcalibur/xq/logs/12.log (48.2 KiB)
+```
+
+A queued job also says what it waits for: a dependency, its time, a retry's delay, a paused
+group, a free slot or a free host. `xq show 12 --env` lists its saved environment, with the values
+of names that look secret (`*TOKEN*`, `*SECRET*`, `*PASSWORD*`, `*_KEY`, …) masked unless
+`--reveal`. `--env-diff` prints only what differs from your shell now: `+NAME=VALUE` for what the
+job has that you do not (or has differently), `-NAME` for what only you have. `--json` for
+scripts.
 
 ### Read output
 
@@ -59,7 +129,8 @@ xq log 4 -f     # keep printing until the job ends (Ctrl-C stops reading, not th
 
 stdout and stderr go into one log, in the order they were written. Each job keeps at most 16 MiB
 (`XCAL_XQ_LOG_MAX=64M` to change it). When a job writes more, the newest output is kept and the
-log starts with `[xq: earlier output was not kept]`.
+log starts with `[xq: earlier output was not kept]`. Lines xq adds (`[xq: …]`) mark where each
+attempt starts, retries, timeouts and hooks.
 
 ### Control jobs
 
@@ -71,10 +142,10 @@ log starts with `[xq: earlier output was not kept]`.
 | `xq resume 4` | Let it go on (SIGCONT) |
 | `xq kill 4` | SIGTERM, then SIGKILL after 10 seconds. A queued job is marked `killed` and never starts |
 | `xq kill --all` | Every running job |
-| `xq restart 2` | Queue a finished job again, with its original folder and environment |
-| `xq remove 2` | Forget a job that is not running, and delete its log (`rm` for short) |
+| `xq restart 2` | Queue a finished job again, with its original folder and environment; its retries count again |
+| `xq remove 2` | Forget a job that is not running, and delete its log |
 | `xq clean` | Remove succeeded jobs. `--all`: every finished one |
-| `xq wait [IDS]` | Block until those jobs (default: all queued and running ones) end |
+| `xq wait [JOBS]` | Block until those jobs (default: all queued and running ones) end |
 
 `xq wait 4` exits with job 4's own exit code, so `xq wait 4 && notify-send done` works.
 
@@ -88,12 +159,26 @@ xq pause -g encode     # hold the encodes; other groups go on
 ```
 
 Each group has its own slots, so a pile of encodes never holds up a quick job in another group.
+`--now` jobs take no slot.
 
-### Order and time
+### Priority and order
+
+```sh
+xq -p 10 ./urgent.sh        # higher priorities start first (default 0; -p -5 for later)
+xq first 47                 # next to start
+xq move 47 --before 45      # just before job 45 (or --after)
+xq bump 47                  # one place up
+xq priority 47 5            # set it; +2 or -2 changes it
+```
+
+Within one priority, jobs start in queue order: the order they were added, unless moved. `move`
+and `bump` give the job the priority of the job it lands next to, so the order holds.
+
+### Order in time
 
 ```sh
 xq --after 12 ./publish.sh      # after job 12 succeeds; blocked if it fails
-xq --after 12,13 ./merge.sh     # after both
+xq --after talk,13 ./merge.sh   # after both
 xq --after-any 12 ./cleanup.sh  # after 12 ends, however it ended
 xq --at 02:00 ./backup.sh       # not before 2 am
 xq --at 'in 30m' ./retry.sh     # or after a delay
@@ -105,6 +190,73 @@ Times are read as the rest of the suite reads them (x-time): `02:00` is the next
 
 When a dependency fails, is killed, or is itself blocked, the jobs after it become `blocked`, and
 the jobs after those too. Restart the failed job and then the blocked ones once it has succeeded.
+
+### Timeouts and retries
+
+```sh
+xq --timeout 2h ./sync.sh                          # SIGTERM after 2h, SIGKILL 10s later: timed_out
+xq --retry 3 --retry-delay 30s curl -fO https://…  # up to 4 attempts, 30s apart
+xq --retry 5 --retry-delay 2s --backoff ./flaky    # 2s, 4s, 8s, … (up to an hour)
+xq --retry 3 --retry-on 75,signal ./net.sh         # retry only exit 75 or a signal
+xq --retry 2 --retry-on timeout --timeout 10m ...  # retry only when it timed out
+```
+
+A failed or timed-out attempt with retries left goes back in the queue, after its delay, without
+its hooks or notifications: those wait for the job's last end. Each attempt's end is kept, and
+`xq show` lists them.
+
+### Hooks and notifications
+
+```sh
+xq --on-success 'cp out.mp4 ~/done/' ./render.sh
+xq --on-failure 'echo "$XQ_COMMAND failed: $XQ_EXIT" >> ~/failures' ./nightly.sh
+xq --on-finish 'rm -rf /tmp/scratch' ./job.sh
+xq --notify ./long.sh                # a notification when it ends
+```
+
+Hooks run with `/bin/sh` in the job's folder, with its environment and `XQ_ID`, `XQ_NAME`,
+`XQ_STATE`, `XQ_EXIT`, `XQ_SIGNAL`, `XQ_GROUP`, `XQ_COMMAND`, `XQ_LOG` and `XQ_DURATION_MS`.
+Their output goes into the job's log after a `[xq: on-failure hook: …]` line. A hook gets a
+minute. One that fails is noted in the log and never retried. `on-failure` covers `failed`,
+`timed_out`, `blocked` and `interrupted`.
+
+Hooks for every job, and where notifications go, are in `~/.config/xcalibur/xq.toml`:
+
+```toml
+[hooks]
+on_failure = "echo \"$XQ_ID $XQ_COMMAND\" >> ~/xq-failures"
+
+[notify]
+to = ["desktop", "ntfy:https://ntfy.sh/my-topic"]
+when = ["failed", "longer:10m", "succeeded@encode"]
+
+[env]
+exclude = ["*TOKEN*", "AWS_*"]
+```
+
+`to` takes `desktop` (notify-send), `ntfy:URL` and `webhook:URL` (curl; a webhook gets the job's
+event as JSON), `mail:ADDRESS` (sendmail) and `command:LINE` (the event as JSON on stdin, and
+`XQ_TITLE` and `XQ_BODY`). `when` says which ends notify on their own: `failed`, `succeeded`,
+`killed`, `finished` (any), `longer:DURATION`, each with an optional `@GROUP`. `--notify` asks
+for one job however it ends. The file is read when it is used: an edit applies to the next job,
+with no restart. A broken file stops `xq add` with exit 78 and says where.
+
+### Events
+
+```sh
+xq events                     # a line per change: added, started, retrying, paused, finished, …
+xq events --json              # a JSON object per line, for scripts and status bars
+xq wait 12 --progress=json    # the suite's events (start, item, done) on stderr
+xq log 12 -f --progress=json
+```
+
+### Keep secrets out of the ledger
+
+The ledger and logs are readable by you alone: files 0600 in folders 0700. `[env] exclude` in
+xq.toml keeps matching variables out of the ledger altogether; a job gets them when it starts from
+the daemon's environment instead (the environment of the shell that started the daemon, or
+systemd's). `-e NAME=VALUE` is always kept, excluded or not. The daemon also checks each client's
+uid on its socket and answers its own user only.
 
 ### Survive restarts
 
@@ -124,8 +276,8 @@ xq --on @gpu ./train.sh   # any x-hosts selector: @group, a,b, all,-zeus
 The job runs over ssh, in the same folder on that machine, so the folder must exist there (a
 shared or mirrored tree). It gets the host's own login environment and the `-e` variables, not
 your local environment. A host runs as many xq jobs at once as its `slots` in hosts.toml
-(default 1). A job whose hosts are all full waits in the queue. `kill`, `pause` and `resume`
-reach the process on the host.
+(default 1). A job whose hosts are all full waits in the queue. `kill`, `pause`, `resume` and
+timeouts reach the process on the host.
 
 ### Start it with the session (systemd)
 
@@ -145,10 +297,12 @@ xq service uninstall
 ```
  clients (xq add, xq, xq log …)          xq daemon (one per user)
                                         ┌────────────────────────────────────────────┐
- one JSON request  ───── socket ──────▶ │ client threads:  answer, change the ledger │
- one JSON reply    ◀──────────────────  │ scheduler:       start what may start      │
+ one JSON request  ───── socket ──────▶ │ client threads:  check the uid, answer,    │
+ one JSON reply    ◀──────────────────  │                  change the ledger         │
+ (xq events: a line per change)         │ scheduler:       time out, block, start    │
                                         │ per job:         a waiter (exit status)    │
                                         │                  a log copier (output)     │
+                                        │ per end:         hooks, notifications      │
                                         └───────┬───────────────────────┬────────────┘
                                                 ▼                       ▼
                                       xq.db (SQLite, WAL)     logs/<id>.log (+ .log.1)
@@ -156,48 +310,60 @@ xq service uninstall
 
 **The client** (`src/lib.rs`) parses the command line, connects to the socket, sends one request
 as a line of JSON and prints the reply. If nothing answers, it starts `xq daemon` in a session of
-its own (so it outlives the terminal), with its output in `daemon.log`, and connects again. `xq
-log -f` reads the log file directly and asks the daemon only whether the job has ended.
+its own (so it outlives the terminal), with its output in `daemon.log`, and connects again. Job
+references (`talk`, `last`, `3-7`, `@encode`) go to the daemon as written; the daemon resolves
+them. `xq log -f` reads the log file directly and asks the daemon only whether the job has ended.
 
 **The daemon** (`src/daemon.rs`) is the only writer of the queue. It listens on its own socket,
-or on the one systemd passes (`LISTEN_FDS`). Every change goes through one lock: the ledger and
-the table of running processes change together.
+or on the one systemd passes (`LISTEN_FDS`). It reads each client's uid (`SO_PEERCRED`, or
+`getpeereid` on macOS) and refuses other users, even if the socket's folder were open to them.
+Every change goes through one lock: the ledger and the table of running processes change
+together.
 
 **The ledger** (`src/ledger.rs`) is one SQLite database with xdis-ledger's rules. It is opened by
 `xdis_ledger::open_database`: WAL mode, `synchronous=FULL`, foreign keys on, and numbered
 migrations in `user_version`. A job's row holds its command (argv as bytes), folder, environment,
-group, dependencies, time, state, exit code or signal, pid, and the pid's start time. Bytes stay
-bytes: a filename that is not UTF-8 reaches the command unchanged.
+name, group, priority and position, dependencies, time, timeout, retry rules, hooks, state, exit
+code or signal, pid, and the pid's start time. Bytes stay bytes: a filename that is not UTF-8
+reaches the command unchanged. The `attempts` table keeps each attempt's end. Indexes on the
+state, the end time, the group, and a unique one on the names of live jobs keep the daemon's
+reads small: with 100,000 finished jobs in the ledger, `xq` answers in about 20 ms.
 
-**The scheduler** wakes when a client changes something, when a job ends, or when a scheduled
-job's time comes (otherwise once a minute). Each pass:
+**The scheduler** wakes when a client changes something, when a job ends, or when something is due
+(a job's `--at`, a retry's delay, a timeout; otherwise once a minute). It reads only the live jobs
+(queued, running, paused) and the jobs they depend on. Each pass:
 
-1. Marks `blocked` every queued job whose dependency ended without success (unless
+1. Stops the running jobs whose `--timeout` has run out (SIGTERM, SIGKILL 10 s later).
+2. Marks `blocked` every queued job whose dependency ended without success (unless
    `--after-any`). It repeats until nothing changes, so a chain blocks all the way down.
-2. Walks the queued jobs in id order and starts each one whose time has come, whose dependencies
-   have finished, whose group is not paused and has a free slot, and, with `--on`, which has a
-   host with a free slot.
-3. Sleeps until the earliest `--at` time, or until woken.
+3. Walks the queued jobs by priority, then position, and starts each one whose time has come,
+   whose dependencies have finished, whose group is not paused and has a free slot (or which was
+   added `--now`), and, with `--on`, which has a host with a free slot.
+4. Sleeps until the next thing is due, or until woken.
 
 A job that cannot start yet does not stop the jobs behind it. A full group or host waits; other
-groups go on.
+groups go on. The same walk, done without starting anything, tells `xq` and `xq show` why each
+queued job waits.
 
-**A job's process.** The daemon forks the command with the saved folder and environment, with
-stdin from `/dev/null` and stdout and stderr on one pipe. It runs in a new session, so `kill` and
-`pause` signal the whole process group: a shell script's children stop too. On Linux it also
-gets `PR_SET_PDEATHSIG`, so it is told to stop if the daemon dies, and is never left running
-unseen. A log thread copies the pipe into the log. A waiter thread records the exit:
-`succeeded` for 0, `killed` if `xq kill` asked, otherwise `failed` with the code or signal.
+**A job's process.** The daemon forks the command with the saved folder and environment (plus
+`[env] exclude` variables from its own), with stdin from `/dev/null` and stdout and stderr on one
+pipe. It runs in a new session, so `kill`, `pause` and timeouts signal the whole process group: a
+shell script's children stop too. On Linux it also gets `PR_SET_PDEATHSIG`, so it is told to stop
+if the daemon dies, and is never left running unseen. A log thread copies the pipe into the log.
+A waiter thread records the exit: `succeeded` for 0, `killed` if `xq kill` asked, `timed_out`
+after a timeout, otherwise `failed` with the code or signal. Then a retry, if one is left and the
+rules allow; otherwise the job has ended, and its `finished` event, hooks and notifications
+(`src/notify.rs`) go out on a thread of their own.
 
 **States**
 
 ```
- add ──▶ queued ──▶ running ──▶ succeeded | failed | killed
-          │  ▲        │  ▲
-          │  │        ▼  │   xq pause ID / xq resume ID
-          │  │       paused
-          │  │
-          │  └──── xq restart (from any finished state)
+ add ──▶ queued ──▶ running ──▶ succeeded | failed | timed_out | killed
+          │ ▲ ▲       │  ▲                  │        │
+          │ │ │       ▼  │                  └────────┴──▶ queued again, while retries are left
+          │ │ │      paused   xq pause JOB / xq resume JOB
+          │ │ │
+          │ │ └──── xq restart (from any finished state)
           ├──▶ blocked       a dependency did not succeed
           └──▶ killed        xq kill before it started
 
@@ -214,8 +380,8 @@ itself adds, such as `[xq: blocked: job 2 did not succeed]`, go into the same lo
 **Recovery** (XQ-6). On start the daemon looks for jobs the ledger says are running or paused. If
 the old process is still alive, it is killed: the pid is checked against its start time in
 `/proc`, so a new process that reused the pid is never touched. The job then becomes
-`interrupted`, or `queued` again with `--retry-interrupted`. `xq shutdown --force` and `systemctl
---user stop xq` lead to the same result.
+`interrupted` (with its hooks and notifications), or `queued` again with `--retry-interrupted`.
+`xq shutdown --force` and `systemctl --user stop xq` lead to the same result.
 
 **Remote jobs** (`src/remote.rs`, XQ-7). For `--on`, the scheduler picks a host from hosts.toml
 (x-hosts), runs ssh through x-hosts' private config and shared connection, and treats the ssh
@@ -224,25 +390,25 @@ keeps out of the log. It then starts a session of its own (`setsid -w`, so ssh l
 the job) and `exec`s the command in the same folder. `kill` and `pause` run `kill -SIG -- -pid`
 on the host through a second ssh. The job's exit code comes back as ssh's.
 
-**`--at`** (XQ-8) is a column in the ledger. The scheduler treats a job whose time has not come
-like one that is waiting for a dependency.
-
 ## Files and settings
 
 | | |
 |---|---|
-| `~/.local/state/xcalibur/xq/xq.db` | the queue (SQLite, WAL) |
-| `~/.local/state/xcalibur/xq/logs/<id>.log` | each job's output |
+| `~/.config/xcalibur/xq.toml` | hooks, notifications, `[env] exclude` (`XCAL_XQ_CONFIG` for another file) |
+| `~/.local/state/xcalibur/xq/xq.db` | the queue (SQLite, WAL; 0600) |
+| `~/.local/state/xcalibur/xq/logs/<id>.log` | each job's output (0600, in a 0700 folder) |
 | `~/.local/state/xcalibur/xq/daemon.log` | the daemon's own messages, when a client started it |
 | `$XDG_RUNTIME_DIR/xcalibur/xq.sock` | the socket (in the state folder when there is no runtime folder) |
 | `~/.config/xcalibur/hosts.toml` | the hosts `--on` can name (`slots` per host) |
-| `XCAL_XQ_DIR` | one folder for all of the above but hosts.toml (the tests use it) |
+| `XCAL_XQ_DIR` | one folder for the ledger, logs and socket (the tests use it) |
 | `XCAL_XQ_LOG_MAX` | output kept per job: `16M` by default; bytes, or K, M, G |
 | `XCAL_SSH` | the ssh client (the suite's setting) |
 
-Exit codes follow the suite (x-term): 0 ok; 1 some of the named jobs could not be changed, or a
-job waited for did not succeed; 2 usage; 3 refused (`shutdown` with jobs running); 66 no such
-job; 69 the daemon could not be reached or started; 76 a garbled reply.
+Exit codes follow the suite (x-term): 0 ok; 1 some of the named jobs could not be changed, or
+some jobs waited for did not succeed; 2 usage; 3 refused (`shutdown` with jobs running, a name in
+use, moving a job that is not queued); 66 no such job; 69 the daemon could not be reached or
+started; 76 a garbled reply; 78 a broken xq.toml. Waiting for one job exits as it did (see
+[Wait for it](#wait-for-it)).
 
 `xq` is also in the multicall binary (docs/portable.md): `xcalibur xq ...` or a link named `xq`.
 
@@ -255,12 +421,22 @@ env -u CI -u GITHUB_ACTIONS cargo test -p xq
 
 The tests in `tests/queue.rs` each start a real daemon in a temporary folder: ordering, slots
 and groups, dependencies and blocking, pause, kill, restart and remove, SIGSTOP on a running job,
-interrupted and retried jobs across a daemon restart, the log cap and `-f`, `--at`, and remote
-jobs through a stand-in for ssh (`XCAL_SSH`) with `--on HOST`, `--on any` and remote kill. The
-man pages and completions are checked against the command line (`scripts/gen-docs.sh`).
+interrupted and retried jobs across a daemon restart, the log cap and `-f`, `--at`, remote jobs
+through a stand-in for ssh (`XCAL_SSH`), names and references, `show` with masked and excluded
+variables, `-w`, `-f` and `--now`, priorities and moves, timeouts, retries and their rules,
+`events` and `--progress=json`, hooks and notifications (through a `command:` target), file
+modes, and a ledger of 100,000 jobs. The man pages and completions are checked against the
+command line (`scripts/gen-docs.sh`).
 
 ## Not done yet
 
+[plan.md](plan.md) has the rest; these are the gaps in what is here.
+
+- **Completions of job names** (QA-2). The shell completions know the subcommands and options,
+  not the names and ids in the queue.
+- **Resources in `xq show`** (QA-3). CPU time and memory come with the resource work (QC).
+- **A group's default timeout** (QB-2). It waits for groups in xq.toml (QA-9).
+- **Crash-loop notifications** (QE-4). They come with services (QD).
 - **Inputs and outputs for remote jobs (XQ-7).** A remote job runs in the same folder path and
   copies nothing. The plan wants xs-engine to send inputs and fetch outputs, and xdis's worker
   protocol in place of a plain ssh command.
@@ -268,4 +444,3 @@ man pages and completions are checked against the command line (`scripts/gen-doc
   again. A graceful shutdown stops it.
 - **macOS.** It builds, but recovery's pid check and `PR_SET_PDEATHSIG` are Linux only, and the
   tests read `/proc`. On macOS a job is not told to stop when the daemon dies.
-- **`--progress=json` events** (plan.md §5.2) for `xq log -f` and `wait`.

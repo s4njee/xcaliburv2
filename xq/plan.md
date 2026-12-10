@@ -24,8 +24,27 @@ README.md describes what exists. This file is what comes next.
 - `--at`, through x-time.
 - `--on HOST` and `--on any` over ssh, in the same folder on that host.
 
+**Done** (phase 1, the daily driver, 2026-12-09): QA-2..5, QB-1..3, QE-1, QE-3, QE-4, QI-2,
+QI-3, QI-6.
+- Names (`-n`), and references everywhere: an id, a name, `last`, `3-7`, `@group`.
+- `xq show` (`--env`, `--env-diff`, masked secrets, `--json`); `-w`, `-f` and `--now`.
+- A default view that folds old jobs; `--all`, `--state`, `--since`, `-g`, `--format`, `-W`.
+- Priorities and order: `-p`, `first`, `move`, `bump`, `priority`.
+- `--timeout` (`timed_out`); `--retry`, `--retry-delay`, `--backoff`, `--retry-on`, with each
+  attempt's end kept.
+- `xq events`, and `--progress=json` on `wait` and `log -f`.
+- Hooks per job and in xq.toml; notifications (desktop, ntfy, webhook, mail, command) by rule
+  or `--notify`.
+- A private ledger and logs (0600 in 0700), `[env] exclude`, and the socket's uid check.
+- Indexes and live-only reads: `xq` takes about 20 ms with 100,000 jobs in the ledger.
+
 **Left from E6.1:** inputs and outputs for remote jobs (xs-engine), xdis's worker protocol, remote
-recovery, macOS recovery, `--progress=json`.
+recovery, macOS recovery.
+
+**Left from phase 1**, each waiting for the work it needs: completions of job names (QA-2), the
+resources a job used in `xq show` (QA-3, with QC), a group's default timeout (QB-2, with QA-9's
+groups in xq.toml), crash-loop notifications (QE-4, with QD's services), and `--env-pass`
+(QI-2, with QD-9).
 
 ## 2. What it learns from
 
@@ -77,26 +96,26 @@ as running.*
 - AC: `xq -- log` queues a program named like a subcommand.
 - AC: `xq` alone shows the queue.
 
-**QA-2: Names and references.** S.
+**QA-2: Names and references.** S. Done (phase 1).
 *As a user, I want to name jobs and refer to them without looking up ids.*
 - AC: `-n NAME` gives a name, unique among jobs that have not finished.
 - AC: every command takes an id, a name, `last` (the newest job), a range (`3-7`), or `@group`.
 - AC: completions offer the names and ids of jobs in the queue.
 
-**QA-3: `xq show ID`.** S.
+**QA-3: `xq show ID`.** S. Done (phase 1).
 *As a user, I want everything about one job in one place.*
 - AC: it shows the command, folder, group, dependencies (and why it is waiting), times,
   attempts, exit or signal, resources used, and the log's path and size.
 - AC: `--env` lists the saved environment, `--env-diff` only what differs from mine now.
 - AC: `--json` for scripts.
 
-**QA-4: Wait for what I just queued.** S.
+**QA-4: Wait for what I just queued.** S. Done (phase 1).
 *As a user, I want `xq -w CMD` to queue a command and wait for it, and `xq -f CMD` to follow its
 output, so that I can queue behind other work and still see the result.*
 - AC: the exit status is the job's own. Ctrl-C stops waiting; the job goes on.
 - AC: `xq --now CMD` starts at once, past the group's slots (pueue's `--immediate`).
 
-**QA-5: A queue that stays readable.** S.
+**QA-5: A queue that stays readable.** S. Done (phase 1).
 *As a user, I want filters and a short default view, so that a month of history does not bury what
 is running.*
 - AC: by default, finished jobs older than a day are folded into one summary line.
@@ -128,20 +147,20 @@ is running.*
 
 ### 4.2 QB: scheduling
 
-**QB-1: Priorities and order.** S.
+**QB-1: Priorities and order.** S. Done (phase 1).
 *As a user, I want an urgent job to go next, without reordering everything by hand.*
 - AC: `-p/--priority N` (default 0). Higher priorities start first; within one priority, jobs
   start in queue order.
 - AC: `xq first ID`, `xq move ID --before 4` and `xq bump ID` reorder the queue.
 - AC: `xq` shows the order jobs will start in.
 
-**QB-2: Timeouts.** S.
+**QB-2: Timeouts.** S. Done (phase 1).
 *As a user, I want a job that hangs to be stopped.*
 - AC: `--timeout 2h` sends SIGTERM, then SIGKILL after the grace period. The state is
   `timed_out`.
 - AC: a group can set a default timeout.
 
-**QB-3: Retries.** S.
+**QB-3: Retries.** S. Done (phase 1).
 *As a user, I want a flaky network job retried a few times before it counts as failed.*
 - AC: `--retry 3`, `--retry-delay 30s`, `--backoff` (doubling up to a cap).
 - AC: `--retry-on 75,signal` limits which exits retry.
@@ -340,7 +359,7 @@ logs`.*
 
 ### 4.5 QE: logs, events and notifications
 
-**QE-1: Events.** S.
+**QE-1: Events.** S. Done (phase 1).
 *As a user, I want state changes as a stream, for scripts and status bars.*
 - AC: `xq events [--json]` follows every state change.
 - AC: `xq log -f` and `xq wait` take `--progress=json` with the suite's event schema
@@ -354,13 +373,13 @@ logs`.*
 - AC: `--progress-regex '(\d+)%'` reads percent from any tool's output. ffmpeg's `-progress`
   output is understood.
 
-**QE-3: Hooks.** S.
+**QE-3: Hooks.** S. Done (phase 1).
 *As a user, I want to run something when a job ends.*
 - AC: `--on-success CMD`, `--on-failure CMD`, `--on-finish CMD`, and global hooks in xq.toml.
 - AC: hooks get `XQ_ID`, `XQ_NAME`, `XQ_STATE`, `XQ_EXIT` and `XQ_LOG`. A failing hook is logged,
   never retried.
 
-**QE-4: Notifications.** S.
+**QE-4: Notifications.** S. Done (phase 1).
 *As a user, I want to know when a long job is done without watching it.*
 - AC: desktop notifications over D-Bus, ntfy, a webhook, or mail through sendmail.
 - AC: rules decide what notifies: failed jobs in a group, any job longer than 10 minutes, a
@@ -517,13 +536,13 @@ xq jobs and xdis workers on apollo use the same cores, and neither knows about t
 - AC: crash tests: kill -9 the daemon at random points in a busy queue, and check that the next
   start reconciles every job.
 
-**QI-2: Secrets and the ledger.** S.
+**QI-2: Secrets and the ledger.** S. Done (phase 1).
 - AC: the ledger and logs are created 0600 in a 0700 folder.
 - AC: `--env-pass` (QD-9) and an `[env] exclude = ["*TOKEN*", "*SECRET*"]` rule keep matching
   variables out of the ledger.
 - AC: `xq show --env` masks values whose names match.
 
-**QI-3: The socket.** S.
+**QI-3: The socket.** S. Done (phase 1).
 - AC: the daemon checks the peer's uid (`SO_PEERCRED` or `getpeereid`) and refuses other users,
   even if the socket's permissions are wrong.
 
@@ -539,15 +558,15 @@ xq jobs and xdis workers on apollo use the same cores, and neither knows about t
   when no job is running, or says how.
 - AC: the JSON protocol only grows; unknown fields are ignored.
 
-**QI-6: Scale.** S.
+**QI-6: Scale.** S. Done (phase 1).
 - AC: 100,000 jobs in the ledger: `xq` answers in under 100 ms. The scheduler reads only the
-  queued and running jobs through indexes. Today it reads the whole table on every pass.
+  queued and running jobs through indexes. Done in phase 1: about 20 ms in a debug build.
 
 ## 7. Order of work
 
 | Phase | Stories | What it gives |
 |---|---|---|
-| 1. Daily driver | QA-2..5, QB-1..3, QE-1, QE-3, QE-4, QI-2, QI-3, QI-6 | A queue you can live in: names, priorities, timeouts, retries, notifications |
+| 1. Daily driver (done) | QA-2..5, QB-1..3, QE-1, QE-3, QE-4, QI-2, QI-3, QI-6 | A queue you can live in: names, priorities, timeouts, retries, notifications |
 | 2. The machine's resources | QH-6, QC-1, QC-2, QC-3, QC-5, QB-11 | Affinity, limits and requests: jobs that share a machine politely |
 | 3. Services | QD-1, QD-2, QD-5, QD-8, QD-10, QD-9, QD-3, QD-4, QD-7, QD-6, QD-11 | pm2's ground, on the same daemon |
 | 4. Time | QB-4, QB-5, QB-6, QB-7, QB-8, QB-9 | Recurring, windows, conditions, workflows, batches |

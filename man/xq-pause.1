@@ -4,15 +4,15 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH NAME
-xq\-pause \- Stop starting jobs (all, or a group\*(Aqs); with IDs, stop those running jobs (SIGSTOP)
+xq\-pause \- Stop starting jobs (all, or a group\*(Aqs); with JOBS, stop those running jobs (SIGSTOP)
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxq pause\fR [\fB\-g\fR|\fB\-\-group\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIIDS\fR] 
+\fBxq pause\fR [\fB\-g\fR|\fB\-\-group\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIJOBS\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
-Stop starting jobs (all, or a group\*(Aqs); with IDs, stop those running jobs (SIGSTOP)
+Stop starting jobs (all, or a group\*(Aqs); with JOBS, stop those running jobs (SIGSTOP)
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH OPTIONS
@@ -32,7 +32,7 @@ Colour: auto, always or never
 \fB\-h\fR, \fB\-\-help\fR
 Print help
 .TP
-[\fIIDS\fR]
+[\fIJOBS\fR]
 
 .SH "SEE ALSO"
 .BR xq (1)

@@ -219,21 +219,8 @@ mod tests {
                 (b"XQ_PASS_MODE".to_vec(), b"fast".to_vec()),
                 (b"HOME".to_vec(), b"/home/me".to_vec()),
             ],
-            state: crate::ledger::State::Queued,
-            added_ms: 0,
-            start_at_ms: None,
-            started_ms: None,
-            finished_ms: None,
-            exit_code: None,
-            signal: None,
-            after: vec![],
-            after_any: false,
-            retry_interrupted: false,
             on: Some("apollo".into()),
-            host: None,
-            pid: None,
-            pid_start: None,
-            attempts: 0,
+            ..Job::default()
         };
         let script = script(&job);
         let out = Command::new("/bin/sh")

@@ -17,8 +17,15 @@ _xq() {
     _arguments "${_arguments_options[@]}" : \
 '-j+[Jobs at once\: N for the default group, GROUP=N for another]:[GROUP=]N:_default' \
 '--parallel=[Jobs at once\: N for the default group, GROUP=N for another]:[GROUP=]N:_default' \
+'*--state=[Only jobs in these states (queued, running, paused, succeeded, failed, timed_out, killed, blocked, interrupted)]:STATES:_default' \
+'--since=[Finished jobs since\: 2d, 6h, yesterday 18\:00 (default\: a day)]:WHEN:_default' \
+'*--format=[Columns\: id, name, state, pri, group, host, start, time, cmd]:COLUMNS:_default' \
+'-W+[Redraw the table every SECONDS (2), like watch]::SECONDS:_default' \
+'--watch=[Redraw the table every SECONDS (2), like watch]::SECONDS:_default' \
 '--color=[Colour\: auto, always or never]:WHEN:_default' \
 '--json[Print the queue as JSON]' \
+'-a[Every job, however long ago it ended]' \
+'--all[Every job, however long ago it ended]' \
 '-q[Print less\: errors only]' \
 '--quiet[Print less\: errors only]' \
 '-v[Print more]' \
@@ -40,16 +47,34 @@ _xq() {
 _arguments "${_arguments_options[@]}" : \
 '-g+[The job'\''s group; each group has its own number of slots]:GROUP:_default' \
 '--group=[The job'\''s group; each group has its own number of slots]:GROUP:_default' \
-'-l+[A name to show in the queue]:LABEL:_default' \
-'--label=[A name to show in the queue]:LABEL:_default' \
-'(--after-any)*--after=[Start after these jobs have succeeded; blocked if one does not]:IDS:_default' \
-'*--after-any=[Start after these jobs have finished, however they ended]:IDS:_default' \
+'-n+[A name to refer to it by, unique among jobs that have not finished]:NAME:_default' \
+'--name=[A name to refer to it by, unique among jobs that have not finished]:NAME:_default' \
+'-l+[A note to show in the queue]:LABEL:_default' \
+'--label=[A note to show in the queue]:LABEL:_default' \
+'-p+[Higher starts first (default 0); equal ones start in queue order]:N:_default' \
+'--priority=[Higher starts first (default 0); equal ones start in queue order]:N:_default' \
+'(--after-any)*--after=[Start after these jobs have succeeded; blocked if one does not]:JOBS:_default' \
+'*--after-any=[Start after these jobs have finished, however they ended]:JOBS:_default' \
 '--at=[Not before TIME\: 02\:00, tomorrow 9\:00, in 2h, 2026-12-24 18\:00]:TIME:_default' \
 '--on=[Run on a host from hosts.toml, or \`any\` for the least loaded one]:HOST:_default' \
-'*-e+[Set a variable for the job (also passed to a remote host)]:NAME=VALUE:_default' \
-'*--env=[Set a variable for the job (also passed to a remote host)]:NAME=VALUE:_default' \
+'--timeout=[Stop it after this long\: SIGTERM, then SIGKILL 10s later (timed_out)]:DURATION:_default' \
+'--retry=[Try again up to N times when it fails or times out]:N:_default' \
+'--retry-delay=[Wait this long before each retry]:DURATION:_default' \
+'--retry-on=[Retry only these ends\: exit codes, \`signal\`, \`timeout\`]:LIST:_default' \
+'--on-success=[Run this shell line when it succeeds]:CMD:_default' \
+'--on-failure=[Run this shell line when it fails, times out, or is blocked or interrupted]:CMD:_default' \
+'--on-finish=[Run this shell line when it ends, however it ends]:CMD:_default' \
+'*-e+[Set a variable for the job (also passed to a remote host, and kept even if excluded)]:NAME=VALUE:_default' \
+'*--env=[Set a variable for the job (also passed to a remote host, and kept even if excluded)]:NAME=VALUE:_default' \
 '--color=[Colour\: auto, always or never]:WHEN:_default' \
+'(--at)--now[Start at once, past its group'\''s slots and pause]' \
+'--backoff[Double the delay after each failure (from 1s, up to an hour)]' \
 '--retry-interrupted[Queue it again if it was running when the daemon stopped]' \
+'--notify[Send a notification when it ends (\[notify\] in xq.toml says where)]' \
+'-w[Wait for it to end, and exit as it did]' \
+'--wait[Wait for it to end, and exit as it did]' \
+'(-w --wait)-f[Print its output as it runs, and exit as it did]' \
+'(-w --wait)--follow[Print its output as it runs, and exit as it did]' \
 '-s[Run the command as one line of /bin/sh (pipes, redirections)]' \
 '--shell[Run the command as one line of /bin/sh (pipes, redirections)]' \
 '-q[Print less\: errors only]' \
@@ -63,8 +88,17 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (list)
 _arguments "${_arguments_options[@]}" : \
+'*--state=[Only jobs in these states (queued, running, paused, succeeded, failed, timed_out, killed, blocked, interrupted)]:STATES:_default' \
+'--since=[Finished jobs since\: 2d, 6h, yesterday 18\:00 (default\: a day)]:WHEN:_default' \
+'*--format=[Columns\: id, name, state, pri, group, host, start, time, cmd]:COLUMNS:_default' \
+'-W+[Redraw the table every SECONDS (2), like watch]::SECONDS:_default' \
+'--watch=[Redraw the table every SECONDS (2), like watch]::SECONDS:_default' \
+'*-g+[Only these groups]:GROUP:_default' \
+'*--group=[Only these groups]:GROUP:_default' \
 '--color=[Colour\: auto, always or never]:WHEN:_default' \
-'--json[Print it as JSON]' \
+'--json[Print the queue as JSON]' \
+'-a[Every job, however long ago it ended]' \
+'--all[Every job, however long ago it ended]' \
 '-q[Print less\: errors only]' \
 '--quiet[Print less\: errors only]' \
 '-v[Print more]' \
@@ -73,20 +107,37 @@ _arguments "${_arguments_options[@]}" : \
 '--help[Print help]' \
 && ret=0
 ;;
-(log)
+(show)
 _arguments "${_arguments_options[@]}" : \
-'-n+[Only the last N lines]:N:_default' \
-'--lines=[Only the last N lines]:N:_default' \
 '--color=[Colour\: auto, always or never]:WHEN:_default' \
-'-f[Keep printing what it writes until it ends]' \
-'--follow[Keep printing what it writes until it ends]' \
+'--env[Its saved environment (values of secret-looking names masked)]' \
+'(--env)--env-diff[Only what differs from this shell'\''s environment]' \
+'--reveal[Do not mask values]' \
+'--json[Print it as JSON]' \
 '-q[Print less\: errors only]' \
 '--quiet[Print less\: errors only]' \
 '-v[Print more]' \
 '--verbose[Print more]' \
 '-h[Print help]' \
 '--help[Print help]' \
-':id:_default' \
+':job:_default' \
+&& ret=0
+;;
+(log)
+_arguments "${_arguments_options[@]}" : \
+'-n+[Only the last N lines]:N:_default' \
+'--lines=[Only the last N lines]:N:_default' \
+'--progress=[\`json\`\: the suite'\''s events on stderr (docs/events.md)]:WHEN:_default' \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'-f[Keep printing what it writes until it ends; exit as it did]' \
+'--follow[Keep printing what it writes until it ends; exit as it did]' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':job:_default' \
 && ret=0
 ;;
 (pause)
@@ -100,7 +151,7 @@ _arguments "${_arguments_options[@]}" : \
 '--verbose[Print more]' \
 '-h[Print help]' \
 '--help[Print help]' \
-'*::ids:_default' \
+'*::jobs:_default' \
 && ret=0
 ;;
 (resume)
@@ -114,7 +165,7 @@ _arguments "${_arguments_options[@]}" : \
 '--verbose[Print more]' \
 '-h[Print help]' \
 '--help[Print help]' \
-'*::ids:_default' \
+'*::jobs:_default' \
 && ret=0
 ;;
 (kill)
@@ -127,7 +178,7 @@ _arguments "${_arguments_options[@]}" : \
 '--verbose[Print more]' \
 '-h[Print help]' \
 '--help[Print help]' \
-'*::ids:_default' \
+'*::jobs:_default' \
 && ret=0
 ;;
 (restart)
@@ -139,7 +190,7 @@ _arguments "${_arguments_options[@]}" : \
 '--verbose[Print more]' \
 '-h[Print help]' \
 '--help[Print help]' \
-'*::ids:_default' \
+'*::jobs:_default' \
 && ret=0
 ;;
 (remove)
@@ -151,7 +202,7 @@ _arguments "${_arguments_options[@]}" : \
 '--verbose[Print more]' \
 '-h[Print help]' \
 '--help[Print help]' \
-'*::ids:_default' \
+'*::jobs:_default' \
 && ret=0
 ;;
 (clean)
@@ -168,6 +219,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (wait)
 _arguments "${_arguments_options[@]}" : \
+'--progress=[\`json\`\: the suite'\''s events on stderr (docs/events.md)]:WHEN:_default' \
 '--color=[Colour\: auto, always or never]:WHEN:_default' \
 '-q[Print less\: errors only]' \
 '--quiet[Print less\: errors only]' \
@@ -175,7 +227,70 @@ _arguments "${_arguments_options[@]}" : \
 '--verbose[Print more]' \
 '-h[Print help]' \
 '--help[Print help]' \
-'*::ids:_default' \
+'*::jobs:_default' \
+&& ret=0
+;;
+(first)
+_arguments "${_arguments_options[@]}" : \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':job:_default' \
+&& ret=0
+;;
+(move)
+_arguments "${_arguments_options[@]}" : \
+'--before=[Just before this job]:JOB:_default' \
+'--after=[Just after this job]:JOB:_default' \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':job:_default' \
+&& ret=0
+;;
+(bump)
+_arguments "${_arguments_options[@]}" : \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':job:_default' \
+&& ret=0
+;;
+(priority)
+_arguments "${_arguments_options[@]}" : \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':job:_default' \
+':value:_default' \
+&& ret=0
+;;
+(events)
+_arguments "${_arguments_options[@]}" : \
+'--color=[Colour\: auto, always or never]:WHEN:_default' \
+'--json[A JSON object a line]' \
+'-q[Print less\: errors only]' \
+'--quiet[Print less\: errors only]' \
+'-v[Print more]' \
+'--verbose[Print more]' \
+'-h[Print help]' \
+'--help[Print help]' \
 && ret=0
 ;;
 (daemon)
@@ -258,14 +373,20 @@ _xq_commands() {
     local commands; commands=(
 'add:Queue a command' \
 'list:Show the queue (what \`xq\` alone does)' \
+'show:Everything about one job' \
 'log:Print a job'\''s output' \
-'pause:Stop starting jobs (all, or a group'\''s); with IDs, stop those running jobs (SIGSTOP)' \
-'resume:Start jobs again; with IDs, continue those paused jobs (SIGCONT)' \
+'pause:Stop starting jobs (all, or a group'\''s); with JOBS, stop those running jobs (SIGSTOP)' \
+'resume:Start jobs again; with JOBS, continue those paused jobs (SIGCONT)' \
 'kill:Stop running jobs (SIGTERM, then SIGKILL after 10s); a queued job is taken out' \
 'restart:Queue finished jobs again, as they were added' \
 'remove:Remove finished or queued jobs, and their output' \
 'clean:Remove succeeded jobs (with --all, every finished one)' \
-'wait:Wait for jobs to finish (all queued and running ones, without IDs); exit as they did' \
+'wait:Wait for jobs to finish (all queued and running ones, without JOBS); exit as they did' \
+'first:Start a queued job next\: ahead of the rest of the queue' \
+'move:Move a queued job just before or after another' \
+'bump:Move a queued job one place up' \
+'priority:Set a job'\''s priority\: N, or +N / -N to change it' \
+'events:Print every change in the queue as it happens' \
 'daemon:Run the daemon in the foreground (clients start it when it is not running)' \
 'shutdown:Stop the daemon' \
 'service:Install or remove the systemd user units (socket activation)' \
@@ -277,6 +398,11 @@ _xq__subcmd__add_commands() {
     local commands; commands=()
     _describe -t commands 'xq add commands' commands "$@"
 }
+(( $+functions[_xq__subcmd__bump_commands] )) ||
+_xq__subcmd__bump_commands() {
+    local commands; commands=()
+    _describe -t commands 'xq bump commands' commands "$@"
+}
 (( $+functions[_xq__subcmd__clean_commands] )) ||
 _xq__subcmd__clean_commands() {
     local commands; commands=()
@@ -286,6 +412,16 @@ _xq__subcmd__clean_commands() {
 _xq__subcmd__daemon_commands() {
     local commands; commands=()
     _describe -t commands 'xq daemon commands' commands "$@"
+}
+(( $+functions[_xq__subcmd__events_commands] )) ||
+_xq__subcmd__events_commands() {
+    local commands; commands=()
+    _describe -t commands 'xq events commands' commands "$@"
+}
+(( $+functions[_xq__subcmd__first_commands] )) ||
+_xq__subcmd__first_commands() {
+    local commands; commands=()
+    _describe -t commands 'xq first commands' commands "$@"
 }
 (( $+functions[_xq__subcmd__kill_commands] )) ||
 _xq__subcmd__kill_commands() {
@@ -302,10 +438,20 @@ _xq__subcmd__log_commands() {
     local commands; commands=()
     _describe -t commands 'xq log commands' commands "$@"
 }
+(( $+functions[_xq__subcmd__move_commands] )) ||
+_xq__subcmd__move_commands() {
+    local commands; commands=()
+    _describe -t commands 'xq move commands' commands "$@"
+}
 (( $+functions[_xq__subcmd__pause_commands] )) ||
 _xq__subcmd__pause_commands() {
     local commands; commands=()
     _describe -t commands 'xq pause commands' commands "$@"
+}
+(( $+functions[_xq__subcmd__priority_commands] )) ||
+_xq__subcmd__priority_commands() {
+    local commands; commands=()
+    _describe -t commands 'xq priority commands' commands "$@"
 }
 (( $+functions[_xq__subcmd__remove_commands] )) ||
 _xq__subcmd__remove_commands() {
@@ -339,6 +485,11 @@ _xq__subcmd__service__subcmd__install_commands() {
 _xq__subcmd__service__subcmd__uninstall_commands() {
     local commands; commands=()
     _describe -t commands 'xq service uninstall commands' commands "$@"
+}
+(( $+functions[_xq__subcmd__show_commands] )) ||
+_xq__subcmd__show_commands() {
+    local commands; commands=()
+    _describe -t commands 'xq show commands' commands "$@"
 }
 (( $+functions[_xq__subcmd__shutdown_commands] )) ||
 _xq__subcmd__shutdown_commands() {

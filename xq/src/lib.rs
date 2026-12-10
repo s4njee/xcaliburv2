@@ -1,32 +1,40 @@
 //! xq: a job queue (plan.md E6.1). `xq CMD` queues a command; a per-user daemon runs the
 //! queue in the background, keeps each job's output, and survives the terminal that added it.
-//! README.md explains the design.
+//! README.md explains the design; xq/plan.md what comes next.
 
+pub mod config;
 pub mod daemon;
 pub mod ledger;
 pub mod logs;
+pub mod notify;
 pub mod paths;
 pub mod proto;
 pub mod remote;
 mod service;
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{IsTerminal, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use clap::{Args, CommandFactory, Parser, Subcommand};
+use clap::{ArgGroup, Args, CommandFactory, Parser, Subcommand};
+use x_term::event::{Events, Value};
 use x_term::exit;
 use x_term::{ColorChoice, Role, Theme};
 
-use ledger::{Job, NewJob, State};
+use ledger::{Attempt, Hooks, Job, NewJob, Retry, State, Why};
 use paths::Paths;
 use proto::{Request, Response};
 
 /// `xq --version`: `xq <semver> (<commit>)`.
 pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("XQ_GIT"), ")");
+
+/// How far back the default view shows finished jobs.
+const RECENT: Duration = Duration::from_secs(24 * 3600);
 
 #[derive(Parser, Debug)]
 #[command(
@@ -39,15 +47,15 @@ pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("XQ_GIT"
     override_usage = "xq [ADD OPTIONS] [--] COMMAND [ARGS]...   queue a command (xq add)\n       xq [OPTIONS] [SUBCOMMAND]",
     after_help = "Anything that is not a subcommand is queued: xq CMD is xq add CMD. To queue a program \
                   named like a subcommand, write xq -- log ... or xq add log ...\n\n\
-                  Examples:\n  xq ffmpeg -i a.mkv a.mp4             queue a command\n  xq                                   show the queue\n  xq log 3 -f                          follow job 3's output\n  xq --after 3 ./publish.sh            run once job 3 has succeeded\n  xq -g encode x265 ...                queue in the group encode\n  xq -j 4                              run four at once"
+                  A job is named by its id, its name (-n), last, a range (3-7) or a group (@encode).\n\n\
+                  Examples:\n  xq ffmpeg -i a.mkv a.mp4             queue a command\n  xq                                   show the queue\n  xq log 3 -f                          follow job 3's output\n  xq -w make test                      queue, wait, and exit as it did\n  xq -n enc -p 5 x265 ...              a named job that goes ahead of others\n  xq --after enc ./publish.sh          run once enc has succeeded\n  xq --retry 3 --timeout 1h rsync ...  stop it after an hour; try up to four times\n  xq -j 4                              run four at once"
 )]
 pub struct Cli {
     /// Jobs at once: N for the default group, GROUP=N for another
     #[arg(short = 'j', long = "parallel", value_name = "[GROUP=]N")]
     parallel: Option<String>,
-    /// Print the queue as JSON
-    #[arg(long)]
-    json: bool,
+    #[command(flatten)]
+    view: ViewArgs,
     /// Print less: errors only
     #[arg(short, long, global = true)]
     quiet: bool,
@@ -61,44 +69,95 @@ pub struct Cli {
     command: Option<Cmd>,
 }
 
+/// How the queue is shown (QA-5).
+#[derive(Args, Debug, Clone, Default)]
+struct ViewArgs {
+    /// Print the queue as JSON
+    #[arg(long)]
+    json: bool,
+    /// Every job, however long ago it ended
+    #[arg(short = 'a', long)]
+    all: bool,
+    /// Only jobs in these states (queued, running, paused, succeeded, failed, timed_out, killed,
+    /// blocked, interrupted)
+    #[arg(long, value_name = "STATES", value_delimiter = ',')]
+    state: Vec<String>,
+    /// Finished jobs since: 2d, 6h, yesterday 18:00 (default: a day)
+    #[arg(long, value_name = "WHEN")]
+    since: Option<String>,
+    /// Columns: id, name, state, pri, group, host, start, time, cmd
+    #[arg(long, value_name = "COLUMNS", value_delimiter = ',')]
+    format: Vec<String>,
+    /// Redraw the table every SECONDS (2), like watch
+    #[arg(
+        short = 'W',
+        long,
+        value_name = "SECONDS",
+        num_args = 0..=1,
+        default_missing_value = "2"
+    )]
+    watch: Option<f64>,
+}
+
 #[derive(Subcommand, Debug)]
 enum Cmd {
     /// Queue a command
-    Add(AddArgs),
+    Add(Box<AddArgs>),
     /// Show the queue (what `xq` alone does)
     List {
+        #[command(flatten)]
+        view: ViewArgs,
+        /// Only these groups
+        #[arg(short, long, value_name = "GROUP", value_delimiter = ',')]
+        group: Vec<String>,
+    },
+    /// Everything about one job
+    Show {
+        job: String,
+        /// Its saved environment (values of secret-looking names masked)
+        #[arg(long)]
+        env: bool,
+        /// Only what differs from this shell's environment
+        #[arg(long, conflicts_with = "env")]
+        env_diff: bool,
+        /// Do not mask values
+        #[arg(long)]
+        reveal: bool,
         /// Print it as JSON
         #[arg(long)]
         json: bool,
     },
     /// Print a job's output
     Log {
-        id: i64,
-        /// Keep printing what it writes until it ends
+        job: String,
+        /// Keep printing what it writes until it ends; exit as it did
         #[arg(short, long)]
         follow: bool,
         /// Only the last N lines
         #[arg(short = 'n', long, value_name = "N")]
         lines: Option<usize>,
+        /// `json`: the suite's events on stderr (docs/events.md)
+        #[arg(long, value_name = "WHEN")]
+        progress: Option<String>,
     },
-    /// Stop starting jobs (all, or a group's); with IDs, stop those running jobs (SIGSTOP)
+    /// Stop starting jobs (all, or a group's); with JOBS, stop those running jobs (SIGSTOP)
     Pause {
-        ids: Vec<i64>,
+        jobs: Vec<String>,
         /// Only this group
-        #[arg(short, long, conflicts_with = "ids")]
+        #[arg(short, long, conflicts_with = "jobs")]
         group: Option<String>,
     },
-    /// Start jobs again; with IDs, continue those paused jobs (SIGCONT)
+    /// Start jobs again; with JOBS, continue those paused jobs (SIGCONT)
     Resume {
-        ids: Vec<i64>,
+        jobs: Vec<String>,
         /// Only this group
-        #[arg(short, long, conflicts_with = "ids")]
+        #[arg(short, long, conflicts_with = "jobs")]
         group: Option<String>,
     },
     /// Stop running jobs (SIGTERM, then SIGKILL after 10s); a queued job is taken out
     Kill {
         #[arg(required_unless_present = "all")]
-        ids: Vec<i64>,
+        jobs: Vec<String>,
         /// Every running job
         #[arg(long)]
         all: bool,
@@ -106,12 +165,12 @@ enum Cmd {
     /// Queue finished jobs again, as they were added
     Restart {
         #[arg(required = true)]
-        ids: Vec<i64>,
+        jobs: Vec<String>,
     },
     /// Remove finished or queued jobs, and their output
     Remove {
         #[arg(required = true)]
-        ids: Vec<i64>,
+        jobs: Vec<String>,
     },
     /// Remove succeeded jobs (with --all, every finished one)
     Clean {
@@ -119,8 +178,40 @@ enum Cmd {
         #[arg(long)]
         all: bool,
     },
-    /// Wait for jobs to finish (all queued and running ones, without IDs); exit as they did
-    Wait { ids: Vec<i64> },
+    /// Wait for jobs to finish (all queued and running ones, without JOBS); exit as they did
+    Wait {
+        jobs: Vec<String>,
+        /// `json`: the suite's events on stderr (docs/events.md)
+        #[arg(long, value_name = "WHEN")]
+        progress: Option<String>,
+    },
+    /// Start a queued job next: ahead of the rest of the queue
+    First { job: String },
+    /// Move a queued job just before or after another
+    #[command(group(ArgGroup::new("place").required(true).args(["before", "after"])))]
+    Move {
+        job: String,
+        /// Just before this job
+        #[arg(long, value_name = "JOB")]
+        before: Option<String>,
+        /// Just after this job
+        #[arg(long, value_name = "JOB")]
+        after: Option<String>,
+    },
+    /// Move a queued job one place up
+    Bump { job: String },
+    /// Set a job's priority: N, or +N / -N to change it
+    Priority {
+        job: String,
+        #[arg(allow_hyphen_values = true, value_name = "N")]
+        value: String,
+    },
+    /// Print every change in the queue as it happens
+    Events {
+        /// A JSON object a line
+        #[arg(long)]
+        json: bool,
+    },
     /// Run the daemon in the foreground (clients start it when it is not running)
     Daemon,
     /// Stop the daemon
@@ -153,30 +244,78 @@ struct AddArgs {
     /// The job's group; each group has its own number of slots
     #[arg(short, long, default_value = "default")]
     group: String,
-    /// A name to show in the queue
+    /// A name to refer to it by, unique among jobs that have not finished
+    #[arg(short, long)]
+    name: Option<String>,
+    /// A note to show in the queue
     #[arg(short, long)]
     label: Option<String>,
+    /// Higher starts first (default 0); equal ones start in queue order
+    #[arg(
+        short,
+        long,
+        value_name = "N",
+        allow_negative_numbers = true,
+        default_value_t = 0
+    )]
+    priority: i64,
     /// Start after these jobs have succeeded; blocked if one does not
     #[arg(
         long,
-        value_name = "IDS",
+        value_name = "JOBS",
         value_delimiter = ',',
         conflicts_with = "after_any"
     )]
-    after: Vec<i64>,
+    after: Vec<String>,
     /// Start after these jobs have finished, however they ended
-    #[arg(long, value_name = "IDS", value_delimiter = ',')]
-    after_any: Vec<i64>,
+    #[arg(long, value_name = "JOBS", value_delimiter = ',')]
+    after_any: Vec<String>,
     /// Not before TIME: 02:00, tomorrow 9:00, in 2h, 2026-12-24 18:00
     #[arg(long, value_name = "TIME")]
     at: Option<String>,
+    /// Start at once, past its group's slots and pause
+    #[arg(long, conflicts_with = "at")]
+    now: bool,
     /// Run on a host from hosts.toml, or `any` for the least loaded one
     #[arg(long, value_name = "HOST")]
     on: Option<String>,
+    /// Stop it after this long: SIGTERM, then SIGKILL 10s later (timed_out)
+    #[arg(long, value_name = "DURATION")]
+    timeout: Option<String>,
+    /// Try again up to N times when it fails or times out
+    #[arg(long, value_name = "N", default_value_t = 0)]
+    retry: u32,
+    /// Wait this long before each retry
+    #[arg(long, value_name = "DURATION", requires = "retry")]
+    retry_delay: Option<String>,
+    /// Double the delay after each failure (from 1s, up to an hour)
+    #[arg(long, requires = "retry")]
+    backoff: bool,
+    /// Retry only these ends: exit codes, `signal`, `timeout`
+    #[arg(long, value_name = "LIST", requires = "retry")]
+    retry_on: Option<String>,
     /// Queue it again if it was running when the daemon stopped
     #[arg(long)]
     retry_interrupted: bool,
-    /// Set a variable for the job (also passed to a remote host)
+    /// Run this shell line when it succeeds
+    #[arg(long, value_name = "CMD")]
+    on_success: Option<String>,
+    /// Run this shell line when it fails, times out, or is blocked or interrupted
+    #[arg(long, value_name = "CMD")]
+    on_failure: Option<String>,
+    /// Run this shell line when it ends, however it ends
+    #[arg(long, value_name = "CMD")]
+    on_finish: Option<String>,
+    /// Send a notification when it ends ([notify] in xq.toml says where)
+    #[arg(long)]
+    notify: bool,
+    /// Wait for it to end, and exit as it did
+    #[arg(short, long)]
+    wait: bool,
+    /// Print its output as it runs, and exit as it did
+    #[arg(short, long, conflicts_with = "wait")]
+    follow: bool,
+    /// Set a variable for the job (also passed to a remote host, and kept even if excluded)
     #[arg(short = 'e', long = "env", value_name = "NAME=VALUE")]
     env: Vec<String>,
     /// Run the command as one line of /bin/sh (pipes, redirections)
@@ -198,8 +337,8 @@ pub fn command() -> clap::Command {
 
 /// `xq CMD …` means `xq add CMD …`: puts `add` in front of a command line whose first word is
 /// not a subcommand. Options before the command go to `add` (and the global ones still work
-/// there); `--` always starts a command; xq's own options (`-j`, `--json`, `--help`,
-/// `--version`) leave the line as it is.
+/// there); `--` always starts a command; xq's own options (`-j`, `--json`, `--all`, `--help`, …)
+/// leave the line as it is.
 pub fn queue_shorthand(mut args: Vec<OsString>) -> Vec<OsString> {
     let cli = Cli::command();
     let mut subcommands: Vec<String> = vec!["help".into()];
@@ -219,11 +358,24 @@ pub fn queue_shorthand(mut args: Vec<OsString>) -> Vec<OsString> {
         takes_value.extend(arg.get_long().map(|l| format!("--{l}")));
         takes_value.extend(arg.get_short().map(|c| format!("-{c}")));
     }
+    // The top level's own options: long ones (also as --name=value), and short ones (also with
+    // their value attached, -j4).
+    let mut own_long: Vec<String> = vec!["--help".into(), "--version".into()];
+    let mut own_short: Vec<char> = vec!['h', 'V'];
+    for arg in cli
+        .get_arguments()
+        .filter(|a| !a.is_global_set() && !a.is_positional())
+    {
+        own_long.extend(arg.get_long().map(|l| format!("--{l}")));
+        own_short.extend(arg.get_short());
+    }
     let own = |a: &str| {
-        matches!(a, "--json" | "-h" | "--help" | "-V" | "--version")
-            || a == "--parallel"
-            || a.starts_with("--parallel=")
-            || a.starts_with("-j")
+        if a.starts_with("--") {
+            let name = a.split('=').next().unwrap_or(a);
+            own_long.iter().any(|l| l == name)
+        } else {
+            a.chars().nth(1).is_some_and(|c| own_short.contains(&c))
+        }
     };
     let mut i = 1;
     while i < args.len() {
@@ -307,15 +459,41 @@ fn run(cli: Cli) -> i32 {
             exit::USAGE,
         )),
         (None, Some(spec)) => parallel(&paths, &out, &spec),
-        (None, None) => list(&paths, &out, cli.json),
-        (Some(Cmd::List { json }), None) => list(&paths, &out, json || cli.json),
+        (None, None) => list(&paths, &out, &cli.view, &[]),
+        (Some(Cmd::List { view, group }), None) => {
+            let mut view = view;
+            view.json |= cli.view.json;
+            list(&paths, &out, &view, &group)
+        }
         (Some(Cmd::Daemon), None) => daemon::run(paths)
             .map(|()| exit::OK)
             .map_err(|e| (e, exit::SOFTWARE)),
         (Some(Cmd::Service { action }), None) => service::run(&paths, action, &out),
-        (Some(Cmd::Add(args)), None) => add(&paths, &out, args),
-        (Some(Cmd::Log { id, follow, lines }), None) => log(&paths, id, follow, lines),
-        (Some(Cmd::Wait { ids }), None) => wait(&paths, &out, &ids),
+        (Some(Cmd::Add(args)), None) => add(&paths, &out, *args),
+        (
+            Some(Cmd::Show {
+                job,
+                env,
+                env_diff,
+                reveal,
+                json,
+            }),
+            None,
+        ) => show(&paths, &out, &job, env, env_diff, reveal, json),
+        (
+            Some(Cmd::Log {
+                job,
+                follow,
+                lines,
+                progress,
+            }),
+            None,
+        ) => json_progress(progress.as_deref())
+            .and_then(|json| log(&paths, &job, follow, lines, json)),
+        (Some(Cmd::Wait { jobs, progress }), None) => {
+            json_progress(progress.as_deref()).and_then(|json| wait(&paths, &out, &jobs, json))
+        }
+        (Some(Cmd::Events { json }), None) => events(&paths, &out, json),
         (Some(cmd), None) => control(&paths, &out, cmd),
     };
     match result {
@@ -340,6 +518,24 @@ fn error(message: &str, code: i32) -> i32 {
 }
 
 type Outcome = Result<i32, (String, i32)>;
+
+/// `--progress=WHEN`: whether to write the suite's events (only `json` does).
+fn json_progress(value: Option<&str>) -> Result<bool, (String, i32)> {
+    match value {
+        None | Some("auto" | "always" | "never") => Ok(false),
+        Some("json") => Ok(true),
+        Some(other) => Err((
+            format!("--progress {other}: give json, auto, always or never"),
+            exit::USAGE,
+        )),
+    }
+}
+
+fn duration_ms(flag: &str, text: &str) -> Result<i64, (String, i32)> {
+    x_time::parse_duration(text)
+        .map(|d| d.as_millis() as i64)
+        .map_err(|e| (format!("{flag} {text}: {e}"), exit::USAGE))
+}
 
 // ------------------------------------------------------------------------------------------- client
 
@@ -376,12 +572,8 @@ fn start_daemon(paths: &Paths) -> Result<(), (String, i32)> {
             exit::UNAVAILABLE,
         )
     };
-    std::fs::create_dir_all(&paths.state).map_err(fail)?;
-    let log = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(paths.daemon_log())
-        .map_err(fail)?;
+    logs::private_dir(&paths.state).map_err(fail)?;
+    let log = logs::private_append(&paths.daemon_log()).map_err(fail)?;
     let exe = std::env::current_exe().map_err(fail)?;
     let mut cmd = std::process::Command::new(exe);
     // In the multicall binary (docs/portable.md) the tool is named by this variable.
@@ -413,6 +605,56 @@ fn ask(paths: &Paths, request: &Request) -> Result<Response, (String, i32)> {
 
 fn unexpected(r: Response) -> (String, i32) {
     (format!("the daemon answered {r:?}"), exit::PROTOCOL)
+}
+
+/// Job references to ids (the daemon knows the names).
+fn resolve(paths: &Paths, refs: &[String]) -> Result<Vec<i64>, (String, i32)> {
+    match ask(
+        paths,
+        &Request::Resolve {
+            refs: refs.to_vec(),
+        },
+    )? {
+        Response::Ids { ids } => Ok(ids),
+        r => Err(unexpected(r)),
+    }
+}
+
+fn jobs_by_ids(paths: &Paths, ids: &[i64]) -> Result<Vec<Job>, (String, i32)> {
+    match ask(paths, &Request::Jobs { ids: ids.to_vec() })? {
+        Response::Jobs { jobs } => Ok(jobs),
+        r => Err(unexpected(r)),
+    }
+}
+
+struct Detail {
+    job: Job,
+    log: PathBuf,
+    attempts: Vec<Attempt>,
+    deps: Vec<(i64, Option<State>)>,
+}
+
+fn get(paths: &Paths, reference: &str, env: bool) -> Result<Detail, (String, i32)> {
+    match ask(
+        paths,
+        &Request::Get {
+            reference: reference.into(),
+            env,
+        },
+    )? {
+        Response::Job {
+            job,
+            log,
+            attempts,
+            deps,
+        } => Ok(Detail {
+            job: *job,
+            log,
+            attempts,
+            deps,
+        }),
+        r => Err(unexpected(r)),
+    }
 }
 
 fn add(paths: &Paths, out: &Out, args: AddArgs) -> Outcome {
@@ -450,41 +692,94 @@ fn add(paths: &Paths, out: &Out, args: AddArgs) -> Outcome {
         Some(text) => Some(at(text)?),
     };
     let after_any = !args.after_any.is_empty();
+    let after_refs = if after_any {
+        &args.after_any
+    } else {
+        &args.after
+    };
+    let after = if after_refs.is_empty() {
+        Vec::new()
+    } else {
+        resolve(paths, after_refs).map_err(|(m, _)| (format!("--after: {m}"), exit::USAGE))?
+    };
+    let timeout_ms = match &args.timeout {
+        Some(text) => Some(duration_ms("--timeout", text)?),
+        None => None,
+    };
+    let retry = Retry {
+        retries: args.retry,
+        delay_ms: match &args.retry_delay {
+            Some(text) => duration_ms("--retry-delay", text)?,
+            None => 0,
+        },
+        backoff: args.backoff,
+        on: args.retry_on.clone(),
+    };
+    if let Some(on) = &retry.on {
+        for word in on.split(',').map(str::trim) {
+            if !matches!(word, "signal" | "timeout") && word.parse::<i32>().is_err() {
+                return Err((
+                    format!("--retry-on {word}: give exit codes, signal or timeout"),
+                    exit::USAGE,
+                ));
+            }
+        }
+    }
+    if let Some(name) = &args.name {
+        ledger::valid_name(name).map_err(|e| (e, exit::USAGE))?;
+    }
     let job = NewJob {
         group: args.group,
+        name: args.name,
         label: args.label,
         shell: args.shell,
         argv,
         cwd: cwd.into_os_string().into_vec(),
         env,
         start_at_ms,
-        after: if after_any {
-            args.after_any
-        } else {
-            args.after
-        },
+        after,
         after_any,
         retry_interrupted: args.retry_interrupted,
         on: args.on,
+        priority: args.priority,
+        immediate: args.now,
+        timeout_ms,
+        retry,
+        hooks: Hooks {
+            on_success: args.on_success,
+            on_failure: args.on_failure,
+            on_finish: args.on_finish,
+        },
+        notify: args.notify,
     };
-    match ask(paths, &Request::Add { job })? {
-        Response::Added { id } => {
-            // Only the id on a pipe, for `id=$(xq add …)`.
-            if std::io::stdout().is_terminal() && !out.quiet {
-                let when = start_at_ms
-                    .map(|ms| format!(", not before {}", time_text(ms)))
-                    .unwrap_or_default();
-                println!(
-                    "job {} queued{when}",
-                    out.theme.bold(Role::Strong, &id.to_string())
-                );
-            } else if !out.quiet {
-                println!("{id}");
-            }
-            Ok(exit::OK)
+    let Response::Added { id } = ask(paths, &Request::Add { job: Box::new(job) })? else {
+        return Err(("the daemon did not say the job's id".into(), exit::PROTOCOL));
+    };
+    if args.wait || args.follow {
+        // stdout is the job's (with -f) or nothing: the id goes to stderr.
+        if !out.quiet {
+            eprintln!("xq: job {id} queued");
         }
-        r => Err(unexpected(r)),
+        let id = id.to_string();
+        return if args.follow {
+            log(paths, &id, true, None, false)
+        } else {
+            wait(paths, out, &[id], false)
+        };
     }
+    // Only the id on a pipe, for `id=$(xq add …)`.
+    if std::io::stdout().is_terminal() && !out.quiet {
+        let when = start_at_ms
+            .map(|ms| format!(", not before {}", time_text(ms)))
+            .unwrap_or_default();
+        println!(
+            "job {} queued{when}",
+            out.theme.bold(Role::Strong, &id.to_string())
+        );
+    } else if !out.quiet {
+        println!("{id}");
+    }
+    Ok(exit::OK)
 }
 
 /// `--at`: a time today or later, or a delay; repeats are xt's (`xt --every`).
@@ -498,6 +793,30 @@ fn at(text: &str) -> Result<i64, (String, i32)> {
             exit::USAGE,
         )),
         Err(e) => Err((format!("--at {text}: {e}"), exit::USAGE)),
+    }
+}
+
+/// `--since`: a duration back from now (2d), or a time.
+fn since(text: &str) -> Result<i64, (String, i32)> {
+    if let Ok(d) = x_time::parse_duration(text) {
+        return Ok(daemon::now_ms() - d.as_millis() as i64);
+    }
+    let now = x_time::now();
+    match x_time::parse(text, &now) {
+        Ok(x_time::When::At(time)) => {
+            let ms = time.timestamp().as_millisecond();
+            // `18:00` later today means yesterday's.
+            Ok(if ms > daemon::now_ms() {
+                ms - 86_400_000
+            } else {
+                ms
+            })
+        }
+        Ok(x_time::When::After(d)) => Ok(daemon::now_ms() - d.as_millis() as i64),
+        _ => Err((
+            format!("--since {text}: give a duration (2d) or a time"),
+            exit::USAGE,
+        )),
     }
 }
 
@@ -528,12 +847,35 @@ fn done(out: &Out, response: Response) -> Outcome {
 
 fn control(paths: &Paths, out: &Out, cmd: Cmd) -> Outcome {
     let request = match cmd {
-        Cmd::Pause { ids, group } => Request::Pause { ids, group },
-        Cmd::Resume { ids, group } => Request::Resume { ids, group },
-        Cmd::Kill { ids, all } => Request::Kill { ids, all },
-        Cmd::Restart { ids } => Request::Restart { ids },
-        Cmd::Remove { ids } => Request::Remove { ids },
+        Cmd::Pause { jobs, group } => Request::Pause { refs: jobs, group },
+        Cmd::Resume { jobs, group } => Request::Resume { refs: jobs, group },
+        Cmd::Kill { jobs, all } => Request::Kill { refs: jobs, all },
+        Cmd::Restart { jobs } => Request::Restart { refs: jobs },
+        Cmd::Remove { jobs } => Request::Remove { refs: jobs },
         Cmd::Clean { all } => Request::Clean { all },
+        Cmd::First { job } => Request::First { reference: job },
+        Cmd::Move { job, before, after } => Request::Move {
+            reference: job,
+            before,
+            after,
+        },
+        Cmd::Bump { job } => Request::Move {
+            reference: job,
+            before: None,
+            after: None,
+        },
+        Cmd::Priority { job, value } => {
+            let relative = value.starts_with(['+', '-']);
+            let n: i64 = value
+                .trim_start_matches('+')
+                .parse()
+                .map_err(|_| (format!("priority {value}: give N, +N or -N"), exit::USAGE))?;
+            Request::Priority {
+                reference: job,
+                value: n,
+                relative,
+            }
+        }
         Cmd::Shutdown { force } => {
             if UnixStream::connect(&paths.socket).is_err() {
                 out.say("the daemon is not running");
@@ -556,65 +898,159 @@ fn time_text(ms: i64) -> String {
     }
 }
 
+/// A duration someone set (`--timeout`, `--retry-delay`): `1h`, `30s`, `300ms`.
+fn setting(ms: i64) -> String {
+    if ms < 1000 {
+        format!("{}ms", ms.max(0))
+    } else {
+        x_time::format_short(Duration::from_millis(ms as u64))
+    }
+}
+
+fn elapsed(ms: i64) -> String {
+    x_term::fmt::elapsed(Duration::from_millis(ms.max(0) as u64))
+}
+
 fn state_role(state: State) -> Role {
     match state {
         State::Running => Role::Accent,
         State::Succeeded => Role::Done,
-        State::Failed | State::Blocked => Role::Error,
+        State::Failed | State::Blocked | State::TimedOut => Role::Error,
         State::Killed | State::Interrupted | State::Paused => Role::Warning,
         State::Queued => Role::Muted,
     }
 }
 
 /// What the STATE column says: the state, with why a queued job waits or how one ended.
-fn state_text(job: &Job, jobs: &[Job], now: i64) -> String {
+fn state_text(job: &Job) -> String {
     match job.state {
-        State::Queued => {
-            let by_id = jobs.iter().map(|j| (j.id, j)).collect();
-            match daemon::waits_for(job, &by_id, now) {
-                daemon::Wait::After(id) => format!("queued (after {id})"),
-                daemon::Wait::Time(ms) => format!("queued (at {})", time_text(ms)),
-                _ => "queued".into(),
+        State::Queued => match &job.why {
+            Some(Why::After { id }) => format!("queued (after {id})"),
+            Some(Why::At { ms }) => format!("queued (at {})", time_text(*ms)),
+            Some(Why::Retry { failure, of, ms }) => {
+                format!("queued (retry {failure}/{of} at {})", time_text(*ms))
             }
-        }
+            Some(Why::GroupPaused) => "queued (paused)".into(),
+            Some(Why::HostsFull) => "queued (hosts full)".into(),
+            _ => "queued".into(),
+        },
         State::Failed => match (job.exit_code, job.signal) {
             (Some(code), _) => format!("failed ({code})"),
             (None, Some(sig)) => format!("failed (signal {sig})"),
             _ => "failed".into(),
         },
+        State::TimedOut => "timed out".into(),
         state => state.name().into(),
     }
 }
 
-fn list(paths: &Paths, out: &Out, json: bool) -> Outcome {
+/// Why a queued job waits, in a sentence (`xq show`).
+fn why_text(why: &Why) -> String {
+    match why {
+        Why::After { id } => format!("for job {id} to finish"),
+        Why::At { ms } => format!("until {}", time_text(*ms)),
+        Why::Retry { failure, of, ms } => {
+            format!("to retry ({failure} of {of}) at {}", time_text(*ms))
+        }
+        Why::GroupPaused => "for its group to be resumed (xq resume)".into(),
+        Why::GroupFull { running, slots } => {
+            format!("for a slot: its group runs {running} of {slots} (xq -j)")
+        }
+        Why::Behind { ahead } => format!("behind {ahead} other job(s) in its group"),
+        Why::HostsFull => "for room on a host".into(),
+    }
+}
+
+const COLUMNS: [&str; 9] = [
+    "id", "name", "state", "pri", "group", "host", "start", "time", "cmd",
+];
+
+fn list(paths: &Paths, out: &Out, view: &ViewArgs, groups: &[String]) -> Outcome {
+    for state in &view.state {
+        if State::parse(state).is_none() {
+            return Err((format!("--state {state}: not a state"), exit::USAGE));
+        }
+    }
+    for column in &view.format {
+        if !COLUMNS.contains(&column.as_str()) {
+            return Err((
+                format!("--format {column}: give some of {}", COLUMNS.join(",")),
+                exit::USAGE,
+            ));
+        }
+    }
+    let since_ms = match &view.since {
+        Some(text) => Some(since(text)?),
+        None if view.all => None,
+        None => Some(daemon::now_ms() - RECENT.as_millis() as i64),
+    };
+    let request = Request::List {
+        since_ms,
+        all: view.all,
+    };
+    let Some(every) = view.watch else {
+        let text = queue_text(paths, out, view, groups, &request)?;
+        print!("{text}");
+        return Ok(exit::OK);
+    };
+    if !(0.1..=86_400.0).contains(&every) {
+        return Err(("--watch: give seconds from 0.1".into(), exit::USAGE));
+    }
+    loop {
+        let text = queue_text(paths, out, view, groups, &request)?;
+        let stamp = out.theme.paint(
+            Role::Muted,
+            &format!("every {every}s: xq   {}\n", time_text(daemon::now_ms())),
+        );
+        print!("\x1b[H\x1b[2J{stamp}{text}");
+        let _ = std::io::stdout().flush();
+        std::thread::sleep(Duration::from_secs_f64(every));
+    }
+}
+
+fn queue_text(
+    paths: &Paths,
+    out: &Out,
+    view: &ViewArgs,
+    group_filter: &[String],
+    request: &Request,
+) -> Result<String, (String, i32)> {
     let Response::Queue {
-        jobs,
+        mut jobs,
         groups,
         hosts,
+        folded,
         ..
-    } = ask(paths, &Request::List)?
+    } = ask(paths, request)?
     else {
         return Err(("the daemon sent no queue".into(), exit::PROTOCOL));
     };
-    if json {
+    jobs.retain(|j| {
+        (view.state.is_empty() || view.state.iter().any(|s| s == j.state.name()))
+            && (group_filter.is_empty() || group_filter.contains(&j.group))
+    });
+    // Ended and running jobs as they came, then the queue in the order it will start.
+    jobs.sort_by_key(|j| {
+        if j.state == State::Queued {
+            (1, j.start_key())
+        } else {
+            (0, (j.id, 0))
+        }
+    });
+    if view.json {
         let jobs: Vec<serde_json::Value> = jobs.iter().map(job_json).collect();
-        let value = serde_json::json!({ "jobs": jobs, "groups": groups, "hosts": hosts });
-        println!("{value}");
-        return Ok(exit::OK);
+        let value = serde_json::json!({
+            "jobs": jobs, "groups": groups, "hosts": hosts, "folded": folded,
+        });
+        return Ok(format!("{value}\n"));
     }
     let theme = &out.theme;
-    let paused: Vec<&str> = groups
-        .iter()
-        .filter(|g| g.paused)
-        .map(|g| g.name.as_str())
-        .collect();
+    let mut text = String::new();
+    let paused = groups.iter().any(|g| g.paused);
     if !out.quiet
-        && (groups.len() > 1
-            || groups.iter().any(|g| g.slots != 1)
-            || !paused.is_empty()
-            || out.verbose)
+        && (groups.len() > 1 || groups.iter().any(|g| g.slots != 1) || paused || out.verbose)
     {
-        let text: Vec<String> = groups
+        let list: Vec<String> = groups
             .iter()
             .map(|g| {
                 format!(
@@ -625,77 +1061,108 @@ fn list(paths: &Paths, out: &Out, json: bool) -> Outcome {
                 )
             })
             .collect();
-        println!(
-            "{}",
-            theme.paint(Role::Muted, &format!("groups: {}", text.join(", ")))
-        );
+        text += &theme.paint(Role::Muted, &format!("groups: {}", list.join(", ")));
+        text.push('\n');
     }
     if out.verbose && !hosts.is_empty() {
-        let text: Vec<String> = hosts
+        let list: Vec<String> = hosts
             .iter()
             .map(|h| format!("{} {}/{}", h.name, h.running, h.slots))
             .collect();
-        println!(
-            "{}",
-            theme.paint(Role::Muted, &format!("hosts: {}", text.join(", ")))
-        );
+        text += &theme.paint(Role::Muted, &format!("hosts: {}", list.join(", ")));
+        text.push('\n');
+    }
+    let folded_total: u64 = folded.values().sum();
+    if folded_total > 0 && !out.quiet {
+        text += &theme.paint(Role::Muted, &folded_line(&folded, folded_total));
+        text.push('\n');
     }
     if jobs.is_empty() {
-        out.say(&theme.paint(Role::Muted, "the queue is empty: xq add -- COMMAND"));
-        return Ok(exit::OK);
-    }
-    let now = daemon::now_ms();
-    let show_group = groups.len() > 1;
-    let show_host = jobs.iter().any(|j| j.host.is_some() || j.on.is_some());
-    let mut rows: Vec<Vec<(Role, String)>> = Vec::new();
-    for job in &jobs {
-        let mut row = vec![
-            (Role::Strong, job.id.to_string()),
-            (state_role(job.state), state_text(job, &jobs, now)),
-        ];
-        if show_group {
-            row.push((Role::Muted, job.group.clone()));
+        if !out.quiet {
+            let empty = if view.state.is_empty() && group_filter.is_empty() {
+                "the queue is empty: xq COMMAND queues one"
+            } else {
+                "no jobs match"
+            };
+            text += &theme.paint(Role::Muted, empty);
+            text.push('\n');
         }
-        if show_host {
-            row.push((
+        return Ok(text);
+    }
+    let columns: Vec<&str> = if view.format.is_empty() {
+        let mut c = vec!["id"];
+        if jobs.iter().any(|j| j.name.is_some()) {
+            c.push("name");
+        }
+        c.push("state");
+        if jobs.iter().any(|j| j.priority != 0) {
+            c.push("pri");
+        }
+        if groups.len() > 1 {
+            c.push("group");
+        }
+        if jobs.iter().any(|j| j.host.is_some() || j.on.is_some()) {
+            c.push("host");
+        }
+        c.extend(["start", "time", "cmd"]);
+        c
+    } else {
+        view.format.iter().map(String::as_str).collect()
+    };
+    let now = daemon::now_ms();
+    let cell = |job: &Job, column: &str| -> (Role, String) {
+        match column {
+            "id" => (Role::Strong, job.id.to_string()),
+            "name" => (Role::Strong, job.name.clone().unwrap_or_else(|| "-".into())),
+            "state" => (state_role(job.state), state_text(job)),
+            "pri" => (Role::Muted, job.priority.to_string()),
+            "group" => (Role::Muted, job.group.clone()),
+            "host" => (
                 Role::Muted,
                 job.host
                     .clone()
                     .or_else(|| job.on.clone())
                     .unwrap_or_else(|| "-".into()),
-            ));
+            ),
+            "start" => (
+                Role::Time,
+                job.started_ms.map_or_else(|| "-".into(), time_text),
+            ),
+            "time" => (
+                Role::Time,
+                job.started_ms.map_or_else(
+                    || "-".into(),
+                    |s| elapsed(job.finished_ms.unwrap_or(now) - s),
+                ),
+            ),
+            _ => (
+                Role::Strong,
+                match &job.label {
+                    Some(label) => format!("{label}: {}", job.command_line()),
+                    None => job.command_line(),
+                },
+            ),
         }
-        row.push((
-            Role::Time,
-            job.started_ms.map_or_else(|| "-".into(), time_text),
-        ));
-        let duration = job
-            .started_ms
-            .map(|s| Duration::from_millis((job.finished_ms.unwrap_or(now) - s).max(0) as u64));
-        row.push((
-            Role::Time,
-            duration.map_or_else(|| "-".into(), x_term::fmt::elapsed),
-        ));
-        let command = match &job.label {
-            Some(label) => format!("{label}: {}", job.command_line()),
-            None => job.command_line(),
-        };
-        row.push((Role::Strong, command));
-        rows.push(row);
-    }
-    let mut header = vec!["ID", "STATE"];
-    if show_group {
-        header.push("GROUP");
-    }
-    if show_host {
-        header.push("HOST");
-    }
-    header.extend(["START", "TIME", "COMMAND"]);
-    let columns = header.len();
+    };
+    let rows: Vec<Vec<(Role, String)>> = jobs
+        .iter()
+        .map(|job| columns.iter().map(|c| cell(job, c)).collect())
+        .collect();
+    let header: Vec<String> = columns
+        .iter()
+        .map(|c| {
+            if *c == "cmd" {
+                "COMMAND".into()
+            } else {
+                c.to_uppercase()
+            }
+        })
+        .collect();
+    let n = columns.len();
     let mut widths: Vec<usize> = header.iter().map(|h| h.len()).collect();
     for row in &rows {
-        for (i, (_, text)) in row.iter().enumerate().take(columns - 1) {
-            widths[i] = widths[i].max(x_term::text::width(text));
+        for (i, (_, t)) in row.iter().enumerate() {
+            widths[i] = widths[i].max(x_term::text::width(t));
         }
     }
     let total = if std::io::stdout().is_terminal() {
@@ -703,50 +1170,58 @@ fn list(paths: &Paths, out: &Out, json: bool) -> Outcome {
     } else {
         usize::MAX
     };
-    let used: usize = widths[..columns - 1].iter().map(|w| w + 2).sum();
+    let used: usize = widths[..n - 1].iter().map(|w| w + 2).sum();
     let room = total.saturating_sub(used).max(20);
-    let mut text = String::new();
     let head: Vec<String> = header
         .iter()
         .enumerate()
         .map(|(i, h)| {
-            if i + 1 < columns {
+            if i + 1 < n {
                 x_term::text::pad(h, widths[i])
             } else {
-                h.to_string()
+                h.clone()
             }
         })
         .collect();
-    text.push_str(&theme.paint(Role::Muted, head.join("  ").trim_end()));
+    text += &theme.paint(Role::Muted, head.join("  ").trim_end());
     text.push('\n');
     for row in rows {
         let cells: Vec<String> = row
             .into_iter()
             .enumerate()
             .map(|(i, (role, cell))| {
-                let painted_role = if i + 1 == columns { Role::Strong } else { role };
-                let cell = if i + 1 == columns {
-                    x_term::text::truncate(&cell, room, theme.ellipsis())
+                if i + 1 == n {
+                    // The last column takes what room is left; commands are not painted.
+                    let cell = x_term::text::truncate(&cell, room, theme.ellipsis());
+                    if columns[i] == "cmd" {
+                        cell
+                    } else {
+                        theme.paint(role, &cell)
+                    }
                 } else {
-                    cell
-                };
-                let painted = if i + 1 == columns {
-                    cell.clone()
-                } else {
-                    theme.paint(painted_role, &cell)
-                };
-                if i + 1 < columns {
-                    x_term::text::pad(&painted, widths[i])
-                } else {
-                    painted
+                    x_term::text::pad(&theme.paint(role, &cell), widths[i])
                 }
             })
             .collect();
-        text.push_str(cells.join("  ").trim_end());
+        text += cells.join("  ").trim_end();
         text.push('\n');
     }
-    print!("{text}");
-    Ok(exit::OK)
+    Ok(text)
+}
+
+/// The line that stands for the finished jobs the default view leaves out.
+fn folded_line(folded: &BTreeMap<String, u64>, total: u64) -> String {
+    let mut parts: Vec<(u64, String)> = folded
+        .iter()
+        .map(|(state, n)| (*n, format!("{n} {}", state.replace('_', " "))))
+        .collect();
+    parts.sort_by_key(|p| std::cmp::Reverse(p.0));
+    let parts: Vec<String> = parts.into_iter().map(|(_, p)| p).collect();
+    format!(
+        "{total} job{} ended over a day ago: {} (xq --all)",
+        if total == 1 { "" } else { "s" },
+        parts.join(", ")
+    )
 }
 
 /// A job for `--json`: words and folders as text (bytes that are not UTF-8 become U+FFFD).
@@ -754,6 +1229,7 @@ fn job_json(job: &Job) -> serde_json::Value {
     let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
     serde_json::json!({
         "id": job.id,
+        "name": job.name,
         "state": job.state,
         "group": job.group,
         "label": job.label,
@@ -761,6 +1237,9 @@ fn job_json(job: &Job) -> serde_json::Value {
         "argv": job.argv.iter().map(|a| text(a)).collect::<Vec<_>>(),
         "shell": job.shell,
         "cwd": text(&job.cwd),
+        "priority": job.priority,
+        "position": job.position,
+        "now": job.immediate,
         "added_ms": job.added_ms,
         "start_at_ms": job.start_at_ms,
         "started_ms": job.started_ms,
@@ -773,18 +1252,268 @@ fn job_json(job: &Job) -> serde_json::Value {
         "on": job.on,
         "host": job.host,
         "attempts": job.attempts,
+        "timeout_ms": job.timeout_ms,
+        "retry": job.retry,
+        "failures": job.failures,
+        "hooks": job.hooks,
+        "notify": job.notify,
+        "why": job.why,
     })
 }
 
-fn get(paths: &Paths, id: i64) -> Result<(Job, std::path::PathBuf), (String, i32)> {
-    match ask(paths, &Request::Get { id })? {
-        Response::Job { job, log } => Ok((*job, log)),
-        r => Err(unexpected(r)),
+// -------------------------------------------------------------------------------------------- show
+
+/// The saved environment as `show` prints it: masked where the name looks secret, unless
+/// `reveal`. `-e` markers are left out.
+fn shown_env(job: &Job, reveal: bool) -> Vec<(String, String)> {
+    let config = config::load_or_default();
+    let mut env: Vec<(String, String)> = job
+        .env
+        .iter()
+        .filter(|(k, _)| !k.starts_with(remote::PASS.as_bytes()))
+        .map(|(k, v)| {
+            let k = String::from_utf8_lossy(k).into_owned();
+            let v = if !reveal && config::sensitive(&k, &config) {
+                "****".to_string()
+            } else {
+                String::from_utf8_lossy(v).into_owned()
+            };
+            (k, v)
+        })
+        .collect();
+    env.sort();
+    env
+}
+
+fn show(
+    paths: &Paths,
+    out: &Out,
+    reference: &str,
+    env: bool,
+    env_diff: bool,
+    reveal: bool,
+    json: bool,
+) -> Outcome {
+    let detail = get(paths, reference, env || env_diff || json)?;
+    let job = &detail.job;
+    let saved = shown_env(job, reveal);
+    let log_size = std::fs::metadata(&detail.log).map(|m| m.len()).unwrap_or(0)
+        + std::fs::metadata(logs::older(&detail.log))
+            .map(|m| m.len())
+            .unwrap_or(0);
+    if json {
+        let mut value = job_json(job);
+        value["log"] = detail.log.display().to_string().into();
+        value["log_bytes"] = log_size.into();
+        value["attempt_ends"] = serde_json::to_value(&detail.attempts).unwrap_or_default();
+        value["deps"] = detail
+            .deps
+            .iter()
+            .map(|(id, s)| serde_json::json!({ "id": id, "state": s }))
+            .collect();
+        value["env"] = saved
+            .iter()
+            .map(|(k, v)| (k.clone(), serde_json::Value::from(v.clone())))
+            .collect::<serde_json::Map<_, _>>()
+            .into();
+        println!("{value}");
+        return Ok(exit::OK);
+    }
+    if env_diff {
+        let mine: BTreeMap<String, String> = std::env::vars_os()
+            .filter(|(k, _)| k != "XCALIBUR_TOOL")
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+        let config = config::load_or_default();
+        let theirs: BTreeMap<&str, &str> = saved
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        for (k, v) in &theirs {
+            let differs = match mine.get(*k) {
+                None => true,
+                Some(m) if *v == "****" && !reveal => {
+                    // Masked: compare the real values.
+                    job.env
+                        .iter()
+                        .any(|(jk, jv)| jk == k.as_bytes() && jv != m.as_bytes())
+                }
+                Some(m) => m != v,
+            };
+            if differs {
+                println!("{}", out.theme.paint(Role::Done, &format!("+{k}={v}")));
+            }
+        }
+        for k in mine.keys() {
+            if !theirs.contains_key(k.as_str()) && !config::matches_any(&config.env.exclude, k) {
+                println!("{}", out.theme.paint(Role::Error, &format!("-{k}")));
+            }
+        }
+        return Ok(exit::OK);
+    }
+    if env {
+        for (k, v) in &saved {
+            println!("{k}={v}");
+        }
+        return Ok(exit::OK);
+    }
+    let theme = &out.theme;
+    let key = |k: &str| theme.paint(Role::Muted, &format!("{k:<12}"));
+    let mut lines = vec![format!(
+        "job {}  {}",
+        theme.bold(Role::Strong, &job.title()),
+        theme.paint(state_role(job.state), &state_text(job))
+    )];
+    lines.push(format!("{}{}", key("command"), job.command_line()));
+    if let Some(label) = &job.label {
+        lines.push(format!("{}{label}", key("label")));
+    }
+    lines.push(format!(
+        "{}{}",
+        key("folder"),
+        String::from_utf8_lossy(&job.cwd)
+    ));
+    let mut place = format!("{}  priority {}", job.group, job.priority);
+    if job.immediate {
+        place.push_str("  (--now)");
+    }
+    lines.push(format!("{}{place}", key("group")));
+    if let Some(on) = job.host.as_ref().or(job.on.as_ref()) {
+        lines.push(format!("{}{on}", key("host")));
+    }
+    if let Some(why) = &job.why {
+        lines.push(format!("{}{}", key("waiting"), why_text(why)));
+    }
+    if !detail.deps.is_empty() {
+        let deps: Vec<String> = detail
+            .deps
+            .iter()
+            .map(|(id, s)| format!("{id} ({})", s.map_or("removed", State::name)))
+            .collect();
+        let how = if job.after_any { "after any" } else { "after" };
+        lines.push(format!("{}{}", key(how), deps.join(", ")));
+    }
+    let mut times = vec![format!("added {}", time_text(job.added_ms))];
+    if let Some(at) = job.start_at_ms.filter(|_| job.started_ms.is_none()) {
+        times.push(format!("not before {}", time_text(at)));
+    }
+    if let Some(s) = job.started_ms {
+        times.push(format!("started {}", time_text(s)));
+    }
+    if let Some(f) = job.finished_ms {
+        times.push(format!("ended {}", time_text(f)));
+    }
+    if let Some(s) = job.started_ms {
+        times.push(format!(
+            "ran {}",
+            elapsed(job.finished_ms.unwrap_or_else(daemon::now_ms) - s)
+        ));
+    }
+    lines.push(format!("{}{}", key("times"), times.join(", ")));
+    if let Some(t) = job.timeout_ms {
+        lines.push(format!("{}{}", key("timeout"), setting(t)));
+    }
+    if job.retry.retries > 0 {
+        let mut r = format!("{} of {} used", job.failures, job.retry.retries);
+        if job.retry.delay_ms > 0 || job.retry.backoff {
+            r += &format!(", delay {}", setting(job.retry.delay_ms));
+        }
+        if job.retry.backoff {
+            r += ", doubling";
+        }
+        if let Some(on) = &job.retry.on {
+            r += &format!(", on {on}");
+        }
+        lines.push(format!("{}{r}", key("retries")));
+    }
+    for (name, hook) in [
+        ("on-success", &job.hooks.on_success),
+        ("on-failure", &job.hooks.on_failure),
+        ("on-finish", &job.hooks.on_finish),
+    ] {
+        if let Some(line) = hook {
+            lines.push(format!("{}{line}", key(name)));
+        }
+    }
+    if job.notify {
+        lines.push(format!("{}yes", key("notify")));
+    }
+    for a in &detail.attempts {
+        let how = match (a.state, a.exit_code, a.signal) {
+            (State::Failed, Some(c), _) => format!("failed ({c})"),
+            (State::Failed, None, Some(s)) => format!("failed (signal {s})"),
+            (state, _, _) => state.name().replace('_', " "),
+        };
+        let host = a
+            .host
+            .as_ref()
+            .map(|h| format!(" on {h}"))
+            .unwrap_or_default();
+        lines.push(format!(
+            "{}{} {how}, {} at {}{host}",
+            key(if a.n == 1 { "attempts" } else { "" }),
+            a.n,
+            elapsed(a.finished_ms - a.started_ms),
+            time_text(a.started_ms)
+        ));
+    }
+    lines.push(format!(
+        "{}{} ({})",
+        key("log"),
+        detail.log.display(),
+        x_term::fmt::size(log_size)
+    ));
+    for line in lines {
+        println!("{line}");
+    }
+    Ok(exit::OK)
+}
+
+// --------------------------------------------------------------------------------------- following
+
+/// The exit status a waiting client takes from its job: the job's own when one job failed,
+/// 124 for a timeout (as timeout(1)), 128+N for a signal.
+fn job_exit(job: &Job) -> i32 {
+    match (job.state, job.exit_code, job.signal) {
+        (State::Succeeded, _, _) => exit::OK,
+        (State::Failed, Some(code), _) if code != 0 => code,
+        (State::Failed, None, Some(sig)) => 128 + sig,
+        (State::TimedOut, _, _) => 124,
+        _ => exit::PARTIAL,
     }
 }
 
-fn log(paths: &Paths, id: i64, follow: bool, lines: Option<usize>) -> Outcome {
-    let (mut job, path) = get(paths, id)?;
+fn events_out(json: bool) -> Option<Events> {
+    json.then(|| Events::stderr("xq", env!("CARGO_PKG_VERSION")))
+}
+
+fn item_fields(job: &Job) -> Vec<(&'static str, Value)> {
+    vec![
+        ("id", job.id.into()),
+        ("name", job.name.clone().into()),
+        ("state", job.state.name().into()),
+        ("exit_code", job.exit_code.into()),
+        ("signal", job.signal.into()),
+    ]
+}
+
+fn log(paths: &Paths, reference: &str, follow: bool, lines: Option<usize>, json: bool) -> Outcome {
+    let Detail {
+        mut job, log: path, ..
+    } = get(paths, reference, false)?;
+    let id = job.id.to_string();
+    let mut events = events_out(json && follow);
+    if let Some(e) = &mut events {
+        let _ = e.start(&[
+            ("id", job.id.into()),
+            ("log", path.display().to_string().into()),
+        ]);
+    }
     let mut stdout = std::io::stdout().lock();
     let mut follower = follow.then(|| logs::Follow::from_end(&path));
     let kept = logs::read(&path).map_err(|e| (format!("{}: {e}", path.display()), exit::IO_ERR))?;
@@ -806,30 +1535,47 @@ fn log(paths: &Paths, id: i64, follow: bool, lines: Option<usize>) -> Outcome {
             return Ok(exit::OK);
         };
         let mut last_check = Instant::now();
+        let mut seen_state = job.state;
         loop {
             let more = follower.more().map_err(|e| (e.to_string(), exit::IO_ERR))?;
             write(&mut stdout, &more)?;
             if job.state.finished() {
                 // One more read: what it wrote just before it ended.
                 write(&mut stdout, &follower.more().unwrap_or_default())?;
-                return Ok(exit::OK);
+                return Ok(job_exit(&job));
             }
             std::thread::sleep(Duration::from_millis(100));
             if last_check.elapsed() > Duration::from_millis(400) {
-                job = get(paths, id)?.0;
+                job = get(paths, &id, false)?.job;
                 last_check = Instant::now();
+                if job.state != seen_state {
+                    seen_state = job.state;
+                    if let Some(e) = &mut events {
+                        let _ = e.progress(&item_fields(&job));
+                    }
+                }
             }
         }
     })();
-    match result {
+    let code = match result {
         Err((message, code)) if message.is_empty() => Ok(code),
         other => other,
+    };
+    if let (Some(e), Ok(c)) = (&mut events, &code) {
+        let _ = e.done(*c, &item_fields(&job));
     }
+    code
 }
 
-fn wait(paths: &Paths, out: &Out, ids: &[i64]) -> Outcome {
-    let watched: Vec<i64> = if ids.is_empty() {
-        match ask(paths, &Request::List)? {
+fn wait(paths: &Paths, out: &Out, refs: &[String], json: bool) -> Outcome {
+    let watched: Vec<i64> = if refs.is_empty() {
+        match ask(
+            paths,
+            &Request::List {
+                since_ms: Some(daemon::now_ms()),
+                all: false,
+            },
+        )? {
             Response::Queue { jobs, .. } => jobs
                 .iter()
                 .filter(|j| !j.state.finished())
@@ -838,39 +1584,94 @@ fn wait(paths: &Paths, out: &Out, ids: &[i64]) -> Outcome {
             r => return Err(unexpected(r)),
         }
     } else {
-        ids.to_vec()
+        resolve(paths, refs)?
     };
+    let mut events = events_out(json);
+    if let Some(e) = &mut events {
+        let _ = e.start(&[("jobs", watched.len().into())]);
+    }
+    let mut reported: Vec<i64> = Vec::new();
     loop {
-        let jobs: Vec<Job> = match ask(paths, &Request::List)? {
-            Response::Queue { jobs, .. } => jobs,
-            r => return Err(unexpected(r)),
-        };
-        let mut ended = Vec::new();
-        for id in &watched {
-            match jobs.iter().find(|j| j.id == *id) {
-                None => return Err((format!("no job {id}"), exit::NO_INPUT)),
-                Some(j) if j.state.finished() => ended.push(j.clone()),
-                Some(_) => {}
+        let jobs = jobs_by_ids(paths, &watched)?;
+        if let Some(id) = watched.iter().find(|id| !jobs.iter().any(|j| j.id == **id)) {
+            return Err((format!("no job {id}"), exit::NO_INPUT));
+        }
+        let ended: Vec<&Job> = jobs.iter().filter(|j| j.state.finished()).collect();
+        for j in &ended {
+            if !reported.contains(&j.id) {
+                reported.push(j.id);
+                if let Some(e) = &mut events {
+                    let _ = e.item(&item_fields(j));
+                }
+                if out.verbose {
+                    out.say(&format!("job {}: {}", j.title(), state_text(j)));
+                }
             }
         }
         if ended.len() == watched.len() {
-            if out.verbose {
-                for j in &ended {
-                    out.say(&format!("job {}: {}", j.id, state_text(j, &jobs, 0)));
-                }
-            }
-            return Ok(match ended.as_slice() {
-                [one] if one.state == State::Succeeded => exit::OK,
-                [one] if one.state == State::Failed => {
-                    one.exit_code.filter(|c| *c != 0).unwrap_or(exit::PARTIAL)
-                }
-                [_] => exit::PARTIAL,
+            let code = match ended.as_slice() {
+                [one] => job_exit(one),
                 all if all.iter().all(|j| j.state == State::Succeeded) => exit::OK,
                 _ => exit::PARTIAL,
-            });
+            };
+            if let Some(e) = &mut events {
+                let _ = e.done(code, &[("jobs", watched.len().into())]);
+            }
+            return Ok(code);
         }
         std::thread::sleep(Duration::from_millis(200));
     }
+}
+
+/// `xq events`: a line per change until interrupted.
+fn events(paths: &Paths, out: &Out, json: bool) -> Outcome {
+    use std::io::BufRead;
+    let mut stream = connect(paths)?;
+    let io = |e: std::io::Error| (format!("talking to the daemon: {e}"), exit::UNAVAILABLE);
+    proto::send(&mut stream, &Request::Events).map_err(io)?;
+    let mut reader = std::io::BufReader::new(stream);
+    let mut first = String::new();
+    reader.read_line(&mut first).map_err(io)?;
+    match serde_json::from_str::<Response>(&first) {
+        Ok(Response::Done { .. }) => {}
+        Ok(Response::Error { message, code }) => return Err((message, code)),
+        _ => return Err(("the daemon did not start the stream".into(), exit::PROTOCOL)),
+    }
+    let mut stdout = std::io::stdout();
+    for line in reader.lines() {
+        let line = line.map_err(io)?;
+        let text = if json {
+            line
+        } else {
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
+                continue;
+            };
+            let id = match v["name"].as_str() {
+                Some(name) => format!("{} ({name})", v["id"]),
+                None => v["id"].to_string(),
+            };
+            let state = v["state"].as_str().unwrap_or("?");
+            let mut extra = String::new();
+            if let Some(code) = v["exit_code"].as_i64().filter(|_| state == "failed") {
+                extra = format!(" ({code})");
+            }
+            format!(
+                "{}  {:<9} job {id} {}{extra}  {}",
+                out.theme.paint(Role::Time, &time_text(daemon::now_ms())),
+                v["event"].as_str().unwrap_or("?"),
+                out.theme
+                    .paint(state_role(State::parse(state).unwrap_or_default()), state),
+                v["command"].as_str().unwrap_or("")
+            )
+        };
+        if writeln!(stdout, "{text}")
+            .and_then(|()| stdout.flush())
+            .is_err()
+        {
+            return Ok(exit::OK);
+        }
+    }
+    Err(("the daemon went away".into(), exit::UNAVAILABLE))
 }
 
 #[cfg(test)]
@@ -910,6 +1711,14 @@ mod shorthand_tests {
         );
         assert_eq!(line("-- log 3"), ["xq", "add", "--", "log", "3"]);
         assert_eq!(line("rm -rf build"), ["xq", "add", "rm", "-rf", "build"]);
+        assert_eq!(
+            line("-w -n enc -p -2 make"),
+            ["xq", "add", "-w", "-n", "enc", "-p", "-2", "make"]
+        );
+        assert_eq!(
+            line("--timeout 1h --retry 3 rsync"),
+            ["xq", "add", "--timeout", "1h", "--retry", "3", "rsync"]
+        );
     }
 
     #[test]
@@ -922,9 +1731,16 @@ mod shorthand_tests {
             "-j 4",
             "-j4",
             "--json",
+            "--all",
+            "-a",
+            "--state failed",
+            "--since=2d",
+            "-W",
+            "-W1",
             "--version",
             "help",
             "-v",
+            "show enc",
         ] {
             let expected: Vec<String> = std::iter::once("xq")
                 .chain(words.split_whitespace())

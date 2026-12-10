@@ -855,8 +855,13 @@ to grow it into a full process manager: resources, scheduling, pm2-style service
 - Left (XQ-7): inputs and outputs with `xs-engine`, and xdis's worker protocol in place of a plain
   ssh command; finding a remote job again after a daemon crash. Not tried on a real second host
   yet (apollo is busy with xdis), so milestone X3 is not met.
-- Left: macOS recovery (the pid check and `PR_SET_PDEATHSIG` are Linux only); `--progress=json`
-  events for `log -f` and `wait`.
+- Left: macOS recovery (the pid check and `PR_SET_PDEATHSIG` are Linux only).
+- Done, xq/plan.md phase 1 (the daily driver): names and references (`last`, `3-7`, `@group`),
+  `xq show`, `-w`/`-f`/`--now`, a folded default view with filters and `-W`, priorities and
+  `first`/`move`/`bump`, `--timeout`, retries with backoff and `--retry-on`, `xq events` and
+  `--progress=json` on `wait` and `log -f`, hooks, notifications, a private ledger with
+  `[env] exclude`, the socket's uid check, and indexes (`xq` in about 20 ms with 100,000 jobs).
+  Tests: 19 unit, 21 end to end.
 
 #### E6.2 — xsend and xrecv, file transfer between your machines · second · M
 

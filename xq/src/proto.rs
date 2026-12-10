@@ -1,43 +1,63 @@
 //! What the client and the daemon say to each other: one JSON request line, one JSON response line,
-//! over the daemon's Unix socket.
+//! over the daemon's Unix socket. `events` is the exception: the daemon keeps writing a line per
+//! change until the client goes away.
+//!
+//! Jobs are named by references (QA-2), which the daemon resolves: an id (`12`), a name
+//! (`encode-a`), `last`, a range (`3-7`) or a group (`@encode`).
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::ledger::{Group, Job, NewJob};
+use crate::ledger::{Attempt, Group, Job, NewJob, State};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
     Ping,
     Add {
-        job: NewJob,
+        job: Box<NewJob>,
     },
-    List,
+    /// The live jobs and those that ended since `since_ms`, with the rest counted by state; with
+    /// `all`, every job.
+    List {
+        since_ms: Option<i64>,
+        all: bool,
+    },
+    /// One job, in detail; with `env`, its saved environment.
     Get {
-        id: i64,
+        reference: String,
+        env: bool,
     },
-    /// No ids: stop starting jobs in `group`, or in every group. Ids: SIGSTOP those jobs.
-    Pause {
+    /// Jobs by id, for `xq wait`.
+    Jobs {
         ids: Vec<i64>,
+    },
+    /// References to ids.
+    Resolve {
+        refs: Vec<String>,
+    },
+    /// No refs: stop starting jobs in `group`, or in every group. Refs: SIGSTOP those jobs.
+    Pause {
+        refs: Vec<String>,
         group: Option<String>,
     },
     Resume {
-        ids: Vec<i64>,
+        refs: Vec<String>,
         group: Option<String>,
     },
     Kill {
-        ids: Vec<i64>,
+        refs: Vec<String>,
         all: bool,
     },
     Restart {
-        ids: Vec<i64>,
+        refs: Vec<String>,
     },
     Remove {
-        ids: Vec<i64>,
+        refs: Vec<String>,
     },
     /// Removes succeeded jobs, or with `all` every finished one.
     Clean {
@@ -47,6 +67,24 @@ pub enum Request {
         group: String,
         slots: u32,
     },
+    /// Next to start: the highest priority in the queue, ahead of the rest of it.
+    First {
+        reference: String,
+    },
+    /// Just before or after another queued job (taking its priority).
+    Move {
+        reference: String,
+        before: Option<String>,
+        after: Option<String>,
+    },
+    /// Sets the priority, or with `relative` adds to it.
+    Priority {
+        reference: String,
+        value: i64,
+        relative: bool,
+    },
+    /// Every change from now on, a line each ([`job_event`]).
+    Events,
     Shutdown {
         force: bool,
     },
@@ -67,10 +105,22 @@ pub enum Response {
         groups: Vec<Group>,
         hosts: Vec<HostLoad>,
         logs: PathBuf,
+        /// Jobs left out (ended before `since_ms`), by state.
+        #[serde(default)]
+        folded: BTreeMap<String, u64>,
     },
     Job {
         job: Box<Job>,
         log: PathBuf,
+        attempts: Vec<Attempt>,
+        /// Its dependencies and where they are (`None`: removed).
+        deps: Vec<(i64, Option<State>)>,
+    },
+    Jobs {
+        jobs: Vec<Job>,
+    },
+    Ids {
+        ids: Vec<i64>,
     },
     /// Done; what happened, in a line each.
     Done {
@@ -88,6 +138,29 @@ pub struct HostLoad {
     pub name: String,
     pub running: u32,
     pub slots: u32,
+}
+
+/// A job's change, as `xq events --json` prints it and webhooks receive it.
+pub fn job_event(job: &Job, event: &str) -> serde_json::Value {
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    serde_json::json!({
+        "event": event,
+        "ts": x_term::event::timestamp(ms),
+        "id": job.id,
+        "name": job.name,
+        "state": job.state,
+        "group": job.group,
+        "command": job.command_line(),
+        "cwd": String::from_utf8_lossy(&job.cwd),
+        "attempt": job.attempts,
+        "exit_code": job.exit_code,
+        "signal": job.signal,
+        "started_ms": job.started_ms,
+        "finished_ms": job.finished_ms,
+        "host": job.host,
+    })
 }
 
 pub fn send(stream: &mut UnixStream, message: &impl Serialize) -> std::io::Result<()> {

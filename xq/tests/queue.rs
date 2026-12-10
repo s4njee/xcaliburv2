@@ -1,8 +1,10 @@
 //! xq end to end: each test has its own folder, ledger and daemon (started by the first client, as
 //! in daily use), and stops it at the end.
 
+use std::io::BufRead;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -107,6 +109,26 @@ impl Queue {
 
     fn until_state(&self, id: i64, state: &str) {
         self.until(&format!("job {id} {state}"), || self.state(id) == state);
+    }
+
+    /// Writes `~/.config/xcalibur/xq.toml`.
+    fn config(&self, text: &str) {
+        let dir = self.path("config/xcalibur");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("xq.toml"), text).unwrap();
+    }
+
+    fn db(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(self.path("state/xq.db")).unwrap()
+    }
+
+    /// Waits until the file `name` (in the test's folder) holds `text`; returns what it holds.
+    fn until_file(&self, name: &str, text: &str) -> String {
+        let path = self.path(name);
+        self.until(&format!("{text:?} in {name}"), || {
+            std::fs::read_to_string(&path).is_ok_and(|t| t.contains(text))
+        });
+        std::fs::read_to_string(&path).unwrap()
     }
 
     fn log(&self, id: i64) -> String {
@@ -316,7 +338,7 @@ fn pause_resume_kill_restart_and_remove() {
     assert_eq!(q.job(job)["attempts"], 2);
     let log = q.log(job);
     assert!(
-        log.contains("[xq: started again]") && log.ends_with("start\ndone\n"),
+        log.contains("[xq: started again (attempt 2)]") && log.ends_with("start\ndone\n"),
         "{log}"
     );
 
@@ -589,4 +611,502 @@ fn xq_cmd_queues_the_command() {
         (Some("named"), Some("log"))
     );
     assert_eq!(q.job(grouped)["group"], "encode");
+}
+
+fn mode(path: &Path) -> u32 {
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+#[test]
+fn jobs_have_names_and_references() {
+    let q = Queue::new();
+    q.ok(&["pause"]);
+    let a = q.add(&["-n", "enc", "--", "true"]);
+    let out = q.run(&["add", "-n", "enc", "--", "true"]);
+    assert_eq!(out.status.code(), Some(3), "a second live job named enc");
+    assert_eq!(
+        q.run(&["add", "-n", "12", "--", "true"]).status.code(),
+        Some(2)
+    );
+    let b = q.add(&["-g", "web", "--", "true"]);
+    let c = q.add(&["-g", "web", "--", "true"]);
+    let shown: Value = serde_json::from_str(&q.ok(&["show", "enc", "--json"])).unwrap();
+    assert_eq!(
+        (shown["id"].as_i64(), shown["name"].as_str()),
+        (Some(a), Some("enc"))
+    );
+    let last: Value = serde_json::from_str(&q.ok(&["show", "last", "--json"])).unwrap();
+    assert_eq!(last["id"].as_i64(), Some(c));
+    assert_eq!(q.run(&["show", "@web"]).status.code(), Some(2), "two jobs");
+    assert_eq!(q.run(&["show", "nope"]).status.code(), Some(66));
+    // A group: what applies is done, the rest passed over.
+    q.ok(&["kill", "@web"]);
+    assert_eq!((q.state(b), q.state(c)), ("killed".into(), "killed".into()));
+    q.ok(&["restart", &format!("{a}-{c}")]);
+    assert_eq!(q.state(b), "queued");
+    // --after takes a name.
+    let d = q.add(&["--after", "enc", "--", "true"]);
+    assert_eq!(q.job(d)["after"][0].as_i64(), Some(a));
+    assert!(q.ok(&[]).contains("NAME"));
+    q.ok(&["resume"]);
+    assert_eq!(
+        q.run(&["wait", "@web", "enc", &d.to_string()])
+            .status
+            .code(),
+        Some(0)
+    );
+    // Finished, the name is free again; the name then means the live job.
+    let e = q.add(&["-n", "enc", "--at", "in 1h", "--", "true"]);
+    let shown: Value = serde_json::from_str(&q.ok(&["show", "enc", "--json"])).unwrap();
+    assert_eq!(shown["id"].as_i64(), Some(e));
+}
+
+#[test]
+fn show_tells_everything_and_masks_secrets() {
+    let q = Queue::with(&[
+        ("GITHUB_TOKEN", "ghp_secret"),
+        ("AWS_SECRET", "aws-value"),
+        ("MY_VAR", "1"),
+    ]);
+    q.config("[env]\nexclude = [\"AWS_*\"]\n");
+    let job = q.add(&[
+        "-n",
+        "show-me",
+        "-e",
+        "AWS_REGION=eu",
+        "--timeout",
+        "1h",
+        "--retry",
+        "2",
+        "--on-failure",
+        "echo no",
+        "--",
+        "sh",
+        "-c",
+        "echo \"$AWS_SECRET $AWS_REGION\"",
+    ]);
+    q.until_state(job, "succeeded");
+    // Kept out of the ledger, and given to the job from the daemon's environment.
+    assert_eq!(q.log(job), "aws-value eu\n");
+    let env: Vec<u8> = q
+        .db()
+        .query_row("SELECT env FROM jobs WHERE id = ?1", [job], |r| r.get(0))
+        .unwrap();
+    let env = String::from_utf8_lossy(&env);
+    assert!(
+        !env.contains("aws-value") && env.contains("AWS_REGION=eu"),
+        "{env}"
+    );
+
+    let text = q.ok(&["show", "show-me"]);
+    for part in [
+        "job ",
+        "(show-me)",
+        "succeeded",
+        "command",
+        "folder",
+        "timeout",
+        "retries",
+        "on-failure",
+        "attempts",
+        "1 succeeded",
+        "log",
+    ] {
+        assert!(text.contains(part), "{part:?} in\n{text}");
+    }
+    let env = q.ok(&["show", "show-me", "--env"]);
+    assert!(
+        env.contains("MY_VAR=1\n") && env.contains("GITHUB_TOKEN=****\n"),
+        "{env}"
+    );
+    assert!(
+        !env.contains("ghp_secret") && !env.contains("XQ_PASS_"),
+        "{env}"
+    );
+    let revealed = q.ok(&["show", "show-me", "--env", "--reveal"]);
+    assert!(revealed.contains("GITHUB_TOKEN=ghp_secret\n"), "{revealed}");
+    let diff = String::from_utf8(
+        q.command(&["show", "show-me", "--env-diff"])
+            .env("MY_VAR", "2")
+            .env("ONLY_HERE", "x")
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    assert!(
+        diff.contains("+MY_VAR=1\n") && diff.contains("-ONLY_HERE\n"),
+        "{diff}"
+    );
+    assert!(
+        !diff.contains("GITHUB_TOKEN") && !diff.contains("AWS_SECRET"),
+        "{diff}"
+    );
+    let json: Value = serde_json::from_str(&q.ok(&["show", "show-me", "--json"])).unwrap();
+    assert_eq!(json["attempt_ends"][0]["state"], "succeeded");
+    assert_eq!(json["env"]["GITHUB_TOKEN"], "****");
+}
+
+#[test]
+fn wait_and_follow_exit_as_the_job_did_and_now_skips_the_line() {
+    let q = Queue::new();
+    let out = q.run(&["-w", "sh", "-c", "exit 7"]);
+    assert_eq!(out.status.code(), Some(7));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("queued"));
+    assert!(out.stdout.is_empty());
+    let out = q.run(&["-f", "sh", "-c", "echo hi; sleep 0.3; echo there; exit 3"]);
+    assert_eq!(out.status.code(), Some(3));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "hi\nthere\n");
+    assert_eq!(q.run(&["-w", "true"]).status.code(), Some(0));
+
+    // --now: past a paused group and a full one.
+    let gate = q.path("gate");
+    let wait = format!("while [ ! -e {} ]; do sleep 0.05; done", gate.display());
+    let long = q.add(&["--", "sh", "-c", &wait]);
+    q.until_state(long, "running");
+    let behind = q.add(&["--", "true"]);
+    q.ok(&["pause"]);
+    let out = q.run(&["--now", "-w", "true"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(q.state(behind), "queued");
+    assert!(
+        q.ok(&["show", &behind.to_string()])
+            .contains("its group to be resumed")
+    );
+    q.ok(&["resume"]);
+    std::fs::write(&gate, "").unwrap();
+    assert_eq!(q.run(&["wait"]).status.code(), Some(0));
+}
+
+#[test]
+fn priorities_and_moves_decide_the_order() {
+    let q = Queue::new();
+    let order = q.path("order");
+    q.ok(&["pause"]);
+    let add = |name: &str, extra: &[&str]| {
+        let line = format!("echo {name} >> {}", order.display());
+        let mut args = vec!["-n", name];
+        args.extend_from_slice(extra);
+        args.extend(["-s", "--", &line]);
+        q.add(&args)
+    };
+    add("a", &[]);
+    add("b", &[]);
+    add("c", &[]);
+    add("d", &["-p", "5"]);
+    let queued = |q: &Queue| -> Vec<String> {
+        q.queue()["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|j| j["state"] == "queued")
+            .map(|j| j["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(queued(&q), ["d", "a", "b", "c"]);
+    q.ok(&["first", "c"]);
+    assert_eq!(queued(&q), ["c", "d", "a", "b"]);
+    q.ok(&["move", "a", "--before", "d"]);
+    assert_eq!(queued(&q), ["c", "a", "d", "b"]);
+    q.ok(&["bump", "b"]);
+    assert_eq!(queued(&q), ["c", "a", "b", "d"]);
+    q.ok(&["priority", "d", "+10"]);
+    assert_eq!(queued(&q), ["d", "c", "a", "b"]);
+    assert_eq!(q.run(&["move", "a"]).status.code(), Some(2));
+    let table = q.ok(&["--format", "name,pri"]);
+    assert!(
+        table.starts_with("groups: default 1 (paused)\nNAME  PRI\nd     15"),
+        "{table}"
+    );
+    q.ok(&["resume"]);
+    assert_eq!(q.run(&["wait"]).status.code(), Some(0));
+    assert_eq!(std::fs::read_to_string(&order).unwrap(), "d\nc\na\nb\n");
+    assert_eq!(q.run(&["first", "d"]).status.code(), Some(3), "not queued");
+}
+
+#[test]
+fn a_job_that_runs_too_long_is_stopped() {
+    let q = Queue::new();
+    let job = q.add(&["--timeout", "300ms", "--", "sleep", "30"]);
+    let out = q.run(&["wait", &job.to_string()]);
+    assert_eq!(out.status.code(), Some(124));
+    assert_eq!(q.state(job), "timed_out");
+    assert!(
+        q.log(job).contains("timed out after 300ms"),
+        "{}",
+        q.log(job)
+    );
+    assert!(q.ok(&[]).contains("timed out"));
+}
+
+#[test]
+fn failed_attempts_are_retried_by_their_rules() {
+    let q = Queue::new();
+    let count = q.path("count");
+    let script = format!(
+        "n=$(cat {c} 2>/dev/null || echo 0); n=$((n+1)); echo $n > {c}; echo try $n; [ $n -ge 3 ]",
+        c = count.display()
+    );
+    let job = q.add(&[
+        "--retry",
+        "3",
+        "--retry-delay",
+        "100ms",
+        "-s",
+        "--",
+        &script,
+    ]);
+    assert_eq!(q.run(&["wait", &job.to_string()]).status.code(), Some(0));
+    let shown: Value = serde_json::from_str(&q.ok(&["show", &job.to_string(), "--json"])).unwrap();
+    assert_eq!(
+        (shown["attempts"].as_i64(), shown["failures"].as_i64()),
+        (Some(3), Some(2))
+    );
+    let ends: Vec<&str> = shown["attempt_ends"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["state"].as_str().unwrap())
+        .collect();
+    assert_eq!(ends, ["failed", "failed", "succeeded"]);
+    let log = q.log(job);
+    assert!(
+        log.contains("try 1\n")
+            && log.contains("retry 1 of 3 in 100ms")
+            && log.contains("(attempt 3)"),
+        "{log}"
+    );
+
+    // Only the exits --retry-on names.
+    let picky = q.add(&[
+        "--retry",
+        "3",
+        "--retry-on",
+        "75,timeout",
+        "--",
+        "sh",
+        "-c",
+        "exit 4",
+    ]);
+    assert_eq!(q.run(&["wait", &picky.to_string()]).status.code(), Some(4));
+    assert_eq!(q.job(picky)["attempts"], 1);
+    let flaky = q.add(&[
+        "--retry",
+        "1",
+        "--retry-on",
+        "timeout",
+        "--timeout",
+        "200ms",
+        "--",
+        "sleep",
+        "30",
+    ]);
+    assert_eq!(
+        q.run(&["wait", &flaky.to_string()]).status.code(),
+        Some(124)
+    );
+    assert_eq!(q.job(flaky)["attempts"], 2);
+    assert_eq!(
+        q.run(&["add", "--retry-on", "oops", "--retry", "1", "true"])
+            .status
+            .code(),
+        Some(2)
+    );
+}
+
+#[test]
+fn events_stream_every_change() {
+    let q = Queue::new();
+    q.ok(&["list"]);
+    let mut child = q
+        .command(&["events", "--json"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stdout)
+            .lines()
+            .map_while(Result::ok)
+        {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    std::thread::sleep(Duration::from_millis(400));
+    let job = q.add(&["-n", "ev", "--", "sh", "-c", "exit 2"]);
+    let mut seen = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        let Ok(line) = rx.recv_timeout(Duration::from_millis(200)) else {
+            continue;
+        };
+        let v: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(
+            (v["id"].as_i64(), v["name"].as_str()),
+            (Some(job), Some("ev"))
+        );
+        seen.push(format!(
+            "{} {}",
+            v["event"].as_str().unwrap(),
+            v["state"].as_str().unwrap()
+        ));
+        if v["event"] == "finished" {
+            assert_eq!(v["exit_code"], 2);
+            break;
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(seen, ["added queued", "started running", "finished failed"]);
+
+    // --progress=json: the suite's events on stderr.
+    let out = q.run(&["wait", "--progress=json", &job.to_string()]);
+    let kinds: Vec<String> = String::from_utf8_lossy(&out.stderr)
+        .lines()
+        .map(|l| {
+            serde_json::from_str::<Value>(l).unwrap()["type"]
+                .as_str()
+                .unwrap_or("?")
+                .to_string()
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        ["start", "item", "done"],
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn hooks_and_notifications_run_when_jobs_end() {
+    let q = Queue::new();
+    let hooks = q.path("hooks");
+    let notes = q.path("notes");
+    q.config(&format!(
+        "[hooks]\non_finish = \"echo global $XQ_ID $XQ_STATE >> {h}\"\n\n\
+         [notify]\nto = [\"command:cat >> {n}; echo >> {n}\"]\nwhen = [\"failed@default\"]\n",
+        h = hooks.display(),
+        n = notes.display()
+    ));
+    let ok = q.add(&[
+        "-n",
+        "h1",
+        "--on-success",
+        &format!("echo ok $XQ_NAME $XQ_EXIT >> {}", hooks.display()),
+        "--on-failure",
+        &format!("echo never >> {}", hooks.display()),
+        "--",
+        "true",
+    ]);
+    q.until_file("hooks", &format!("global {ok} succeeded"));
+    let text = q.until_file("hooks", "ok h1 0");
+    assert!(!text.contains("never"), "{text}");
+    q.until(&format!("job {ok}'s log notes its hook"), || {
+        q.log(ok).contains("[xq: on-success hook:")
+    });
+
+    let bad = q.add(&["--", "sh", "-c", "exit 4"]);
+    let note = q.until_file("notes", &format!("\"id\":{bad}"));
+    assert!(
+        note.contains("\"state\":\"failed\"") && note.contains("\"exit_code\":4"),
+        "{note}"
+    );
+    q.until_file("hooks", &format!("global {bad} failed"));
+
+    let asked = q.add(&["--notify", "--", "true"]);
+    q.until_file("notes", &format!("\"id\":{asked}"));
+    let elsewhere = q.add(&["-g", "other", "--", "false"]);
+    assert_eq!(
+        q.run(&["wait", &elsewhere.to_string()]).status.code(),
+        Some(1)
+    );
+    q.until_file("hooks", &format!("global {elsewhere} failed"));
+    assert!(
+        !std::fs::read_to_string(&notes)
+            .unwrap()
+            .contains(&format!("\"id\":{elsewhere}"))
+    );
+
+    // A broken xq.toml refuses new jobs, saying why.
+    q.config("[hookz]\n");
+    let out = q.run(&["add", "true"]);
+    assert_eq!(out.status.code(), Some(78));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("xq.toml"));
+}
+
+#[test]
+fn the_ledger_and_logs_are_private() {
+    let q = Queue::new();
+    let job = q.add(&["--", "echo", "x"]);
+    q.until_state(job, "succeeded");
+    assert_eq!(mode(&q.path("state")), 0o700);
+    assert_eq!(mode(&q.path("state/xq.db")), 0o600);
+    assert_eq!(mode(&q.path("state/logs")), 0o700);
+    assert_eq!(mode(&q.path(&format!("state/logs/{job}.log"))), 0o600);
+    assert_eq!(mode(&q.path("state/daemon.log")), 0o600);
+}
+
+#[test]
+fn a_long_history_is_folded_and_stays_fast() {
+    let q = Queue::new();
+    let recent = q.add(&["-n", "recent", "--", "true"]);
+    q.until_state(recent, "succeeded");
+    let failed = q.add(&["--", "false"]);
+    q.until_state(failed, "failed");
+    // 100,000 jobs that ended two days ago.
+    let old = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+        - 2 * 86_400_000;
+    let mut db = q.db();
+    let tx = db.transaction().unwrap();
+    {
+        let mut insert = tx
+            .prepare(
+                "INSERT INTO jobs (grp, shell, argv, cwd, env, state, added_ms, started_ms, \
+                 finished_ms, exit_code, after, after_any, retry_interrupted, position) \
+                 VALUES ('default', 0, x'7472756500', x'2f', x'', ?1, ?2, ?2, ?2, ?3, '', 0, 0, 0)",
+            )
+            .unwrap();
+        for i in 0..100_000 {
+            let (state, code) = if i % 100 == 0 {
+                ("failed", 1)
+            } else {
+                ("succeeded", 0)
+            };
+            insert.execute(rusqlite::params![state, old, code]).unwrap();
+        }
+    }
+    tx.commit().unwrap();
+    let started = Instant::now();
+    let table = q.ok(&[]);
+    let took = started.elapsed();
+    eprintln!("xq with 100,000 finished jobs: {took:?}");
+    assert!(took < Duration::from_secs(3), "{took:?}");
+    assert!(
+        table.contains("100000 jobs ended over a day ago: 99000 succeeded, 1000 failed"),
+        "{table}"
+    );
+    assert_eq!(
+        table
+            .lines()
+            .filter(|l| l.contains("true") || l.contains("false"))
+            .count(),
+        2,
+        "{table}"
+    );
+    let failed_only: Value = serde_json::from_str(&q.ok(&["--json", "--state", "failed"])).unwrap();
+    assert_eq!(failed_only["jobs"].as_array().unwrap().len(), 1);
+    let since: Value =
+        serde_json::from_str(&q.ok(&["--json", "--since", "3d", "--state", "failed"])).unwrap();
+    assert_eq!(since["jobs"].as_array().unwrap().len(), 1001);
+    assert!(q.ok(&["list", "-g", "nope"]).contains("no jobs match"));
+    assert_eq!(q.run(&["--state", "bogus"]).status.code(), Some(2));
+    // The scheduler is not slowed by them either.
+    assert_eq!(q.run(&["-w", "true"]).status.code(), Some(0));
 }

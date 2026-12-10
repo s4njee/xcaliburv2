@@ -4,18 +4,21 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH NAME
-xq\-wait \- Wait for jobs to finish (all queued and running ones, without IDs); exit as they did
+xq\-wait \- Wait for jobs to finish (all queued and running ones, without JOBS); exit as they did
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxq wait\fR [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIIDS\fR] 
+\fBxq wait\fR [\fB\-\-progress\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIJOBS\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
-Wait for jobs to finish (all queued and running ones, without IDs); exit as they did
+Wait for jobs to finish (all queued and running ones, without JOBS); exit as they did
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH OPTIONS
+.TP
+\fB\-\-progress\fR \fI<WHEN>\fR
+`json`: the suite\*(Aqs events on stderr (docs/events.md)
 .TP
 \fB\-q\fR, \fB\-\-quiet\fR
 Print less: errors only
@@ -29,7 +32,7 @@ Colour: auto, always or never
 \fB\-h\fR, \fB\-\-help\fR
 Print help
 .TP
-[\fIIDS\fR]
+[\fIJOBS\fR]
 
 .SH "SEE ALSO"
 .BR xq (1)
