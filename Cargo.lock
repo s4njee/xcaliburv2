@@ -13268,6 +13268,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "xcalibur"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "xc-cli",
+ "xdis",
+ "xs-rs",
+ "xtop",
+]
+
+[[package]]
 name = "xcb"
 version = "1.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

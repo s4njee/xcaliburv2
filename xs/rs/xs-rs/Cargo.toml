@@ -16,6 +16,10 @@ ring.workspace = true
 # Object storage (s3.rs): HTTPS with rustls on ring, and the web PKI roots.
 ureq = { workspace = true, features = ["rustls"] }
 
+[lib]
+name = "xs_rs"
+path = "src/lib.rs"
+
 [[bin]]
 name = "xs-rs"
 path = "src/main.rs"

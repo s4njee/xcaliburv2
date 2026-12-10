@@ -26,6 +26,10 @@ PROJECTS = {
     "crates": {"run": None, "deny": True, "fmt": True, "apt": "base"},
     # The GUI kit (crates/gui): Blackbird. Its own job, for GPUI's system libraries.
     "crates/gui": {"run": None, "deny": True, "fmt": True, "apt": "gui"},
+    # The multicall binary (CONTRACT-3, docs/portable.md): built with its feature, so every
+    # tool's change checks that they still fit in one binary.
+    "crates/xcalibur": {"run": "-p xcalibur --features multicall --bin xcalibur", "deny": True, "fmt": True,
+                        "apt": "multicall", "features": "--features multicall"},
     "xc": {"run": "-p xc-cli --bin xc", "deny": True, "fmt": True, "apt": "archive"},
     "xdis": {"run": "-p xdis --bin xdis", "deny": False, "fmt": False, "apt": "base"},
     "xs": {"run": "-p xs-rs --bin xs-rs", "deny": False, "fmt": False, "apt": "xs"},
@@ -47,8 +51,12 @@ SKIP_CRATES = {"xs-helper", "xx-spikes", "xsv5"}
 
 
 def project_for(path):
-    """The project a file or workspace member belongs to: its top folder, or crates/gui."""
-    return "crates/gui" if path.startswith("crates/gui/") else path.split("/")[0]
+    """The project a file or workspace member belongs to: its top folder, crates/gui or
+    crates/xcalibur."""
+    for own in ("crates/gui", "crates/xcalibur"):
+        if path == own or path.startswith(own + "/"):
+            return own
+    return path.split("/")[0]
 
 
 def members():
@@ -115,7 +123,7 @@ def main():
     for p in sorted(changed):
         crates = sorted(t["package"]["name"] for m, t in mem.items()
                         if project_of[m] == p and t["package"]["name"] not in SKIP_CRATES)
-        matrix.append({"project": p, "packages": " ".join(f"-p {c}" for c in crates), **PROJECTS[p]})
+        matrix.append({"project": p, "packages": " ".join(f"-p {c}" for c in crates), "features": "", **PROJECTS[p]})
     print(json.dumps(matrix))
 
 

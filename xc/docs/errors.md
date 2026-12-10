@@ -78,7 +78,7 @@ damage to a recognizable tar still report `Corrupt` or `Truncated`.
 
 ## Pinned by tests
 
-- `crates/xc-cli/src/main.rs` (`error_kinds`) runs each failure the `xc`
+- `crates/xc-cli/src/lib.rs` (`error_kinds`) runs each failure the `xc`
   commands can report and checks its kind and message.
 - `crates/xc-cli/tests/diagnostics.rs` snapshots stderr for the usability
   backlog's evidence table and checks that suggested recovery commands work.

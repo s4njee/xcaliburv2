@@ -70,7 +70,7 @@ Android and iOS (iroh does).
 A new session kind, **role `A`** (access), negotiated by a new feature bit.
 HELLO stays as it is: role byte, feature word, options. A server without the
 bit rejects role `A` as an unknown role (xs-rs answers any role but `R` and `S`
-with a fatal "malformed hello options or role", `xs-rs/src/main.rs`; the C++ xs
+with a fatal "malformed hello options or role", `xs-rs/src/lib.rs`; the C++ xs
 is to be checked, MC0), and the client reports that the server is too old.
 
 **One QUIC stream per request.** Over iroh, after HELLO on the first

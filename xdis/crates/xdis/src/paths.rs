@@ -45,7 +45,8 @@ pub fn is_archive(p: &Path) -> bool {
         .is_some_and(|s| s.eq_ignore_ascii_case("cbz") || s.eq_ignore_ascii_case("zip"))
 }
 
-/// The `xdis` executable, which runs workers: this one, or the `xdis` beside `xd`.
+/// The `xdis` executable, which runs workers: this one, the `xdis` beside `xd`, or the `xcalibur`
+/// multicall binary that is running.
 pub fn xdis_executable() -> std::io::Result<PathBuf> {
     let exe = std::env::current_exe()?;
     if exe
@@ -57,6 +58,10 @@ pub fn xdis_executable() -> std::io::Result<PathBuf> {
     let sibling = exe.with_file_name("xdis");
     if sibling.is_file() {
         Ok(sibling)
+    } else if std::env::var_os("XCALIBUR_TOOL").is_some() {
+        // The `xcalibur` multicall binary (docs/portable.md): it is xdis too, run with
+        // XCALIBUR_TOOL=xdis (`session::local_command`) or under an `xdis-…` name.
+        Ok(exe)
     } else {
         Err(std::io::Error::new(
             std::io::ErrorKind::NotFound,

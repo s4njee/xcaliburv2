@@ -7,3 +7,4 @@ pub mod model;
 pub mod terminal;
 pub mod theme;
 pub mod ui;
+pub mod run;

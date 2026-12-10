@@ -62,6 +62,8 @@ jobs:
             archive) pkgs="$pkgs $LIBARCHIVE_DEPS tar gzip bzip2 xz-utils zstd ncompress lzip lzop 7zip python3 groff-base" ;;
             # xs-rs links the system xxhash and zstd.
             xs) pkgs="$pkgs libxxhash-dev libzstd-dev" ;;
+            # The multicall binary holds xc and xs-rs, so it needs both sets.
+            multicall) pkgs="$pkgs $LIBARCHIVE_DEPS libxxhash-dev libzstd-dev" ;;
             # xx-sys uses GIO (glib) for the desktop integration.
             gui) pkgs="$pkgs libglib2.0-dev $LIBARCHIVE_DEPS libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev" ;;
           esac
@@ -70,17 +72,17 @@ jobs:
       # Ubuntu 24.04 ships libarchive 3.7.2. xc's ar and xxplorer's RAR tests fail on it and pass on
       # 3.8, which developers' machines have, so CI builds 3.8 once and caches it.
       - name: libarchive 3.8 (prepare)
-        if: matrix.apt == 'archive' || matrix.apt == 'gui'
+        if: matrix.apt == 'archive' || matrix.apt == 'gui' || matrix.apt == 'multicall'
         run: sudo install -d -o "$USER" /opt/libarchive
       - name: libarchive 3.8 (cache)
-        if: matrix.apt == 'archive' || matrix.apt == 'gui'
+        if: matrix.apt == 'archive' || matrix.apt == 'gui' || matrix.apt == 'multicall'
         id: libarchive
         uses: actions/cache@v4
         with:
           path: /opt/libarchive
           key: libarchive-3.8.11-ubuntu-24.04-${{ runner.arch }}
       - name: libarchive 3.8 (build)
-        if: (matrix.apt == 'archive' || matrix.apt == 'gui') && steps.libarchive.outputs.cache-hit != 'true'
+        if: (matrix.apt == 'archive' || matrix.apt == 'gui' || matrix.apt == 'multicall') && steps.libarchive.outputs.cache-hit != 'true'
         working-directory: ${{ runner.temp }}
         run: |
           curl -fsSLo libarchive.tar.xz https://github.com/libarchive/libarchive/releases/download/v3.8.11/libarchive-3.8.11.tar.xz
@@ -91,7 +93,7 @@ jobs:
           make -j"$(nproc)"
           make install
       - name: libarchive 3.8 (use)
-        if: matrix.apt == 'archive' || matrix.apt == 'gui'
+        if: matrix.apt == 'archive' || matrix.apt == 'gui' || matrix.apt == 'multicall'
         run: |
           {
             echo "PKG_CONFIG_PATH=/opt/libarchive/lib/pkgconfig"
@@ -156,16 +158,16 @@ jobs:
       - name: Clippy
         run: |
           if [ "${{ matrix.deny }}" = "true" ]; then
-            cargo clippy --locked ${{ matrix.packages }} --all-targets -- -D warnings
+            cargo clippy --locked ${{ matrix.packages }} ${{ matrix.features }} --all-targets -- -D warnings
           else
-            cargo clippy --locked ${{ matrix.packages }} --all-targets
+            cargo clippy --locked ${{ matrix.packages }} ${{ matrix.features }} --all-targets
           fi
       - name: Build
-        run: cargo build --locked ${{ matrix.packages }} --all-targets
+        run: cargo build --locked ${{ matrix.packages }} ${{ matrix.features }} --all-targets
       - name: Test
         # Without CI and GITHUB_ACTIONS: xc switches to plain progress output under CI, and its tests
         # expect a plain environment (the ones about CI mode set the variables themselves).
-        run: env -u CI -u GITHUB_ACTIONS cargo test --locked --no-fail-fast ${{ matrix.packages }}
+        run: env -u CI -u GITHUB_ACTIONS cargo test --locked --no-fail-fast ${{ matrix.packages }} ${{ matrix.features }}
       - name: Smoke test
         if: matrix.run
         run: cargo run --locked ${{ matrix.run }} -- --version

@@ -170,6 +170,7 @@ These rules make separate binaries feel like one suite. The full contract is in
 | **One progress contract** | `--progress=auto\|always\|never\|json` everywhere, with one NDJSON event schema ([docs/events.md](docs/events.md)). One look from `x-term`: a crimson bar that turns green when done; `XCAL_COLORS=bar=#ff2052,size=214` recolours any part for every tool. |
 | **One exit-code table** | 0 success, 1 partial failure, 2 usage, 3 refused for safety, 20 interrupted. Compatible fronts keep their classic tool's codes. |
 | **One config home** | `~/.config/xcalibur/`, with one `hosts.toml` describing your machines for every multi-machine tool. |
+| **One file, if you want** | Every tool is its own binary. An optional `xcalibur` binary holds the command-line tools in one file, run by their names through links ([docs/portable.md](docs/portable.md)). |
 | **Plain ssh** | Remote features need ssh access only. Peer-to-peer is an option, never a requirement. |
 
 ## Repository
@@ -185,7 +186,8 @@ xcalibur/
 ├── crates/common/x-term  the suite's terminal look: colours, live rows, NDJSON events, exit codes
 ├── crates/common/x-time  the suite's times: durations, clock times, dates, `every`, ETAs
 ├── crates/gui/blackbird  the GUI kit: Blackbird and mkit themes, dark and light; decorations, widgets
-├── docs/        suite docs (migration.md: what is left in the old repositories; themes.md; events.md)
+├── crates/xcalibur  the command-line tools in one optional binary (docs/portable.md)
+├── docs/        suite docs (migration.md: what is left in the old repositories; themes.md; events.md; portable.md)
 ├── man/         man pages, generated (scripts/gen-docs.sh); completions/ for bash, zsh and fish
 ├── plan.md      the suite plan: epics, user stories, milestones
 ├── xs/          xs: C++ engine (legacy), docs, benchmarks

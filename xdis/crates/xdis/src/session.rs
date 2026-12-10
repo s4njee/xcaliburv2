@@ -51,6 +51,8 @@ impl Session {
     ) -> io::Result<Command> {
         let mut cmd = Command::new(crate::paths::xdis_executable()?);
         cmd.args(["worker", "--stdio", "--slots", &slots.to_string()]);
+        // When this is the `xcalibur` multicall binary, the worker is its xdis (docs/portable.md).
+        cmd.env("XCALIBUR_TOOL", "xdis");
         cmd.args(extra);
         if let Some(xs) = xs_rs {
             cmd.arg("--xs-rs").arg(xs);

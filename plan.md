@@ -607,6 +607,18 @@ remember an option.*
 a machine as one file.*
 - AC: a `multicall` feature builds one binary that dispatches on `argv[0]`;
   `xcalibur --install-links DIR` creates the symlinks. GUI apps are never included.
+- Done: `crates/xcalibur`. With `--features multicall` it builds xc, xct, xd, xdis, xs-rs and
+  xtop into one binary (25 MB stripped, against 40.9 MB for the six). It runs the tool named by
+  `argv[0]` (or by a deployed `xdis-VERSION-HASH` copy's name), by its first word under its own
+  name (`xcalibur xc list a.tar`), or by `XCALIBUR_TOOL`, which a tool that runs its own executable
+  again (xs-rs's local peer, xdis's local worker) inherits. `--install-links DIR [--force]` keeps
+  links that already point at it and replaces anything else only with `--force`. Each tool's
+  `main` is now a library function (`xc_cli::main`, `xc_cli::xct_main`, `xs_rs::main`,
+  `xtop::run::main`). CI builds and runs it whenever a tool in it changes. Usage:
+  [docs/portable.md](docs/portable.md).
+- Left: xv, once it is back in CI (MONO-12); xs-helper stays separate. The binary is dynamically
+  linked (libarchive for xc, xxhash and zstd for xs-rs), so a static build is the next step if it
+  must run on any Linux.
 
 ### E3 — xs grows: library, downloads and device images · P1 · L
 
@@ -971,8 +983,12 @@ dependencies do.
 | 2026-12-09 | mkit follows its `main`; its exact serde_json pin is a follow-up (MONO-13). |
 | 2026-12-09 | Known advisories are ignored in `deny.toml` only with the story that removes them (MONO-12, MONO-13). |
 | 2026-12-09 | One CI workflow picks the projects a change touches, plus their path dependents (MONO-4). |
+| 2026-12-09 | The multicall binary is a separate crate behind a feature, not a mode of each tool: the tools' own builds and tests do not change (CONTRACT-3). |
 
 ### Open questions
 
 1. Does the multi-call binary (CONTRACT-3) earn its keep, given the tools' different dependencies?
+   Built: it is 25 MB where the six tools are 40.9 MB, and one copy keeps them at one version. Its
+   cost is that every machine needs xc's and xs-rs's libraries, and an xdis worker over ssh gets
+   the whole file. It stays optional.
 2. Should `xq`'s daemon and xdis's coordinator become one process once XQ-7 lands?

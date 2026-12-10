@@ -1,0 +1,36 @@
+[package]
+name = "xcalibur"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/s4njee/xcaliburv2"
+description = "The xcalibur suite's command-line tools in one binary that dispatches on its name"
+publish = false
+
+# Off by default: `cargo build --release -p xcalibur --features multicall` (docs/portable.md).
+# The library (dispatch and links) builds and tests without it.
+[features]
+multicall = ["dep:xc-cli", "dep:xs-rs", "dep:xdis", "dep:xtop"]
+
+[dependencies]
+xc-cli = { path = "../../xc/crates/xc-cli", optional = true }
+xs-rs = { path = "../../xs/rs/xs-rs", optional = true }
+xdis = { path = "../../xdis/crates/xdis", optional = true }
+xtop = { path = "../../xtop", optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[[bin]]
+name = "xcalibur"
+path = "src/bin/xcalibur.rs"
+required-features = ["multicall"]
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# Runs the built binary: only with the feature that builds it.
+[[test]]
+name = "multicall"
+required-features = ["multicall"]
