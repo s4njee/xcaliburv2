@@ -1166,6 +1166,7 @@ fn known_keyword(key: &[u8]) -> bool {
             | b"RHT.security.selinux"
             | b"SCHILY.acl.access"
             | b"SCHILY.acl.default"
+            | b"SCHILY.fflags"
     ) || key.starts_with(b"SCHILY.xattr")
 }
 

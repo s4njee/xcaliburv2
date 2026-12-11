@@ -1353,6 +1353,15 @@ Add macOS CI.
 **Done when:** the full engine test suite and the interoperability matrix
 pass on macOS in CI, with macOS-only fixtures for AppleDouble and quarantine.
 
+**Status report (2026-12-11) — implementation ready for native verification.**
+XC cross-checked all targets for Apple Silicon and Intel macOS. The native CI
+matrix runs the engine suite and GNU tar interoperability tests. The engine
+can opt in to AppleDouble ACL, xattr, resource fork and quarantine handling
+for regular files in whole ZIP jobs. The macOS PAX path restores supported
+BSD flags and selected native xattrs. SELinux filesystem calls and fixtures
+are Linux-only. The macOS-only metadata and APFS fixtures compiled, and their
+runtime results still depend on the first native CI run.
+
 ### PLT-2 — Vendor libarchive and codecs statically · P0 · M
 
 **Why:** a GUI app bundle cannot depend on the user's libarchive version, its

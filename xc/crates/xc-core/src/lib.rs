@@ -41,6 +41,7 @@ pub mod error;
 mod interned;
 pub mod job;
 mod limits;
+mod macos_metadata;
 #[doc(hidden)]
 pub mod mutation;
 #[cfg(feature = "libarchive")]

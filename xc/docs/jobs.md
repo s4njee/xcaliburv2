@@ -237,6 +237,13 @@ and directory-on-file. The first suggested name for keeping both is
 `name (2).ext`. On macOS the preview uses the destination volume's case
 rules and recognizes Unicode-equivalent names on APFS and HFS.
 
+On macOS, `Engine::with_appledouble_metadata(true)` includes AppleDouble
+sidecars for regular files when creating ZIPs. Whole-archive extraction
+applies the sidecar metadata to the corresponding output entry, including
+ACLs, extended attributes, quarantine and resource forks. The engine
+limits each sidecar to 10 MiB or the job's temporary-byte limit, whichever
+is lower. Ordinary ZIP browsing exposes the sidecars as ZIP members.
+
 Some decisions are the user's. A job started with `Engine::start` asks by
 sending `Event::Question(Question { id, kind })` and waits for
 `JobHandle::answer(id, answer)`:

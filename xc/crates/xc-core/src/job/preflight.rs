@@ -31,6 +31,7 @@ pub struct ExtractPlan {
     observed: Observed,
     rejected_selection: Option<ErrorReport>,
     limits: super::ExtractionLimits,
+    appledouble: bool,
 }
 
 /// What preflight found before any destination writes.
@@ -330,6 +331,7 @@ impl ExtractPlan {
             observed,
             rejected_selection,
             limits,
+            appledouble: crate::macos_metadata::enabled(),
         })
     }
 
@@ -344,6 +346,10 @@ impl ExtractPlan {
 
     pub(super) fn limits(&self) -> super::ExtractionLimits {
         self.limits
+    }
+
+    pub(super) fn appledouble(&self) -> bool {
+        self.appledouble
     }
 
     pub(super) fn execute(

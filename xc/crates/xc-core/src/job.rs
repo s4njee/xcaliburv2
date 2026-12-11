@@ -1760,6 +1760,7 @@ pub struct Engine {
     next_id: AtomicU64,
     temp: crate::browse::TempArea,
     extraction_limits: ExtractionLimits,
+    appledouble: bool,
 }
 
 impl Engine {
@@ -1781,6 +1782,27 @@ impl Engine {
     pub fn with_extraction_limits(mut self, limits: ExtractionLimits) -> Self {
         self.extraction_limits = limits;
         self
+    }
+
+    /// On macOS, store and restore extended metadata and ACLs as AppleDouble
+    /// in whole ZIP archive jobs. This setting requires the libarchive backend.
+    pub fn with_appledouble_metadata(mut self, enabled: bool) -> Self {
+        self.appledouble = enabled;
+        self
+    }
+
+    fn appledouble_for(&self, request: &Request) -> Result<bool> {
+        if !self.appledouble {
+            return Ok(false);
+        }
+        let enabled = matches!(request, Request::Create(_) | Request::CreateMapped(_))
+            || matches!(request, Request::Extract(extract) if extract.members.is_empty());
+        if enabled && !cfg!(all(target_os = "macos", feature = "libarchive")) {
+            return Err(Error::unsupported_format(
+                "AppleDouble metadata needs macOS and libarchive",
+            ));
+        }
+        Ok(enabled)
     }
 
     /// Where this engine's temporary copies of members go, for
@@ -1828,8 +1850,11 @@ impl Engine {
         here: bool,
         publication: ExtractPublication,
     ) -> Result<ExtractPlan> {
-        crate::limits::scope(self.extraction_limits, || {
-            ExtractPlan::prepare(request, here, publication)
+        let appledouble = self.appledouble_for(&request)?;
+        crate::macos_metadata::scope(appledouble, || {
+            crate::limits::scope(self.extraction_limits, || {
+                ExtractPlan::prepare(request, here, publication)
+            })
         })
     }
 
@@ -1867,6 +1892,11 @@ impl Engine {
         let limits = plan
             .as_ref()
             .map_or(self.extraction_limits, ExtractPlan::limits);
+        let appledouble = if let Some(plan) = &plan {
+            plan.appledouble()
+        } else {
+            self.appledouble_for(&request)?
+        };
         let thread = thread::Builder::new()
             .name(format!("xc-job-{}", id.0))
             .spawn(move || {
@@ -1880,15 +1910,17 @@ impl Engine {
                     move |warning: &diagnostics::Warning| warnings.warn(warning.clone()),
                     || {
                         cancel::scope(&job_token, || {
-                            crate::limits::scope(limits, || match plan {
-                                Some(plan) => plan.execute(&progress, &asker, &mut ledger),
-                                None => run_recording(
-                                    &request,
-                                    None,
-                                    &progress,
-                                    Some(&asker),
-                                    &mut ledger,
-                                ),
+                            crate::macos_metadata::scope(appledouble, || {
+                                crate::limits::scope(limits, || match plan {
+                                    Some(plan) => plan.execute(&progress, &asker, &mut ledger),
+                                    None => run_recording(
+                                        &request,
+                                        None,
+                                        &progress,
+                                        Some(&asker),
+                                        &mut ledger,
+                                    ),
+                                })
                             })
                         })
                     },

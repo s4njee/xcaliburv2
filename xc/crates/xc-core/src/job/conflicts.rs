@@ -117,6 +117,11 @@ impl Read for Replay<'_> {
 }
 
 impl EntryContent for Replay<'_> {
+    #[cfg(all(target_os = "macos", feature = "libarchive"))]
+    fn take_macos_metadata(&mut self) -> Option<Vec<u8>> {
+        self.original.take_macos_metadata()
+    }
+
     fn write_file_limited(&mut self, output: &mut File, maximum: u64) -> io::Result<u64> {
         if let Some(staged) = &self.staged {
             crate::limits::check(staged.metadata()?.len(), maximum, "member bytes")

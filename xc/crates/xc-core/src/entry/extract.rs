@@ -1,7 +1,9 @@
 //! Extraction with frontend-selected restore policies and a confined default.
 
+#[cfg(target_os = "linux")]
+use super::selinux;
 use super::transaction::Transaction;
-use super::{Entry, EntryContent, Kind, backup, selinux, stripped};
+use super::{Entry, EntryContent, Kind, backup, stripped};
 use crate::Error;
 use crate::ErrorKind;
 use crate::error::{Context, Result, fail, require};
@@ -17,6 +19,16 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use xattr::FileExt;
+
+#[cfg(target_os = "macos")]
+fn no_xattr_error() -> i32 {
+    libc::ENOATTR
+}
+
+#[cfg(not(target_os = "macos"))]
+fn no_xattr_error() -> i32 {
+    libc::ENODATA
+}
 
 #[doc(hidden)]
 pub fn check_symlink(path: &Path, target: &Path) -> Result<()> {
@@ -371,7 +383,12 @@ pub struct Restore {
     pub owner: Option<(u32, u32)>,
     pub xattrs: Vec<(OsString, Vec<u8>)>,
     pub clear_xattrs: Vec<OsString>,
+    #[cfg(target_os = "linux")]
     pub(crate) selinux: Option<Vec<u8>>,
+    #[cfg(all(target_os = "macos", feature = "libarchive"))]
+    pub(crate) macos_metadata: Option<Vec<u8>>,
+    #[cfg(target_os = "macos")]
+    pub(crate) bsd_flags: Option<u32>,
 }
 
 impl Extractor {
@@ -617,6 +634,14 @@ impl Extractor {
         }
         let path = if empty { PathBuf::from(".") } else { path };
         let visible = self.display_path(&path);
+        #[cfg(all(target_os = "macos", feature = "libarchive"))]
+        let restore = {
+            let mut restore = restore;
+            if matches!(entry.kind, Kind::File | Kind::Directory) {
+                restore.macos_metadata = data.take_macos_metadata();
+            }
+            restore
+        };
         if empty && !matches!(entry.kind, Kind::Directory) {
             if !self.policy.delay_directories {
                 self.restore_directories(Some(&path))?;
@@ -1052,6 +1077,11 @@ impl Extractor {
     }
 
     fn metadata(&self, file: File, entry: &Entry, restore: Restore, visible: &Path) -> Result<()> {
+        #[cfg(all(target_os = "macos", feature = "libarchive"))]
+        if let Some(metadata) = restore.macos_metadata {
+            crate::macos_metadata::unpack(&metadata, &file)
+                .context("restoring AppleDouble metadata")?;
+        }
         if let Some((uid, gid)) = restore.owner {
             let current = file.metadata()?;
             if (current.uid(), current.gid()) != (uid, gid) {
@@ -1077,7 +1107,7 @@ impl Extractor {
         }
         for name in restore.clear_xattrs {
             if let Err(error) = file.remove_xattr(&name)
-                && error.raw_os_error() != Some(libc::ENODATA)
+                && error.raw_os_error() != Some(no_xattr_error())
                 && error.kind() != io::ErrorKind::Unsupported
             {
                 return Err(error)
@@ -1096,6 +1126,11 @@ impl Extractor {
                 report(visible, mtime);
             }
         }
+        #[cfg(target_os = "macos")]
+        if let Some(flags) = restore.bsd_flags {
+            crate::macos_metadata::restore_flags(&file, flags)?;
+        }
+        #[cfg(target_os = "linux")]
         if let Some(label) = restore.selinux {
             self.set_selinux(visible, false, || {
                 file.set_xattr(selinux::XATTR_NAME, &label)
@@ -1105,10 +1140,14 @@ impl Extractor {
     }
 
     fn symlink_metadata(&self, path: &Path, entry: &Entry, restore: &Restore) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        let has_security_label = restore.selinux.is_some();
+        #[cfg(not(target_os = "linux"))]
+        let has_security_label = false;
         // Resolve only the parent directory. Act on the directory entry itself.
         if restore.owner.is_none()
             && (!self.policy.restore_times || entry.mtime.is_none())
-            && restore.selinux.is_none()
+            && !has_security_label
         {
             return Ok(());
         }
@@ -1158,6 +1197,7 @@ impl Extractor {
                 }
             }
         }
+        #[cfg(target_os = "linux")]
         if let Some(label) = &restore.selinux {
             // Linux lsetxattr has no parent-fd argument. Anchor its path at
             // the already resolved parent, and do not follow the final link.
@@ -1170,6 +1210,7 @@ impl Extractor {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
     fn set_selinux(&self, path: &Path, is_link: bool, set: impl FnOnce() -> io::Result<()>) {
         if let Err(error) = set()
             && self.policy.report_xattr_write

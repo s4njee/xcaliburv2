@@ -47,6 +47,11 @@ pub trait EntryContent: Read {
             file,
         )
     }
+
+    #[cfg(all(target_os = "macos", feature = "libarchive"))]
+    fn take_macos_metadata(&mut self) -> Option<Vec<u8>> {
+        None
+    }
 }
 
 impl EntryContent for &mut dyn Read {

@@ -52,6 +52,15 @@ unsafe extern "C" {
     fn archive_read_support_format_all(a: *mut Archive) -> c_int;
     fn archive_read_support_filter_all(a: *mut Archive) -> c_int;
     fn archive_read_support_format_zip(a: *mut Archive) -> c_int;
+    #[cfg(target_os = "macos")]
+    fn archive_read_set_format_option(
+        a: *mut Archive,
+        module: *const c_char,
+        key: *const c_char,
+        value: *const c_char,
+    ) -> c_int;
+    #[cfg(target_os = "macos")]
+    fn archive_entry_mac_metadata(entry: *mut ArchiveEntry, size: *mut usize) -> *const c_void;
     fn archive_read_support_format_7zip(a: *mut Archive) -> c_int;
     fn archive_read_support_format_rar(a: *mut Archive) -> c_int;
     fn archive_read_support_format_rar5(a: *mut Archive) -> c_int;
@@ -338,17 +347,65 @@ impl Read for SourceData<'_, '_> {
     }
 }
 
-struct EntryData<'a>(&'a mut Reader);
+struct EntryData<'a> {
+    reader: &'a mut Reader,
+    #[cfg(target_os = "macos")]
+    mac_metadata: Option<Vec<u8>>,
+}
+
 impl Read for EntryData<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let handle = self.reader.0;
         // SAFETY: The reader is borrowed for this entry and buf is writable for its stated size.
-        let n = unsafe { archive_read_data(self.0.0.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
+        let n = unsafe { archive_read_data(handle.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
         if n < 0 {
-            Err(read_failure(self.0.0))
+            Err(read_failure(handle))
         } else {
             Ok(n as usize)
         }
     }
+}
+
+impl crate::entry::EntryContent for EntryData<'_> {
+    fn write_file(&mut self, file: &mut File) -> io::Result<u64> {
+        crate::copy(self, file)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn take_macos_metadata(&mut self) -> Option<Vec<u8>> {
+        self.mac_metadata.take()
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn zip_metadata(reader: NonNull<Archive>, restore: bool) -> Result<()> {
+    let value = if restore { c"1".as_ptr() } else { ptr::null() };
+    // SAFETY: the ZIP reader is configured and has not opened its input.
+    let code = unsafe {
+        archive_read_set_format_option(reader.as_ptr(), c"zip".as_ptr(), c"mac-ext".as_ptr(), value)
+    };
+    read_status(reader, code)?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn read_mac_metadata(entry: NonNull<ArchiveEntry>) -> Result<Option<Vec<u8>>> {
+    let mut size = 0;
+    // SAFETY: The entry is current and the output length is writable.
+    let data = unsafe { archive_entry_mac_metadata(entry.as_ptr(), &mut size) };
+    if data.is_null() || size == 0 {
+        return Ok(None);
+    }
+    crate::limits::check(
+        size as u64,
+        crate::macos_metadata::maximum_bytes(),
+        "AppleDouble metadata bytes",
+    )?;
+    // SAFETY: libarchive provides a readable buffer of this length until the
+    // current header is released. Its length is bounded above.
+    Ok(Some(
+        unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size) }.to_vec(),
+    ))
 }
 
 /// One entry's metadata, as libarchive reports it, for the archive index.
@@ -497,6 +554,10 @@ fn open_source(
                 status(a, archive_read_support_format_rar(a.as_ptr()))?;
                 status(a, archive_read_support_format_rar5(a.as_ptr()))?;
             }
+        }
+        #[cfg(target_os = "macos")]
+        if format == Format::Zip {
+            zip_metadata(a, false)?;
         }
         if let Some(password) = crate::archive_secret::current() {
             read_status(
@@ -667,7 +728,7 @@ pub fn visit(
     file: File,
     format: Format,
     mut include: impl FnMut(&Entry) -> Result<bool>,
-    mut visit: impl FnMut(&Entry, &mut dyn Read) -> Result<()>,
+    mut visit: impl FnMut(&Entry, &mut dyn crate::entry::EntryContent) -> Result<()>,
 ) -> Result<()> {
     let _locale = Utf8Locale::select()?;
     // ZIP names not marked UTF-8 arrive as bytes in an unknown code page:
@@ -702,6 +763,10 @@ pub fn visit(
                 status(a, archive_read_support_format_rar(a.as_ptr()))?;
                 status(a, archive_read_support_format_rar5(a.as_ptr()))?;
             }
+        }
+        #[cfg(target_os = "macos")]
+        if format == Format::Zip {
+            zip_metadata(a, crate::macos_metadata::enabled())?;
         }
         if let Some(password) = crate::archive_secret::current() {
             read_status(
@@ -777,7 +842,18 @@ pub fn visit(
             )
             .at_member(&entry.path));
         }
-        let mut data = EntryData(&mut reader);
+        #[cfg(target_os = "macos")]
+        let mac_metadata = if format == Format::Zip && crate::macos_metadata::enabled() {
+            let raw = NonNull::new(raw).expect("successful header has an entry");
+            read_mac_metadata(raw)?
+        } else {
+            None
+        };
+        let mut data = EntryData {
+            reader: &mut reader,
+            #[cfg(target_os = "macos")]
+            mac_metadata,
+        };
         visit(&entry, &mut data)
             .with_context(|| format!("archive member {}", entry.path.display()))?;
         if matches!(entry.kind, Kind::File) {
@@ -846,6 +922,19 @@ pub fn create(
     sources: &[InputSource],
     progress: &Progress,
 ) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    let appledouble = format == Format::Zip && crate::macos_metadata::enabled();
+    #[cfg(target_os = "macos")]
+    let mut metadata_file = appledouble.then(tempfile::tempfile).transpose()?;
+    #[cfg(target_os = "macos")]
+    let source_names: std::collections::HashSet<_> = if appledouble {
+        sources
+            .iter()
+            .map(|source| source.entry.path.as_path())
+            .collect()
+    } else {
+        std::collections::HashSet::new()
+    };
     create_members(output, format, level, progress, |emit| {
         for source in sources {
             crate::check_interrupt()?;
@@ -853,6 +942,21 @@ pub fn create(
             if matches!(source.entry.kind, Kind::File) {
                 let mut file = source.open()?;
                 emit(&source.entry, owner, &mut file)?;
+                #[cfg(target_os = "macos")]
+                if let Some(output) = &mut metadata_file
+                    && let Some(name) = crate::macos_metadata::sidecar_name(&source.entry.path)
+                    && !source_names.contains(name.as_path())
+                {
+                    let size = crate::macos_metadata::pack(&file, output)?;
+                    let sidecar = Entry {
+                        path: name,
+                        kind: Kind::File,
+                        size,
+                        mode: 0o644,
+                        mtime: source.entry.mtime,
+                    };
+                    emit(&sidecar, None, output)?;
+                }
                 source.check_file(&file)?;
             } else {
                 emit(&source.entry, owner, &mut io::empty())?;

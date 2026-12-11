@@ -1,6 +1,7 @@
 # Install xc and xct
 
-The packaged target is **x86-64 GNU/Linux**. The bundle contains both
+The packaged target is **x86-64 GNU/Linux**. The macOS CI workflow builds
+and tests XC natively on Apple Silicon and Intel with libarchive. The bundle contains both
 executables, section 1 man pages, and the archive format and GNU tar
 compatibility guides. These are dynamically linked binaries, not a
 portable static build. macOS, Windows, musl Linux, and other architectures

@@ -284,6 +284,9 @@ impl Format {
 
     #[doc(hidden)]
     pub fn payload_total(self, sources: &[Source]) -> Result<Option<u64>> {
+        if self == Self::Zip && crate::macos_metadata::enabled() {
+            return Ok(None);
+        }
         if self.capabilities().input_progress == InputProgress::Phases {
             // RARLAB does not expose a trustworthy live count. Measure the
             // exact byte total while staging, not by assuming every input
@@ -668,19 +671,28 @@ fn visit_impl(
         if matches!(format, Format::Zip | Format::SevenZip) && crate::limits::active().is_some() {
             // Check ZIP local ranges and 7z dictionaries before asking the
             // payload decoder to read member data.
-            crate::browse::ArchiveIndex::open_file(
+            let index = crate::browse::ArchiveIndex::open_file(
                 path,
                 file.try_clone()?,
                 &crate::browse::OpenOptions::new(),
             )?;
+            #[cfg(target_os = "macos")]
+            if format == Format::Zip && crate::macos_metadata::enabled() {
+                for info in index
+                    .entries()
+                    .filter(|info| crate::macos_metadata::is_sidecar(Path::new(&info.name)))
+                {
+                    crate::limits::check(
+                        info.size,
+                        crate::macos_metadata::maximum_bytes(),
+                        "AppleDouble metadata bytes",
+                    )?;
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = index;
         }
-        let mut visitor = visitor;
-        native::visit(
-            file,
-            native,
-            guard_members(Some(length), include),
-            |entry, mut data| visitor(entry, &mut data),
-        )
+        native::visit(file, native, guard_members(Some(length), include), visitor)
     }
     #[cfg(not(feature = "libarchive"))]
     {
