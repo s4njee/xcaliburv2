@@ -79,8 +79,10 @@ use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 mod conflicts;
+mod names;
 mod preflight;
 pub(crate) mod selection;
+pub use crate::questions::OnConflict as ConflictPolicy;
 #[doc(hidden)]
 pub use conflicts::Comparison;
 pub use preflight::{
@@ -1008,7 +1010,18 @@ fn restore_entries(
             selection.conflicts,
             OnConflict::Fail | OnConflict::Replace | OnConflict::Backup
         ))
-    .then(|| Resolver::new(selection.conflicts, asker));
+    .then(|| {
+        Resolver::new(
+            selection.conflicts,
+            asker,
+            names::NameRules::for_directory(destination),
+            if frontend.is_some() || selection.publication.is_some() {
+                2
+            } else {
+                1
+            },
+        )
+    });
     let per_file = selection.publication == Some(ExtractPublication::PerFile);
     let mut budget = crate::limits::Budget::for_archive(None);
     let mut entries = 0;
@@ -1111,6 +1124,11 @@ fn restore_entries(
         };
         match extractor.restore_entry(entry, &mut data, Restore::default()) {
             Ok(outcome) => {
+                if let Some(resolver) = &mut resolver
+                    && matches!(entry.kind, Kind::Directory)
+                {
+                    resolver.record_directory(&entry.path, selection.strip);
+                }
                 if per_file {
                     extractor.commit_member()?;
                 }
@@ -1188,22 +1206,43 @@ struct Resolver<'a> {
     /// a renamed directory follows it.
     renames: Vec<(PathBuf, PathBuf)>,
     skipped_dirs: Vec<PathBuf>,
+    rules: names::NameRules,
+    directory_spellings: std::collections::HashMap<PathBuf, PathBuf>,
+    keep_both_first: u64,
 }
 
 impl<'a> Resolver<'a> {
-    fn new(policy: OnConflict, asker: Option<&'a Asker>) -> Self {
+    fn new(
+        policy: OnConflict,
+        asker: Option<&'a Asker>,
+        rules: names::NameRules,
+        keep_both_first: u64,
+    ) -> Self {
         Self {
             policy,
             asker,
             remembered: Vec::new(),
             renames: Vec::new(),
             skipped_dirs: Vec::new(),
+            rules,
+            directory_spellings: std::collections::HashMap::new(),
+            keep_both_first,
+        }
+    }
+
+    fn record_directory(&mut self, path: &Path, strip: usize) {
+        if (self.rules.fold_case || self.rules.normalize)
+            && let Ok(Some(path)) = entry::stripped(path, strip)
+        {
+            self.directory_spellings
+                .entry(self.rules.key(&path).into_owned())
+                .or_insert(path);
         }
     }
 
     fn renamed(&self, path: PathBuf) -> PathBuf {
         for (from, to) in self.renames.iter().rev() {
-            if let Ok(rest) = path.strip_prefix(from) {
+            if let Some(rest) = self.rules.remainder(&path, from) {
                 return if rest.as_os_str().is_empty() {
                     to.clone()
                 } else {
@@ -1235,7 +1274,7 @@ impl<'a> Resolver<'a> {
         if self
             .skipped_dirs
             .iter()
-            .any(|directory| path.starts_with(directory))
+            .any(|directory| self.rules.remainder(&path, directory).is_some())
         {
             return Ok(Placement::Skip(kept(&path)));
         }
@@ -1246,7 +1285,13 @@ impl<'a> Resolver<'a> {
             else {
                 break;
             };
-            if existing.state.kind == FileKind::Directory && incoming.kind == FileKind::Directory {
+            if existing.state.kind == FileKind::Directory
+                && incoming.kind == FileKind::Directory
+                && self
+                    .directory_spellings
+                    .get(self.rules.key(&path).as_ref())
+                    .is_none_or(|prior| *prior == path)
+            {
                 break;
             }
             let conflict = Conflict {
@@ -1254,14 +1299,10 @@ impl<'a> Resolver<'a> {
                 existing: existing.state,
                 incoming,
                 keep_both_name: if matches!(self.policy, OnConflict::KeepBoth | OnConflict::Ask) {
-                    questions::keep_both_name(
-                        &path,
-                        if frontend.is_some() { 2 } else { 1 },
-                        |candidate| {
-                            Snapshot::from_metadata(root.symlink_metadata(candidate), candidate)
-                                .map(|snap| snap.is_some())
-                        },
-                    )?
+                    questions::keep_both_name(&path, self.keep_both_first, |candidate| {
+                        Snapshot::from_metadata(root.symlink_metadata(candidate), candidate)
+                            .map(|snap| snap.is_some())
+                    })?
                 } else {
                     path.clone()
                 },
@@ -1394,10 +1435,9 @@ impl<'a> Resolver<'a> {
                 let kind = conflict.kind();
                 if let Some(remembered) = self.remembered.iter().rev().find(|remembered| {
                     remembered.kind == kind
-                        && remembered
-                            .directory
-                            .as_deref()
-                            .is_none_or(|remembered| remembered == directory)
+                        && remembered.directory.as_deref().is_none_or(|remembered| {
+                            self.rules.key(remembered) == self.rules.key(directory)
+                        })
                 }) {
                     return Ok(Some(remembered.resolution.clone()));
                 }

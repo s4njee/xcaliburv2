@@ -1009,6 +1009,19 @@ Unicode-normalization collisions on macOS are detected as conflicts.
 **Done when:** every policy and conflict kind has a test, including archives
 with two members that collide on a case-insensitive destination.
 
+**Status report (2026-12-11) — implemented.** GUI requests can use the public
+`ConflictPolicy` type with the existing job questions. Planned conflicts
+report the existing and incoming entry kinds. Keep Both starts at
+`name (2).ext` and searches for the next free name. The plan checks archive
+paths against the destination volume's case rules and APFS/HFS Unicode
+normalization. Renamed and skipped directories use those same comparisons
+for their descendants.
+
+The 82 engine, plan, and conflict tests passed on Linux. A simulated
+case-insensitive volume exercised composed and decomposed names, directory
+aliases, and descendant paths. The native macOS test is present and awaits
+a macOS run. [Jobs](docs/jobs.md#questions) documents the GUI behavior.
+
 ### EXT-6 — Smart "Extract here" · P1 · S
 
 **Why:** "Extract here" should never spray 300 files into the Downloads

@@ -13262,6 +13262,7 @@ dependencies = [
  "serde_json",
  "tar",
  "tempfile",
+ "unicode-normalization",
  "x-config",
  "xattr",
  "xz2",

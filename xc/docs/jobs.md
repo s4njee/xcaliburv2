@@ -200,6 +200,12 @@ ceiling on an entire native decoder process, use the worker's memory limit.
 
 ## Questions
 
+Extraction requests accept the public `ConflictPolicy` type. A planned
+extraction previews both kinds in each conflict, including file-on-directory
+and directory-on-file. The first suggested name for keeping both is
+`name (2).ext`. On macOS the preview uses the destination volume's case
+rules and recognizes Unicode-equivalent names on APFS and HFS.
+
 Some decisions are the user's. A job started with `Engine::start` asks by
 sending `Event::Question(Question { id, kind })` and waits for
 `JobHandle::answer(id, answer)`:

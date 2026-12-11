@@ -133,7 +133,7 @@ fn reports_conflict_kinds_and_selected_destinations() {
                     .iter()
                     .all(|entry| entry.action == PlannedAction::KeepBoth)
             );
-            assert_eq!(preview.conflicts[1].keep_both_name, Path::new("b (1).txt"));
+            assert_eq!(preview.conflicts[1].keep_both_name, Path::new("b (2).txt"));
             2
         };
         assert_eq!(preview.write_entries, expected);
@@ -144,8 +144,8 @@ fn reports_conflict_kinds_and_selected_destinations() {
     }
     assert!(out.join("a.txt").is_dir());
     assert_eq!(fs::read(out.join("b.txt")).unwrap(), b"old b");
-    assert_eq!(fs::read(out.join("a (1).txt")).unwrap(), b"new a");
-    assert_eq!(fs::read(out.join("b (1).txt")).unwrap(), b"new b");
+    assert_eq!(fs::read(out.join("a (2).txt")).unwrap(), b"new a");
+    assert_eq!(fs::read(out.join("b (2).txt")).unwrap(), b"new b");
 }
 
 #[test]
@@ -315,4 +315,126 @@ fn planned_conflicts_can_be_answered_through_the_job_handle() {
     assert_eq!(result.status, Status::Succeeded);
     assert_eq!(result.skipped.len(), 1);
     assert_eq!(fs::read(out.join("file")).unwrap(), b"old");
+}
+
+#[test]
+fn planned_conflict_questions_distinguish_both_directory_collisions() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("conflicts.tar");
+    let mut archive = tar::Builder::new(File::create(&source).unwrap());
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(tar::EntryType::Directory);
+    header.set_mode(0o755);
+    header.set_size(0);
+    archive
+        .append_data(&mut header, "incoming-dir", &b""[..])
+        .unwrap();
+    append(&mut archive, "incoming-dir/child", b"child");
+    append(&mut archive, "incoming-file", b"file");
+    archive.finish().unwrap();
+
+    let out = temp.path().join("out");
+    fs::create_dir_all(out.join("incoming-file")).unwrap();
+    fs::write(
+        out.join("incoming-file/original"),
+        "original directory member",
+    )
+    .unwrap();
+    fs::write(out.join("incoming-dir"), "original file").unwrap();
+    fs::create_dir(out.join("incoming-dir (2)")).unwrap();
+    let engine = Engine::new();
+    let plan = engine
+        .plan(Request::Extract(request(&source, &out, OnConflict::Ask)))
+        .unwrap();
+    let preview = plan.preview();
+    assert_eq!(preview.conflicts[0].kind().existing, FileKind::File);
+    assert_eq!(preview.conflicts[0].kind().incoming, FileKind::Directory);
+    assert_eq!(
+        preview.conflicts[0].keep_both_name,
+        Path::new("incoming-dir (3)")
+    );
+    assert_eq!(preview.conflicts[1].kind().existing, FileKind::Directory);
+    assert_eq!(preview.conflicts[1].kind().incoming, FileKind::File);
+
+    let job = engine.start_planned(plan).unwrap();
+    let mut seen = 0;
+    while let Some(event) = job.events().recv() {
+        let Event::Question(question) = event else {
+            continue;
+        };
+        let QuestionKind::Conflict(conflict) = question.kind else {
+            panic!("unexpected question")
+        };
+        let resolution = if seen == 0 {
+            assert_eq!(conflict.keep_both_name, Path::new("incoming-dir (3)"));
+            Resolution::KeepBoth
+        } else {
+            Resolution::Skip
+        };
+        seen += 1;
+        job.answer(
+            question.id,
+            Answer::Conflict {
+                resolution,
+                scope: Scope::Item,
+            },
+        )
+        .unwrap();
+    }
+    assert_eq!(seen, 2);
+    assert_eq!(job.wait().status, Status::Succeeded);
+    assert_eq!(
+        fs::read(out.join("incoming-dir (3)/child")).unwrap(),
+        b"child"
+    );
+    assert_eq!(
+        fs::read(out.join("incoming-dir")).unwrap(),
+        b"original file"
+    );
+    assert_eq!(
+        fs::read(out.join("incoming-file/original")).unwrap(),
+        b"original directory member"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_volume_reports_conflicts_between_case_and_unicode_aliases() {
+    let temp = tempfile::tempdir().unwrap();
+    let probe = temp.path().join("Café");
+    fs::write(&probe, b"probe").unwrap();
+    if !temp.path().join("CAFE\u{301}").exists() {
+        return; // This test needs a volume that aliases both spellings.
+    }
+    let source = temp.path().join("aliases.tar");
+    fixture(
+        &source,
+        &[("Café.txt", b"first"), ("CAFE\u{301}.txt", b"second")],
+    );
+    let out = temp.path().join("out");
+    let engine = Engine::new();
+    let plan = engine
+        .plan(Request::Extract(request(
+            &source,
+            &out,
+            OnConflict::KeepBoth,
+        )))
+        .unwrap();
+    let conflicts = &plan.preview().conflicts;
+    assert_eq!(conflicts.len(), 1);
+    assert_eq!(
+        conflicts[0].keep_both_name,
+        Path::new("CAFE\u{301} (2).txt")
+    );
+    engine
+        .start_planned(plan)
+        .unwrap()
+        .wait()
+        .into_outcome()
+        .unwrap();
+    assert_eq!(fs::read(out.join("Café.txt")).unwrap(), b"first");
+    assert_eq!(
+        fs::read(out.join("CAFE\u{301} (2).txt")).unwrap(),
+        b"second"
+    );
 }

@@ -30,6 +30,7 @@ rustix = { workspace = true, features = ["fs"] }
 tar = { workspace = true, features = ["default"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+unicode-normalization.workspace = true
 tempfile.workspace = true
 xz2.workspace = true
 lzma-sys.workspace = true

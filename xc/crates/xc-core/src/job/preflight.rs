@@ -1,6 +1,7 @@
 //! Read-only inspection of an extraction's archive and destination.
 
 use super::conflicts::file_state;
+use super::names::NameRules;
 use super::{
     Extract, Ledger, Outcome, Request, Selected, Selection, extract_into, restore_selection,
 };
@@ -265,21 +266,14 @@ impl ExtractPlan {
         };
         let (_, available_at) = locate(&destination)?;
         let stats = rustix::fs::statvfs(&available_at).map_err(io::Error::from)?;
-        let mut inspector = Inspector {
-            root: &destination,
-            observed: &mut observed,
-            occupied: HashMap::new(),
-            created: HashSet::new(),
-            populated: HashSet::new(),
-            renames: Vec::new(),
-            skipped: Vec::new(),
-            conflicts: Vec::new(),
-            policy: extract.conflicts,
-            archive_identity: (original.dev(), original.ino()),
+        let mut inspector = Inspector::new(
+            &destination,
+            &mut observed,
+            extract.conflicts,
+            (original.dev(), original.ino()),
             publication,
-            held_bytes: 0,
-            staging_bytes: 0,
-        };
+            NameRules::for_directory(&available_at),
+        );
         inspector.observe_root()?;
         let strip = if selected.is_some() {
             0
@@ -608,9 +602,38 @@ struct Inspector<'a> {
     publication: ExtractPublication,
     held_bytes: u64,
     staging_bytes: u64,
+    rules: NameRules,
+    directory_spellings: HashMap<PathBuf, PathBuf>,
 }
 
-impl Inspector<'_> {
+impl<'a> Inspector<'a> {
+    fn new(
+        root: &'a Path,
+        observed: &'a mut Observed,
+        policy: OnConflict,
+        archive_identity: (u64, u64),
+        publication: ExtractPublication,
+        rules: NameRules,
+    ) -> Self {
+        Self {
+            root,
+            observed,
+            occupied: HashMap::new(),
+            created: HashSet::new(),
+            populated: HashSet::new(),
+            renames: Vec::new(),
+            skipped: Vec::new(),
+            conflicts: Vec::new(),
+            policy,
+            archive_identity,
+            publication,
+            held_bytes: 0,
+            staging_bytes: 0,
+            rules,
+            directory_spellings: HashMap::new(),
+        }
+    }
+
     fn observe_root(&mut self) -> Result<()> {
         for ancestor in self.root.ancestors().skip(1) {
             let snapshot = self.observed.snapshot(ancestor)?;
@@ -633,13 +656,13 @@ impl Inspector<'_> {
     }
 
     fn current(&mut self, path: &Path) -> Result<Option<FileState>> {
-        if let Some(state) = self.occupied.get(path) {
+        if let Some(state) = self.occupied.get(self.rules.key(path).as_ref()) {
             return Ok(Some(*state));
         }
         if path
             .ancestors()
             .skip(1)
-            .any(|parent| self.created.contains(parent))
+            .any(|parent| self.created.contains(self.rules.key(parent).as_ref()))
         {
             return Ok(None);
         }
@@ -677,13 +700,12 @@ impl Inspector<'_> {
             }
             Ok(Some(path)) => path,
         };
-        if let Some((old, new)) = self
+        if let Some((suffix, new)) = self
             .renames
             .iter()
             .rev()
-            .find(|(old, _)| path.starts_with(old))
+            .find_map(|(old, new)| self.rules.remainder(&path, old).map(|suffix| (suffix, new)))
         {
-            let suffix = path.strip_prefix(old).expect("matched rename prefix");
             path = if suffix.as_os_str().is_empty() {
                 new.clone()
             } else {
@@ -693,7 +715,7 @@ impl Inspector<'_> {
         if self
             .skipped
             .iter()
-            .any(|ancestor| path.starts_with(ancestor))
+            .any(|ancestor| self.rules.remainder(&path, ancestor).is_some())
         {
             return Ok(row(
                 member,
@@ -738,7 +760,12 @@ impl Inspector<'_> {
         let (action, destination) = match previous {
             None => (PlannedAction::Create, path),
             Some(existing)
-                if existing.kind == FileKind::Directory && incoming.kind == FileKind::Directory =>
+                if existing.kind == FileKind::Directory
+                    && incoming.kind == FileKind::Directory
+                    && self
+                        .directory_spellings
+                        .get(self.rules.key(&path).as_ref())
+                        .is_none_or(|prior| *prior == path) =>
             {
                 (PlannedAction::Merge, path)
             }
@@ -763,10 +790,12 @@ impl Inspector<'_> {
                 self.held_bytes = 0;
             }
             for parent in new_parents {
-                self.populated.insert(crate::parent_of(&parent).to_owned());
-                self.created.insert(parent.clone());
+                self.populated
+                    .insert(self.rules.key(crate::parent_of(&parent)).into_owned());
+                let key = self.rules.key(&parent).into_owned();
+                self.created.insert(key.clone());
                 self.occupied.insert(
-                    parent,
+                    key,
                     FileState {
                         kind: FileKind::Directory,
                         size: 0,
@@ -774,12 +803,22 @@ impl Inspector<'_> {
                     },
                 );
             }
-            if incoming.kind == FileKind::Directory && !matches!(action, PlannedAction::Merge) {
-                self.created.insert(destination.clone());
+            let key = self.rules.key(&destination).into_owned();
+            if incoming.kind == FileKind::Directory {
+                if matches!(action, PlannedAction::Create | PlannedAction::KeepBoth)
+                    || previous.is_some_and(|prior| prior.kind != FileKind::Directory)
+                {
+                    self.created.insert(key.clone());
+                }
+                if self.rules.fold_case || self.rules.normalize {
+                    self.directory_spellings
+                        .entry(key.clone())
+                        .or_insert_with(|| destination.clone());
+                }
             }
             self.populated
-                .insert(crate::parent_of(&destination).to_owned());
-            self.occupied.insert(destination.clone(), incoming);
+                .insert(self.rules.key(crate::parent_of(&destination)).into_owned());
+            self.occupied.insert(key, incoming);
         }
         Ok(row(member, entry, Some(destination), action))
     }
@@ -793,7 +832,7 @@ impl Inspector<'_> {
         incoming: FileState,
     ) -> Result<(PlannedAction, PathBuf)> {
         let keep_both_name = if matches!(self.policy, OnConflict::KeepBoth | OnConflict::Ask) {
-            questions::keep_both_name(&path, 1, |candidate| {
+            questions::keep_both_name(&path, 2, |candidate| {
                 self.current(candidate).map(|s| s.is_some())
             })?
         } else {
@@ -871,10 +910,11 @@ impl Inspector<'_> {
     }
 
     fn nonempty_directory(&self, path: &Path) -> Result<bool> {
-        if self.populated.contains(path) {
+        let key = self.rules.key(path);
+        if self.populated.contains(key.as_ref()) {
             return Ok(true);
         }
-        if self.created.contains(path) {
+        if self.created.contains(key.as_ref()) {
             return Ok(false);
         }
         let path = self.root.join(path);
@@ -923,5 +963,67 @@ fn row(member: &Path, entry: &Entry, path: Option<PathBuf>, action: PlannedActio
             0
         },
         action,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn case_and_normalization_aliases_are_planned_as_conflicts() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut observed = Observed::new().unwrap();
+        let mut inspector = Inspector::new(
+            temp.path(),
+            &mut observed,
+            OnConflict::KeepBoth,
+            (0, 0),
+            ExtractPublication::Transactional,
+            NameRules {
+                fold_case: true,
+                normalize: true,
+            },
+        );
+        let directory = Entry {
+            path: "Café".into(),
+            kind: Kind::Directory,
+            size: 0,
+            mode: 0o755,
+            mtime: None,
+        };
+        let plan = inspector
+            .inspect(
+                &directory.path,
+                &directory,
+                Ok(Some(directory.path.clone())),
+                0,
+            )
+            .unwrap();
+        assert_eq!(plan.action, PlannedAction::Create);
+
+        let alias = Entry {
+            path: "CAFE\u{301}".into(),
+            ..directory
+        };
+        let plan = inspector
+            .inspect(&alias.path, &alias, Ok(Some(alias.path.clone())), 0)
+            .unwrap();
+        assert_eq!(plan.action, PlannedAction::KeepBoth);
+        let renamed = plan.destination.unwrap();
+        assert_eq!(renamed, Path::new("CAFE\u{301} (2)"));
+
+        let child = Entry {
+            path: "cafe\u{301}/new".into(),
+            kind: Kind::File,
+            size: 3,
+            mode: 0o644,
+            mtime: None,
+        };
+        let plan = inspector
+            .inspect(&child.path, &child, Ok(Some(child.path.clone())), 0)
+            .unwrap();
+        assert_eq!(plan.destination.unwrap(), renamed.join("new"));
+        assert_eq!(inspector.conflicts.len(), 1);
     }
 }

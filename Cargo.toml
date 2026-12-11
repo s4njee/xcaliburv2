@@ -238,6 +238,7 @@ toml_edit = { version = "0.25" }
 tracing = { version = "0.1" }
 tracing-subscriber = { version = "0.3" }
 unicode-segmentation = { version = "1.12.0" }
+unicode-normalization = "0.1"
 unicode-width = { version = "0.2.2" }
 ureq = { version = "3.5.2", default-features = false }
 url = { version = "2" }
