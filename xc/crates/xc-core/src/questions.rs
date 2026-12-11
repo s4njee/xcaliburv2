@@ -125,6 +125,8 @@ pub enum QuestionKind {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Action {
+    /// Replace an existing archive with the completed output of a create job.
+    ReplaceArchive,
     /// Extracting a file with its setuid or setgid bit.
     KeepSpecialPermissions,
     /// Following a symbolic link that leads outside the selection.

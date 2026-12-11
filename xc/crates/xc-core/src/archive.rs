@@ -353,10 +353,28 @@ impl Format {
         sources: &[Source],
         progress: &Progress,
     ) -> Result<()> {
+        self.encode_with(
+            output,
+            level,
+            crate::codec::ArchiveCompression::default(),
+            sources,
+            progress,
+        )
+    }
+
+    pub(crate) fn encode_with(
+        self,
+        output: &mut dyn Write,
+        level: Option<u32>,
+        compression: crate::codec::ArchiveCompression,
+        sources: &[Source],
+        progress: &Progress,
+    ) -> Result<()> {
         match self {
-            Self::Tar(filter) => filter.encode_archive(
+            Self::Tar(filter) => filter.encode_archive_with(
                 output,
                 level,
+                compression,
                 |writer| tarball::create(writer, sources, Style::Gnu, progress, None, None),
                 || progress.phase(crate::progress::Phase::FinishingCompression),
             ),

@@ -166,6 +166,14 @@ pub fn write_output(
     overwrite: bool,
     write: impl FnOnce(&mut dyn Write) -> Result<()>,
 ) -> Result<()> {
+    write_output_checked(sink, |_| Ok(overwrite), write)
+}
+
+pub(crate) fn write_output_checked(
+    sink: Sink<'_>,
+    mut approve: impl FnMut(&Path) -> Result<bool>,
+    write: impl FnOnce(&mut dyn Write) -> Result<()>,
+) -> Result<()> {
     let dest = match sink {
         Sink::Stream { writer, .. } => {
             write(&mut *writer)?;
@@ -175,7 +183,7 @@ pub fn write_output(
         }
         Sink::File(dest) => dest,
     };
-    if !overwrite && fs::symlink_metadata(dest).is_ok() {
+    if !approve(dest)? && fs::symlink_metadata(dest).is_ok() {
         fail!(ErrorKind::Conflict, "{} already exists", dest.display());
     }
     let mut tmp = tempfile::NamedTempFile::new_in(parent_of(dest))
@@ -183,7 +191,9 @@ pub fn write_output(
     write(tmp.as_file_mut())?;
     tmp.as_file_mut().flush()?;
     check_interrupt()?;
-    let persisted = if overwrite {
+    let replace = approve(dest)?;
+    check_interrupt()?;
+    let persisted = if replace {
         tmp.persist(dest)
     } else {
         tmp.persist_noclobber(dest)

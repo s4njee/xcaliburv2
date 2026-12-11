@@ -79,12 +79,14 @@ use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 mod conflicts;
+mod create;
 mod names;
 mod preflight;
 pub(crate) mod selection;
 pub use crate::questions::OnConflict as ConflictPolicy;
 #[doc(hidden)]
 pub use conflicts::Comparison;
+pub use create::{CreateEncoding, CreateMapped, OverwritePolicy, SourceMapping};
 pub use preflight::{
     DestinationChoice, ExtractPlan, ExtractPreview, ExtractPublication, MetadataOmission,
     PlannedAction, PlannedEntry,
@@ -141,6 +143,8 @@ pub enum Request {
     ExtractSelected(ExtractSelected),
     /// Create an archive.
     Create(Create),
+    /// Create an archive from sources with explicit member names.
+    CreateMapped(CreateMapped),
     /// Check an archive's integrity.
     Test(Test),
     /// Check selected members of an archive.
@@ -412,6 +416,7 @@ impl Request {
                 }
                 archive_format(create.format, &create.archive)?.check_create(create.level)
             }
+            Self::CreateMapped(create) => create.validate(),
             Self::Convert(convert) => {
                 archive_format(convert.format, &convert.output)?.check_create(convert.level)
             }
@@ -441,6 +446,7 @@ impl Request {
         match self {
             Self::Extract(extract) => extract.conflicts == OnConflict::Ask,
             Self::ExtractSelected(request) => request.extract.conflicts == OnConflict::Ask,
+            Self::CreateMapped(create) => create.asks_questions(),
             _ => false,
         }
     }
@@ -452,6 +458,7 @@ impl Request {
         match self {
             Self::List(list) => list.print_names,
             Self::Create(create) => dash(&create.archive),
+            Self::CreateMapped(create) => dash(&create.archive),
             Self::Convert(convert) => dash(&convert.output),
             Self::Compress(compress) => dash(&compress.output),
             Self::Decompress(decompress) => dash(&decompress.output),
@@ -833,6 +840,7 @@ fn run_recording(
             ledger.wrote(&create.archive);
             Ok(Outcome::Created { format })
         }
+        Request::CreateMapped(create) => create.run(&mut stdout, progress, asker, ledger),
         Request::Convert(convert) => {
             let format = archive_format(convert.format, &convert.output)?;
             // Stage the members on disk, then create from them (CRT-5 will

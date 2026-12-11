@@ -19,6 +19,7 @@ so a GUI can persist its queue or hand a job to a worker process:
 | `List { archive, print_names }` | Reads every member's metadata. `print_names` also streams names to standard output, as `xc list` does. | `Listed { members }` |
 | `Extract { archive, destination, conflicts, strip_components, members, keep_going }` | Extracts into `destination`, creating it. `conflicts` says what to do about existing files ([questions](#questions)); `members` limits it to those names and what is below them; `keep_going` records failed members and goes on. | `Extracted { entries }` |
 | `Create { archive, sources, format, level, overwrite }` | Creates an archive; `format` defaults to the one the name implies. | `Created { format }` |
+| `CreateMapped` | Creates an archive from disk paths with their own member names, exclusions, traversal rules, and encoding options. | `Created { format }` |
 | `Test { archive }` | Reads every member and checks every checksum, writing nothing. | `Tested { entries }` |
 | `TestSelected { archive, selection }` | Checks exact names, subtrees, globs, or entry IDs without extracting them. | `Tested { entries }` |
 | `Convert { archive, output, format, level, overwrite }` | Rewrites an archive in another format. | `Converted { format, entries }` |
@@ -138,6 +139,25 @@ To run a request on the current thread instead, as the CLI does, call
 with your own `Progress` observer and, as a `job::Stdout`, the writer a path
 of `-` should reach. Pass `None` to refuse such requests. `job::run` returns
 `Result<Outcome>`; a partial job is an error there.
+
+## Creating from explicit mappings
+
+`CreateMapped` takes one `SourceMapping` per root. For example, map
+`/home/user/photos` to `images` to place its descendants under `images/`.
+Exclude patterns apply to mapped paths, and a matching directory excludes
+its subtree. A mapped job may dereference symlinks or stay on each source
+root's filesystem. Duplicate member names and non-directory parents are
+reported before archive publication.
+
+`CreateEncoding` checks the requested format, level, method, and solid
+behavior against the selected writer. XZ accepts a dictionary size,
+experimental bzip3 accepts a block size, and seekable tar.zst accepts a
+compression-thread cap.
+
+`OverwritePolicy::Ask` gives the job a `ReplaceArchive` confirmation. If the
+destination changes while the question waits or before publication, a fresh
+confirmation is needed. Use `Engine::start` and answer through the normal
+job handle. The completed archive is published atomically.
 
 ## Testing archive integrity
 

@@ -1078,6 +1078,20 @@ overwrite decision (API-6).
 **Done when:** literal mappings, renames, excludes and every capability
 rejection are tested, for every writable format.
 
+**Status report (2026-12-11) — implemented.** `CreateMapped` assigns each
+source its own member name and applies exclusions to those names. It supports
+following symlinks and staying on each root's filesystem. Duplicate names
+and file-as-parent mappings are refused. Format-specific validation covers
+levels, methods, solid behavior, XZ dictionaries, bzip3 blocks, and
+seekable tar.zst compression threads. `OverwritePolicy::Ask` confirms the
+destination revision and asks again if that revision changes.
+
+Eight focused tests passed. The format matrix round-tripped mappings and
+exclusions with plain tar, gzip, bzip2, xz, zstd, ZIP, 7z, and RAR. It also
+checked capability rejections and exercised an overwrite revision change.
+The optional bzip3 writer was unavailable on this host.
+[Jobs](docs/jobs.md#creating-from-explicit-mappings) documents the API.
+
 ### CRT-2 — Compression presets · P1 · S
 
 **Why:** most users pick "Fast", "Balanced", "Smallest" or "Store", not

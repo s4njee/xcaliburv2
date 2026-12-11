@@ -15,6 +15,12 @@ const BZIP3_MAGIC: &[u8; 5] = b"BZ3v1";
 pub(crate) const BZIP3_MAX_BLOCK_MIB: u32 = 32;
 const BZIP3_DISABLED: &str = "bzip3 is experimental. Rebuild with --features experimental-bzip3";
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ArchiveCompression {
+    pub dictionary_bytes: Option<u32>,
+    pub threads: Option<usize>,
+}
+
 /// A byte-stream compression filter around a tar archive.
 ///
 /// What each takes in this build is [`Filter::levels`] and
@@ -205,12 +211,54 @@ impl Filter {
         payload: impl FnOnce(&mut dyn Write) -> Result<()>,
         finalizing: impl FnOnce(),
     ) -> Result<()> {
+        self.encode_archive_with(
+            output,
+            level,
+            ArchiveCompression::default(),
+            payload,
+            finalizing,
+        )
+    }
+
+    pub(crate) fn encode_archive_with<W: Write>(
+        self,
+        output: W,
+        level: Option<u32>,
+        overrides: ArchiveCompression,
+        payload: impl FnOnce(&mut dyn Write) -> Result<()>,
+        finalizing: impl FnOnce(),
+    ) -> Result<()> {
+        if let Some(bytes) = overrides.dictionary_bytes {
+            let mut options = xz2::stream::LzmaOptions::new_preset(level.unwrap_or(6))?;
+            options.dict_size(bytes);
+            let mut filters = xz2::stream::Filters::new();
+            filters.lzma2(&options);
+            let stream =
+                xz2::stream::Stream::new_stream_encoder(&filters, xz2::stream::Check::Crc64)?;
+            let mut writer = xz2::write::XzEncoder::new_stream(output, stream);
+            payload(&mut writer)?;
+            finalizing();
+            writer.finish()?.flush()?;
+            return Ok(());
+        }
         if self != Self::Zstd {
             return self.encode(output, level, payload, finalizing);
         }
         self.check_level(level)?;
         let level = level.unwrap_or(3);
-        let plan = crate::resources::zstd_plan(level);
+        let plan = if let Some(threads) = overrides.threads {
+            let machine = crate::resources::detect();
+            crate::resources::plan(
+                level,
+                crate::resources::Resources {
+                    threads: Some(threads.min(machine.processors).max(1)),
+                    ..crate::resources::get()
+                },
+                machine,
+            )
+        } else {
+            crate::resources::zstd_plan(level)
+        };
         let mut writer =
             seekable::Writer::new(output, level as i32, plan.frame_size, plan.threads)?;
         payload(&mut writer)?;
