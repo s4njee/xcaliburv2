@@ -138,6 +138,27 @@ with your own `Progress` observer and, as a `job::Stdout`, the writer a path
 of `-` should reach. Pass `None` to refuse such requests. `job::run` returns
 `Result<Outcome>`; a partial job is an error there.
 
+## Extraction preflight
+
+Call `Engine::plan(request)` for an explicit destination or
+`Engine::plan_here(request)` to choose a destination inside the requested
+directory. Both accept `Extract` and `ExtractSelected` requests for regular
+archive files. Run planning on a background thread. It can read the whole
+archive and never creates the destination.
+
+`plan.preview()` describes the selected destination, proposed member paths,
+conflict kinds, skipped or refused members, and the metadata classes that
+extraction omits. The preview's byte totals are logical estimates. They
+include the full size of sparse files and assume entries awaiting a conflict
+answer can be written. Available space is measured on the destination
+filesystem and can change before extraction.
+
+After review, pass the original plan to `Engine::start_planned(plan)`. The
+returned `JobHandle` uses the regular event and question APIs. If the archive
+was modified, the job returns `SourceChanged`. If an observed destination
+path changed before extraction started, the job returns `Conflict` before
+writing. In either case, build a fresh plan and present it for review.
+
 ## Questions
 
 Some decisions are the user's. A job started with `Engine::start` asks by

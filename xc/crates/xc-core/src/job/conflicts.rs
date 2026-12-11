@@ -1,6 +1,6 @@
-use crate::entry::{Destination, EntryContent};
+use crate::entry::{Destination, Entry, EntryContent, Kind};
 use crate::error::Context;
-use crate::questions::{Conflict, FileKind};
+use crate::questions::{Conflict, FileKind, FileState};
 use crate::{Error, Result};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -136,5 +136,18 @@ impl EntryContent for Replay<'_> {
         }
         output.set_len(at)?;
         Ok(at)
+    }
+}
+
+pub(super) fn file_state(entry: &Entry) -> FileState {
+    FileState {
+        kind: match entry.kind {
+            Kind::File | Kind::Hardlink(_) => FileKind::File,
+            Kind::Directory => FileKind::Directory,
+            Kind::Symlink(_) => FileKind::Symlink,
+            Kind::Unsupported => FileKind::Other,
+        },
+        size: entry.size,
+        modified: entry.mtime.map(Into::into),
     }
 }

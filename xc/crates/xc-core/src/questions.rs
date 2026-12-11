@@ -527,6 +527,10 @@ pub(crate) struct Snapshot {
 }
 
 impl Snapshot {
+    pub(crate) fn identity(&self) -> (u64, u64) {
+        (self.identity.0, self.identity.1)
+    }
+
     pub(crate) fn from_metadata(
         metadata: std::io::Result<cap_std::fs::Metadata>,
         path: &Path,

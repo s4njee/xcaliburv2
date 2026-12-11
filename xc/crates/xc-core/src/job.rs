@@ -68,8 +68,8 @@ use crate::error::Context;
 use crate::progress::{self, Phase, Progress};
 use crate::progress::{Event, Observer};
 use crate::questions::{
-    self, Answer, Asker, Conflict, ConflictKind, FileKind, FileState, Mailbox, OnConflict,
-    QuestionId, QuestionKind, Resolution, Scope, Snapshot,
+    self, Answer, Asker, Conflict, ConflictKind, FileKind, Mailbox, OnConflict, QuestionId,
+    QuestionKind, Resolution, Scope, Snapshot,
 };
 use crate::{Error, ErrorKind, ErrorReport, Result, Sink, tarball};
 use serde::{Deserialize, Serialize};
@@ -78,9 +78,13 @@ use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 mod conflicts;
+mod preflight;
 pub(crate) mod selection;
 #[doc(hidden)]
 pub use conflicts::Comparison;
+pub use preflight::{
+    DestinationChoice, ExtractPlan, ExtractPreview, MetadataOmission, PlannedAction, PlannedEntry,
+};
 #[doc(hidden)]
 pub use selection::Selected;
 pub use selection::{ExtractSelected, MemberSelector};
@@ -863,6 +867,7 @@ struct Selection<'a> {
     members: &'a [PathBuf],
     keep_going: bool,
     report_restored: bool,
+    skip_root_marker: bool,
 }
 
 impl<'a> From<&'a Extract> for Selection<'a> {
@@ -873,6 +878,7 @@ impl<'a> From<&'a Extract> for Selection<'a> {
             members: &request.members,
             keep_going: request.keep_going,
             report_restored: false,
+            skip_root_marker: false,
         }
     }
 }
@@ -968,6 +974,12 @@ fn restore_entries(
     .then(|| Resolver::new(selection.conflicts, asker));
     let mut entries = 0;
     read(&mut |entry, data| {
+        if selection.skip_root_marker
+            && matches!(entry.kind, Kind::Directory)
+            && matches!(entry::stripped(&entry.path, 0), Ok(Some(path)) if path.as_os_str().is_empty())
+        {
+            return Ok(());
+        }
         let skip = if !selection.includes(&entry.path) {
             Some("excluded by member selection")
         } else if frontend
@@ -1167,16 +1179,7 @@ impl<'a> Resolver<'a> {
         {
             return Ok(Placement::Skip(kept(&path)));
         }
-        let incoming = FileState {
-            kind: match entry.kind {
-                Kind::File | Kind::Hardlink(_) => FileKind::File,
-                Kind::Directory => FileKind::Directory,
-                Kind::Symlink(_) => FileKind::Symlink,
-                Kind::Unsupported => FileKind::Other,
-            },
-            size: entry.size,
-            modified: entry.mtime.map(Into::into),
-        };
+        let incoming = conflicts::file_state(entry);
         loop {
             crate::check_interrupt()?;
             let Some(existing) = Snapshot::from_metadata(root.symlink_metadata(&path), &path)?
@@ -1546,6 +1549,47 @@ impl Engine {
         if request.writes_stdout() {
             return Err(Error::invalid_request(NO_STDOUT));
         }
+        self.start_job(request, options, None)
+    }
+
+    /// Inspect an extraction request without creating or modifying its destination.
+    /// The archive must be a local, regular file.
+    pub fn plan(&self, request: Request) -> Result<ExtractPlan> {
+        ExtractPlan::prepare(request, false)
+    }
+
+    /// Plan "Extract here" using the request's destination as the containing
+    /// directory. A single archive directory is kept as-is. Otherwise,
+    /// the plan names an unused wrapper directory after the archive.
+    pub fn plan_here(&self, request: Request) -> Result<ExtractPlan> {
+        ExtractPlan::prepare(request, true)
+    }
+
+    /// Start the exact archive and destination inspected by `plan`.
+    ///
+    /// If a relevant destination path changed, the job returns
+    /// [`ErrorKind::Conflict`] before extracting. Make a fresh plan and ask
+    /// the user to review it again. With [`OnConflict::Ask`], the usual
+    /// per-entry questions are still delivered while restoring.
+    pub fn start_planned(&self, plan: ExtractPlan) -> Result<JobHandle> {
+        self.start_planned_with(plan, questions::Options::default())
+    }
+
+    /// [`start_planned`](Self::start_planned) with options for its questions.
+    pub fn start_planned_with(
+        &self,
+        plan: ExtractPlan,
+        options: questions::Options,
+    ) -> Result<JobHandle> {
+        self.start_job(plan.request().clone(), options, Some(plan))
+    }
+
+    fn start_job(
+        &self,
+        request: Request,
+        options: questions::Options,
+        plan: Option<ExtractPlan>,
+    ) -> Result<JobHandle> {
         let id = JobId(self.next_id.fetch_add(1, Ordering::Relaxed) + 1);
         let token = CancelToken::new();
         let (sender, events) = progress::channel();
@@ -1564,8 +1608,11 @@ impl Engine {
                 let outcome = diagnostics::scope(
                     move |warning: &diagnostics::Warning| warnings.warn(warning.clone()),
                     || {
-                        cancel::scope(&job_token, || {
-                            run_recording(&request, None, &progress, Some(&asker), &mut ledger)
+                        cancel::scope(&job_token, || match plan {
+                            Some(plan) => plan.execute(&progress, &asker, &mut ledger),
+                            None => {
+                                run_recording(&request, None, &progress, Some(&asker), &mut ledger)
+                            }
                         })
                     },
                 );

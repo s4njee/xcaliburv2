@@ -910,6 +910,22 @@ planning and asks again where it has.
 **Done when:** the plan for every fixture matches what execution then does,
 and a destination change between plan and run is detected.
 
+**Status report (2026-12-11) — implemented.** `Engine::plan` and
+`Engine::plan_here` preview whole-archive or selected extraction without
+creating the destination. The preview shows member actions, conflict kinds,
+skipped and unsafe entries, metadata omissions, logical bytes required,
+staging bytes, and available space. `Engine::start_planned` checks the open
+archive and observed destination paths before writing. A stale plan returns a
+typed error so the frontend can display an updated plan for approval. Normal
+conflict questions use the job handle.
+
+Six integration tests compare the plan with extraction for tar, tar.gz,
+seekable tar.zst, ZIP, and 7z, exercise selection and conflict policies,
+and cover stale destinations, changed archives, and unsafe members. Planned
+input is a regular local file. Space figures are estimates, and direct
+extraction reports zero staging bytes until EXT-3 supplies a staging mode.
+The API is documented in [Jobs](docs/jobs.md#extraction-preflight).
+
 ### EXT-3 — Transactional extraction · P0 · L
 
 **Why:** a cancelled or failed extraction should not leave half-written files

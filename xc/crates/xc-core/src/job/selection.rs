@@ -150,6 +150,26 @@ impl Selected {
     pub(super) fn open(request: &ExtractSelected, progress: &Progress) -> Result<Self> {
         let selectors = request.selectors()?;
         let file = source(&request.extract.archive)?;
+        Self::resolve(request, file, progress, None, selectors)
+    }
+
+    pub(super) fn open_file(
+        request: &ExtractSelected,
+        file: File,
+        progress: &Progress,
+        omitted: &mut super::preflight::Omissions,
+    ) -> Result<Self> {
+        let selectors = request.selectors()?;
+        Self::resolve(request, file, progress, Some(omitted), selectors)
+    }
+
+    fn resolve(
+        request: &ExtractSelected,
+        file: File,
+        progress: &Progress,
+        mut omitted: Option<&mut super::preflight::Omissions>,
+        selectors: Vec<Selector>,
+    ) -> Result<Self> {
         // Extraction owns the final progress event.
         progress.phase(Phase::Scanning);
         let index = ArchiveIndex::open_file(&request.extract.archive, file, &OpenOptions::new())?;
@@ -172,7 +192,16 @@ impl Selected {
                 }
             }
             if let Some(selector) = matching {
-                let normalized = normalized?.unwrap_or_default();
+                let normalized = match normalized {
+                    Ok(path) => path.unwrap_or_default(),
+                    Err(error) => match &mut omitted {
+                        Some(omitted) => {
+                            omitted.rejected(&member, error);
+                            continue;
+                        }
+                        None => return Err(error),
+                    },
+                };
                 let normalized = normalized.as_path();
                 let name = if request.re_root {
                     selector
@@ -195,6 +224,8 @@ impl Selected {
                         contents: matches!(member.kind, Kind::File).then_some(info.id),
                         sparse: info.sparse,
                     });
+                } else if let Some(omitted) = omitted.as_deref_mut() {
+                    omitted.stripped(&member);
                 }
             }
         }
@@ -210,6 +241,12 @@ impl Selected {
             index,
             rows: selected,
         })
+    }
+
+    pub(super) fn planned_entries(&self) -> impl Iterator<Item = (&Path, &Entry)> {
+        self.rows
+            .iter()
+            .map(|row| (row.original.as_path(), &row.entry))
     }
 
     fn resolve_hardlinks(
