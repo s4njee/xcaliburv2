@@ -20,6 +20,7 @@ so a GUI can persist its queue or hand a job to a worker process:
 | `Extract { archive, destination, conflicts, strip_components, members, keep_going }` | Extracts into `destination`, creating it. `conflicts` says what to do about existing files ([questions](#questions)); `members` limits it to those names and what is below them; `keep_going` records failed members and goes on. | `Extracted { entries }` |
 | `Create { archive, sources, format, level, overwrite }` | Creates an archive; `format` defaults to the one the name implies. | `Created { format }` |
 | `Test { archive }` | Reads every member and checks every checksum, writing nothing. | `Tested { entries }` |
+| `TestSelected { archive, selection }` | Checks exact names, subtrees, globs, or entry IDs without extracting them. | `Tested { entries }` |
 | `Convert { archive, output, format, level, overwrite }` | Rewrites an archive in another format. | `Converted { format, entries }` |
 | `Compress { input, output, format, level, overwrite }` | Compresses one stream. | `Compressed { format }` |
 | `Decompress { input, output, overwrite }` | Decompresses one stream, detecting the codec. | `Decompressed { format }` |
@@ -137,6 +138,16 @@ To run a request on the current thread instead, as the CLI does, call
 with your own `Progress` observer and, as a `job::Stdout`, the writer a path
 of `-` should reach. Pass `None` to refuse such requests. `job::run` returns
 `Result<Outcome>`; a partial job is an error there.
+
+## Testing archive integrity
+
+`Test` reads each member's payload and verifies the checksums available in
+the format. `TestSelected` checks the members matched by its selectors.
+Compressed tar and solid containers may decode shared data to reach a
+selected member. A member failure appears in the job's failed entries with
+its path. A checksum failure in a shared codec stream can refer to the
+archive as a whole. Testing writes nothing and uses the archive resource
+limits.
 
 ## Extraction preflight
 

@@ -53,29 +53,32 @@ impl ExtractSelected {
     }
 
     fn selectors(&self) -> Result<Vec<Selector>> {
-        if self.selection.is_empty() && self.extract.members.is_empty() {
-            return Err(Error::invalid_request(
-                "at least one archive member selector is required",
-            ));
-        }
-        self.extract
-            .members
-            .iter()
-            .map(|path| literal(path, true))
-            .chain(self.selection.iter().map(|selector| {
-                match selector {
-                    MemberSelector::Path(path) => literal(path, false),
-                    MemberSelector::Tree(path) => literal(path, true),
-                    MemberSelector::Glob(pattern) => GlobBuilder::new(pattern)
-                        .literal_separator(true)
-                        .build()
-                        .map(|glob| Selector::Glob(glob.compile_matcher()))
-                        .map_err(|error| Error::invalid_request(error.to_string())),
-                    MemberSelector::Id(id) => Ok(Selector::Id(*id)),
-                }
-            }))
-            .collect()
+        selectors(&self.extract.members, &self.selection)
     }
+}
+
+pub(super) fn selectors(paths: &[PathBuf], selection: &[MemberSelector]) -> Result<Vec<Selector>> {
+    if selection.is_empty() && paths.is_empty() {
+        return Err(Error::invalid_request(
+            "at least one archive member selector is required",
+        ));
+    }
+    paths
+        .iter()
+        .map(|path| literal(path, true))
+        .chain(selection.iter().map(|selector| {
+            match selector {
+                MemberSelector::Path(path) => literal(path, false),
+                MemberSelector::Tree(path) => literal(path, true),
+                MemberSelector::Glob(pattern) => GlobBuilder::new(pattern)
+                    .literal_separator(true)
+                    .build()
+                    .map(|glob| Selector::Glob(glob.compile_matcher()))
+                    .map_err(|error| Error::invalid_request(error.to_string())),
+                MemberSelector::Id(id) => Ok(Selector::Id(*id)),
+            }
+        }))
+        .collect()
 }
 
 fn literal(path: &Path, subtree: bool) -> Result<Selector> {
@@ -83,14 +86,14 @@ fn literal(path: &Path, subtree: bool) -> Result<Selector> {
     Ok(Selector::Literal { path, subtree })
 }
 
-enum Selector {
+pub(super) enum Selector {
     Literal { path: PathBuf, subtree: bool },
     Glob(GlobMatcher),
     Id(EntryId),
 }
 
 impl Selector {
-    fn matches(&self, id: EntryId, name: &Path) -> bool {
+    pub(super) fn matches(&self, id: EntryId, name: &Path) -> bool {
         match self {
             Self::Literal { path, subtree } => {
                 if *subtree {

@@ -735,8 +735,22 @@ fn walk<T: Read>(
         }
         if let Err(error) = header_checksum(&header) {
             let Some(report) = events.filter(|_| recover_headers) else {
-                if first_block {
-                    return Err(first_header_error(&header, error));
+                let error = if first_block {
+                    first_header_error(&header, error)
+                } else {
+                    error
+                };
+                if matches!(error.kind(), ErrorKind::Corrupt { .. }) {
+                    let mut error = error.with_kind(ErrorKind::Corrupt {
+                        entry: None,
+                        offset: Some(input.position.saturating_sub(512)),
+                    });
+                    if let Ok(path) = header.path()
+                        && !path.as_os_str().is_empty()
+                    {
+                        error = error.at_member(&path);
+                    }
+                    return Err(error);
                 }
                 return Err(error);
             };

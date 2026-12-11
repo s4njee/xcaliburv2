@@ -848,12 +848,16 @@ _xc() {
             return 0
             ;;
         xc__subcmd__test)
-            opts="-q -v -h --password-file --password-fd --progress --quiet --verbose --strict --warnings-file --color --no-config --help"
+            opts="-q -v -h --glob --password-file --password-fd --progress --quiet --verbose --strict --warnings-file --color --no-config --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --glob)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 --password-file)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0

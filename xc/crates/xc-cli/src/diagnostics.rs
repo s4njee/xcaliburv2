@@ -250,6 +250,7 @@ pub fn job_error(request: &Request, error: Error) -> Diagnostic {
         Request::List(list) => read_error(&list.archive, error, false),
         Request::Decompress(decompress) => read_error(&decompress.input, error, true),
         Request::Test(test) => archive_error(&test.archive, error),
+        Request::TestSelected(test) => archive_error(&test.archive, error),
         _ => error.into(),
     }
 }

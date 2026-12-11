@@ -666,6 +666,7 @@ pub(crate) fn read_entry(
 pub fn visit(
     file: File,
     format: Format,
+    mut include: impl FnMut(&Entry) -> Result<bool>,
     mut visit: impl FnMut(&Entry, &mut dyn Read) -> Result<()>,
 ) -> Result<()> {
     let _locale = Utf8Locale::select()?;
@@ -717,7 +718,7 @@ pub fn visit(
         crate::check_interrupt()?;
         let mut raw = ptr::null_mut();
         // SAFETY: libarchive owns this entry pointer. Copy entry fields before reading the next entry.
-        let entry = unsafe {
+        let (entry, encrypted) = unsafe {
             let result = archive_read_next_header(a.as_ptr(), &mut raw);
             if result == 1 {
                 break;
@@ -730,13 +731,6 @@ pub fn visit(
             .ok_or_else(|| Error::corrupt("missing archive member name"))?;
             if name.as_os_str().is_empty() {
                 return Err(Error::corrupt("empty archive member name"));
-            }
-            if archive_entry_is_encrypted(raw) != 0 && crate::archive_secret::current().is_none() {
-                return Err(Error::new(
-                    ErrorKind::PasswordRequired,
-                    "cannot read an encrypted archive member without a password",
-                )
-                .at_member(&name));
             }
             let kind = if let Some(target) = named(
                 archive_entry_hardlink_utf8(raw),
@@ -754,21 +748,35 @@ pub fn visit(
                     _ => Kind::Unsupported,
                 }
             };
-            Entry {
-                path: name,
-                kind,
-                size: archive_entry_size(raw)
-                    .try_into()
-                    .map_err(|_| Error::corrupt("negative entry size"))?,
-                mode: archive_entry_perm(raw) as _,
-                mtime: (archive_entry_mtime_is_set(raw) != 0).then(|| {
-                    FileTime::from_unix_time(
-                        archive_entry_mtime(raw) as _,
-                        archive_entry_mtime_nsec(raw) as u32,
-                    )
-                }),
-            }
+            (
+                Entry {
+                    path: name,
+                    kind,
+                    size: archive_entry_size(raw)
+                        .try_into()
+                        .map_err(|_| Error::corrupt("negative entry size"))?,
+                    mode: archive_entry_perm(raw) as _,
+                    mtime: (archive_entry_mtime_is_set(raw) != 0).then(|| {
+                        FileTime::from_unix_time(
+                            archive_entry_mtime(raw) as _,
+                            archive_entry_mtime_nsec(raw) as u32,
+                        )
+                    }),
+                },
+                archive_entry_is_encrypted(raw) != 0,
+            )
         };
+        if !include(&entry)? {
+            // Reading the next header skips payload for this member.
+            continue;
+        }
+        if encrypted && crate::archive_secret::current().is_none() {
+            return Err(Error::new(
+                ErrorKind::PasswordRequired,
+                "cannot read an encrypted archive member without a password",
+            )
+            .at_member(&entry.path));
+        }
         let mut data = EntryData(&mut reader);
         visit(&entry, &mut data)
             .with_context(|| format!("archive member {}", entry.path.display()))?;

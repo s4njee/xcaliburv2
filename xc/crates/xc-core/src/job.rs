@@ -143,6 +143,8 @@ pub enum Request {
     Create(Create),
     /// Check an archive's integrity.
     Test(Test),
+    /// Check selected members of an archive.
+    TestSelected(TestSelected),
     /// Change an archive's members (not implemented yet).
     Edit(Edit),
     /// Rewrite an archive in another format.
@@ -219,6 +221,15 @@ pub struct Create {
 pub struct Test {
     /// The archive to read.
     pub archive: PathBuf,
+}
+
+/// Verify the payloads of an explicit member selection.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestSelected {
+    /// The archive to read. Tar supports standard input at `-`.
+    pub archive: PathBuf,
+    /// Members to verify. IDs refer to positions in archive order.
+    pub selection: Vec<MemberSelector>,
 }
 
 /// Add members to an archive or remove them. Not implemented yet (backlog
@@ -366,7 +377,7 @@ pub enum Outcome {
         /// The format written.
         format: Format,
     },
-    /// The archive was read in full and every checksum matched.
+    /// The requested archive members were read and their checksums matched.
     Tested {
         /// Members checked.
         entries: u64,
@@ -410,6 +421,7 @@ impl Request {
                 filter.check_level(compress.level)
             }
             Self::ExtractSelected(request) => request.validate(),
+            Self::TestSelected(request) => selection::selectors(&[], &request.selection).map(drop),
             Self::Edit(_) => Err(Error::unsupported_format(
                 "editing archives is not implemented yet",
             )),
@@ -447,6 +459,7 @@ impl Request {
             | Self::Extract(_)
             | Self::ExtractSelected(_)
             | Self::Test(_)
+            | Self::TestSelected(_)
             | Self::Edit(_) => false,
         }
     }
@@ -799,10 +812,12 @@ fn run_recording(
             Ok(Outcome::Extracted { entries })
         }
         Request::Test(test) => {
-            let entries = read_members(&test.archive, progress, |_, data| {
-                io::copy(data, &mut io::sink())?;
-                Ok(())
-            })?;
+            let entries = test_members(&test.archive, &[], progress, ledger)?;
+            Ok(Outcome::Tested { entries })
+        }
+        Request::TestSelected(test) => {
+            let selectors = selection::selectors(&[], &test.selection)?;
+            let entries = test_members(&test.archive, &selectors, progress, ledger)?;
             Ok(Outcome::Tested { entries })
         }
         Request::Create(create) => {
@@ -869,6 +884,131 @@ fn run_recording(
         }
         Request::Edit(_) => unreachable!("validation refuses edits"),
     }
+}
+
+fn test_members(
+    archive: &Path,
+    selectors: &[selection::Selector],
+    progress: &Progress,
+    ledger: &mut Ledger,
+) -> Result<u64> {
+    let mut position = 0;
+    let mut checked = 0;
+    let mut failure_event = false;
+    let mut matched = vec![false; selectors.len()];
+    let include = |entry: &entry::Entry| {
+        if selectors.is_empty() {
+            return true;
+        }
+        let id = crate::browse::EntryId(position);
+        position += 1;
+        let normalized = entry::stripped(&entry.path, 0).ok().flatten();
+        let path = normalized.as_deref().unwrap_or(&entry.path);
+        let mut include = false;
+        for (selector, matched) in selectors.iter().zip(&mut matched) {
+            if selector.matches(id, path) {
+                *matched = true;
+                include = true;
+            }
+        }
+        include
+    };
+    let indexed_zip = selectors
+        .iter()
+        .any(|selector| matches!(selector, selection::Selector::Id(_)))
+        && zip_file(archive).map_err(|error| error.in_archive(archive))?;
+    let result = visit_test_source(archive, progress, indexed_zip, include, |entry, data| {
+        progress.file(&entry.path, Some(entry.size));
+        let read = (|| -> Result<()> {
+            let count = crate::copy(data, &mut io::sink())?;
+            if matches!(entry.kind, Kind::File) && count != entry.size {
+                return Err(Error::corrupt("member did not decode to its declared size"));
+            }
+            Ok(())
+        })();
+        if let Err(error) = read {
+            let error = error.in_archive(archive).at_member(&entry.path);
+            if error.is_cancelled() {
+                progress.file_skipped();
+            } else {
+                progress.file_failed();
+                failure_event = true;
+            }
+            return Err(error);
+        }
+        checked += 1;
+        progress.file_done();
+        Ok(())
+    });
+    if let Err(error) = result {
+        let error = error.in_archive(archive);
+        if let Some(member) = error.member()
+            && !error.is_cancelled()
+        {
+            if !failure_event {
+                progress.file(member, None);
+                progress.file_failed();
+            }
+            ledger.failed.push(EntryReport {
+                path: member.to_owned(),
+                reason: ErrorReport::from(&error),
+            });
+        }
+        return Err(error);
+    }
+    if let Some(position) = matched.iter().position(|matched| !matched) {
+        return Err(Error::invalid_request(format!(
+            "member selector {} matched nothing",
+            position + 1
+        ))
+        .in_archive(archive));
+    }
+    progress.finish();
+    Ok(checked)
+}
+
+fn zip_file(path: &Path) -> Result<bool> {
+    use std::os::unix::fs::FileExt;
+    if path == Path::new("-") || !fs::metadata(path)?.is_file() {
+        return Ok(false);
+    }
+    let mut signature = [0; 8];
+    let file = File::open(path)?;
+    let count = file.read_at(&mut signature, 0)?;
+    Ok(Format::detect(&signature[..count]) == Format::Zip)
+}
+
+fn visit_test_source(
+    path: &Path,
+    progress: &Progress,
+    indexed_zip: bool,
+    mut include: impl FnMut(&entry::Entry) -> bool,
+    mut visit: impl FnMut(&entry::Entry, &mut dyn EntryContent) -> Result<()>,
+) -> Result<()> {
+    if !indexed_zip {
+        return archive::visit_selected(path, progress, include, visit);
+    }
+
+    // ZIP entry IDs identify central-directory positions. Local headers
+    // need not occur in that same order.
+    progress.phase(Phase::Scanning);
+    let index = crate::browse::ArchiveIndex::open(path)?;
+    progress.begin(None, Phase::Reading);
+    for info in index.entries() {
+        crate::check_interrupt()?;
+        let entry = index.extraction_entry(&info);
+        if include(&entry) {
+            if matches!(entry.kind, Kind::File) {
+                let mut reader = index.read(info.id)?;
+                let mut data: &mut dyn Read = &mut reader;
+                visit(&entry, &mut data)?;
+            } else {
+                let mut data: &mut dyn Read = &mut io::empty();
+                visit(&entry, &mut data)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Visit every member, reporting one entry per member. Returns the number of
@@ -1978,7 +2118,7 @@ pub struct JobResult {
     /// Entries the job left out by choice, such as an existing file kept
     /// in answer to a question.
     pub skipped: Vec<EntryReport>,
-    /// Entries that failed while the job went on (`keep_going`).
+    /// Member failures reported by a test or by extraction with `keep_going`.
     pub failed: Vec<EntryReport>,
     /// Every warning the job reported, in order.
     pub warnings: Vec<Warning>,

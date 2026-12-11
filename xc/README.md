@@ -219,7 +219,9 @@ output before removing its input. Prefer `-o` for one explicit output, and use `
 to force all of them to be inputs when a pair might look like the old `INPUT OUTPUT` form.
 
 Use `xc c`, `xc x`, `xc l` or `xc ls`, and `xc i` as short forms. `xc test` (or `xc t`)
-checks an archive without extracting it. For traditional tar flag bundles such as `-xzf`, use `xct`.
+checks an archive without extracting it. Add a member, subtree, or `--glob`
+to verify a selection, as in `xc test backup.tar.zst project/report.txt`.
+For traditional tar flag bundles such as `-xzf`, use `xct`.
 
 See [Backing up with xc](docs/backups.md) for dated archives, verification, scheduling, and restore drills.
 See [Reproducible release archives](docs/release-archives.md) for tracked files and release prefixes,

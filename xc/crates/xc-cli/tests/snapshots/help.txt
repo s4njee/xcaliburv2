@@ -1856,18 +1856,20 @@ See also: man xc.
 [xc test -h]
 Read every archive member and check its integrity without extracting it
 
-Usage: xc test [OPTIONS] <ARCHIVE>
+Usage: xc test [OPTIONS] <ARCHIVE> [MEMBER]...
 
 Arguments:
-  <ARCHIVE>  Archive to test. Use - to read a tar stream from stdin
+  <ARCHIVE>    Archive to test. Use - to read a tar stream from stdin
+  [MEMBER]...  Verify only these archive members or directory subtrees
 
 Options:
-      --password-file <FILE>  Read one password from a file. A final newline is optional
+      --glob <PATTERN>        Match a glob against archive paths. May be repeated
   -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
-      --password-fd <FD>      Read the password from an already-open descriptor
+      --password-file <FILE>  Read one password from a file. A final newline is optional
   -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
+      --password-fd <FD>      Read the password from an already-open descriptor
       --strict                Fail if the operation encounters any warnings
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
       --warnings-file <FILE>  Write every warning to a new file
       --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
       --no-config             Ignore the configuration file. XC_* variables still apply
@@ -1878,24 +1880,33 @@ See also: man xc.
 [xc test --help]
 Read every archive member and check its integrity without extracting it
 
-Usage: xc test [OPTIONS] <ARCHIVE>
+Usage: xc test [OPTIONS] <ARCHIVE> [MEMBER]...
 
 Arguments:
   <ARCHIVE>
           Archive to test. Use - to read a tar stream from stdin
 
+  [MEMBER]...
+          Verify only these archive members or directory subtrees
+
 Options:
-      --password-file <FILE>
-          Read one password from a file. A final newline is optional
+      --glob <PATTERN>
+          Match a glob against archive paths. May be repeated
 
   -q, --quiet
           Hide progress and routine messages. Errors and warning summaries still print
 
-      --password-fd <FD>
-          Read the password from an already-open descriptor
+      --password-file <FILE>
+          Read one password from a file. A final newline is optional
 
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions
+
+      --password-fd <FD>
+          Read the password from an already-open descriptor
+
+      --strict
+          Fail if the operation encounters any warnings
 
       --progress <MODE>
           Control progress on stderr (default: auto)
@@ -1906,9 +1917,6 @@ Options:
           - plain:  Print periodic, screen-reader-friendly sentences without redraws
           - never:  Do not show progress
           - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
-
-      --strict
-          Fail if the operation encounters any warnings
 
       --warnings-file <FILE>
           Write every warning to a new file

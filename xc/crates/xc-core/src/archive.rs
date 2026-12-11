@@ -508,7 +508,7 @@ pub fn visit(
     path: &Path,
     visitor: impl FnMut(&Entry, &mut dyn EntryContent) -> Result<()>,
 ) -> Result<()> {
-    visit_impl(path, None, None, visitor)
+    visit_impl(path, None, None, |_| true, visitor)
 }
 
 pub(crate) fn visit_with_progress(
@@ -533,6 +533,24 @@ pub(crate) fn visit_with_progress_hint(
         path,
         file,
         progress.is_active().then_some((progress, phase, hint)),
+        |_| true,
+        visitor,
+    )
+}
+
+pub(crate) fn visit_selected(
+    path: &Path,
+    progress: &Progress,
+    include: impl FnMut(&Entry) -> bool,
+    visitor: impl FnMut(&Entry, &mut dyn EntryContent) -> Result<()>,
+) -> Result<()> {
+    visit_impl(
+        path,
+        None,
+        progress
+            .is_active()
+            .then_some((progress, Phase::Reading, None)),
+        include,
         visitor,
     )
 }
@@ -541,6 +559,7 @@ fn visit_impl(
     path: &Path,
     file: Option<File>,
     report: Option<(&Progress, Phase, Option<u64>)>,
+    include: impl FnMut(&Entry) -> bool,
     visitor: impl FnMut(&Entry, &mut dyn EntryContent) -> Result<()>,
 ) -> Result<()> {
     if file.is_none() && path == Path::new("-") {
@@ -562,7 +581,7 @@ fn visit_impl(
             input,
             report.and_then(|(_, _, hint)| hint),
             report.map(|(progress, phase, _)| (progress, phase)),
-            guard_members(None, visitor),
+            visit_if(guard_members(None, include), visitor),
         );
     }
 
@@ -608,7 +627,7 @@ fn visit_impl(
                 Cursor::new(prefix).chain(input),
                 expected,
                 report.map(|(progress, phase, _)| (progress, phase)),
-                guard_members(archive_bytes, visitor),
+                visit_if(guard_members(archive_bytes, include), visitor),
             );
         }
         Format::Zip => Container::Zip,
@@ -637,8 +656,13 @@ fn visit_impl(
                 &crate::browse::OpenOptions::new(),
             )?;
         }
-        let mut visitor = guard_members(Some(length), visitor);
-        native::visit(file, native, |entry, mut data| visitor(entry, &mut data))
+        let mut visitor = visitor;
+        native::visit(
+            file,
+            native,
+            guard_members(Some(length), include),
+            |entry, mut data| visitor(entry, &mut data),
+        )
     }
     #[cfg(not(feature = "libarchive"))]
     {
@@ -649,11 +673,11 @@ fn visit_impl(
 
 fn guard_members(
     archive_bytes: Option<u64>,
-    mut visitor: impl FnMut(&Entry, &mut dyn EntryContent) -> Result<()>,
-) -> impl FnMut(&Entry, &mut dyn EntryContent) -> Result<()> {
+    mut include: impl FnMut(&Entry) -> bool,
+) -> impl FnMut(&Entry) -> Result<bool> {
     let limits = crate::limits::active();
     let mut budget = crate::limits::Budget::for_archive(archive_bytes);
-    move |entry, data| {
+    move |entry| {
         if let (Some(limits), Some(budget)) = (&limits, &mut budget) {
             budget.add(&entry.path, entry.size)?;
             if let crate::entry::Kind::Symlink(target) | crate::entry::Kind::Hardlink(target) =
@@ -663,7 +687,19 @@ fn guard_members(
                     .map_err(|error| error.at_member(&entry.path))?;
             }
         }
-        visitor(entry, data)
+        Ok(include(entry))
+    }
+}
+
+fn visit_if(
+    mut include: impl FnMut(&Entry) -> Result<bool>,
+    mut visit: impl FnMut(&Entry, &mut dyn EntryContent) -> Result<()>,
+) -> impl FnMut(&Entry, &mut dyn EntryContent) -> Result<()> {
+    move |entry, data| {
+        if include(entry)? {
+            visit(entry, data)?;
+        }
+        Ok(())
     }
 }
 

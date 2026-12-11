@@ -1174,6 +1174,20 @@ writing anything. Per-entry results, events and limits apply. Expose
 **Done when:** every corruption fixture is detected and attributed to the
 right member, and a clean test reads each byte once.
 
+**Status report (2026-12-11) — implemented.** `Test` verifies the whole
+archive. `TestSelected` accepts exact paths, subtrees, globs, and entry IDs.
+`xc test ARCHIVE [MEMBER…]` and `--glob` expose selection in the CLI.
+Testing writes no output files, observes extraction limits, and reports a
+member's failure through the job result and progress events. A corrupt tar
+header reports its member name and decoded offset when available. A shared
+codec trailer can fail at archive scope.
+
+Tests confirmed that a clean tar is read once, a bad tar header identifies
+the affected member, and a valid ZIP member can pass a selected check even
+when another member has a bad CRC. The full ZIP test detected that CRC
+failure and named its member. CLI tests covered path and glob selection,
+and the help, man page, and completions were regenerated.
+
 ### VER-2 — Verify after create · P1 · S
 
 **Why:** "Delete files after compressing" must only be offered after the
