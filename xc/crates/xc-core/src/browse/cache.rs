@@ -20,7 +20,8 @@ use std::path::{Path, PathBuf};
 
 const MAGIC: &[u8; 8] = b"xcindex\0";
 /// Raised whenever the layout below changes.
-const VERSION: u32 = 3;
+// Version 4 indexes were scanned with the default extraction limits.
+const VERSION: u32 = 4;
 /// Records are stored in this machine's byte order.
 const ORDER: u32 = 0x0102_0304;
 

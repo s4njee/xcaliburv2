@@ -29,6 +29,7 @@ pub struct ExtractPlan {
     preview: ExtractPreview,
     observed: Observed,
     rejected_selection: Option<ErrorReport>,
+    limits: super::ExtractionLimits,
 }
 
 /// What preflight found before any destination writes.
@@ -50,8 +51,8 @@ pub struct ExtractPreview {
     /// The estimated logical payload bytes to be written. Counts full member
     /// sizes for sparse files, and assumes unresolved conflicts can be written.
     pub write_bytes: u64,
-    /// Peak logical payload in the staging directory. Transactional staging
-    /// is on the same filesystem, so publishing that payload uses a rename.
+    /// Peak logical payload in the staging directory, including replaced
+    /// files held there until commit.
     pub staging_bytes: u64,
     /// Logical payload needed on the destination filesystem. Staged bytes are
     /// counted once. Allocation, journal space, quotas, and other writers can
@@ -275,6 +276,9 @@ impl ExtractPlan {
             conflicts: Vec::new(),
             policy: extract.conflicts,
             archive_identity: (original.dev(), original.ino()),
+            publication,
+            held_bytes: 0,
+            staging_bytes: 0,
         };
         inspector.observe_root()?;
         let strip = if selected.is_some() {
@@ -288,6 +292,7 @@ impl ExtractPlan {
             entries.push(inspector.inspect(&member, &entry, path, strip)?);
         }
         let conflicts = inspector.conflicts;
+        let staging_bytes = inspector.staging_bytes;
         let omitted_metadata = vec![
             MetadataOmission::Owner,
             MetadataOmission::ExtendedAttributes,
@@ -301,12 +306,8 @@ impl ExtractPlan {
             .fold((0u64, 0u64), |(count, bytes), entry| {
                 (count + 1, bytes.saturating_add(entry.bytes))
             });
-        let staging_bytes = entries
-            .iter()
-            .filter(|entry| entry.action.writes())
-            .map(|entry| entry.bytes)
-            .max()
-            .unwrap_or(0);
+        let limits = crate::limits::active().unwrap_or_default();
+        crate::limits::check(staging_bytes, limits.temporary_bytes, "temporary bytes")?;
         let preview = ExtractPreview {
             destination: destination.clone(),
             choice,
@@ -334,6 +335,7 @@ impl ExtractPlan {
             preview,
             observed,
             rejected_selection,
+            limits,
         })
     }
 
@@ -344,6 +346,10 @@ impl ExtractPlan {
 
     pub(super) fn request(&self) -> &Request {
         &self.request
+    }
+
+    pub(super) fn limits(&self) -> super::ExtractionLimits {
+        self.limits
     }
 
     pub(super) fn execute(
@@ -599,6 +605,9 @@ struct Inspector<'a> {
     conflicts: Vec<Conflict>,
     policy: OnConflict,
     archive_identity: (u64, u64),
+    publication: ExtractPublication,
+    held_bytes: u64,
+    staging_bytes: u64,
 }
 
 impl Inspector<'_> {
@@ -736,6 +745,23 @@ impl Inspector<'_> {
             Some(existing) => self.place(member, entry, path, existing, incoming)?,
         };
         if action.writes() {
+            if let Some(existing) = previous
+                && existing.kind == FileKind::File
+                && matches!(action, PlannedAction::Replace | PlannedAction::Ask)
+            {
+                self.held_bytes = self.held_bytes.saturating_add(existing.size);
+            }
+            let member_bytes = if matches!(entry.kind, Kind::File) {
+                entry.size
+            } else {
+                0
+            };
+            self.staging_bytes = self
+                .staging_bytes
+                .max(self.held_bytes.saturating_add(member_bytes));
+            if self.publication == ExtractPublication::PerFile {
+                self.held_bytes = 0;
+            }
             for parent in new_parents {
                 self.populated.insert(crate::parent_of(&parent).to_owned());
                 self.created.insert(parent.clone());

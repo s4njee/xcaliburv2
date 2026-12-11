@@ -136,6 +136,7 @@ pub(super) struct Transaction {
     closed: bool,
     root_times: Option<DirectoryTimes>,
     root_id: Option<Identity>,
+    saved_bytes: u64,
 }
 
 impl Transaction {
@@ -210,6 +211,7 @@ impl Transaction {
             closed: false,
             root_times,
             root_id,
+            saved_bytes: 0,
         })
     }
 
@@ -388,7 +390,8 @@ impl Transaction {
         }
     }
 
-    pub(super) fn stage_file(&mut self, mode: u32) -> Result<(OsString, File)> {
+    pub(super) fn stage_file(&mut self, mode: u32, size: u64) -> Result<(OsString, File)> {
+        self.temporary_space(size)?;
         let slot = self.next_slot();
         let mut options = OpenOptions::new();
         options.write(true).create_new(true).mode(mode);
@@ -436,6 +439,8 @@ impl Transaction {
         let Some(meta) = stat(&parent, leaf)? else {
             return Ok(());
         };
+        let bytes = if meta.is_file() { meta.len() } else { 0 };
+        self.temporary_space(bytes)?;
         if directory && parent.read_dir(leaf)?.next().transpose()?.is_some() {
             return Err(io::Error::from(io::ErrorKind::DirectoryNotEmpty).into());
         }
@@ -448,6 +453,7 @@ impl Transaction {
             id: Identity::read(&meta),
         })?;
         rename_exclusive(&parent, leaf, &self.stage, Path::new(&slot))?;
+        self.saved_bytes = self.saved_bytes.saturating_add(bytes);
         if directory && self.stage.read_dir(&slot)?.next().transpose()?.is_some() {
             return Err(io::Error::from(io::ErrorKind::DirectoryNotEmpty).into());
         }
@@ -556,6 +562,7 @@ impl Transaction {
         write_record(&mut self.log, &Undo::Checkpoint)?;
         self.undo.clear();
         self.recorded_metadata.clear();
+        self.saved_bytes = 0;
         for entry in self.stage.entries()? {
             let entry = entry?;
             if entry.file_name() == LOG {
@@ -580,6 +587,17 @@ impl Transaction {
 
     fn check_destination(&self) -> Result<()> {
         verify_destination(&self.anchor, &self.destination, self.root_id, false)
+    }
+
+    fn temporary_space(&self, additional: u64) -> Result<()> {
+        if let Some(limits) = crate::limits::active() {
+            crate::limits::check(
+                self.saved_bytes.saturating_add(additional),
+                limits.temporary_bytes,
+                "temporary bytes",
+            )?;
+        }
+        Ok(())
     }
 }
 

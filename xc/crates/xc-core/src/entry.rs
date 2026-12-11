@@ -40,6 +40,13 @@ pub struct Entry {
 /// A member's logical byte stream, with optional sparse writes to regular files.
 pub trait EntryContent: Read {
     fn write_file(&mut self, file: &mut File) -> io::Result<u64>;
+
+    fn write_file_limited(&mut self, file: &mut File, maximum: u64) -> io::Result<u64> {
+        crate::copy(
+            &mut crate::limits::Bounded::new(self, maximum, "member bytes"),
+            file,
+        )
+    }
 }
 
 impl EntryContent for &mut dyn Read {

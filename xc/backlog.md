@@ -978,6 +978,22 @@ per-record caps exist (`MAX_EXTENSION`, `MAX_EXTENTS`, `MAX_PREFIX`).
 member floods and lying-header fixtures all stop with `LimitExceeded`, naming
 the limit, before exceeding it by more than one buffer.
 
+**Status report (2026-12-11) — implemented.** Extraction and indexing enforce
+configurable member counts and sizes, total logical and decoded bytes,
+expansion ratios, path limits, nesting depth, and temporary space. Sparse
+files count toward the logical-byte limit. Streaming reads stop at the byte
+limit, and ZIP local ranges are checked before decoding. Dictionary and
+window checks cover xz, recognized 7z and ZIP LZMA, Zstandard, and experimental
+bzip3. The worker supplies a process-wide memory ceiling for native methods
+without a dictionary setting.
+
+Five integration tests exercised the guardrails with small fixtures. Unit
+tests checked bounded reads and distinct ZIP ranges. Regression checks passed
+for cached-index latency, seekable log and remote reads, CLI diagnostics, and
+generated documentation. Custom limits trigger a fresh scan so a shared
+cache entry cannot bypass the selected policy.
+[Jobs](docs/jobs.md#extraction-limits) documents the configuration.
+
 ### EXT-5 — Conflict policies for GUI semantics · P0 · M
 
 **Why:** the GUI's choices are replace, skip, keep both, rename and replace

@@ -62,7 +62,7 @@ impl<R: Read> Read for Source<R> {
 }
 
 /// A decoder's output, with its errors sorted into input and data errors.
-struct Decoded<D>(D);
+struct Decoded<D>(D, Filter);
 
 impl<D: Read> Read for Decoded<D> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
@@ -74,6 +74,15 @@ impl<D: Read> Read for Decoded<D> {
                 let inner = error.into_inner().expect("checked above");
                 return inner.downcast::<FromSource>().expect("checked above").0;
             }
+            let error = match self.1 {
+                Filter::Xz => {
+                    crate::limits::decoder_error(error, crate::limits::decoder_memory(256 << 20))
+                }
+                Filter::Zstd => {
+                    crate::limits::decoder_error(error, 1 << crate::limits::zstd_window())
+                }
+                _ => error,
+            };
             match error.kind() {
                 io::ErrorKind::UnexpectedEof
                 | io::ErrorKind::InvalidData
@@ -141,7 +150,7 @@ impl Filter {
         if self == Self::None {
             return Ok(Box::new(reader));
         }
-        Ok(Box::new(Decoded(self.decoder(Source(reader))?)))
+        Ok(Box::new(Decoded(self.decoder(Source(reader))?, self)))
     }
 
     fn decoder<'a, R: Read + 'a>(self, reader: R) -> Result<Box<dyn Read + 'a>> {
@@ -159,16 +168,12 @@ impl Filter {
             }
             Self::Xz => {
                 let stream = xz2::stream::Stream::new_stream_decoder(
-                    256 * 1024 * 1024,
+                    crate::limits::decoder_memory(256 << 20).max(1),
                     xz2::stream::CONCATENATED,
                 )?;
                 Box::new(xz2::read::XzDecoder::new_stream(reader, stream))
             }
-            Self::Zstd => {
-                let mut decoder = zstd::stream::read::Decoder::new(reader)?;
-                decoder.window_log_max(27)?;
-                Box::new(decoder)
-            }
+            Self::Zstd => Box::new(crate::limits::zstd_decoder(reader)?),
         })
     }
 

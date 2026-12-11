@@ -65,6 +65,7 @@ use crate::diagnostics;
 use crate::diagnostics::Warning;
 use crate::entry::{self, Destination, EntryContent, Extractor, Kind, Restore};
 use crate::error::Context;
+pub use crate::limits::ExtractionLimits;
 use crate::progress::{self, Phase, Progress};
 use crate::progress::{Event, Observer};
 use crate::questions::{
@@ -507,7 +508,9 @@ pub fn run(
         return Err(Error::invalid_request(NO_ANSWERS));
     }
     let mut ledger = Ledger::default();
-    let outcome = run_recording(request, stdout, progress, None, &mut ledger)?;
+    let outcome = crate::limits::with_defaults(|| {
+        run_recording(request, stdout, progress, None, &mut ledger)
+    })?;
     if !ledger.failed.is_empty() {
         return Err(partial_error(&ledger.failed));
     }
@@ -528,18 +531,20 @@ pub fn extract_frontend(
         return Err(Error::invalid_request(NO_ANSWERS));
     }
     let mut ledger = Ledger::default();
-    let entries = extract_into(
-        (&request.archive, file),
-        &request.destination,
-        Selection {
-            report_restored: true,
-            ..request.into()
-        },
-        progress,
-        None,
-        Some(options),
-        &mut ledger,
-    )?;
+    let entries = crate::limits::with_defaults(|| {
+        extract_into(
+            (&request.archive, file),
+            &request.destination,
+            Selection {
+                report_restored: true,
+                ..request.into()
+            },
+            progress,
+            None,
+            Some(options),
+            &mut ledger,
+        )
+    })?;
     if ledger.failed.is_empty() {
         Ok(ledger.summary(entries))
     } else {
@@ -550,7 +555,15 @@ pub fn extract_frontend(
 /// Prepare an indexed selection before the CLI chooses where to extract it.
 #[doc(hidden)]
 pub fn prepare_selection(request: &ExtractSelected, progress: &Progress) -> Result<Selected> {
-    Selected::open(request, progress)
+    crate::limits::with_defaults(|| Selected::open(request, progress))
+}
+
+/// Copy an archive stream into a temporary file while bounding the spool.
+#[doc(hidden)]
+pub fn copy_archive_stream(input: impl Read, file: &mut File) -> Result<u64> {
+    let limits = crate::limits::active().unwrap_or_default();
+    let mut input = crate::limits::Bounded::new(input, limits.temporary_bytes, "temporary bytes");
+    Ok(crate::copy(&mut input, file)?)
 }
 
 /// Restore an indexed selection with the CLI's synchronous conflict prompts.
@@ -565,15 +578,17 @@ pub fn extract_selected_frontend(
         return Err(Error::invalid_request(NO_ANSWERS));
     }
     let mut ledger = Ledger::default();
-    let entries = restore_selection(
-        request,
-        selected,
-        progress,
-        None,
-        Some(options),
-        &mut ledger,
-        None,
-    )?;
+    let entries = crate::limits::with_defaults(|| {
+        restore_selection(
+            request,
+            selected,
+            progress,
+            None,
+            Some(options),
+            &mut ledger,
+            None,
+        )
+    })?;
     if ledger.failed.is_empty() {
         Ok(ledger.summary(entries))
     } else {
@@ -639,7 +654,11 @@ pub fn extract_raw_frontend(
             writer: &mut stage,
             file: None,
         };
-        decompress_stream(&decode, Some(file), &mut Some(&mut stdout), progress)?;
+        let mut limits = crate::limits::active().unwrap_or_default();
+        limits.decoded_bytes = limits.decoded_bytes.min(limits.temporary_bytes);
+        crate::limits::scope(limits, || {
+            decompress_stream(&decode, Some(file), &mut Some(&mut stdout), progress)
+        })?;
     }
     let entry = entry::Entry {
         path: PathBuf::from(
@@ -919,6 +938,7 @@ fn ends_the_job(error: &Error) -> bool {
             | ErrorKind::Truncated
             | ErrorKind::NotAnArchive
             | ErrorKind::NoSpace
+            | ErrorKind::LimitExceeded { .. }
             | ErrorKind::Other
     )
 }
@@ -990,6 +1010,7 @@ fn restore_entries(
         ))
     .then(|| Resolver::new(selection.conflicts, asker));
     let per_file = selection.publication == Some(ExtractPublication::PerFile);
+    let mut budget = crate::limits::Budget::for_archive(None);
     let mut entries = 0;
     let result = read(&mut |entry, data| {
         if selection.skip_root_marker
@@ -1030,6 +1051,9 @@ fn restore_entries(
                 note(&entry.path, "excluded by --strip-components");
             }
             return Ok(());
+        }
+        if let Some(budget) = &mut budget {
+            budget.add(&entry.path, entry.size)?;
         }
         progress.file(&entry.path, None);
         let mut data = conflicts::Replay::new(data);
@@ -1524,7 +1548,7 @@ fn decompress_stream(
             "unrecognized compression stream",
         ));
     }
-    let mut reader = filter.reader(reader)?;
+    let mut reader = archive::decode_stream(filter, reader)?;
     crate::write_output(
         sink(stdout, &request.output)?,
         request.overwrite,
@@ -1547,6 +1571,7 @@ pub struct JobId(pub u64);
 pub struct Engine {
     next_id: AtomicU64,
     temp: crate::browse::TempArea,
+    extraction_limits: ExtractionLimits,
 }
 
 impl Engine {
@@ -1559,9 +1584,15 @@ impl Engine {
     /// An engine whose temporary copies of members go to `temp`.
     pub fn with_temp_area(temp: crate::browse::TempArea) -> Self {
         Self {
-            next_id: AtomicU64::new(0),
             temp,
+            ..Self::default()
         }
+    }
+
+    /// Override the bounds applied while planning or running archive jobs.
+    pub fn with_extraction_limits(mut self, limits: ExtractionLimits) -> Self {
+        self.extraction_limits = limits;
+        self
     }
 
     /// Where this engine's temporary copies of members go, for
@@ -1591,14 +1622,14 @@ impl Engine {
     /// Inspect an extraction request without creating or modifying its destination.
     /// The archive must be a local, regular file.
     pub fn plan(&self, request: Request) -> Result<ExtractPlan> {
-        ExtractPlan::prepare(request, false, ExtractPublication::Transactional)
+        self.plan_with(request, false, ExtractPublication::Transactional)
     }
 
     /// Plan "Extract here" using the request's destination as the containing
     /// directory. A single archive directory is kept as-is. Otherwise,
     /// the plan names an unused wrapper directory after the archive.
     pub fn plan_here(&self, request: Request) -> Result<ExtractPlan> {
-        ExtractPlan::prepare(request, true, ExtractPublication::Transactional)
+        self.plan_with(request, true, ExtractPublication::Transactional)
     }
 
     /// Plan extraction with an explicit publication mode. When `here` is
@@ -1609,7 +1640,9 @@ impl Engine {
         here: bool,
         publication: ExtractPublication,
     ) -> Result<ExtractPlan> {
-        ExtractPlan::prepare(request, here, publication)
+        crate::limits::scope(self.extraction_limits, || {
+            ExtractPlan::prepare(request, here, publication)
+        })
     }
 
     /// Start the exact archive and destination inspected by `plan`.
@@ -1643,6 +1676,9 @@ impl Engine {
         let job_token = token.clone();
         let mailbox = Arc::new(Mailbox::default());
         let job_mailbox = mailbox.clone();
+        let limits = plan
+            .as_ref()
+            .map_or(self.extraction_limits, ExtractPlan::limits);
         let thread = thread::Builder::new()
             .name(format!("xc-job-{}", id.0))
             .spawn(move || {
@@ -1655,11 +1691,17 @@ impl Engine {
                 let outcome = diagnostics::scope(
                     move |warning: &diagnostics::Warning| warnings.warn(warning.clone()),
                     || {
-                        cancel::scope(&job_token, || match plan {
-                            Some(plan) => plan.execute(&progress, &asker, &mut ledger),
-                            None => {
-                                run_recording(&request, None, &progress, Some(&asker), &mut ledger)
-                            }
+                        cancel::scope(&job_token, || {
+                            crate::limits::scope(limits, || match plan {
+                                Some(plan) => plan.execute(&progress, &asker, &mut ledger),
+                                None => run_recording(
+                                    &request,
+                                    None,
+                                    &progress,
+                                    Some(&asker),
+                                    &mut ledger,
+                                ),
+                            })
                         })
                     },
                 );

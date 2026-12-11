@@ -77,11 +77,12 @@ pub(crate) struct Nesting {
 impl Nesting {
     /// The outermost archive, with the limits in `options`.
     pub fn outermost(options: &OpenOptions) -> Self {
+        let limits = crate::limits::active().unwrap_or_default();
         Self {
             depth: 0,
             budget: Arc::new(Budget {
-                max_depth: options.max_depth,
-                max_spool: options.max_spool,
+                max_depth: options.max_depth.min(limits.nesting_depth),
+                max_spool: options.max_spool.min(limits.temporary_bytes),
                 spooled: AtomicU64::new(0),
             }),
         }
@@ -221,7 +222,9 @@ impl ArchiveIndex {
             let identity = Identity::of(&file)?;
             (Arc::new(FileSource { file, identity }), Some(spool))
         };
-        let mut index = ArchiveIndex::scan(path, source, &options.progress)?;
+        let mut index = crate::limits::scope(self.limits, || {
+            ArchiveIndex::scan(path, source, &options.progress)
+        })?;
         index.nesting = Nesting {
             depth,
             budget: budget.clone(),

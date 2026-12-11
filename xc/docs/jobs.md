@@ -178,6 +178,26 @@ member before publication and rolls back an unfinished member. Preflight
 reports the peak staged payload in either mode. Stage space and output space
 refer to the same bytes when a member is published by rename.
 
+### Extraction limits
+
+`Engine::with_extraction_limits` sets per-job bounds on member counts,
+logical member sizes, decoded stream bytes, expansion ratio, path length and
+depth, temporary space, and supported decoder dictionaries or windows.
+`browse::OpenOptions::extraction_limits` applies the same policy to
+browsing. Nested archives inherit the outer archive's nesting depth and
+temporary space limits. These settings have defaults.
+
+A resource violation returns `LimitExceeded` with the name of the limit.
+Extraction stops on a resource violation even with `keep_going` enabled.
+Planning checks declared sizes and paths. Decoders and staging also enforce
+limits as they consume or produce bytes. ZIP checks that local member ranges
+are distinct before decoding their payloads.
+
+Dictionary checks cover xz, recognized 7z and ZIP LZMA methods, Zstandard
+windows and frames, and experimental bzip3 blocks. For an address-space
+ceiling on an entire native decoder process, use the worker's memory limit.
+[Worker protocol](worker.md)
+
 ## Questions
 
 Some decisions are the user's. A job started with `Engine::start` asks by

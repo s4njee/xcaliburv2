@@ -129,9 +129,9 @@ struct Row {
 }
 
 fn source(path: &Path) -> Result<File> {
-    fn spool(mut input: impl Read) -> Result<File> {
+    fn spool(input: impl Read) -> Result<File> {
         let mut file = tempfile::tempfile()?;
-        crate::copy(&mut input, &mut file)?;
+        super::copy_archive_stream(input, &mut file)?;
         file.rewind()?;
         Ok(file)
     }

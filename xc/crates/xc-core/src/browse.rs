@@ -354,6 +354,7 @@ pub struct OpenOptions {
     cache: Option<IndexCache>,
     max_depth: u32,
     max_spool: u64,
+    limits: Option<crate::job::ExtractionLimits>,
 }
 
 impl Default for OpenOptions {
@@ -363,6 +364,7 @@ impl Default for OpenOptions {
             cache: None,
             max_depth: 8,
             max_spool: 8 << 30,
+            limits: None,
         }
     }
 }
@@ -405,6 +407,25 @@ impl OpenOptions {
         self.max_depth = max_depth;
         self.max_spool = max_spool;
         self
+    }
+    /// Apply resource limits when indexing and reading members. Nested
+    /// archives inherit these limits from the outermost archive.
+    pub fn extraction_limits(mut self, limits: crate::job::ExtractionLimits) -> Self {
+        self.limits = Some(limits);
+        self
+    }
+
+    fn bounds(&self) -> crate::job::ExtractionLimits {
+        self.limits
+            .or_else(crate::limits::active)
+            .unwrap_or_default()
+    }
+    fn validated_cache(&self) -> Option<&IndexCache> {
+        // Cached indexes passed validation with the default bounds. Changing
+        // them requires a fresh scan so source ranges and decoders are checked.
+        self.cache
+            .as_ref()
+            .filter(|_| self.bounds() == crate::job::ExtractionLimits::default())
     }
 }
 
@@ -454,6 +475,7 @@ pub struct ArchiveIndex {
     store: Store,
     facts: Facts,
     cached: bool,
+    limits: crate::job::ExtractionLimits,
     /// Built on first use.
     tree: OnceLock<tree::Tree>,
     /// A `.tar.zst`'s seek table, when it has one.
@@ -497,7 +519,8 @@ impl ArchiveIndex {
     /// Index an already open regular file, keeping the caller's display path.
     #[doc(hidden)]
     pub fn open_file(path: &Path, file: File, options: &OpenOptions) -> Result<Self> {
-        Self::build(path, file, options).map_err(|error| error.in_archive(path))
+        crate::limits::scope(options.bounds(), || Self::build(path, file, options))
+            .map_err(|error| error.in_archive(path))
     }
 
     fn build(path: &Path, file: File, options: &OpenOptions) -> Result<Self> {
@@ -509,22 +532,17 @@ impl ArchiveIndex {
         }
         let progress = &options.progress;
         progress.begin(Some(identity.len), Phase::Scanning);
-        let canonical = options
-            .cache
-            .as_ref()
-            .and_then(|_| std::fs::canonicalize(path).ok());
-        let cached = options
-            .cache
-            .as_ref()
-            .zip(canonical.as_deref())
-            .and_then(|(cache, canonical)| cache.load(canonical, &identity));
+        let cache = options.validated_cache();
+        let canonical = cache.and_then(|_| std::fs::canonicalize(path).ok());
+        let key = cache.zip(canonical.as_deref());
+        let cached = key.and_then(|(cache, canonical)| cache.load(canonical, &identity));
         let source: Arc<dyn Source> = Arc::new(FileSource { file, identity });
         let was_cached = cached.is_some();
         let (format, store, facts) = match cached {
             Some(index) => index,
             None => {
                 let built = scan::build(&source, progress)?;
-                if let Some((cache, canonical)) = options.cache.as_ref().zip(canonical.as_deref()) {
+                if let Some((cache, canonical)) = key {
                     cache.save(canonical, &identity, built.0, &built.1, &built.2);
                 }
                 built
@@ -546,6 +564,17 @@ impl ArchiveIndex {
         validator: Option<&str>,
         options: &OpenOptions,
     ) -> Result<Self> {
+        crate::limits::scope(options.bounds(), || {
+            Self::build_source(path, source, validator, options)
+        })
+    }
+
+    fn build_source(
+        path: &Path,
+        source: Arc<dyn ArchiveSource>,
+        validator: Option<&str>,
+        options: &OpenOptions,
+    ) -> Result<Self> {
         let progress = &options.progress;
         let len = source.len();
         progress.begin(Some(len), Phase::Scanning);
@@ -562,11 +591,11 @@ impl ArchiveIndex {
                 inode: hash.finish(),
             }
         });
-        let key = options.cache.as_ref().zip(identity.as_ref());
+        let key = options.validated_cache().zip(identity.as_ref());
         let cached = key.and_then(|(cache, identity)| cache.load(path, identity));
         let was_cached = cached.is_some();
         let (format, store, facts) = match cached {
-            Some(built) => built,
+            Some(index) => index,
             None => {
                 let built =
                     scan::build(&source, progress).map_err(|error| error.in_archive(path))?;
@@ -618,6 +647,7 @@ impl ArchiveIndex {
             store,
             facts,
             cached: false,
+            limits: crate::limits::active().unwrap_or_default(),
             tree: OnceLock::new(),
             before: OnceLock::new(),
             guessed,
@@ -646,6 +676,11 @@ impl ArchiveIndex {
         let mut file = match self.source.duplicate_file()? {
             Some(file) => file,
             None => {
+                crate::limits::check(
+                    self.source.len(),
+                    self.limits.temporary_bytes,
+                    "temporary bytes",
+                )?;
                 let mut spool = tempfile::tempfile()?;
                 let mut input = source::Cursor::whole(self.source.clone());
                 let copied = crate::copy(&mut input, &mut spool)?;
@@ -852,13 +887,15 @@ impl ArchiveIndex {
     pub fn read(&self, id: EntryId) -> Result<MemberReader> {
         let (id, record) = self.contents_of(id)?;
         self.source.check()?;
-        read::open(
-            &self.source,
-            self.format,
-            self.frames.as_ref(),
-            id.0,
-            record,
-        )
+        crate::limits::scope(self.limits, || {
+            read::open(
+                &self.source,
+                self.format,
+                self.frames.as_ref(),
+                id.0,
+                record,
+            )
+        })
         .map_err(|error| {
             error.in_archive(&self.path).at_member(Path::new(
                 &String::from_utf8_lossy(self.store.name(record)).into_owned(),
@@ -965,6 +1002,8 @@ impl ArchiveIndex {
             .get(id.0 as usize)
             .ok_or_else(|| Error::invalid_request(format!("there is no entry {}", id.0)))?;
         let name = temp::file_name(&self.text(self.store.name(record), Some(record)));
+        let (_, content) = self.contents_of(id)?;
+        crate::limits::check(content.size, self.limits.temporary_bytes, "temporary bytes")?;
         let mut reader = self.read(id)?;
         let session = area.session()?;
         let dir = session.slot()?;
@@ -1377,6 +1416,7 @@ mod tests {
                 store,
                 facts,
                 cached: false,
+                limits: crate::job::ExtractionLimits::default(),
                 tree: OnceLock::new(),
                 before: OnceLock::new(),
                 guessed,

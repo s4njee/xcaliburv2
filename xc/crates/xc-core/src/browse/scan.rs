@@ -60,7 +60,8 @@ pub(super) fn build(
     {
         detected = Format::ReadOnly;
     }
-    let mut builder = Builder::default();
+    let mut builder =
+        Builder::for_archive((detected != Format::Tar(Filter::None)).then(|| source.len()));
     let mut packed = None;
     let (format, facts) = match detected {
         Format::Tar(Filter::None) if looks_like_zip(&**source)? => {
@@ -71,6 +72,14 @@ pub(super) fn build(
                 Filter::Zstd => SeekTable::read(&**source)?.map(Arc::new),
                 _ => None,
             };
+            if let (Some(frames), Some(limits)) = (&frames, crate::limits::active()) {
+                crate::limits::check(
+                    frames.decoded_len(),
+                    limits.decoded_bytes,
+                    "decoded stream bytes",
+                )?;
+                crate::limits::ratio(frames.decoded_len(), source.len(), limits.expansion_ratio)?;
+            }
             let dialect = scan_tar(source, filter, frames.as_ref(), &mut builder, progress)?;
             let facts = Facts {
                 // A compressed tar is one stream: reaching any member
@@ -93,12 +102,12 @@ pub(super) fn build(
             } else {
                 Container::Rar
             };
-            let facts = scan_native(&**source, container, &mut builder, progress)?;
             let mut headers = if detected == Format::SevenZip {
-                sevenzip::seven_zip(&**source)
+                sevenzip::seven_zip(&**source)?
             } else {
                 sevenzip::rar(&**source)
             };
+            let facts = scan_native(&**source, container, &mut builder, progress)?;
             packed = headers.members.take();
             (detected, facts.with(headers))
         }

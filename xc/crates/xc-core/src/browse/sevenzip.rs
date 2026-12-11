@@ -1,7 +1,7 @@
 //! Just enough of the 7z and RAR headers to say whether an archive is
 //! solid and whether its headers are encrypted, which libarchive does not
-//! report (backlog BRW-5). Anything unexpected gives "unknown", never an
-//! error: libarchive has already read the archive.
+//! report (backlog BRW-5). Before native decoding, recognized LZMA coder
+//! properties also enforce the configured dictionary limit.
 
 use super::source::{Source, read_at_most};
 use std::io::Read;
@@ -291,11 +291,7 @@ fn decode_header(source: &dyn Source, streams: &Streams) -> Option<Vec<u8>> {
 /// uses liblzma's raw decoder, which the `xz2` crate does not expose.
 fn lzma2(data: &[u8], property: u8, size: u64) -> Option<Vec<u8>> {
     use lzma_sys::*;
-    let dict_size = match property {
-        40 => u32::MAX,
-        0..40 => (2 | u32::from(property & 1)) << (property / 2 + 11),
-        _ => return None,
-    };
+    let dict_size = lzma2_dictionary(property)?;
     // SAFETY: lzma_options_lzma is plain data, and zero is a valid start.
     let mut options: lzma_options_lzma = unsafe { std::mem::zeroed() };
     options.dict_size = dict_size;
@@ -341,23 +337,52 @@ fn lzma2(data: &[u8], property: u8, size: u64) -> Option<Vec<u8>> {
 }
 
 /// Read a 7z's headers.
-pub(crate) fn seven_zip(source: &dyn Source) -> Headers {
+fn lzma2_dictionary(property: u8) -> Option<u32> {
+    match property {
+        40 => Some(u32::MAX),
+        0..40 => Some((2 | u32::from(property & 1)) << (property / 2 + 11)),
+        _ => None,
+    }
+}
+
+fn check_decoder_memory(streams: &Streams) -> crate::Result<()> {
+    let Some(limits) = crate::limits::active() else {
+        return Ok(());
+    };
+    for coder in streams.folders.iter().flat_map(|folder| &folder.coders) {
+        let bytes = match (coder.id.as_slice(), coder.properties.as_slice()) {
+            (LZMA, [_, a, b, c, d]) => Some(u32::from_le_bytes([*a, *b, *c, *d])),
+            (LZMA2, [property]) => lzma2_dictionary(*property),
+            _ => None,
+        };
+        if let Some(bytes) = bytes {
+            crate::limits::check(
+                u64::from(bytes),
+                limits.decoder_memory_bytes,
+                "decoder memory",
+            )?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn seven_zip(source: &dyn Source) -> crate::Result<Headers> {
     let mut headers = Headers::default();
     let mut start = [0u8; 32];
     if read_at_most(source, &mut start, 0).ok() != Some(32) || start[..6] != SIGNATURE {
-        return headers;
+        return Ok(headers);
     }
     let offset = u64::from_le_bytes(start[12..20].try_into().unwrap());
     let size = u64::from_le_bytes(start[20..28].try_into().unwrap());
     if size == 0 || size > MAX_HEADER {
-        return headers;
+        return Ok(headers);
     }
     let mut data = vec![0; size as usize];
     let Some(at) = 32u64.checked_add(offset) else {
-        return headers;
+        return Ok(headers);
     };
     if read_at_most(source, &mut data, at).ok() != Some(data.len()) {
-        return headers;
+        return Ok(headers);
     }
     let mut bytes = Bytes { data: &data, at: 0 };
     let decoded;
@@ -365,15 +390,16 @@ pub(crate) fn seven_zip(source: &dyn Source) -> Headers {
         Some(id::HEADER) => {}
         Some(id::ENCODED_HEADER) => {
             let Some(packed) = streams(&mut bytes) else {
-                return headers;
+                return Ok(headers);
             };
+            check_decoder_memory(&packed)?;
             headers.encrypted_headers = packed
                 .folders
                 .iter()
                 .flat_map(|folder| &folder.coders)
                 .any(|coder| coder.id == AES);
             let Some(header) = decode_header(source, &packed) else {
-                return headers;
+                return Ok(headers);
             };
             decoded = header;
             bytes = Bytes {
@@ -381,12 +407,13 @@ pub(crate) fn seven_zip(source: &dyn Source) -> Headers {
                 at: 0,
             };
             if bytes.byte() != Some(id::HEADER) {
-                return headers;
+                return Ok(headers);
             }
         }
-        _ => return headers,
+        _ => return Ok(headers),
     }
     if let Some(streams) = main_streams(&mut bytes) {
+        check_decoder_memory(&streams)?;
         headers.solid = Some(
             streams
                 .unpack_streams
@@ -395,7 +422,7 @@ pub(crate) fn seven_zip(source: &dyn Source) -> Headers {
         );
         headers.members = sizes_7z(&streams);
     }
-    headers
+    Ok(headers)
 }
 
 /// Turn pack streams into file sizes only when there is an unambiguous

@@ -860,7 +860,7 @@ impl Extractor {
             Kind::File => {
                 self.links.retain(|(dest, _)| dest != path);
                 let (slot, mut file) = if let Some(transaction) = &mut self.transaction {
-                    let (slot, file) = transaction.stage_file(entry.mode & 0o777)?;
+                    let (slot, file) = transaction.stage_file(entry.mode & 0o777, entry.size)?;
                     (Some(slot), file)
                 } else {
                     (
@@ -884,7 +884,11 @@ impl Extractor {
                     at_destination(file.set_len(0), visible, "Cannot truncate")?;
                 }
                 let result = (|| -> Result<()> {
-                    let count = data.write_file(&mut file)?;
+                    let count = if let Some(limits) = crate::limits::active() {
+                        data.write_file_limited(&mut file, entry.size.min(limits.member_bytes))?
+                    } else {
+                        data.write_file(&mut file)?
+                    };
                     if count != entry.size {
                         return Err(Error::corrupt(format!(
                             "incorrect uncompressed size for {}",

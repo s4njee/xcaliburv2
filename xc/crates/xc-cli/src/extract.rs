@@ -472,10 +472,11 @@ fn spool_with_hint(
     spool(progress.reader(input))
 }
 
-fn spool(mut input: impl Read) -> Result<File> {
+fn spool(input: impl Read) -> Result<File> {
     let mut file =
         tempfile::tempfile().context("creating a temporary copy of the archive stream")?;
-    xc_core::copy(&mut input, &mut file).context("copying archive stream to temporary storage")?;
+    job::copy_archive_stream(input, &mut file)
+        .context("copying archive stream to temporary storage")?;
     file.rewind()?;
     Ok(file)
 }
