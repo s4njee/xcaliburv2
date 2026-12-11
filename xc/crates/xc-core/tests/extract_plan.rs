@@ -71,10 +71,8 @@ fn preflight_matches_extraction_for_supported_fixture_formats() {
         let preview = plan.preview();
         assert_eq!(preview.write_entries, 1);
         assert_eq!(preview.write_bytes, 7);
-        assert_eq!(
-            preview.required_bytes,
-            preview.write_bytes + preview.staging_bytes
-        );
+        assert_eq!(preview.required_bytes, preview.write_bytes);
+        assert_eq!(preview.staging_bytes, 7);
         assert!(preview.available_bytes > 0);
         assert!(!preview.omitted_metadata.is_empty());
         let path = preview.entries[0].destination.clone().unwrap();

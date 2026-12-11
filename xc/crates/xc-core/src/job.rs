@@ -83,7 +83,8 @@ pub(crate) mod selection;
 #[doc(hidden)]
 pub use conflicts::Comparison;
 pub use preflight::{
-    DestinationChoice, ExtractPlan, ExtractPreview, MetadataOmission, PlannedAction, PlannedEntry,
+    DestinationChoice, ExtractPlan, ExtractPreview, ExtractPublication, MetadataOmission,
+    PlannedAction, PlannedEntry,
 };
 #[doc(hidden)]
 pub use selection::Selected;
@@ -571,6 +572,7 @@ pub fn extract_selected_frontend(
         None,
         Some(options),
         &mut ledger,
+        None,
     )?;
     if ledger.failed.is_empty() {
         Ok(ledger.summary(entries))
@@ -586,6 +588,7 @@ fn restore_selection(
     asker: Option<&Asker>,
     mut frontend: Option<ExtractOptions<'_>>,
     ledger: &mut Ledger,
+    publication: Option<ExtractPublication>,
 ) -> Result<u64> {
     let skip_mac_metadata = frontend
         .as_ref()
@@ -598,6 +601,7 @@ fn restore_selection(
         conflicts: request.conflicts,
         keep_going: request.keep_going,
         report_restored: true,
+        publication,
         ..Selection::default()
     };
     restore_entries(
@@ -762,8 +766,15 @@ fn run_recording(
         }
         Request::ExtractSelected(request) => {
             let selected = Selected::open(request, progress)?;
-            let entries =
-                restore_selection(&request.extract, &selected, progress, asker, None, ledger)?;
+            let entries = restore_selection(
+                &request.extract,
+                &selected,
+                progress,
+                asker,
+                None,
+                ledger,
+                None,
+            )?;
             Ok(Outcome::Extracted { entries })
         }
         Request::Test(test) => {
@@ -868,6 +879,7 @@ struct Selection<'a> {
     keep_going: bool,
     report_restored: bool,
     skip_root_marker: bool,
+    publication: Option<ExtractPublication>,
 }
 
 impl<'a> From<&'a Extract> for Selection<'a> {
@@ -879,6 +891,7 @@ impl<'a> From<&'a Extract> for Selection<'a> {
             keep_going: request.keep_going,
             report_restored: false,
             skip_root_marker: false,
+            publication: None,
         }
     }
 }
@@ -954,12 +967,16 @@ fn restore_entries(
     read: impl FnOnce(&mut RestoreVisitor<'_>) -> Result<()>,
 ) -> Result<u64> {
     let mut frontend = frontend;
-    fs::create_dir_all(destination)?;
     // `Fail` lets the extractor refuse existing files with its own message.
     // Every other policy replaces at the extractor, after the resolver has
     // decided which entries to write and where.
     let fail = selection.conflicts == OnConflict::Fail;
-    let mut extractor = Extractor::new(destination, !fail, false, selection.strip)?;
+    let mut extractor = if selection.publication.is_some() {
+        Extractor::transactional(destination, !fail, selection.strip)?
+    } else {
+        fs::create_dir_all(destination)?;
+        Extractor::new(destination, !fail, false, selection.strip)?
+    };
     if selection.conflicts == OnConflict::Backup {
         extractor.keep_backups();
     }
@@ -972,8 +989,9 @@ fn restore_entries(
             OnConflict::Fail | OnConflict::Replace | OnConflict::Backup
         ))
     .then(|| Resolver::new(selection.conflicts, asker));
+    let per_file = selection.publication == Some(ExtractPublication::PerFile);
     let mut entries = 0;
-    read(&mut |entry, data| {
+    let result = read(&mut |entry, data| {
         if selection.skip_root_marker
             && matches!(entry.kind, Kind::Directory)
             && matches!(entry::stripped(&entry.path, 0), Ok(Some(path)) if path.as_os_str().is_empty())
@@ -1069,6 +1087,9 @@ fn restore_entries(
         };
         match extractor.restore_entry(entry, &mut data, Restore::default()) {
             Ok(outcome) => {
+                if per_file {
+                    extractor.commit_member()?;
+                }
                 entries += 1;
                 if matches!(entry.kind, Kind::File) {
                     ledger.restored_bytes = ledger.restored_bytes.saturating_add(entry.size);
@@ -1078,6 +1099,9 @@ fn restore_entries(
                 progress.file_done();
             }
             Err(error) if selection.keep_going && !ends_the_job(&error) => {
+                if per_file {
+                    extractor.rollback_member()?;
+                }
                 let error = error.at_member(&entry.path);
                 ledger.failed.push(EntryReport {
                     path: entry.path.clone(),
@@ -1088,7 +1112,19 @@ fn restore_entries(
             Err(error) => return Err(error.at_member(&entry.path)),
         }
         Ok(())
-    })?;
+    });
+    if let Err(error) = result {
+        extractor
+            .rollback()
+            .with_context(|| format!("rolling back extraction after {error}"))?;
+        return Err(error);
+    }
+    if selection.publication == Some(ExtractPublication::Transactional) && !ledger.failed.is_empty()
+    {
+        extractor.rollback()?;
+        ledger.restored_bytes = 0;
+        return Ok(0);
+    }
     extractor.finish()?;
     if entries > 0 {
         ledger.wrote(destination);
@@ -1555,14 +1591,25 @@ impl Engine {
     /// Inspect an extraction request without creating or modifying its destination.
     /// The archive must be a local, regular file.
     pub fn plan(&self, request: Request) -> Result<ExtractPlan> {
-        ExtractPlan::prepare(request, false)
+        ExtractPlan::prepare(request, false, ExtractPublication::Transactional)
     }
 
     /// Plan "Extract here" using the request's destination as the containing
     /// directory. A single archive directory is kept as-is. Otherwise,
     /// the plan names an unused wrapper directory after the archive.
     pub fn plan_here(&self, request: Request) -> Result<ExtractPlan> {
-        ExtractPlan::prepare(request, true)
+        ExtractPlan::prepare(request, true, ExtractPublication::Transactional)
+    }
+
+    /// Plan extraction with an explicit publication mode. When `here` is
+    /// true, select the destination using [`Self::plan_here`].
+    pub fn plan_with(
+        &self,
+        request: Request,
+        here: bool,
+        publication: ExtractPublication,
+    ) -> Result<ExtractPlan> {
+        ExtractPlan::prepare(request, here, publication)
     }
 
     /// Start the exact archive and destination inspected by `plan`.

@@ -159,6 +159,25 @@ was modified, the job returns `SourceChanged`. If an observed destination
 path changed before extraction started, the job returns `Conflict` before
 writing. In either case, build a fresh plan and present it for review.
 
+### Publication and recovery
+
+Planned extraction stages each member on the destination filesystem before
+publishing it by rename. The job keeps replaced entries in a private
+`.xc-extract-*` directory until commit. A failure or cancellation rolls the
+job back. Files can become visible while the job is running, so wait for
+success before treating the tree as complete.
+
+After a process terminates unexpectedly, the next planned extraction for
+the same destination replays its journal before checking the new plan.
+Recovery can therefore invalidate a plan prepared against the interrupted
+state. Present the refreshed plan when the job returns `Conflict`.
+
+`Engine::plan_with` accepts `ExtractPublication::PerFile` for a job that
+should keep completed members after a later failure. It still stages each
+member before publication and rolls back an unfinished member. Preflight
+reports the peak staged payload in either mode. Stage space and output space
+refer to the same bytes when a member is published by rename.
+
 ## Questions
 
 Some decisions are the user's. A job started with `Engine::start` asks by

@@ -947,6 +947,22 @@ extractions.
 process kill) leave the destination either unchanged or fully extracted, plus
 at most one clearly named staging directory that the next run cleans up.
 
+**Status report (2026-12-11) — implemented.** Planned extractions stage
+members on the destination filesystem and publish them by rename. An undo
+journal records replaced files and directory changes until commit. A failed
+or cancelled job replays the journal in reverse. The next planned extraction
+for that destination recovers an interrupted journal before rechecking the
+reviewed plan. The optional `PerFile` publication mode commits completed
+members as the job proceeds.
+
+Injected ENOSPC and EIO preserved the replaced file and removed earlier job
+output. Cancellation tests verified whole-job rollback and per-file
+publication. A subprocess kill test verified journal recovery, followed by
+an updated plan and a successful extraction. The recovery test kills the
+process between members. Transactions use one destination filesystem;
+an extraction that crosses an interior mount boundary can fail and roll back.
+[Jobs](docs/jobs.md#publication-and-recovery) documents visibility and recovery.
+
 ### EXT-4 — Resource limits and archive-bomb defence · P0 · M
 
 **Why:** a GUI opens whatever the user double-clicks. A 42 KB ZIP must not

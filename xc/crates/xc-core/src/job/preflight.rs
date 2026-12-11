@@ -4,7 +4,7 @@ use super::conflicts::file_state;
 use super::{
     Extract, Ledger, Outcome, Request, Selected, Selection, extract_into, restore_selection,
 };
-use crate::entry::{self, Entry, Kind};
+use crate::entry::{self, Entry, Extractor, Kind};
 use crate::progress::{Phase, Progress};
 use crate::questions::{self, Asker, Conflict, FileKind, FileState, OnConflict, Snapshot};
 use crate::{Error, ErrorKind, ErrorReport, Result, archive};
@@ -39,6 +39,8 @@ pub struct ExtractPreview {
     pub destination: PathBuf,
     /// How the destination was chosen.
     pub choice: DestinationChoice,
+    /// When completed members are committed to the destination.
+    pub publication: ExtractPublication,
     /// One row per archive member considered, with its expected disposition.
     pub entries: Vec<PlannedEntry>,
     /// Conflicts in archive order, including conflicting names within the archive.
@@ -48,16 +50,29 @@ pub struct ExtractPreview {
     /// The estimated logical payload bytes to be written. Counts full member
     /// sizes for sparse files, and assumes unresolved conflicts can be written.
     pub write_bytes: u64,
-    /// Additional payload space for staging on the destination filesystem.
-    /// Direct extraction stages no payload there.
+    /// Peak logical payload in the staging directory. Transactional staging
+    /// is on the same filesystem, so publishing that payload uses a rename.
     pub staging_bytes: u64,
-    /// Sum of logical payload and additional staging bytes. Filesystem
-    /// allocation, quotas, and other writers can change actual space needs.
+    /// Logical payload needed on the destination filesystem. Staged bytes are
+    /// counted once. Allocation, journal space, quotas, and other writers can
+    /// change actual needs.
     pub required_bytes: u64,
     /// Bytes available to the current user on the destination filesystem at review time.
     pub available_bytes: u64,
     /// Metadata classes omitted by the extraction policy.
     pub omitted_metadata: Vec<MetadataOmission>,
+}
+
+/// Whether a failure rolls back earlier members of the job.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ExtractPublication {
+    /// Stage each new member and roll back the job on failure or cancellation.
+    Transactional,
+    /// Keep completed members after a failure. Suitable for large extractions
+    /// where keeping the previous files until commit would take too much space.
+    PerFile,
 }
 
 /// Why a particular extraction directory was chosen.
@@ -164,7 +179,11 @@ impl Omissions {
 }
 
 impl ExtractPlan {
-    pub(super) fn prepare(mut request: Request, here: bool) -> Result<Self> {
+    pub(super) fn prepare(
+        mut request: Request,
+        here: bool,
+        publication: ExtractPublication,
+    ) -> Result<Self> {
         let selected_request = match &request {
             Request::Extract(_) => None,
             Request::ExtractSelected(request) => Some(request),
@@ -282,14 +301,21 @@ impl ExtractPlan {
             .fold((0u64, 0u64), |(count, bytes), entry| {
                 (count + 1, bytes.saturating_add(entry.bytes))
             });
+        let staging_bytes = entries
+            .iter()
+            .filter(|entry| entry.action.writes())
+            .map(|entry| entry.bytes)
+            .max()
+            .unwrap_or(0);
         let preview = ExtractPreview {
             destination: destination.clone(),
             choice,
+            publication,
             entries,
             conflicts,
             write_entries,
             write_bytes,
-            staging_bytes: 0,
+            staging_bytes,
             required_bytes: write_bytes,
             available_bytes: stats.f_bavail.saturating_mul(stats.f_frsize),
             omitted_metadata,
@@ -329,6 +355,8 @@ impl ExtractPlan {
         crate::check_interrupt()?;
         let extract = extraction(&self.request);
         distinguish_source(&self.archive, &self.original)?;
+        let publication = Some(self.preview.publication);
+        Extractor::recover(&extract.destination)?;
         self.observed.revalidate()?;
         if let Some(report) = self.rejected_selection {
             return Err(report.to_error());
@@ -347,15 +375,22 @@ impl ExtractPlan {
             }
         }
         let entries = match self.selected {
-            Some(selected) => {
-                restore_selection(extract, &selected, progress, Some(asker), None, ledger)?
-            }
+            Some(selected) => restore_selection(
+                extract,
+                &selected,
+                progress,
+                Some(asker),
+                None,
+                ledger,
+                publication,
+            )?,
             None => extract_into(
                 (&extract.archive, Some(self.archive)),
                 &extract.destination,
                 Selection {
                     report_restored: true,
                     skip_root_marker: true,
+                    publication,
                     ..extract.into()
                 },
                 progress,
