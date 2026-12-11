@@ -76,7 +76,7 @@ fn usability_evidence_stderr() {
             "extract one member",
             root,
             &["extract", "p.tar.gz", "-C", "e", "p/a.txt"],
-            2,
+            0,
         ),
         ("cat by basename", root, &["cat", "p.tar.gz", "a.txt"], 1),
         ("long listing", root, &["list", "-l", "p.tar.gz"], 0),
@@ -123,6 +123,13 @@ fn usability_evidence_stderr() {
     for (name, cwd, args, status) in cases {
         let output = run(cwd, args);
         assert_eq!(output.status.code(), Some(*status), "{name}: {output:?}");
+        if *name == "extract one member" {
+            assert_eq!(
+                fs::read(root.join("e/p/a.txt")).unwrap(),
+                b"archive contents"
+            );
+            assert!(!root.join("e/p/b.txt").exists());
+        }
         let stderr = String::from_utf8(output.stderr).unwrap();
         assert!(
             !stderr.contains("failed to fill whole buffer"),

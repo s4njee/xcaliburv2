@@ -1463,10 +1463,11 @@ See also: man xc.
 [xc extract -h]
 Extract an archive or unpack one compressed file
 
-Usage: xc extract [OPTIONS] <ARCHIVE>
+Usage: xc extract [OPTIONS] <ARCHIVE> [MEMBER]...
 
 Arguments:
-  <ARCHIVE>  Archive to extract. Use - to read a tar stream from stdin
+  <ARCHIVE>    Archive to extract. Use - to read a tar stream from stdin
+  [MEMBER]...  Extract only these archive members or directory subtrees
 
 Options:
   -C, --directory <DIR>
@@ -1507,6 +1508,10 @@ Options:
           Never prompt for a conflict, even on a terminal
       --strip-components <STRIP_COMPONENTS>
           Drop this many leading path components from each member name [default: 0]
+      --glob <PATTERN>
+          Match a glob against archive paths. May be repeated
+      --re-root
+          Drop the parent of each selected member or subtree
       --password-file <FILE>
           Read one password from a file. A final newline is optional
       --password-fd <FD>
@@ -1523,11 +1528,14 @@ Extract an archive or unpack one compressed file.
 
 A lone top-level folder is kept as is. Other archives get a new folder named after the archive. A raw compressed file unpacks next to itself.
 
-Usage: xc extract [OPTIONS] <ARCHIVE>
+Usage: xc extract [OPTIONS] <ARCHIVE> [MEMBER]...
 
 Arguments:
   <ARCHIVE>
           Archive to extract. Use - to read a tar stream from stdin
+
+  [MEMBER]...
+          Extract only these archive members or directory subtrees
 
 Options:
   -C, --directory <DIR>
@@ -1598,6 +1606,12 @@ Options:
           Drop this many leading path components from each member name
 
           [default: 0]
+
+      --glob <PATTERN>
+          Match a glob against archive paths. May be repeated
+
+      --re-root
+          Drop the parent of each selected member or subtree
 
       --password-file <FILE>
           Read one password from a file. A final newline is optional

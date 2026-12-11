@@ -895,6 +895,11 @@ plain tar, ZIP and seekable tar.zst avoid decoding unrelated member payloads
 where their access mode supports it. Compressed streams without random access
 use a sequential pass.
 
+**Status report (2026-12-11) — CLI verification complete.** The help snapshots
+now include member arguments, `--glob`, and `--re-root`. The diagnostics
+fixture checks that requesting one member succeeds and writes that file alone.
+All nine CLI help and diagnostics tests passed.
+
 ### EXT-2 — Extraction plan and preflight · P0 · M
 
 **Why:** before writing, the GUI shows "3 files will be replaced, 1.2 GB
