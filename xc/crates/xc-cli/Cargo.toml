@@ -18,6 +18,8 @@ path = "src/bin/xct.rs"
 [features]
 default = ["libarchive", "rar-create", "tape"]
 libarchive = ["xc-core/libarchive", "xct/libarchive"]
+vendored-libarchive = ["libarchive", "xc-core/vendored-libarchive", "xct/vendored-libarchive"]
+system-libarchive = ["libarchive", "xc-core/system-libarchive", "xct/system-libarchive"]
 rar-create = ["xc-core/rar-create", "xct/rar-create"]
 experimental-bzip3 = ["xc-core/experimental-bzip3", "xct/experimental-bzip3"]
 tape = ["xct/tape"]

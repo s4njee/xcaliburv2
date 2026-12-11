@@ -40,7 +40,6 @@ type ReadCb = unsafe extern "C" fn(*mut Archive, *mut c_void, *mut *const c_void
 type SkipCb = unsafe extern "C" fn(*mut Archive, *mut c_void, i64) -> i64;
 type SeekCb = unsafe extern "C" fn(*mut Archive, *mut c_void, i64, c_int) -> i64;
 
-#[link(name = "archive")]
 unsafe extern "C" {
     fn archive_error_string(a: *mut Archive) -> *const c_char;
     fn archive_errno(a: *mut Archive) -> c_int;

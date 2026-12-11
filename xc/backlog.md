@@ -1360,7 +1360,9 @@ can opt in to AppleDouble ACL, xattr, resource fork and quarantine handling
 for regular files in whole ZIP jobs. The macOS PAX path restores supported
 BSD flags and selected native xattrs. SELinux filesystem calls and fixtures
 are Linux-only. The macOS-only metadata and APFS fixtures compiled, and their
-runtime results still depend on the first native CI run.
+runtime results still depend on the first native CI run. The Linux suite
+passed 479 tests with 3 ignored after the disk-image probe fixture passed
+on a temporary filesystem with room for its 10,000 files.
 
 ### PLT-2 — Vendor libarchive and codecs statically · P0 · M
 
@@ -1375,6 +1377,16 @@ distribution packagers.
 **Done when:** `ldd`/`otool -L` on the release library shows only OS
 libraries, and every format works on a clean machine with no development
 packages.
+
+**Status report (2026-12-11) — Linux release verified.** The release
+build checks the hashes of the pinned libarchive and codec sources and
+links them statically. Distribution packagers can select
+`system-libarchive`. Both Linux binaries list only the OS runtime and
+loader in `ldd`. Ten static interoperability tests passed, and the full
+package smoke test passed locally and in a fresh Ubuntu 24.04 container
+without development packages. Unicode round trips use the base OS
+UTF-8 locale. The macOS native `otool -L` check is wired into CI and
+still needs a run on Apple Silicon and Intel.
 
 ### PLT-3 — Release artifacts for the GUI · P1 · S
 

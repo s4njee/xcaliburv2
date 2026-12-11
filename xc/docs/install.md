@@ -1,11 +1,10 @@
 # Install xc and xct
 
-The packaged target is **x86-64 GNU/Linux**. The macOS CI workflow builds
-and tests XC natively on Apple Silicon and Intel with libarchive. The bundle contains both
+The packaged target is **x86-64 GNU/Linux**. The bundle includes both
 executables, section 1 man pages, and the archive format and GNU tar
-compatibility guides. These are dynamically linked binaries, not a
-portable static build. macOS, Windows, musl Linux, and other architectures
-are not currently packaged or covered by the installation checks.
+compatibility guides. It links libarchive and the bundled codecs
+statically and uses the operating system's C runtime. The macOS CI
+workflow also checks the release build on Apple Silicon and Intel.
 
 ## Install from a bundle
 
@@ -39,32 +38,49 @@ the result.
 | Runtime dependency | What needs it |
 | --- | --- |
 | GNU libc and the system compiler runtime | Both executables |
-| liblzma | Both executables, for xz |
-| libarchive | `xc` links it for ZIP, 7z and RAR reads. `xct` does not call libarchive |
-| An installed UTF-8 locale, for example `C.UTF-8` | ZIP, 7z and RAR backends |
+| The OS UTF-8 locale, such as glibc’s `C.UTF-8` | ZIP, 7z and RAR filename conversion |
 | RARLAB `rar` on PATH | Optional. Only for `xc` RAR creation |
 | Legacy compression programs or a user command | Optional. Only for the external filter selected in `xct` |
 
-The system package manager usually installs the libraries that
-libarchive itself needs. On Ubuntu 24.04 the corresponding runtime
-packages include `libarchive13t64`, `liblzma5`, and `libgcc-s1`.
 Neither executable invokes GNU tar to perform its operations.
 [Official RARLAB downloads](https://www.rarlab.com/download.htm).
 
 ## Build from source
 
-Install Rust 1.85.1 or newer, a C toolchain, pkg-config, and libarchive
-development files. On Debian or Ubuntu, the build packages include
+For a system-library build, install the workspace Rust toolchain, a C
+toolchain, pkg-config, and libarchive development files. On Debian or Ubuntu, the build packages include
 `build-essential pkg-config libarchive-dev`.
 
 ```sh
-cargo build --release --locked
-cargo install --path crates/xc-cli --locked
+cargo build --release --locked -p xc-cli --features system-libarchive
+cargo install --path crates/xc-cli --locked --features system-libarchive
 ```
 
 `cargo install` installs the binaries only. To install the man pages
 and guides as well, use the bundle above.
 [Cargo install reference](https://doc.rust-lang.org/cargo/commands/cargo-install.html).
+
+### Build with pinned native libraries
+
+Run these commands from the `xc` directory with CMake, make, curl,
+pkg-config, tar, and a C toolchain available. Linux builds also use Perl.
+The source manifest pins and verifies upstream releases for libarchive,
+zlib, bzip2, XZ, Zstandard and LZ4, plus Expat for XAR and OpenSSL for
+encrypted archives on Linux. The macOS build uses CommonCrypto.
+
+```sh
+export XC_STATIC_PREFIX="$PWD/target/xc-static"
+scripts/build-static-deps.sh "$XC_STATIC_PREFIX"
+export PKG_CONFIG_PATH="$XC_STATIC_PREFIX/lib/pkgconfig"
+export LIBLZMA_STATIC=1
+cargo build --release --locked -p xc-cli --features vendored-libarchive
+```
+
+Use the same feature and environment when building an application that
+depends on `xc-core`. For a distribution build, select
+`system-libarchive` from the consuming crate and use the distribution's
+library and codec packages. This feature takes precedence when a build
+enables both library features.
 
 ### Experimental bzip3
 
@@ -101,6 +117,6 @@ The Linux CI workflow builds and smoke-tests the bundle on Ubuntu
 24.04. The smoke test checks archive operations with PATH restricted to
 the installed binaries, renderable manuals, and RAR reads without a
 helper. RAR creation is checked if the optional executable is
-available. The current bundle was also tested as an unprivileged user in
-a clean Ubuntu 24.04 container with runtime libraries but no Rust
-toolchain. A CI bundle is a build artifact, not a published release.
+available. The runtime check reruns the archive operations in a fresh Ubuntu 24.04
+container. The release linker check examines each executable’s shared
+libraries.

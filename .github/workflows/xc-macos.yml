@@ -96,3 +96,18 @@ jobs:
         run: cargo build --locked --target ${{ matrix.target }} -p xc-core -p xc-cli -p xct --all-targets
       - name: Test XC and archive interoperability
         run: env -u CI -u GITHUB_ACTIONS cargo test --locked --no-fail-fast --target ${{ matrix.target }} -p xc-core -p xc-cli -p xct
+      - name: Cache pinned static libraries
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/xc-static
+          key: xc-static-${{ matrix.runner }}-${{ hashFiles('xc/scripts/static-sources.tsv', 'xc/scripts/build-static-deps.sh') }}
+      - name: Build and inspect a release with static archive libraries
+        env:
+          RUSTFLAGS: ''
+          XC_STATIC_PREFIX: ${{ runner.temp }}/xc-static
+          LIBLZMA_STATIC: '1'
+        run: |
+          xc/scripts/build-static-deps.sh "$XC_STATIC_PREFIX"
+          export PKG_CONFIG_PATH="$XC_STATIC_PREFIX/lib/pkgconfig"
+          cargo build --locked --release --target ${{ matrix.target }} -p xc-cli --features vendored-libarchive --bins
+          xc/scripts/check-release-linking.sh "target/${{ matrix.target }}/release/xc" "target/${{ matrix.target }}/release/xct"

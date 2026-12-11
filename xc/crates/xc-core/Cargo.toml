@@ -9,8 +9,10 @@ description = "The xc archive engine: formats, codecs, walking and extraction, w
 
 [features]
 default = ["libarchive", "rar-create"]
-# ZIP, 7z and RAR through the system libarchive.
+# ZIP, 7z and RAR through libarchive. Development builds use the system library.
 libarchive = []
+vendored-libarchive = ["libarchive"]
+system-libarchive = ["libarchive"]
 # Create RAR archives through RARLAB's `rar` program. Needs `libarchive` to verify them.
 rar-create = ["libarchive"]
 # The experimental bzip3 codec, linked against a shared libbzip3 >= 1.5.5.
