@@ -1872,11 +1872,11 @@ impl Engine {
         password: questions::Secret,
         options: questions::Options,
     ) -> Result<JobHandle> {
-        let password = crate::archive_secret::Secret::from_answer(password)?;
+        let password = password.into_archive_password()?;
         self.start_checked(request, options, Some(password), false)
     }
 
-    fn start_checked(
+    pub(crate) fn start_checked(
         &self,
         request: Request,
         options: questions::Options,
@@ -1903,7 +1903,7 @@ impl Engine {
         request: Request,
         password: questions::Secret,
     ) -> Result<ExtractPlan> {
-        let password = crate::archive_secret::Secret::from_answer(password)?;
+        let password = password.into_archive_password()?;
         crate::archive_secret::with(Some(password), None, || self.plan(request))
     }
 

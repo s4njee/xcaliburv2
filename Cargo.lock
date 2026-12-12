@@ -13257,6 +13257,7 @@ dependencies = [
  "libc",
  "lzma-sys",
  "pkg-config",
+ "ring",
  "rustix 1.1.6",
  "serde",
  "serde_json",
@@ -13267,6 +13268,7 @@ dependencies = [
  "xattr",
  "xc-sevenz-rust2",
  "xz2",
+ "zeroize",
  "zstd 0.13.6",
 ]
 

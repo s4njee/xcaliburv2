@@ -28,6 +28,7 @@ filetime.workspace = true
 flate2.workspace = true
 globset.workspace = true
 libc.workspace = true
+ring.workspace = true
 rustix = { workspace = true, features = ["fs"] }
 tar = { workspace = true, features = ["default"] }
 serde = { workspace = true, features = ["derive"] }
@@ -39,6 +40,7 @@ xz2.workspace = true
 lzma-sys.workspace = true
 encoding_rs.workspace = true
 xattr.workspace = true
+zeroize = "1.8"
 zstd = { workspace = true, features = ["default"] }
 
 [dev-dependencies]

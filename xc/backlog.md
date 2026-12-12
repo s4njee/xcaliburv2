@@ -1302,6 +1302,15 @@ works.
 the only way to pass passwords; tests scan events, errors, receipts and worker
 protocol traffic for a known password and find none.
 
+**Status report (2026-12-11) — verified.** XC uses one zeroizing
+`Secret` type for archive passwords. Debug output redacts its contents
+and ordinary JSON serialization refuses it. The worker negotiates an
+ephemeral session key and encrypts each password answer with its
+question ID bound to the message. The worker test captured both protocol
+directions during a wrong-password retry and checked events, receipts,
+and errors for the known passwords. All 29 focused tests and 66 core
+unit tests passed. Clippy passed for all XC targets.
+
 ---
 
 ## E7 — Format coverage

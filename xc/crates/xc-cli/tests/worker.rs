@@ -450,3 +450,95 @@ fn both_sides_check_the_protocol_version() {
         .expect("no worker");
     assert!(matches!(missing.kind(), ErrorKind::HelperMissing { .. }));
 }
+
+#[cfg(feature = "libarchive")]
+#[test]
+fn worker_passwords_are_absent_from_the_protocol_and_receipts() {
+    use std::os::unix::fs::PermissionsExt;
+    use xc_core::questions::Secret;
+
+    const PASSWORD: &str = "fixture password";
+    const WRONG: &str = "different fixture secret";
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("locked.7z");
+    let output = dir.path().join("out");
+    fs::write(
+        &archive,
+        include_bytes!("../../xc-core/tests/fixtures/locked-headers.7z"),
+    )
+    .unwrap();
+    let wrapper = dir.path().join("capture");
+    let client_log = dir.path().join("client.jsonl");
+    let worker_log = dir.path().join("worker.jsonl");
+    fs::write(
+        &wrapper,
+        "#!/bin/sh\ntee \"$2\" | \"$1\" worker | tee \"$3\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let request = Request::Extract(Extract {
+        archive: archive.clone(),
+        destination: output.clone(),
+        conflicts: OnConflict::Fail,
+        strip_components: 0,
+        members: vec![],
+        keep_going: false,
+    });
+    let missing = worker().run(request.clone());
+    assert_eq!(missing.error.unwrap().kind, ErrorKind::PasswordRequired);
+    assert!(!output.exists());
+    let job = Worker::new(&wrapper)
+        .args([Path::new(XC), client_log.as_path(), worker_log.as_path()])
+        .idle_timeout(Some(Duration::from_secs(30)))
+        .start_with(
+            request.clone(),
+            Options {
+                timeout: Some(Duration::from_secs(10)),
+            },
+        )
+        .unwrap();
+    let mut event_log = String::new();
+    let mut questions = 0;
+    while let Some(event) = job.events().recv() {
+        event_log.push_str(&serde_json::to_string(&event).unwrap());
+        if let Event::Question(question) = event {
+            let QuestionKind::Password { attempt, .. } = question.kind else {
+                panic!("expected a password question");
+            };
+            questions += 1;
+            assert_eq!(attempt, questions);
+            let password = Secret::new(if attempt == 1 { WRONG } else { PASSWORD });
+            job.answer(question.id, Answer::Password { password })
+                .unwrap();
+        }
+    }
+    let result = job.wait();
+    assert!(result.succeeded(), "{result:?}");
+    assert_eq!(questions, 2);
+    assert_eq!(
+        fs::read(output.join("inside")).unwrap(),
+        b"private contents"
+    );
+
+    let failed = Engine::new().run_with_password(request, Secret::new(WRONG));
+    assert_eq!(
+        failed.error.as_ref().unwrap().kind,
+        ErrorKind::WrongPassword
+    );
+    let sent = fs::read_to_string(&client_log).unwrap();
+    let received = fs::read_to_string(&worker_log).unwrap();
+    assert_eq!(sent.matches(r#""type":"password_answer""#).count(), 2);
+    assert!(!sent.contains(r#""answer":"password""#));
+    for surface in [
+        sent,
+        received,
+        event_log,
+        serde_json::to_string(&result).unwrap(),
+        serde_json::to_string(&failed).unwrap(),
+        format!("{failed:?}"),
+    ] {
+        assert!(!surface.contains(PASSWORD));
+        assert!(!surface.contains(WRONG));
+    }
+}

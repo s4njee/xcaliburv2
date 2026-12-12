@@ -88,7 +88,6 @@ fn an_interactive_retry_keeps_the_original_open_archive() {
             extract(&archive, &output),
             Options {
                 timeout: Some(Duration::from_secs(10)),
-                ..Options::default()
             },
         )
         .unwrap();
@@ -212,7 +211,6 @@ fn seven_zip_header_password_is_requested_before_extraction() {
             extract(&archive, &output),
             Options {
                 timeout: Some(Duration::from_secs(10)),
-                ..Options::default()
             },
         )
         .unwrap();

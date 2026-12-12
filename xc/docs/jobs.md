@@ -260,7 +260,9 @@ archive stays open. If the caller already has a password, use
 `Engine::start_with_password`, `Engine::run_with_password` or
 `Engine::plan_with_password`. Browsing accepts `OpenOptions::password`.
 A protected member can be retried with `ArchiveIndex::read_with_password`
-using the same entry ID. ZipCrypto is marked as weak encryption.
+using the same entry ID. A password `Secret` can be passed to a live job
+or index. Ordinary JSON serialization rejects it. Worker password answers
+use the negotiated encrypted channel. ZipCrypto is marked as weak encryption.
 Encrypted RAR remains unsupported by the backend.
 
 The rules:

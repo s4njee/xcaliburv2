@@ -69,7 +69,8 @@ use std::fmt;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{Ordering, compiler_fence};
+#[cfg(test)]
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -304,22 +305,64 @@ pub struct Secret(Vec<u8>);
 impl Secret {
     /// A secret holding `bytes`.
     pub fn new(bytes: impl Into<Vec<u8>>) -> Self {
-        Self(bytes.into())
+        let bytes = zeroize::Zeroizing::new(bytes.into());
+        let mut terminated = Vec::with_capacity(bytes.len() + 1);
+        terminated.extend_from_slice(&bytes);
+        terminated.push(0);
+        Self(terminated)
     }
 
     /// The secret's bytes. Do not keep copies of them.
     pub fn expose(&self) -> &[u8] {
-        &self.0
+        &self.0[..self.0.len() - 1]
+    }
+
+    /// Read a single password with an optional terminal newline.
+    #[doc(hidden)]
+    pub fn from_input(mut bytes: Vec<u8>) -> Result<Self> {
+        if bytes.last() == Some(&b'\n') {
+            bytes.pop();
+            if bytes.last() == Some(&b'\r') {
+                bytes.pop();
+            }
+        }
+        let secret = Self::new(bytes);
+        secret.validate_password()?;
+        Ok(secret)
+    }
+
+    pub(crate) fn validate_password(&self) -> Result<()> {
+        let bytes = self.expose();
+        if bytes.is_empty() || bytes.contains(&0) || bytes.len() > 4096 {
+            return Err(Error::invalid_request(
+                "archive password must contain 1 to 4096 non-NUL bytes",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn into_archive_password(self) -> Result<Arc<Self>> {
+        self.validate_password()?;
+        Ok(Arc::new(self))
+    }
+
+    #[cfg(feature = "libarchive")]
+    pub(crate) fn as_utf8(&self) -> Result<&str> {
+        std::str::from_utf8(self.expose())
+            .map_err(|_| Error::invalid_request("7z passwords must be UTF-8"))
+    }
+
+    /// The archive interface validates the bytes before passing this pointer.
+    #[cfg(feature = "libarchive")]
+    pub(crate) fn as_ptr(&self) -> *const libc::c_char {
+        self.0.as_ptr().cast()
     }
 }
 
 impl Drop for Secret {
     fn drop(&mut self) {
-        for byte in self.0.iter_mut() {
-            // SAFETY: `byte` is a valid, aligned, exclusive reference.
-            unsafe { std::ptr::write_volatile(byte, 0) };
-        }
-        compiler_fence(Ordering::SeqCst);
+        use zeroize::Zeroize;
+        self.0.zeroize();
     }
 }
 
@@ -330,17 +373,14 @@ impl fmt::Debug for Secret {
 }
 
 impl Serialize for Secret {
-    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        match std::str::from_utf8(&self.0) {
-            Ok(text) => serializer.serialize_str(text),
-            Err(_) => serializer.serialize_bytes(&self.0),
-        }
+    fn serialize<S: Serializer>(&self, _: S) -> std::result::Result<S::Ok, S::Error> {
+        Err(serde::ser::Error::custom("secrets cannot be serialized"))
     }
 }
 
 impl<'de> Deserialize<'de> for Secret {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        Ok(Self(String::deserialize(deserializer)?.into_bytes()))
+    fn deserialize<D: Deserializer<'de>>(_: D) -> std::result::Result<Self, D::Error> {
+        Err(serde::de::Error::custom("secrets cannot be deserialized"))
     }
 }
 
@@ -721,13 +761,17 @@ mod tests {
     }
 
     #[test]
-    fn secrets_are_hidden_and_round_trip() {
-        let secret = Secret::new("hunter2");
+    fn secrets_are_hidden_from_diagnostics_and_json() {
+        let secret = Secret::new("example test password");
         assert_eq!(format!("{secret:?}"), "Secret(..)");
         let answer = Answer::Password { password: secret };
-        let json = serde_json::to_string(&answer).unwrap();
-        assert_eq!(json, r#"{"answer":"password","password":"hunter2"}"#);
-        assert_eq!(serde_json::from_str::<Answer>(&json).unwrap(), answer);
+        let error = serde_json::to_string(&answer).unwrap_err();
+        assert!(!error.to_string().contains("example test password"));
+        let error = serde_json::from_str::<Answer>(
+            r#"{"answer":"password","password":"example test password"}"#,
+        )
+        .unwrap_err();
+        assert!(!error.to_string().contains("example test password"));
     }
 
     #[test]

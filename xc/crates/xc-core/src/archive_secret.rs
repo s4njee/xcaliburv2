@@ -5,64 +5,8 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 #[doc(hidden)]
-pub struct Secret(Vec<u8>);
+pub use crate::questions::Secret;
 
-impl std::fmt::Debug for Secret {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Secret(..)")
-    }
-}
-
-impl Secret {
-    #[doc(hidden)]
-    pub fn from_input(mut bytes: Vec<u8>) -> Result<Self> {
-        if bytes.last() == Some(&b'\n') {
-            bytes.pop();
-            if bytes.last() == Some(&b'\r') {
-                bytes.pop();
-            }
-        }
-        Self::from_bytes(bytes)
-    }
-
-    pub(crate) fn from_answer(secret: crate::questions::Secret) -> Result<Arc<Self>> {
-        Self::from_bytes(secret.expose().to_vec()).map(Arc::new)
-    }
-
-    fn from_bytes(bytes: Vec<u8>) -> Result<Self> {
-        let source = crate::questions::Secret::new(bytes);
-        let bytes = source.expose();
-        if bytes.is_empty() || bytes.contains(&0) || bytes.len() > 4096 {
-            return Err(Error::invalid_request(
-                "archive password must contain 1 to 4096 non-NUL bytes",
-            ));
-        }
-        let mut terminated = Vec::with_capacity(bytes.len() + 1);
-        terminated.extend_from_slice(bytes);
-        terminated.push(0);
-        Ok(Self(terminated))
-    }
-    #[cfg(feature = "libarchive")]
-    pub(crate) fn as_utf8(&self) -> Result<&str> {
-        std::str::from_utf8(&self.0[..self.0.len() - 1])
-            .map_err(|_| Error::invalid_request("7z passwords must be UTF-8"))
-    }
-
-    #[cfg(feature = "libarchive")]
-    pub(crate) fn as_ptr(&self) -> *const libc::c_char {
-        self.0.as_ptr().cast()
-    }
-}
-impl Drop for Secret {
-    fn drop(&mut self) {
-        for byte in &mut self.0 {
-            // SAFETY: this exclusive byte reference stays valid for the write.
-            unsafe {
-                std::ptr::write_volatile(byte, 0);
-            }
-        }
-    }
-}
 #[doc(hidden)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ZipEncryption {
@@ -108,7 +52,7 @@ pub(crate) fn ask(
         attempt,
         headers_encrypted: member.is_none(),
     })? {
-        Some(Answer::Password { password }) => Secret::from_answer(password).map(Some),
+        Some(Answer::Password { password }) => password.into_archive_password().map(Some),
         Some(Answer::Skip) | None => Ok(None),
         _ => unreachable!("the question mailbox validates answer types"),
     }

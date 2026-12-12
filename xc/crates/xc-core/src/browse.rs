@@ -425,7 +425,7 @@ impl OpenOptions {
     /// Supply a password for protected headers and member reads. The
     /// resulting index keeps it in memory and skips the persistent cache.
     pub fn password(mut self, password: crate::questions::Secret) -> Result<Self> {
-        self.password = Some(crate::archive_secret::Secret::from_answer(password)?);
+        self.password = Some(password.into_archive_password()?);
         Ok(self)
     }
 
@@ -972,7 +972,7 @@ impl ArchiveIndex {
         id: EntryId,
         password: crate::questions::Secret,
     ) -> Result<MemberReader> {
-        let password = crate::archive_secret::Secret::from_answer(password)?;
+        let password = password.into_archive_password()?;
         crate::archive_secret::with(Some(password), None, || self.read_entry(id))
     }
 
