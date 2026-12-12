@@ -540,7 +540,9 @@ fn seven_zip_and_rar_members_read_back() {
     let foo = index.entries().next().unwrap();
     assert_eq!(
         index.read(foo.id).unwrap_err().kind(),
-        &ErrorKind::PasswordRequired
+        &ErrorKind::UnsupportedMethod {
+            method: "RAR encryption".into()
+        }
     );
 }
 

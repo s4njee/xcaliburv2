@@ -1276,6 +1276,10 @@ Encrypted RAR5 produces a typed unsupported-method error. Microsoft
 documents that Windows File Explorer does not handle encrypted archives.
 [Microsoft File Explorer documentation](https://support.microsoft.com/en-us/windows/experience/storage-filemanagement/zip-and-unzip-files).
 
+The Linux suite covered 488 tests with 3 ignored, including the focused
+rerun of the updated RAR diagnostic assertion. Both macOS architectures
+passed all-target cross-checks.
+
 ### ENC-2 — Create encrypted archives · P1 · L
 
 **Why:** "Compress with password" is expected of an archive manager.
