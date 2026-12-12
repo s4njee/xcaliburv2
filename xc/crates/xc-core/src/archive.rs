@@ -668,7 +668,8 @@ fn visit_impl(
     #[cfg(feature = "libarchive")]
     {
         let length = file.metadata()?.len();
-        if matches!(format, Format::Zip | Format::SevenZip) && crate::limits::active().is_some() {
+        if format == Format::SevenZip || format == Format::Zip && crate::limits::active().is_some()
+        {
             // Check ZIP local ranges and 7z dictionaries before asking the
             // payload decoder to read member data.
             let index = crate::browse::ArchiveIndex::open_file(
@@ -689,8 +690,30 @@ fn visit_impl(
                     )?;
                 }
             }
-            #[cfg(not(target_os = "macos"))]
-            let _ = index;
+            if index.has_protected_7z() {
+                let mut include = guard_members(Some(length), include);
+                let mut visitor = visitor;
+                for info in index.entries() {
+                    crate::check_interrupt()?;
+                    let entry = index.extraction_entry(&info);
+                    if !include(&entry)? {
+                        continue;
+                    }
+                    if matches!(entry.kind, crate::entry::Kind::File) {
+                        let mut reader = index.read(info.id)?;
+                        let mut data: &mut dyn Read = &mut reader;
+                        visitor(&entry, &mut data)?;
+                        crate::copy(&mut data, &mut std::io::sink())
+                            .map_err(Error::from)
+                            .map_err(|error| error.at_member(&entry.path))?;
+                    } else {
+                        let mut empty = std::io::empty();
+                        let mut data: &mut dyn Read = &mut empty;
+                        visitor(&entry, &mut data)?;
+                    }
+                }
+                return Ok(());
+            }
         }
         native::visit(file, native, guard_members(Some(length), include), visitor)
     }

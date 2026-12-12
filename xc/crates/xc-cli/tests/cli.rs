@@ -9160,7 +9160,7 @@ fn rar_legacy_and_modern_reads_do_not_need_an_executable() {
         None,
     );
     assert!(!encrypted.status.success());
-    assert!(String::from_utf8_lossy(&encrypted.stderr).contains("encrypted archive member"));
+    assert!(String::from_utf8_lossy(&encrypted.stderr).contains("cannot decrypt encrypted RAR"));
     assert!(!root.join("blocked/foo.txt").exists());
 }
 

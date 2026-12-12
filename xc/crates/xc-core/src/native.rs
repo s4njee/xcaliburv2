@@ -834,6 +834,9 @@ pub fn visit(
             // Reading the next header skips payload for this member.
             continue;
         }
+        if encrypted && format == Format::Rar {
+            return Err(crate::archive_secret::unsupported_rar().at_member(&entry.path));
+        }
         if encrypted && crate::archive_secret::current().is_none() {
             return Err(Error::new(
                 ErrorKind::PasswordRequired,

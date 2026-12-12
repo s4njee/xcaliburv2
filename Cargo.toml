@@ -107,6 +107,7 @@ default-members = [
     "xxtract/crates/xxtract",
 ]
 exclude = [
+    "xc/vendor/sevenz-rust2",
     "xs/rs/vendor", "xxplorer/vendor",
     "xs/third_party",
     "xxplorer/third_party",

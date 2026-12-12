@@ -18,6 +18,7 @@ use std::io::{self, Seek};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// An extraction prepared against one open archive and a revision of its
 /// destination. Review [`preview`](Self::preview) before starting the plan with
@@ -32,6 +33,7 @@ pub struct ExtractPlan {
     rejected_selection: Option<ErrorReport>,
     limits: super::ExtractionLimits,
     appledouble: bool,
+    password: Option<Arc<crate::archive_secret::Secret>>,
 }
 
 /// What preflight found before any destination writes.
@@ -332,6 +334,7 @@ impl ExtractPlan {
             rejected_selection,
             limits,
             appledouble: crate::macos_metadata::enabled(),
+            password: crate::archive_secret::current(),
         })
     }
 
@@ -346,6 +349,10 @@ impl ExtractPlan {
 
     pub(super) fn limits(&self) -> super::ExtractionLimits {
         self.limits
+    }
+
+    pub(super) fn password(&self) -> Option<Arc<crate::archive_secret::Secret>> {
+        self.password.clone()
     }
 
     pub(super) fn appledouble(&self) -> bool {

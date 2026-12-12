@@ -141,14 +141,14 @@ fn needs_password(path: &Path) -> bool {
     }
     if !matches!(
         Container::detect(&prefix),
-        Some(Container::Zip | Container::SevenZip | Container::Rar)
+        Some(Container::Zip | Container::SevenZip)
     ) {
         return false;
     }
     match xc_core::browse::ArchiveIndex::open(path) {
         Ok(index) => {
             let info = index.info();
-            matches!(info.format, Format::Zip | Format::SevenZip | Format::Rar)
+            matches!(info.format, Format::Zip | Format::SevenZip)
                 && (info.encrypted_headers || info.encrypted_entries > 0)
         }
         Err(error) => *error.kind() == ErrorKind::PasswordRequired,

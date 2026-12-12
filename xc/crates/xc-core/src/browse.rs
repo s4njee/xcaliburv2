@@ -25,6 +25,8 @@ mod encoding;
 mod framed;
 mod nested;
 mod probe;
+#[cfg(feature = "libarchive")]
+mod protected_7z;
 mod read;
 mod scan;
 mod sevenzip;
@@ -296,6 +298,9 @@ pub struct EntryInfo {
     pub crc32: Option<u32>,
     /// Whether its contents are encrypted.
     pub encrypted: bool,
+    /// Whether the ZIP member uses the weak ZipCrypto scheme.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub weak_encryption: bool,
     /// Its permission bits, including setuid, setgid and sticky.
     pub mode: Option<u32>,
     /// Its owner's user id.
@@ -340,7 +345,7 @@ pub(crate) struct Facts {
 impl Facts {
     /// These facts, with what the 7z or RAR headers say.
     fn with(mut self, headers: sevenzip::Headers) -> Self {
-        self.solid = headers.solid;
+        self.solid = headers.solid.or(self.solid);
         self.encrypted_headers |= headers.encrypted_headers;
         self.multi_volume |= headers.multi_volume;
         self
@@ -355,6 +360,7 @@ pub struct OpenOptions {
     max_depth: u32,
     max_spool: u64,
     limits: Option<crate::job::ExtractionLimits>,
+    password: Option<Arc<crate::archive_secret::Secret>>,
 }
 
 impl Default for OpenOptions {
@@ -365,6 +371,7 @@ impl Default for OpenOptions {
             max_depth: 8,
             max_spool: 8 << 30,
             limits: None,
+            password: None,
         }
     }
 }
@@ -415,6 +422,21 @@ impl OpenOptions {
         self
     }
 
+    /// Supply a password for protected headers and member reads. The
+    /// resulting index keeps it in memory and skips the persistent cache.
+    pub fn password(mut self, password: crate::questions::Secret) -> Result<Self> {
+        self.password = Some(crate::archive_secret::Secret::from_answer(password)?);
+        Ok(self)
+    }
+
+    fn with_password<T>(&self, read: impl FnOnce() -> T) -> T {
+        if let Some(password) = &self.password {
+            crate::archive_secret::with(Some(Arc::clone(password)), None, read)
+        } else {
+            read()
+        }
+    }
+
     fn bounds(&self) -> crate::job::ExtractionLimits {
         self.limits
             .or_else(crate::limits::active)
@@ -423,9 +445,10 @@ impl OpenOptions {
     fn validated_cache(&self) -> Option<&IndexCache> {
         // Cached indexes passed validation with the default bounds. Changing
         // them requires a fresh scan so source ranges and decoders are checked.
-        self.cache
-            .as_ref()
-            .filter(|_| self.bounds() == crate::job::ExtractionLimits::default())
+        self.cache.as_ref().filter(|_| {
+            self.bounds() == crate::job::ExtractionLimits::default()
+                && crate::archive_secret::current().is_none()
+        })
     }
 }
 
@@ -476,6 +499,7 @@ pub struct ArchiveIndex {
     facts: Facts,
     cached: bool,
     limits: crate::job::ExtractionLimits,
+    password: Option<Arc<crate::archive_secret::Secret>>,
     /// Built on first use.
     tree: OnceLock<tree::Tree>,
     /// A `.tar.zst`'s seek table, when it has one.
@@ -519,8 +543,10 @@ impl ArchiveIndex {
     /// Index an already open regular file, keeping the caller's display path.
     #[doc(hidden)]
     pub fn open_file(path: &Path, file: File, options: &OpenOptions) -> Result<Self> {
-        crate::limits::scope(options.bounds(), || Self::build(path, file, options))
-            .map_err(|error| error.in_archive(path))
+        options.with_password(|| {
+            crate::limits::scope(options.bounds(), || Self::build(path, file, options))
+                .map_err(|error| error.in_archive(path))
+        })
     }
 
     fn build(path: &Path, file: File, options: &OpenOptions) -> Result<Self> {
@@ -541,8 +567,10 @@ impl ArchiveIndex {
         let (format, store, facts) = match cached {
             Some(index) => index,
             None => {
-                let built = scan::build(&source, progress)?;
-                if let Some((cache, canonical)) = key {
+                let built = Self::scan_index(path, &source, progress)?;
+                if let Some((cache, canonical)) = key
+                    && !built.2.encrypted_headers
+                {
                     cache.save(canonical, &identity, built.0, &built.1, &built.2);
                 }
                 built
@@ -564,8 +592,10 @@ impl ArchiveIndex {
         validator: Option<&str>,
         options: &OpenOptions,
     ) -> Result<Self> {
-        crate::limits::scope(options.bounds(), || {
-            Self::build_source(path, source, validator, options)
+        options.with_password(|| {
+            crate::limits::scope(options.bounds(), || {
+                Self::build_source(path, source, validator, options)
+            })
         })
     }
 
@@ -597,9 +627,10 @@ impl ArchiveIndex {
         let (format, store, facts) = match cached {
             Some(index) => index,
             None => {
-                let built =
-                    scan::build(&source, progress).map_err(|error| error.in_archive(path))?;
-                if let Some((cache, identity)) = key {
+                let built = Self::scan_index(path, &source, progress)?;
+                if let Some((cache, identity)) = key
+                    && !built.2.encrypted_headers
+                {
                     cache.save(path, identity, built.0, &built.1, &built.2);
                 }
                 built
@@ -616,11 +647,53 @@ impl ArchiveIndex {
     fn scan(path: PathBuf, source: Arc<dyn Source>, progress: &Progress) -> Result<Self> {
         let len = source.len();
         progress.begin(Some(len), Phase::Scanning);
-        let (format, store, facts) =
-            scan::build(&source, progress).map_err(|error| error.in_archive(&path))?;
+        let (format, store, facts) = Self::scan_index(&path, &source, progress)?;
         progress.external_input(len);
         progress.finish();
         Ok(Self::assemble(path, format, source, store, facts))
+    }
+
+    fn scan_index(
+        path: &Path,
+        source: &Arc<dyn Source>,
+        progress: &Progress,
+    ) -> Result<(Format, Store, Facts)> {
+        let mut result = scan::build(source, progress);
+        let mut attempt = if crate::archive_secret::current().is_some() {
+            2u32
+        } else {
+            1
+        };
+        while let Err(error) = result {
+            if !matches!(
+                error.kind(),
+                crate::ErrorKind::PasswordRequired | crate::ErrorKind::WrongPassword
+            ) {
+                return Err(error.in_archive(path));
+            }
+            let Some(password) = crate::archive_secret::ask(path, None, attempt)? else {
+                return Err(error.in_archive(path));
+            };
+            result = crate::archive_secret::with(Some(Arc::clone(&password)), None, || {
+                scan::build(source, progress)
+            });
+            if result.is_ok() {
+                crate::archive_secret::accepted(password);
+            }
+            attempt = attempt.saturating_add(1);
+        }
+        result
+    }
+
+    #[cfg(feature = "libarchive")]
+    pub(crate) fn has_protected_7z(&self) -> bool {
+        self.format == Format::SevenZip
+            && (self.facts.encrypted_headers
+                || self
+                    .store
+                    .records
+                    .iter()
+                    .any(|record| record.has(flag::PROTECTED_7Z)))
     }
 
     fn assemble(
@@ -648,6 +721,7 @@ impl ArchiveIndex {
             facts,
             cached: false,
             limits: crate::limits::active().unwrap_or_default(),
+            password: crate::archive_secret::current(),
             tree: OnceLock::new(),
             before: OnceLock::new(),
             guessed,
@@ -885,8 +959,71 @@ impl ArchiveIndex {
     /// as a directory, with `PasswordRequired` for an encrypted member, and
     /// with `SourceChanged` when the archive changed since it was indexed.
     pub fn read(&self, id: EntryId) -> Result<MemberReader> {
+        if let Some(password) = &self.password {
+            crate::archive_secret::with(Some(Arc::clone(password)), None, || self.read_entry(id))
+        } else {
+            self.read_entry(id)
+        }
+    }
+
+    /// Retry a protected member using the same archive source and entry ID.
+    pub fn read_with_password(
+        &self,
+        id: EntryId,
+        password: crate::questions::Secret,
+    ) -> Result<MemberReader> {
+        let password = crate::archive_secret::Secret::from_answer(password)?;
+        crate::archive_secret::with(Some(password), None, || self.read_entry(id))
+    }
+
+    pub(crate) fn authenticate(&self, id: EntryId) -> Result<()> {
+        let info = self
+            .entry(id)
+            .ok_or_else(|| Error::invalid_request("unknown archive entry"))?;
+        if !info.encrypted {
+            return Ok(());
+        }
+        let member = self.extraction_entry(&info).path;
+        let verify = |mut reader: MemberReader| {
+            crate::copy(&mut reader, &mut std::io::sink())
+                .map(|_| ())
+                .map_err(Error::from)
+                .map_err(|error| error.in_archive(&self.path).at_member(&member))
+        };
+        let mut result = self.read(id).and_then(verify);
+        let mut attempt = if self.password.is_some() || crate::archive_secret::current().is_some() {
+            2u32
+        } else {
+            1
+        };
+        while let Err(error) = result {
+            if !matches!(
+                error.kind(),
+                crate::ErrorKind::PasswordRequired | crate::ErrorKind::WrongPassword
+            ) {
+                return Err(error);
+            }
+            let Some(password) = crate::archive_secret::ask(&self.path, Some(&member), attempt)?
+            else {
+                return Err(error);
+            };
+            result = crate::archive_secret::with(Some(Arc::clone(&password)), None, || {
+                self.read_entry(id).and_then(verify)
+            });
+            if result.is_ok() {
+                crate::archive_secret::accepted(password);
+            }
+            attempt = attempt.saturating_add(1);
+        }
+        self.source.check()
+    }
+
+    fn read_entry(&self, id: EntryId) -> Result<MemberReader> {
         let (id, record) = self.contents_of(id)?;
         self.source.check()?;
+        if self.format == Format::Rar && record.has(flag::ENCRYPTED) {
+            return Err(crate::archive_secret::unsupported_rar().in_archive(&self.path));
+        }
         crate::limits::scope(self.limits, || {
             read::open(
                 &self.source,
@@ -1002,8 +1139,9 @@ impl ArchiveIndex {
             .get(id.0 as usize)
             .ok_or_else(|| Error::invalid_request(format!("there is no entry {}", id.0)))?;
         let name = temp::file_name(&self.text(self.store.name(record), Some(record)));
-        let (_, content) = self.contents_of(id)?;
+        let (content_id, content) = self.contents_of(id)?;
         crate::limits::check(content.size, self.limits.temporary_bytes, "temporary bytes")?;
+        self.authenticate(content_id)?;
         let mut reader = self.read(id)?;
         let session = area.session()?;
         let dir = session.slot()?;
@@ -1143,6 +1281,7 @@ impl ArchiveIndex {
             method: (record.method != store::NO_METHOD).then(|| Method::from_zip(record.method)),
             crc32: record.has(flag::CRC).then_some(record.crc),
             encrypted: record.has(flag::ENCRYPTED),
+            weak_encryption: record.has(flag::WEAK_ZIP_CRYPTO),
             mode: record.has(flag::MODE).then_some(record.mode),
             uid: record.has(flag::UID).then_some(record.uid),
             gid: record.has(flag::GID).then_some(record.gid),
@@ -1417,6 +1556,7 @@ mod tests {
                 facts,
                 cached: false,
                 limits: crate::job::ExtractionLimits::default(),
+                password: None,
                 tree: OnceLock::new(),
                 before: OnceLock::new(),
                 guessed,

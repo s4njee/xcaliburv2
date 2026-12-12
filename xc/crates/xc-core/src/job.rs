@@ -634,6 +634,7 @@ fn restore_selection(
         // The indexed visitor sees original names before they are re-rooted.
         options.skip_mac_metadata = false;
     }
+    selected.authenticate(skip_mac_metadata)?;
     let selection = Selection {
         conflicts: request.conflicts,
         keep_going: request.keep_going,
@@ -1104,6 +1105,18 @@ fn extract_into(
     frontend: Option<ExtractOptions<'_>>,
     ledger: &mut Ledger,
 ) -> Result<u64> {
+    let opened = match file {
+        Some(file) => Some(file),
+        None if archive == Path::new("-") => None,
+        None => {
+            Some(File::open(archive).with_context(|| format!("opening {}", archive.display()))?)
+        }
+    };
+    if let Some(file) = opened.as_ref()
+        && file.metadata()?.is_file()
+    {
+        authenticate_archive(archive, file, &selection)?;
+    }
     let size_hint = frontend.as_ref().and_then(|options| options.size_hint);
     restore_entries(
         destination,
@@ -1115,7 +1128,7 @@ fn extract_into(
         |visit| {
             archive::visit_with_progress_hint(
                 archive,
-                file,
+                opened,
                 progress,
                 Phase::Extracting,
                 size_hint,
@@ -1123,6 +1136,31 @@ fn extract_into(
             )
         },
     )
+}
+
+fn authenticate_archive(archive: &Path, file: &File, selection: &Selection<'_>) -> Result<()> {
+    use crate::browse::{ArchiveIndex, OpenOptions};
+    use std::os::unix::fs::FileExt;
+
+    let mut prefix = [0u8; 8];
+    let len = file.read_at(&mut prefix, 0)?;
+    let prefix = &prefix[..len];
+    if !matches!(
+        Format::detect(prefix),
+        Format::Zip | Format::SevenZip | Format::Rar
+    ) && !prefix.starts_with(b"MZ")
+        && !prefix.starts_with(b"\x7fELF")
+    {
+        return Ok(());
+    }
+    let index = ArchiveIndex::open_file(archive, file.try_clone()?, &OpenOptions::new())?;
+    for info in index.entries().filter(|info| info.encrypted) {
+        let entry = index.extraction_entry(&info);
+        if matches!(entry.kind, Kind::File) && selection.includes(&entry.path) {
+            index.authenticate(info.id)?;
+        }
+    }
+    Ok(())
 }
 
 type RestoreVisitor<'a> = dyn FnMut(&entry::Entry, &mut dyn EntryContent) -> Result<()> + 'a;
@@ -1822,17 +1860,51 @@ impl Engine {
     /// [`start`](Self::start), with `options` for the questions the job
     /// asks.
     pub fn start_with(&self, request: Request, options: questions::Options) -> Result<JobHandle> {
+        self.start_checked(request, options, None, true)
+    }
+
+    /// Start a job with a password that stays in memory and is excluded from
+    /// the request, its events, and the result. The caller can still answer
+    /// conflict questions through the returned handle.
+    pub fn start_with_password(
+        &self,
+        request: Request,
+        password: questions::Secret,
+        options: questions::Options,
+    ) -> Result<JobHandle> {
+        let password = crate::archive_secret::Secret::from_answer(password)?;
+        self.start_checked(request, options, Some(password), false)
+    }
+
+    fn start_checked(
+        &self,
+        request: Request,
+        options: questions::Options,
+        password: Option<Arc<crate::archive_secret::Secret>>,
+        ask_password: bool,
+    ) -> Result<JobHandle> {
         request.validate()?;
         if request.writes_stdout() {
             return Err(Error::invalid_request(NO_STDOUT));
         }
-        self.start_job(request, options, None)
+        self.start_job(request, options, None, password, ask_password)
     }
 
     /// Inspect an extraction request without creating or modifying its destination.
     /// The archive must be a local, regular file.
     pub fn plan(&self, request: Request) -> Result<ExtractPlan> {
         self.plan_with(request, false, ExtractPublication::Transactional)
+    }
+
+    /// Prepare an extraction from an encrypted archive with a password held
+    /// by the plan until it is started or dropped.
+    pub fn plan_with_password(
+        &self,
+        request: Request,
+        password: questions::Secret,
+    ) -> Result<ExtractPlan> {
+        let password = crate::archive_secret::Secret::from_answer(password)?;
+        crate::archive_secret::with(Some(password), None, || self.plan(request))
     }
 
     /// Plan "Extract here" using the request's destination as the containing
@@ -1874,7 +1946,8 @@ impl Engine {
         plan: ExtractPlan,
         options: questions::Options,
     ) -> Result<JobHandle> {
-        self.start_job(plan.request().clone(), options, Some(plan))
+        let password = plan.password();
+        self.start_job(plan.request().clone(), options, Some(plan), password, false)
     }
 
     fn start_job(
@@ -1882,6 +1955,8 @@ impl Engine {
         request: Request,
         options: questions::Options,
         plan: Option<ExtractPlan>,
+        password: Option<Arc<crate::archive_secret::Secret>>,
+        ask_password: bool,
     ) -> Result<JobHandle> {
         let id = JobId(self.next_id.fetch_add(1, Ordering::Relaxed) + 1);
         let token = CancelToken::new();
@@ -1904,22 +1979,29 @@ impl Engine {
                 let recorder = Arc::new(Recorder::new(Arc::new(sender)));
                 let progress = Progress::new(recorder.clone());
                 let warnings = progress.clone();
-                let asker = Asker::new(job_mailbox, recorder.clone(), options);
+                let asker = Arc::new(Asker::new(job_mailbox, recorder.clone(), options));
                 let mut ledger = Ledger::default();
                 let outcome = diagnostics::scope(
                     move |warning: &diagnostics::Warning| warnings.warn(warning.clone()),
                     || {
                         cancel::scope(&job_token, || {
-                            crate::macos_metadata::scope(appledouble, || {
-                                crate::limits::scope(limits, || match plan {
-                                    Some(plan) => plan.execute(&progress, &asker, &mut ledger),
-                                    None => run_recording(
-                                        &request,
-                                        None,
-                                        &progress,
-                                        Some(&asker),
-                                        &mut ledger,
-                                    ),
+                            crate::archive_secret::with(password, None, || {
+                                let password_asker = ask_password.then(|| Arc::clone(&asker));
+                                crate::archive_secret::with_questions(password_asker, || {
+                                    crate::macos_metadata::scope(appledouble, || {
+                                        crate::limits::scope(limits, || match plan {
+                                            Some(plan) => {
+                                                plan.execute(&progress, &asker, &mut ledger)
+                                            }
+                                            None => run_recording(
+                                                &request,
+                                                None,
+                                                &progress,
+                                                Some(&asker),
+                                                &mut ledger,
+                                            ),
+                                        })
+                                    })
                                 })
                             })
                         })
@@ -1936,6 +2018,17 @@ impl Engine {
         ))
     }
 
+    /// Run a job with an in-memory password and no interactive questions.
+    pub fn run_with_password(&self, request: Request, password: questions::Secret) -> JobResult {
+        if request.asks_questions() {
+            return JobResult::failure(&Error::invalid_request(NO_ANSWERS));
+        }
+        match self.start_with_password(request, password, questions::Options::default()) {
+            Ok(job) => job.wait(),
+            Err(error) => JobResult::failure(&error),
+        }
+    }
+
     /// Start `request` and wait for its result: the blocking form of
     /// [`start`](Self::start). A request that cannot start is a failed
     /// result, and so is one that asks questions, which nobody could
@@ -1944,7 +2037,7 @@ impl Engine {
         let started = if request.asks_questions() {
             Err(Error::invalid_request(NO_ANSWERS))
         } else {
-            self.start(request.clone())
+            self.start_checked(request.clone(), questions::Options::default(), None, false)
         };
         match started {
             Ok(job) => job.wait(),

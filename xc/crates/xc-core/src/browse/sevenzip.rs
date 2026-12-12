@@ -11,6 +11,8 @@ use std::io::Read;
 pub(crate) struct Headers {
     pub solid: Option<bool>,
     pub encrypted_headers: bool,
+    #[cfg(feature = "libarchive")]
+    pub encrypted_data: bool,
     pub multi_volume: bool,
     /// Packed sizes whose uncompressed sizes can be checked against the index.
     pub members: Option<PackedSizes>,
@@ -47,7 +49,7 @@ mod id {
 const COPY: &[u8] = &[0x00];
 const LZMA: &[u8] = &[0x03, 0x01, 0x01];
 const LZMA2: &[u8] = &[0x21];
-const AES: &[u8] = &[0x06, 0xf1, 0x07, 0x01];
+pub(super) const AES: &[u8] = &[0x06, 0xf1, 0x07, 0x01];
 
 /// A cursor over header bytes. Every read fails with None at the end.
 struct Bytes<'a> {
@@ -346,13 +348,18 @@ fn lzma2_dictionary(property: u8) -> Option<u32> {
 }
 
 fn check_decoder_memory(streams: &Streams) -> crate::Result<()> {
-    let Some(limits) = crate::limits::active() else {
-        return Ok(());
-    };
+    let limits = crate::limits::active().unwrap_or_default();
     for coder in streams.folders.iter().flat_map(|folder| &folder.coders) {
         let bytes = match (coder.id.as_slice(), coder.properties.as_slice()) {
             (LZMA, [_, a, b, c, d]) => Some(u32::from_le_bytes([*a, *b, *c, *d])),
             (LZMA2, [property]) => lzma2_dictionary(*property),
+            (AES, [first, ..]) => {
+                let power = first & 0x3f;
+                if power != 0x3f {
+                    crate::limits::check(u64::from(power), 24, "7z password rounds exponent")?;
+                }
+                None
+            }
             _ => None,
         };
         if let Some(bytes) = bytes {
@@ -398,6 +405,18 @@ pub(crate) fn seven_zip(source: &dyn Source) -> crate::Result<Headers> {
                 .iter()
                 .flat_map(|folder| &folder.coders)
                 .any(|coder| coder.id == AES);
+            if headers.encrypted_headers {
+                let limits = crate::limits::active().unwrap_or_default();
+                for folder in &packed.folders {
+                    for size in &folder.sizes {
+                        crate::limits::check(
+                            *size,
+                            MAX_HEADER.min(limits.decoder_memory_bytes),
+                            "7z header bytes",
+                        )?;
+                    }
+                }
+            }
             let Some(header) = decode_header(source, &packed) else {
                 return Ok(headers);
             };
@@ -420,6 +439,14 @@ pub(crate) fn seven_zip(source: &dyn Source) -> crate::Result<Headers> {
                 .as_ref()
                 .is_some_and(|counts| counts.iter().any(|&count| count > 1)),
         );
+        #[cfg(feature = "libarchive")]
+        {
+            headers.encrypted_data = streams
+                .folders
+                .iter()
+                .flat_map(|folder| &folder.coders)
+                .any(|coder| coder.id == AES);
+        }
         headers.members = sizes_7z(&streams);
     }
     Ok(headers)

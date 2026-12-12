@@ -1264,6 +1264,18 @@ to disk before a member is verified when the format makes that possible.
 open with the right password, give `WrongPassword` with a bad one, and leave
 no plaintext behind after a failure.
 
+**Status report (2026-12-11) — encrypted ZIP and 7z reads implemented.**
+Protected extraction verifies member data before opening an output file.
+The engine accepts in-memory passwords and retries interactive answers
+against the same open archive. The fixtures cover Info-ZIP ZipCrypto,
+WinZip AES-128 and AES-256 with AE-1 and AE-2, and 7-Zip AES with both
+visible and encrypted headers. Wrong passwords and a damaged ZIP
+authentication tag leave no extracted files. The vendored 7z reader
+enforces decoder memory bounds and clears password storage on drop.
+Encrypted RAR5 produces a typed unsupported-method error. Microsoft
+documents that Windows File Explorer does not handle encrypted archives.
+[Microsoft File Explorer documentation](https://support.microsoft.com/en-us/windows/experience/storage-filemanagement/zip-and-unzip-files).
+
 ### ENC-2 — Create encrypted archives · P1 · L
 
 **Why:** "Compress with password" is expected of an archive manager.

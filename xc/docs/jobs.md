@@ -251,8 +251,17 @@ sending `Event::Question(Question { id, kind })` and waits for
 | Question | Carries | Answers |
 |---|---|---|
 | `Conflict` | The destination-relative `path`; `existing` and `incoming` (kind, size, modified time); `keep_both_name`, the name "keep both" would use. | `Answer::Conflict { resolution, scope }` with `replace`, `skip`, `keep_both`, `rename { name }`, `replace_if_newer` or `cancel`; scope `item`, `directory` or `job`. |
-| `Password` | The archive, the member (none when headers are encrypted), the attempt number. | `Answer::Password { password }` or `Answer::Skip`. No format asks yet (ENC-1). |
+| `Password` | The archive, the member (none when headers are encrypted), the attempt number. | `Answer::Password { password }` or `Answer::Skip`. |
 | `Confirmation` | The action, such as keeping a setuid bit, its path and an English message. | `Answer::Confirm { yes }`. Nothing asks yet. |
+
+Protected ZIP and 7z extraction can ask for a password. An incorrect
+password produces another question with the next attempt number while the
+archive stays open. If the caller already has a password, use
+`Engine::start_with_password`, `Engine::run_with_password` or
+`Engine::plan_with_password`. Browsing accepts `OpenOptions::password`.
+A protected member can be retried with `ArchiveIndex::read_with_password`
+using the same entry ID. ZipCrypto is marked as weak encryption.
+Encrypted RAR remains unsupported by the backend.
 
 The rules:
 

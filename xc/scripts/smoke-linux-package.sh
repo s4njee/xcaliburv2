@@ -57,7 +57,7 @@ if [ "$#" -eq 1 ]; then
 fi
 test -s "$prefix/share/doc/xc/BUILD-INFO"
 test -s "$prefix/share/doc/xc/static-sources.tsv"
-for library in libarchive zlib bzip2 xz zstd lz4 expat openssl; do
+for library in libarchive zlib bzip2 xz zstd lz4 expat openssl sevenz-rust2; do
     test -s "$prefix/share/doc/xc/licenses/$library"
 done
 test -s "$prefix/share/doc/xc/docs/archive-engine.md"

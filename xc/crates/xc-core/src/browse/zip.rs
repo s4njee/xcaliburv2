@@ -464,6 +464,9 @@ pub(crate) fn scan<R: Read + Seek>(
         if flags & 1 != 0 || method == AES {
             record.flags |= flag::ENCRYPTED;
         }
+        if flags & 1 != 0 && flags & (1 << 6) == 0 && method != AES {
+            record.flags |= flag::WEAK_ZIP_CRYPTO;
+        }
         if real_method == STORED && record.flags & flag::ENCRYPTED == 0 {
             record.flags |= flag::DIRECT;
         }

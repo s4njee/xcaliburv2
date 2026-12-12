@@ -96,8 +96,7 @@ pub enum QuestionKind {
     /// Answer with [`Answer::Conflict`].
     Conflict(Conflict),
     /// The archive or a member is encrypted. Answer with
-    /// [`Answer::Password`] or [`Answer::Skip`]. No format asks this yet
-    /// (backlog ENC-1).
+    /// [`Answer::Password`] or [`Answer::Skip`].
     Password {
         /// The encrypted archive.
         archive: PathBuf,

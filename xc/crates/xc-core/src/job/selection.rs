@@ -366,6 +366,20 @@ impl Selected {
         root
     }
 
+    pub(super) fn authenticate(&self, skip_mac_metadata: bool) -> Result<()> {
+        let mut authenticated = HashSet::new();
+        for row in &self.rows {
+            if let Some(id) = row.contents
+                && (!skip_mac_metadata || !entry::is_mac_metadata(&row.original))
+                && self.index.entry(id).is_some_and(|info| info.encrypted)
+                && authenticated.insert(id)
+            {
+                self.index.authenticate(id)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn read(
         &self,
         progress: &Progress,
