@@ -61,8 +61,9 @@ machines on the local network, goes through NAT, and uses a relay when nothing e
 read the traffic.
 
 **One connection is not enough for a fast network.** `scp` sends everything through one encrypted stream.
-xsh copies over several. Between two busy machines on a 10 Gb/s link, a 2 GiB copy ran at 517 MiB/s,
-against 282 MiB/s with `scp` ([measurements](backlog-tuning.md)).
+xsh copies over several. Between two busy machines on a 10 Gb/s link, a 2 GiB copy ran at 346 MiB/s,
+against 292 MiB/s with `scp`. This is not won yet: with the faster AES-GCM cipher, `scp` reached 428 MiB/s
+([measurements](tuning-notes.md#ssh-and-rsync-baselines-xs)).
 
 Your habits still work. xsh takes ssh's command line for logins, commands and forwards, and `git`, `rsync`,
 `scp` and `sftp` run through it.

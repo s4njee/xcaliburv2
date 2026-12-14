@@ -89,11 +89,11 @@ three runs in each direction. They leave out encryption and everything else QUIC
 
 | | CPU per GiB |
 |---|---|
-| TCP | 0.4–0.7 s |
-| UDP, 1452-byte packets, one call each | 3.7–4.5 s |
-| UDP, 1452-byte packets, sent and received in batches | 1.7–2.3 s |
+| TCP | 0.3–0.6 s |
+| UDP, 1452-byte packets, one call each | 3.7–5.6 s |
+| UDP, 1452-byte packets, sent and received in batches | 1.1–1.7 s |
 
-Batching (GSO and GRO) halves the cost, and UDP still needs about three to five times the processor time of TCP.
+Batching (GSO and GRO) cuts the cost to a third, and UDP still needs two to six times the processor time of TCP.
 That is why xsh moves [bulk data to TCP](#tcp-for-bulk-data). Pipes and port forwards still use QUIC, and they are
 slower than ssh on a fast link for now.
 
@@ -145,12 +145,12 @@ closes the connection if it is any other. The same rule applies to the TCP conne
 |---|---|---|
 | Extra data, client to server | | 1184 bytes |
 | Extra data, server to client | | 1088 bytes |
-| Extra processor time, client | | about 0.06 ms |
-| Extra processor time, server | | about 0.02 ms |
-| A whole ssh connection, `ssh HOST true` | 170 ms | 168 ms |
+| Extra processor time, client | | about 0.07 ms |
+| Extra processor time, server | | about 0.01 ms |
+| A whole ssh connection, `ssh HOST true` | 169 ms | 169 ms |
 
 The sizes are from FIPS 203. The processor times are from `openssl speed` on one core of a Ryzen 9 7950X. The last row
-is the median of 15 ssh connections each, between two busy machines, and the difference is noise. The client's
+is the median of 15 ssh connections each, between two busy machines. The client's
 first message no longer fits into one QUIC packet and takes two. Nothing after the handshake is slower, because
 the encryption is the same.
 
