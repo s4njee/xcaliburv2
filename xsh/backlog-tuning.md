@@ -37,14 +37,16 @@ better one.
 | CPU per GiB, freya → apollo, both ends ³ | 3.2 s | 1.8 s | 3.5 s | no more than ssh |
 | A 16 s encode on neo, while 512 MiB is sent from it | +1.2 s | +1.0 s | **+2.8 s** | no more than ssh |
 | `-L` forward, 1 GiB ² | 397 MiB/s | | 276 MiB/s | 450 MiB/s |
-| File copy, 2 GiB ² | 282 MiB/s (`scp`) | | 517 MiB/s (`xs-rs`) | keep the lead |
+| File copy, 2 GiB ⁴ | 292 MiB/s (`scp`) | 428 MiB/s | 346 MiB/s (`xs-rs`) | 450 MiB/s |
 | Daemon at rest, on apollo | | | 35 MiB, about 20 wakeups/s | 15 MiB, under 1 wakeup/s |
 
 ¹ ssh sends keystrokes on a 20 ms clock on purpose, to hide typing rhythm (`ObscureKeystrokeTiming`).
 xsh does not hide it. See LT5.<br>
 ² From the first measurements, with the clients at nice 16. Not repeated yet.<br>
 ³ With BW2, in a later run of 6 rounds. The load on apollo rose from 3 to 163 during it, so ranges are
-wide: 218–519 MiB/s down and 115–1049 up for xsh, 174–860 and 153–572 for ssh.
+wide: 218–519 MiB/s down and 115–1049 up for xsh, 174–860 and 153–572 for ssh.<br>
+⁴ By the session that tunes `xs`, 6 rounds at normal priority. Its `scp` used AES-128-GCM. An earlier 517
+against 282 came from clients at nice 16.
 
 Every target is for medians, and the worst run must also beat ssh's median.
 
@@ -192,9 +194,10 @@ encode more than ssh does.
 
 **BW1 · Pipes and forwards over a TCP lane.** L
 - **Why:** the strongest lead. `xs-rs` already sends its data over authenticated TLS lanes on TCP
-  and reached 517 MiB/s on these busy machines, where pipes through QUIC reach about 200. With TCP
-  the kernel does the work that now waits for a core. ssh with AES-GCM shows what that route can
-  do: 1.1 s of CPU per GiB for both ends together.
+  and reaches 346 MiB/s on these busy machines. Pipes through QUIC reach 309–332 since BW2, so lanes as
+  they are gain little, and have to be tuned too (`xs --direct` is a model, see
+  [tuning-notes.md](tuning-notes.md)). With TCP the kernel does the work that now waits for a core. ssh
+  with AES-GCM shows what that route can do: 1.1 s of CPU per GiB for both ends together.
 - **Done when:**
   - A command without a terminal, and a `-L`, `-R`, `-D` or `-W` connection, moves to a lane once
     it has carried a few MiB. Short ones never pay for the lane's handshake.
@@ -277,7 +280,7 @@ encode more than ssh does.
 |---|---|---|
 | 1 | TB1, BW2 | Done, apart from the rows TB1 still lacks |
 | 2 | LT1 | The largest gain in latency, and the base for LT4 |
-| 3 | BW1 | The only lead that can reach ssh with AES-GCM |
+| 3 | BW1 | The best lead for reaching ssh with AES-GCM, but its gain is less sure since BW2 |
 | 4 | RS2, RS6, LT2, LT3, BW3 | What remains once the new routes are in place |
 | 5 | RS3, RS4, RS5, RS7, LT4, LT5, TB2 | Cost per byte, quiet at rest, and the other networks |
 

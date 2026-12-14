@@ -649,8 +649,9 @@ def check_audit(fixture):
     for number in range(12):
         subprocess.run([xs, "-aW", payload, f"xsh:apollo/audited-{number}"], env=fixture.env(), check=True, timeout=60,
                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-    wait_for(lambda: len(copies("end")) + len(copies("failed")) >= ended + failed + 12, "a copy has no record")
-    assert len(copies("failed")) == failed, copies("failed")[failed:]
+    records = lambda: [len(copies(event)) for event in ("end", "failed", "lost")]
+    wait_for(lambda: sum(records()) >= ended + failed + lost + 12, "a copy has no record", 30)
+    assert records() == [ended + 12, failed, lost], "a copy that succeeded is recorded as something else"
     with subprocess.Popen([xs, "-aW", "--bwlimit=1m", payload, "xsh:apollo/audited-killed"], env=fixture.env(),
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as copy:
         wait_for(lambda: any(part.stat().st_size for part in fixture.server.glob(".audited*")), "the copy never began", 20)

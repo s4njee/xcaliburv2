@@ -12,7 +12,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
-use tokio::time::{Instant, sleep};
+use tokio::time::{Instant, sleep, timeout};
 use x_link::{
     Arguments, Connection, EndpointId, LaneListener, Link, MAX_LANES, PROBE_SERVICE, PROBE_VERSION,
     Stream, XS_VERSION, fingerprint,
@@ -554,6 +554,9 @@ fn idle_timeout(policy: &Policy) -> Duration {
     )
 }
 
+/// How long services may take to end after their connection did.
+const LAST_WORDS: Duration = Duration::from_secs(5);
+
 async fn serve_peer(
     connection: Connection,
     policy: Arc<Policy>,
@@ -601,7 +604,7 @@ async fn serve_peer(
                 if changed.is_err() || policy.settings.read().unwrap().peer(key).map(|peer| peer.role) != Some(role) {
                     connection.close(1, b"peer authorization changed");
                     eprintln!("xshd: {} active connection revoked", fingerprint(key));
-                    break;
+                    return;
                 }
                 if !has_services {
                     idle.as_mut().reset(idle_since + idle_timeout(&policy));
@@ -664,6 +667,12 @@ async fn serve_peer(
             }
         });
     }
+    // A client hangs up as soon as it has its answer, so a service may still be about to record
+    // that it succeeded. Their streams are gone, so they end by themselves.
+    let _ = timeout(LAST_WORDS, async {
+        while services.join_next().await.is_some() {}
+    })
+    .await;
 }
 
 #[allow(clippy::too_many_arguments)]
