@@ -519,7 +519,6 @@ impl Writer {
         let failed = Arc::new(AtomicBool::new(false));
         let (count, broken) = (written.clone(), failed.clone());
         let thread = std::thread::spawn(move || {
-            crate::turns::shorten();
             for item in work {
                 let (data, length) = match &item {
                     Out::Data(data) => (data.as_slice(), data.len() as u64),
@@ -599,7 +598,6 @@ fn read_input() -> io::Result<mpsc::Receiver<Vec<u8>>> {
     let mut input = File::from(io::stdin().as_fd().try_clone_to_owned()?);
     let (sender, receiver) = mpsc::channel(4);
     std::thread::spawn(move || {
-        crate::turns::shorten();
         let mut buffer = vec![0; proto::MAX_DATA];
         loop {
             let count = match input.read(&mut buffer) {

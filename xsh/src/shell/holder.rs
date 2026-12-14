@@ -77,7 +77,6 @@ pub(crate) fn main() -> Result<()> {
     let spec: Spec = serde_json::from_slice(&spec).context("invalid session description")?;
     // Leave the daemon's session, so that nothing sent to its terminal arrives here.
     let _ = nix::unistd::setsid();
-    crate::turns::shorten();
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?

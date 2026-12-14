@@ -111,7 +111,7 @@ default-members = [
     "xxtract/crates/xxtract",
 ]
 exclude = [
-    "xs/rs/vendor", "xxplorer/vendor",
+    "xs/rs/vendor", "xxplorer/vendor", "crates/common/x-link/vendor",
     "xs/third_party",
     "xxplorer/third_party",
     "xxtract/third_party",
@@ -294,6 +294,8 @@ zstd = { version = "0.13", default-features = false }
 # xs-helper's experiment with Apple's batched UDP path (xs/rs/vendor/netwatch-0.20.2/src/udp.rs).
 [patch.crates-io]
 netwatch = { path = "xs/rs/vendor/netwatch-0.20.2" }
+# Lets xsh accept jumbo packets (crates/common/x-link/vendor/iroh-1.4.2.patch). Off unless asked for.
+iroh = { path = "crates/common/x-link/vendor/iroh-1.4.2" }
 # xxplorer's Wayland drag-and-drop patches (xxplorer/scripts/patch-gpui.sh regenerates the copy).
 gpui-pre-linux = { path = "xxplorer/vendor/gpui-pre-linux-0.3.5" }
 

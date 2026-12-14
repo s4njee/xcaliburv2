@@ -23,8 +23,6 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 const ACTIVE_SILENCE: Duration = Duration::from_secs(13);
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 const DEAD_PEER: u32 = 3;
-/// The headers of an IPv6 packet and a UDP datagram.
-const IP_AND_UDP: u16 = 48;
 
 #[derive(Default)]
 pub struct LinkOptions {
@@ -92,38 +90,37 @@ fn negotiated(conn: &iroh::endpoint::Connection) -> Option<NamedGroup> {
         .negotiated_key_exchange_group
 }
 
-/// The UDP payload that fills this machine's largest packets, when an interface takes more than
-/// Ethernet's usual 1500 bytes. Discovery only uses what the whole path turns out to carry.
-fn largest_payload() -> Option<u16> {
-    if std::env::var_os("XSH_SMALL").is_some() {
-        return None;
-    }
-    let largest = std::fs::read_dir("/sys/class/net")
-        .ok()?
-        .filter_map(|entry| {
-            let interface = entry.ok()?.path();
-            // Loopback takes 64 KiB, and nothing beyond this machine is behind it.
-            let loopback = std::fs::read_to_string(interface.join("type")).ok()?.trim() == "772";
-            let up = std::fs::read_to_string(interface.join("operstate"))
-                .ok()?
-                .trim()
-                == "up";
-            let mtu: u16 = std::fs::read_to_string(interface.join("mtu"))
-                .ok()?
-                .trim()
-                .parse()
-                .ok()?;
-            (up && !loopback && mtu > 1500).then_some(mtu)
-        })
-        .max()?;
-    Some(largest - IP_AND_UDP)
-}
-
 pub fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     let mut provider = rustls::crypto::aws_lc_rs::default_provider();
     provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768];
     Arc::new(provider)
 }
+
+/// The largest packet worth sending and accepting, on a machine with a jumbo interface.
+///
+/// QUIC finds out what each path carries, so this is only the limit of that search. The receive
+/// buffer grows with it, which is why other machines keep the default.
+fn largest_payload() -> Option<u16> {
+    let mtus = std::fs::read_dir("/sys/class/net")
+        .ok()?
+        .flatten()
+        .filter(|interface| interface.file_name() != "lo")
+        .filter_map(|interface| std::fs::read_to_string(interface.path().join("mtu")).ok())
+        .filter_map(|mtu| mtu.trim().parse().ok());
+    jumbo_payload(mtus)
+}
+
+fn jumbo_payload(mtus: impl Iterator<Item = u32>) -> Option<u16> {
+    let mtu = mtus.max().filter(|mtu| *mtu > ETHERNET_MTU)?;
+    u16::try_from((mtu - IP_AND_UDP).min(LARGEST_PAYLOAD)).ok()
+}
+
+const ETHERNET_MTU: u32 = 1500;
+/// The headers of an IPv6 packet and a UDP datagram.
+const IP_AND_UDP: u32 = 48;
+/// noq hands the kernel 10 packets at a time, and the kernel refuses more than 64 KiB. Larger
+/// packets would lose whole batches, and QUIC would then fall back to the smallest ones.
+const LARGEST_PAYLOAD: u32 = 6500;
 
 impl Link {
     pub async fn bind(
@@ -148,15 +145,16 @@ impl Link {
         options: LinkOptions,
         crypto: Arc<rustls::crypto::CryptoProvider>,
     ) -> Result<Self> {
+        let largest = largest_payload();
         let mut discovery = MtuDiscoveryConfig::default();
-        if let Some(payload) = largest_payload() {
+        if let Some(payload) = largest {
             discovery.upper_bound(payload);
         }
         let config = QuicTransportConfig::builder()
+            .mtu_discovery_config(Some(discovery))
             .max_concurrent_bidi_streams(256u32.into())
             .max_concurrent_uni_streams(0u32.into())
             .keep_alive_interval(Duration::from_secs(25))
-            .mtu_discovery_config(Some(discovery))
             .build();
         ensure!(
             !options.relay_only || (!options.lan_only && options.listen.is_none()),
@@ -181,6 +179,9 @@ impl Link {
         .hooks(Authenticate(trusted.clone()))
         .transport_config(config)
         .alpns(if server { vec![ALPN.to_vec()] } else { vec![] });
+        if let Some(payload) = largest {
+            builder = builder.max_udp_payload_size(payload);
+        }
         if let Some(addr) = options.listen {
             builder = builder.clear_ip_transports().bind_addr(addr)?;
         }

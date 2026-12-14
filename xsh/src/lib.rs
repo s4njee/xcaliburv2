@@ -16,7 +16,6 @@ mod shell;
 mod stats;
 mod status;
 mod stdio;
-mod turns;
 mod xq_proxy;
 
 use std::ffi::OsString;
@@ -474,10 +473,8 @@ fn copy(args: Vec<OsString>) -> Result<()> {
 }
 
 fn runtime() -> io::Result<tokio::runtime::Runtime> {
-    turns::shorten();
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
-        .on_thread_start(turns::shorten)
         .enable_all()
         .build()
 }

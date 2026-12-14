@@ -109,3 +109,14 @@ async fn a_refused_stream_does_not_interrupt_other_requests() {
     .unwrap();
     tokio::join!(client.close(), server.close());
 }
+
+#[test]
+fn only_jumbo_interfaces_raise_the_packet_limit() {
+    let largest = |mtus: &[u32]| jumbo_payload(mtus.iter().copied());
+    assert_eq!(largest(&[]), None);
+    assert_eq!(largest(&[1500, 1280]), None);
+    assert_eq!(largest(&[1500, 4000]), Some(3952));
+    // A whole batch of ten has to fit into one 64 KiB system call.
+    assert_eq!(largest(&[9000, 1500]), Some(6500));
+    assert_eq!(largest(&[65_536]), Some(6500));
+}

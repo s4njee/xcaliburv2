@@ -33,6 +33,8 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tests"))
 from shell import Terminal  # noqa: E402
 
+KEYS = 60
+
 # Runs on both ends until its input closes. It follows the processes above the one that has the
 # marker in its command line, and those named `xshd serve`.
 SAMPLER = r'''
@@ -63,7 +65,8 @@ def cost(pid):
 names, first, last, seen = {}, {}, {}, set()
 started, scanned, found = True, 0, False
 while not stop.is_set():
-    if time.monotonic() - scanned > (1 if found else .05):
+    # A scan takes long on a busy machine, and a process can end unmeasured during one.
+    if not found and time.monotonic() - scanned > .05:
         scanned = time.monotonic()
         for pid in map(int, filter(str.isdigit, os.listdir("/proc"))):
             if pid in seen or pid == os.getpid():
@@ -92,9 +95,11 @@ while not stop.is_set():
             pass
     stop.wait(.02)
 result = {}
-for pid, now in last.items():
-    used = [a - b for a, b in zip(now[:3], first[pid])]
-    if used[0] > 2e6:
+spent = {pid: [a - b for a, b in zip(now[:3], first[pid])] for pid, now in last.items()}
+for pid, used in sorted(spent.items(), key=lambda item: -item[1][0]):
+    now = last[pid]
+    # Of several daemons, only the busiest one carried the data.
+    if used[0] > 2e7 and not (names[pid] == "xshd serve" and names[pid] in result):
         row = result.setdefault(names[pid], [0, 0, 0, 0])
         for i in range(3):
             row[i] += used[i]
@@ -154,22 +159,22 @@ class Bench:
         """Keystrokes alone, then with a bulk transfer from a second client beside them."""
         for row in ("keystroke", "keystroke in a transfer"):
             bulk = None
-            term = Terminal([*prefix, "-t", self.target(prefix), "stty raw -echo; echo go; exec cat"], self.environment)
+            term = Terminal([*prefix, "-t", self.target(prefix),
+                             # It ends by itself. A killed client would leave its session running.
+                             f"stty raw -echo; echo go; exec dd bs=1 count={KEYS} status=none"], self.environment)
             term.expect(rb"go", 20)
             if row != "keystroke":
                 bulk = subprocess.Popen([*prefix, self.target(prefix), f"timeout 4 head -c 64G /dev/zero"],
                                         env=self.environment, stdin=subprocess.DEVNULL,
                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 time.sleep(1)
-            for _ in range(60):
+            for _ in range(KEYS):
                 started = time.monotonic()
                 term.type("k")
                 term.expect(b"k")
                 self.rows[row, "ms", name].append((time.monotonic() - started) * 1e3)
                 time.sleep(.03)
-            term.type("\x04")
-            term.child.terminate()
-            term.child.wait()
+            assert term.finish(20) == 0
             if bulk:
                 bulk.wait()
 
@@ -275,8 +280,8 @@ def main():
     parser.add_argument("--json", type=Path, help="also save every sample here")
     args = parser.parse_args()
     args.ssh = args.ssh or args.host
-    if os.nice(0):
-        parser.error(f"this runs at nice {os.nice(0)}, which would measure the priority and not the program")
+    if os.nice(0) or os.sched_getscheduler(0) != os.SCHED_OTHER:
+        parser.error("this runs at another priority than a person's terminal, which would be measured too")
     bench = Bench(args)
     describe = "import os;print(os.uname().nodename, 'load', *os.getloadavg(), 'of', os.cpu_count(), 'cores')"
     ends = lambda: "; ".join((subprocess.run([sys.executable, "-c", describe], capture_output=True, text=True).stdout.strip(),

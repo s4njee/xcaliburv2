@@ -1,0 +1,104 @@
+--- a/src/endpoint/quic.rs
++++ b/src/endpoint/quic.rs
+@@ -259,6 +259,7 @@
+     ///
+     /// Disabling fairness can reduce fragmentation and protocol overhead for workloads that use
+     /// many small streams.
++    #[allow(deprecated)]
+     pub fn send_fairness(mut self, value: bool) -> Self {
+         self.0.send_fairness(value);
+         self
+--- a/src/endpoint.rs
++++ b/src/endpoint.rs
+@@ -132,6 +132,7 @@
+     secret_key: Option<SecretKey>,
+     alpn_protocols: Vec<Vec<u8>>,
+     transport_config: QuicTransportConfig,
++    max_udp_payload_size: Option<u16>,
+     keylog: bool,
+     address_lookup: Vec<Box<dyn DynAddressLookupBuilder>>,
+     address_lookup_user_data: Option<UserData>,
+@@ -202,6 +203,7 @@
+             secret_key: Default::default(),
+             alpn_protocols: Default::default(),
+             transport_config: QuicTransportConfig::default(),
++            max_udp_payload_size: None,
+             keylog: Default::default(),
+             address_lookup: Default::default(),
+             address_lookup_user_data: Default::default(),
+@@ -283,6 +285,7 @@
+             portmapper_config: self.portmapper_config,
+             net_report_config: self.net_report_config,
+             static_config,
++            max_udp_payload_size: self.max_udp_payload_size,
+             configured_addrs: self.configured_addrs,
+         };
+ 
+@@ -680,6 +683,18 @@
+         self
+     }
+ 
++    /// Sets the largest UDP payload this endpoint accepts from its peers.
++    ///
++    /// Peers never send larger packets than this, whatever upper bound their
++    /// [`MtuDiscoveryConfig`] sets. The default of 1472 bytes suits paths with an MTU of 1500.
++    /// Raise it on both ends for links with jumbo frames. The receive buffer grows with it.
++    ///
++    /// Values are clamped to the range that QUIC allows, 1200 to 65527.
++    pub fn max_udp_payload_size(mut self, size: u16) -> Self {
++        self.max_udp_payload_size = Some(size);
++        self
++    }
++
+     /// Optionally sets a custom DNS resolver to use for this endpoint.
+     ///
+     /// The DNS resolver is used to resolve relay hostnames, and endpoint addresses if
+--- a/src/socket.rs
++++ b/src/socket.rs
+@@ -194,6 +194,9 @@
+     /// Static configuration for the endpoint.
+     pub(crate) static_config: StaticConfig,
+ 
++    /// The largest UDP payload accepted from peers, or noq's default.
++    pub(crate) max_udp_payload_size: Option<u16>,
++
+     /// Explicitly configured external addresses to advertise.
+     pub(crate) configured_addrs: BTreeSet<SocketAddr>,
+ }
+@@ -888,6 +891,7 @@
+             portmapper_config,
+             net_report_config,
+             static_config,
++            max_udp_payload_size,
+             configured_addrs,
+         } = opts;
+ 
+@@ -1016,6 +1020,12 @@
+         // through to noq. We set the first byte of the packet to zero, which makes noq ignore
+         // the packet if grease_quic_bit is set to false.
+         endpoint_config.grease_quic_bit(false);
++        if let Some(size) = max_udp_payload_size {
++            // noq refuses less than 1200 bytes and more than fits into a datagram.
++            endpoint_config
++                .max_udp_payload_size(size.clamp(1200, 65_527))
++                .expect("clamped to the valid range");
++        }
+ 
+         let local_addrs_watch = transports.local_addrs_watch();
+         let transports_network_change = transports.create_network_change_sender();
+@@ -2196,6 +2206,7 @@
+             portmapper_config: Default::default(),
+             net_report_config: Default::default(),
+             static_config,
++            max_udp_payload_size: None,
+             configured_addrs: Default::default(),
+         }
+     }
+@@ -2612,6 +2623,7 @@
+             portmapper_config: Default::default(),
+             net_report_config: Default::default(),
+             static_config,
++            max_udp_payload_size: None,
+             configured_addrs: Default::default(),
+         };
+         let sock = EndpointInner::bind(opts).await?;
