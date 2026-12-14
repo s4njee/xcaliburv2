@@ -1,433 +1,429 @@
+<div align="center">
+
 # xsh
 
-`xsh HOST` logs in to a paired machine, as `ssh HOST` does, with sessions that
-survive a lost network. `xshd` serves those logins, file transfers, host
-telemetry and configured stdio commands for paired machines. The `xsh` connector uses Iroh QUIC and requires X25519MLKEM768. The receiver
-checks the client's full pinned key before it accepts a service request.
+**A modern replacement for `ssh`.**<br>
+Post-quantum encryption, sessions that survive a lost network, and no open login prompt.
 
-Build the three binaries together:
+[![Version](https://img.shields.io/badge/version-0.1.0-DC143C?style=flat-square)](Cargo.toml)
+[![Status](https://img.shields.io/badge/status-experimental%2C%20not%20audited-e67e22?style=flat-square)](#this-is-an-experiment)
+[![Rust](https://img.shields.io/badge/Rust-1.100%20%C2%B7%202024%20edition-b7410e?style=flat-square&logo=rust&logoColor=white)](../rust-toolchain.toml)
+[![Platform](https://img.shields.io/badge/platform-Linux-555?style=flat-square&logo=linux&logoColor=white)](#limits)
+[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue?style=flat-square)](#license)
+<br>
+[![Key exchange](https://img.shields.io/badge/key%20exchange-X25519MLKEM768-6f42c1?style=flat-square)](#security)
+[![Transport](https://img.shields.io/badge/transport-QUIC%20%C2%B7%20TLS%201.3-0a7bbb?style=flat-square)](#how-it-works)
+[![Identity](https://img.shields.io/badge/identity-Ed25519-0a7bbb?style=flat-square)](#security)
+[![systemd](https://img.shields.io/badge/systemd-socket%20activation-30D475?style=flat-square&logo=systemd&logoColor=white)](#install)
+
+[Why upgrade](#why-upgrade-from-ssh) ·
+[An experiment](#this-is-an-experiment) ·
+[Install](#install) ·
+[Pair two machines](#pair-two-machines) ·
+[Guide](#guide) ·
+[Configuration](#configuration) ·
+[How it works](#how-it-works) ·
+[Security](#security) ·
+[Limits](#limits)
+
+</div>
+
+---
+
+## Why upgrade from ssh?
+
+`ssh` dates from 1995. It replaced `telnet` and `rsh`, and it has protected remote logins ever since. But it was
+designed for a computer that stays on one network, and for attackers who cannot store your traffic and
+break it later. Both have changed.
+
+**Traffic recorded today can be read later.** Someone can save an encrypted connection now and decrypt it
+once a large enough quantum computer exists. Recent OpenSSH versions protect against this when both ends are
+new enough, and fall back to older methods when one is not. xsh has no fallback: every connection uses
+post-quantum key exchange or does not open.
+
+**Your laptop moves, and ssh does not.** Change Wi-Fi or close the lid, and an ssh connection dies, often with
+the program it was running. An xsh session keeps running. The connection moves to the new network, or
+reconnects and shows the output you missed. You do not need `tmux` or `mosh` for that.
+
+**An ssh server talks to everyone.** Anyone who finds the port reaches the login step, so servers collect
+password guesses all day. xsh has no passwords. It refuses an unpaired key during the handshake, before any
+service sees a byte.
+
+**Trust should not be a yes/no prompt.** On a first connection, ssh shows a fingerprint and most people type
+"yes". With xsh, pairing puts each machine's full key on the other one, so there is nothing to guess.
+
+**Access should be granted, not assumed.** By default, an ssh key opens a shell, copies files and forwards ports.
+xsh asks separately about logins and forwards, and a peer paired as a `guest` gets nothing until you say so.
+
+**Not every machine has a public address.** ssh needs an open port, a jump host or a VPN. xsh finds your
+machines on the local network, goes through NAT, and uses a relay when nothing else works. The relay cannot
+read the traffic.
+
+**One connection is not enough for a fast network.** `scp` sends everything through one encrypted stream.
+xsh copies over several. Between two busy machines on a 10 Gb/s link, a 2 GiB copy ran at 517 MiB/s,
+against 282 MiB/s with `scp` ([measurements](backlog-tuning.md)).
+
+Your habits still work. xsh takes ssh's command line for logins, commands and forwards, and `git`, `rsync`,
+`scp` and `sftp` run through it.
+
+## This is an experiment
+
+**OpenSSH is battle tested, and xsh is not.** OpenSSH has been public since 1999. It runs on most of the world's
+servers, researchers and attackers have studied it for all that time, and its developers have fixed what they
+found. No new program can match that record, however modern its design. xsh has had no outside audit, and it has
+few users.
+
+**"Don't roll your own crypto" is good advice, and xsh tries to follow it.** It does not invent ciphers, key
+exchange or a secure transport:
+
+| Part | Where it comes from |
+|---|---|
+| Ciphers, signatures, X25519 and ML-KEM-768 | [AWS-LC](https://github.com/aws/aws-lc-rs) |
+| TLS 1.3 | [rustls](https://github.com/rustls/rustls) |
+| QUIC, NAT traversal and relays | [iroh](https://github.com/n0-computer/iroh) |
+
+But good parts can be put together badly, and the assembly is this project's own: pairing, checking pinned
+keys, tying the extra TCP connections to their transfer, deciding what a peer may do, and replaying a
+session after a reconnect. Security bugs tend to hide in code like that, and only its authors have reviewed it.
+
+So treat xsh as an experiment:
+
+- Use it between machines you own, where a mistake would not be a disaster.
+- Keep `sshd` running, and know that you can get in without xsh.
+- On a private network, set `lan_only = true` and keep port 47820 closed to the internet.
+- For anything that must be secure today, use OpenSSH. Version 10 or later already uses post-quantum key
+  exchange by default.
+
+## What it looks like
+
+```console
+$ xsh server                                  # a login shell
+$ xsh server 'df -h | head -3'                # a command
+$ xsh server --session build                  # a named session; lose the network, keep the build
+$ xsh laptop -N -L 8080:localhost:80          # a port forward
+$ xs-rs -av src/ xsh:server/backups/src/      # a copy, with parallel data connections
+$ rsync -a -e xsh src/ server:dst/            # programs that expect ssh
+```
+
+xsh is part of the [xcalibur](../README.md) suite.
+
+## Install
+
+You need Linux, Rust 1.100 (the repository pins it) and a C compiler. `xs-rs` does the file copies.
 
 ```sh
-cargo build --locked -p xsh -p xs-rs --bins
+git clone https://github.com/s4njee/xcaliburv2
+cd xcaliburv2
+cargo install --locked --path xsh
+cargo install --locked --path xs/rs/xs-rs
 ```
 
-Install `xsh`, `xshd`, and `xs-rs` on the hosts that need them. Keep
-`xsh` beside `xs-rs` or on PATH. Set `XS_XSH_BIN` to select a different
-connector executable.
+Until xsh is merged into `main`, add `--branch xsh` to the clone.
 
-## Pair and transfer
-
-On each Linux receiver, run `xsh install` to enable `xsh.socket` and start
-`xsh.service`. The user manager listens on both UDP and TCP and starts the
-daemon on demand. The daemon signals readiness after both listeners are
-available and sends a watchdog heartbeat every 10 seconds while running.
-The installer asks before enabling user lingering and before opening the
-port in firewalld's default zone or in UFW. UFW may require `sudo`.
-Without a terminal, installation leaves lingering and new firewall rules
-alone. `xsh install --dry-run` prints the two unit files.
-
-The systemd service starts in the user's home directory. Run `xshd serve`
-to serve in the foreground, where relative paths resolve from its working
-directory.
-
-Run `xsh reload` to validate `xsh.toml` and `hosts.toml` and apply the daemon's
-peer policy, service commands for new streams and idle timeout. It reports
-configuration errors and indicates when listener or discovery changes require
-a restart. `SIGHUP` performs the same reload and writes its result to the
-daemon log. The daemon also watches
-`xsh.toml` for peer edits so removals take effect even when the host catalog
-needs repair. Outgoing commands read the host catalog when they run.
-
-`xsh status` shows the daemon's fingerprint, port, uptime, version, active
-connections, services, and cumulative traffic. `--json` emits a snapshot
-for scripts. `--watch` refreshes once a second and can be combined with
-`--json` for one snapshot per line. Stream counts cover authorized service
-requests. Traffic counts bytes crossing the service streams, including data
-lanes, once per handoff to or from the service.
-
-`xsh peers` lists every pin with its role, last-seen time, path, and last
-advertised version. An authenticated connection in the local daemon gives
-a current reachability result. Otherwise reachability is unknown until
-`xsh peers --probe` checks the pins in parallel. Older daemons can answer
-the reachability check without reporting a version. Use `--json` for a
-machine-readable list. `reachable` is `null` when the current state is
-unknown. `last_seen_unix_secs` records the most recent authenticated
-observation. A failed probe includes an `error` and preserves prior history.
-
-`xsh stats PEER` streams one JSON sample per second from a Linux daemon.
-Each sample contains `host` measurements and a `gpus` list. The stream
-uses the suite's shared host sampler for CPU load and clocks, temperatures,
-memory, network and disk rates, and GPU telemetry available from the driver.
-Owners can subscribe directly. Guests need `grants = ["stats"]` in their
-peer entry. Use `--count N` to collect a finite series.
-
-For hosts in the suite's `hosts.toml`, `xsh pair --ssh @all` pins each
-selected host on every other host using the SSH host keys already trusted
-on the machine doing the pairing. It reports each pair's result. You can
-also pair two hosts by running `xshd identity --json` on each and
-exchanging the full keys over a trusted channel. Pin each key on the
-opposite host:
+That gives you `xsh`, the client, and `xshd`, the daemon. On each machine you want to reach, start the
+daemon as a systemd user service:
 
 ```sh
-xshd peers add apollo FULL_KEY --address 192.168.1.22:47820
-xshd peers list
-xshd peers list --json
+xsh install --dry-run     # print the units
+xsh install
+xsh status
 ```
 
-An explicit address is optional when discovery can find the peer.
-The list shows short fingerprints. `--json` includes each peer's full pinned public key.
-`xshd peers remove NAME` revokes a pin and closes that peer's active
-connections when the daemon reloads the configuration. Guest peers require an
-authorized service. The raw `xs` service is available to owner peers.
+The installer asks before it opens the port in firewalld or UFW, and before it lets the service run while
+you are logged out. `xsh uninstall` reverses both and keeps your identity. To run the daemon in the
+foreground, use `xshd serve`.
+
+A machine that only connects to others does not need the daemon.
+
+## Pair two machines
+
+Each machine has one key. Pairing puts each key on the other machine.
+
+**If you already use ssh between them**, list the machines in
+[`hosts.toml`](../docs/hosts.example.toml) and let xsh use that trust once:
 
 ```sh
-xs-rs -av src/ xsh:apollo/backups/src/
-xs-rs -av xsh:apollo/backups/src/ restored/
-xs-rs -av --lanes 4 src/ xsh:apollo/backups/src/
-xs-rs --list-only xsh:apollo/backups/src/
-xs-rs -a src/ xsh:apollo:/absolute/destination/
+xsh pair --ssh all
 ```
 
-The machine doing the transfer can dial without a local daemon. A plain
-`apollo:backups/src/` uses xsh if the `apollo` pin answers within 300 ms.
-Otherwise it uses SSH. Set a per-host policy in
-`$XDG_CONFIG_HOME/xcalibur/hosts.toml` (or `$XCAL_HOSTS`).
+**By hand**, run this on both machines, and carry the keys over a channel you trust:
 
-```toml
-[[host]]
-name = "apollo"
-ssh = "apollo"
-transport = "auto"
-address = "192.168.1.22"
-port = 47820
+```sh
+xshd identity --json
 ```
 
-`auto` is the default. `xsh` requires the paired daemon and `ssh` always
-uses the remote shell. `-e`, `XSYNC_RSH`, `RSYNC_RSH`, and `--rsync-path`
-keep plain addresses on the remote-shell path. The transport appears in
-verbose output and JSON progress. You can always address the daemon
-explicitly with `xsh:apollo/PATH`.
+Then pin each key on the other machine:
 
-The optional `address` is an IP address or DNS name for the paired daemon.
-`port` defaults to 47820. Set it to the external port when forwarding UDP
-and TCP to a daemon on a different port. xsh first dials this address using
-the pinned key. If the peer is unreachable there, xsh tries the saved
-addresses and the configured discovery methods. Automatic selection for
-plain `host:path` still has a total budget of 300 ms before it uses SSH.
+```sh
+xshd peers add server FULL_KEY --address 192.0.2.10:47820
+```
 
-Transfers start with one TCP data lane. xsh tries another after measuring
-throughput at the receiver and continues growing the active set while each
-trial improves throughput by more than 10%. The maximum follows the
-sender's `-j` value, with a default of 8 and a cap of 16. A rejected trial
-finishes any data already queued on its socket.
+`--address` is optional when the machines can discover each other.
 
-`--lanes N` fixes the count. `--lanes 0` carries the data on the QUIC
-control stream alone. TCP lanes authenticate the same keys with hybrid
-TLS 1.3 and are bound to their own transfer. If the first TCP lane is
-unavailable, the requested lanes use separate encrypted QUIC streams.
-A daemon that predates adaptive lanes uses one data lane with a current
-client. Verbose output reports changes to the active lane count. In JSON,
-`requested_lanes` is the cap when `adaptive` is true, and `lanes` is
-the active count at the time of the event.
-`--bwlimit` caps the combined rate across the control stream and all lanes.
-
-With current clients and daemons, QUIC can follow a change in network
-address while the transfer is running. On a detected TCP failure or path
-change, xsh opens a fresh authenticated socket and resends unconfirmed
-records. The receiver acknowledges each complete record that it hands
-to xs-engine. Each sending lane retains up to 8 MiB of data for replay. This
-recovery uses the original QUIC connection and the running receiver.
-
-## Log in and run commands
-
-A peer needs the `login` grant on the machine it logs in to. No role implies
-it. `xsh pair` asks whether the newly paired hosts may log in to each other,
-and the default is no. Allow or stop it later on the target machine:
+Pairing does not allow logins. `xsh pair` asks about them, and the default is no. To allow them later, on
+the machine to be logged in to:
 
 ```sh
 xshd peers grant laptop login
-xshd peers revoke laptop login
+xshd peers grant laptop forward
 ```
 
-A revoked grant ends that peer's sessions at once. Sessions run as the
-daemon's user.
+Check the result:
 
 ```sh
-xsh apollo                     # a login shell
-xsh apollo 'df -h | head -3'   # a command, through the login shell
-xsh apollo --argv -- prog arg  # a program, without a shell
-xsh cp -v src/ apollo:dst/     # a copy, with xs-rs -a
+xsh ping server
+xsh trace server      # which paths work: direct, hole punched, relayed, TCP
+xsh peers --probe
 ```
 
-Without a terminal, stdin, stdout and stderr stay separate. `xsh` exits with
-the command's status, with 128 plus the number of the signal that killed it,
-or with 255 when `xsh` itself failed. `xsh -- HOST` reaches a host that has the
-name of an `xsh` command, such as `status`.
+| Role or grant | What the peer may do |
+|---|---|
+| `owner` (the default) | Read and write any of this account's files, and use its configured services. [Full trust](#security) |
+| `--role guest` | Nothing but connection checks, until you grant more |
+| `login` | Open shells and run commands as the daemon's user |
+| `forward` | Forward ports |
+| `stats` | Read the machine's statistics |
 
-A host is a paired peer, a name from `hosts.toml`, or a `Host` alias from
-`~/.ssh/config` whose address is that of a paired peer. If the target does not
-know your terminal, `xsh` installs its description in the target's
-`~/.terminfo`.
+`xshd peers revoke NAME GRANT` ends that peer's sessions at once, and `xshd peers remove NAME` closes all its
+connections.
+
+## Guide
+
+### Log in and run commands
+
+```sh
+xsh server                          # a login shell
+xsh server 'df -h | head -3'        # through the login shell
+xsh server --argv -- prog arg       # a program, without a shell
+xsh -- status                       # a host that has the name of an xsh command
+```
+
+A host is a paired peer, a name from `hosts.toml`, or a `Host` from `~/.ssh/config` whose address is a paired
+peer's. Without a terminal, stdin, stdout and stderr stay separate.
+
+| Exit status | Meaning |
+|---|---|
+| The command's own | It ran and ended |
+| 128 + N | Signal N ended it |
+| 255 | `xsh` itself failed |
 
 ### Sessions
 
-When the connection is lost, the program keeps running and `xsh` reconnects.
-It replays what was missed, up to `buffer`, and says so when more was lost.
-Each session has its own process, outside the daemon, so restarting or
-upgrading `xshd` does not end it.
+When the connection is lost, the program keeps running. `xsh` reconnects and shows what you missed. Each
+session has its own process outside the daemon, so restarting or upgrading `xshd` does not end it.
 
 ```sh
-xsh apollo --session build     # create a named session, or attach to it
-xsh apollo --attach [NAME]     # attach again, from any paired machine
-xsh apollo --attach build --view
-xsh apollo --sessions
+xsh server --session build          # create a named session, or attach to it
+xsh server --attach build           # attach, from any machine that may log in
+xsh server --attach build --view    # watch without typing
+xsh server --sessions
 ```
 
-After a newline, `~d` detaches, `~.` closes the session, `~^Z` suspends `xsh`
-and `~?` lists the escapes. `-e none` turns them off. Closing the terminal
-window ends a plain login and leaves a named session running. A session
-without a client ends after `keep`; a command without a terminal ends after
-10 minutes.
+After a newline, `~d` detaches, `~.` closes the session, `~^Z` suspends `xsh` and `~?` lists the escapes.
+Closing the terminal window ends a plain login and leaves a named session running.
 
-```toml
-[shell]
-keep = "24h"
-buffer = "1MiB"
+### Copy files
+
+```sh
+xsh cp -v src/ server:dst/
+xs-rs -av src/ xsh:server/backups/src/
+xs-rs -av xsh:server/backups/src/ restored/
 ```
+
+`xs-rs` copies only what changed, as rsync does. It starts with one data connection and adds others while
+each one helps. `--lanes N` fixes the number.
+
+A plain `server:path` also uses xsh when the paired daemon answers within 300 ms, and ssh otherwise. Set
+`transport = "xsh"` or `"ssh"` for a host in `hosts.toml` to decide it yourself.
 
 ### Forward ports
 
-`-L`, `-R`, `-D` (SOCKS5) and `-W` take ssh's arguments and need the `forward`
-grant. `-R` listens on loopback only.
+`-L`, `-R`, `-D` (SOCKS5) and `-W` take ssh's arguments. `-R` listens on loopback only.
 
 ```sh
-xsh -N -L 8080:localhost:80 apollo
+xsh -N -L 8080:localhost:80 server
+xsh -N -D 1080 server
 ```
 
-### In place of ssh
+### Use it in place of ssh
 
 ```sh
-rsync -a -e xsh src/ apollo:dst/
-GIT_SSH_COMMAND=xsh git clone apollo:repo.git
-scp -S xsh file apollo:
-sftp -S xsh apollo
+rsync -a -e xsh src/ server:dst/
+GIT_SSH_COMMAND=xsh git clone server:repo.git
+scp -S xsh file server:
+sftp -S xsh server
 ```
 
-`-p`, `-i`, `-F` and most `-o` settings have no effect, and `-v` says so. `-A`
-and `-J` are not implemented and print a warning. `-X` is refused.
+Options that make no sense here, such as `-p` and `-i`, are accepted and ignored. `-v` lists them.
 
 ### See who used a machine
 
-`xsh log` reads `~/.local/state/xcalibur/xsh/audit.jsonl`, which only its owner
-can read. It holds logins, commands with their arguments, transfers and
-refusals, but no contents. Filter with `--peer laptop` and `--since 1d`, or use
-`--json`. The journal gets the same records without the commands:
-`journalctl --user -t xshd`.
-
-## Check the connection
-
 ```sh
-xsh ping apollo
-xsh trace apollo
-xsh trace --lan-only apollo
+xsh log --peer laptop --since 1d
 ```
 
-`ping` shows the peer fingerprint, selected path, connection setup time,
-and round-trip time for a one-byte echo. `trace` probes direct QUIC using
-configured addresses and mDNS, direct QUIC after a relay introduction,
-relay-only QUIC, and one authenticated TCP lane. It prints the reason for
-each unavailable path and succeeds if any QUIC probe worked. A paired
-guest can run QUIC probes. The TCP probe requires the owner role. Both
-commands require a daemon that supports the diagnostic service.
+The log records logins, commands with their arguments, copies and refusals, and never contents. It is kept in
+`~/.local/state/xcalibur/xsh/audit.jsonl`, which only its owner can read.
 
-## Stdio services
+### Offer a program as a service
 
-Register a fixed command in the receiving account's `xsh.toml` and run
-`xsh reload`. For remote checksums, install `xsum` on the receiving host and
-register its read-only peer.
-
-```toml
-[services.xsum]
-exec = ["xsum", "__peer"]
-```
-
-The daemon starts one process per accepted stream. Only owner peers can open
-configured services. Each process receives the daemon's `HOME` and `PATH`,
-plus `XSH_PEER` with the configured peer name and `XSH_PEER_ROLE`. The command
-runs in the daemon's working directory. Use an absolute executable path if
-the daemon cannot find it on `PATH`. The daemon forwards its stdin and stdout
-over the connection and writes its stderr to the daemon log. The `exec` array
-supplies the command and its fixed arguments.
-
-With both hosts paired, `xsum diff src/ apollo:src/` uses the service.
-
-Add `args` to declare which argument lists a client can append to `exec`.
-Each entry is one complete list in order. Include `[]` to allow a request
-with no extra arguments. Omitting `args` also allows an empty list.
+A paired owner can run a fixed command on this machine without the `login` grant. Add it to `xsh.toml` and
+run `xsh reload`:
 
 ```toml
 [services.report]
 exec = ["/usr/local/bin/report"]
-args = [[], ["--format", "json"]]
+args = [[], ["--format", "json"]]     # the argument lists a client may send
 ```
 
-The daemon compares arguments byte for byte and passes them directly to the
-program. A non-UTF-8 argument can be declared as an array of bytes in place
-of a string. NUL bytes are rejected when loading the configuration.
+`xsum` comparisons with another machine work this way.
 
-## xq remote queues
+### xq remote queues
 
-Start the target account's `xq` daemon or enable its systemd user socket. Add
-the local queue socket to the worker's `xsh.toml`, then run `xsh reload`.
+To let a paired machine queue [`xq`](../xq/README.md) jobs here, name the local queue's socket in `xsh.toml` and
+run `xsh reload`. The peer needs the `owner` role and the `login` grant, because a job can run any command.
 
 ```toml
 [xq]
 socket = "/run/user/1000/xcalibur/xq.sock"
 ```
 
-Use the actual absolute socket path for the account. xsh requires the paired
-owner role and the explicit `login` grant to open the queue. Removing that
-grant closes active queue streams. The local xq daemon owns its ledger, logs
-and jobs. [xq commands](../xq/README.md#remote-queues-over-xsh)
+### Commands
+
+| Command | What it does |
+|---|---|
+| `xsh [USER@]HOST [COMMAND]` | Log in, or run a command |
+| `xsh cp SRC... DST` | Copy files with `xs-rs` |
+| `xsh install`, `uninstall`, `reload` | Manage the local daemon |
+| `xsh status`, `peers`, `fleet`, `log` | Show the daemon, the peers, their health and their use |
+| `xsh ping`, `trace` | Test a connection |
+| `xsh stats PEER` | Stream a Linux machine's CPU, memory, disk, network and GPU figures as JSON |
+| `xsh pair --ssh HOSTS` | Pair machines that already trust each other over ssh |
+| `xsh relay` | Run your own relay |
+| `xshd serve` | Run the daemon in the foreground |
+| `xshd identity`, `xshd peers` | Show this machine's key, edit the trusted ones |
+
+`--json` gives `status`, `peers` and `log` a form for scripts.
 
 ## Configuration
 
-The default configuration is `$XDG_CONFIG_HOME/xcalibur/xsh.toml`, or
-`~/.config/xcalibur/xsh.toml`. `XCAL_XSH_CONFIG` selects another file. By
-default the daemon binds UDP and TCP 47820 and uses mDNS and Iroh discovery. The
-daemon's account owns the configuration file and controls write access. For
-a private LAN and explicit addresses:
+`~/.config/xcalibur/xsh.toml`, or the file named by `XCAL_XSH_CONFIG`. Run `xsh reload` after a change.
 
 ```toml
 [net]
 bind = "0.0.0.0"
-port = 47820
-lan_only = true
-mdns = false
+port = 47820               # both UDP and TCP
+lan_only = false           # true: no relays and no public discovery
+mdns = true                # find peers on the local network
 idle_timeout_secs = 600
+
+[shell]
+keep = "24h"               # how long a session waits for a client
+buffer = "1MiB"            # output kept for a client that returns
 ```
 
-When the daemon has no requests on a connection, it closes that connection
-after `idle_timeout_secs`. Restart the daemon after changing the value. A
-peer that disappears during a transfer causes xs-rs to return exit code 30.
-With `mdns = true`, daemons advertise the `_xsh._udp` service and their short
-fingerprint on the LAN. Transfers still verify the peer's full pinned key.
-Set `lan_only = true` to disable relays and public peer discovery. The
-`xsh --lan-only` flag applies the same policy to peer connections made by
-one invocation.
+A change to the address or port needs a restart: `xsh install` again, or `xshd serve` again.
 
-Run `xsh install` again after changing the address or port of an installed
-service. For a foreground daemon, restart `xshd serve`. The 0600 identity
-seed is stored in `identity/secret.key` beside the configuration. On first
-use, `xshd` can adopt an existing xs-helper or xsend seed. `xsh uninstall`
-removes the installed units and reverses installer-owned firewall and
-lingering changes. It retains the identity and trust store.
-
-## Run your own relay
-
-Supply the PEM certificate chain and private key. The relay serves HTTPS
-on the chosen TCP port and QUIC address discovery on UDP 7842. Both use
-TLS 1.3 with X25519MLKEM768.
+To use your own relay, start one and name it on both machines. A custom list replaces the public relays and
+the public discovery service.
 
 ```sh
 xsh relay --listen 0.0.0.0:8443 --cert fullchain.pem --key privkey.pem
 ```
 
-Set the same relay on both paired machines. A custom list replaces the
-default Iroh relays and public discovery service. If the certificate uses
-a private CA, set `relay_ca` to its PEM file. Relative CA paths resolve
-beside `xsh.toml`.
-
 ```toml
 [net]
 relays = ["https://relay.example:8443"]
-relay_ca = "relay-ca.pem"
+relay_ca = "relay-ca.pem"  # only for a private certificate authority
 ```
 
-Transfer reports show `relayed` while the control connection uses a relay
-and `punched` if it establishes a direct path after starting over the relay.
+## How it works
 
-## Run the isolated smoke test
+```mermaid
+flowchart LR
+  subgraph A["Your machine"]
+    X["xsh"]
+    R["xs-rs"]
+  end
+  subgraph B["Server"]
+    D["xshd"]
+    H["one process per session"]
+    P["shell or command"]
+    S["xs engine"]
+  end
+  X -- "QUIC: shells, commands, forwards" --> D
+  R -- "QUIC: listings and control" --> D
+  R -- "TLS 1.3 over TCP: file data" --> D
+  D --> H --> P
+  D --> S
+```
+
+- **The connection** is QUIC, from [iroh](https://github.com/n0-computer/iroh). iroh also finds peers, crosses
+  NAT and falls back to a relay.
+- **The daemon** accepts a paired key, checks the requested service against that peer's role and grants, and
+  only then reads the request.
+- **Sessions** number their bytes in both directions. A reconnect neither loses nor repeats any, up to
+  `buffer`.
+- **File data** goes over TCP where TCP connects, because the kernel moves bulk data with less work than QUIC
+  needs. Each TCP connection proves that it belongs to its transfer. Without TCP, the data uses QUIC.
+
+[ADR 0001](adr/0001-transport.md) records the design. [backlog-daemon.md](backlog-daemon.md) lists what is done
+and planned.
+
+## Security
+
+| | |
+|---|---|
+| Key exchange | X25519MLKEM768 only: X25519 and ML-KEM-768 together, on QUIC, on TCP and on the relay |
+| Identity | One Ed25519 key for each machine's account, kept in a file that only you can read |
+| Trust | The full public key, pinned when you pair. Discovery and relays supply addresses, never trust |
+| Encryption | TLS 1.3. File data uses AES-256-GCM when both processors accelerate it, and ChaCha20-Poly1305 otherwise |
+| Cryptography library | [AWS-LC](https://github.com/aws/aws-lc-rs), through [rustls](https://github.com/rustls/rustls) |
+
+**What post-quantum means here.** Traffic recorded today stays secret even if someone later builds a quantum
+computer, as long as either X25519 or ML-KEM-768 holds. Signatures are still Ed25519. Someone who already had
+such a computer during a connection could impersonate a machine. Post-quantum signatures are planned.
+
+**An owner is fully trusted.** An `owner` may read and write every file that the daemon's account can, including
+ssh keys and your shell's start-up files. That is as good as a login, with or without the `login` grant. Pair a
+machine you do not fully trust with `--role guest`.
+
+**What others can see.** With the default settings, iroh's public discovery and relays learn your machines'
+public keys and addresses, and a relay sees how much is sent and when. `lan_only = true`, or your own relay,
+avoids that. Unlike ssh, xsh does not hide the timing of your keystrokes.
+
+To report a vulnerability, open an [issue](https://github.com/s4njee/xcaliburv2/issues) that asks for a private
+contact, without the details.
+
+## Limits
+
+- **It is [an experiment](#this-is-an-experiment).** Nobody outside the project has audited it.
+- **Linux only.** Nothing has been run on macOS.
+- **One account per daemon.** Sessions run as the user who runs `xshd`. There is no system-wide daemon and no
+  root login.
+- **Pipes and port forwards are slower than ssh's** on a fast link. File copies are faster. See the
+  [measurements](backlog-tuning.md).
+- **No agent forwarding and no X11.** `-A` and `-J` print a warning, and `-X` is refused.
+- **Both ends need xsh.** It does not talk to `sshd`.
+
+## Develop
+
+```sh
+cargo build --locked -p xsh -p xs-rs --bins
+cargo test --locked -p xsh -p x-link
+```
+
+The end-to-end tests run daemons in network namespaces, without root and without touching your configuration:
 
 ```sh
 unshare -Urn sh -c 'ip link set lo up && python3 xsh/tests/phase1.py target/debug'
-python3 xsh/tests/install.py target/debug/xsh
-```
-
-Pass `--integration-test PATH` with a built `xs-rs` integration test binary
-to run its cases with xsh enabled. The flag can be repeated. Pass
-`--difftest /usr/bin/rsync` to compare the remote cases with rsync.
-Pass `--inherited-sockets` on Linux to test transfer using the systemd
-descriptor handoff.
-
-## Test two peers on a private network
-
-```sh
-cargo build --locked -p xsh -p xs-rs -p xsum --bins
-unshare -Urn -- python3 xsh/tests/lan.py target/debug
-unshare -Urn -- python3 xsh/tests/netem.py target/debug
-unshare -Urn -- python3 xsh/tests/adaptive.py target/debug
-unshare -Urn -- python3 xsh/tests/migration.py target/debug --lanes 3
-unshare -Urn -- python3 xsh/tests/migration.py target/debug --adaptive --pull
-unshare -Urnm -- python3 xsh/tests/failures.py target/debug
-unshare -Urn -- python3 xsh/tests/relay.py target/debug
 unshare -Urn sh -c 'ip link set lo up && python3 xsh/tests/shell.py target/debug'
-unshare -Urn -- python3 xsh/tests/shell_migration.py target/debug
+unshare -Urn -- python3 xsh/tests/migration.py target/debug --lanes 3
+unshare -Urnm -- python3 xsh/tests/failures.py target/debug
 ```
 
-The shell test drives `xsh` in a real terminal. Select checks with `--only NAME`,
-set the length of the dead link with `--outage SECONDS`, and add the C++ `xs`
-with `--cpp-xs PATH`.
+[`tests/`](tests) has the others: relays, retries, poor links and memory under load.
 
-The LAN test runs two daemons in separate network namespaces and verifies
-push and pull with `xsum diff`. CI runs the peers under separate Linux UIDs.
-The small corpus run also checks `ping`, `trace`, and port forwarding
-from `hosts.toml` with discovery disabled.
-Pass `--full --scratch /path/on/disk` to use 100,000 small files and a 20 GiB
-sparse file. The `netem` test prints verified transfer times and rates as
-JSON and checks that dropping TCP selects QUIC data lanes.
-The adaptive lane test checks growth in each direction, the worker cap,
-rollback on a shared bottleneck, and the fallback when TCP is blocked.
-The migration test replaces the client's live address and compares the
-copy. Pass `--reset` on Linux to destroy a single TCP socket while leaving
-the client's address and the QUIC connection intact. Add `--full` and
-`--scratch /path/on/disk` to reset at a random point in a 2 GiB transfer.
-The failure test revokes a peer mid-write on each data transport and checks
-that the client stops within one second without publishing the file. It
-also checks dead-peer detection, the combined bandwidth limit across lanes,
-and cleanup when a full disk returns exit code 11.
-The relay test uses two masquerading routers and checks transfer bytes and
-reported paths before and after inter-router UDP is blocked. The small
-corpus run checks that `trace` can distinguish hole punching from a
-relay-only path.
-Use its `--full --scratch /path/on/disk` mode to verify the full corpus
-with the relay as the only path.
+## License
 
-The randomized retry test interrupts a 2 GiB copy 20 times per fault.
-It kills each daemon in turn, resets a TCP lane, drops QUIC control traffic,
-and changes the client's address. It watches the receiver with inotify and
-compares the directory tree after repeating the same `--delete` mirror.
-Use an on-disk scratch directory with room for the shared 2 GiB source and
-one 2 GiB destination per concurrent run.
-
-```sh
-unshare -Urn -- python3 xsh/tests/retries.py target/debug --scratch /path/on/disk --seed 221
-```
-
-Use `--skip-runs N` with the same seed and file size to resume after completing `N`
-repetitions of each fault.
-
-For the 100 GiB four-lane memory check, use a scratch filesystem with
-space for the dense destination. The fixture samples sender and receiver
-RSS, then compares the complete copies.
-
-```sh
-unshare -Urn -- python3 xsh/tests/backpressure.py target/debug \
-  --scratch /path/on/disk --gib 100
-systemd-run --user --scope -p 'IOWriteBandwidthMax=/path/on/disk 10M' \
-  unshare -Urn -- python3 xsh/tests/backpressure.py target/debug \
-  --scratch /path/on/disk --gib 2 --slow-disk
-```
-
-See the [backlog](backlog-daemon.md) for the status of TCP lanes, service
-migration, roaming, and the interactive shell.
+[MIT](../LICENSE-MIT) or [Apache-2.0](../LICENSE-APACHE), as you prefer.
