@@ -19,6 +19,7 @@ use crate::api::Message;
 
 /// Where a run's messages go.
 pub(crate) type Sink = Arc<dyn Fn(Message) + Send + Sync>;
+pub(crate) type ConnectionSink = Arc<dyn Fn(&crate::TransportInfo) + Send + Sync>;
 
 pub(crate) struct Context {
     /// The worst per-file error code so far (`errors`).
@@ -32,6 +33,8 @@ pub(crate) struct Context {
     pub verbose: AtomicI64,
     /// The receiver's `--sparse` (`sparse`).
     pub sparse: AtomicBool,
+    /// The sender's `--open-noatime` setting.
+    pub open_noatime: AtomicBool,
     /// `XS_DATA_STREAMS` pipes (`DataStreams` in lib.rs).
     pub data_streams: Mutex<Option<crate::DataStreams>>,
     /// ssh's log: what it negotiated (`transport`).
@@ -42,6 +45,9 @@ pub(crate) struct Context {
     pub progress: crate::progress::State,
     /// Messages: `None` for the process's stdout and stderr.
     pub sink: Option<Sink>,
+    /// A server running over a single authenticated stream sends diagnostics as xs frames.
+    pub peer_diagnostics: Option<Mutex<Option<Sink>>>,
+    pub connection_sink: Option<ConnectionSink>,
     /// A library run: its remote shells get a process group of their own, so that a terminal's
     /// Ctrl-C reaches the caller, which decides, and not the transfer's ssh.
     pub library: bool,
@@ -61,11 +67,14 @@ impl Context {
             log: Mutex::new(None),
             verbose: AtomicI64::new(0),
             sparse: AtomicBool::new(false),
+            open_noatime: AtomicBool::new(false),
             data_streams: Mutex::new(None),
             ssh: crate::transport::State::new(),
             stats: crate::progress::Stats::new(),
             progress: crate::progress::State::new(),
             sink,
+            peer_diagnostics: None,
+            connection_sink: None,
             library,
             children: Mutex::new(Vec::new()),
             cancelled: AtomicBool::new(false),
@@ -75,6 +84,10 @@ impl Context {
 
     /// Sends this run's message: to its sink, or to the process's stdout or stderr.
     pub(crate) fn say(&self, message: Message) -> bool {
+        if let Some(sink) = self.peer_diagnostics.as_ref().and_then(|slot| slot.lock().unwrap().clone()) {
+            sink(message);
+            return true;
+        }
         match &self.sink {
             Some(sink) => {
                 sink(message);
@@ -90,6 +103,10 @@ impl Context {
         if self.cancelled.load(Ordering::SeqCst) {
             kill(pid);
         }
+    }
+
+    pub(crate) fn reaped(&self, pid: u32) {
+        self.children.lock().unwrap().retain(|&child| child != pid);
     }
 
     /// Stops the run: its remote shell and local peer get SIGTERM, so that its reads and writes

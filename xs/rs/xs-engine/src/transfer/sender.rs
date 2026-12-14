@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
 
+use xs_wire::algorithms::ChecksumSuite;
 use xs_wire::io_control::IoControl;
 use xs_wire::resume::ResumePrefix;
 use xs_wire::{Decoder, Encoder, OutputEvent, ProgressAck, Suffixes};
@@ -27,17 +28,48 @@ use crate::scan::{self, SourceEntry};
 use crate::xattr;
 
 use super::msg_code;
-use super::outbox::{stopped_writer, FrameOut, FrameTx};
+use super::outbox::{stopped_writer, FrameOut, FrameTx, MAX_QUEUED};
+use super::receiver::dir::{attrs_bytes, DirectoryBudget, DirectoryCharge};
 
 /// Where one data stream's DATA frames go: a pipe a transport handed over (`DATA_STREAMS`),
 /// or a sealed TCP connection of `--direct`.
 pub type DataOut = Box<dyn Write + Send>;
+
+#[derive(Default)]
+pub(crate) struct DataOutputs {
+    pub writers: Vec<DataOut>,
+    pub limit: Option<DataLaneLimit>,
+}
+
+/// The active prefix of the transport's data lanes. Changing it only steers
+/// future frames. The transport must let already queued frames drain on their lanes.
+#[derive(Clone)]
+pub struct DataLaneLimit(Arc<AtomicUsize>);
+
+impl Default for DataLaneLimit {
+    fn default() -> Self {
+        Self(Arc::new(AtomicUsize::new(1)))
+    }
+}
+
+impl DataLaneLimit {
+    pub fn set(&self, count: std::num::NonZeroUsize) {
+        self.0.store(count.get(), Ordering::Relaxed);
+    }
+
+    pub(super) fn available(&self, supplied: usize) -> usize {
+        self.0.load(Ordering::Relaxed).min(supplied)
+    }
+}
 
 /// Automatic compression skips listings smaller than this (explicit `-z` does not).
 const AUTO_LISTING_MIN: usize = 16 << 10;
 /// A worker carries a partial DATA block across NEEDs up to this size, then sends it:
 /// four workers can pack many one-file directories without a tiny frame each.
 const DATA_BATCH: usize = 256 << 10;
+/// Leave work available for a new lane during the trial. On a slower link a
+/// full 48 MiB queue can keep the first lane busy for the rest of the file.
+const ADAPTIVE_QUEUE_BYTES: usize = 8 << 20;
 /// The walk lists no further while the listings sent and not yet finished hold this many
 /// entries. A listing is finished once its NEED has come back and every file it asked for
 /// has been read, which is when both ends free it: without a bound the walk runs a whole
@@ -51,6 +83,7 @@ struct SentDir {
     rel: Vec<u8>,
     /// Read tasks of its NEED not yet done; the last one finishes the listing.
     reading: AtomicUsize,
+    _listing_charge: Option<DirectoryCharge>,
 }
 
 /// xattr value streams, shared by the walk and the readers. A value's frames are queued
@@ -90,6 +123,8 @@ struct WorkState {
     tasks: VecDeque<ReadTask>,
     /// Entries in the listings sent and not yet finished (`WALK_WINDOW`).
     listed: usize,
+    /// The peer needs the complete listing before it can prune and start sending NEEDs.
+    prune_empty: bool,
     /// Tasks a worker has taken and not finished.
     active: usize,
     needs: u32,
@@ -106,7 +141,7 @@ struct WorkState {
 impl WorkState {
     /// Whether the walk may send another listing.
     fn walk_open(&self) -> bool {
-        self.listed < WALK_WINDOW || self.listed == 0
+        self.prune_empty || self.listed < WALK_WINDOW
     }
 
     /// DATA_END is due once the walk is over, every listing has had its NEED, and every read is done.
@@ -136,6 +171,7 @@ struct Sending<'a> {
     delta: bool,
     streams: SharedStreams,
     dirs: Mutex<Vec<Option<Arc<SentDir>>>>,
+    prune_budget: Option<Arc<DirectoryBudget>>,
     work: Mutex<WorkState>,
     work_changed: Condvar,
     /// Workers waiting for a delta signature, by (directory, index).
@@ -154,6 +190,7 @@ struct Sending<'a> {
     /// With `DATA_STREAMS`: one data stream per worker (`data_tx`), and their writers, which the
     /// last worker finishes before DATA_END so the receiver sees every stream end.
     data: Vec<FrameTx>,
+    data_limit: Option<DataLaneLimit>,
     data_outs: Mutex<Vec<FrameOut<DataOut>>>,
 }
 
@@ -368,8 +405,9 @@ fn walk_dir(s: &Sending, task: WalkTask) -> io::Result<()> {
         });
     }
     if opts.checksum {
+        let digest = ChecksumSuite::from_features(features).whole_file;
         for entry in entries.iter_mut().filter(|entry| entry.meta.kind == T_REG) {
-            match scan::file_sum(&entry.path) {
+            match scan::file_sum(&entry.path, digest) {
                 Ok(sum) => entry.meta.sum = sum,
                 Err(error) => crate::errors::report(
                     crate::errors::PARTIAL,
@@ -454,7 +492,16 @@ fn walk_dir(s: &Sending, task: WalkTask) -> io::Result<()> {
         }
     }
     // Known before it is sent: its NEED may come back at once.
-    let sent = Arc::new(SentDir { dest_entries: entries, rel: rel.to_vec(), reading: AtomicUsize::new(0) });
+    let listing_charge = s.prune_budget.as_ref().map(|budget| {
+        let heap = entries.iter().map(|entry| {
+            entry.path.capacity() + entry.meta.name.capacity() + entry.meta.link.capacity()
+                + entry.meta.output_source.capacity() + attrs_bytes(&entry.meta.attrs)
+                + entry.also.capacity() * std::mem::size_of::<std::path::PathBuf>()
+                + entry.also.iter().map(|path| path.capacity()).sum::<usize>()
+        }).sum::<usize>();
+        budget.reserve(std::mem::size_of::<SentDir>() + rel.len() + entries.capacity() * std::mem::size_of::<SourceEntry>() + heap)
+    }).transpose()?;
+    let sent = Arc::new(SentDir { dest_entries: entries, rel: rel.to_vec(), reading: AtomicUsize::new(0), _listing_charge: listing_charge });
     s.work.lock().unwrap().listed += sent.dest_entries.len();
     {
         let mut dirs = s.dirs.lock().unwrap();
@@ -516,6 +563,8 @@ fn encode_into(block: &mut Vec<u8>, write: impl FnOnce(&mut Encoder) -> io::Resu
 thread_local! {
     /// The sending worker this thread runs, which picks its data stream.
     static WORKER: Cell<usize> = const { Cell::new(0) };
+    /// Rotate adaptive DATA blocks even when only one worker is sending a file.
+    static NEXT_DATA_LANE: Cell<usize> = const { Cell::new(0) };
     /// An xattr value went out on the control stream since this thread's last DATA block.
     static XATTR_SENT: Cell<bool> = const { Cell::new(false) };
 }
@@ -528,6 +577,14 @@ fn data_tx<'s>(s: &'s Sending) -> &'s FrameTx {
     let xattr = XATTR_SENT.with(|sent| sent.replace(false));
     if s.data.is_empty() || xattr {
         &s.tx
+    } else if let Some(limit) = &s.data_limit {
+        let count = limit.available(s.data.len());
+        let index = NEXT_DATA_LANE.with(|next| {
+            let index = next.get();
+            next.set(index.wrapping_add(1));
+            index % count
+        });
+        &s.data[index]
     } else {
         &s.data[WORKER.with(Cell::get) % s.data.len()]
     }
@@ -539,7 +596,7 @@ fn flush_data(s: &Sending, block: &mut Vec<u8>, compress: bool) -> io::Result<()
     }
     let opts = s.opts;
     let records = &block[DATA_HEADER..];
-    let digest = ffi::xxh3_64(records);
+    let digest = ffi::checksum64(ChecksumSuite::from_features(s.features).frame, records, 0);
     let level = s.level();
     if compress && s.compressing() {
         // Compressed into a reused scratch buffer, then copied out at its own size: a queued
@@ -633,9 +690,10 @@ fn send_large(
     let (opts, resume) = (s.opts, s.resume);
     let planned = entry.meta.size.max(0) as u64;
     let mut prefix = if resume {
+        let digest = ChecksumSuite::from_features(s.features).resume_prefix;
         offered
             .filter(|p| p.size <= planned as i64)
-            .and_then(|p| crate::resume::source_prefix(&entry.path, p))
+            .and_then(|p| crate::resume::source_prefix(&entry.path, p, digest))
             .unwrap_or_default()
     } else {
         ResumePrefix::default()
@@ -767,8 +825,9 @@ fn send_delta(
     signature: &DeltaSignature,
     planned: u64,
 ) -> io::Result<()> {
+    let checksums = ChecksumSuite::from_features(s.features).delta;
     let matched = match crate::scan::open_source(&entry.path) {
-        Ok(file) => crate::delta::match_file(&file, planned as i64, signature, |offset, first, count, literal| {
+        Ok(file) => crate::delta::match_file(&file, planned as i64, signature, checksums, s.opts.delta_seed, |offset, first, count, literal| {
             let mut e = Encoder::new();
             e.var(id as u64).var(idx as u64).byte(if count != 0 { rec::COPY } else { rec::LITERAL });
             e.var(0).var(offset.max(0) as u64).var(planned);
@@ -804,7 +863,7 @@ fn send_delta(
     e.var(id as u64).var(idx as u64).byte(rec::DELTA_END);
     e.var(0).var(processed.max(0) as u64).byte(status);
     put_record_attrs(s, &mut e, &entry.meta.attrs)?;
-    e.raw(&sum[0].to_le_bytes()).raw(&sum[1].to_le_bytes());
+    checksums.digest.put(&mut e, sum);
     record(e, block);
     flush_data(s, block, compress)
 }
@@ -889,6 +948,7 @@ enum SendJob {
 /// first for everyone once 64 are queued (`q1_soft_limit`).
 fn send_worker(s: &Sending, prefers_walk: bool, worker: usize) {
     WORKER.with(|cell| cell.set(worker));
+    NEXT_DATA_LANE.with(|cell| cell.set(worker));
     let mut block = Vec::new();
     let mut contents = Vec::new();
     loop {
@@ -980,6 +1040,7 @@ fn send_worker(s: &Sending, prefers_walk: bool, worker: usize) {
 fn queue_need(s: &Sending, payload: &[u8]) -> io::Result<()> {
     let mut d = Decoder::new(payload);
     let id = u32::try_from(d.var().map_err(decode_err)?).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad NEED id"))?;
+    let pruned = if s.features & feature::PRUNE_EMPTY != 0 { d.var().map_err(decode_err)? } else { 0 };
     let count = usize::try_from(d.var().map_err(decode_err)?)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad NEED count"))?;
     let dir = s
@@ -989,6 +1050,13 @@ fn queue_need(s: &Sending, payload: &[u8]) -> io::Result<()> {
         .get_mut(id as usize)
         .and_then(Option::take)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "protocol error: bad NEED directory"))?;
+    if pruned != 0 {
+        let dirs = dir.dest_entries.iter().filter(|entry| entry.meta.kind == T_DIR).count();
+        if pruned > dirs as u64 {
+            return bad("protocol error: bad pruned directory count");
+        }
+        crate::progress::stats().dirs_seen.fetch_sub(pruned, Ordering::Relaxed);
+    }
     let mut indices = Vec::with_capacity(count.min(dir.dest_entries.len()));
     let mut eligible = Vec::with_capacity(indices.capacity());
     let mut prefixes = HashMap::new();
@@ -1083,26 +1151,30 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
     sources: &[OsString],
     control: Arc<IoControl>,
     local_output: Option<&mut Output>,
-    data_out: Vec<DataOut>,
+    data_out: DataOutputs,
 ) -> io::Result<i32> {
-    crate::scan::OPEN_NOATIME.store(opts.open_noatime, std::sync::atomic::Ordering::Relaxed);
+    crate::context::with(|ctx| ctx.open_noatime.store(opts.open_noatime, std::sync::atomic::Ordering::Relaxed));
     let link = Arc::new(CompressionLink::new());
     let output = FrameOut::new(output, Some(link.clone()), control.clone());
-    // Each data stream has its own writer thread, and its own I/O control: keep-alives and the
-    // writer-active flag belong to the control stream.
+    output.route_diagnostics();
+    // Data streams have independent writer activity and one shared rate limit.
+    // Keep-alives belong to the control stream.
+    let queue_bytes = if data_out.limit.is_some() { ADAPTIVE_QUEUE_BYTES } else { MAX_QUEUED };
     let data_outs: Vec<FrameOut<DataOut>> = if features & (feature::DATA_STREAMS | feature::DIRECT_TCP) != 0 {
-        data_out.into_iter().map(|file| FrameOut::new(file, Some(link.clone()), Arc::new(IoControl::new()))).collect()
+        data_out.writers.into_iter().map(|file| {
+            FrameOut::with_budget(file, Some(link.clone()), Arc::new(control.data_lane()), queue_bytes)
+        }).collect()
     } else {
         Vec::new()
     };
     let keepalive = features & feature::IO_CONTROL != 0;
     let mut mark: Option<Vec<u8>> = None;
-    loop {
+    let destination = loop {
         let Some(frame) = protocol::read_checked(input, keepalive, features)? else {
             return Ok(12);
         };
         match frame.kind {
-            frame_type::DEST => break,
+            frame_type::DEST => break frame.payload,
             frame_type::JOURNAL if features & feature::JOURNAL != 0 && frame.payload.len() <= crate::journal::MARK_MAX => {
                 mark = Some(frame.payload);
             }
@@ -1114,7 +1186,13 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
             frame_type::IDMAP => {}
             _ => return bad(format!("protocol error: unexpected frame {} before F_DEST", frame.kind)),
         }
-    }
+    };
+    let guarded = crate::source_guard::SourceGuard::from_payload(&destination, sources)?.map(|guard| {
+        let mut options = opts.clone();
+        options.source_guard = Some(guard);
+        options
+    });
+    let opts = guarded.as_ref().unwrap_or(opts);
     let (sources, skipped) = scan::skip_directories(sources, opts);
     for text in skipped {
         // Said here on a local copy or a push; a server's goes to the client to say.
@@ -1135,9 +1213,9 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
     let root = if opts.relative || opts.files_from_set {
         let names = if opts.files_from_set { Some(opts.file_names.as_slice()) } else { None };
         scan::build_selection(sources, names, opts, &opts.filters)?
-    } else if let Some(changes) = journal.as_ref().and_then(|run| run.changes()) {
+    } else if let Some(changes) = journal.as_ref().and_then(|run| run.changes()).filter(|_| !opts.prune_empty) {
         scan::build_partial(std::path::Path::new(&sources[0]), &changes.complete, &changes.walk, opts, &opts.filters)?
-    } else if let Some(batch) = opts.watch_changes.as_ref().filter(|_| local_output.is_some()) {
+    } else if let Some(batch) = opts.watch_changes.as_ref().filter(|_| local_output.is_some() && !opts.prune_empty) {
         scan::build_partial(std::path::Path::new(&sources[0]), &batch.complete, &batch.walk, opts, &opts.filters)?
     } else {
         scan::build_root(sources, opts)?
@@ -1156,6 +1234,7 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
     if root.single {
         flags |= protocol::DF_SINGLE;
     }
+    let prune_empty = features & feature::PRUNE_EMPTY != 0;
     let s = Sending {
         tx: output.tx(),
         opts,
@@ -1167,7 +1246,8 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
         delta: features & feature::DELTA != 0,
         streams: SharedStreams(Mutex::new(xattr::Streams::new())),
         dirs: Mutex::new(Vec::new()),
-        work: Mutex::new(WorkState::default()),
+        prune_budget: prune_empty.then(Arc::default),
+        work: Mutex::new(WorkState { prune_empty, ..WorkState::default() }),
         work_changed: Condvar::new(),
         replies: Mutex::new(HashMap::new()),
         failed: Mutex::new(false),
@@ -1177,6 +1257,7 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
         next_dir: AtomicU32::new(0),
         ids: Mutex::new(idmap::Sender::default()),
         data: data_outs.iter().map(FrameOut::tx).collect(),
+        data_limit: data_out.limit,
         data_outs: Mutex::new(data_outs),
     };
     let jobs = crate::parallel::sender_jobs(opts.jobs);

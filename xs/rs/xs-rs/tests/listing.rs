@@ -7,12 +7,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+mod support;
+
 fn xs_rs() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_xs-rs"))
+    support::xs_rs().to_path_buf()
 }
 
 fn fakessh() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fakessh.sh")
+    support::fakessh().to_path_buf()
 }
 
 fn fixture() -> PathBuf {
@@ -34,25 +36,37 @@ fn fixture() -> PathBuf {
     root
 }
 
-/// List `paths` (under `root`), remotely through `server` when given.
-fn list(root: &Path, args: &[&str], paths: &[&str], server: Option<&Path>) -> Output {
+#[derive(Debug)]
+enum Location {
+    Local,
+    Ssh(PathBuf),
+    Xsh(String),
+}
+
+/// List `paths` under `root`.
+fn list(root: &Path, args: &[&str], paths: &[&str], location: &Location) -> Output {
     let mut command = Command::new(xs_rs());
     command.env("XSYNC_CONFIG", "").env("XSYNC_FALLBACK", "0").env("TZ", "UTC").args(args);
-    if let Some(server) = server {
+    if let Location::Ssh(server) = location {
         command.arg("-e").arg(fakessh()).arg(format!("--rsync-path={}", server.display()));
     }
     for path in paths {
         let full = root.join(path).display().to_string();
         let full = if path.ends_with('/') { format!("{full}/") } else { full };
-        command.arg(if server.is_some() { format!("fake:{full}") } else { full });
+        command.arg(match location {
+            Location::Local => full.into(),
+            Location::Ssh(_) => format!("fake:{full}").into(),
+            Location::Xsh(peer) => support::xsh_path(peer, full),
+        });
     }
     command.output().unwrap()
 }
 
-fn servers() -> Vec<Option<PathBuf>> {
-    let mut servers = vec![None, Some(xs_rs())];
-    servers.extend(std::env::var_os("XS_BIN").map(|path| Some(PathBuf::from(path))));
-    servers
+fn locations() -> Vec<Location> {
+    let mut locations = vec![Location::Local, Location::Ssh(xs_rs())];
+    locations.extend(std::env::var_os("XS_BIN").map(|path| Location::Ssh(PathBuf::from(path))));
+    locations.extend(std::env::var("XS_TEST_XSH_PEER").ok().map(Location::Xsh));
+    locations
 }
 
 /// The listed lines; a directory's size depends on the file system, so directories are
@@ -67,9 +81,9 @@ fn lines(output: &Output) -> Vec<String> {
 #[test]
 fn listings_read_alike_here_and_remotely() {
     let root = fixture();
-    for server in servers() {
-        let label = format!("{server:?}");
-        let output = list(&root, &["-r"], &["src/"], server.as_deref());
+    for location in locations() {
+        let label = format!("{location:?}");
+        let output = list(&root, &["-r"], &["src/"], &location);
         assert!(output.status.success(), "{label}: {}", String::from_utf8_lossy(&output.stderr));
         let mut text = lines(&output);
         // The link's own time is whenever the fixture made it.
@@ -89,18 +103,19 @@ fn listings_read_alike_here_and_remotely() {
 
         // Without -r a directory is listed, not entered; -l adds a link's target; this
         // side's --chmod shows; -q prints nothing.
-        let output = list(&root, &["-l", "--chmod=F600"], &["src/"], server.as_deref());
+        let output = list(&root, &["-l", "--chmod=F600"], &["src/"], &location);
         let text = lines(&output);
         assert_eq!(text.len(), 4, "{label}: {text:?}");
         assert!(text[1].starts_with("-rw------- ") && text[2].ends_with("link -> file"), "{label}: {text:?}");
-        assert!(list(&root, &["-rq"], &["src/"], server.as_deref()).stdout.is_empty(), "{label}");
-        let output = list(&root, &["--no-h", "--list-only"], &["src/sub/deep", "dst"], server.as_deref());
+        assert!(list(&root, &["-rq"], &["src/"], &location).stdout.is_empty(), "{label}");
+        let output = list(&root, &["--no-h", "--list-only"], &["src/sub/deep", "dst"], &location);
         assert_eq!(lines(&output), ["-rw-r--r--     1234567 2020/09/13 12:26:40 deep"], "{label}");
         assert!(!root.join("dst").exists(), "{label}");
 
-        let output = list(&root, &[], &["missing"], server.as_deref());
+        let output = list(&root, &[], &["missing"], &location);
         assert_eq!(output.status.code(), Some(23), "{label}");
-        assert!(String::from_utf8_lossy(&output.stderr).contains("No such file or directory"), "{label}");
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        assert!(diagnostic.contains("missing") && diagnostic.contains("No such file or directory"), "{label}: {diagnostic}");
     }
     let _ = fs::remove_dir_all(&root);
 }

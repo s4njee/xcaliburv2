@@ -8,6 +8,15 @@ use std::time::Duration;
 
 const UNITS: [&str; 7] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
 
+/// Display the first 32 bits of a hexadecimal peer digest as `xsh:7f3a-91c2`.
+/// The display string is an identifier for people. Authentication uses the full pin.
+pub fn peer_fingerprint(digest: &str) -> Option<String> {
+    if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("xsh:{}-{}", &digest[..4], &digest[4..8]).to_ascii_lowercase())
+}
+
 /// The unit for `bytes`: its divisor and name.
 fn unit(bytes: u64) -> (f64, &'static str) {
     let power = (bytes.max(1).ilog2() / 10) as usize;
@@ -128,6 +137,16 @@ pub fn counted(value: u64, one: &str, many: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peer_fingerprints_share_a_format() {
+        assert_eq!(
+            peer_fingerprint(&"7F3A91C2".repeat(8)).as_deref(),
+            Some("xsh:7f3a-91c2")
+        );
+        assert!(peer_fingerprint("7f3a91c2").is_none());
+        assert!(peer_fingerprint(&"0011223!".repeat(8)).is_none());
+    }
 
     #[test]
     fn sizes_are_binary_with_one_decimal() {

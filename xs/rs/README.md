@@ -4,13 +4,97 @@ A Rust implementation of xs that is compatible with the C++ xs on the wire, so a
 to or pull from a Rust server and the other way round. Developed by the VPS lab's engineer
 (backlog-vps-lab.md, P5) against the lab's measurements and the mars lab's results.
 
+## Download files over HTTP(S)
+
+```sh
+xs-rs https://example.org/large.iso ~/Downloads/
+xs-rs -j8 -x6 -k1M --checksum=sha256:HEX https://example.org/large.iso ~/Downloads/large.iso
+xs-rs --download --input-file=urls.txt --dir "$HOME/Downloads" --max-concurrent-downloads=4
+```
+
+XS-GET defaults to four simultaneous byte-range connections per file and four files per batch.
+`-j`/`--jobs` or `-s`/`--split` sets the connection count, `-x` caps it per server for each
+file, and `-k`/`--min-split-size` avoids splitting small files. A server that ignores ranges
+gets one stream. The command supports redirects, timeouts, retries, custom HTTP headers,
+`--user-agent` and `--referer`. An input list contains one URL per line, with `#` comments.
+Only HTTP(S) download mode uses these options. `rsync://` is unchanged.
+
+Interrupted range downloads resume automatically when the server supplies a strong ETag or
+you supply a full-file checksum. Each saved range prefix is hashed and checked before reuse.
+Without a reliable identity, or if the server stops honoring ranges, the download starts again.
+Use `--continue=false` to discard earlier progress. `--checksum` accepts `sha256:`, `sha512:`
+and `blake3:` hex digests and the aria2-style `sha-256=HEX` spelling. The finished file is
+published atomically after verification. Existing files are kept unless `--allow-overwrite`
+is given. Use `--progress=json` for NDJSON instead of the live display.
+
+## Flash or back up a Linux disk
+
+```sh
+xs-rs --write-devices --dry-run image.iso.xz /dev/sdX
+xs-rs --write-devices image.iso.xz /dev/sdX
+xs-rs /dev/sdX backup.img.zst
+```
+
+XS-DD shows the target's model, capacity and partitions. It refuses a partition as a flash
+target, and normally refuses mounted, busy or non-removable disks and disks used for active
+swap. `--force-device` deliberately overrides those protections. It does not allow choosing
+a partition, writing a known oversize image or overwriting the disk that holds the input.
+The device must already be accessible to the process. Nothing is unmounted automatically.
+
+Raw images and `.xz`, `.zst`, `.gz` and `.bz2` compressed images are written as a stream.
+The disk is synced and read back to verify it unless `--no-verify` is set. Backups to these
+same compression formats are created as new files and published only when complete. They are
+byte-for-byte disk reads, not filesystem snapshots. For a consistent backup, unmount the source
+or use a snapshot device. The Rust flash and backup commands use local devices only.
+
 ## Releases
 
-Version tags such as `0.1.0` trigger the release workflow. It builds and
-smoke-tests Linux amd64, Linux arm64 and a universal macOS binary, then
-publishes all three with `SHA256SUMS` on the
-[GitHub release](https://github.com/s4njee/xsyncv4/releases). After downloading
-the binary for your platform, run `chmod +x` on it before use.
+Build Linux amd64 and Linux arm64 binaries and the two macOS slices with
+`scripts/build-release.sh TARGET OUTPUT`, then combine the macOS slices with
+`lipo`. Set `XS_RS_RELEASE_KEY_DIR` on each builder to the same directory
+containing the public `ed25519.der` and `ml-dsa-65.der` keys in SubjectPublicKeyInfo format.
+Export those files from release keys with `openssl pkey -in KEY -pubout -outform DER`.
+
+After smoke-testing the binaries, stage `xs-rs-linux-amd64`, `xs-rs-linux-arm64`,
+and `xs-rs-darwin-universal` on the offline signing machine. Run the signer with
+the release version and the two private keys.
+
+```sh
+python3 xs/rs/scripts/sign-release.py RELEASE_DIR --version 0.1.0 \
+  --public-keys PUBLIC_KEY_DIR --ed25519-key ED25519_PEM --ml-dsa-65-key ML_DSA_65_PEM
+```
+
+The signer verifies its output against the build's two public keys. Publish the
+three binaries together with `SHA256SUMS`, `SHA256SUMS.ed25519.sig`, and
+`SHA256SUMS.ml-dsa-65.sig`. For downloaded installs, xs-rs verifies both signatures
+and the SHA-256 of the requested asset before sending it to the peer.
+
+### Rebuild and verify a release candidate
+
+Use the same clean commit and public-key files on both builders. Linux uses
+Zig 0.17.1, `cargo-zigbuild` 0.24.0 and CMake 4.5.1. The repository selects the
+Rust toolchain. Use both musl targets when rebuilding the full Linux set. The
+macOS candidates use Xcode 16.4 and its macOS 15.5 SDK.
+
+The build records the commit, target, toolchain, public-key digests, and the
+zstd, xxHash, AWS-LC and AWS-LC Rust package digests beside each slice in
+`*.build.json`. On Freya, build from the same commit and compare the local
+binary with the downloaded CI candidate using `cmp`. Check that their build
+records identify the same inputs before signing.
+
+The [release candidate workflow](../../.github/workflows/xs-rs-release.yml)
+uses `XS_RS_ED25519_DER_B64` and `XS_RS_ML_DSA_65_DER_B64` repository variables
+for the public keys. It smoke-tests and attests the candidate binaries and
+their build records. Verify the attestation against the repository that ran
+the workflow. [GitHub CLI attestation verification](https://cli.github.com/manual/gh_attestation_verify)
+
+```sh
+commit=$(git rev-parse HEAD)
+gh attestation verify "$ci_binary" --repo "$release_repo" \
+  --signer-workflow "$release_repo/.github/workflows/xs-rs-release.yml" --source-digest "$commit"
+sha256sum "$freya_binary" "$ci_binary"
+cmp "$freya_binary" "$ci_binary"
+```
 
 ## Source and development
 

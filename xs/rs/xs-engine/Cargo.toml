@@ -10,12 +10,23 @@ build = "build.rs"
 
 [dependencies]
 xs-wire = { path = "../xs-wire" }
+x-hosts.workspace = true
 x-term.workspace = true
-# `--direct` (direct.rs): AES-256-GCM and the system's randomness, as xs-helper uses them.
-ring.workspace = true
-# Object storage (s3.rs): HTTPS with rustls on ring, and the web PKI roots.
-ureq = { workspace = true, features = ["rustls"] }
+xc-core.workspace = true
+xx-image = { path = "../../../xxplorer/crates/xx-image" }
+aws-lc-rs.workspace = true
+# The direct transport allocates AWS-LC's AEAD context in protected pages.
+aws-lc-sys = { version = "=0.47.0", default-features = false }
+blake3.workspace = true
+libc.workspace = true
+percent-encoding.workspace = true
+rustls = { workspace = true, features = ["aws_lc_rs", "prefer-post-quantum"] }
+sha2.workspace = true
+tempfile.workspace = true
+url.workspace = true
+# HTTPS for S3 and downloads. Both agents supply their own rustls provider.
+ureq = { workspace = true, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+zeroize.workspace = true
 
 [dev-dependencies]
 x-docs.workspace = true
-tempfile.workspace = true

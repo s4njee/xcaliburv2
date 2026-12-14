@@ -1,0 +1,32 @@
+[package]
+name = "xsh"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+description = "The xcalibur daemon and client for authenticated services"
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+clap = { workspace = true, features = ["derive"] }
+futures-lite.workspace = true
+iroh-relay = { version = "=1.4.2", default-features = false, features = ["server"] }
+jiff.workspace = true
+libc.workspace = true
+netwatch = "=0.20.2"
+nix = { workspace = true, features = ["fs", "ioctl", "poll", "process", "signal", "term", "user"] }
+notify.workspace = true
+rustls = { workspace = true, features = ["aws_lc_rs", "std"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+toml = { workspace = true, features = ["default"] }
+toml_edit.workspace = true
+x-config.workspace = true
+x-hosts.workspace = true
+x-link.workspace = true
+xs-engine = { path = "../xs/rs/xs-engine" }
+xs-wire = { path = "../xs/rs/xs-wire" }
+zeroize.workspace = true

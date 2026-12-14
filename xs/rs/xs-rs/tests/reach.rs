@@ -86,6 +86,54 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[test]
+fn receiver_sandbox_confines_the_filesystem_copy() {
+    let host = Host::new("sandbox", &[]);
+    let root = host.path("confined");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(host.path("outside")).unwrap();
+    symlink(host.path("outside"), root.join("absolute-alias")).unwrap();
+    symlink("../outside", root.join("relative-alias")).unwrap();
+    let command = format!("--rsync-path='{}' --receiver-sandbox='{}'", xs_rs().display(), root.display());
+    let options = [command.as_str(), "--no-fallback", "--fsync", "-j3"];
+    let blocked = host.push("outside/direct", &options, &[]);
+    assert_eq!(blocked.status.code(), Some(4), "{}", stderr(&blocked));
+    assert!(stderr(&blocked).contains("destination is outside the receiver sandbox"));
+
+    let copied = host.push("confined/destination", &options, &[]);
+    let error = stderr(&copied);
+    if error.contains("creating a user namespace: Operation not permitted")
+        || error.contains("preparing the Landlock ruleset: Function not implemented")
+        || error.contains("preparing the Landlock ruleset: Operation not supported")
+        || error.contains("receiver sandbox requires Landlock ABI 3")
+    {
+        assert_eq!(copied.status.code(), Some(4), "{error}");
+        assert!(!host.path("confined/destination").exists(), "{error}");
+        return;
+    }
+    assert!(copied.status.success() && host.copied("confined/destination"), "{error}");
+    for path in ["confined/absolute-alias/redirected", "confined/relative-alias/redirected"] {
+        let output = host.push(path, &options, &[]);
+        assert!(!output.status.success(), "{}", stderr(&output));
+    }
+    assert!(fs::read_dir(host.path("outside")).unwrap().next().is_none());
+
+    let source = root.join("tree");
+    let backup = source.join("backup");
+    fs::create_dir_all(&backup).unwrap();
+    fs::write(source.join("file"), b"new").unwrap();
+    fs::write(backup.join("kept"), b"old").unwrap();
+    let output = host.run(
+        &["-a".into(), command, "--no-fallback".into(), format!("{}/", source.display()), format!("fake:{}/", backup.display())],
+        &[],
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(fs::read(backup.join("file")).unwrap(), b"new");
+    assert_eq!(fs::read(backup.join("kept")).unwrap(), b"old");
+    assert!(!backup.join("backup").exists());
+}
+
 #[test]
 fn the_remote_program_is_found_in_lookup_order() {
     let host = Host::new("lookup", &[]);
@@ -140,25 +188,21 @@ fn without_a_remote_program_the_transfer_falls_back_to_rsync() {
 }
 
 #[test]
-fn install_puts_a_checked_release_at_local_bin_and_respects_newer_versions() {
-    let (Some(_), Some(sha)) = (which("curl"), which("sha256sum")) else { return };
-    let host = Host::new("install", &["curl", "sha256sum"]);
+fn install_puts_a_local_release_at_local_bin_and_respects_newer_versions() {
+    let host = Host::new("install", &[]);
     let asset = match (std::env::consts::OS, std::env::consts::ARCH) {
         ("linux", "x86_64") => "xs-rs-linux-amd64",
         ("linux", "aarch64") => "xs-rs-linux-arm64",
         _ => return,
     };
-    // A release mirror laid out like GitHub's.
-    let mirror = host.path("mirror");
-    fs::create_dir_all(&mirror).unwrap();
-    fs::copy(xs_rs(), mirror.join(asset)).unwrap();
-    let sums = Command::new(sha).arg(asset).current_dir(&mirror).output().unwrap();
-    fs::write(mirror.join("SHA256SUMS"), &sums.stdout).unwrap();
-    let url = [("XSYNC_RELEASE_URL", format!("file://{}", mirror.display()))];
+    let releases = host.path("releases");
+    fs::create_dir_all(&releases).unwrap();
+    fs::copy(xs_rs(), releases.join(asset)).unwrap();
+    let directory = [("XSYNC_RELEASE_DIR", releases.display().to_string())];
     let install = |extra: &[&str]| {
         let mut args = vec!["--install".to_string(), "fake".to_string()];
         args.extend(extra.iter().map(|arg| arg.to_string()));
-        host.run(&args, &url)
+        host.run(&args, &directory)
     };
     let output = install(&[]);
     assert!(output.status.success(), "{}", stderr(&output));
@@ -180,21 +224,46 @@ fn install_puts_a_checked_release_at_local_bin_and_respects_newer_versions() {
     assert!(install(&["--force"]).status.success());
     assert!(!fs::read_to_string(&target).unwrap_or_default().contains("99.0.0"));
 
-    // A download that fails its checksum is refused, not replaced by something else.
-    fs::write(mirror.join("SHA256SUMS"), format!("{}  {asset}\n", "0".repeat(64))).unwrap();
-    let output = install(&["--force"]);
-    assert_eq!(output.status.code(), Some(11), "{}", stderr(&output));
-    assert!(stderr(&output).contains("does not match the release's SHA256SUMS"));
-
     // A binary that does not run there leaves the installed one alone, and no temp file.
-    let releases = host.path("releases");
-    fs::create_dir_all(&releases).unwrap();
     fs::write(releases.join(asset), b"not a program").unwrap();
     let before = fs::read(&target).unwrap();
-    let output = host.run(&["--install".into(), "fake".into(), "--force".into()], &[("XSYNC_RELEASE_DIR", releases.display().to_string())]);
+    let output = install(&["--force"]);
+    assert_eq!(output.status.code(), Some(4), "{}", stderr(&output));
+    assert!(stderr(&output).contains("does not run on this host"));
+    assert_eq!(fs::read(&target).unwrap(), before);
+
+    // A version string is insufficient when the staged program fails.
+    fs::write(
+        releases.join(asset),
+        format!("#!/bin/sh\necho 'xs-rs {} (protocol 4, git x)'\nexit 1\n", env!("CARGO_PKG_VERSION")),
+    )
+    .unwrap();
+    let output = install(&["--force"]);
     assert_eq!(output.status.code(), Some(4), "{}", stderr(&output));
     assert!(stderr(&output).contains("does not run on this host"));
     assert_eq!(fs::read(&target).unwrap(), before);
     let names: Vec<_> = fs::read_dir(host.path("home/.local/bin")).unwrap().flatten().map(|e| e.file_name()).collect();
     assert_eq!(names, ["xs-rs"]);
+}
+
+#[test]
+fn an_unsigned_file_mirror_fails_even_with_the_explicit_opt_in() {
+    if which("curl").is_none() {
+        return;
+    }
+    let host = Host::new("unsigned-mirror", &["curl"]);
+    let mirror = host.path("mirror");
+    fs::create_dir_all(&mirror).unwrap();
+    fs::write(mirror.join("SHA256SUMS"), b"# xs-rs release 0.1.0\n").unwrap();
+    let env = [("XSYNC_RELEASE_URL", format!("file://{}", mirror.display()))];
+    let mut args = vec!["--install".into(), "fake".into()];
+    let output = host.run(&args, &env);
+    assert_eq!(output.status.code(), Some(11), "{}", stderr(&output));
+    assert!(stderr(&output).contains("--insecure-mirror"), "{}", stderr(&output));
+    args.extend(["--insecure-mirror".into(), "--force".into()]);
+    let output = host.run(&args, &env);
+    assert_eq!(output.status.code(), Some(11), "{}", stderr(&output));
+    let error = stderr(&output);
+    assert!(error.contains("no trusted release public keys") || error.contains("SHA256SUMS.ed25519.sig"), "{error}");
+    assert!(!host.path("home/.local/bin/xs-rs").exists());
 }

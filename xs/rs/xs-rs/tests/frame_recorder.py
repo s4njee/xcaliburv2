@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a remote program and log DATA (4) and COMPRESS_CONFIG (37) frame flags."""
+"""Run a remote program and log DATA and COMPRESS_CONFIG flags and the delta seed."""
 import os
 import struct
 import subprocess
@@ -32,9 +32,10 @@ def forward(source, destination, direction):
         payload = exact(source, length)
         if len(payload) != length:
             break
-        if kind in (4, 37):
+        if kind in (4, 37, 71):
             with lock:
-                records.append((direction, kind, length, payload[0] if payload else -1))
+                detail = int.from_bytes(payload, 'little') if kind == 71 else payload[0] if payload else -1
+                records.append((direction, kind, length, detail))
         remaining = memoryview(header + payload)
         while remaining:
             count = os.write(destination.fileno(), remaining)

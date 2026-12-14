@@ -9,16 +9,18 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod support;
+
 fn xs_bin() -> Option<PathBuf> {
     std::env::var_os("XS_BIN").map(PathBuf::from)
 }
 
 fn xs_rs() -> &'static Path {
-    Path::new(env!("CARGO_BIN_EXE_xs-rs"))
+    support::xs_rs()
 }
 
 fn fakessh() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fakessh.sh")
+    support::fakessh().to_path_buf()
 }
 
 fn temp_root(tag: &str) -> PathBuf {
@@ -106,10 +108,20 @@ fn a_non_empty_directory_is_not_replaced_by_another_type() {
 #[test]
 fn a_remote_receiver_keeps_a_non_empty_directory_too() {
     let root = temp_root("remote");
+    let peer = std::env::var("XS_TEST_XSH_PEER").ok();
     for pull in [false, true] {
         let (source, dest) = setup(&root);
         let output = run(xs_rs(), Some((xs_rs(), pull)), &source, &dest, &[]);
-        assert_kept(&output, &dest, if pull { "pull" } else { "push" });
+        let direction = if pull { "pull" } else { "push" };
+        assert_kept(&output, &dest, &format!("ssh {direction}"));
+        if let Some(peer) = &peer {
+            let (source, dest) = setup(&root);
+            let mut command = Command::new(xs_rs());
+            command.arg("-a").env("XSYNC_CONFIG", "").env("XSYNC_FALLBACK", "0");
+            support::xsh_paths(&mut command, peer, &source, &dest, pull);
+            let output = command.output().expect("start the xsh transfer");
+            assert_kept(&output, &dest, &format!("xsh {direction}"));
+        }
     }
     let _ = fs::remove_dir_all(&root);
 }

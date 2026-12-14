@@ -1,0 +1,31 @@
+# xsh: hosts from hosts.toml and the paired peers, or the commands that manage the local daemon.
+_xsh() {
+    local cur=${COMP_WORDS[COMP_CWORD]} prev=${COMP_WORDS[COMP_CWORD-1]} commands hosts word
+    commands="install uninstall reload status peers fleet stats pair cp log relay ping trace help"
+    hosts=$(xsh __hosts 2>/dev/null)
+    case $prev in
+        ping|trace|stats|--peer)
+            COMPREPLY=($(compgen -W "$hosts" -- "$cur"))
+            return ;;
+    esac
+    if [[ $cur == -* ]]; then
+        COMPREPLY=($(compgen -W "--help --version --lan-only --session --attach --view --sessions --json --argv -t -T -n -N -f -q -v -L -R -D -W -l -e -o" -- "$cur"))
+        return
+    fi
+    if [[ ${COMP_WORDS[1]} == cp ]]; then
+        COMPREPLY=($(compgen -W "$hosts" -S : -- "$cur") $(compgen -f -- "$cur"))
+        compopt -o nospace -o filenames
+        return
+    fi
+    # Only the first word that is no option names a host. The rest is a command for it.
+    for word in "${COMP_WORDS[@]:1:COMP_CWORD-1}"; do
+        [[ $word == -* ]] || return
+    done
+    if ((COMP_CWORD == 1)); then hosts+=" $commands"; fi
+    if [[ $cur == *@* ]]; then
+        COMPREPLY=($(compgen -P "${cur%%@*}@" -W "$hosts" -- "${cur#*@}"))
+    else
+        COMPREPLY=($(compgen -W "$hosts" -- "$cur"))
+    fi
+}
+complete -F _xsh xsh

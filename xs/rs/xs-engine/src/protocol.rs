@@ -4,6 +4,7 @@
 
 use std::io;
 
+use xs_wire::algorithms::ChecksumSuite;
 use xs_wire::{Decoder, Encoder};
 
 pub use xs_wire::consts::dir_flag;
@@ -28,6 +29,34 @@ pub const DF_ZSTD: u8 = dir_flag::ZSTD;
 
 pub const SMALL_MAX: u64 = 512 << 10;
 pub const BLOCK_TARGET: usize = 1 << 20;
+pub const MAX_DATA_BODY: usize = 8 << 20;
+pub const MAX_DIR_BODY: usize = 64 << 20;
+pub const MAX_DIR_ENTRIES: usize = 1 << 18;
+pub const MAX_DIR_ID: usize = (1 << 20) - 1;
+pub const MAX_PATH_BYTES: usize = 4096;
+/// Room for multibyte filesystem names, including on macOS.
+pub const MAX_COMPONENT_BYTES: usize = 1024;
+const MAX_CONTROL_FRAME: u32 = 8 << 20;
+
+pub fn frame_limit(kind: u8, features: u64) -> u32 {
+    match kind {
+        frame_type::DIR => MAX_DIR_BODY as u32 + 31,
+        frame_type::DATA => MAX_DATA_BODY as u32 + 19,
+        frame_type::DELTA_SIGNATURE => crate::delta::MAX_SIGNATURE_BODY as u32 + 31,
+        frame_type::DELTA_SEED => 8,
+        frame_type::DIRECT_OFFER | frame_type::DIRECT_CONNECT => 128,
+        frame_type::LIST_ENTRY => (3 * MAX_PATH_BYTES + 64) as u32,
+        frame_type::OUTPUT => (3 * MAX_PATH_BYTES + 64) as u32,
+        frame_type::KEEPALIVE => 0,
+        frame_type::PROGRESS => xs_wire::output::max_progress_len(features),
+        frame_type::XATTR_START => 20,
+        frame_type::XATTR_CHUNK => 65536 + 32,
+        frame_type::XATTR_END => 18,
+        frame_type::FILES_DATA => xs_wire::config::MAX_FILES_DATA as u32,
+        frame_type::FILES_END => 10,
+        _ => MAX_CONTROL_FRAME,
+    }
+}
 
 pub type Res<T> = io::Result<T>;
 
@@ -44,38 +73,68 @@ pub fn decode_err(error: xs_wire::DecodeError) -> io::Error {
 /// Read the next frame, consuming legal keep-alives as `Conn::read_frame` does. A keep-alive
 /// before `F_IO_CONFIG` is negotiated, or one carrying a payload, is a protocol error.
 pub fn read_checked<R: io::Read>(input: &mut R, negotiated: bool, features: u64) -> io::Result<Option<xs_wire::Frame>> {
+    Ok(read_checked_with(input, negotiated, features, |_, len| xs_wire::frame::allocate_payload(len))?
+        .map(|(kind, payload)| xs_wire::Frame::new(kind, payload)))
+}
+
+pub(crate) fn read_checked_with<R: io::Read, P: AsRef<[u8]> + AsMut<[u8]>>(
+    input: &mut R,
+    negotiated: bool,
+    features: u64,
+    mut allocate: impl FnMut(u8, usize) -> io::Result<P>,
+) -> io::Result<Option<(u8, P)>> {
     loop {
-        let Some(frame) = xs_wire::read_frame(input)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?
+        let mut kind = 0;
+        let Some((kind, payload)) = xs_wire::frame::read_frame_with_payload(input, |frame_kind| {
+            kind = frame_kind;
+            frame_limit(kind, features)
+        }, &mut allocate).map_err(|error| {
+            let text = match (kind, &error) {
+                (frame_type::KEEPALIVE, xs_wire::FrameError::Oversized(_)) => "protocol error: invalid or unnegotiated keep-alive".into(),
+                (frame_type::PROGRESS, xs_wire::FrameError::Oversized(_)) => "protocol error: oversized or unnegotiated progress acknowledgment".into(),
+                (frame_type::XATTR_START..=frame_type::XATTR_END, xs_wire::FrameError::Oversized(_)) => "protocol error: oversized xattr value frame".into(),
+                _ => error.to_string(),
+            };
+            io::Error::new(io::ErrorKind::InvalidData, text)
+        })?
         else {
             return Ok(None);
         };
-        if frame.kind == frame_type::KEEPALIVE {
-            if !xs_wire::io_control::valid_keepalive(&frame, negotiated) {
+        if kind == frame_type::KEEPALIVE {
+            if !negotiated || !payload.as_ref().is_empty() {
                 return bad("protocol error: invalid or unnegotiated keep-alive");
             }
             continue;
         }
-        if frame.kind == frame_type::PROGRESS
+        if kind == frame_type::PROGRESS
             && (features & feature::PROGRESS_ACK == 0
-                || frame.payload.len() > xs_wire::output::max_progress_len(features) as usize)
+                || payload.as_ref().len() > xs_wire::output::max_progress_len(features) as usize)
         {
             return bad("protocol error: oversized or unnegotiated progress acknowledgment");
         }
-        if (frame_type::XATTR_START..=frame_type::XATTR_END).contains(&frame.kind) {
+        if (frame_type::XATTR_START..=frame_type::XATTR_END).contains(&kind) {
             if features & feature::XATTR_STREAM == 0 {
                 return bad("protocol error: unnegotiated xattr value stream");
             }
-            let len = frame.payload.len();
-            if (frame.kind == frame_type::XATTR_START && len > 20)
-                || (frame.kind == frame_type::XATTR_CHUNK && !(4..=65536 + 32).contains(&len))
-                || (frame.kind == frame_type::XATTR_END && len > 18)
+            let len = payload.as_ref().len();
+            if (kind == frame_type::XATTR_START && len > 20)
+                || (kind == frame_type::XATTR_CHUNK && !(4..=65536 + 32).contains(&len))
+                || (kind == frame_type::XATTR_END && len > 18)
             {
                 return bad("protocol error: oversized xattr value frame");
             }
         }
-        return Ok(Some(frame));
+        return Ok(Some((kind, payload)));
     }
+}
+
+/// Read a path-like field and apply its byte bound before copying it.
+pub fn path_field<'a>(d: &mut Decoder<'a>, limit: usize) -> Res<&'a [u8]> {
+    let bytes = d.str().map_err(decode_err)?;
+    if bytes.len() > limit {
+        return bad("protocol error: oversized path field");
+    }
+    Ok(bytes)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -191,7 +250,7 @@ pub fn put_entry(e: &mut Encoder, entry: &EntryMeta, source: &[u8], opts: &Optio
         T_REG => {
             e.var(entry.size.max(0) as u64);
             if opts.checksum {
-                e.raw(&entry.sum[0].to_le_bytes()).raw(&entry.sum[1].to_le_bytes());
+                ChecksumSuite::from_features(features).whole_file.put(e, entry.sum);
             }
         }
         T_DIR => {
@@ -224,7 +283,7 @@ pub fn put_entry(e: &mut Encoder, entry: &EntryMeta, source: &[u8], opts: &Optio
 }
 
 pub fn get_entry(d: &mut Decoder<'_>, opts: &Options, features: u64) -> Res<EntryMeta> {
-    let name = d.str().map_err(decode_err)?.to_vec();
+    let name = path_field(d, MAX_COMPONENT_BYTES)?.to_vec();
     if name.is_empty() || name == b"." || name == b".." || name.contains(&b'/') || name.contains(&0) {
         return bad("protocol error: unsafe file name from sender");
     }
@@ -253,11 +312,7 @@ pub fn get_entry(d: &mut Decoder<'_>, opts: &Options, features: u64) -> Res<Entr
         T_REG => {
             size = i64::try_from(d.var().map_err(decode_err)?).map_err(|_| io_err("file size"))?;
             if opts.checksum {
-                let bytes = d.raw(16).map_err(decode_err)?;
-                sum = [
-                    u64::from_le_bytes(bytes[..8].try_into().unwrap()),
-                    u64::from_le_bytes(bytes[8..].try_into().unwrap()),
-                ];
+                sum = ChecksumSuite::from_features(features).whole_file.get(d).map_err(decode_err)?;
             }
         }
         T_DIR => {
@@ -271,7 +326,7 @@ pub fn get_entry(d: &mut Decoder<'_>, opts: &Options, features: u64) -> Res<Entr
             }
         }
         T_LNK => {
-            link = d.str().map_err(decode_err)?.to_vec();
+            link = path_field(d, MAX_PATH_BYTES)?.to_vec();
             if link.contains(&0) {
                 return bad("protocol error: NUL in symlink target");
             }
@@ -290,12 +345,12 @@ pub fn get_entry(d: &mut Decoder<'_>, opts: &Options, features: u64) -> Res<Entr
             size = i64::try_from(d.var().map_err(decode_err)?).map_err(|_| io_err("entry size"))?;
         }
         attrs.size = size;
-        output_source = d.str().map_err(decode_err)?.to_vec();
+        output_source = path_field(d, MAX_PATH_BYTES)?.to_vec();
     }
     // `FilterList::absolute_path` of the source, sent when filters, relative paths or
     // files-from are negotiated. Nothing here uses it, so it is checked and not kept.
     if features & (feature::CVS_FILTERS | feature::RELATIVE | feature::FILES_FROM) != 0 {
-        let filter_source = d.str().map_err(decode_err)?;
+        let filter_source = path_field(d, MAX_PATH_BYTES)?;
         if filter_source.contains(&0) {
             return bad("protocol error: NUL in filter source path");
         }
@@ -328,7 +383,7 @@ pub fn get_file_attrs(d: &mut Decoder<'_>, features: u64) -> Res<Attrs> {
     Ok(attrs)
 }
 
-fn io_err(what: &str) -> io::Error {
+pub(crate) fn io_err(what: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, format!("protocol error: bad {what}"))
 }
 
@@ -394,6 +449,10 @@ fn resolve(name: &[u8], lookup: fn(&[u8]) -> Option<u32>) -> Result<Option<u32>,
 
 #[derive(Clone, Debug)]
 pub struct Options {
+    /// The sole root entry allowed by the fixed inbox protocol. Never read from an xs hello.
+    pub(crate) inbox_name: Option<Vec<u8>>,
+    /// Sender-side exclusion for a destination on the same filesystem host.
+    pub(crate) source_guard: Option<crate::source_guard::SourceGuard>,
     pub recursive: bool,
     pub dir_requested: bool,
     /// `--list-only`: list the sources, every file type, and transfer nothing.
@@ -412,8 +471,12 @@ pub struct Options {
     pub filters: crate::filter::FilterList,
     pub links: bool,
     pub copy_links: bool,
+    /// Leave destination names alone when a preserved symlink points outside the transfer root.
+    pub safe_links: bool,
     pub perms: bool,
     pub times: bool,
+    pub omit_dir_times: bool,
+    pub omit_link_times: bool,
     pub group: bool,
     pub owner: bool,
     pub devices: bool,
@@ -443,12 +506,17 @@ pub struct Options {
     pub output_attrs: bool,
     pub output_unchanged: bool,
     pub mkpath: bool,
+    pub prune_empty: bool,
     pub delete_before: bool,
     pub progress: bool,
     /// `-n/--dry-run`: the receiver compares and reports, but writes nothing and asks for no data.
     pub dry_run: bool,
+    /// Update the existing inode when a regular file already occupies the destination.
+    pub inplace: bool,
     pub partial: bool,
     pub whole_file: bool,
+    /// Nonzero after a seeded delta handshake. This never changes the ordinary file checks.
+    pub(crate) delta_seed: u64,
     pub ignore_times: bool,
     pub raw_names: bool,
     pub hard_links: bool,
@@ -472,6 +540,7 @@ pub struct Options {
     pub am_server: bool,
     pub pushing: bool,
     pub local_peer: bool,
+    pub(crate) receiver_namespace: Option<crate::source_guard::ReceiverNamespace>,
     /// `--object-store`: this server keeps the files in an S3 bucket (objstore.rs). A client
     /// sets it for itself when a path is `s3://`, and starts its server with it.
     pub object_store: bool,
@@ -485,6 +554,8 @@ pub struct Options {
     pub checksum: bool,
     /// `--size-only`: a file of the same size is up to date.
     pub size_only: bool,
+    pub max_size: i64,
+    pub min_size: i64,
     /// `--ignore-existing`: create only what the destination lacks.
     pub ignore_existing: bool,
     /// `--existing`: update only what the destination has.
@@ -523,6 +594,8 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            inbox_name: None,
+            source_guard: None,
             recursive: false,
             dir_requested: false,
             list_only: false,
@@ -536,8 +609,11 @@ impl Default for Options {
             filters: crate::filter::FilterList::default(),
             links: false,
             copy_links: false,
+            safe_links: false,
             perms: false,
             times: false,
+            omit_dir_times: false,
+            omit_link_times: false,
             group: false,
             owner: false,
             devices: false,
@@ -561,11 +637,14 @@ impl Default for Options {
             output_attrs: false,
             output_unchanged: false,
             mkpath: false,
+            prune_empty: false,
             delete_before: false,
             progress: false,
             dry_run: false,
+            inplace: false,
             partial: false,
             whole_file: false,
+            delta_seed: 0,
             ignore_times: false,
             raw_names: false,
             hard_links: false,
@@ -581,11 +660,14 @@ impl Default for Options {
             am_server: false,
             pushing: false,
             local_peer: false,
+            receiver_namespace: None,
             object_store: false,
             auto_compress: true,
             update: false,
             checksum: false,
             size_only: false,
+            max_size: 0,
+            min_size: 0,
             ignore_existing: false,
             existing: false,
             modify_window: 0,
@@ -607,6 +689,15 @@ impl Default for Options {
 }
 
 impl Options {
+    pub(crate) fn preserve_mtime(&self, kind: u8) -> bool {
+        self.times && !(kind == T_DIR && self.omit_dir_times || kind == T_LNK && self.omit_link_times)
+    }
+
+    /// Transfer rules leave the filename in the directory list, including for `--delete`.
+    pub(crate) fn skips_file_size(&self, size: i64) -> bool {
+        (self.max_size > 0 && size > self.max_size) || (self.min_size > 0 && size < self.min_size)
+    }
+
     /// The C++ receiver maps names only for `-o`/`-g` and not `--numeric-ids`.
     pub fn maps_names(&self) -> bool {
         (self.owner || self.group) && !self.numeric_ids
@@ -674,24 +765,51 @@ pub fn compress_body_into(body: &[u8], level: i32, out: &mut Vec<u8>) -> bool {
     }
 }
 
-pub fn unpack_body(input: &[u8], compressed: bool, features: u64) -> Res<Vec<u8>> {
+pub fn unpack_body(input: &[u8], compressed: bool, features: u64, limit: usize) -> Res<std::borrow::Cow<'_, [u8]>> {
     if !compressed {
-        return Ok(input.to_vec());
+        if input.len() > limit {
+            return bad("protocol error: oversized frame body");
+        }
+        return Ok(std::borrow::Cow::Borrowed(input));
     }
     if features & feature::ZSTD == 0 {
-        return bad("compressed data without negotiated zstd support");
+        return bad("protocol error: compressed data without negotiated zstd support");
     }
     let mut d = Decoder::new(input);
     let raw = usize::try_from(d.var().map_err(decode_err)?).map_err(|_| io_err("compressed size"))?;
-    if raw > 1 << 30 {
-        return bad("protocol error: bad compressed frame");
+    if raw > limit {
+        return bad("protocol error: oversized decompressed frame body");
     }
-    crate::ffi::zstd_decompress(d.rest(), raw)
+    crate::ffi::zstd_decompress_bounded(d.rest(), raw, limit).map(std::borrow::Cow::Owned)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_fields_accept_the_boundary_without_copying() {
+        let bytes = vec![b'a'; MAX_COMPONENT_BYTES];
+        let mut encoded = Encoder::new();
+        encoded.str(&bytes);
+        let mut path = Decoder::new(&encoded.bytes);
+        assert_eq!(path_field(&mut path, MAX_COMPONENT_BYTES).unwrap(), bytes);
+        let mut path = Decoder::new(&encoded.bytes);
+        assert_eq!(path_field(&mut path, MAX_COMPONENT_BYTES - 1).unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn compressed_and_uncompressed_bodies_obey_the_same_budget() {
+        let raw = b"xs records".repeat(64);
+        let compressed = crate::ffi::zstd_compress_exact(&raw, 3).unwrap();
+        let mut encoded = Encoder::new();
+        encoded.var(raw.len() as u64).raw(&compressed);
+        assert_eq!(&*unpack_body(&encoded.bytes, true, feature::ZSTD, raw.len()).unwrap(), raw);
+        let error = unpack_body(&encoded.bytes, true, feature::ZSTD, raw.len() - 1).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(unpack_body(&raw, false, 0, raw.len() - 1).is_err());
+        assert!(matches!(unpack_body(&raw, false, 0, raw.len()), Ok(std::borrow::Cow::Borrowed(_))));
+    }
 
     fn attrs() -> Attrs {
         Attrs {

@@ -24,6 +24,11 @@ fn rank(code: i32) -> u8 {
 /// Print `xs-rs: message` and keep `code` if it is the worst so far.
 pub fn report(code: i32, message: &str) {
     crate::progress::eprint_code(code, &format!("xs-rs: {message}"));
+    record(code);
+}
+
+/// Keep a status for a diagnostic already sent over the wire.
+pub(crate) fn record(code: i32) {
     crate::context::with(|context| {
         let mut current = context.code.load(Ordering::Relaxed);
         while rank(code) > rank(current) {

@@ -358,6 +358,16 @@ impl FilterList {
         Ok(())
     }
 
+    pub(crate) fn read_patterns(&mut self, content: &[u8], include: bool, from0: bool) -> Result<(), String> {
+        for line in content.split(|&byte| if from0 { byte == 0 } else { matches!(byte, b'\r' | b'\n') }) {
+            let line = line.split(|&byte| byte == 0).next().unwrap_or_default();
+            if line.first().is_some_and(|byte| !matches!(byte, b'#' | b';')) {
+                self.add_old_style(line, include)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn add_filter(&mut self, rule: &[u8]) -> Result<(), String> {
         if rule.is_empty() {
             return Ok(());

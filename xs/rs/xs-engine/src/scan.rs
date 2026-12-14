@@ -48,14 +48,11 @@ pub struct SourceRoot {
     pub selection: Option<Selection>,
 }
 
-/// `--open-noatime` (or `-UU`) on the sending side: source reads leave atimes alone.
-pub static OPEN_NOATIME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 /// Open a source file for reading: with O_NOATIME under `--open-noatime`, and without it
 /// when the kernel refuses it (EPERM on a file this user does not own), as rsync does.
 pub fn open_source(path: &Path) -> io::Result<fs::File> {
     #[cfg(target_os = "linux")]
-    if OPEN_NOATIME.load(std::sync::atomic::Ordering::Relaxed) {
+    if crate::context::with(|ctx| ctx.open_noatime.load(std::sync::atomic::Ordering::Relaxed)) {
         use std::os::unix::fs::OpenOptionsExt;
         const O_NOATIME: i32 = 0o1000000;
         match fs::OpenOptions::new().read(true).custom_flags(O_NOATIME).open(path) {
@@ -66,11 +63,11 @@ pub fn open_source(path: &Path) -> io::Result<fs::File> {
     fs::File::open(path)
 }
 
-/// A file's XXH3-128, as `hash_file` computes it for `-c` (fs.cpp).
-pub fn file_sum(path: &Path) -> io::Result<[u64; 2]> {
+/// The whole-file digest used by `-c`.
+pub fn file_sum(path: &Path, algorithm: xs_wire::algorithms::FileDigest) -> io::Result<[u64; 2]> {
     use std::io::Read;
     let mut file = open_source(path)?;
-    let mut hash = crate::ffi::Xxh3_128::new()?;
+    let mut hash = crate::ffi::file_hasher(algorithm, 0)?;
     let mut buffer = vec![0u8; 256 << 10];
     loop {
         match file.read(&mut buffer) {
@@ -129,6 +126,14 @@ fn stat_for(path: &Path, opts: &Options) -> io::Result<fs::Metadata> {
     } else {
         fs::symlink_metadata(path)
     }
+}
+
+fn guarded_directory(path: &Path, dev: u64, ino: u64, opts: &Options) -> bool {
+    opts.source_guard.as_ref().is_some_and(|guard| guard.excludes(path, dev, ino, opts.copy_links || opts.files_from_set))
+}
+
+fn guarded_entry(entry: &SourceEntry, opts: &Options) -> bool {
+    entry.meta.kind == T_DIR && guarded_directory(&entry.path, entry.meta.attrs.hdev, entry.meta.attrs.ino, opts)
 }
 
 /// Whether a sender lists an entry of this type: every type for a listing or a receiver
@@ -254,7 +259,8 @@ fn scan_bulk(path: &Path, opts: &Options) -> Option<Vec<SourceEntry>> {
 
 pub fn scan_dir(path: &Path, opts: &Options) -> io::Result<Vec<SourceEntry>> {
     #[cfg(target_os = "macos")]
-    if let Some(entries) = scan_bulk(path, opts) {
+    if let Some(mut entries) = scan_bulk(path, opts) {
+        entries.retain(|entry| !guarded_entry(entry, opts));
         return Ok(entries);
     }
     let mut entries = Vec::new();
@@ -281,7 +287,7 @@ pub fn scan_dir(path: &Path, opts: &Options) -> io::Result<Vec<SourceEntry>> {
             }
         };
         let keep = type_listed(opts, entry.meta.kind);
-        if !keep {
+        if !keep || guarded_entry(&entry, opts) {
             continue;
         }
         entries.push(entry);
@@ -351,6 +357,10 @@ pub fn build_root(sources: &[OsString], opts: &Options) -> io::Result<SourceRoot
                 continue;
             }
         };
+        if m.is_dir() && guarded_directory(&path, m.dev(), m.ino(), opts) {
+            crate::errors::report(3, &format!("source directory is inside the destination: \"{}\"", path.display()));
+            continue;
+        }
         if kind_of(&m) == T_DIR && slash {
             match scan_dir(&path, opts) {
                 Ok(listed) => entries.extend(listed),
@@ -581,6 +591,12 @@ pub fn build_selection(sources: &[OsString], names: Option<&[Vec<u8>]>, opts: &O
             }
         };
         let kind = kind_of(&metadata);
+        if kind == T_DIR && guarded_directory(&path.physical, metadata.dev(), metadata.ino(), opts) {
+            if names.is_none() {
+                crate::errors::report(3, &format!("source directory is inside the destination: \"{}\"", path.physical.display()));
+            }
+            continue;
+        }
         if kind == T_DIR && !opts.recursive && !opts.dir_requested {
             continue;
         }
@@ -715,7 +731,7 @@ pub fn build_partial(
             let child = join_rel(&rel, name);
             let path = physical(&child);
             let Ok(meta) = fs::symlink_metadata(&path) else { continue 'targets };
-            if kind_of(&meta) != T_DIR {
+            if kind_of(&meta) != T_DIR || guarded_directory(&path, meta.dev(), meta.ino(), opts) {
                 continue 'targets;
             }
             let context = contexts[&rel].clone();

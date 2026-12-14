@@ -7,6 +7,7 @@ members = [
     "crates/common/x-config",
     "crates/common/x-docs",
     "crates/common/x-hosts",
+    "crates/common/x-link",
     "crates/common/x-term",
     "crates/common/x-time",
     "crates/xcalibur",
@@ -28,6 +29,7 @@ members = [
     "xs/rs/xs-rs",
     "xs/rs/xs-wire",
     "xq",
+    "xsh",
     "xtop",
     "xv/crates/xv",
     "xv/crates/xv-ctl",
@@ -64,6 +66,7 @@ default-members = [
     "crates/common/x-config",
     "crates/common/x-docs",
     "crates/common/x-hosts",
+    "crates/common/x-link",
     "crates/common/x-term",
     "crates/common/x-time",
     "crates/xcalibur",
@@ -82,6 +85,7 @@ default-members = [
     "xs/rs/xs-rs",
     "xs/rs/xs-wire",
     "xq",
+    "xsh",
     "xtop",
     "xv/crates/xv-ctl",
     "xv/crates/xv-keymap",
@@ -117,6 +121,9 @@ exclude = [
 # One table for the whole suite. Where projects disagreed, the crate that needs
 # something else says so in its own manifest (plan.md, MONO-2).
 [workspace.dependencies]
+iroh-mdns-address-lookup = { version = "0.6" }
+x-link = { version = "0.1.0", path = "crates/common/x-link" }
+zeroize = { version = "1.9" }
 aes = { version = "0.8" }
 anyhow = { version = "1.0.105" }
 ashpd = { version = "0.13", default-features = false }
@@ -164,7 +171,7 @@ if-addrs = { version = "0.15" }
 ignore = { version = "0.4" }
 image = { version = "0.25.10", default-features = false }
 imagesize = { version = "0.14" }
-iroh = { version = "=1.4.1", default-features = false }
+iroh = { version = "=1.4.2", default-features = false }
 jiff = { version = "0.2" }
 kamadak-exif = { version = "0.6" }
 libc = { version = "0.2" }
@@ -284,9 +291,9 @@ zbus = { version = "5.19.0", default-features = false }
 zip = { version = "9.9.0", default-features = false }
 zstd = { version = "0.13", default-features = false }
 
-# xs-helper's experiment with Apple's batched UDP path (xs/rs/vendor/netwatch-0.19.3/src/udp.rs).
+# xs-helper's experiment with Apple's batched UDP path (xs/rs/vendor/netwatch-0.20.2/src/udp.rs).
 [patch.crates-io]
-netwatch = { path = "xs/rs/vendor/netwatch-0.19.3" }
+netwatch = { path = "xs/rs/vendor/netwatch-0.20.2" }
 # xxplorer's Wayland drag-and-drop patches (xxplorer/scripts/patch-gpui.sh regenerates the copy).
 gpui-pre-linux = { path = "xxplorer/vendor/gpui-pre-linux-0.3.5" }
 

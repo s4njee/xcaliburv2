@@ -146,6 +146,27 @@ fn a_rust_client_pulls_a_delta_from_the_cpp_sender() {
     check(&root, &log, "server", &source, &dest, &bytes);
 }
 
+#[test]
+fn modern_push_and_pull_use_fresh_seeds_and_reuse_the_delta_basis() {
+    let program = Path::new(xs_rs());
+    let mut seeds = Vec::new();
+    for pull in [false, true] {
+        let root = temp_root("seeded");
+        let (source, dest, bytes) = make_case(&root);
+        let log = root.join("frames.log");
+        transfer(program, program, &log, &source, &dest, pull);
+        let seed_frames: Vec<_> = fs::read_to_string(&log).unwrap().lines().filter_map(|line| {
+            let detail = line.strip_prefix("client 71 8 ")?;
+            Some(detail.parse::<u64>().unwrap())
+        }).collect();
+        assert_eq!(seed_frames.len(), 1);
+        assert_ne!(seed_frames[0], 0);
+        seeds.push(seed_frames[0]);
+        check(&root, &log, if pull { "server" } else { "client" }, &source, &dest, &bytes);
+    }
+    assert_ne!(seeds[0], seeds[1]);
+}
+
 #[repr(C)]
 struct Xxh128 {
     low64: u64,

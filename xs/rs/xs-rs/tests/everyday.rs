@@ -8,12 +8,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+mod support;
+
 fn xs_rs() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_xs-rs"))
+    support::xs_rs().to_path_buf()
 }
 
 fn fakessh() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fakessh.sh")
+    support::fakessh().to_path_buf()
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -21,6 +23,8 @@ enum Way {
     Local,
     Push,
     Pull,
+    XshPush,
+    XshPull,
 }
 
 /// (label, client, server program, way). C++ pairs only with XS_BIN.
@@ -30,11 +34,15 @@ fn directions() -> Vec<(String, PathBuf, PathBuf, Way)> {
     let mut pairs = vec![("rs-rs", rust.clone(), rust.clone())];
     if let Some(cpp) = std::env::var_os("XS_BIN").map(PathBuf::from) {
         pairs.push(("rs-cpp", rust.clone(), cpp.clone()));
-        pairs.push(("cpp-rs", cpp, rust));
+        pairs.push(("cpp-rs", cpp, rust.clone()));
     }
     for (label, client, server) in pairs {
         list.push((format!("{label} push"), client.clone(), server.clone(), Way::Push));
         list.push((format!("{label} pull"), client, server, Way::Pull));
+    }
+    if std::env::var_os("XS_TEST_XSH_PEER").is_some() {
+        list.push(("xsh push".into(), rust.clone(), rust.clone(), Way::XshPush));
+        list.push(("xsh pull".into(), rust.clone(), rust, Way::XshPull));
     }
     list
 }
@@ -54,6 +62,10 @@ fn transfer(client: &Path, server: &Path, way: Way, args: &[&str], src: &Path, d
             } else {
                 command.arg(format!("fake:{src_arg}")).arg(dst_arg);
             }
+        }
+        Way::XshPush | Way::XshPull => {
+            let peer = std::env::var("XS_TEST_XSH_PEER").expect("xsh peer name");
+            support::xsh_paths(&mut command, &peer, src, dst, matches!(way, Way::XshPull));
         }
     }
     command.output().unwrap()
@@ -83,6 +95,56 @@ fn stderr(output: &Output) -> String {
 }
 
 const T: u64 = 1_600_000_000;
+
+#[test]
+fn mkpath_creates_missing_parents_only_when_requested() {
+    for (label, client, server, way) in directions() {
+        let root = temp_root("mkpath");
+        let (src, dst) = (root.join("src"), root.join("missing/parent/backup"));
+        write(&src.join("data"), "payload", T);
+        let output = transfer(&client, &server, way, &["-a"], &src, &dst);
+        assert!(!output.status.success(), "{label} should reject a missing parent");
+        assert!(!root.join("missing").exists(), "{label} created a parent");
+        let output = transfer(&client, &server, way, &["-ani", "--mkpath"], &src, &dst);
+        if label == "rs-cpp push" {
+            assert_eq!(output.status.code(), Some(4), "{label}: {}", stderr(&output));
+        } else {
+            assert!(output.status.success(), "{label}: {}", stderr(&output));
+        }
+        assert!(!root.join("missing").exists(), "{label} created a parent in a dry run");
+        // The older C++ client sends its output configuration when printing items.
+        let options = if label == "cpp-rs push" { "-ai" } else { "-aq" };
+        let output = transfer(&client, &server, way, &[options, "--mkpath"], &src, &dst);
+        assert!(output.status.success(), "{label}: {}", stderr(&output));
+        assert_eq!(read(&dst.join("data")).as_deref(), Some("payload"), "{label}");
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn prune_empty_combines_with_filter_files_and_delete() {
+    for (label, client, server, way) in directions() {
+        let root = temp_root("prune");
+        let (src, dst) = (root.join("src"), root.join("dst"));
+        write(&src.join("retained/deep/visible.txt"), "visible", T);
+        write(&src.join("empty/deep/hidden.tmp"), "hidden", T);
+        write(&dst.join("empty/deep/stale.txt"), "stale", T);
+        fs::create_dir(src.join("protected")).unwrap();
+        let includes = root.join("includes");
+        let excludes = root.join("excludes");
+        fs::write(&includes, b"# include\0*/\0*.txt\0").unwrap();
+        fs::write(&excludes, b"; exclude\0*\0").unwrap();
+        let output = transfer(&client, &server, way, &[
+            "-am", "--from0", "--delete-excluded", "--filter=P /protected/",
+            "--include-from", includes.to_str().unwrap(), "--exclude-from", excludes.to_str().unwrap(),
+        ], &src, &dst);
+        assert!(output.status.success(), "{label}: {}", stderr(&output));
+        assert!(dst.join("retained/deep/visible.txt").exists(), "{label}");
+        assert!(dst.join("protected").is_dir(), "{label} pruned a protected directory");
+        assert!(!dst.join("empty").exists(), "{label} retained a pruned directory");
+        fs::remove_dir_all(root).unwrap();
+    }
+}
 
 /// The source, and a destination with extras of every kind.
 fn delete_fixture(root: &Path) -> (PathBuf, PathBuf) {

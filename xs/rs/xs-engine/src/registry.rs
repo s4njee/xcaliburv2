@@ -96,6 +96,7 @@ fn around(dest: &Path) -> Vec<Record> {
 }
 
 /// The receiver's start, before it writes anything.
+#[derive(Default)]
 pub struct Begin {
     /// The destination's journal mark, for a journal run to compare.
     pub mark: Option<Vec<u8>>,
@@ -112,8 +113,8 @@ pub struct Begin {
 /// of those. Return the destination's own mark and, with `want_index`, its own index. A dry
 /// run only reads them; a listing touches nothing.
 pub fn begin(dest: &Path, opts: &Options, want_index: bool) -> Begin {
-    let mut begin = Begin { mark: None, index: None, canonical: None, notes: Vec::new() };
-    if opts.list_only {
+    let mut begin = Begin::default();
+    if opts.list_only || opts.receiver_namespace.is_some() {
         return begin;
     }
     // The destination's nearest existing directory: a new destination has no records, but

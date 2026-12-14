@@ -50,6 +50,7 @@ run() {  # tree direction arm rep
   case $arm in
     quic-s*) streams=${arm#quic-s}; [ "$streams" = 1 ] && streams=0 ;;
     quic-c*) streams=8 conns=$(( ${arm#quic-c} - 1 )) ;;
+    tcp-plain) streams=8 tcp=plain-insecure ;;
     tcp-*) streams=8 tcp=${arm#tcp-} ;;
   esac
   [ "$arm" != ssh ] && { rsh=("$BIN/xs-helper" connect); host=$ID; }

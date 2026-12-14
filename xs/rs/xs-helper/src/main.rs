@@ -21,7 +21,7 @@
 //! XS_DATA_IN_FDS. xs-rs then sends each worker's file data on its own stream (`DATA_STREAMS`), so the
 //! streams' reading, encryption and writing run in parallel over one connection.
 //!
-//! On the wire (ALPN `xs-helper/2`): the client opens one bidirectional stream and writes a u32 count of
+//! On the wire: the client opens one bidirectional stream and writes a u32 count of
 //! data streams, then the command (a u32 count, then each word as a u32 length and its bytes, all
 //! little-endian), then the protocol bytes of its stdin; the other half carries the server's stdout.
 //! Every unidirectional stream starts with a tag byte: SIDE (the listener's stream of stderr messages
@@ -30,21 +30,43 @@
 //!
 //! Key exchange: TLS runs on aws-lc-rs, with the post-quantum hybrid X25519MLKEM768 offered first, so two
 //! current helpers agree on it (and fall back to X25519 with an older one). `listen --require-pq` and
-//! XS_HELPER_REQUIRE_PQ=1 for `connect` close any connection that agreed on a classical exchange before a
-//! byte of the transfer crosses it. Identities and signatures stay ed25519, which is classical.
+//! XS_HELPER_REQUIRE_PQ=1 for `connect` limit TLS to X25519MLKEM768. Identities and signatures use Ed25519.
 use std::collections::HashSet;
+use std::net::{IpAddr, SocketAddr};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::net::UnixDatagram;
 use std::path::PathBuf;
 use std::process::Stdio;
 
 use anyhow::{anyhow, bail, Context, Result};
-use iroh::endpoint::{presets, AfterHandshakeOutcome, Connection, EndpointHooks, RecvStream, SendStream};
+use iroh::endpoint::{AfterHandshakeOutcome, ConnectOptions, Connection, EndpointHooks, RecvStream, SendStream};
 use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey};
+use rustls::NamedGroup;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::unix::pipe;
 use tokio::process::Command;
+use xs_helper::{endpoint_builder, hybrid_only_provider, post_quantum};
 
-const ALPN: &[u8] = b"xs-helper/4";
+const ALPN_AES: &[u8] = b"xs-helper/5/aes";
+const ALPN_CHACHA: &[u8] = b"xs-helper/5";
+const ALPN_LEGACY: &[u8] = b"xs-helper/4";
+
+fn helper_alpns(has_aes: bool) -> Vec<Vec<u8>> {
+    let mut alpns = Vec::new();
+    if has_aes {
+        alpns.push(ALPN_AES.to_vec());
+    }
+    alpns.push(ALPN_CHACHA.to_vec());
+    alpns.push(ALPN_LEGACY.to_vec());
+    alpns
+}
+
+async fn dial(endpoint: &Endpoint, addr: EndpointAddr, alpns: &[Vec<u8>]) -> Result<Connection> {
+    let (first, rest) = alpns.split_first().expect("a helper always offers at least one ALPN");
+    let connecting = endpoint.connect_with_opts(addr, first, ConnectOptions::new().with_additional_alpns(rest.to_vec())).await?;
+    Ok(connecting.await?)
+}
+
 /// Copy buffers: large, so a gigabit stream is a few thousand reads a second, not a hundred thousand.
 const BUFFER: usize = 1 << 20;
 /// What `xs --server` may be given besides the program: xs passes `--server` and, with --chown, that.
@@ -66,12 +88,14 @@ type Sessions = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<[u8; 1
 type Sinks = std::sync::Arc<std::sync::Mutex<Vec<Option<OwnedFd>>>>;
 /// A transfer's TCP data sockets (XS_HELPER_TCP), by token and stream index, as they connect.
 type TcpSessions = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<[u8; 16], Vec<Option<tokio::net::TcpStream>>>>>;
-/// How the data streams travel: QUIC streams, or one TCP connection each, plain or sealed with
-/// AES-256-GCM in records of RECORD bytes (each stream on a thread of its own, so sealing runs on as
+/// How the data streams travel: QUIC streams, or one TCP connection each, plain or sealed
+/// in records of RECORD bytes (each stream on a thread of its own, so sealing runs on as
 /// many cores as there are streams, where ssh seals on one).
 const VIA_QUIC: u8 = 0;
-const VIA_TCP: u8 = 1;
+const VIA_TCP_PLAIN_INSECURE: u8 = 1;
 const VIA_TCP_AES: u8 = 2;
+const VIA_TCP_CHACHA: u8 = 3;
+const PLAIN_TCP_WARNING: &str = "xs-helper: warning: TCP data streams are unencrypted (XS_HELPER_TCP=plain-insecure)";
 const RECORD: usize = 256 << 10;
 const STDERR: u8 = 1;
 const EXIT: u8 = 2;
@@ -113,30 +137,60 @@ static REQUIRE_PQ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 /// The close code for a connection refused for its key exchange.
 const CLASSICAL_REFUSED: u32 = 3;
 
-/// rustls on aws-lc-rs with the post-quantum groups first. TLS 1.3 lets the client send a key share
-/// for each of its first choices; the server takes the first group in its own list that the client
-/// offered, so two helpers built this way agree on X25519MLKEM768. Ordered here rather than through
-/// rustls's `prefer-post-quantum` feature, which another crate's features could turn off.
-fn crypto_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
-    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
-    provider.kx_groups.sort_by_key(|group| !post_quantum(group.name()));
-    std::sync::Arc::new(provider)
+fn validate_data_transport(via: u8, require_pq: bool) -> Result<()> {
+    match via {
+        VIA_TCP_PLAIN_INSECURE if require_pq => bail!("plain-insecure TCP data streams are incompatible with --require-pq"),
+        VIA_QUIC | VIA_TCP_AES | VIA_TCP_CHACHA | VIA_TCP_PLAIN_INSECURE => Ok(()),
+        _ => bail!("unknown data stream transport {via}"),
+    }
 }
 
-fn post_quantum(group: rustls::NamedGroup) -> bool {
-    use rustls::NamedGroup;
-    matches!(group, NamedGroup::X25519MLKEM768 | NamedGroup::secp256r1MLKEM768 | NamedGroup::MLKEM768 | NamedGroup::MLKEM1024)
+fn encrypted_tcp_via(alpn: &[u8]) -> u8 {
+    if alpn == ALPN_CHACHA { VIA_TCP_CHACHA } else { VIA_TCP_AES }
+}
+
+fn data_transport(mode: Option<&str>, streams: u32) -> Result<u8> {
+    Ok(match mode {
+        Some("plain") => bail!("XS_HELPER_TCP=plain was renamed to plain-insecure; use aes for encrypted TCP"),
+        _ if streams == 0 => VIA_QUIC,
+        Some("plain-insecure") => VIA_TCP_PLAIN_INSECURE,
+        Some("aes") => VIA_TCP_AES,
+        _ => VIA_QUIC,
+    })
+}
+
+fn check_plain_tcp_peer(addr: SocketAddr) -> Result<()> {
+    let private = match addr.ip().to_canonical() {
+        IpAddr::V4(ip) => ip.is_private() || ip.is_loopback(),
+        IpAddr::V6(ip) => ip.is_unique_local() || ip.is_loopback(),
+    };
+    if !private {
+        bail!("plain-insecure TCP data streams require a private or loopback peer address (got {addr})");
+    }
+    Ok(())
 }
 
 /// The key exchange a connection's TLS handshake agreed on.
-fn key_exchange(conn: &Connection) -> Option<rustls::NamedGroup> {
+fn key_exchange(conn: &Connection) -> Option<NamedGroup> {
     conn.handshake_data()?.downcast::<noq::crypto::rustls::HandshakeData>().ok()?.negotiated_key_exchange_group
 }
 
-/// Looks at every connection once its handshake is done, before the transfer uses it: says which key
-/// exchange it agreed on (XS_HELPER_VERBOSE), and closes it if that is classical and `require` is set.
-/// Relay and DNS-over-HTTPS connections are not iroh connections, so this leaves them alone: their
-/// servers may not offer a post-quantum exchange, and nothing of the transfer is readable through them.
+/// Record the local QUIC handshake for xs-rs before the remote process can send its HELLO.
+fn report_key_exchange(conn: &Connection) {
+    let Some(fd) = std::env::var("XS_HELPER_TRANSPORT_FD").ok().and_then(|fd| fd.parse::<RawFd>().ok()).filter(|&fd| fd > 2)
+    else {
+        return;
+    };
+    // SAFETY: xs-rs passes the write socket to this helper alone.
+    let socket = unsafe { UnixDatagram::from_raw_fd(fd) };
+    if let Some(group) = key_exchange(conn) {
+        let report = format!("{group:?} {}", post_quantum(group));
+        let _ = socket.send(report.as_bytes());
+    }
+}
+
+/// Reports the agreed group with XS_HELPER_VERBOSE and confirms the requirement before any
+/// transfer stream is used. The TLS provider enforces the same requirement during negotiation.
 #[derive(Debug)]
 struct KeyExchange {
     require: bool,
@@ -152,15 +206,14 @@ impl EndpointHooks for KeyExchange {
         if std::env::var_os("XS_HELPER_VERBOSE").is_some() {
             eprintln!("xs-helper: key exchange with {}: {name}", conn.remote_id().fmt_short());
         }
-        let outcome = if self.require && !group.is_some_and(post_quantum) {
+        let outcome = if self.require && group != Some(NamedGroup::X25519MLKEM768) {
             eprintln!(
-                "xs-helper: refused the connection with {}: it agreed on {name}, not a post-quantum key exchange \
-                 (the other side needs xs-helper with X25519MLKEM768; leave out --require-pq or XS_HELPER_REQUIRE_PQ to allow it)",
+                "xs-helper: refused the connection with {}: X25519MLKEM768 is required (negotiated {name})",
                 conn.remote_id().fmt_short()
             );
             AfterHandshakeOutcome::Reject {
                 error_code: CLASSICAL_REFUSED.into(),
-                reason: b"a post-quantum key exchange is required".to_vec(),
+                reason: b"X25519MLKEM768 is required".to_vec(),
             }
         } else {
             AfterHandshakeOutcome::accept()
@@ -173,11 +226,10 @@ impl EndpointHooks for KeyExchange {
 /// (XS_HELPER_PEER_ADDR) and reach it directly from the first packet, not after hole punching.
 async fn make_endpoint(alpns: Vec<Vec<u8>>, port: Option<u16>) -> Result<Endpoint> {
     let require = REQUIRE_PQ.load(std::sync::atomic::Ordering::Relaxed);
-    let mut builder = Endpoint::builder(presets::N0)
-        .crypto_provider(crypto_provider())
-        .hooks(KeyExchange { require })
-        .secret_key(secret_key()?)
-        .alpns(alpns);
+    let mut builder = endpoint_builder(secret_key()?, alpns, false).hooks(KeyExchange { require });
+    if require {
+        builder = builder.crypto_provider(hybrid_only_provider());
+    }
     if let Some(port) = port {
         builder = builder.bind_addr(format!("0.0.0.0:{port}").as_str()).map_err(|e| anyhow!("binding port {port}: {e}"))?;
     }
@@ -251,15 +303,22 @@ async fn message(send: &mut SendStream, kind: u8, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn aead_key(key: &[u8; 32]) -> aws_lc_rs::aead::LessSafeKey {
-    aws_lc_rs::aead::LessSafeKey::new(
-        aws_lc_rs::aead::UnboundKey::new(&aws_lc_rs::aead::AES_256_GCM, key).expect("a 32-byte key"),
-    )
+fn tcp_key(via: u8, key: &[u8; 32]) -> Option<std::sync::Arc<aws_lc_rs::aead::LessSafeKey>> {
+    use aws_lc_rs::aead::{LessSafeKey, UnboundKey, AES_256_GCM, CHACHA20_POLY1305};
+    let (algorithm, name) = match via {
+        VIA_TCP_AES => (&AES_256_GCM, "AES-256-GCM"),
+        VIA_TCP_CHACHA => (&CHACHA20_POLY1305, "ChaCha20-Poly1305"),
+        _ => return None,
+    };
+    if std::env::var_os("XS_HELPER_VERBOSE").is_some() {
+        eprintln!("xs-helper: TCP data streams use {name}");
+    }
+    Some(std::sync::Arc::new(LessSafeKey::new(UnboundKey::new(algorithm, key).expect("a 32-byte key"))))
 }
 
 /// One data stream on a TCP connection, both ways: `outgoing` (a pipe this side's xs writes DATA to) to
 /// the socket, and the socket to `incoming` (a pipe it reads DATA from). Sealed, each direction is
-/// records of a u32 length and AES-256-GCM ciphertext, the nonce the sending side, the stream and a
+/// records of a u32 length and authenticated ciphertext, the nonce the sending side, the stream and a
 /// counter, so no two records anywhere in the transfer share one.
 fn tcp_streams(
     socket: tokio::net::TcpStream,
@@ -416,6 +475,10 @@ async fn serve(
     tcp: TcpSessions,
 ) -> Result<()> {
     let (token, streams, connections, via, key, words) = read_command(&mut recv).await?;
+    validate_data_transport(via, REQUIRE_PQ.load(std::sync::atomic::Ordering::Relaxed))?;
+    if matches!(via, VIA_TCP_AES | VIA_TCP_CHACHA) && via != encrypted_tcp_via(conn.alpn()) {
+        bail!("the TCP cipher does not match the negotiated helper protocol");
+    }
     // words[0] is the program the client named; we run ours.
     let arguments = words.get(1..).unwrap_or_default();
     if !arguments.iter().any(|a| a == "--server") || !arguments.iter().all(|a| allowed(a)) {
@@ -473,7 +536,13 @@ async fn serve(
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         };
-        let key = (via == VIA_TCP_AES).then(|| std::sync::Arc::new(aead_key(&key)));
+        if via == VIA_TCP_PLAIN_INSECURE {
+            for socket in sockets.iter().take(streams as usize).flatten() {
+                check_plain_tcp_peer(socket.peer_addr()?)?;
+            }
+            eprintln!("{PLAIN_TCP_WARNING}");
+        }
+        let key = tcp_key(via, &key);
         for (index, ((socket, out), input)) in sockets.into_iter().zip(out_ours.drain(..)).zip(in_ours.drain(..)).enumerate() {
             tcp_streams(socket.unwrap(), out, input, key.clone(), 1, index as u8);
         }
@@ -529,7 +598,7 @@ async fn serve(
 }
 
 async fn listen(allowed: HashSet<EndpointId>, any: bool, program: PathBuf, port: Option<u16>, tcp_port: Option<u16>) -> Result<()> {
-    let endpoint = make_endpoint(vec![ALPN.to_vec()], port).await?;
+    let endpoint = make_endpoint(helper_alpns(xs_wire::hardware::has_aes()), port).await?;
     let sessions: Sessions = Default::default();
     let tcp: TcpSessions = Default::default();
     if let Some(tcp_port) = tcp_port {
@@ -646,13 +715,34 @@ async fn connect(peer: EndpointId, command: Vec<String>) -> Result<i32> {
     let send_fds = inherited_fds("XS_HELPER_SEND_FDS");
     let recv_fds = inherited_fds("XS_HELPER_RECV_FDS");
     let streams = if !send_fds.is_empty() && send_fds.len() == recv_fds.len() { send_fds.len() as u32 } else { 0 };
+    // For plain TCP, require an explicit IP:PORT and check it before any network activity.
+    let via = data_transport(std::env::var("XS_HELPER_TCP").ok().as_deref(), streams)?;
+    let require_pq = REQUIRE_PQ.load(std::sync::atomic::Ordering::Relaxed);
+    validate_data_transport(via, require_pq)?;
+    let tcp_addr = if via == VIA_QUIC {
+        None
+    } else {
+        let addr = std::env::var("XS_HELPER_TCP_ADDR").context("XS_HELPER_TCP needs XS_HELPER_TCP_ADDR=IP:PORT")?;
+        if via == VIA_TCP_PLAIN_INSECURE {
+            check_plain_tcp_peer(addr.parse().context("plain-insecure needs XS_HELPER_TCP_ADDR=IP:PORT")?)?;
+            eprintln!("{PLAIN_TCP_WARNING}");
+        }
+        Some(addr)
+    };
     let endpoint = make_endpoint(vec![], None).await?;
     // XS_HELPER_PEER_ADDR: addresses the peer is known to listen on (its `listen --port`), tried at once.
     let mut addr = EndpointAddr::from(peer);
     for known in std::env::var("XS_HELPER_PEER_ADDR").unwrap_or_default().split(',').filter(|a| !a.is_empty()) {
         addr = addr.with_ip_addr(known.trim().parse().context("XS_HELPER_PEER_ADDR takes IP:PORT")?);
     }
-    let conn = endpoint.connect(addr.clone(), ALPN).await.map_err(|e| anyhow!("connecting to {peer}: {e}"))?;
+    let connect_error = |error| {
+        let requirement = if require_pq { " (X25519MLKEM768 required)" } else { "" };
+        anyhow!("connecting to {peer}{requirement}: {error}")
+    };
+    let alpns = helper_alpns(xs_wire::hardware::has_aes());
+    let conn = dial(&endpoint, addr.clone(), &alpns).await.map_err(connect_error)?;
+    let via = if via == VIA_TCP_AES { encrypted_tcp_via(conn.alpn()) } else { via };
+    report_key_exchange(&conn);
     if std::env::var_os("XS_HELPER_VERBOSE").is_some() {
         tokio::spawn(report_paths(conn.clone()));
     }
@@ -665,20 +755,12 @@ async fn connect(peer: EndpointId, command: Vec<String>) -> Result<i32> {
     };
     let mut token = [0u8; 16];
     std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut token)?;
-    // XS_HELPER_TCP=plain|aes with XS_HELPER_TCP_ADDR=IP:PORT (the listener's --tcp-port): the data
-    // streams on TCP connections of their own, the kernel's and the card's packet work instead of QUIC's.
-    let via = match std::env::var("XS_HELPER_TCP").as_deref() {
-        _ if streams == 0 => VIA_QUIC,
-        Ok("plain") => VIA_TCP,
-        Ok("aes") => VIA_TCP_AES,
-        _ => VIA_QUIC,
-    };
     let mut key = [0u8; 32];
     std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut key)?;
     let mut extra = Vec::new();
     for _ in 0..connections {
         let data_endpoint = make_endpoint(vec![], None).await?;
-        let data_conn = data_endpoint.connect(addr.clone(), ALPN).await.map_err(|e| anyhow!("connecting to {peer}: {e}"))?;
+        let data_conn = dial(&data_endpoint, addr.clone(), &alpns).await.map_err(connect_error)?;
         let (mut hello, _) = data_conn.open_bi().await?;
         hello.write_all(&[DATA_CONN]).await?;
         hello.write_all(&token).await?;
@@ -690,11 +772,14 @@ async fn connect(peer: EndpointId, command: Vec<String>) -> Result<i32> {
     write_command(&mut send, &token, streams, connections, via, &key, &command).await?;
     let mut send_fds = send_fds;
     let mut recv_fds = recv_fds;
-    if via != VIA_QUIC {
-        let tcp_addr = std::env::var("XS_HELPER_TCP_ADDR").context("XS_HELPER_TCP needs XS_HELPER_TCP_ADDR=IP:PORT")?;
-        let sealing = (via == VIA_TCP_AES).then(|| std::sync::Arc::new(aead_key(&key)));
+    if let Some(tcp_addr) = tcp_addr {
+        let sealing = tcp_key(via, &key);
         for (index, (out, input)) in send_fds.drain(..).zip(recv_fds.drain(..)).enumerate() {
-            let mut socket = tokio::net::TcpStream::connect(&tcp_addr).await.with_context(|| format!("connecting to {tcp_addr}"))?;
+            let mut socket =
+                tokio::net::TcpStream::connect(&tcp_addr).await.with_context(|| format!("connecting to {tcp_addr}"))?;
+            if via == VIA_TCP_PLAIN_INSECURE {
+                check_plain_tcp_peer(socket.peer_addr()?)?;
+            }
             socket.write_all(&token).await?;
             socket.write_all(&[index as u8]).await?;
             tcp_streams(socket, out, input, sealing.clone(), 0, index as u8);
@@ -759,6 +844,7 @@ fn usage() -> ! {
 async fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        Some("supports-require-pq") if args.len() == 1 => println!("X25519MLKEM768"),
         Some("id") => println!("{}", secret_key()?.public()),
         Some("listen") => {
             let (mut allowed, mut any, mut program, mut port, mut tcp_port) =
@@ -807,9 +893,47 @@ mod tests {
     use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey};
     use rustls::NamedGroup;
 
-    use super::{crypto_provider, key_exchange, KeyExchange};
+    use super::{
+        check_plain_tcp_peer, data_transport, dial, encrypted_tcp_via, helper_alpns, key_exchange,
+        validate_data_transport, KeyExchange, ALPN_LEGACY, VIA_QUIC, VIA_TCP_AES, VIA_TCP_CHACHA, VIA_TCP_PLAIN_INSECURE,
+    };
+    use xs_helper::{crypto_provider, hybrid_only_provider};
 
     const TEST_ALPN: &[u8] = b"xs-helper-test";
+
+    #[test]
+    fn cleartext_tcp_requires_an_explicit_mode_and_a_private_peer() {
+        assert!(data_transport(Some("plain"), 1).unwrap_err().to_string().contains("plain-insecure"));
+        assert_eq!(data_transport(None, 1).unwrap(), VIA_QUIC);
+        assert_eq!(data_transport(Some("plain-insecure"), 0).unwrap(), VIA_QUIC);
+        assert_eq!(data_transport(Some("plain-insecure"), 1).unwrap(), VIA_TCP_PLAIN_INSECURE);
+        assert!(validate_data_transport(VIA_TCP_PLAIN_INSECURE, false).is_ok());
+        assert!(validate_data_transport(VIA_TCP_PLAIN_INSECURE, true).is_err());
+        assert!(validate_data_transport(VIA_TCP_AES, true).is_ok());
+        assert!(validate_data_transport(255, false).is_err());
+
+        for addr in [
+            "10.0.0.2:9",
+            "172.31.255.255:9",
+            "192.168.0.2:9",
+            "127.0.0.1:9",
+            "[::1]:9",
+            "[fd00::2]:9",
+            "[::ffff:192.168.0.2]:9",
+        ] {
+            assert!(check_plain_tcp_peer(addr.parse().unwrap()).is_ok(), "{addr}");
+        }
+        for addr in [
+            "172.32.0.1:9",
+            "100.64.0.1:9",
+            "198.51.100.2:9",
+            "0.0.0.0:9",
+            "[2001:db8::2]:9",
+            "[::ffff:198.51.100.2]:9",
+        ] {
+            assert!(check_plain_tcp_peer(addr.parse().unwrap()).is_err(), "{addr}");
+        }
+    }
 
     /// What an older helper (or another iroh program) on ring offers: X25519 alone.
     fn classical() -> Arc<rustls::crypto::CryptoProvider> {
@@ -837,15 +961,11 @@ mod tests {
         client: &Endpoint,
         server: &Endpoint,
     ) -> (anyhow::Result<iroh::endpoint::Connection>, anyhow::Result<iroh::endpoint::Connection>) {
-        let mut addr = EndpointAddr::from(server.id());
-        for socket in server.bound_sockets() {
-            addr = addr.with_ip_addr(socket);
-        }
         let accepting = async {
             let incoming = server.accept().await.ok_or_else(|| anyhow::anyhow!("endpoint closed"))?;
             anyhow::Ok(incoming.await?)
         };
-        let connecting = async { anyhow::Ok(client.connect(addr, TEST_ALPN).await?) };
+        let connecting = async { anyhow::Ok(client.connect(peer_address(server), TEST_ALPN).await?) };
         let (client_side, server_side) =
             tokio::time::timeout(std::time::Duration::from_secs(20), async { tokio::join!(connecting, accepting) })
                 .await
@@ -853,20 +973,77 @@ mod tests {
         (client_side, server_side)
     }
 
+    fn peer_address(server: &Endpoint) -> EndpointAddr {
+        server.bound_sockets().into_iter().fold(EndpointAddr::from(server.id()), EndpointAddr::with_ip_addr)
+    }
+
+    async fn handshake_rejected(client: &Endpoint, server: &Endpoint) {
+        // QUIC can reject a TLS offer before iroh can yield it from accept().
+        let accepting = async {
+            let incoming = server.accept().await.expect("server must stay open");
+            assert!(incoming.await.is_err(), "the listener accepted the incompatible handshake");
+        };
+        let connecting = async {
+            let error = match client.connect(peer_address(server), TEST_ALPN).await {
+                Ok(_) => panic!("the client completed the incompatible handshake"),
+                Err(error) => error,
+            };
+            assert!(error.to_string().contains("crypto"), "unexpected connection failure: {error}");
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::select! {
+                () = accepting => {}
+                () = connecting => {}
+            }
+        })
+        .await
+        .expect("the handshake was not rejected");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn encrypted_tcp_negotiates_the_cipher_from_both_helpers() {
+        let client = endpoint(crypto_provider(), false).await;
+        let server = endpoint(crypto_provider(), false).await;
+        for (client_aes, server_alpns, expected) in [
+            (true, helper_alpns(true), VIA_TCP_AES),
+            (true, helper_alpns(false), VIA_TCP_CHACHA),
+            (false, helper_alpns(true), VIA_TCP_CHACHA),
+            (false, vec![ALPN_LEGACY.to_vec()], VIA_TCP_AES),
+        ] {
+            server.set_alpns(server_alpns);
+            let client_alpns = helper_alpns(client_aes);
+            let connecting = dial(&client, peer_address(&server), &client_alpns);
+            let accepting = async { server.accept().await.unwrap().await.unwrap() };
+            let (client_conn, server_conn) = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                async { tokio::join!(connecting, accepting) },
+            )
+            .await
+            .expect("the helper negotiation completed");
+            let client_conn = client_conn.unwrap();
+            assert_eq!(client_conn.alpn(), server_conn.alpn());
+            assert_eq!(encrypted_tcp_via(client_conn.alpn()), expected);
+        }
+    }
+
     #[test]
     fn post_quantum_groups_come_first() {
         let provider = crypto_provider();
         assert_eq!(provider.kx_groups[0].name(), NamedGroup::X25519MLKEM768);
         assert!(provider.kx_groups.iter().any(|group| group.name() == NamedGroup::X25519), "X25519 stays, for older peers");
+        let strict = hybrid_only_provider();
+        assert_eq!(strict.kx_groups.iter().map(|group| group.name()).collect::<Vec<_>>(), [NamedGroup::X25519MLKEM768]);
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn two_helpers_agree_on_x25519mlkem768() {
-        let (client, server) = (endpoint(crypto_provider(), true).await, endpoint(crypto_provider(), true).await);
-        let (client_side, server_side) = pair(&client, &server).await;
-        let (client_side, server_side) = (client_side.unwrap(), server_side.unwrap());
-        assert_eq!(key_exchange(&client_side), Some(NamedGroup::X25519MLKEM768));
-        assert_eq!(key_exchange(&server_side), Some(NamedGroup::X25519MLKEM768));
+        let strict = endpoint(hybrid_only_provider(), true).await;
+        let compatible = endpoint(crypto_provider(), false).await;
+        for (client, server) in [(&strict, &compatible), (&compatible, &strict)] {
+            let (client_side, server_side) = pair(client, server).await;
+            assert_eq!(key_exchange(&client_side.unwrap()), Some(NamedGroup::X25519MLKEM768));
+            assert_eq!(key_exchange(&server_side.unwrap()), Some(NamedGroup::X25519MLKEM768));
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -875,18 +1052,8 @@ mod tests {
         let (client_side, _server_side) = pair(&client, &server).await;
         assert_eq!(key_exchange(&client_side.unwrap()), Some(NamedGroup::X25519));
 
-        // Required by the client: refused on its side before the transfer could use it.
-        let (client, server) = (endpoint(crypto_provider(), true).await, endpoint(classical(), false).await);
-        let (client_side, _server_side) = pair(&client, &server).await;
-        assert!(client_side.is_err(), "a classical exchange passed the client's requirement");
-
-        // Required by the listener: an older client is closed with the reason.
-        let (client, server) = (endpoint(classical(), false).await, endpoint(crypto_provider(), true).await);
-        let (client_side, server_side) = pair(&client, &server).await;
-        assert!(server_side.is_err(), "a classical exchange passed the listener's requirement");
-        if let Ok(conn) = client_side {
-            let reason = conn.closed().await.to_string();
-            assert!(reason.contains("post-quantum"), "{reason}");
-        }
+        let strict = endpoint(hybrid_only_provider(), true).await;
+        handshake_rejected(&strict, &server).await;
+        handshake_rejected(&server, &strict).await;
     }
 }

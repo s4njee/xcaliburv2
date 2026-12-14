@@ -170,11 +170,12 @@ pub(super) fn untouched(opts: &Options, before: Option<&Stat>, entry: &EntryMeta
     if entry.kind == T_REG && before.len() as i64 != entry.size {
         return false;
     }
-    let mtime_compared = opts.times || (entry.kind == T_REG && !opts.size_only);
+    let preserve_mtime = opts.preserve_mtime(entry.kind);
+    let mtime_compared = preserve_mtime || (entry.kind == T_REG && !opts.size_only);
     if mtime_compared && before.mtime() != entry.attrs.mtime {
         return false;
     }
-    if opts.times && opts.checksum && before.mtime_nsec() != entry.attrs.mtime_ns as i64 {
+    if preserve_mtime && opts.checksum && before.mtime_nsec() != entry.attrs.mtime_ns as i64 {
         return false;
     }
     if entry.kind != T_LNK

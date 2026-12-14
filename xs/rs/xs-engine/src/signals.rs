@@ -36,6 +36,13 @@ extern "C" {
 }
 
 static SERVER: AtomicBool = AtomicBool::new(false);
+static COOPERATIVE_IO: AtomicBool = AtomicBool::new(false);
+pub static IO_CANCELLED: AtomicBool = AtomicBool::new(false);
+
+/// Downloads and device imaging cooperate so they can save a prefix or clean up a backup.
+pub fn cooperative_io() {
+    COOPERATIVE_IO.store(true, Ordering::Release);
+}
 /// `--watch`: stopping between runs is how a watch ends, and is no error.
 static WATCHING: AtomicBool = AtomicBool::new(false);
 static WATCH_QUIET: AtomicBool = AtomicBool::new(false);
@@ -83,6 +90,13 @@ pub fn install(server: bool) {
         }
         if WATCHING.load(Ordering::Relaxed) {
             stop_watching();
+        }
+        if COOPERATIVE_IO.load(Ordering::Acquire) {
+            IO_CANCELLED.store(true, Ordering::Relaxed);
+            // A second signal can still end a stuck I/O operation immediately.
+            if unsafe { sigwait(&set, &mut signal) } != 0 {
+                return;
+            }
         }
         crate::transfer::abandon_temps();
         crate::progress::restore_cursor();

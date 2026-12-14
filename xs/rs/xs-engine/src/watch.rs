@@ -202,15 +202,16 @@ fn warn(verbose: i64, text: &str) {
 }
 
 /// Starts each run: this program again, with the user's arguments.
-struct Runner {
+struct Runner<'a> {
     program: PathBuf,
     arg0: OsString,
     args: Vec<OsString>,
+    filter_stdin: Option<&'a [u8]>,
     batches: u64,
 }
 
-impl Runner {
-    fn new() -> Runner {
+impl<'a> Runner<'a> {
+    fn new(filter_stdin: Option<&'a [u8]>) -> Self {
         let mut args = std::env::args_os();
         let arg0 = args.next().unwrap_or_else(|| OsString::from("xs-rs"));
         // The running program, even if a newer one has been installed over it since.
@@ -219,7 +220,7 @@ impl Runner {
         } else {
             std::env::current_exe().unwrap_or_else(|_| PathBuf::from(&arg0))
         };
-        Runner { program, arg0, args: args.collect(), batches: 0 }
+        Runner { program, arg0, args: args.collect(), filter_stdin, batches: 0 }
     }
 
     /// One run: full without a batch. Its exit code, or 12 if it could not start or was
@@ -228,6 +229,15 @@ impl Runner {
         use std::os::unix::process::CommandExt;
         let mut command = Command::new(&self.program);
         command.arg0(&self.arg0);
+        if let Some(content) = self.filter_stdin {
+            match crate::fallback::replay(content) {
+                Ok(input) => { command.stdin(input); }
+                Err(error) => {
+                    warn(verbose, &format!("cannot replay filter input: {}", crate::errors::describe(&error)));
+                    return 11;
+                }
+            }
+        }
         let file = match batch {
             Some(batch) => match self.write_batch(batch) {
                 Ok(file) => {
@@ -357,7 +367,7 @@ pub fn run(cli: &Cli) -> io::Result<i32> {
         warn(verbose, &format!("{text}; checking everything every {} s instead", POLL_INTERVAL.as_secs()));
         shared.pending.lock().unwrap().polling = true;
     }
-    let mut runner = Runner::new();
+    let mut runner = Runner::new(cli.filter_stdin.as_deref());
     let code = runner.run(None, true, verbose);
     if !matches!(outcome(code), Outcome::Done) {
         return Ok(code);
@@ -376,7 +386,7 @@ pub fn run(cli: &Cli) -> io::Result<i32> {
             warn(0, &format!("{} was removed, moved or unmounted; stopping", source.display()));
             return Ok(23);
         }
-        let mut full = taken.full || retry_at.is_some() || !taken.any();
+        let mut full = cli.options.prune_empty || taken.full || retry_at.is_some() || !taken.any();
         if !full {
             if let Some(path) = hard_linked(&source, &taken.files) {
                 note(verbose, &format!("{} changed and has other hard links: checking everything", path.display()));

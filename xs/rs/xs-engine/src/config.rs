@@ -30,9 +30,6 @@ fn read_config_frame<R: Read>(reader: &mut R, allow_keepalive: bool) -> io::Resu
         }
         let len = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
         let kind = header[4];
-        if len > xs_wire::MAX_PAYLOAD {
-            return protocol::bad("protocol error: oversized frame");
-        }
         if kind == frame_type::IO_CONFIG && len > 20 {
             return protocol::bad("protocol error: malformed I/O configuration (oversized)");
         }
@@ -54,7 +51,12 @@ fn read_config_frame<R: Read>(reader: &mut R, allow_keepalive: bool) -> io::Resu
         if kind == frame_type::SPARSE_CONFIG && len != 1 {
             return protocol::bad("protocol error: malformed or unnegotiated sparse configuration");
         }
-        let mut payload = vec![0u8; len as usize];
+        if len > protocol::frame_limit(kind, 0).min(protocol::frame_limit(frame_type::HELLO, 0)) {
+            return protocol::bad("protocol error: oversized frame");
+        }
+        let mut payload = Vec::new();
+        payload.try_reserve_exact(len as usize).map_err(|error| io::Error::new(io::ErrorKind::OutOfMemory, error))?;
+        payload.resize(len as usize, 0);
         reader.read_exact(&mut payload).map_err(|error| match error.kind() {
             io::ErrorKind::UnexpectedEof => io::Error::new(io::ErrorKind::InvalidData, "connection closed inside a frame"),
             _ => error,
@@ -80,8 +82,7 @@ fn config_frame<R: Read>(reader: &mut R, allow_keepalive: bool) -> ConfigResult<
     }
 }
 
-/// The client sends configuration frames in feature order: IO, compression, ownership.
-/// This implementation negotiates only those three.
+/// Read the optional seed confirmation and the negotiated configuration frames in wire order.
 pub(crate) fn read_configuration<R: Read, W: Write>(
     reader: &mut R,
     writer: &mut W,
@@ -90,6 +91,15 @@ pub(crate) fn read_configuration<R: Read, W: Write>(
     role: u8,
     control: &IoControl,
 ) -> ConfigResult<()> {
+    if features & feature::DELTA_SEED != 0 {
+        let frame = config_frame(reader, false)?;
+        let Config::DeltaSeed(seed) = Config::decode(frame.kind, &frame.payload, features)
+            .map_err(|error| (2, format!("protocol error: {error}")))?
+        else {
+            return Err((2, "protocol error: expected delta checksum seed".into()));
+        };
+        options.delta_seed = seed.get();
+    }
     if features & feature::IO_CONTROL != 0 {
         let frame = config_frame(reader, false)?;
         if frame.kind != frame_type::IO_CONFIG {
@@ -269,6 +279,14 @@ pub(crate) fn read_configuration<R: Read, W: Write>(
             return Err((2, "protocol error: malformed delete-after configuration".into()));
         }
         options.delete_after = true;
+    }
+    if features & feature::PRUNE_EMPTY != 0 {
+        let frame = config_frame(reader, control.keepalive_enabled())?;
+        let config = Config::decode(frame.kind, &frame.payload, features).ok();
+        if frame.kind != frame_type::PRUNE_CONFIG || config != Some(Config::Prune) {
+            return Err((2, "protocol error: malformed prune-empty configuration".into()));
+        }
+        options.prune_empty = true;
     }
     if features & feature::DIR_OUTPUT != 0 {
         let frame = config_frame(reader, control.keepalive_enabled())?;

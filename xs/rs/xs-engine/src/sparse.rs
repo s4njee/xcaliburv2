@@ -1,11 +1,8 @@
 //! How a receiver lays files out on disk: `-S`/`--sparse` (sparse.cpp), `--preallocate` and
 //! `--fsync`.
 //!
-//! Every output here is a new temporary file (xs-rs has no `--inplace`), so a range left
-//! unwritten reads as zeros: a sparse write simply skips runs of zero blocks, and
-//! `finish_infile` sets the length. Ranges copied from a delta basis or a resume prefix are
-//! written whole; `compact` punches their zero blocks out afterwards, as `sparse_compact`
-//! does.
+//! New files can skip zero runs. When overwriting an existing inode, clear the data
+//! already there by punching holes or writing the zeros. Completion sets the final length.
 
 use std::fs::File;
 use std::io;
@@ -33,6 +30,10 @@ fn zero(bytes: &[u8]) -> bool {
 /// of the file, so whole zero blocks stay holes. A zero run shorter than a block is skipped
 /// too: the file is new, so those bytes are zeros already.
 pub fn write_runs(bytes: &[u8], offset: u64, mut write: impl FnMut(&[u8], u64) -> io::Result<()>) -> io::Result<()> {
+    visit_runs(bytes, offset, |run, at, hole| if hole { Ok(()) } else { write(run, at) })
+}
+
+fn visit_runs(bytes: &[u8], offset: u64, mut visit: impl FnMut(&[u8], u64, bool) -> io::Result<()>) -> io::Result<()> {
     let mut position = 0usize;
     while position < bytes.len() {
         let first = ((BLOCK - (offset + position as u64) % BLOCK) as usize).min(bytes.len() - position);
@@ -45,9 +46,7 @@ pub fn write_runs(bytes: &[u8], offset: u64, mut write: impl FnMut(&[u8], u64) -
             }
             end += next;
         }
-        if !hole {
-            write(&bytes[position..end], offset + position as u64)?;
-        }
+        visit(&bytes[position..end], offset + position as u64, hole)?;
         position = end;
     }
     Ok(())
@@ -59,6 +58,48 @@ pub fn write_at(file: &File, bytes: &[u8], offset: u64) -> io::Result<()> {
         write_runs(bytes, offset, |run, at| file.write_all_at(run, at))
     } else {
         file.write_all_at(bytes, offset)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Layout {
+    Plain,
+    SparseNew,
+    SparseExisting,
+}
+
+impl Layout {
+    pub(crate) fn write(
+        self,
+        fd: c_int,
+        bytes: &[u8],
+        offset: u64,
+        mut write: impl FnMut(&[u8], u64) -> io::Result<()>,
+    ) -> io::Result<()> {
+        match self {
+            Self::Plain => write(bytes, offset),
+            Self::SparseNew => write_runs(bytes, offset, write),
+            Self::SparseExisting => visit_runs(bytes, offset, |run, at, hole| {
+                if !hole {
+                    return write(run, at);
+                }
+                // Some filesystems only punch whole blocks. Clear the unaligned edges
+                // explicitly, and use ordinary writes when the filesystem cannot punch.
+                let leading = ((BLOCK - at % BLOCK) % BLOCK).min(run.len() as u64);
+                let middle = (run.len() as u64 - leading) / BLOCK * BLOCK;
+                if middle == 0 || !punch(fd, at + leading, middle) {
+                    return write(run, at);
+                }
+                if leading > 0 {
+                    write(&run[..leading as usize], at)?;
+                }
+                let tail = (leading + middle) as usize;
+                if tail < run.len() {
+                    write(&run[tail..], at + tail as u64)?;
+                }
+                Ok(())
+            }),
+        }
     }
 }
 

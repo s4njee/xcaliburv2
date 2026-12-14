@@ -39,7 +39,7 @@ pub(super) fn note_extras<'l>(
     names: &std::collections::HashSet<&[u8]>,
     listing: impl Iterator<Item = (&'l Vec<u8>, bool)>,
     filters: &FilterList,
-) -> bool {
+) -> io::Result<bool> {
     let mut found = Vec::new();
     for (name, is_dir) in listing {
         if names.contains(name.as_slice()) {
@@ -49,11 +49,13 @@ pub(super) fn note_extras<'l>(
         if filters.protected(&rel, is_dir, r.opts.delete_excluded, false) {
             continue;
         }
-        found.push(Candidate { path: dir.join(std::ffi::OsStr::from_bytes(name)), rel, is_dir });
+        let path = dir.join(std::ffi::OsStr::from_bytes(name));
+        let charge = r.directory_budget.reserve(std::mem::size_of::<Candidate>() * 2 + path.capacity() + rel.capacity())?;
+        found.push((Candidate { path, rel, is_dir }, charge));
     }
     let any = !found.is_empty();
     r.deletions.lock().unwrap().extend(found);
-    any
+    Ok(any)
 }
 
 /// Remove the noted extras, deepest first; called once every file is in place.
@@ -67,9 +69,9 @@ pub(super) fn run(r: &Receiving, sender_failed: bool) {
         return;
     }
     // rsync processes a directory's extras from the end of its sorted list.
-    candidates.sort_by(|a, b| b.path.cmp(&a.path));
+    candidates.sort_by(|(a, _), (b, _)| b.path.cmp(&a.path));
     crate::progress::stats().deleting.store(true, Ordering::Relaxed);
-    for candidate in candidates {
+    for (candidate, _charge) in candidates {
         let _ = remove_tree(r, &candidate.path, candidate.is_dir, &candidate.rel, true, true);
         if r.delete_limited.load(Ordering::Relaxed) {
             break;

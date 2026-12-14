@@ -87,6 +87,10 @@ impl<'a> Decoder<'a> {
         self.rest.is_empty()
     }
 
+    pub fn remaining_len(&self) -> usize {
+        self.rest.len()
+    }
+
     pub fn byte(&mut self) -> Result<u8, DecodeError> {
         let (&first, rest) = self.rest.split_first().ok_or(DecodeError::Truncated)?;
         self.rest = rest;

@@ -14,6 +14,25 @@ fn main() {
         println!("cargo:rustc-link-lib=dylib=zstd");
     }
     println!("cargo:rustc-env=XS_RS_GIT={}", git_revision());
+    release_keys();
+}
+
+fn release_keys() {
+    println!("cargo:rerun-if-env-changed=XS_RS_RELEASE_KEY_DIR");
+    let input = std::env::var_os("XS_RS_RELEASE_KEY_DIR").map(PathBuf::from);
+    let output = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    for name in ["ed25519.der", "ml-dsa-65.der"] {
+        let bytes = if let Some(directory) = &input {
+            let file = directory.join(name);
+            println!("cargo:rerun-if-changed={}", file.display());
+            let bytes = std::fs::read(&file).unwrap_or_else(|error| panic!("cannot read {}: {error}", file.display()));
+            assert!(!bytes.is_empty(), "empty release public key {}", file.display());
+            bytes
+        } else {
+            Vec::new()
+        };
+        std::fs::write(output.join(name), bytes).expect("write embedded release public key");
+    }
 }
 
 fn git(args: &[&str]) -> Option<String> {

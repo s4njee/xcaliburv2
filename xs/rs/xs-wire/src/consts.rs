@@ -77,6 +77,8 @@ pub mod frame_type {
     /// before its DONE, for a client that is neither end (F11): entries seen (regular,
     /// directories, links, specials), their bytes, files and bytes written, bytes matched.
     pub const TOTALS: u8 = 70;
+    /// Completes HELLO for peers with `feature::DELTA_SEED`, before other configuration.
+    pub const DELTA_SEED: u8 = 71;
 }
 
 /// Directory frame flags (`DF_*`).
@@ -192,6 +194,11 @@ pub mod feature {
     /// it has them too, so the negotiated bit means both ends do; the client then puts
     /// AES-GCM ahead of ChaCha20 in ssh's cipher list on later runs to that host.
     pub const AES_HARDWARE: u64 = 1 << 52;
+    /// xs-rs only: direct TCP uses transcript-bound, rotating keys per stream and direction.
+    /// The endpoints use AES-256-GCM with AES_HARDWARE, or ChaCha20-Poly1305 otherwise.
+    pub const DIRECT_KEYS_V2: u64 = 1 << 53;
+    /// Delta block checks and DELTA_END use the session seed confirmed after HELLO.
+    pub const DELTA_SEED: u64 = 1 << 54;
 }
 
 /// The boolean options of HELLO, one byte each, in `WIRE_V3_BOOL_OPTS` order.

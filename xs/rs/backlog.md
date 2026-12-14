@@ -320,8 +320,8 @@ line has an option it does not support; xs-rs does not (see P1-1).
 - Map errors to rsync's table: 1 (syntax), 2 (protocol), 3 (selection), 4 (unsupported), 5 (start), 10
   (socket), 11 (file I/O), 12 (stream), 20 (signal), 23 (partial), 24 (vanished), 25 (max-delete),
   30 (timeout), 35 (connect timeout).
-- `xs-rs -a src/ no/such/dst/` should fail with 11 rather than create every missing parent
-  (`a_dest_parent_missing`): rsync creates only the last path component unless `--mkpath` is given (P1-11).
+- `xs-rs -a src/ no/such/dst/` fails with 11. The receiver creates only the final directory unless
+  `--mkpath` is given (`a_dest_parent_missing`, `a_mkpath`).
 - `xs-rs src dst/` without `-r` or `-d` should print `skipping directory src` and create nothing
   (`no_r_dir_skipped`, `no_r_files_and_dir`).
 
@@ -336,8 +336,9 @@ line has an option it does not support; xs-rs does not (see P1-1).
 
 ### P1-9 Remaining selection options. **M**
 **Options:**
-- `-m`/`--prune-empty-dirs`.
-- `--exclude-from`/`--include-from`, which honour `--from0`.
+- `-m`/`--prune-empty-dirs` implemented. The receiving side resolves empty chains before sending
+  file requests. Sender and receiver bound the staged directory metadata.
+- `--exclude-from`/`--include-from` implemented, including `--from0` and filter input from stdin.
 - `-F`/`-FF`.
 - `-C`/`--cvs-exclude`: done (2026-12-06). `-C` had never worked: every copy with it failed with "malformed
   filter configuration" (the CVS byte went out without the merge-filter feature it needs), and the rule
@@ -345,7 +346,8 @@ line has an option it does not support; xs-rs does not (see P1-1).
   adds each directory's `.cvsignore`, goes after every other rule, and is asked of a sending server with the
   CVS byte, as the C++ engine does. Matches rsync in 42 local, push and pull cases with either engine,
   `--delete` and `--delete-excluded` included (`tests/filters.rs`).
-- `--max-size`/`--min-size` with rsync's units.
+- `--max-size`/`--min-size` implemented with decimal and binary units. The receiver leaves skipped
+  filenames in the directory list so `--delete` retains matching destination files.
 - `--files-from` from a remote file (`host:list`).
 
 **Wire:** `PRUNE_CONFIG`, HELLO `max_size` and `min_size`.
@@ -354,21 +356,23 @@ line has an option it does not support; xs-rs does not (see P1-1).
 and `max_min_size_units` pass.
 
 ### P1-10 Times. **S**
-**Options:** `-O`/`--omit-dir-times` and `-J`/`--omit-link-times`.
+**Options:** `-O`/`--omit-dir-times` and `-J`/`--omit-link-times` now omit the selected timestamps
+while preserving regular-file times with `-t`.
 
-**Hard-link bug:** after a `-H` copy, a second identical run reports `.d..t...... sub/`
-(`hardlinks_H_existing_*`, `hardlinks_H_repeat_itemize`). The directory's mtime is set before the hard links
-are made inside it and is not restored afterwards.
+**Hard links:** the receiver restores directory timestamps after linking aliases. A repeated `-Hii`
+copy reports already-linked symlinks with their `-> target` suffix.
 
 **Done when:** `omit_dir_times*`, `omit_link_times` and the `hardlinks_H_existing_*` cases pass.
 
 ### P1-11 Destination-side safety and layout. **M**
 **Options:**
-- `--mkpath`.
+- `--mkpath` implemented for missing filesystem destination ancestors.
 - `--partial-dir=DIR`.
 - `--delay-updates`: put every file in place at the end, for a destination that is always consistent.
 - `-T`/`--temp-dir`.
-- `--inplace`: write directly, needed for large VM images; see the difftest `inplace*` cases.
+- `--inplace`: implemented for regular files, including sparse and delta updates. Existing hardlinks
+  retain their inode. A destination symlink is replaced at its own name. An interruption can leave
+  an existing file partly updated. See the difftest `inplace*` cases and `tests/layout.rs`.
 - `--append` and `--append-verify`.
 
 **Nested destination:** `xs-rs -a src/ src/backup/` copies `backup/` into itself on the second run

@@ -92,6 +92,11 @@ pub fn cache_home_in(env: Env) -> Option<PathBuf> {
     base(env, "XDG_CACHE_HOME", ".cache")
 }
 
+/// `$XDG_DATA_HOME`, else `~/.local/share`, from `env`.
+pub fn data_home_in(env: Env) -> Option<PathBuf> {
+    base(env, "XDG_DATA_HOME", ".local/share")
+}
+
 /// An XDG base directory: `name` if it is an absolute path, else `under_home` in `$HOME`.
 fn base(env: Env, name: &str, under_home: &str) -> Option<PathBuf> {
     env(name)
