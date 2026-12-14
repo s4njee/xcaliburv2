@@ -24,7 +24,8 @@ Post-quantum encryption, sessions that survive a lost network, and no open login
 [Configuration](#configuration) ·
 [How it works](#how-it-works) ·
 [Security](#security) ·
-[Limits](#limits)
+[Limits](#limits) ·
+[Architecture](ARCHITECTURE.md)
 
 </div>
 
@@ -367,8 +368,8 @@ flowchart LR
 - **File data** goes over TCP where TCP connects, because the kernel moves bulk data with less work than QUIC
   needs. Each TCP connection proves that it belongs to its transfer. Without TCP, the data uses QUIC.
 
-[ADR 0001](adr/0001-transport.md) records the design. [backlog-daemon.md](backlog-daemon.md) lists what is done
-and planned.
+[ARCHITECTURE.md](ARCHITECTURE.md) explains the choice of QUIC, post-quantum key exchange and the libraries, and
+what each costs. [backlog-daemon.md](backlog-daemon.md) lists what is done and planned.
 
 ## Security
 
