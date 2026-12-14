@@ -1,0 +1,45 @@
+[package]
+name = "xdis-cli"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "xdis2: queues of distributed video encodes (the rebuild of xdis)"
+
+[dependencies]
+anyhow.workspace = true
+clap = { workspace = true, features = ["derive"] }
+crossterm = { workspace = true, features = ["events"] }
+getrandom.workspace = true
+ratatui = { workspace = true, features = ["crossterm"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+signal-hook = { workspace = true, features = ["default"] }
+tempfile.workspace = true
+x-config.workspace = true
+x-hosts.workspace = true
+x-term.workspace = true
+xdis-agent = { path = "../xdis-agent" }
+xdis-core = { path = "../xdis-core" }
+xdis-fleet = { path = "../xdis-fleet" }
+xdis-monitor = { path = "../xdis-monitor" }
+xdis-pipeline = { path = "../xdis-pipeline" }
+xdis-sched = { path = "../xdis-sched" }
+xdis-store = { path = "../xdis-store" }
+xdis-wire = { path = "../xdis-wire" }
+xxhash-rust = { workspace = true, features = ["xxh3"] }
+xq = { path = "../../../xq" }
+
+[dev-dependencies]
+x-docs.workspace = true
+
+[[bin]]
+name = "xdis2"
+path = "src/main.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+[lints.clippy]
+all = { level = "warn", priority = -1 }

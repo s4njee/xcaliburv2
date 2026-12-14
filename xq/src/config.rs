@@ -36,6 +36,7 @@ pub struct Notify {
     pub to: Vec<String>,
     /// Which endings notify on their own (`--notify` asks for one job): `failed`, `succeeded`,
     /// `killed`, `finished`, `longer:DURATION`; each may end in `@GROUP`.
+    /// xdis2 also reads `host-offline[@HOST]` and `queue-finished[@GROUP]`.
     pub when: Vec<String>,
 }
 

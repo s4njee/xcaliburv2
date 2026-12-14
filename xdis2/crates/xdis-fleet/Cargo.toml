@@ -1,0 +1,31 @@
+[package]
+name = "xdis-fleet"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "xdis2 coordinator and fleet sessions"
+
+[dependencies]
+anyhow.workspace = true
+nix = { workspace = true, features = ["fs", "socket", "user"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+signal-hook = { workspace = true, features = ["default"] }
+tempfile.workspace = true
+x-hosts.workspace = true
+x-term.workspace = true
+x-time.workspace = true
+xdis-core = { path = "../xdis-core" }
+xdis-pipeline = { path = "../xdis-pipeline" }
+xdis-sched = { path = "../xdis-sched" }
+xdis-store = { path = "../xdis-store" }
+xdis-wire = { path = "../xdis-wire" }
+xs-engine = { path = "../../../xs/rs/xs-engine" }
+xq = { path = "../../../xq" }
+
+[lints.rust]
+unsafe_code = "deny"
+[lints.clippy]
+all = { level = "warn", priority = -1 }

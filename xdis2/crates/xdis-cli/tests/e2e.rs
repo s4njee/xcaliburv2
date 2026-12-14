@@ -1,0 +1,2612 @@
+//! `xdis2 job add` and `xdis2 job run` end to end, on fake tools (tests/fakes/fake.py): an
+//! interlaced episode with 5.1 audio and PGS subtitles is planned, encoded in chunks, OCRed,
+//! joined, checked and published; failures, signals and reruns go on from verified work.
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+#[path = "fakes/mixed_faults.rs"]
+mod mixed_faults;
+
+const EPISODE: &str = "The.Test.Show.S01E02.Pilot.1080i.BluRay.mkv";
+
+struct Fixture {
+    dir: tempfile::TempDir,
+}
+
+/// Another test's fork can briefly hold a program open for writing after it was copied here, and
+/// until that process starts its own program this one is "text file busy". Once it has run it
+/// stays runnable.
+fn await_executable(program: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while let Err(error) = Command::new(program).arg("-version").output() {
+        assert!(
+            error.kind() == std::io::ErrorKind::ExecutableFileBusy && Instant::now() < deadline,
+            "{}: {error}",
+            program.display()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+impl Fixture {
+    fn new() -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let tools = root.join("tools");
+        std::fs::create_dir_all(&tools).unwrap();
+        let fake = tools.join("fake.py");
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fakes/fake.py"),
+            &fake,
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        await_executable(&fake);
+        for name in ["ffmpeg", "ffprobe", "vspipe", "ocr-python"] {
+            std::os::unix::fs::symlink(&fake, tools.join(name)).unwrap();
+        }
+        let t = |n: &str| tools.join(n).display().to_string();
+        std::fs::write(
+            root.join("xdis2.toml"),
+            format!(
+                "[tools]\nffmpeg = {:?}\nffprobe = {:?}\nvspipe = {:?}\nocr_python = {:?}\n\n\
+                 [profile.test]\nvideo = {{ chunk_seconds = 5 }}\nsubtitles = {{ mode = \"tesseract\" }}\n",
+                t("ffmpeg"),
+                t("ffprobe"),
+                t("vspipe"),
+                t("ocr-python")
+            ),
+        )
+        .unwrap();
+        let src = root.join("library");
+        std::fs::create_dir_all(&src).unwrap();
+        // 375 interlaced frames: 750 after QTGMC, three chunks of up to 300.
+        let media = json!({
+            "streams": [
+                {"codec_type": "video", "codec_name": "h264", "avg_frame_rate": "30000/1001", "field_order": "tt",
+                 "pix_fmt": "yuv420p", "width": 1920, "height": 1080, "start_time": "0.000000", "packets": 375,
+                 "color_range": "tv", "color_primaries": "bt709"},
+                {"codec_type": "audio", "codec_name": "dts", "channels": 6, "channel_layout": "5.1(side)",
+                 "tags": {"language": "eng"}},
+                {"codec_type": "subtitle", "codec_name": "hdmv_pgs_subtitle", "tags": {"language": "eng", "title": "SDH"},
+                 "disposition": {"hearing_impaired": 1}},
+                {"codec_type": "subtitle", "codec_name": "subrip", "tags": {"language": "eng"}}
+            ],
+            "chapters": [{"time_base": "1/1000000000", "start": 0, "end": 12_500_000_000_i64}]
+        });
+        std::fs::write(src.join(EPISODE), media.to_string()).unwrap();
+        Fixture { dir }
+    }
+
+    fn root(&self) -> &Path {
+        self.dir.path()
+    }
+
+    fn output(&self) -> PathBuf {
+        self.root()
+            .join("out")
+            .join(EPISODE.replace(".mkv", ".av1.mkv"))
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let r = self.root();
+        let mut c = Command::new(env!("CARGO_BIN_EXE_xdis2"));
+        c.arg("--config")
+            .arg(r.join("xdis2.toml"))
+            .arg("--db")
+            .arg(r.join("fleet.db"))
+            .arg("--socket")
+            .arg(r.join("sock/xdis2.sock"));
+        c.args(args);
+        for (k, _) in std::env::vars() {
+            if k.starts_with("XCAL_") || k.starts_with("XDIS2_FAKE") {
+                c.env_remove(k);
+            }
+        }
+        c.env("HOME", r.join("home"))
+            .env("XDG_CACHE_HOME", r.join("home/.cache"))
+            .env("XDG_DATA_HOME", r.join("home/.local/share"))
+            .env("XDG_RUNTIME_DIR", r.join("run"));
+        c.env("XDG_STATE_HOME", r.join("home/.state"))
+            .env("XDG_CONFIG_HOME", r.join("home/.config"));
+        c.env("XDIS2_FAKE_LOG", r.join("fake.log"));
+        c
+    }
+
+    fn run(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
+        let mut c = self.command(args);
+        c.envs(env.iter().copied());
+        let out = c.output().unwrap();
+        eprintln!(
+            "$ xdis2 {}\n{}{}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out
+    }
+
+    fn add(&self) {
+        let src = self.root().join("library");
+        let out = self.root().join("out");
+        let o = self.run(
+            &[
+                "job",
+                "add",
+                src.to_str().unwrap(),
+                "-o",
+                out.to_str().unwrap(),
+                "-p",
+                "test",
+                "-q",
+                "tv",
+            ],
+            &[],
+        );
+        assert_eq!(o.status.code(), Some(0));
+    }
+
+    fn job_run(&self, env: &[(&str, &str)]) -> Output {
+        let scratch = self.root().join("scratch");
+        self.run(
+            &[
+                "job",
+                "run",
+                "1",
+                "--local",
+                "--slots",
+                "2",
+                "--min-free-mib",
+                "0",
+                "--every",
+                "1",
+                "--scratch",
+                scratch.to_str().unwrap(),
+            ],
+            env,
+        )
+    }
+
+    fn show(&self) -> Value {
+        let o = self.run(&["job", "show", "1", "--json"], &[]);
+        serde_json::from_slice(&o.stdout).unwrap()
+    }
+
+    fn log(&self) -> Vec<String> {
+        std::fs::read_to_string(self.root().join("fake.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(String::from)
+            .collect()
+    }
+
+    fn probe(&self, path: &Path) -> Value {
+        let o = Command::new(self.root().join("tools/ffprobe"))
+            .args([
+                "-v",
+                "error",
+                "-count_packets",
+                "-show_streams",
+                "-show_chapters",
+                "-of",
+                "json",
+            ])
+            .arg(path)
+            .output()
+            .unwrap();
+        serde_json::from_slice(&o.stdout).unwrap()
+    }
+}
+
+#[test]
+fn plans_encodes_and_publishes_an_episode() {
+    let f = Fixture::new();
+    let src = f.root().join("library");
+    let out = f.root().join("out");
+    let plan = f.run(
+        &[
+            "plan",
+            src.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+            "-p",
+            "test",
+        ],
+        &[],
+    );
+    assert_eq!(plan.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&plan.stdout);
+    assert!(text.starts_with("The Test Show  →"), "{text}");
+    assert!(
+        text.contains("1080i → 1080p59.94 QTGMC, 3 chunks, Opus 512k 5.1, OCR eng + copy subrip"),
+        "{text}"
+    );
+
+    f.add();
+    let o = f.job_run(&[]);
+    assert_eq!(o.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout).trim(),
+        f.output().display().to_string()
+    );
+
+    let p = f.probe(&f.output());
+    let streams = p["streams"].as_array().unwrap();
+    let kinds: Vec<&str> = streams
+        .iter()
+        .map(|s| s["codec_name"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["av1", "opus", "subrip", "subrip"]);
+    assert_eq!(streams[0]["nb_read_packets"], "750");
+    assert_eq!(streams[0]["avg_frame_rate"], "60000/1001");
+    assert_eq!(p["chapters"].as_array().unwrap().len(), 1);
+
+    let show = f.show();
+    assert_eq!(show["state"], "published");
+    assert!(
+        show["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["state"] == "verified")
+    );
+    let mut log = f.log();
+    log.sort();
+    assert_eq!(
+        log,
+        [
+            "audio",
+            "encode 00000.partial.mkv job=1",
+            "encode 00001.partial.mkv job=1",
+            "encode 00002.partial.mkv job=1",
+            "index",
+            "mux",
+            "ocr subtitle-0.en.sup"
+        ]
+    );
+    // The scratch is gone, and no part file was left beside the output.
+    assert!(!f.root().join("scratch/xdis2/jobs/1").exists());
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 1);
+
+    // A second run finds it published and does nothing.
+    let again = f.job_run(&[]);
+    assert_eq!(again.status.code(), Some(0));
+    assert_eq!(f.log().len(), 7);
+    // Adding the same file again finds the job.
+    f.add();
+    assert_eq!(
+        f.run(&["job", "list", "--json"], &[])
+            .stdout
+            .split(|b| *b == b'\n')
+            .filter(|l| !l.is_empty())
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn refuses_variable_presentation_timing_even_at_the_same_average_rate() {
+    let f = Fixture::new();
+    let input = f.root().join("library").join(EPISODE);
+    let out = f.root().join("out");
+    let mut source: Value = serde_json::from_slice(&std::fs::read(&input).unwrap()).unwrap();
+    let video = &mut source["streams"][0];
+    video["field_order"] = "progressive".into();
+    video["avg_frame_rate"] = "25/1".into();
+    video["packets"] = 4.into();
+    video["test_pts"] = json!([0, 80, 40, 120]);
+    std::fs::write(&input, source.to_string()).unwrap();
+    let args = [
+        input.to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+        "-p",
+        "test",
+    ];
+    assert!(
+        f.run(&[&["plan"][..], &args].concat(), &[])
+            .status
+            .success()
+    );
+
+    source["streams"][0]["test_pts"] = json!([0, 80, 20, 120]);
+    std::fs::write(&input, source.to_string()).unwrap();
+    let rejected = f.run(&[&["job", "add"][..], &args].concat(), &[]);
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("variable frame rate"));
+    assert!(!f.root().join("fleet.db").exists());
+}
+
+#[test]
+fn prepares_every_recipe_and_keeps_the_titles_separate() {
+    let f = Fixture::new();
+    let root = f.root();
+    let recipes = ["first.toml", "second.toml"].map(|name| root.join(name));
+    let write_recipe = |index: usize, name: &str, folder: &str| {
+        std::fs::write(
+            &recipes[index],
+            format!(
+                "name = {name:?}\ninput = [{:?}]\noutput = {folder:?}\nprofile = \"test\"\n",
+                format!("library/{EPISODE}")
+            ),
+        )
+        .unwrap();
+    };
+    write_recipe(0, "First title", "first-output");
+    write_recipe(1, "Second title", "first-output");
+    let paths = recipes.each_ref().map(|path| path.to_str().unwrap());
+    let add = ["job", "add", paths[0], paths[1]];
+    let rejected = f.run(&add, &[]);
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("another planned file publishes"));
+    assert!(!root.join("fleet.db").exists());
+
+    write_recipe(1, "Second title", "second-output");
+    let plan = f.run(&["plan", "--json", paths[0], paths[1]], &[]);
+    assert!(plan.status.success());
+    assert_eq!(String::from_utf8_lossy(&plan.stdout).lines().count(), 2);
+    assert!(f.run(&add, &[]).status.success());
+    let jobs = xdis_store::Store::open(&root.join("fleet.db"))
+        .unwrap()
+        .jobs(None)
+        .unwrap();
+    assert_eq!(
+        jobs.iter()
+            .map(|job| job.title.as_str())
+            .collect::<Vec<_>>(),
+        ["First title", "Second title"]
+    );
+    assert_ne!(jobs[0].title_id, jobs[1].title_id);
+    assert_ne!(jobs[0].spec.output, jobs[1].spec.output);
+}
+
+#[test]
+fn a_failing_chunk_fails_the_job_and_a_rerun_keeps_verified_chunks() {
+    let f = Fixture::new();
+    f.add();
+    let o = f.job_run(&[("XDIS2_FAKE_FAIL", "00001.partial")]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("broken frame"));
+    let error = f.show()["error"].as_str().unwrap().to_string();
+    assert_eq!(error.matches("broken frame").count(), 1, "{error}");
+    let show = f.show();
+    assert_eq!(show["state"], "failed");
+    let chunk1 = show["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["kind"] == "encode" && t["ordinal"] == 1)
+        .unwrap()
+        .clone();
+    assert_eq!(
+        (chunk1["state"].as_str(), chunk1["attempts"].as_i64()),
+        (Some("failed"), Some(2))
+    );
+    assert!(!f.output().exists());
+
+    let renamed = f.root().join("out/revised.mkv");
+    let old_identity = show["identity"].clone();
+    assert!(
+        f.run(&["job", "rename", "1", "revised.mkv"], &[])
+            .status
+            .success()
+    );
+    assert_eq!(f.show()["identity"], old_identity);
+    let o = f.job_run(&[]);
+    assert_eq!(o.status.code(), Some(0));
+    let encodes = |n: &str| {
+        f.log()
+            .iter()
+            .filter(|l| *l == &format!("encode {n}.partial.mkv job=1"))
+            .count()
+    };
+    assert_eq!(
+        (encodes("00000"), encodes("00001"), encodes("00002")),
+        (1, 3, 1)
+    );
+    assert!(renamed.exists());
+    assert!(!f.output().exists());
+}
+
+#[test]
+fn publication_reconciles_every_durable_checkpoint() {
+    use xdis_core::JobState;
+    use xdis_fleet::publish::{publish, recover};
+    use xdis_pipeline::files::{hash_file, link_no_replace, part_path, remove_durably};
+    use xdis_store::{Intent, Store};
+
+    let f = Fixture::new();
+    f.add();
+    let db = f.root().join("fleet.db");
+    let mut store = Store::open(&db).unwrap();
+    let template = store.job(1).unwrap();
+    let mux = f.root().join("verified-mux");
+    std::fs::write(&mux, b"verified mux").unwrap();
+    let (size, xxh3) = hash_file(&mux).unwrap();
+    for checkpoint in [
+        "part",
+        "intent",
+        "link",
+        "cleaned",
+        "published",
+        "corrupt",
+        "occupied",
+    ] {
+        let out = f.root().join(checkpoint);
+        std::fs::create_dir(&out).unwrap();
+        let target = out.join("episode.mkv");
+        let part = part_path(&target);
+        let mut spec = template.spec.clone();
+        spec.output = target.clone();
+        let job = store
+            .add_job(template.title_id, &spec, checkpoint, &template.video_key)
+            .unwrap()
+            .id();
+        store.set_job_state(job, JobState::Open, None).unwrap();
+        store.set_job_state(job, JobState::Muxing, None).unwrap();
+        std::fs::copy(&mux, &part).unwrap();
+        if checkpoint != "part" {
+            store
+                .begin_publish(&Intent {
+                    job,
+                    part: part.clone(),
+                    target: target.clone(),
+                    size,
+                    xxh3: xxh3.clone(),
+                })
+                .unwrap();
+        }
+        if matches!(checkpoint, "link" | "cleaned" | "published") {
+            link_no_replace(&part, &target).unwrap();
+        }
+        if matches!(checkpoint, "cleaned" | "published") {
+            remove_durably(&part).unwrap();
+        }
+        if checkpoint == "published" {
+            store.finish_publish(job).unwrap();
+        }
+        if checkpoint == "cleaned" {
+            store
+                .set_job_state(
+                    job,
+                    JobState::Failed,
+                    Some("interrupted before ledger commit"),
+                )
+                .unwrap();
+        }
+        if checkpoint == "corrupt" {
+            std::fs::write(&part, b"partial data").unwrap();
+        }
+        if checkpoint == "occupied" {
+            std::fs::write(&target, b"keep this file").unwrap();
+        }
+        drop(store);
+        store = Store::open(&db).unwrap();
+        let recovery = recover(&mut store, job);
+        match checkpoint {
+            "part" | "corrupt" => {
+                assert_eq!(recovery.unwrap(), None);
+                assert_eq!(publish(&mut store, job, &spec, &mux).unwrap(), target);
+            }
+            "occupied" => {
+                assert!(recovery.is_err());
+                assert_eq!(std::fs::read(&target).unwrap(), b"keep this file");
+                assert!(store.receipt(job).unwrap().is_none());
+                assert!(!part.exists());
+                continue;
+            }
+            "published" => assert_eq!(recovery.unwrap(), None),
+            _ => assert_eq!(recovery.unwrap().as_ref(), Some(&target)),
+        }
+        assert_eq!(store.receipt(job).unwrap(), Some((size, xxh3.clone())));
+        assert_eq!(hash_file(&target).unwrap(), (size, xxh3.clone()));
+        assert!(!part.exists());
+        assert_eq!(recover(&mut store, job).unwrap(), None);
+        let publishes = store
+            .events(0, 1_000)
+            .unwrap()
+            .into_iter()
+            .filter(|event| {
+                event.job == Some(job) && event.kind == "job" && event.body["state"] == "published"
+            })
+            .count();
+        assert_eq!(publishes, 1, "checkpoint {checkpoint}");
+    }
+    assert!(store.intents().unwrap().is_empty());
+}
+
+#[test]
+fn a_signal_stops_the_job_and_a_rerun_finishes_it() {
+    let f = Fixture::new();
+    f.add();
+    let scratch = f.root().join("scratch");
+    let mut child = f
+        .command(&[
+            "job",
+            "run",
+            "1",
+            "--local",
+            "--slots",
+            "1",
+            "--min-free-mib",
+            "0",
+            "--scratch",
+            scratch.to_str().unwrap(),
+        ])
+        .env("XDIS2_FAKE_DELAY", "0.5")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    // Wait for the first chunk to be verified, then stop.
+    let started = Instant::now();
+    let chunk0 = scratch.join("xdis2/jobs/1/chunks/00000.mkv");
+    while !chunk0.exists() {
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "chunk 0 never finished"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap();
+    let status = child.wait().unwrap();
+    assert_eq!(status.code(), Some(20));
+    assert_eq!(f.show()["state"], "stopped");
+    assert!(!f.output().exists());
+    // The chunk being encoded was cancelled: no partial is left running or published.
+    let before = f
+        .log()
+        .iter()
+        .filter(|l| l.starts_with("encode 00000"))
+        .count();
+
+    let o = f.job_run(&[]);
+    assert_eq!(o.status.code(), Some(0));
+    assert_eq!(
+        f.log()
+            .iter()
+            .filter(|l| l.starts_with("encode 00000"))
+            .count(),
+        before,
+        "chunk 0 was encoded again"
+    );
+    assert!(f.output().exists());
+}
+
+#[test]
+fn refuses_to_publish_over_a_file_it_did_not_make() {
+    let f = Fixture::new();
+    std::fs::create_dir_all(f.root().join("out")).unwrap();
+    std::fs::write(f.output(), "someone else's").unwrap();
+    let src = f.root().join("library");
+    let out = f.root().join("out");
+    let o = f.run(
+        &[
+            "job",
+            "add",
+            src.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+            "-p",
+            "test",
+        ],
+        &[],
+    );
+    assert_eq!(o.status.code(), Some(3));
+    assert_eq!(
+        std::fs::read_to_string(f.output()).unwrap(),
+        "someone else's"
+    );
+    assert_eq!(f.run(&["job", "show", "1"], &[]).status.code(), Some(66));
+}
+
+#[test]
+fn a_changed_source_fails_the_job() {
+    let f = Fixture::new();
+    f.add();
+    let src = f.root().join("library").join(EPISODE);
+    let mut media: Value = serde_json::from_str(&std::fs::read_to_string(&src).unwrap()).unwrap();
+    media["streams"][0]["packets"] = json!(376);
+    std::fs::write(&src, media.to_string()).unwrap();
+    let o = f.job_run(&[]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("has changed"));
+    assert!(f.log().is_empty());
+}
+
+#[test]
+fn the_runtime_manifest_is_stable() {
+    let f = Fixture::new();
+    let tools = f.root().join("tools");
+    let a = f.run(
+        &["runtime", "manifest", tools.to_str().unwrap(), "--json"],
+        &[],
+    );
+    let b = f.run(
+        &["runtime", "manifest", tools.to_str().unwrap(), "--json"],
+        &[],
+    );
+    let (a, b): (Value, Value) = (
+        serde_json::from_slice(&a.stdout).unwrap(),
+        serde_json::from_slice(&b.stdout).unwrap(),
+    );
+    assert_eq!(a["fingerprint"], b["fingerprint"]);
+    assert_eq!(a["files"].as_array().unwrap().len(), 5);
+    std::fs::write(tools.join("extra"), "x").unwrap();
+    let c: Value = serde_json::from_slice(
+        &f.run(
+            &["runtime", "manifest", tools.to_str().unwrap(), "--json"],
+            &[],
+        )
+        .stdout,
+    )
+    .unwrap();
+    assert_ne!(a["fingerprint"], c["fingerprint"]);
+}
+
+struct AgentSession {
+    child: std::process::Child,
+    input: Option<std::process::ChildStdin>,
+    replies: std::sync::mpsc::Receiver<xdis_wire::AgentReply>,
+}
+
+impl AgentSession {
+    fn open(f: &Fixture) -> Self {
+        let mut child = f
+            .command(&["agent", "--stdio", "--host", "worker", "--scratch"])
+            .arg(f.root().join("remote"))
+            .env("XDIS2_FAKE_DELAY", "1.2")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = child.stdin.take();
+        let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+        let (send, replies) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            while let Ok(Some(reply)) = xdis_wire::read(&mut stdout) {
+                if send.send(reply).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            child,
+            input,
+            replies,
+        }
+    }
+
+    fn send(&mut self, request: xdis_wire::AgentRequest) {
+        xdis_wire::write(self.input.as_mut().unwrap(), &request).unwrap();
+    }
+
+    fn receive(&self, condition: impl Fn(&xdis_wire::AgentReply) -> bool) -> xdis_wire::AgentReply {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            let reply = self
+                .replies
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("agent did not reply");
+            assert!(
+                !matches!(reply, xdis_wire::AgentReply::Error { .. }),
+                "{reply:?}"
+            );
+            if condition(&reply) {
+                return reply;
+            }
+        }
+    }
+
+    fn close(mut self) {
+        drop(self.input.take());
+        let deadline = Instant::now() + Duration::from_secs(4);
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                assert!(status.success(), "agent exited with {status}");
+                return;
+            }
+            assert!(Instant::now() < deadline, "agent did not end on EOF");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+impl Drop for AgentSession {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn agent_rejoins_a_detached_encode_and_reports_a_verified_manifest() {
+    use xdis_wire::{
+        AgentReply as Reply, AgentRequest as Request, Assignment, Lease, LeaseState, Limits,
+        Signal, Task, VERSION,
+    };
+
+    let f = Fixture::new();
+    f.add();
+    let spec = xdis_store::Store::open(&f.root().join("fleet.db"))
+        .unwrap()
+        .job(1)
+        .unwrap()
+        .spec;
+    let staged = f.root().join("remote/source.mkv");
+    std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+    std::fs::hard_link(&spec.source, &staged).unwrap();
+    let assign = |lease, task| Request::Assign {
+        assignment: Box::new(Assignment {
+            lease,
+            task,
+            source: staged.clone(),
+            spec: spec.clone(),
+        }),
+    };
+    let index = Lease {
+        job: 1,
+        task: 1,
+        epoch: 1,
+    };
+    let encode = Lease {
+        job: 1,
+        task: 2,
+        epoch: 1,
+    };
+    let mut first = AgentSession::open(&f);
+    first.send(Request::Hello { version: VERSION });
+    let hello = first.receive(|r| matches!(r, Reply::Hello { .. }));
+    assert!(
+        matches!(hello, Reply::Hello { facts, leases, .. } if leases.is_empty() && facts.ffmpeg_version.as_deref() == Some("n9.1-fake"))
+    );
+    first.receive(|reply| {
+        matches!(reply, Reply::Stats { stats }
+        if stats.scratch_free_bytes.is_some()
+            && stats.mem_available_mib.is_some()
+            && stats.host.as_ref().is_some_and(|host| !host.cpus.is_empty()))
+    });
+    first.send(Request::SetLimits {
+        limits: Limits {
+            min_free_mib: u64::MAX,
+            ..Limits::default()
+        },
+    });
+    first.receive(|r| matches!(r, Reply::LimitsSet { .. }));
+    first.send(assign(index, Task::Index));
+    first.receive(|r| matches!(r, Reply::Refused { lease, .. } if *lease == index));
+    first.send(Request::SetLimits {
+        limits: Limits {
+            cores: Some(1),
+            ..Limits::default()
+        },
+    });
+    first.receive(|r| matches!(r, Reply::LimitsSet { cpus: Some(cpus) } if !cpus.is_empty()));
+    first.send(assign(index, Task::Index));
+    first.receive(|r| matches!(r, Reply::Done { lease, manifest: None } if *lease == index));
+    let chunk = spec.decision.chunks[0].clone();
+    first.send(assign(encode, Task::Encode(chunk.clone())));
+    first.receive(|r| matches!(r, Reply::Progress { lease, progress } if *lease == encode && progress.frames > 0));
+    first.send(Request::Signal {
+        lease: encode,
+        signal: Signal::Pause,
+    });
+    first.receive(|r| matches!(r, Reply::ControlAccepted { lease } if *lease == encode));
+    first.close();
+
+    // Model an in-flight lease from the previous agent version during a rolling upgrade.
+    let registry = f.root().join("remote/xdis2/agent");
+    let task_file = registry.join("tasks.json");
+    let record_for = |r: &&mut Value| r["lease"]["task"] == encode.task;
+    {
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(registry.join("tasks.lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        let mut records: Vec<Value> =
+            serde_json::from_slice(&std::fs::read(&task_file).unwrap()).unwrap();
+        records
+            .iter_mut()
+            .find(record_for)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("instance");
+        xdis_pipeline::files::write_atomic(&task_file, &serde_json::to_vec(&records).unwrap())
+            .unwrap();
+    }
+
+    let mut second = AgentSession::open(&f);
+    second.send(Request::Hello { version: VERSION });
+    let hello = second.receive(|r| matches!(r, Reply::Hello { .. }));
+    assert!(
+        matches!(hello, Reply::Hello { leases, .. } if leases.iter().any(|r| r.lease == encode && r.state == LeaseState::Running))
+    );
+    let mut records: Vec<Value> =
+        serde_json::from_slice(&std::fs::read(&task_file).unwrap()).unwrap();
+    assert!(records.iter_mut().find(record_for).unwrap()["instance"].is_object());
+    second.send(assign(encode, Task::Encode(chunk)));
+    second.send(Request::Signal {
+        lease: encode,
+        signal: Signal::Resume,
+    });
+    let finished = second.receive(|r| matches!(r, Reply::Done { lease, .. } if *lease == encode));
+    let Reply::Done {
+        manifest: Some(manifest),
+        ..
+    } = finished
+    else {
+        panic!("missing manifest")
+    };
+    assert_eq!(
+        xdis_pipeline::files::hash_file(&manifest.path).unwrap(),
+        (manifest.size, manifest.xxh3)
+    );
+    assert_eq!(
+        f.log()
+            .iter()
+            .filter(|entry| entry.starts_with("encode"))
+            .count(),
+        1
+    );
+    second.send(Request::Release { job: 1 });
+    second.receive(|r| matches!(r, Reply::Released { job: 1 }));
+    assert!(!manifest.path.exists());
+    second.close();
+}
+
+#[test]
+fn a_reconnected_agent_can_cancel_a_running_lease() {
+    use xdis_wire::{
+        AgentReply as Reply, AgentRequest as Request, Assignment, Lease, Task, VERSION,
+    };
+
+    let f = Fixture::new();
+    f.add();
+    let spec = xdis_store::Store::open(&f.root().join("fleet.db"))
+        .unwrap()
+        .job(1)
+        .unwrap()
+        .spec;
+    let index = Lease {
+        job: 1,
+        task: 1,
+        epoch: 1,
+    };
+    let encode = Lease {
+        job: 1,
+        task: 2,
+        epoch: 1,
+    };
+    let assign = |lease, task| Request::Assign {
+        assignment: Box::new(Assignment {
+            lease,
+            task,
+            source: spec.source.clone(),
+            spec: spec.clone(),
+        }),
+    };
+    let mut first = AgentSession::open(&f);
+    first.send(Request::Hello { version: VERSION });
+    first.receive(|r| matches!(r, Reply::Hello { .. }));
+    first.send(assign(index, Task::Index));
+    first.receive(|r| matches!(r, Reply::Done { lease, .. } if *lease == index));
+    first.send(assign(
+        encode,
+        Task::Encode(spec.decision.chunks[0].clone()),
+    ));
+    first.receive(|r| matches!(r, Reply::Progress { lease, .. } if *lease == encode));
+    // An abruptly killed stdio process has no way to signal its detached children.
+    first.child.kill().unwrap();
+    first.child.wait().unwrap();
+    let mut second = AgentSession::open(&f);
+    second.send(Request::Hello { version: VERSION });
+    second.receive(|r| matches!(r, Reply::Hello { .. }));
+    second.send(Request::Cancel { lease: encode });
+    second.receive(|r| matches!(r, Reply::Cancelled { lease } if *lease == encode));
+    assert!(
+        !f.root()
+            .join("remote/xdis2/jobs/1/chunks/00000.mkv")
+            .exists()
+    );
+    second.close();
+}
+
+struct FleetFixture {
+    fixture: Fixture,
+    hosts: PathBuf,
+    ssh: PathBuf,
+}
+
+impl FleetFixture {
+    fn new() -> Self {
+        let this = Self::empty();
+        this.fixture.add();
+        this
+    }
+
+    fn empty() -> Self {
+        use std::io::Write;
+        let fixture = Fixture::new();
+        let hosts = fixture.root().join("hosts.toml");
+        let ssh = fixture.root().join("ssh");
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fakes/ssh.py"),
+            &ssh,
+        )
+        .unwrap();
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        await_executable(&ssh);
+        let mut text = String::from("[[host]]\nname = \"here\"\nroles = [\"xdis\"]\n");
+        for host in ["north", "south"] {
+            let scratch = fixture.root().join(host).display().to_string();
+            let executable = env!("CARGO_BIN_EXE_xdis2");
+            text.push_str(&format!("\n[[host]]\nname = {host:?}\nssh = {host:?}\nroles = [\"xdis\"]\n[host.xdis]\nscratch = {scratch:?}\nslots = 1\nagent = {executable:?}\nxs = {executable:?}\n"));
+        }
+        std::fs::write(&hosts, text).unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(fixture.root().join("xdis2.toml"))
+            .unwrap();
+        writeln!(file, "\n[queue.tv]\nhosts = [\"north\", \"south\"]\n").unwrap();
+        Self {
+            fixture,
+            hosts,
+            ssh,
+        }
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut cmd = self.fixture.command(args);
+        cmd.env("XCAL_HOSTS", &self.hosts)
+            .env("XCAL_SSH", &self.ssh)
+            // Every stand-in host gets the same pinned fake runtime configuration.
+            .env("XCAL_XDIS2_CONFIG", self.fixture.root().join("xdis2.toml"))
+            .env("XDIS2_FAKE_DELAY", "1.2");
+        cmd
+    }
+
+    fn daemon(&self) -> DaemonProcess {
+        self.daemon_with(|_| {})
+    }
+
+    fn daemon_with(&self, configure: impl FnOnce(&mut Command)) -> DaemonProcess {
+        let root = self.fixture.root();
+        let log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(root.join("daemon.log"))
+            .unwrap();
+        let mut cmd = self.command(&["daemon", "--min-free-mib", "0", "--scratch"]);
+        cmd.arg(root.join("fleet-scratch"));
+        configure(&mut cmd);
+        let child = cmd
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(log)
+            .spawn()
+            .unwrap();
+        let mut process = DaemonProcess(Some(child));
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            if std::os::unix::net::UnixStream::connect(root.join("sock/xdis2.sock")).is_ok() {
+                break;
+            }
+            if process.0.as_mut().unwrap().try_wait().unwrap().is_some()
+                || Instant::now() >= deadline
+            {
+                panic!("coordinator did not start: {}", self.diagnostics());
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        process
+    }
+
+    fn diagnostics(&self) -> String {
+        std::fs::read_to_string(self.fixture.root().join("daemon.log")).unwrap_or_default()
+    }
+}
+
+struct DaemonProcess(Option<std::process::Child>);
+impl DaemonProcess {
+    fn crash(&mut self) {
+        let mut child = self.0.take().unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+impl Drop for DaemonProcess {
+    fn drop(&mut self) {
+        if self.0.is_some() {
+            self.crash();
+        }
+    }
+}
+
+fn await_child(
+    child: &mut std::process::Child,
+    condition: impl Fn() -> bool,
+    log: impl Fn() -> String,
+) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if condition() {
+            return;
+        }
+        if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("condition was never reached\n{}", log());
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+}
+
+#[test]
+fn an_exhausted_capability_fails_the_fleet_job_and_can_be_retried() {
+    let fleet = FleetFixture::new();
+    let f = &fleet.fixture;
+    let mut daemon = fleet.daemon_with(|command| {
+        command.env("XDIS2_FAKE_NO_OCR_LANGUAGE", "1");
+    });
+    let db = f.root().join("fleet.db");
+    let client = || fleet.command(&["job", "run", "1"]).spawn().unwrap();
+    let runner = client();
+    await_child(
+        daemon.0.as_mut().unwrap(),
+        || {
+            xdis_store::Store::open(&db).unwrap().job(1).unwrap().state
+                == xdis_core::JobState::Failed
+        },
+        || fleet.diagnostics(),
+    );
+    let result = runner.wait_with_output().unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    assert!(!f.output().exists());
+    let store = || xdis_store::Store::open(&db).unwrap();
+    let subs = store()
+        .tasks(1)
+        .unwrap()
+        .into_iter()
+        .find(|task| task.kind == xdis_core::TaskKind::Subs)
+        .unwrap();
+    assert_eq!(subs.attempts, 0);
+    daemon.crash();
+
+    let mut daemon = fleet.daemon();
+    assert!(
+        store().capability_failures().unwrap()[&subs.id]["here"].contains("no usable language")
+    );
+    let runner = client();
+    await_child(
+        daemon.0.as_mut().unwrap(),
+        || f.output().exists(),
+        || fleet.diagnostics(),
+    );
+    assert!(runner.wait_with_output().unwrap().status.success());
+    assert!(store().capability_failures().unwrap().is_empty());
+}
+
+#[test]
+fn monitor_reports_xsh_stats_independently_of_the_agent() {
+    use std::io::BufReader;
+    use std::os::unix::net::UnixStream;
+    use xdis_wire::{FleetReply, FleetRequest, HostView, MonitorChange};
+
+    let fleet = FleetFixture::empty();
+    let root = fleet.fixture.root();
+    let tool = root.join("xsh");
+    let rows = root.join("peer-rows.json");
+    std::fs::write(&rows, r#"[{"name":"north","reachable":true,"path":"direct"},{"name":"here","reachable":true,"path":"direct"}]"#).unwrap();
+    let sample = x_hosts::stats::HostSample {
+        host: x_hosts::stats::HostStats {
+            cpus: vec![30, 60],
+            allowed: vec![0],
+            mem_total: 8 << 30,
+            mem_available: 4 << 30,
+            cpu_mhz: vec![1800, 2000],
+            cores: 1,
+            cores_total: 2,
+            ..Default::default()
+        },
+        gpus: vec![x_hosts::stats::GpuStats {
+            device: "Test GPU".into(),
+            load_percent: Some(40),
+            temp_c: Some(57.0),
+            memory_used: None,
+            memory_total: None,
+        }],
+    };
+    let mut encoded = serde_json::to_vec(&sample).unwrap();
+    encoded.push(b'\n');
+    std::fs::write(root.join("sample.json"), encoded).unwrap();
+    std::fs::write(
+        &tool,
+        r#"#!/bin/sh
+case "$*" in
+  'peers --json') exec cat "$XDIS2_TEST_PEERS/peer-rows.json" ;;
+  'stats -- north')
+    /bin/cat "$XDIS2_TEST_PEERS/sample.json"
+    exec /bin/sleep 25 ;;
+  *) exit 65 ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let _daemon = fleet.daemon_with(|command| {
+        let paths = std::env::var_os("PATH").unwrap_or_default();
+        command
+            .env(
+                "PATH",
+                std::env::join_paths(
+                    std::iter::once(root.to_owned()).chain(std::env::split_paths(&paths)),
+                )
+                .unwrap(),
+            )
+            .env("XCAL_SSH", "/bin/false")
+            .env("XDIS2_TEST_PEERS", root);
+    });
+
+    let mut writer = UnixStream::connect(root.join("sock/xdis2.sock")).unwrap();
+    writer
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let mut reader = BufReader::new(writer.try_clone().unwrap());
+    xdis_wire::write(
+        &mut writer,
+        &FleetRequest::Hello {
+            version: xdis_wire::VERSION,
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        xdis_wire::read(&mut reader).unwrap(),
+        Some(FleetReply::Hello { .. })
+    ));
+    xdis_wire::write(&mut writer, &FleetRequest::Subscribe { since: None }).unwrap();
+    let Some(FleetReply::StreamSnapshot { snapshot }) = xdis_wire::read(&mut reader).unwrap()
+    else {
+        panic!("subscription did not start with a snapshot");
+    };
+    assert!(snapshot.state.hosts.values().all(|host| host.xsh.is_none()));
+    let mut north = snapshot.state.hosts["north"].clone();
+    let mut find_update = |condition: fn(&HostView) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        loop {
+            assert!(Instant::now() < deadline, "missing xsh host update");
+            let Some(FleetReply::StreamUpdates { updates }) = xdis_wire::read(&mut reader).unwrap()
+            else {
+                panic!("subscription closed before the xsh host update");
+            };
+            for update in updates {
+                match update.change {
+                    MonitorChange::Host { host } if host.name == "north" => north = *host,
+                    MonitorChange::Host { host } => {
+                        assert!(
+                            host.xsh.is_none(),
+                            "peer observation leaked onto another host"
+                        );
+                    }
+                    MonitorChange::Stats { host, stats } if host == "north" => north.stats = *stats,
+                    _ => {}
+                }
+            }
+            if condition(&north) {
+                return north.clone();
+            }
+        }
+    };
+    let host = find_update(|host| {
+        host.xsh
+            .as_ref()
+            .is_some_and(|peer| peer.reachable == Some(true))
+    });
+    assert_eq!(host.xsh.unwrap().path.as_deref(), Some("direct"));
+    assert!(
+        !host.online,
+        "xsh reachability must not mark the agent online"
+    );
+    let host = find_update(|host| host.stats.host.is_some());
+    let machine = host.stats.host.unwrap();
+    assert_eq!(machine.cpus, sample.host.cpus);
+    assert_eq!(machine.cpu_mhz, sample.host.cpu_mhz);
+    assert!(machine.allowed.is_empty());
+    assert_eq!(machine.cores, 2);
+    assert_eq!(host.stats.gpus, sample.gpus);
+    assert_eq!(host.stats.mem_available_mib, None);
+    assert!(!host.online);
+
+    let host = find_update(|host| host.stats.host.is_none());
+    assert!(host.xsh.is_some(), "stale stats cleared peer reachability");
+    assert!(host.stats.gpus.is_empty());
+
+    let updated = rows.with_extension("new");
+    std::fs::write(&updated, "[]").unwrap();
+    std::fs::rename(updated, &rows).unwrap();
+    let host = find_update(|host| host.xsh.is_none() && host.stats.host.is_none());
+    assert!(!host.online);
+}
+
+#[test]
+fn event_stream_replays_changes_reports_sensors_and_drops_expired_readers() {
+    use std::io::BufReader;
+    use std::os::unix::net::UnixStream;
+    use xdis_wire::{FleetReply, FleetRequest, MonitorChange, MonitorRecord};
+
+    let f = Fixture::new();
+    let config = f.root().join("xdis2.toml");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str(
+        r#"
+[[sensor]]
+host = "local"
+command = ["/usr/bin/printf", "%s", '{"label":"Wall power","value":54.5,"unit":"W"}']
+"#,
+    );
+    std::fs::write(config, text).unwrap();
+    let log = f.root().join("event-daemon.log");
+    let socket = f.root().join("sock/xdis2.sock");
+    let mut fleet = DaemonProcess(Some(
+        f.command(&["daemon", "--min-free-mib", "4096"])
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap(),
+    ));
+    await_child(
+        fleet.0.as_mut().unwrap(),
+        || UnixStream::connect(&socket).is_ok(),
+        || std::fs::read_to_string(&log).unwrap(),
+    );
+    let connect = |since| {
+        let mut writer = UnixStream::connect(&socket).unwrap();
+        writer
+            .set_read_timeout(Some(Duration::from_secs(8)))
+            .unwrap();
+        let mut reader = BufReader::new(writer.try_clone().unwrap());
+        xdis_wire::write(
+            &mut writer,
+            &FleetRequest::Hello {
+                version: xdis_wire::VERSION,
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            xdis_wire::read(&mut reader).unwrap(),
+            Some(FleetReply::Hello { .. })
+        ));
+        xdis_wire::write(&mut writer, &FleetRequest::Subscribe { since }).unwrap();
+        let Some(FleetReply::StreamSnapshot { snapshot }) = xdis_wire::read(&mut reader).unwrap()
+        else {
+            panic!("subscription did not start with a snapshot");
+        };
+        (reader, snapshot)
+    };
+    let (mut reader, initial) = connect(None);
+    assert_eq!(initial.state.hosts["local"].slots, 2);
+    assert_eq!(initial.state.hosts["local"].min_free_mib, 4096);
+    assert!(f.run(&["fleet", "slots", "local=3"], &[]).status.success());
+    let (mut saw_sensor, mut saw_slots, mut last) = (false, false, initial.seq);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !saw_sensor || !saw_slots {
+        assert!(
+            Instant::now() < deadline,
+            "the event stream never reported the updated host"
+        );
+        let Some(FleetReply::StreamUpdates { updates }) = xdis_wire::read(&mut reader).unwrap()
+        else {
+            panic!("subscriber stopped before it received updates");
+        };
+        for event in updates {
+            assert!(event.seq > last);
+            last = event.seq;
+            let stats = match event.change {
+                MonitorChange::Host { host } => {
+                    saw_slots |= host.slots == 3;
+                    Some(host.stats)
+                }
+                MonitorChange::Stats { stats, .. } => Some(*stats),
+                _ => None,
+            };
+            saw_sensor |= stats.is_some_and(|stats| {
+                stats.sensors.iter().any(|sensor| {
+                    sensor.label == "Wall power" && sensor.value == 54.5 && sensor.unit == "W"
+                })
+            });
+        }
+    }
+    let (mut resumed, snapshot) = connect(Some(initial.seq));
+    assert_eq!(snapshot.replay_after, Some(initial.seq));
+    assert_eq!(snapshot.state.hosts["local"].slots, 3);
+    let Some(FleetReply::StreamUpdates { updates }) = xdis_wire::read(&mut resumed).unwrap() else {
+        panic!("no replay")
+    };
+    assert!(updates.iter().any(|update| update.seq <= snapshot.seq));
+    drop(resumed);
+    let mut exported = DaemonProcess(Some(
+        f.command(&["events", "--json", "--since", &last.to_string()])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    ));
+    let stdout = exported.0.as_mut().unwrap().stdout.take().unwrap();
+    let first: MonitorRecord = xdis_wire::read(&mut BufReader::new(stdout))
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(first, MonitorRecord::Snapshot { snapshot } if snapshot.replay_after == Some(last))
+    );
+    exported.crash();
+
+    let mut store = xdis_store::Store::open(&f.root().join("fleet.db")).unwrap();
+    let notice = json!({"message":"history retention test"});
+    store
+        .append_events((0..10_050).map(|_| ("log", None, &notice)))
+        .unwrap();
+    while xdis_wire::read::<FleetReply>(&mut reader)
+        .unwrap()
+        .is_some()
+    {}
+    assert!(f.run(&["fleet", "slots", "local=1"], &[]).status.success());
+    let (_, fresh) = connect(Some(initial.seq));
+    assert_eq!(fresh.replay_after, None);
+    assert_eq!(fresh.state.hosts["local"].slots, 1);
+    assert_eq!(fresh.recent.len(), 24);
+}
+
+#[test]
+fn isolated_xq_daemon() {
+    // The end-to-end queue test launches a separate process with its own xq state.
+    if std::env::var_os("XDIS2_TEST_XQ_DAEMON").is_some() {
+        xq::daemon::run(xq::paths::Paths::new().unwrap()).unwrap();
+    }
+}
+
+#[test]
+fn add_imports_a_verified_legacy_publication_and_queues_the_remaining_episode() {
+    use std::os::unix::net::UnixStream;
+    use xq::proto::{Request, Response};
+
+    let f = Fixture::new();
+    f.add();
+    assert!(f.job_run(&[]).status.success());
+    let spec = f.show()["spec"].clone();
+    let root = f.root();
+    let legacy_queue = root.join("home/.state/xcalibur/xdis/queue");
+    std::fs::create_dir_all(&legacy_queue).unwrap();
+    let legacy = legacy_queue.join("video-legacy.json");
+    let spec_file = root.join("legacy-spec.json");
+    std::fs::write(&spec_file, spec.to_string()).unwrap();
+    let helpers = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../xdis/crates/xdis/src/video");
+    let status = Command::new("python3").args(["-c", r#"
+import hashlib, json, sys
+from pathlib import Path
+spec = json.loads(Path(sys.argv[1]).read_text())
+out = Path(spec['output'])
+old = {'name': 'Légacy en dash – 🧪', 'input': [spec['source']], 'output': str(out.parent),
+       'video': spec['settings']['video'], 'audio': spec['settings']['audio'],
+       'subtitles': spec['settings']['subtitles'], 'tools': {'qtgmc_runtime': '~/.legacy'}}
+Path(sys.argv[2]).write_text(json.dumps(old))
+recipe_id = hashlib.sha256(json.dumps(old, sort_keys=True).encode()).hexdigest()
+video = dict(old['video'], deinterlace='qtgmc')
+source_id = spec['source_id']
+identity = json.dumps([spec['source'], str(out.parent), source_id['size'], source_id['mtime_ns'],
+                       source_id['ino'], video, '~/.legacy', spec['ffmpeg_version']], sort_keys=True)
+helpers = Path(sys.argv[3])
+key = hashlib.sha256((identity + (helpers/'frames.vpy').read_text() + (helpers/'worker.py').read_text()).encode()).hexdigest()[:32]
+receipt = out.parent / '.xdis/video' / key / 'published.json'
+receipt.parent.mkdir(parents=True)
+Path(sys.argv[4]).write_text(str(receipt))
+receipt.write_text(json.dumps([recipe_id, out.stat().st_size]))
+"#]).arg(&spec_file).arg(&legacy).arg(&helpers).arg(root.join("legacy-receipt-path"))
+        .status().unwrap();
+    assert!(status.success());
+    std::fs::rename(root.join("fleet.db"), root.join("original.db")).unwrap();
+    let library = root.join("library");
+    std::fs::copy(
+        library.join(EPISODE),
+        library.join(EPISODE.replace("E02", "E03")),
+    )
+    .unwrap();
+
+    let xq_dir = root.join("xq");
+    let socket = xq_dir.join("xq.sock");
+    let mut xq = DaemonProcess(Some(
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "isolated_xq_daemon"])
+            .env("XDIS2_TEST_XQ_DAEMON", "1")
+            .env("XCAL_XQ_DIR", &xq_dir)
+            .env("XDG_CONFIG_HOME", root.join("xq-config"))
+            .env("XCAL_HOSTS", root.join("hosts.toml"))
+            .env_remove("LISTEN_FDS")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    ));
+    await_child(
+        xq.0.as_mut().unwrap(),
+        || UnixStream::connect(&socket).is_ok(),
+        || "xq never listened".into(),
+    );
+    let add = || {
+        f.command(&["add", "-q", "docs", "-p", "test", "--at", "1h", "-o"])
+            .arg(root.join("out"))
+            .arg(&library)
+            .env("XCAL_XQ_DIR", &xq_dir)
+            .output()
+            .unwrap()
+    };
+    let receipt = PathBuf::from(std::fs::read_to_string(root.join("legacy-receipt-path")).unwrap());
+    let expected = std::fs::read(&receipt).unwrap();
+    let mut wrong: Value = serde_json::from_slice(&expected).unwrap();
+    wrong[1] = json!(0);
+    std::fs::write(&receipt, wrong.to_string()).unwrap();
+    assert!(!add().status.success());
+    let store = || xdis_store::Store::open(&root.join("fleet.db")).unwrap();
+    assert!(store().jobs(None).unwrap().is_empty());
+    std::fs::write(&receipt, expected).unwrap();
+    let result = add();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let jobs = store().jobs(None).unwrap();
+    assert_eq!(jobs.len(), 2);
+    assert_eq!(jobs[0].state, xdis_core::JobState::Published);
+    assert!(jobs[0].xq_id.is_none());
+    assert_eq!(
+        store().receipt(jobs[0].id).unwrap(),
+        Some(xdis_pipeline::files::hash_file(&f.output()).unwrap())
+    );
+    let mut stream = UnixStream::connect(&socket).unwrap();
+    xq::proto::send(
+        &mut stream,
+        &Request::List {
+            since_ms: None,
+            all: true,
+            ids: None,
+        },
+    )
+    .unwrap();
+    let Response::Queue { jobs: queued, .. } = xq::proto::receive(&mut stream).unwrap() else {
+        panic!("xq did not list the remaining episode")
+    };
+    assert_eq!(queued.len(), 1);
+    assert_eq!(Some(queued[0].id), jobs[1].xq_id);
+}
+
+#[test]
+fn xq_orders_lookahead_moves_and_withdraws_jobs() {
+    use std::os::unix::ffi::OsStrExt;
+    use xq::ledger::{NewJob, State};
+    use xq::proto::{Request, Response};
+    let f = Fixture::new();
+    let root = f.root();
+    let xq_dir = root.join("xq");
+    let xq_socket = xq_dir.join("xq.sock");
+    let notify_dir = root.join("notices");
+    std::fs::create_dir(&notify_dir).unwrap();
+    let xq_config = root.join("xq.toml");
+    let target = format!(
+        "command:cat > '{}'/\"${{XQ_ID:-fleet}}\"",
+        notify_dir.display()
+    );
+    std::fs::write(
+        &xq_config,
+        format!("[notify]\nto = [{target:?}]\nwhen = [\"succeeded@tv\", \"queue-finished@tv\"]\n",),
+    )
+    .unwrap();
+    let spawn_xq = || {
+        DaemonProcess(Some(
+            Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "isolated_xq_daemon"])
+                .env("XDIS2_TEST_XQ_DAEMON", "1")
+                .env("XCAL_XQ_DIR", &xq_dir)
+                .env("XCAL_XQ_CONFIG", &xq_config)
+                .env("XDG_CONFIG_HOME", root.join("config"))
+                .env("XCAL_HOSTS", root.join("hosts.toml"))
+                .env_remove("LISTEN_FDS")
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap(),
+        ))
+    };
+    let mut xq = spawn_xq();
+    await_child(
+        xq.0.as_mut().unwrap(),
+        || std::os::unix::net::UnixStream::connect(&xq_socket).is_ok(),
+        || "xq never listened".into(),
+    );
+    let request = |request: Request| -> Response {
+        let mut stream = std::os::unix::net::UnixStream::connect(&xq_socket).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        xq::proto::send(&mut stream, &request).unwrap();
+        xq::proto::receive(&mut stream).unwrap()
+    };
+    let call = |args: &[&str]| {
+        let out = f
+            .command(args)
+            .env("XCAL_XQ_DIR", &xq_dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let list = || match request(Request::List {
+        all: true,
+        since_ms: None,
+        ids: None,
+    }) {
+        Response::Queue { jobs, .. } => jobs,
+        answer => panic!("list: {answer:?}"),
+    };
+    let Response::Added { id: dependency } = request(Request::Add {
+        job: Box::new(NewJob {
+            argv: vec![b"/bin/true".to_vec()],
+            cwd: b"/".to_vec(),
+            group: "default".into(),
+            ..NewJob::default()
+        }),
+    }) else {
+        panic!("failed to add dependency")
+    };
+    let path = root.join("library");
+    let out = root.join("out");
+    for (episode, spaces) in [("03", " "), ("04", "  ")] {
+        let mut media = std::fs::read_to_string(path.join(EPISODE)).unwrap();
+        media.push_str(spaces);
+        std::fs::write(
+            path.join(EPISODE.replace("E02", &format!("E{episode}"))),
+            media,
+        )
+        .unwrap();
+    }
+    call(&["queue", "new", "docs", "--open", "2", "--profile", "test"]);
+    call(&["queue", "new", "tv", "--open", "1"]);
+    call(&["queue", "set", "docs", "weight=3"]);
+    let add = [
+        "add",
+        path.to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+        "-q",
+        "docs",
+        "--at",
+        "1h",
+        "--after",
+        &dependency.to_string(),
+        "--priority",
+        "-2",
+    ];
+    call(&add);
+    let jobs = list();
+    let jobs: Vec<_> = jobs.iter().filter(|j| j.group == "docs").collect();
+    assert_eq!(jobs.len(), 3);
+    assert_eq!(jobs[0].name.as_deref(), Some("the-test-show.s01e02"));
+    assert!(jobs.iter().all(|j| {
+        j.priority == -2
+            && j.after == [dependency]
+            && j.retry_interrupted
+            && j.retry.retries == 8
+            && j.retry.backoff
+            && j.retry.on.as_deref() == Some("75,signal")
+            && j.state == State::Queued
+            && j.start_at_ms.is_some()
+    }));
+    call(&add);
+    assert_eq!(list().len(), 4, "repeat submission duplicated jobs");
+    let rejected = f
+        .command(&[
+            "add",
+            path.to_str().unwrap(),
+            "-o",
+            root.join("duplicate").to_str().unwrap(),
+            "-q",
+            "docs",
+            "--at",
+            "1h",
+        ])
+        .env("XCAL_XQ_DIR", &xq_dir)
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    let database = root.join("fleet.db");
+    let store = || xdis_store::Store::open(&database).unwrap();
+    assert_eq!(
+        store().jobs(None).unwrap().len(),
+        3,
+        "rejected submission left ledger rows"
+    );
+    assert_eq!(list().len(), 4, "rejected submission left xq jobs");
+    let moved = jobs[1].id.to_string();
+    let first = jobs[2].id.to_string();
+    assert!(matches!(
+        request(Request::First {
+            reference: first.clone()
+        }),
+        Response::Done { .. }
+    ));
+    let view: Value = serde_json::from_str(&call(&["queue", "show", "docs", "--json"])).unwrap();
+    assert_eq!(view["queues"][0]["policy"]["open"], 2);
+    assert_eq!(view["queues"][0]["policy"]["weight"], 3);
+    assert_eq!(
+        view["queues"][0]["titles"][0]["jobs"][0]["xq_id"],
+        jobs[2].id
+    );
+    assert!(matches!(
+        request(Request::Move {
+            reference: moved,
+            before: None,
+            after: None,
+            group: Some("tv".into())
+        }),
+        Response::Done { .. }
+    ));
+    let scratch = root.join("scratch");
+    let log = root.join("daemon.log");
+    let mut fleet = DaemonProcess(Some(
+        f.command(&["daemon", "--min-free-mib", "0", "--scratch"])
+            .arg(&scratch)
+            .env("XCAL_XQ_DIR", &xq_dir)
+            .env("XCAL_XQ_CONFIG", &xq_config)
+            .env("XDIS2_FAKE_DELAY", "0.4")
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap(),
+    ));
+    await_child(
+        fleet.0.as_mut().unwrap(),
+        || {
+            let store = store();
+            store.job(3).unwrap().state == xdis_core::JobState::Ready
+                && store.job(2).unwrap().queue == "tv"
+                && store.job(2).unwrap().state == xdis_core::JobState::Ready
+        },
+        || std::fs::read_to_string(&log).unwrap(),
+    );
+    assert_eq!(store().job(1).unwrap().state, xdis_core::JobState::Added);
+    for job in [2, 3] {
+        use xdis_core::{TaskKind, TaskState};
+        let tasks = store().tasks(job).unwrap();
+        assert!(
+            tasks
+                .iter()
+                .filter(|t| matches!(t.kind, TaskKind::Audio | TaskKind::Subs | TaskKind::Index))
+                .all(|t| t.state == TaskState::Verified)
+        );
+        assert!(
+            tasks
+                .iter()
+                .filter(|t| t.kind == TaskKind::Encode)
+                .all(|t| t.state == TaskState::Planned)
+        );
+    }
+    assert!(matches!(
+        request(Request::Remove { refs: vec![first] }),
+        Response::Done { .. }
+    ));
+    await_child(
+        fleet.0.as_mut().unwrap(),
+        || {
+            let store = store();
+            store.job(3).unwrap().state == xdis_core::JobState::Withdrawn
+                && store.scratch_releases().unwrap().is_empty()
+                && store.job(1).unwrap().state == xdis_core::JobState::Ready
+        },
+        || std::fs::read_to_string(&log).unwrap(),
+    );
+    assert!(!xdis_pipeline::Layout::new(&scratch).job_dir(3).exists());
+    let file = path.join(EPISODE);
+    call(&["queue", "pause", "tv"]);
+    for queue in ["docs", "tv"] {
+        let output = root.join(format!("finished-{queue}"));
+        call(&[
+            "add",
+            file.to_str().unwrap(),
+            "-o",
+            output.to_str().unwrap(),
+            "--name",
+            queue,
+            "-p",
+            "test",
+            "-q",
+            queue,
+        ]);
+    }
+    assert_eq!(store().job(5).unwrap().state, xdis_core::JobState::Added);
+    call(&["queue", "resume", "tv"]);
+    let diagnostic = || std::fs::read_to_string(&log).unwrap();
+    await_child(
+        fleet.0.as_mut().unwrap(),
+        || {
+            let store = store();
+            store.job(4).unwrap().state == xdis_core::JobState::Open
+                && store.job(5).unwrap().state == xdis_core::JobState::Open
+        },
+        diagnostic,
+    );
+    let checked = |job| {
+        store()
+            .tasks(job)
+            .unwrap()
+            .into_iter()
+            .filter(|t| {
+                t.kind == xdis_core::TaskKind::Encode && t.state == xdis_core::TaskState::Verified
+            })
+            .map(|t| (t.id, t.epoch))
+            .collect::<Vec<_>>()
+    };
+    await_child(
+        fleet.0.as_mut().unwrap(),
+        || !checked(4).is_empty() || !checked(5).is_empty(),
+        diagnostic,
+    );
+    let before = [checked(4), checked(5)];
+    xq.crash();
+    let view: Value = serde_json::from_str(&call(&["queue", "--json"])).unwrap();
+    assert_eq!(view["xq_available"], false);
+    assert_eq!(store().job(2).unwrap().state, xdis_core::JobState::Ready);
+    xq = spawn_xq();
+    await_child(
+        xq.0.as_mut().unwrap(),
+        || std::os::unix::net::UnixStream::connect(&xq_socket).is_ok(),
+        diagnostic,
+    );
+    await_child(
+        fleet.0.as_mut().unwrap(),
+        || {
+            [4, 5]
+                .into_iter()
+                .all(|job| store().job(job).unwrap().state == xdis_core::JobState::Published)
+        },
+        diagnostic,
+    );
+    for (job, old) in [4, 5].into_iter().zip(before) {
+        assert!(
+            old.into_iter().all(|lease| checked(job).contains(&lease)),
+            "already verified work was reassigned for job {job}"
+        );
+        let store = store();
+        let row = store.job(job).unwrap();
+        assert_eq!(
+            store.receipt(job).unwrap(),
+            Some(xdis_pipeline::files::hash_file(&row.spec.output).unwrap())
+        );
+    }
+
+    let gate = root.join("finish-manual-job");
+    let Response::Added { id: manual } = request(Request::Add {
+        job: Box::new(NewJob {
+            argv: vec![
+                b"/bin/sh".to_vec(),
+                b"-c".to_vec(),
+                b"while ! test -e \"$1\"; do sleep 0.05; done".to_vec(),
+                b"gate".to_vec(),
+                gate.as_os_str().as_bytes().to_vec(),
+            ],
+            cwd: b"/".to_vec(),
+            group: "tv".into(),
+            ..NewJob::default()
+        }),
+    }) else {
+        panic!("could not add an untracked xq job")
+    };
+    assert!(matches!(
+        request(Request::Remove {
+            refs: vec![jobs[1].id.to_string()]
+        }),
+        Response::Done { .. }
+    ));
+    await_child(
+        fleet.0.as_mut().unwrap(),
+        || {
+            list()
+                .iter()
+                .any(|job| job.id == manual && job.state == State::Running)
+        },
+        diagnostic,
+    );
+    let Response::Queue {
+        jobs: filtered,
+        live_groups,
+        ..
+    } = request(Request::List {
+        since_ms: None,
+        all: false,
+        ids: Some(Vec::new()),
+    })
+    else {
+        panic!("xq omitted queue activity")
+    };
+    assert!(filtered.is_empty());
+    assert!(live_groups.unwrap().iter().any(|group| group == "tv"));
+    assert!(!notify_dir.join("fleet").exists());
+    std::fs::write(&gate, "done").unwrap();
+    let delivered = |name: &str| -> Option<Value> {
+        let text = std::fs::read_to_string(notify_dir.join(name)).ok()?;
+        serde_json::from_str(&text).ok()
+    };
+    await_child(
+        fleet.0.as_mut().unwrap(),
+        || delivered("fleet").is_some() && delivered(&manual.to_string()).is_some(),
+        diagnostic,
+    );
+    assert_eq!(delivered("fleet").unwrap()["kind"], "queue-finished");
+    assert_eq!(delivered("fleet").unwrap()["queue"], "tv");
+    assert_eq!(
+        delivered(&manual.to_string()).unwrap()["state"],
+        "succeeded"
+    );
+    let notices = store()
+        .events(0, 10_000)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == "notification" && event.body["queue"] == "tv")
+        .collect::<Vec<_>>();
+    assert_eq!(notices.len(), 1);
+}
+
+#[test]
+fn fleet_transfers_and_repairs_a_coordinator_crash_without_reencoding() {
+    let f = FleetFixture::new();
+    let hosts = std::fs::read_to_string(&f.hosts).unwrap();
+    std::fs::write(
+        &f.hosts,
+        hosts.replace(
+            "slots = 1\n",
+            "slots = 1\nmin_scratch_free_mib = 999999999\n",
+        ),
+    )
+    .unwrap();
+    let job: xdis_core::Spec = serde_json::from_value(f.fixture.show()["spec"].clone()).unwrap();
+    let key = job.source_key();
+    let caches =
+        ["north", "south"].map(|host| f.fixture.root().join(host).join("xdis2/sources").join(&key));
+    let mut first = f.daemon();
+    let mut client = f
+        .command(&["job", "run", "1"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    await_child(
+        &mut client,
+        || {
+            f.fixture
+                .log()
+                .iter()
+                .any(|line| line.starts_with("north: encode") || line.starts_with("south: encode"))
+        },
+        || f.diagnostics(),
+    );
+    assert!(caches.iter().any(|path| path.join("source.mkv").is_file()));
+    first.crash();
+    let result = client.wait_with_output().unwrap();
+    assert_eq!(result.status.code(), Some(75), "{}", f.diagnostics());
+
+    let mut restarted = f.daemon();
+    let mut client = f
+        .command(&["job", "run", "1", "--progress=json"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    await_child(
+        &mut client,
+        || f.fixture.output().is_file(),
+        || f.diagnostics(),
+    );
+    let result = client.wait_with_output().unwrap();
+    assert!(result.status.success(), "{}", f.diagnostics());
+    let events: Vec<Value> = std::str::from_utf8(&result.stderr)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(events.first().unwrap()["type"], "start");
+    assert_eq!(events.first().unwrap()["job_id"], 1);
+    assert!(events.iter().any(|event| event["type"] == "progress"));
+    assert_eq!(events.last().unwrap()["type"], "done");
+    assert_eq!(events.last().unwrap()["exit_code"], 0);
+    let log = f.fixture.log();
+    assert_eq!(
+        log.iter().filter(|line| line.contains(": encode")).count(),
+        3,
+        "{log:?}"
+    );
+    assert!(
+        log.iter().any(|line| line.starts_with("north: encode")),
+        "{log:?}"
+    );
+    assert!(
+        log.iter().any(|line| line.starts_with("south: encode")),
+        "{log:?}"
+    );
+    assert!(log.iter().any(|line| line == "mux"), "{log:?}");
+    let verified = f.fixture.probe(&f.fixture.output());
+    assert_eq!(verified["streams"][0]["nb_read_packets"], "750");
+    assert_eq!(f.fixture.show()["state"], "published");
+    await_child(
+        restarted.0.as_mut().unwrap(),
+        || caches.iter().all(|path| !path.exists()),
+        || {
+            format!(
+                "unused source cache still exists: {:?}\n{}",
+                caches,
+                f.diagnostics()
+            )
+        },
+    );
+    assert!(job.source.is_file());
+
+    assert!(
+        f.command(&["fleet", "slots", "north=3"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        f.command(&["fleet", "drain", "south"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let snapshot = f.command(&["fleet", "--json"]).output().unwrap();
+    let snapshot: Value = serde_json::from_slice(&snapshot.stdout).unwrap();
+    let hosts = snapshot["hosts"].as_array().unwrap();
+    assert!(
+        hosts
+            .iter()
+            .any(|h| h["name"] == "north" && h["slots"] == 3)
+    );
+    assert!(
+        hosts
+            .iter()
+            .any(|h| h["name"] == "south" && h["draining"] == true)
+    );
+    restarted.crash();
+    let _third = f.daemon();
+    let snapshot = f.command(&["fleet", "--json"]).output().unwrap();
+    let snapshot: Value = serde_json::from_slice(&snapshot.stdout).unwrap();
+    let hosts = snapshot["hosts"].as_array().unwrap();
+    assert!(
+        hosts
+            .iter()
+            .any(|h| h["name"] == "north" && h["slots"] == 3)
+    );
+    assert!(
+        hosts
+            .iter()
+            .any(|h| h["name"] == "south" && h["draining"] == true)
+    );
+}
+
+#[test]
+fn completed_chunks_share_a_checked_return_transfer() {
+    let f = FleetFixture::new();
+    let hosts = std::fs::read_to_string(&f.hosts).unwrap();
+    let (head, south) = hosts.split_once("name = \"south\"").unwrap();
+    std::fs::write(
+        &f.hosts,
+        format!(
+            "{}name = \"south\"{}",
+            head.replace("slots = 1", "slots = 3"),
+            south.replace("slots = 1", "slots = 0")
+        ),
+    )
+    .unwrap();
+    let mut coordinator = f.daemon();
+    let client = f
+        .command(&["job", "run", "1"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    await_child(
+        coordinator.0.as_mut().unwrap(),
+        || f.fixture.output().is_file(),
+        || f.diagnostics(),
+    );
+    let out = client.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stderr),
+        f.diagnostics()
+    );
+    let db = xdis_store::Store::open(&f.fixture.root().join("fleet.db")).unwrap();
+    let transfers: Vec<_> = db
+        .events(0, 200)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == "transfer" && event.body["direction"] == "pull")
+        .map(|event| event.body)
+        .collect();
+    assert_eq!(transfers.len(), 3, "{transfers:?}");
+    assert!(
+        transfers.iter().any(|event| event["host"] == "north"
+            && event["batch_files"].as_u64().is_some_and(|num| num > 1)),
+        "{transfers:?}"
+    );
+}
+
+#[test]
+fn remote_mux_collects_verified_inputs_and_resumes_after_a_coordinator_restart() {
+    use std::os::unix::fs::MetadataExt;
+    use xdis_core::{TaskKind, TaskState};
+    use xdis_pipeline::Layout;
+    use xdis_store::Store;
+
+    let f = FleetFixture::new();
+    let root = f.fixture.root();
+    let config = root.join("xdis2.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    let configure =
+        |host| std::fs::write(&config, format!("{text}\n[fleet]\nmux_host = {host:?}\n")).unwrap();
+    configure("north");
+    let mut coordinator = f.daemon();
+    let first_client = f
+        .command(&["job", "run", "1"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let db = root.join("fleet.db");
+    let open = || Store::open(&db).unwrap();
+    let collected = || {
+        let store = open();
+        store
+            .tasks(1)
+            .unwrap()
+            .into_iter()
+            .filter(|task| task.kind == TaskKind::Encode && task.state == TaskState::Verified)
+            .collect::<Vec<_>>()
+    };
+    await_child(
+        coordinator.0.as_mut().unwrap(),
+        || {
+            let tasks = collected();
+            tasks
+                .iter()
+                .any(|task| task.host.as_deref() == Some("north"))
+                && tasks
+                    .iter()
+                    .any(|task| task.host.as_deref() == Some("south"))
+        },
+        || f.diagnostics(),
+    );
+    let before = collected();
+    let store = open();
+    let retained = before
+        .iter()
+        .find(|task| task.host.as_deref() == Some("north"))
+        .unwrap();
+    let artifact = store.artifact(retained.id).unwrap().unwrap();
+    assert_eq!(artifact.host, "north");
+    let original = Layout::new(&root.join("north")).chunk(1, retained.ordinal);
+    assert_eq!(
+        std::fs::metadata(&original).unwrap().ino(),
+        std::fs::metadata(&artifact.path).unwrap().ino()
+    );
+    for task in &before {
+        assert_eq!(store.artifact(task.id).unwrap().unwrap().host, "north");
+    }
+    assert!(
+        !Layout::new(&root.join("fleet-scratch"))
+            .chunks_dir(1)
+            .exists()
+    );
+    coordinator.crash();
+    assert_eq!(
+        first_client.wait_with_output().unwrap().status.code(),
+        Some(75)
+    );
+    configure("south");
+    let mut resumed = f.daemon();
+    let second = f
+        .command(&["job", "run", "1"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    await_child(
+        resumed.0.as_mut().unwrap(),
+        || f.fixture.output().is_file(),
+        || f.diagnostics(),
+    );
+    let output = second.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stderr),
+        f.diagnostics()
+    );
+    assert_eq!(open().mux_host(1).unwrap().as_deref(), Some("north"));
+    let tasks = open().tasks(1).unwrap();
+    assert!(before.iter().all(|prior| {
+        tasks
+            .iter()
+            .any(|task| task.id == prior.id && task.epoch == prior.epoch)
+    }));
+    let mux = tasks
+        .iter()
+        .find(|task| task.kind == TaskKind::Mux)
+        .unwrap();
+    assert_eq!(mux.host.as_deref(), Some("north"));
+    assert_eq!(open().artifact(mux.id).unwrap().unwrap().host, "here");
+    let audio = tasks
+        .iter()
+        .find(|task| task.kind == TaskKind::Audio)
+        .unwrap();
+    assert_eq!(audio.host.as_deref(), Some("north"));
+    assert_eq!(open().artifact(audio.id).unwrap().unwrap().host, "north");
+    let events = open().events(0, 500).unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| event.body["direction"] == "relay" && event.body["host"] == "south")
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| event.body["direction"] == "collect" && event.body["mode"] == "hardlink")
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| event.body["direction"] == "collect" && event.body["mode"] == "upload")
+    );
+    let probe = f.fixture.probe(&f.fixture.output());
+    assert_eq!(probe["streams"][0]["codec_name"], "av1");
+    assert_eq!(probe["streams"][0]["nb_read_packets"], "750");
+    await_child(
+        resumed.0.as_mut().unwrap(),
+        || {
+            open().scratch_releases().unwrap().is_empty()
+                && !Layout::new(&root.join("north")).job_dir(1).exists()
+                && !Layout::new(&root.join("south")).job_dir(1).exists()
+        },
+        || f.diagnostics(),
+    );
+}
+
+#[test]
+fn one_host_indexes_and_the_other_copies_it() {
+    let f = FleetFixture::new();
+    let root = f.fixture.root();
+    let mut coordinator = f.daemon_with(|daemon| {
+        daemon.env("XDIS2_FAKE_INDEX_DELAY", "1");
+    });
+    let client = f
+        .command(&["job", "run", "1"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    await_child(
+        coordinator.0.as_mut().unwrap(),
+        || f.fixture.output().is_file(),
+        || f.diagnostics(),
+    );
+    assert!(client.wait_with_output().unwrap().status.success());
+    let log = f.fixture.log();
+    let indexes = log.iter().filter(|line| line.ends_with("index")).count();
+    assert_eq!(indexes, 1, "{log:?}");
+    let store = xdis_store::Store::open(&root.join("fleet.db")).unwrap();
+    let tasks = store.tasks(1).unwrap();
+    let hosts: std::collections::BTreeSet<_> = tasks
+        .iter()
+        .filter(|task| task.kind == xdis_core::TaskKind::Encode)
+        .filter_map(|task| task.host.clone())
+        .collect();
+    assert_eq!(hosts.len(), 2, "both hosts encoded from one index");
+    let copies: Vec<_> = store
+        .events(0, 500)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.body["direction"] == "index")
+        .collect();
+    assert_eq!(copies.len(), 1);
+    assert!(copies[0].body["error"].is_null(), "{:?}", copies[0].body);
+}
+
+/// Some VC-1 and AVC remuxes: over half the packets have no PTS, and BestSource takes a
+/// wrong rate from the rest.
+#[test]
+fn restores_the_rate_of_a_source_with_missing_timestamps() {
+    let f = Fixture::new();
+    let path = f.root().join("library").join(EPISODE);
+    let mut media: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let pts: Vec<_> = (0..300)
+        .map(|i| (i % 2 == 0).then(|| (f64::from(i) * 1001.0 / 24.0).round() as i64))
+        .collect();
+    let video = &mut media["streams"][0];
+    video["codec_name"] = json!("vc1");
+    video["field_order"] = json!("progressive");
+    video["avg_frame_rate"] = json!("24000/1001");
+    video["packets"] = json!(300);
+    video["test_pts"] = json!(pts);
+    video["test_inferred_rate"] = json!("19001/1000");
+    std::fs::write(&path, media.to_string()).unwrap();
+    std::fs::write(
+        f.root().join("xdis2.toml"),
+        std::fs::read_to_string(f.root().join("xdis2.toml"))
+            .unwrap()
+            .replace(
+                "video = { chunk_seconds = 5 }",
+                "track_names = \"clean\"\nvideo = { chunk_seconds = 5, pixel_format = \"yuv420p10le\", svt_av1_params = \"tune=0\", settings_tag = true }",
+            ),
+    )
+    .unwrap();
+    f.add();
+    let spec = f.show()["spec"].clone();
+    assert_eq!(spec["decision"]["assume_rate"], true);
+    assert_eq!(spec["decision"]["frames"], 300);
+    // An index that says something else is thrown away, not trusted and not fatal.
+    let spec: xdis_core::Spec = serde_json::from_value(spec).unwrap();
+    let index =
+        xdis_pipeline::Layout::new(&f.root().join("scratch")).index_file(&spec.source_key(), 0);
+    std::fs::create_dir_all(index.parent().unwrap()).unwrap();
+    std::fs::write(&index, "another file's index").unwrap();
+    assert!(f.job_run(&[]).status.success());
+    assert_eq!(f.log().iter().filter(|line| *line == "index").count(), 1);
+    let out = f.probe(&f.output());
+    assert_eq!(out["streams"][0]["pix_fmt"], "yuv420p10le");
+    assert_eq!(out["streams"][0]["avg_frame_rate"], "24000/1001");
+    assert_eq!(out["streams"][1]["tags"]["title"], "English 5.1");
+    let tag: Value = serde_json::from_str(
+        out["streams"][0]["tags"]["XDIS_ENCODE_SETTINGS"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(tag["svt_av1_params"], "tune=0");
+    assert_eq!(tag["svt_av1_version"], "v9.9-fake");
+}
+
+#[test]
+fn a_recipe_named_without_its_folder_still_publishes_beside_itself() {
+    let f = Fixture::new();
+    let here = f.root().join("recipes");
+    std::fs::create_dir_all(&here).unwrap();
+    std::fs::write(
+        here.join("show.toml"),
+        "name = \"Show\"\ninput = [\"../library\"]\noutput = \"published\"\nprofile = \"test\"\n",
+    )
+    .unwrap();
+    let add = f
+        .command(&["job", "add", "show.toml"])
+        .current_dir(&here)
+        .output()
+        .unwrap();
+    assert!(
+        add.status.success(),
+        "{}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+    let output = PathBuf::from(f.show()["spec"]["output"].as_str().unwrap());
+    assert_eq!(output.parent().unwrap(), here.join("published"));
+    // The job runs from another folder, as the coordinator does.
+    assert!(f.job_run(&[]).status.success());
+    assert!(output.is_file());
+}
+
+#[test]
+fn a_reader_that_leaves_early_is_not_an_error() {
+    let f = Fixture::new();
+    f.add();
+    let mut show = f
+        .command(&["job", "show", "1", "--json"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(show.stdout.take());
+    let out = show.wait_with_output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+}
+
+#[test]
+fn counts_frames_when_each_field_has_a_packet() {
+    let f = Fixture::new();
+    let path = f.root().join("library").join(EPISODE);
+    let mut media: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    media["streams"][0]["packets"] = json!(750);
+    media["streams"][0]["test_field_packets"] = json!(true);
+    media["streams"][0]["test_inferred_rate"] = json!("60000/1001");
+    std::fs::write(&path, media.to_string()).unwrap();
+    f.add();
+    let decision = f.show()["spec"]["decision"].clone();
+    assert_eq!(
+        (&decision["frames"], &decision["rate"]),
+        (&json!(750), &json!("60000/1001"))
+    );
+    assert!(f.job_run(&[]).status.success());
+}
+
+#[test]
+fn two_sources_share_a_checked_staging_transfer() {
+    let f = FleetFixture::new();
+    let original = f.fixture.root().join("library").join(EPISODE);
+    let second = original.with_file_name(EPISODE.replace("S01E02", "S01E03"));
+    let mut contents = std::fs::read(&original).unwrap();
+    contents.push(b'\n');
+    std::fs::write(&second, contents).unwrap();
+    f.fixture.add();
+    let mut coordinator = f.daemon();
+    for args in [
+        ["fleet", "drain", "north"],
+        ["fleet", "drain", "south"],
+        ["fleet", "slots", "north=3"],
+    ] {
+        assert!(f.command(&args).status().unwrap().success());
+    }
+    let clients = ["1", "2"].map(|job| {
+        f.command(&["job", "run", job])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    });
+    let [mut first, second_client] = clients;
+    let db = xdis_store::Store::open(&f.fixture.root().join("fleet.db")).unwrap();
+    await_child(
+        &mut first,
+        || {
+            [1, 2].into_iter().all(|id| {
+                db.job(id)
+                    .is_ok_and(|job| job.state == xdis_core::JobState::Open)
+            })
+        },
+        || f.diagnostics(),
+    );
+    assert!(
+        f.command(&["fleet", "resume", "north"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    await_child(
+        coordinator.0.as_mut().unwrap(),
+        || {
+            [1, 2].into_iter().all(|id| {
+                db.job(id)
+                    .is_ok_and(|job| job.state == xdis_core::JobState::Published)
+            })
+        },
+        || format!("{}\n{:?}", f.diagnostics(), db.events(0, 200).unwrap()),
+    );
+    for client in [first, second_client] {
+        let out = client.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stderr),
+            f.diagnostics()
+        );
+    }
+    let pushes: Vec<_> = db
+        .events(0, 200)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == "transfer" && event.body["direction"] == "push")
+        .collect();
+    assert_eq!(pushes.len(), 2, "{pushes:?}");
+    assert!(
+        pushes
+            .iter()
+            .all(|event| event.body["host"] == "north" && event.body["batch_files"] == 2),
+        "{pushes:?}"
+    );
+    assert!(original.is_file() && second.is_file());
+}
+
+#[test]
+fn coordinator_accepts_an_inherited_socket_and_guards_the_ledger() {
+    let f = Fixture::new();
+    let root = f.root();
+    let address = root.join("sock/xdis2.sock");
+    std::fs::create_dir(address.parent().unwrap()).unwrap();
+    std::fs::set_permissions(
+        address.parent().unwrap(),
+        std::fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
+    // The same descriptor and environment contract systemd supplies, with a private socket.
+    let script = r#"
+import os, socket, sys
+sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+sock.bind(sys.argv[1])
+os.chmod(sys.argv[1], 0o600)
+sock.listen()
+fd = sock.detach()
+if fd != 3:
+    os.dup2(fd, 3)
+    os.close(fd)
+os.set_inheritable(3, True)
+os.environ.update(LISTEN_PID=str(os.getpid()), LISTEN_FDS='1')
+os.execv(sys.argv[2], sys.argv[2:])
+"#;
+    let command = f.command(&["daemon", "--scratch"]);
+    let mut process = DaemonProcess(Some(
+        Command::new("python3")
+            .args(["-c", script])
+            .arg(&address)
+            .arg(command.get_program())
+            .args(command.get_args())
+            .envs(
+                command
+                    .get_envs()
+                    .filter_map(|(key, value)| value.map(|value| (key, value))),
+            )
+            .arg(root.join("scratch"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    ));
+    await_child(
+        process.0.as_mut().unwrap(),
+        || std::os::unix::net::UnixStream::connect(&address).is_ok(),
+        || "inherited listener did not start".into(),
+    );
+    let snapshot = f.command(&["fleet", "--json"]).output().unwrap();
+    assert!(
+        snapshot.status.success(),
+        "{}",
+        String::from_utf8_lossy(&snapshot.stderr)
+    );
+    let duplicate = Command::new(env!("CARGO_BIN_EXE_xdis2"))
+        .arg("--config")
+        .arg(root.join("xdis2.toml"))
+        .arg("--db")
+        .arg(root.join("fleet.db"))
+        .arg("--socket")
+        .arg(root.join("sock/other.sock"))
+        .arg("daemon")
+        .output()
+        .unwrap();
+    assert!(!duplicate.status.success());
+    assert!(String::from_utf8_lossy(&duplicate.stderr).contains("locked by another coordinator"));
+    process.crash();
+}
+
+#[test]
+fn runtime_push_verifies_the_bundle_before_switching_the_host() {
+    let f = FleetFixture::new();
+    let root = f.fixture.root();
+    let built = root.join("built");
+    let remote = root.join("remote runtime");
+    std::fs::create_dir_all(built.join("bin")).unwrap();
+    let ffmpeg = built.join("bin/ffmpeg");
+    std::fs::write(&ffmpeg, "tools for this runtime").unwrap();
+    let checksum = xdis_pipeline::files::sha256_file(&ffmpeg).unwrap();
+    std::fs::write(
+        built.join("SHA256SUMS"),
+        format!("{checksum}  bin/ffmpeg\n"),
+    )
+    .unwrap();
+    let push = || {
+        f.command(&["runtime", "push", "north", "--from"])
+            .arg(&built)
+            .arg("--to")
+            .arg(&remote)
+            .output()
+            .unwrap()
+    };
+    let first = push();
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let version = remote.canonicalize().unwrap();
+    assert_eq!(
+        std::fs::read_to_string(remote.join("bin/ffmpeg")).unwrap(),
+        "tools for this runtime"
+    );
+    let retry = push();
+    assert!(
+        retry.status.success(),
+        "{}",
+        String::from_utf8_lossy(&retry.stderr)
+    );
+    assert_eq!(remote.canonicalize().unwrap(), version);
+    let default = f
+        .command(&["runtime", "push", "north", "--from"])
+        .arg(&built)
+        .output()
+        .unwrap();
+    assert!(
+        default.status.success(),
+        "{}",
+        String::from_utf8_lossy(&default.stderr)
+    );
+    let manifest = f
+        .command(&["runtime", "manifest", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        manifest.status.success(),
+        "{}",
+        String::from_utf8_lossy(&manifest.stderr)
+    );
+    let manifest: Value = serde_json::from_slice(&manifest.stdout).unwrap();
+    assert_eq!(
+        manifest["dir"],
+        root.join("home/.local/share/xdis-runtime")
+            .to_str()
+            .unwrap()
+    );
+    std::fs::write(&ffmpeg, "tampered").unwrap();
+    let bad = push();
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("differs from its recorded checksums"));
+    assert_eq!(remote.canonicalize().unwrap(), version);
+}
+
+#[test]
+fn doctor_checks_the_remote_agent_and_the_returned_encode() {
+    let f = FleetFixture::new();
+    let root = f.fixture.root();
+    let runtime = root.join("fake-runtime");
+    std::fs::create_dir(&runtime).unwrap();
+    std::fs::write(runtime.join("pinned"), "fixture runtime").unwrap();
+    let config = root.join("xdis2.toml");
+    let current = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        &config,
+        current.replace(
+            "[tools]\n",
+            &format!("[tools]\nruntime = {:?}\n", runtime.to_str().unwrap()),
+        ),
+    )
+    .unwrap();
+    let result = f.command(&["doctor", "north", "--json"]).output().unwrap();
+    assert!(
+        result.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let reports: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(reports[0]["host"], "north");
+    let checks = reports[0]["checks"].as_array().unwrap();
+    assert!(checks.iter().all(|check| check["ok"] == true));
+    assert_eq!(
+        checks
+            .iter()
+            .map(|check| check["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "reachable",
+            "agent",
+            "runtime",
+            "FFmpeg",
+            "scratch",
+            "push",
+            "encode",
+            "pull"
+        ]
+    );
+}

@@ -1,0 +1,357 @@
+use super::*;
+use std::collections::BTreeMap;
+
+pub type CapabilityFailures = BTreeMap<i64, BTreeMap<String, String>>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostRow {
+    pub name: String,
+    pub slots: u16,
+    pub min_free_mib: u64,
+    pub draining: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceRow {
+    pub host: String,
+    pub key: String,
+    pub path: PathBuf,
+    pub index_task: Option<i64>,
+    pub index_state: Option<TaskState>,
+    pub evicting: bool,
+}
+
+impl Store {
+    /// Freeze placement before the first result. An in-flight job from an older ledger
+    /// already has its artifacts in coordinator scratch.
+    pub fn choose_mux_host(&mut self, job: i64, selected: &str, coordinator: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO mux_placements (job, host, remote)
+             SELECT ?1, selected, selected != ?3 FROM (
+                 SELECT CASE WHEN EXISTS (
+                     SELECT 1 FROM tasks WHERE job = ?1 AND kind != 'index' AND state != 'planned'
+                 ) THEN ?3 ELSE ?2 END AS selected
+             ) WHERE true ON CONFLICT(job) DO NOTHING",
+            params![job, selected, coordinator],
+        )?;
+        Ok(())
+    }
+
+    pub fn mux_host(&self, job: i64) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT host FROM mux_placements WHERE job = ?1",
+                [job],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn has_remote_mux(&self, job: i64) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM mux_placements WHERE job = ?1 AND remote = 1)",
+            [job],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Seed persistent targets without replacing live settings on daemon restart.
+    pub fn ensure_host(&mut self, host: &HostRow) -> Result<()> {
+        let floor = i64::try_from(host.min_free_mib)
+            .map_err(|_| Error::Conflict("host memory floor is too large".into()))?;
+        self.conn.execute(
+            "INSERT INTO hosts (name,slots,min_free_mib,state) VALUES (?1,?2,?3,?4) ON CONFLICT (name) DO NOTHING",
+            params![host.name, host.slots, floor, if host.draining { "draining" } else { "active" }],
+        )?;
+        Ok(())
+    }
+
+    pub fn hosts(&self) -> Result<Vec<HostRow>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT name,slots,min_free_mib,state FROM hosts ORDER BY name")?;
+        let rows = stmt.query_map([], |row| {
+            Ok(HostRow {
+                name: row.get(0)?,
+                slots: row.get(1)?,
+                min_free_mib: row.get::<_, i64>(2)?.max(0) as u64,
+                draining: row.get::<_, String>(3)? == "draining",
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_host_slots(&mut self, name: &str, slots: u16) -> Result<()> {
+        if slots > 32 {
+            return Err(Error::Conflict(
+                "slot target must be between 0 and 32".into(),
+            ));
+        }
+        if self.conn.execute(
+            "UPDATE hosts SET slots = ?2 WHERE name = ?1",
+            params![name, slots],
+        )? == 0
+        {
+            return Err(Error::Conflict(format!("unknown fleet host {name}")));
+        }
+        Ok(())
+    }
+
+    pub fn set_host_draining(&mut self, name: &str, drain: bool) -> Result<()> {
+        if self.conn.execute(
+            "UPDATE hosts SET state = ?2 WHERE name = ?1",
+            params![name, if drain { "draining" } else { "active" }],
+        )? == 0
+        {
+            return Err(Error::Conflict(format!("unknown fleet host {name}")));
+        }
+        Ok(())
+    }
+
+    pub fn host_facts(&mut self, name: &str, facts: &serde_json::Value) -> Result<()> {
+        self.conn.execute(
+            "UPDATE hosts SET facts = ?2 WHERE name = ?1",
+            params![name, facts.to_string()],
+        )?;
+        Ok(())
+    }
+
+    pub fn cache_source(&mut self, host: &str, key: &str, source: &Path) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO source_cache (host,source_key,path,last_used_ms) VALUES (?1,?2,?3,?4)
+             ON CONFLICT (host,source_key) DO UPDATE SET path = excluded.path,
+             index_task = CASE WHEN path = excluded.path THEN index_task ELSE NULL END,
+             last_used_ms = excluded.last_used_ms WHERE evicting = 0",
+            params![host, key, bytes(source), now_ms()],
+        )?;
+        Ok(())
+    }
+
+    pub fn touch_source(&mut self, host: &str, key: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE source_cache SET last_used_ms = ?3 WHERE host = ?1 AND source_key = ?2 AND evicting = 0",
+            params![host, key, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    /// Mark the oldest unused source before asking the agent to remove it. A restart can
+    /// repeat the deletion, and the marked bytes are never offered to the scheduler.
+    pub fn begin_source_eviction(&mut self, host: &str) -> Result<Option<String>> {
+        self.select_source_eviction(host, false)
+    }
+
+    pub fn begin_withdrawn_eviction(&mut self, host: &str) -> Result<Option<String>> {
+        self.select_source_eviction(host, true)
+    }
+
+    fn select_source_eviction(
+        &mut self,
+        host: &str,
+        withdrawn_only: bool,
+    ) -> Result<Option<String>> {
+        let tx = self.write()?;
+        let eligible = {
+            let mut stmt = tx.prepare(
+                "SELECT spec, state = 'withdrawn',
+                        state NOT IN ('published','withdrawn') OR EXISTS (
+                            SELECT 1 FROM tasks WHERE tasks.job = jobs.id AND
+                            tasks.state IN ('leased','running','returned')
+                        )
+                 FROM jobs WHERE ?1 OR state NOT IN ('published','withdrawn')
+                    OR EXISTS (SELECT 1 FROM tasks WHERE tasks.job = jobs.id AND
+                               tasks.state IN ('leased','running','returned'))",
+            )?;
+            let rows = stmt.query_map([withdrawn_only], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, bool>(1)?,
+                    row.get::<_, bool>(2)?,
+                ))
+            })?;
+            let mut keys = std::collections::HashMap::new();
+            for row in rows {
+                let (spec, withdrawn, live) = row?;
+                let spec: Spec = serde_json::from_str(&spec)
+                    .map_err(|error| Error::Corrupt(error.to_string()))?;
+                let flags = keys.entry(spec.source_key()).or_insert((false, false));
+                flags.0 |= withdrawn;
+                flags.1 |= live;
+            }
+            keys
+        };
+        let key = {
+            let mut stmt = tx.prepare(
+                "SELECT source_key FROM source_cache WHERE host = ?1 AND evicting = 0
+                 ORDER BY last_used_ms, source_key",
+            )?;
+            let rows = stmt.query_map([host], |row| row.get::<_, String>(0))?;
+            let mut victim = None;
+            for key in rows {
+                let key = key?;
+                let (withdrawn, live) = eligible.get(&key).copied().unwrap_or_default();
+                if !live && (withdrawn || !withdrawn_only) {
+                    victim = Some(key);
+                    break;
+                }
+            }
+            victim
+        };
+        if let Some(key) = &key {
+            tx.execute(
+                "UPDATE source_cache SET evicting = 1 WHERE host = ?1 AND source_key = ?2",
+                params![host, key],
+            )?;
+        }
+        tx.commit()?;
+        Ok(key)
+    }
+
+    pub fn finish_source_eviction(&mut self, host: &str, key: &str) -> Result<bool> {
+        Ok(self.conn.execute(
+            "DELETE FROM source_cache WHERE host = ?1 AND source_key = ?2 AND evicting = 1",
+            params![host, key],
+        )? != 0)
+    }
+
+    pub fn sources(&self) -> Result<Vec<SourceRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT s.host,s.source_key,s.path,s.index_task,t.state,s.evicting
+             FROM source_cache s LEFT JOIN tasks t ON s.index_task=t.id ORDER BY s.host,s.source_key",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get(5)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (host, key, b, index_task, index_state, evicting) = row?;
+            Ok(SourceRow {
+                host,
+                key,
+                path: path(b),
+                index_task,
+                index_state: index_state.map(parse).transpose()?,
+                evicting,
+            })
+        })
+        .collect()
+    }
+
+    /// Index preparation belongs to a host and source, even if several titles use it.
+    pub fn ensure_index(&mut self, host: &str, key: &str, job: i64) -> Result<i64> {
+        let tx = self.write()?;
+        let id: Option<i64> = tx
+            .query_row(
+                "SELECT index_task FROM source_cache WHERE host = ?1 AND source_key = ?2",
+                params![host, key],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| Error::Conflict(format!("source {key} is not staged on {host}")))?;
+        if let Some(id) = id {
+            return Ok(id);
+        }
+        tx.execute(
+            "INSERT INTO tasks (job,kind,ordinal,state) SELECT ?1,'index',COALESCE(MAX(ordinal)+1,0),'planned' FROM tasks WHERE job = ?1 AND kind = 'index'",
+            [job],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.execute(
+            "UPDATE source_cache SET index_task = ?3 WHERE host = ?1 AND source_key = ?2",
+            params![host, key, id],
+        )?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    pub fn file_placement(&self, job: i64) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT host FROM file_placements WHERE job = ?1",
+                [job],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn place_file(&mut self, job: i64, host: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO file_placements (job,host) VALUES (?1,?2) ON CONFLICT(job) DO NOTHING",
+            params![job, host],
+        )?;
+        Ok(())
+    }
+
+    /// Reset terminal failed tasks when a client explicitly retries a job. In-flight leases keep
+    /// their epochs until the agent reports or the coordinator reconciles the connection.
+    pub fn retry_failed_tasks(&mut self, job: i64, source: &str) -> Result<()> {
+        let tx = self.write()?;
+        tx.execute(
+            "UPDATE tasks SET state='planned', host=NULL, attempts=0, failure_class=NULL, error=NULL, ended_ms=NULL
+             WHERE state='failed' AND (job=?1 OR id IN (SELECT index_task FROM source_cache WHERE source_key=?2))",
+            params![job, source],
+        )?;
+        tx.execute(
+            "DELETE FROM task_capability_failures WHERE task IN (SELECT id FROM tasks WHERE job=?1)
+             OR task IN (SELECT index_task FROM source_cache WHERE source_key=?2)",
+            params![job, source],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Release the lease and remember the agent's refusal in the same transaction.
+    pub fn reject_capability(&mut self, id: i64, epoch: i64, error: &str) -> Result<()> {
+        let tx = self.write()?;
+        tx.execute(
+            "INSERT INTO task_capability_failures (task, host, error)
+             SELECT id, host, ?2 FROM tasks WHERE id=?1 AND host IS NOT NULL
+             ON CONFLICT(task, host) DO UPDATE SET error=excluded.error",
+            params![id, error],
+        )?;
+        Self::release_task(&tx, id, epoch)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn capability_failures(&self) -> Result<CapabilityFailures> {
+        let mut stmt = self.conn.prepare(
+            "SELECT f.task, f.host, f.error FROM task_capability_failures f
+             JOIN tasks t ON t.id = f.task JOIN jobs j ON j.id = t.job
+             WHERE j.state NOT IN ('published', 'withdrawn')
+                OR EXISTS (SELECT 1 FROM source_cache WHERE index_task = t.id)",
+        )?;
+        let mut failures = CapabilityFailures::new();
+        for row in stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))? {
+            let (task, host, error) = row?;
+            failures.entry(task).or_default().insert(host, error);
+        }
+        Ok(failures)
+    }
+
+    pub fn active_on(&self, host: &str) -> Result<Vec<TaskRow>> {
+        let sql = format!(
+            "SELECT {TASK_COLUMNS} FROM tasks WHERE host=?1 AND state IN ('leased','running','returned') ORDER BY id"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        stmt.query_map([host], task_row)?
+            .map(|row| finish_task(row?))
+            .collect()
+    }
+
+    pub fn ended_ms(&self, task: i64) -> Result<Option<i64>> {
+        Ok(self
+            .conn
+            .query_row("SELECT ended_ms FROM tasks WHERE id=?1", [task], |row| {
+                row.get(0)
+            })?)
+    }
+}

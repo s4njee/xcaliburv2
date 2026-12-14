@@ -334,4 +334,3 @@ This works when the source names contain the season and episode, such as `My.Sho
 
 - `xdis2 help` and `xdis2 help <command>` list every option.
 - [docs/events.md](docs/events.md) covers the monitor, notifications and the event stream.
-- [plan.md](plan.md) is the full design.

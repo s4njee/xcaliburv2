@@ -30,11 +30,12 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::config;
-use crate::ledger::{self, Attempt, Group, Job, Ledger, NewJob, State, Why};
+use crate::delegation::{self, Event as DelegationEvent};
+use crate::ledger::{self, Attempt, Delegation, Group, Job, Ledger, NewJob, State, Why};
 use crate::logs::{self, LogWriter};
 use crate::notify;
 use crate::paths::Paths;
-use crate::proto::{self, HostLoad, Request, Response};
+use crate::proto::{self, DelegationAction, HostLoad, Request, Response};
 use crate::remote;
 
 /// How long a job has to stop after SIGTERM (`xq kill`, a timeout) before it gets SIGKILL.
@@ -61,12 +62,17 @@ enum Ending {
     Timeout,
 }
 
-/// A job with a process.
+enum Execution {
+    Process {
+        pid: i32,
+        /// The SSH worker's host and its PID, once the remote shell has supplied it.
+        remote: Option<(x_hosts::Host, Option<i64>)>,
+    },
+    Delegated(mpsc::Sender<DelegationEvent>),
+}
+
 struct Running {
-    /// The local process: the job, or for a remote job its ssh. A process group of its own.
-    pid: i32,
-    /// For a remote job: its host and its pid there, once the remote shell has said it.
-    remote: Option<(x_hosts::Host, Option<i64>)>,
+    execution: Execution,
     ending: Option<Ending>,
     started_ms: i64,
     /// When its `--timeout` runs out.
@@ -105,7 +111,7 @@ pub fn run(paths: Paths) -> Result<(), String> {
     let (listener, activated) = listen(&paths)?;
     let mut ledger = open_ledger(&paths)?;
     let hosts = load_hosts();
-    let interrupted = recover(&mut ledger, &paths)?;
+    let recovery = recover(&mut ledger, &paths)?;
     let shared = Arc::new(Shared {
         inner: Mutex::new(Inner {
             ledger,
@@ -120,9 +126,12 @@ pub fn run(paths: Paths) -> Result<(), String> {
         subscribers: Mutex::new(Vec::new()),
     });
     {
-        let inner = shared.lock();
-        for id in interrupted {
+        let mut inner = shared.lock();
+        for id in recovery.interrupted {
             ended(&shared, &inner, id);
+        }
+        for (job, remote) in recovery.delegated {
+            recover_delegated(&shared, &mut inner, job, remote)?;
         }
     }
     let scheduler = {
@@ -221,10 +230,20 @@ fn listen(paths: &Paths) -> Result<(UnixListener, bool), String> {
 
 // ------------------------------------------------------------------------------------------ startup
 
-/// XQ-6: jobs that were running when the daemon stopped. Returns those that ended here.
-fn recover(ledger: &mut Ledger, paths: &Paths) -> Result<Vec<i64>, String> {
-    let mut interrupted = Vec::new();
+#[derive(Default)]
+struct RecoveredJobs {
+    interrupted: Vec<i64>,
+    delegated: Vec<(Job, Delegation)>,
+}
+
+/// XQ-6: jobs that were running when the daemon stopped.
+fn recover(ledger: &mut Ledger, paths: &Paths) -> Result<RecoveredJobs, String> {
+    let mut recovery = RecoveredJobs::default();
     for job in ledger.live()?.into_iter().filter(|j| j.state.active()) {
+        if let Some(remote) = ledger.delegation(&job)? {
+            recovery.delegated.push((job, remote));
+            continue;
+        }
         if let (None, Some(pid), Some(start)) = (&job.host, job.pid, job.pid_start)
             && process_start(pid as i32) == Some(start)
         {
@@ -235,14 +254,14 @@ fn recover(ledger: &mut Ledger, paths: &Paths) -> Result<Vec<i64>, String> {
             "\n[xq: interrupted when the daemon stopped; queued again (--retry-interrupted)]\n"
         } else {
             ledger.finished(job.id, State::Interrupted, None, None, now_ms())?;
-            interrupted.push(job.id);
+            recovery.interrupted.push(job.id);
             "\n[xq: interrupted when the daemon stopped]\n"
         };
         if let Ok(mut log) = LogWriter::open(&paths.log(job.id), logs::max()) {
             let _ = log.write(note.as_bytes());
         }
     }
-    Ok(interrupted)
+    Ok(recovery)
 }
 
 /// When process `pid` started (`/proc/PID/stat`'s field 22), to tell it from a later one that
@@ -561,6 +580,11 @@ fn start(
             &format!("\n[xq: started again (attempt {})]\n", job.attempts + 1),
         );
     }
+    if let Some(host) = &host
+        && host.transport == x_hosts::Transport::Xsh
+    {
+        return start_delegated(shared, inner, job, host.name.clone(), now);
+    }
     let (reader, writer) = match io::pipe() {
         Ok(pair) => pair,
         Err(e) => {
@@ -610,8 +634,10 @@ fn start(
     inner.running.insert(
         id,
         Running {
-            pid,
-            remote: remote_host.map(|h| (h, None)),
+            execution: Execution::Process {
+                pid,
+                remote: remote_host.map(|h| (h, None)),
+            },
             ending: None,
             started_ms: now,
             deadline: job.timeout_ms.filter(|t| *t > 0).map(|t| now + t),
@@ -630,6 +656,153 @@ fn start(
             .name(format!("job-{id}"))
             .spawn(move || wait_job(&shared, id, child));
     }
+    Ok(())
+}
+
+fn track_delegation(
+    inner: &mut Inner,
+    id: i64,
+    now: i64,
+    timeout: Option<i64>,
+) -> (
+    mpsc::Sender<DelegationEvent>,
+    mpsc::Receiver<DelegationEvent>,
+) {
+    let (control, events) = mpsc::channel();
+    inner.running.insert(
+        id,
+        Running {
+            execution: Execution::Delegated(control.clone()),
+            ending: None,
+            started_ms: now,
+            deadline: timeout
+                .filter(|time| *time > 0)
+                .map(|time| now.saturating_add(time)),
+        },
+    );
+    (control, events)
+}
+
+fn start_delegated(
+    shared: &Arc<Shared>,
+    inner: &mut Inner,
+    job: Job,
+    peer: String,
+    now: i64,
+) -> Result<(), String> {
+    let remote = Delegation::new(peer)?;
+    let id = job.id;
+    inner.ledger.start_delegation(&job, &remote, now)?;
+    let (notify, events) = track_delegation(inner, id, now, job.timeout_ms);
+    emit_id(shared, inner, id, "started");
+    let worker = shared.clone();
+    let started = std::thread::Builder::new()
+        .name(format!("xq-delegate-{id}"))
+        .spawn(move || {
+            let result = delegation::run(
+                &remote,
+                delegation::job_for_peer(&job),
+                worker.paths.log(id),
+                worker.log_max,
+                events,
+                notify,
+            );
+            let mut inner = worker.lock();
+            if !inner.shutdown {
+                if let Err(error) = delegated_ended(&worker, &mut inner, id, result) {
+                    eprintln!("xq: job {id}: {error}");
+                }
+                worker.wake.notify_all();
+            }
+        });
+    if let Err(error) = started {
+        delegated_ended(shared, inner, id, Err(error.to_string()))?;
+    }
+    Ok(())
+}
+
+fn delegated_ended(
+    shared: &Shared,
+    inner: &mut Inner,
+    id: i64,
+    result: Result<Job, String>,
+) -> Result<(), String> {
+    let Some(running) = inner.running.remove(&id) else {
+        return Ok(());
+    };
+    let (state, code, signal) = match result {
+        Ok(job) => (job.state, job.exit_code, job.signal),
+        Err(error) => {
+            note(shared, id, &format!("\n[xq: remote queue: {error}]\n"));
+            (State::Failed, None, None)
+        }
+    };
+    let state = match running.ending {
+        Some(Ending::Kill) => State::Killed,
+        Some(Ending::Timeout) => State::TimedOut,
+        None => state,
+    };
+    attempt_ended(
+        shared,
+        inner,
+        id,
+        state,
+        code,
+        signal,
+        Some(running.started_ms),
+    )
+}
+
+fn recover_delegated(
+    shared: &Arc<Shared>,
+    inner: &mut Inner,
+    job: Job,
+    remote: Delegation,
+) -> Result<(), String> {
+    let id = job.id;
+    note(
+        shared,
+        id,
+        "\n[xq: settling the interrupted attempt on the remote queue]\n",
+    );
+    let (_, events) = track_delegation(inner, id, job.started_ms.unwrap_or_else(now_ms), None);
+    let worker = shared.clone();
+    std::thread::Builder::new()
+        .name(format!("xq-recover-{id}"))
+        .spawn(move || {
+            let _events = events;
+            let result = delegation::cancel(&remote);
+            let mut inner = worker.lock();
+            if inner.shutdown {
+                return;
+            }
+            let killed = inner
+                .running
+                .get(&id)
+                .is_some_and(|running| matches!(running.ending, Some(Ending::Kill)));
+            let result = match result {
+                Some(finished) if killed || finished.state == State::Succeeded => {
+                    delegated_ended(&worker, &mut inner, id, Ok(finished))
+                }
+                None if killed => {
+                    inner.running.remove(&id);
+                    finish(&worker, &mut inner, id, State::Killed, None, None)
+                }
+                _ => {
+                    inner.running.remove(&id);
+                    if job.retry_interrupted {
+                        inner.ledger.requeue(id, false)
+                    } else {
+                        finish(&worker, &mut inner, id, State::Interrupted, None, None)
+                    }
+                }
+            };
+            if let Err(error) = result {
+                eprintln!("xq: recover job {id}: {error}");
+            }
+            worker.wake.notify_all();
+        })
+        .map_err(|error| format!("start recovery for job {id}: {error}"))?;
     Ok(())
 }
 
@@ -688,7 +861,11 @@ fn copy_output(shared: &Shared, id: i64, mut reader: io::PipeReader, remote: boo
                     let rest = rest.to_vec();
                     let mut inner = shared.lock();
                     if let Some(Running {
-                        remote: Some((_, slot)),
+                        execution:
+                            Execution::Process {
+                                remote: Some((_, slot)),
+                                ..
+                            },
                         ..
                     }) = inner.running.get_mut(&id)
                     {
@@ -802,13 +979,24 @@ fn attempt_ended(
 // ------------------------------------------------------------------------------------------ control
 
 fn signal_job(running: &Running, signal: i32) {
-    match &running.remote {
-        Some((host, Some(pid))) => {
+    match &running.execution {
+        Execution::Delegated(control) => {
+            let action = match signal {
+                libc::SIGSTOP => DelegationAction::Pause,
+                libc::SIGCONT => DelegationAction::Run,
+                _ => DelegationAction::Cancel,
+            };
+            let _ = control.send(DelegationEvent::Control(action));
+        }
+        Execution::Process {
+            remote: Some((host, Some(pid))),
+            ..
+        } => {
             let (host, pid) = (host.clone(), *pid);
             // The far side's process: through its own ssh, not this job's.
             let _ = std::thread::spawn(move || remote::signal(&host, pid, signal));
         }
-        _ => signal_group(running.pid, signal),
+        Execution::Process { pid, .. } => signal_group(*pid, signal),
     }
 }
 
@@ -819,14 +1007,19 @@ fn stop_job(shared: &Arc<Shared>, inner: &mut Inner, id: i64, ending: Ending) ->
     };
     running.ending = Some(ending);
     signal_job(running, libc::SIGTERM);
+    let Execution::Process { pid, remote } = &running.execution else {
+        return true;
+    };
+    let (pid, remote) = (*pid, remote.is_some());
     // A stopped job handles SIGTERM only once it runs again.
     signal_job(running, libc::SIGCONT);
-    let (pid, remote) = (running.pid, running.remote.is_some());
     let shared = shared.clone();
     let _ = std::thread::spawn(move || {
         std::thread::sleep(KILL_GRACE);
         let inner = shared.lock();
-        if let Some(running) = inner.running.get(&id).filter(|r| r.pid == pid) {
+        if let Some(running) = inner.running.get(&id).filter(
+            |r| matches!(r.execution, Execution::Process { pid: current, .. } if current == pid),
+        ) {
             signal_job(running, libc::SIGKILL);
             if remote {
                 // And the ssh carrying it, which ends the job's output.
@@ -961,10 +1154,9 @@ fn view(mut job: Job, whys: &HashMap<i64, Why>) -> Job {
     job
 }
 
-fn whys(inner: &Inner) -> Result<HashMap<i64, Why>, (String, i32)> {
-    let live = inner.ledger.live().map_err(failed)?;
-    let states = dep_states(&inner.ledger, &live).map_err(failed)?;
-    Ok(plan(inner, &live, &states, now_ms()).map_err(failed)?.whys)
+fn whys(inner: &Inner, live: &[Job]) -> Result<HashMap<i64, Why>, (String, i32)> {
+    let states = dep_states(&inner.ledger, live).map_err(failed)?;
+    Ok(plan(inner, live, &states, now_ms()).map_err(failed)?.whys)
 }
 
 fn handle(shared: &Arc<Shared>, inner: &mut Inner, request: Request) -> Handled {
@@ -974,13 +1166,21 @@ fn handle(shared: &Arc<Shared>, inner: &mut Inner, request: Request) -> Handled 
             version: env!("CARGO_PKG_VERSION").into(),
         }),
         Request::Add { job } => add(shared, inner, *job),
-        Request::List { since_ms, all } => {
-            let (jobs, folded) = match since_ms.filter(|_| !all) {
-                Some(since) => (
+        Request::AddRemote { job } => add(shared, inner, remote_environment(*job)?),
+        Request::Delegate { key, job } => delegate(shared, inner, &key, *job),
+        Request::Delegation { key, action } => control_delegation(shared, inner, &key, action),
+        Request::Submit { key, slots, jobs } => submit(shared, inner, key, slots, jobs),
+        Request::List { since_ms, all, ids } => {
+            let (jobs, folded) = match (ids, since_ms.filter(|_| !all)) {
+                (Some(ids), _) => (
+                    inner.ledger.jobs_by_ids(&ids).map_err(failed)?,
+                    Default::default(),
+                ),
+                (None, Some(since)) => (
                     inner.ledger.recent(since).map_err(failed)?,
                     inner.ledger.ended_before(since).map_err(failed)?,
                 ),
-                None => (inner.ledger.jobs().map_err(failed)?, Default::default()),
+                (None, None) => (inner.ledger.jobs().map_err(failed)?, Default::default()),
             };
             let groups = inner.ledger.groups().map_err(failed)?;
             let mut busy: HashMap<&str, u32> = HashMap::new();
@@ -999,10 +1199,18 @@ fn handle(shared: &Arc<Shared>, inner: &mut Inner, request: Request) -> Handled 
                     slots: remote::slots(h),
                 })
                 .collect();
-            let whys = whys(inner)?;
+            let live = inner.ledger.live().map_err(failed)?;
+            let live_groups = live
+                .iter()
+                .map(|job| job.group.clone())
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            let whys = whys(inner, &live)?;
             Ok(Response::Queue {
                 jobs: jobs.into_iter().map(|j| view(j, &whys)).collect(),
                 groups,
+                live_groups: Some(live_groups),
                 hosts,
                 logs: shared.paths.logs(),
                 folded,
@@ -1020,13 +1228,18 @@ fn handle(shared: &Arc<Shared>, inner: &mut Inner, request: Request) -> Handled 
                 ));
             }
             let saved = env.then(|| job.env.clone());
-            let mut job = view(job, &whys(inner)?);
+            let live = inner.ledger.live().map_err(failed)?;
+            let mut job = view(job, &whys(inner, &live)?);
             if let Some(saved) = saved {
                 job.env = saved;
             }
+            let log = shared.paths.log(id);
+            let log_bytes = std::fs::metadata(&log).map_or(0, |meta| meta.len())
+                + std::fs::metadata(logs::older(&log)).map_or(0, |meta| meta.len());
             Ok(Response::Job {
                 job: Box::new(job),
-                log: shared.paths.log(id),
+                log,
+                log_bytes: Some(log_bytes),
                 attempts,
                 deps,
             })
@@ -1194,6 +1407,13 @@ fn handle(shared: &Arc<Shared>, inner: &mut Inner, request: Request) -> Handled 
             inner.ledger.set_slots(&group, slots).map_err(failed)?;
             done(vec![format!("group {group}: {slots} at once")])
         }
+        Request::RemoveGroup { group } => {
+            inner
+                .ledger
+                .remove_group(&group)
+                .map_err(|reason| (reason, x_term::exit::REFUSED))?;
+            done(vec![format!("removed group {group}")])
+        }
         Request::First { reference } => {
             let job = resolve_one(&inner.ledger, &reference)?;
             must_be_queued(&job)?;
@@ -1211,9 +1431,20 @@ fn handle(shared: &Arc<Shared>, inner: &mut Inner, request: Request) -> Handled 
             reference,
             before,
             after,
+            group,
         } => {
             let job = resolve_one(&inner.ledger, &reference)?;
             must_be_queued(&job)?;
+            if let Some(group) = group {
+                if group.is_empty() || before.is_some() || after.is_some() {
+                    return Err(usage(
+                        "--group takes a group name without --before or --after",
+                    ));
+                }
+                inner.ledger.move_group(job.id, &group).map_err(failed)?;
+                emit_id(shared, inner, job.id, "moved");
+                return done(vec![format!("job {} moved to group {group}", job.title())]);
+            }
             let mut order = queued_in_order(&inner.ledger)?;
             let at = order.iter().position(|j| j.id == job.id).unwrap_or(0);
             let (other, after_it) = match (before, after) {
@@ -1239,6 +1470,7 @@ fn handle(shared: &Arc<Shared>, inner: &mut Inner, request: Request) -> Handled 
                 order.iter().position(|j| j.id == other.id).unwrap_or(0) + usize::from(after_it);
             order.insert(to, job.clone());
             reorder(inner, &order)?;
+            emit_id(shared, inner, job.id, "moved");
             done(vec![format!(
                 "job {} now starts {} job {}",
                 job.title(),
@@ -1270,6 +1502,7 @@ fn handle(shared: &Arc<Shared>, inner: &mut Inner, request: Request) -> Handled 
             done(vec![format!("job {}: priority {priority}", job.title())])
         }
         Request::Events => Err(usage("events: a connection of its own")),
+        Request::Log { .. } => Err(usage("log: a connection of its own")),
         Request::Shutdown { force } => {
             if !inner.running.is_empty() && !force {
                 return Err((
@@ -1282,12 +1515,16 @@ fn handle(shared: &Arc<Shared>, inner: &mut Inner, request: Request) -> Handled 
             }
             inner.shutdown = true;
             for running in inner.running.values() {
-                match &running.remote {
+                match &running.execution {
+                    Execution::Delegated(_) => signal_job(running, libc::SIGTERM),
                     // Before the daemon goes: a remote job does not end with its ssh.
-                    Some((host, Some(pid))) => {
-                        remote::signal(host, *pid, libc::SIGTERM);
-                        remote::signal(host, *pid, libc::SIGCONT);
-                        signal_group(running.pid, libc::SIGTERM);
+                    Execution::Process {
+                        pid,
+                        remote: Some((host, Some(remote_pid))),
+                    } => {
+                        remote::signal(host, *remote_pid, libc::SIGTERM);
+                        remote::signal(host, *remote_pid, libc::SIGCONT);
+                        signal_group(*pid, libc::SIGTERM);
                     }
                     _ => {
                         signal_job(running, libc::SIGTERM);
@@ -1345,7 +1582,7 @@ fn each(
     }
 }
 
-fn add(shared: &Shared, inner: &mut Inner, mut job: NewJob) -> Handled {
+fn validate_job(inner: &Inner, job: &mut NewJob) -> Result<(), (String, i32)> {
     if job.argv.is_empty() || job.argv[0].is_empty() {
         return Err(usage("no command: xq add -- COMMAND [ARGS...]"));
     }
@@ -1389,18 +1626,173 @@ fn add(shared: &Shared, inner: &mut Inner, mut job: NewJob) -> Handled {
                 || !config::matches_any(&config.env.exclude, &String::from_utf8_lossy(k))
         });
     }
-    let id = inner.ledger.add(&job, now_ms()).map_err(|e| {
-        if e.contains("UNIQUE") {
-            (
-                "a live job already has that name".to_string(),
-                x_term::exit::REFUSED,
-            )
-        } else {
-            failed(e)
-        }
-    })?;
+    Ok(())
+}
+
+fn add_failure(e: String) -> (String, i32) {
+    if e.contains("UNIQUE") {
+        (
+            "a live job already has that name".to_string(),
+            x_term::exit::REFUSED,
+        )
+    } else {
+        failed(e)
+    }
+}
+
+fn add(shared: &Shared, inner: &mut Inner, mut job: NewJob) -> Handled {
+    validate_job(inner, &mut job)?;
+    let id = inner.ledger.add(&job, now_ms()).map_err(add_failure)?;
     emit_id(shared, inner, id, "added");
     Ok(Response::Added { id })
+}
+
+fn remote_environment(mut job: NewJob) -> Result<NewJob, (String, i32)> {
+    if job.on.is_some() {
+        return Err(usage(
+            "a remote queue submission must run on the queue host",
+        ));
+    }
+    let mut env = crate::job_environment();
+    for (name, value) in std::mem::take(&mut job.env) {
+        let marker = [remote::PASS.as_bytes(), name.as_slice()].concat();
+        env.retain(|(key, _)| *key != name && *key != marker);
+        env.push((marker, value.clone()));
+        env.push((name, value));
+    }
+    job.env = env;
+    Ok(job)
+}
+
+fn delegation_key(key: &str) -> Result<String, (String, i32)> {
+    if key.len() != 32 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(usage("invalid delegation key"));
+    }
+    Ok(format!("delegation:{key}"))
+}
+
+fn delegate(shared: &Shared, inner: &mut Inner, key: &str, job: NewJob) -> Handled {
+    let key = delegation_key(key)?;
+    if let Some(ids) = inner.ledger.submission(&key).map_err(failed)? {
+        return Ok(Response::Submitted { ids });
+    }
+    let mut job = remote_environment(job)?;
+    job.start_at_ms = Some(ledger::HELD);
+    validate_job(inner, &mut job)?;
+    let group = job.group.clone();
+    let ids = inner
+        .ledger
+        .submit(&key, &group, 1, &[job], now_ms())
+        .map_err(add_failure)?;
+    emit_id(shared, inner, ids[0], "added");
+    Ok(Response::Submitted { ids })
+}
+
+fn control_delegation(
+    shared: &Arc<Shared>,
+    inner: &mut Inner,
+    key: &str,
+    action: DelegationAction,
+) -> Handled {
+    let key = delegation_key(key)?;
+    let Some(id) = inner
+        .ledger
+        .submission(&key)
+        .map_err(failed)?
+        .and_then(|ids| ids.first().copied())
+    else {
+        if matches!(action, DelegationAction::Cancel) {
+            inner.ledger.cancel_unsubmitted(&key).map_err(failed)?;
+        }
+        return Ok(Response::Jobs { jobs: Vec::new() });
+    };
+    let Some(job) = inner.ledger.job(id).map_err(failed)? else {
+        return Ok(Response::Jobs { jobs: Vec::new() });
+    };
+    if !job.state.finished() {
+        match (action, job.state) {
+            (DelegationAction::Run, State::Queued) if job.start_at_ms == Some(ledger::HELD) => {
+                inner
+                    .ledger
+                    .set_delegation_hold(id, false)
+                    .map_err(failed)?;
+            }
+            (DelegationAction::Run, State::Paused) => {
+                handle(
+                    shared,
+                    inner,
+                    Request::Resume {
+                        refs: vec![id.to_string()],
+                        group: None,
+                    },
+                )?;
+            }
+            (DelegationAction::Pause, State::Queued) => {
+                inner.ledger.set_delegation_hold(id, true).map_err(failed)?;
+            }
+            (DelegationAction::Pause, State::Running) => {
+                handle(
+                    shared,
+                    inner,
+                    Request::Pause {
+                        refs: vec![id.to_string()],
+                        group: None,
+                    },
+                )?;
+            }
+            (DelegationAction::Cancel, _)
+                if inner
+                    .running
+                    .get(&id)
+                    .is_none_or(|running| running.ending.is_none()) =>
+            {
+                handle(
+                    shared,
+                    inner,
+                    Request::Kill {
+                        refs: vec![id.to_string()],
+                        all: false,
+                    },
+                )?;
+            }
+            _ => {}
+        }
+    }
+    handle(shared, inner, Request::Jobs { ids: vec![id] })
+}
+
+fn submit(
+    shared: &Shared,
+    inner: &mut Inner,
+    key: String,
+    slots: u32,
+    mut jobs: Vec<NewJob>,
+) -> Handled {
+    if key.is_empty() || key.len() > 128 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(usage("invalid submission key"));
+    }
+    if let Some(ids) = inner.ledger.submission(&key).map_err(failed)? {
+        return Ok(Response::Submitted { ids });
+    }
+    let group = jobs
+        .first()
+        .ok_or_else(|| usage("a submission needs jobs"))?
+        .group
+        .clone();
+    if slots == 0 || jobs.iter().any(|job| job.group != group) {
+        return Err(usage("a submission needs one group and at least one slot"));
+    }
+    for job in &mut jobs {
+        validate_job(inner, job)?;
+    }
+    let ids = inner
+        .ledger
+        .submit(&key, &group, slots, &jobs, now_ms())
+        .map_err(add_failure)?;
+    for &id in &ids {
+        emit_id(shared, inner, id, "added");
+    }
+    Ok(Response::Submitted { ids })
 }
 
 /// The uid of the process at the other end of `stream`.
@@ -1457,11 +1849,94 @@ fn serve(shared: &Arc<Shared>, mut stream: UnixStream) {
             return;
         }
     };
-    if let Request::Events = request {
-        return events(shared, stream);
+    match request {
+        Request::Events => events(shared, stream),
+        Request::Log {
+            reference,
+            follow,
+            lines,
+        } => {
+            if let Err(error) = serve_log(shared, &mut stream, reference, follow, lines) {
+                let _ = proto::send(
+                    &mut stream,
+                    &Response::Error {
+                        message: error.to_string(),
+                        code: x_term::exit::IO_ERR,
+                    },
+                );
+            }
+        }
+        request => {
+            let response = reply(shared, request);
+            let _ = proto::send(&mut stream, &response);
+        }
     }
-    let response = reply(shared, request);
-    let _ = proto::send(&mut stream, &response);
+}
+
+fn serve_log(
+    shared: &Arc<Shared>,
+    stream: &mut UnixStream,
+    reference: String,
+    follow: bool,
+    lines: Option<usize>,
+) -> io::Result<()> {
+    let response = reply(
+        shared,
+        Request::Get {
+            reference,
+            env: false,
+        },
+    );
+    let Response::Job {
+        mut job, log: path, ..
+    } = response
+    else {
+        return proto::send(stream, &response);
+    };
+    let mut follower = follow.then(|| logs::Follow::from_end(&path));
+    let data = logs::read(&path)?;
+    let shown = lines.map_or(data.as_slice(), |n| logs::tail(&data, n));
+    let send_data = |stream: &mut UnixStream, bytes: &[u8]| -> io::Result<()> {
+        for chunk in bytes.chunks(16 * 1024) {
+            proto::send(
+                stream,
+                &Response::LogData {
+                    bytes: chunk.to_vec(),
+                },
+            )?;
+        }
+        Ok(())
+    };
+    proto::send(stream, &Response::LogStart { id: job.id, path })?;
+    send_data(stream, shown)?;
+    let Some(follower) = &mut follower else {
+        return proto::send(stream, &Response::LogEnd { job, code: 0 });
+    };
+    loop {
+        send_data(stream, &follower.more()?)?;
+        if job.state.finished() {
+            send_data(stream, &follower.more()?)?;
+            let code = crate::job_exit(&job);
+            return proto::send(stream, &Response::LogEnd { job, code });
+        }
+        if gone(stream) {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        let response = reply(shared, Request::Jobs { ids: vec![job.id] });
+        let Response::Jobs { jobs } = response else {
+            return proto::send(stream, &response);
+        };
+        let next = jobs
+            .into_iter()
+            .next()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("no job {}", job.id)))?;
+        let changed = job.state != next.state;
+        *job = next;
+        if changed {
+            proto::send(stream, &Response::LogState { job: job.clone() })?;
+        }
+    }
 }
 
 /// `xq events`: a line per change, until the client goes.

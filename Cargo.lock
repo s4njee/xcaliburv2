@@ -6524,6 +6524,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]
@@ -13106,9 +13107,20 @@ dependencies = [
 name = "x-hosts"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "nix 0.32.0",
+ "serde",
+ "serde_json",
  "tempfile",
  "toml 1.2.3+spec-1.1.0",
  "x-config",
+]
+
+[[package]]
+name = "x-process"
+version = "0.1.0"
+dependencies = [
+ "nix 0.32.0",
 ]
 
 [[package]]
@@ -13351,6 +13363,89 @@ dependencies = [
 ]
 
 [[package]]
+name = "xdis-agent"
+version = "0.1.0"
+dependencies = [
+ "nix 0.32.0",
+ "serde",
+ "serde_json",
+ "signal-hook 0.4.6",
+ "tempfile",
+ "thiserror 2.0.21",
+ "x-hosts",
+ "x-process",
+ "xdis-core",
+ "xdis-pipeline",
+ "xdis-sched",
+ "xdis-wire",
+ "xxhash-rust",
+]
+
+[[package]]
+name = "xdis-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "crossterm",
+ "getrandom 0.3.4",
+ "ratatui",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "signal-hook 0.4.6",
+ "tempfile",
+ "x-config",
+ "x-docs",
+ "x-hosts",
+ "x-term",
+ "xdis-agent",
+ "xdis-core",
+ "xdis-fleet",
+ "xdis-monitor",
+ "xdis-pipeline",
+ "xdis-sched",
+ "xdis-store",
+ "xdis-wire",
+ "xq",
+ "xxhash-rust",
+]
+
+[[package]]
+name = "xdis-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml 1.2.3+spec-1.1.0",
+ "xxhash-rust",
+]
+
+[[package]]
+name = "xdis-fleet"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "nix 0.32.0",
+ "serde",
+ "serde_json",
+ "signal-hook 0.4.6",
+ "tempfile",
+ "x-hosts",
+ "x-term",
+ "x-time",
+ "xdis-core",
+ "xdis-pipeline",
+ "xdis-sched",
+ "xdis-store",
+ "xdis-wire",
+ "xq",
+ "xs-engine",
+]
+
+[[package]]
 name = "xdis-jobs"
 version = "0.1.0"
 dependencies = [
@@ -13386,6 +13481,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "xdis-monitor"
+version = "0.1.0"
+dependencies = [
+ "ratatui",
+ "x-term",
+ "xdis-core",
+ "xdis-wire",
+]
+
+[[package]]
+name = "xdis-pipeline"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "xdis-core",
+ "xxhash-rust",
+]
+
+[[package]]
 name = "xdis-proto"
 version = "0.1.0"
 dependencies = [
@@ -13395,12 +13513,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "xdis-sched"
+version = "0.1.0"
+dependencies = [
+ "xdis-core",
+]
+
+[[package]]
+name = "xdis-store"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "x-config",
+ "xdis-core",
+ "xdis-ledger",
+]
+
+[[package]]
 name = "xdis-transport"
 version = "0.1.0"
 dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "xs-engine",
+]
+
+[[package]]
+name = "xdis-wire"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "x-hosts",
+ "xdis-core",
 ]
 
 [[package]]
@@ -13491,6 +13640,7 @@ name = "xq"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "getrandom 0.3.4",
  "libc",
  "rusqlite",
  "serde",

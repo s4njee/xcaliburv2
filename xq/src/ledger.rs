@@ -5,11 +5,11 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use rusqlite::{Connection, Row, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
 /// Never edit a released migration: append one.
-const MIGRATIONS: &[&str] = &[V1, V2];
+const MIGRATIONS: &[&str] = &[V1, V2, V3, V4];
 
 const V1: &str = r#"
 CREATE TABLE groups (
@@ -77,6 +77,31 @@ CREATE TABLE attempts (
     PRIMARY KEY (job, n)
 ) STRICT;
 "#;
+
+const V3: &str = r#"
+CREATE TABLE submissions (
+    key TEXT PRIMARY KEY,
+    ids TEXT NOT NULL
+) STRICT;
+"#;
+
+const V4: &str = r#"
+CREATE TABLE delegated_attempts (
+    job INTEGER PRIMARY KEY REFERENCES jobs (id) ON DELETE CASCADE,
+    attempt INTEGER NOT NULL,
+    peer TEXT NOT NULL,
+    key TEXT NOT NULL
+) STRICT;
+"#;
+
+/// A delegated job is added held so the scheduler can safely cancel or release it.
+pub(crate) const HELD: i64 = i64::MAX;
+
+#[derive(Debug, Clone)]
+pub(crate) struct Delegation {
+    pub peer: String,
+    pub key: String,
+}
 
 /// Where a job is.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -344,8 +369,8 @@ impl Job {
     }
 
     /// The order queued jobs start in: higher priority first, then lower position.
-    pub fn start_key(&self) -> (i64, i64) {
-        (-self.priority, self.position)
+    pub fn start_key(&self) -> (std::cmp::Reverse<i64>, i64, i64) {
+        (std::cmp::Reverse(self.priority), self.position, self.id)
     }
 }
 
@@ -502,13 +527,85 @@ impl Ledger {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sql)?;
-        // A new group is paused when every group is (`xq pause` holds everything).
+        Self::ensure_group(&tx, &job.group, 1)?;
+        let id = Self::insert_job(&tx, job, now_ms)?;
+        tx.commit().map_err(sql)?;
+        Ok(id)
+    }
+
+    pub fn submission(&self, key: &str) -> Result<Option<Vec<i64>>> {
+        let ids: Option<String> = self
+            .conn
+            .query_row("SELECT ids FROM submissions WHERE key = ?1", [key], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(sql)?;
+        ids.map(|ids| serde_json::from_str(&ids).map_err(|error| error.to_string()))
+            .transpose()
+    }
+
+    pub(crate) fn cancel_unsubmitted(&mut self, key: &str) -> Result<()> {
+        self.conn
+            .execute(
+                "INSERT OR IGNORE INTO submissions (key, ids) VALUES (?1, '[]')",
+                [key],
+            )
+            .map(drop)
+            .map_err(sql)
+    }
+
+    pub(crate) fn set_delegation_hold(&mut self, id: i64, held: bool) -> Result<()> {
+        self.conn
+            .execute(
+                "UPDATE jobs SET start_at_ms = ?2 WHERE id = ?1 AND state = 'queued'",
+                params![id, held.then_some(HELD)],
+            )
+            .map(drop)
+            .map_err(sql)
+    }
+
+    pub fn submit(
+        &mut self,
+        key: &str,
+        group: &str,
+        slots: u32,
+        jobs: &[NewJob],
+        now_ms: i64,
+    ) -> Result<Vec<i64>> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sql)?;
+        Self::ensure_group(&tx, group, slots)?;
+        let ids = jobs
+            .iter()
+            .map(|job| Self::insert_job(&tx, job, now_ms))
+            .collect::<Result<Vec<_>>>()?;
         tx.execute(
-            "INSERT OR IGNORE INTO groups (name, slots, paused) \
-             VALUES (?1, 1, (SELECT coalesce(min(paused), 0) FROM groups))",
-            params![job.group],
+            "INSERT INTO submissions (key, ids) VALUES (?1, ?2)",
+            params![
+                key,
+                serde_json::to_string(&ids).map_err(|error| error.to_string())?
+            ],
         )
         .map_err(sql)?;
+        tx.commit().map_err(sql)?;
+        Ok(ids)
+    }
+
+    fn ensure_group(conn: &Connection, group: &str, slots: u32) -> Result<()> {
+        // A new group is paused when every group is paused.
+        conn.execute(
+            "INSERT OR IGNORE INTO groups (name, slots, paused) \
+             VALUES (?1, ?2, (SELECT coalesce(min(paused), 0) FROM groups))",
+            params![group, slots],
+        )
+        .map_err(sql)?;
+        Ok(())
+    }
+
+    fn insert_job(tx: &Connection, job: &NewJob, now_ms: i64) -> Result<i64> {
         let position: i64 = tx
             .query_row("SELECT coalesce(max(position), 0) + 1 FROM jobs", [], |r| {
                 r.get(0)
@@ -547,9 +644,7 @@ impl Ledger {
             ],
         )
         .map_err(sql)?;
-        let id = tx.last_insert_rowid();
-        tx.commit().map_err(sql)?;
-        Ok(id)
+        Ok(tx.last_insert_rowid())
     }
 
     fn select(&self, clause: &str, args: impl rusqlite::Params) -> Result<Vec<Job>> {
@@ -732,6 +827,41 @@ impl Ledger {
             .map_err(sql)
     }
 
+    pub fn remove_group(&mut self, group: &str) -> Result<()> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sql)?;
+        let occupied: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM jobs WHERE grp = ?1)",
+                [group],
+                |r| r.get(0),
+            )
+            .map_err(sql)?;
+        if occupied {
+            return Err(format!("group {group} still contains jobs"));
+        }
+        tx.execute("DELETE FROM groups WHERE name = ?1", [group])
+            .map_err(sql)?;
+        tx.commit().map_err(sql)
+    }
+
+    pub fn move_group(&mut self, id: i64, group: &str) -> Result<()> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sql)?;
+        Self::ensure_group(&tx, group, 1)?;
+        tx.execute(
+            "UPDATE jobs SET grp = ?2, position = (SELECT coalesce(max(position),0) + 1 FROM jobs)
+             WHERE id = ?1 AND state = 'queued'",
+            params![id, group],
+        )
+        .map_err(sql)?;
+        tx.commit().map_err(sql)
+    }
+
     /// Pauses or resumes `group`, or every group.
     pub fn set_paused(&mut self, group: Option<&str>, paused: bool) -> Result<usize> {
         match group {
@@ -754,14 +884,59 @@ impl Ledger {
         pid_start: Option<i64>,
         now_ms: i64,
     ) -> Result<()> {
-        self.conn
-            .execute(
-                "UPDATE jobs SET state = 'running', host = ?2, pid = ?3, pid_start = ?4, \
+        Self::start_row(&self.conn, id, host, pid, pid_start, now_ms)
+    }
+
+    fn start_row(
+        conn: &Connection,
+        id: i64,
+        host: Option<&str>,
+        pid: Option<i64>,
+        pid_start: Option<i64>,
+        now_ms: i64,
+    ) -> Result<()> {
+        conn.execute(
+            "UPDATE jobs SET state = 'running', host = ?2, pid = ?3, pid_start = ?4, \
                  started_ms = ?5, finished_ms = NULL, exit_code = NULL, signal = NULL, \
                  attempts = attempts + 1 WHERE id = ?1",
-                params![id, host, pid, pid_start, now_ms],
+            params![id, host, pid, pid_start, now_ms],
+        )
+        .map(drop)
+        .map_err(sql)
+    }
+
+    pub(crate) fn start_delegation(
+        &mut self,
+        job: &Job,
+        remote: &Delegation,
+        now_ms: i64,
+    ) -> Result<()> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sql)?;
+        Self::start_row(&tx, job.id, Some(&remote.peer), None, None, now_ms)?;
+        tx.execute(
+            "INSERT INTO delegated_attempts (job, attempt, peer, key) VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT(job) DO UPDATE SET attempt=excluded.attempt, peer=excluded.peer, key=excluded.key",
+            params![job.id, job.attempts + 1, remote.peer, remote.key],
+        ).map_err(sql)?;
+        tx.commit().map_err(sql)
+    }
+
+    pub(crate) fn delegation(&self, job: &Job) -> Result<Option<Delegation>> {
+        self.conn
+            .query_row(
+                "SELECT peer, key FROM delegated_attempts WHERE job = ?1 AND attempt = ?2",
+                params![job.id, job.attempts],
+                |row| {
+                    Ok(Delegation {
+                        peer: row.get(0)?,
+                        key: row.get(1)?,
+                    })
+                },
             )
-            .map(drop)
+            .optional()
             .map_err(sql)
     }
 

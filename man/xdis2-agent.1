@@ -1,0 +1,44 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XDIS2-AGENT 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xdis2\-agent \- Start a fleet agent session over standard input and output
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxdis2 agent\fR [\fB\-\-config\fR] <\fB\-\-stdio\fR> [\fB\-\-db\fR] [\fB\-\-scratch\fR] [\fB\-\-host\fR] [\fB\-\-socket\fR] [\fB\-\-runtime\-dir\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Start a fleet agent session over standard input and output
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-\-config\fR \fI<FILE>\fR
+The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]
+.TP
+\fB\-\-stdio\fR
+Speak the versioned agent protocol on stdin and stdout
+.TP
+\fB\-\-db\fR \fI<FILE>\fR
+The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]
+.TP
+\fB\-\-scratch\fR \fI<DIR>\fR
+Scratch directory [default: [fleet] coordinator_scratch, else ~/.cache/xcalibur/xdis2]
+.TP
+\fB\-\-host\fR \fI<HOST>\fR
+Host name used by the fleet [default: this machine\*(Aqs hostname]
+.TP
+\fB\-\-socket\fR \fI<PATH>\fR
+Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]
+.TP
+\fB\-\-runtime\-dir\fR \fI<DIR>\fR
+Installed bundle to use for this agent session
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH "SEE ALSO"
+.BR xdis2 (1)

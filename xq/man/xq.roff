@@ -20,6 +20,12 @@ Jobs that were running when the daemon stopped are reported
 or queued again when they were added with
 .BR \-\-retry\-interrupted .
 The daemon answers its own user only.
+.SH "REMOTE QUEUES"
+\fB\-\-queue\-host PEER\fR addresses a paired host's xq queue through xsh.
+An exact \fB\-\-on HOST\fR submission also uses that queue when the host has
+\fBtransport = "xsh"\fR in hosts.toml. Job IDs belong to the selected queue.
+The remote xq daemon owns its jobs and logs and uses its own environment with
+the submitted \fB\-e\fR overrides.
 .SH "NAMING JOBS"
 Every command that takes a job takes its id (\fB12\fR), its name (\fB\-n enc\fR), \fBlast\fR (the
 newest job), a range (\fB3\-7\fR) or a group (\fB@encode\fR). A name is unique among jobs that have

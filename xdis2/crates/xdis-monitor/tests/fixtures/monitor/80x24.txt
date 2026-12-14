@@ -1,0 +1,24 @@
+ XDIS  ·  REPLAY  ·  2 queues  ·  3 hosts  ·  9/10 slots  ·  85.4 fps  ·  today
+┌ QUEUES ──────────────────────────────────────────────────────────────────────┐
+│› docs  running  w3  2/2 open  31 waiting  4 done  ETA 6h 50m    The Vietnam W│
+│  tv  running  w1  1/1 open  22 waiting  0 done  ETA 6h 50m    Show Name      │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ ENCODES ─────────────────────────────────────────────────────────────────────┐
+│  docs  #17  The Vietnam War S01E05  open                                     │
+│   ━━━━━━──────────  38.4%  120000/312096  85.4 fps  ETA 37m                  │
+│    chunks ▮▮▮▮▮▮▮▮▮▮▮▯▯▯▯▯▯▯▯▯····  11 verified  9 active                    │
+│    apollo 3 at 27.6 fps  ·  freya 3 at 34.5 fps  ·  windows 3 at 25.2 fps  · │
+│  docs  #18  The Vietnam War S01E06  preparing                                │
+│    windows staging batch 61%  ·  apollo indexing  ·  freya indexed           │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ FLEET ───────────────────────────────────────────────────────────────────────┐
+│  apollo  3/3  27.6 fps  CPU 88%  free 15.0 GiB                               │
+│  freya  3/4  34.5 fps  CPU 89%  free 15.0 GiB                                │
+│  windows  3/3  25.2 fps  CPU 79%  free 15.0 GiB / 16.0 GiB floor (low)       │
+└──────────────────────────────────────────────────────────────────────────────┘
+q quit   Tab pane   ↑↓ select   ←→ host   ? help

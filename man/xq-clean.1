@@ -8,7 +8,7 @@ xq\-clean \- Remove succeeded jobs (with \-\-all, every finished one)
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxq clean\fR [\fB\-\-all\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+\fBxq clean\fR [\fB\-\-all\fR] [\fB\-\-queue\-host\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -19,6 +19,9 @@ Remove succeeded jobs (with \-\-all, every finished one)
 .TP
 \fB\-\-all\fR
 Failed, killed, blocked and interrupted ones too
+.TP
+\fB\-\-queue\-host\fR \fI<PEER>\fR
+Address the queue on a paired xsh peer
 .TP
 \fB\-q\fR, \fB\-\-quiet\fR
 Print less: errors only

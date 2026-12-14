@@ -60,6 +60,13 @@ struct CancelState {
     runs: Vec<Weak<Context>>,
 }
 
+/// Logical bytes completed and requested by the receiver across active transfers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TransferProgress {
+    pub bytes: u64,
+    pub total_bytes: u64,
+}
+
 impl Cancel {
     pub fn new() -> Cancel {
         Cancel::default()
@@ -80,6 +87,25 @@ impl Cancel {
 
     pub fn is_cancelled(&self) -> bool {
         self.0.lock().unwrap().cancelled
+    }
+
+    /// Sample live transfers without waiting for a busy cancellation lock. Before a transfer
+    /// has a plan, or after its run ends, there may be no progress to report.
+    pub fn progress(&self) -> Option<TransferProgress> {
+        let state = self.0.try_lock().ok()?;
+        let mut progress = TransferProgress::default();
+        for active in state.runs.iter().filter_map(Weak::upgrade) {
+            let stats = &active.stats;
+            let total = stats.planned_bytes.load(Relaxed);
+            let done = if stats.acknowledged.load(Relaxed) {
+                stats.acked_bytes.load(Relaxed)
+            } else {
+                stats.done_bytes.load(Relaxed)
+            };
+            progress.total_bytes = progress.total_bytes.saturating_add(total);
+            progress.bytes = progress.bytes.saturating_add(done.min(total));
+        }
+        (progress.total_bytes > 0).then_some(progress)
     }
 
     /// Takes `run` on, unless the token is already cancelled.

@@ -6,8 +6,7 @@
 //! (`encode-a`), `last`, a range (`3-7`) or a group (`@encode`).
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -21,11 +20,34 @@ pub enum Request {
     Add {
         job: Box<NewJob>,
     },
+    /// Submit with the daemon's own environment and explicit client overrides.
+    AddRemote {
+        job: Box<NewJob>,
+    },
+    /// Submit one held attempt. Repeating the key returns the same job.
+    Delegate {
+        key: String,
+        job: Box<NewJob>,
+    },
+    /// Change a delegated attempt. Cancelling a missing key prevents later submission.
+    Delegation {
+        key: String,
+        action: DelegationAction,
+    },
+    /// Atomically submit a group's jobs and remember the result for retries with the same key.
+    Submit {
+        key: String,
+        slots: u32,
+        jobs: Vec<NewJob>,
+    },
     /// The live jobs and those that ended since `since_ms`, with the rest counted by state; with
     /// `all`, every job.
     List {
         since_ms: Option<i64>,
         all: bool,
+        /// Select only these jobs, keeping the group information.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ids: Option<Vec<i64>>,
     },
     /// One job, in detail; with `env`, its saved environment.
     Get {
@@ -67,6 +89,9 @@ pub enum Request {
         group: String,
         slots: u32,
     },
+    RemoveGroup {
+        group: String,
+    },
     /// Next to start: the highest priority in the queue, ahead of the rest of it.
     First {
         reference: String,
@@ -76,6 +101,8 @@ pub enum Request {
         reference: String,
         before: Option<String>,
         after: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<String>,
     },
     /// Sets the priority, or with `relative` adds to it.
     Priority {
@@ -85,9 +112,22 @@ pub enum Request {
     },
     /// Every change from now on, a line each ([`job_event`]).
     Events,
+    Log {
+        reference: String,
+        follow: bool,
+        lines: Option<usize>,
+    },
     Shutdown {
         force: bool,
     },
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DelegationAction {
+    Run,
+    Pause,
+    Cancel,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -100,9 +140,16 @@ pub enum Response {
     Added {
         id: i64,
     },
+    Submitted {
+        ids: Vec<i64>,
+    },
     Queue {
         jobs: Vec<Job>,
         groups: Vec<Group>,
+        /// Groups with queued, running or paused jobs, including jobs left out of `jobs`.
+        /// Absent when talking to a daemon that predates this field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        live_groups: Option<Vec<String>>,
         hosts: Vec<HostLoad>,
         logs: PathBuf,
         /// Jobs left out (ended before `since_ms`), by state.
@@ -112,6 +159,8 @@ pub enum Response {
     Job {
         job: Box<Job>,
         log: PathBuf,
+        #[serde(default)]
+        log_bytes: Option<u64>,
         attempts: Vec<Attempt>,
         /// Its dependencies and where they are (`None`: removed).
         deps: Vec<(i64, Option<State>)>,
@@ -121,6 +170,20 @@ pub enum Response {
     },
     Ids {
         ids: Vec<i64>,
+    },
+    LogStart {
+        id: i64,
+        path: PathBuf,
+    },
+    LogData {
+        bytes: Vec<u8>,
+    },
+    LogState {
+        job: Box<Job>,
+    },
+    LogEnd {
+        job: Box<Job>,
+        code: i32,
     },
     /// Done; what happened, in a line each.
     Done {
@@ -163,16 +226,22 @@ pub fn job_event(job: &Job, event: &str) -> serde_json::Value {
     })
 }
 
-pub fn send(stream: &mut UnixStream, message: &impl Serialize) -> std::io::Result<()> {
+pub fn send(stream: &mut impl Write, message: &impl Serialize) -> std::io::Result<()> {
     let mut line = serde_json::to_vec(message).map_err(std::io::Error::other)?;
     line.push(b'\n');
     stream.write_all(&line)?;
     stream.flush()
 }
 
-pub fn receive<T: for<'de> Deserialize<'de>>(stream: &mut UnixStream) -> std::io::Result<T> {
+pub fn receive<T: for<'de> Deserialize<'de>>(stream: &mut impl Read) -> std::io::Result<T> {
+    receive_line(&mut BufReader::new(stream))
+}
+
+pub(crate) fn receive_line<T: for<'de> Deserialize<'de>>(
+    stream: &mut impl BufRead,
+) -> std::io::Result<T> {
     let mut line = String::new();
-    BufReader::new(stream).read_line(&mut line)?;
+    stream.read_line(&mut line)?;
     if line.is_empty() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::UnexpectedEof,

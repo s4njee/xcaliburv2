@@ -1,0 +1,53 @@
+# Paths here are examples. input is a list of files or directories, relative to this recipe.
+name = "The Vietnam War"
+input = ["/media/documentary/The Vietnam War"]
+output = "/media/encodes/The Vietnam War"
+buffer_episodes = 2 # current episode plus the next one on each worker
+
+# [mux]
+# scratch = "/mnt/nvme/xdis" # existing local NVMe directory; also the relay for other hosts
+# worker = "apollo"         # omit to collect chunks and mux on local scratch instead
+# remote_scratch = "~/.cache" # existing directory on the remote worker's NVMe
+# remote_ocr_python = "~/.local/share/xdis-war/ocr-venv/bin/python"
+# remote_ocr_bin = "~/.local/share/xdis-war/ocr-tools/bin"
+# remote_tessdata = "~/.local/share/xdis-war/ocr-tessdata"
+
+[video]
+schedule = "chunks"
+deinterlace = "qtgmc"
+crf = 23
+preset = 4
+lp = 3
+chunk_seconds = 100
+
+[audio]
+mode = "opus"
+tracks = [0] # English main; zero-based within audio, not absolute stream index
+surround_kbps = 512
+
+[subtitles]
+mode = "tesseract" # convert PGS, never copy the bitmap tracks
+tracks = [0, 1]    # English SDH and Spanish
+
+[tools]
+# Use the same FFmpeg build on all workers. Set paths here if installed outside PATH.
+qtgmc_runtime = "~/.local/share/xdis-war"
+ocr_python = "~/.local/share/xdis-war/ocr-venv/bin/python"
+tessdata = "/media/config/tessdata"
+
+[[workers]]
+name = "freya"
+slots = 5
+min_free_mib = 7000
+
+[[workers]]
+name = "apollo"
+host = "apollo"
+slots = 4
+min_free_mib = 4500
+
+[[workers]]
+name = "windows"
+host = "windows"
+slots = 2
+min_free_mib = 4500

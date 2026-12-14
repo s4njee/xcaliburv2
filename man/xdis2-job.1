@@ -1,0 +1,71 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XDIS2-JOB 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xdis2\-job \- Jobs: one source file to one published file
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxdis2 job\fR [\fB\-\-config\fR] [\fB\-\-db\fR] [\fB\-\-socket\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIsubcommands\fR>
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Jobs: one source file to one published file
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-\-config\fR \fI<FILE>\fR
+The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]
+.TP
+\fB\-\-db\fR \fI<FILE>\fR
+The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]
+.TP
+\fB\-\-socket\fR \fI<PATH>\fR
+Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SUBCOMMANDS
+.TP
+xdis2\-job\-add(1)
+Add a title\*(Aqs files as jobs, in order. Files already added are found, not added again
+.TP
+xdis2\-job\-list(1)
+List jobs
+.TP
+xdis2\-job\-show(1)
+Everything about one job: its spec, its tasks and where its output goes
+.TP
+xdis2\-job\-run(1)
+Attach to an encode on the fleet, starting the coordinator if needed
+.TP
+xdis2\-job\-stop(1)
+Stop an encode on the fleet and keep its checked chunks
+.TP
+xdis2\-job\-rename(1)
+Change an unpublished job\*(Aqs output filename and keep its checked chunks
+.TP
+xdis2\-job\-pause(1)
+Pause an active job through xq
+.TP
+xdis2\-job\-resume(1)
+Resume a paused job through xq
+.TP
+xdis2\-job\-retry(1)
+Retry a finished xq job with its checked chunks
+.TP
+xdis2\-job\-move(1)
+Change a queued job\*(Aqs start order in xq
+.TP
+xdis2\-job\-log(1)
+Print the saved output from this job\*(Aqs xq client
+.TP
+xdis2\-job\-help(1)
+Print this message or the help of the given subcommand(s)
+.SH "SEE ALSO"
+.BR xdis2 (1)

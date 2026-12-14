@@ -4,15 +4,15 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH NAME
-xq\-move \- Move a queued job just before or after another
+xq\-move \- Move a queued job next to another job or into another group
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxq move\fR [\fB\-\-before\fR] [\fB\-\-after\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIJOB\fR> 
+\fBxq move\fR [\fB\-\-before\fR] [\fB\-\-queue\-host\fR] [\fB\-\-after\fR] [\fB\-g\fR|\fB\-\-group\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIJOB\fR> 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
-Move a queued job just before or after another
+Move a queued job next to another job or into another group
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH OPTIONS
@@ -20,8 +20,14 @@ Move a queued job just before or after another
 \fB\-\-before\fR \fI<JOB>\fR
 Just before this job
 .TP
+\fB\-\-queue\-host\fR \fI<PEER>\fR
+Address the queue on a paired xsh peer
+.TP
 \fB\-\-after\fR \fI<JOB>\fR
 Just after this job
+.TP
+\fB\-g\fR, \fB\-\-group\fR \fI<GROUP>\fR
+Put the job at the end of this group\*(Aqs jobs of the same priority
 .TP
 \fB\-q\fR, \fB\-\-quiet\fR
 Print less: errors only

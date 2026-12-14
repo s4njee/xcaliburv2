@@ -1,0 +1,778 @@
+//! One agent session over stdio, with detached workers and a durable lease inventory in scratch.
+//! The same service runs over SSH and under a local coordinator with ordinary pipes.
+
+mod registry;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File};
+use std::io::{self, BufRead, Write};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+use nix::sched::{CpuSet, sched_setaffinity};
+use nix::sys::signal::Signal as UnixSignal;
+use nix::sys::statvfs::statvfs;
+use nix::unistd::{Pid, setsid};
+use x_hosts::{cpus, telemetry::HostSampler};
+use xdis_core::FailureClass;
+use xdis_pipeline::{files, probe};
+use xdis_sched::{Memory, RESERVATION_WINDOW};
+use xdis_wire::{
+    AgentFacts, AgentReply, AgentRequest, AgentStats, Assignment, Lease, LeaseReport, LeaseState,
+    Limits, Manifest, MuxInput, Progress, Signal, VERSION,
+};
+
+use crate::{Agent, CancelToken, Task, TaskError, check_failed, mem_available_mib};
+use registry::{Process, Record, Registry, now_ms, read_json, write_json};
+
+mod sensors;
+
+const POLL: Duration = Duration::from_millis(500);
+
+pub fn serve(
+    agent: &Agent,
+    facts: AgentFacts,
+    mut input: impl BufRead + Send + 'static,
+    mut output: impl Write,
+    worker_command: impl Fn(Lease) -> Command,
+) -> io::Result<()> {
+    match xdis_wire::read(&mut input)? {
+        Some(AgentRequest::Hello { version: VERSION }) => {}
+        None => return Ok(()),
+        _ => {
+            return xdis_wire::write(
+                &mut output,
+                &AgentReply::Error {
+                    message: format!("expected Hello with protocol {VERSION}"),
+                },
+            );
+        }
+    }
+    let registry = Registry::open(&agent.layout)?;
+    if facts.remote_mux {
+        ensure_cache_directory(&agent.layout.mux_uploads())?;
+    }
+    let mut reported = registry.update(|records| Ok(inventory(records)))?;
+    xdis_wire::write(
+        &mut output,
+        &AgentReply::Hello {
+            version: VERSION,
+            facts: facts.clone(),
+            leases: reported
+                .iter()
+                .map(|(lease, state)| LeaseReport {
+                    lease: *lease,
+                    state: state.clone(),
+                })
+                .collect(),
+        },
+    )?;
+    let (send, receive) = mpsc::sync_channel(16);
+    std::thread::spawn(move || {
+        loop {
+            let request = xdis_wire::read(&mut input);
+            let stop = !matches!(request, Ok(Some(_)));
+            if send.send(request).is_err() || stop {
+                break;
+            }
+        }
+    });
+
+    let mut workers = Vec::new();
+    let (verified, checks) = mpsc::channel();
+    let mut checking = 0;
+    let (collected, collections) = mpsc::channel();
+    let mut importing = BTreeSet::<Lease>::new();
+    let mut last_stats = None;
+    let mut sampler = HostSampler::new("/");
+    let mut sensors = sensors::Sampler::default();
+    let mut next_poll = Instant::now();
+    let mut progress = BTreeMap::new();
+    loop {
+        match receive.recv_timeout(next_poll.saturating_duration_since(Instant::now())) {
+            Ok(Ok(Some(AgentRequest::SetSensors { commands }))) => {
+                sensors.configure(commands);
+                xdis_wire::write(&mut output, &AgentReply::SensorsSet)?;
+            }
+            Ok(Ok(Some(AgentRequest::Collect {
+                input,
+                size,
+                xxh3,
+                uploaded,
+            }))) if !importing.contains(&input.lease) => {
+                if importing.len() >= 4 {
+                    xdis_wire::write(
+                        &mut output,
+                        &AgentReply::CollectionBusy { lease: input.lease },
+                    )?;
+                } else {
+                    importing.insert(input.lease);
+                    let send = collected.clone();
+                    let layout = agent.layout.clone();
+                    std::thread::spawn(move || {
+                        let error = collect(&layout, input, size, &xxh3, uploaded)
+                            .err()
+                            .map(|e| e.to_string());
+                        let _ = send.send((input.lease, error));
+                    });
+                }
+            }
+            Ok(Ok(Some(AgentRequest::Collect { .. }))) => {}
+            Ok(Ok(Some(AgentRequest::Release { job })))
+                if importing.iter().any(|lease| lease.job == job) =>
+            {
+                xdis_wire::write(
+                    &mut output,
+                    &AgentReply::Error {
+                        message: format!("job {job} still has an artifact check running"),
+                    },
+                )?;
+            }
+            Ok(Ok(Some(
+                request @ (AgentRequest::VerifySource { .. } | AgentRequest::ImportSource { .. }),
+            ))) if checking < 2 => {
+                let output = verified.clone();
+                let layout = agent.layout.clone();
+                checking += 1;
+                std::thread::spawn(move || {
+                    let (key, manifest, uploaded) = match request {
+                        AgentRequest::VerifySource { key, manifest } => (key, manifest, None),
+                        AgentRequest::ImportSource {
+                            key,
+                            manifest,
+                            uploaded,
+                        } => (key, manifest, Some(uploaded)),
+                        _ => unreachable!(),
+                    };
+                    let error = check_staged(&layout, &key, &manifest, uploaded.as_deref())
+                        .err()
+                        .map(|error| error.to_string());
+                    let _ = output.send(AgentReply::SourceChecked { key, error });
+                });
+            }
+            Ok(Ok(Some(request))) => {
+                let result = handle(
+                    request,
+                    &registry,
+                    agent,
+                    facts.ffmpeg_version.as_deref(),
+                    &worker_command,
+                    &mut workers,
+                );
+                let reply = result.unwrap_or_else(|error| AgentReply::Error {
+                    message: error.to_string(),
+                });
+                if let AgentReply::Started { lease } = &reply {
+                    reported.insert(*lease, LeaseState::Running);
+                }
+                xdis_wire::write(&mut output, &reply)?;
+            }
+            Ok(Ok(None)) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+            Ok(Err(error)) => return Err(error),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        if Instant::now() < next_poll {
+            continue;
+        }
+        next_poll = Instant::now() + POLL;
+        while let Ok(result) = checks.try_recv() {
+            checking -= 1;
+            xdis_wire::write(&mut output, &result)?;
+        }
+        while let Ok((lease, error)) = collections.try_recv() {
+            importing.remove(&lease);
+            xdis_wire::write(&mut output, &AgentReply::Collected { lease, error })?;
+        }
+        workers
+            .retain_mut(|child: &mut Child| child.try_wait().is_ok_and(|status| status.is_none()));
+        let inventory = registry.update(|records| Ok(inventory(records)))?;
+        for (&lease, state) in &inventory {
+            if reported.get(&lease) != Some(state) {
+                xdis_wire::write(&mut output, &reply(lease, state.clone()))?;
+            }
+            if *state == LeaseState::Running
+                && let Ok(value) =
+                    read_json::<Progress>(&registry.task_folder(lease).join("progress.json"))
+                && progress.get(&lease) != Some(&value)
+            {
+                progress.insert(lease, value.clone());
+                xdis_wire::write(
+                    &mut output,
+                    &AgentReply::Progress {
+                        lease,
+                        progress: value,
+                    },
+                )?;
+            }
+        }
+        progress.retain(|lease, _| inventory.get(lease) == Some(&LeaseState::Running));
+        reported = inventory;
+        if last_stats.is_none_or(|at: Instant| at.elapsed() >= Duration::from_secs(1)) {
+            let stats = AgentStats {
+                mem_available_mib: mem_available_mib(),
+                scratch_free_bytes: statvfs(agent.layout.root.as_path())
+                    .ok()
+                    .map(|stat| stat.blocks_available().saturating_mul(stat.fragment_size())),
+                host: sampler.sample().map(Box::new),
+                gpus: sampler.gpus(),
+                sensors: sensors.sample(),
+            };
+            xdis_wire::write(&mut output, &AgentReply::Stats { stats })?;
+            last_stats = Some(Instant::now());
+        }
+    }
+}
+
+fn inventory(records: &[Record]) -> BTreeMap<Lease, LeaseState> {
+    records
+        .iter()
+        .map(|record| (record.lease, record.state.clone()))
+        .collect()
+}
+
+fn reply(lease: Lease, state: LeaseState) -> AgentReply {
+    match state {
+        LeaseState::Running => AgentReply::Started { lease },
+        LeaseState::Done { manifest } => AgentReply::Done { lease, manifest },
+        LeaseState::Failed { class, message } => AgentReply::Failed {
+            lease,
+            class,
+            message,
+        },
+        LeaseState::Cancelled => AgentReply::Cancelled { lease },
+    }
+}
+
+fn handle(
+    request: AgentRequest,
+    registry: &Registry,
+    agent: &Agent,
+    version: Option<&str>,
+    worker_command: &impl Fn(Lease) -> Command,
+    workers: &mut Vec<Child>,
+) -> io::Result<AgentReply> {
+    match request {
+        AgentRequest::Hello { .. }
+        | AgentRequest::SetSensors { .. }
+        | AgentRequest::Collect { .. } => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "session already initialized",
+        )),
+        AgentRequest::Assign { assignment } => {
+            assign(registry, &assignment, version, worker_command, workers)
+        }
+        AgentRequest::Cancel { lease } => registry.update(|records| {
+            let record = lookup_mut(records, lease)?;
+            if record.state == LeaseState::Running {
+                record.cancel = true;
+                if record.ready {
+                    record.process.signal(UnixSignal::SIGTERM)?;
+                }
+                return Ok(AgentReply::ControlAccepted { lease });
+            }
+            Ok(reply(lease, record.state.clone()))
+        }),
+        AgentRequest::Signal { lease, signal } => registry.update(|records| {
+            let record = lookup_mut(records, lease)?;
+            if record.state == LeaseState::Running {
+                record.paused = signal == Signal::Pause;
+                let signal = match signal {
+                    Signal::Pause => UnixSignal::SIGUSR1,
+                    Signal::Resume => UnixSignal::SIGUSR2,
+                };
+                if record.ready {
+                    record.process.signal(signal)?;
+                }
+                return Ok(AgentReply::ControlAccepted { lease });
+            }
+            Ok(reply(lease, record.state.clone()))
+        }),
+        AgentRequest::SetLimits { limits } => Ok(match apply_limits(registry, limits) {
+            Ok(cpus) => AgentReply::LimitsSet { cpus },
+            Err(error) => AgentReply::LimitsRejected {
+                message: error.to_string(),
+            },
+        }),
+        AgentRequest::PrepareSource { key } => {
+            let error = (|| {
+                let source = source_path(&agent.layout, &key)?;
+                let folder = source.parent().expect("source folder");
+                ensure_cache_directory(folder.parent().expect("source cache"))?;
+                ensure_cache_directory(folder)?;
+                ensure_cache_directory(&agent.layout.source_uploads())
+            })()
+            .err()
+            .map(|error| error.to_string());
+            Ok(AgentReply::SourceReady { key, error })
+        }
+        AgentRequest::VerifySource { key, .. } | AgentRequest::ImportSource { key, .. } => {
+            Ok(AgentReply::SourceChecked {
+                key,
+                error: Some("two source checks are already running".into()),
+            })
+        }
+        AgentRequest::EvictSource { key, staged } => {
+            let error = registry
+                .update(|records| {
+                    for record in records
+                        .iter()
+                        .filter(|row| row.state == LeaseState::Running)
+                    {
+                        let assignment: Assignment =
+                            read_json(&registry.task_folder(record.lease).join("assignment.json"))?;
+                        if assignment.spec.source_key() == key {
+                            return Err(io::Error::other("source is in use by a detached task"));
+                        }
+                    }
+                    evict_source(&agent.layout, &key, staged)
+                })
+                .err()
+                .map(|error| error.to_string());
+            Ok(AgentReply::SourceEvicted { key, error })
+        }
+        AgentRequest::Release { job } => registry.update(|records| {
+            if job <= 0
+                || records
+                    .iter()
+                    .any(|record| record.lease.job == job && record.state == LeaseState::Running)
+            {
+                return Err(io::Error::other("cannot release an invalid or running job"));
+            }
+            for dir in [agent.layout.job_dir(job), registry.job_folder(job)] {
+                match fs::remove_dir_all(dir) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            let uploads = agent.layout.mux_uploads();
+            if let Ok(entries) = fs::read_dir(uploads) {
+                let prefix = format!("{job}.");
+                for entry in entries {
+                    let entry = entry?;
+                    if entry
+                        .file_name()
+                        .as_encoded_bytes()
+                        .starts_with(prefix.as_bytes())
+                        && entry.file_type()?.is_file()
+                    {
+                        files::remove_durably(&entry.path())?;
+                    }
+                }
+            }
+            records.retain(|record| record.lease.job != job);
+            Ok(AgentReply::Released { job })
+        }),
+        AgentRequest::Ping { sequence } => Ok(AgentReply::Pong { sequence }),
+    }
+}
+
+fn collect(
+    layout: &xdis_pipeline::Layout,
+    input: MuxInput,
+    size: u64,
+    xxh3: &str,
+    uploaded: bool,
+) -> io::Result<()> {
+    let lease = input.lease;
+    if lease.job <= 0 || lease.task <= 0 || lease.epoch <= 0 {
+        return Err(io::Error::other("invalid lease for collected artifact"));
+    }
+    let target = layout
+        .collected(lease.job, lease.task, lease.epoch, input.kind)
+        .ok_or_else(|| io::Error::other("only encodes, audio and subtitles can be collected"))?;
+    let upload = uploaded.then(|| layout.mux_upload(lease.job, lease.task, lease.epoch));
+    let source = match &upload {
+        Some(path) => path.clone(),
+        None => layout
+            .artifact(lease.job, input.kind, input.ordinal)
+            .expect("collectible artifact"),
+    };
+    let check = |path: &std::path::Path| -> io::Result<()> {
+        if !fs::symlink_metadata(path)?.is_file()
+            || files::hash_file(path)? != (size, xxh3.to_owned())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "collected artifact does not match its manifest",
+            ));
+        }
+        Ok(())
+    };
+    match fs::symlink_metadata(&target) {
+        Ok(_) => check(&target)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            check(&source)?;
+            let folder = layout.collection(lease.job);
+            let job = layout.job_dir(lease.job);
+            let jobs = job.parent().expect("jobs directory");
+            for path in [jobs, &job, &folder] {
+                ensure_cache_directory(path)?;
+            }
+            File::open(&source)?.sync_all()?;
+            files::link_no_replace(&source, &target)?;
+            File::open(&job)?.sync_all()?;
+            File::open(jobs)?.sync_all()?;
+            File::open(&layout.root)?.sync_all()?;
+        }
+        Err(error) => return Err(error),
+    }
+    if let Some(upload) = upload {
+        files::remove_durably(&upload)?;
+    }
+    Ok(())
+}
+
+fn check_staged(
+    layout: &xdis_pipeline::Layout,
+    key: &str,
+    manifest: &Manifest,
+    uploaded: Option<&std::path::Path>,
+) -> io::Result<()> {
+    if manifest.path != source_path(layout, key)? {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid staged source path",
+        ));
+    }
+    let upload = match uploaded {
+        Some(relative)
+            if !relative.as_os_str().is_empty()
+                && relative
+                    .components()
+                    .all(|part| matches!(part, std::path::Component::Normal(_))) =>
+        {
+            let root = layout.source_uploads();
+            let path = root.join(relative);
+            if !fs::symlink_metadata(&root)?.is_dir()
+                || !path.canonicalize()?.starts_with(root.canonicalize()?)
+            {
+                return Err(io::Error::other(
+                    "source upload is outside the upload directory",
+                ));
+            }
+            Some(path)
+        }
+        Some(_) => return Err(io::Error::other("invalid source upload path")),
+        None => None,
+    };
+    let path = upload.as_deref().unwrap_or(&manifest.path);
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(io::Error::other("staged source is not a regular file"));
+    }
+    let (size, hash) = files::hash_file(path)?;
+    if size != manifest.size || hash != manifest.xxh3 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "staged source does not match its manifest",
+        ));
+    }
+    if let Some(upload) = upload {
+        File::open(&upload)?.sync_all()?;
+        fs::rename(upload, &manifest.path)?;
+        File::open(manifest.path.parent().expect("source has a directory"))?.sync_all()?;
+    }
+    Ok(())
+}
+
+fn source_path(layout: &xdis_pipeline::Layout, key: &str) -> io::Result<std::path::PathBuf> {
+    if key.len() == 24 && key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        Ok(layout.source_dir(key).join("source.mkv"))
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid source cache key",
+        ))
+    }
+}
+
+fn ensure_cache_directory(path: &std::path::Path) -> io::Result<()> {
+    fs::create_dir_all(path)?;
+    if fs::symlink_metadata(path)?.is_dir() {
+        Ok(())
+    } else {
+        Err(io::Error::other("source cache path is not a directory"))
+    }
+}
+
+fn evict_source(layout: &xdis_pipeline::Layout, key: &str, staged: bool) -> io::Result<()> {
+    let source = source_path(layout, key)?;
+    let folder = source.parent().expect("source folder");
+    for directory in [folder.parent().expect("source cache"), folder] {
+        match fs::symlink_metadata(directory) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => return Err(io::Error::other("source cache path is not a directory")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        }
+    }
+    if staged {
+        fs::remove_dir_all(folder)?;
+    } else {
+        // A source opened from the library needs only its BestSource index cleared.
+        for file in fs::read_dir(folder)? {
+            let file = file?;
+            let name = file.file_name();
+            if name == "index.json" || name.as_encoded_bytes().starts_with(b"source-index.") {
+                files::remove_durably(&file.path())?;
+            }
+        }
+    }
+    File::open(folder.parent().expect("source cache"))?.sync_all()
+}
+
+fn lookup_mut(records: &mut [Record], lease: Lease) -> io::Result<&mut Record> {
+    records
+        .iter_mut()
+        .find(|record| record.lease == lease)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "unknown lease"))
+}
+
+fn assign(
+    registry: &Registry,
+    assignment: &Assignment,
+    version: Option<&str>,
+    command: &impl Fn(Lease) -> Command,
+    workers: &mut Vec<Child>,
+) -> io::Result<AgentReply> {
+    let lease = assignment.lease;
+    if lease.job <= 0 || lease.task <= 0 || lease.epoch <= 0 {
+        return Err(io::Error::other("lease ids and epoch must be positive"));
+    }
+    let refused = |message: String| AgentReply::Refused { lease, message };
+    registry.update(|records| {
+        if let Some(record) = records.iter().find(|record| record.lease == lease) {
+            return Ok(reply(lease, record.state.clone()));
+        }
+        if records.iter().any(|record| {
+            record.lease.job == lease.job
+                && record.lease.task == lease.task
+                && (record.lease.epoch > lease.epoch || record.state == LeaseState::Running)
+        }) {
+            return Ok(refused("a newer or running lease owns this task".into()));
+        }
+        if version != Some(assignment.spec.ffmpeg_version.as_str()) {
+            return Ok(AgentReply::Failed {
+                lease,
+                class: FailureClass::Capability,
+                message: format!(
+                    "this host's FFmpeg is {}; task requires {}",
+                    version.unwrap_or("unavailable"),
+                    assignment.spec.ffmpeg_version
+                ),
+            });
+        }
+        let limits = registry.limits()?;
+        let now = now_ms();
+        let recent = records
+            .iter()
+            .filter(|record| {
+                now.saturating_sub(record.started_ms) < RESERVATION_WINDOW.as_millis() as u64
+            })
+            .fold(0u64, |sum, record| sum.saturating_add(record.memory_mib));
+        let reservation = if matches!(assignment.task, Task::Encode(_)) {
+            assignment.spec.encode_memory_mib()
+        } else {
+            0
+        };
+        let memory = Memory {
+            free_mib: mem_available_mib(),
+            floor_mib: limits.min_free_mib,
+            recent_mib: recent,
+        };
+        if !memory.allows(reservation) {
+            return Ok(refused(format!(
+                "insufficient memory (need {} MiB, free {:?})",
+                memory.required(reservation),
+                memory.free_mib
+            )));
+        }
+        let folder = registry.task_folder(lease);
+        fs::create_dir_all(&folder)?;
+        write_json(&folder.join("assignment.json"), assignment)?;
+        let log = File::create(folder.join("worker.log"))?;
+        let mut worker = command(lease)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(log)
+            .spawn()?;
+        let process = match Process::get(worker.id() as i32) {
+            Ok(process) => process,
+            Err(error) => {
+                let _ = worker.kill();
+                let _ = worker.wait();
+                return Err(error);
+            }
+        };
+        workers.push(worker);
+        records.push(Record {
+            lease,
+            process,
+            instance: Some(registry.instance.clone()),
+            state: LeaseState::Running,
+            cancel: false,
+            ready: false,
+            paused: false,
+            memory_mib: reservation,
+            started_ms: now,
+        });
+        Ok(AgentReply::Started { lease })
+    })
+}
+
+fn apply_limits(registry: &Registry, mut limits: Limits) -> io::Result<Option<Vec<u16>>> {
+    if let Some(count) = limits.cores.take() {
+        if limits.cpus.is_some() {
+            return Err(io::Error::other(
+                "choose either physical cores or logical CPUs",
+            ));
+        }
+        let allowed = cpus::allowed().map_err(io::Error::other)?;
+        let cores = cpus::cores(&allowed).map_err(io::Error::other)?;
+        let chosen = cpus::choose(&cores, count as usize).ok_or_else(|| {
+            io::Error::other(format!(
+                "requested {count} cores, {} available",
+                cores.len()
+            ))
+        })?;
+        limits.cpus = Some(
+            chosen
+                .into_iter()
+                .map(u16::try_from)
+                .collect::<Result<_, _>>()
+                .map_err(io::Error::other)?,
+        );
+    }
+    cpu_set(&limits)?;
+    registry.set_limits(&limits)?;
+    Ok(limits.cpus)
+}
+
+fn cpu_set(limits: &Limits) -> io::Result<Option<CpuSet>> {
+    let Some(cpus) = &limits.cpus else {
+        return Ok(None);
+    };
+    if cpus.is_empty() {
+        return Err(io::Error::other("CPU list must not be empty"));
+    }
+    let mut set = CpuSet::new();
+    for cpu in cpus {
+        set.set(usize::from(*cpu))?;
+    }
+    Ok(Some(set))
+}
+
+/// Runs in a child with no stdio connection to the fleet. The registry lock ensures the lease
+/// was committed before any tool starts. A new session can adopt it by its recorded identity.
+pub fn worker(agent: &Agent, lease: Lease) -> io::Result<()> {
+    let cancel = CancelToken::new();
+    cancel.register_signals()?;
+    setsid()?;
+    let registry = Registry::open(&agent.layout)?;
+    let process = Process::get(std::process::id() as i32)?;
+    registry.update(|records| {
+        let record = lookup_mut(records, lease)?;
+        if record.process != process || record.state != LeaseState::Running {
+            return Err(io::Error::other("this process does not own the lease"));
+        }
+        if record.cancel {
+            cancel.cancel();
+        }
+        cancel.set_paused(record.paused);
+        record.ready = true;
+        Ok(())
+    })?;
+    let folder = registry.task_folder(lease);
+    let result = (|| {
+        if cancel.is_cancelled() {
+            return Err(TaskError::Cancelled);
+        }
+        let assignment: Assignment =
+            read_json(&folder.join("assignment.json")).map_err(crate::process::io_failed)?;
+        validate_assignment(lease, &assignment)?;
+        let limits = registry.limits().map_err(crate::process::io_failed)?;
+        if let Some(set) = cpu_set(&limits).map_err(crate::process::io_failed)? {
+            sched_setaffinity(Pid::from_raw(0), &set).map_err(|error| {
+                crate::failed(
+                    FailureClass::Capability,
+                    format!("set CPU affinity: {error}"),
+                )
+            })?;
+        }
+        verify_source(&assignment)?;
+        let time = Mutex::new(None);
+        agent.run_on(
+            lease.job,
+            &assignment.spec,
+            &assignment.source,
+            &assignment.task,
+            &cancel,
+            &|progress| {
+                let mut time = time.lock().unwrap();
+                if time.is_none_or(|at: Instant| at.elapsed() >= POLL) {
+                    if let Ok(bytes) = serde_json::to_vec(progress) {
+                        let _ = files::write_atomic(&folder.join("progress.json"), &bytes);
+                    }
+                    *time = Some(Instant::now());
+                }
+            },
+        )
+    })();
+    registry.update(|records| {
+        let record = lookup_mut(records, lease)?;
+        if record.process != process || record.state != LeaseState::Running {
+            return Err(io::Error::other("this process no longer owns the lease"));
+        }
+        record.state = match result {
+            Ok(manifest) => LeaseState::Done { manifest },
+            Err(TaskError::Cancelled) => LeaseState::Cancelled,
+            Err(TaskError::Failed { class, message }) => LeaseState::Failed { class, message },
+        };
+        Ok(())
+    })
+}
+
+fn validate_assignment(lease: Lease, assignment: &Assignment) -> Result<(), TaskError> {
+    let valid = match &assignment.task {
+        Task::Encode(chunk) => assignment.spec.decision.chunks.contains(chunk),
+        Task::Subs(track) => assignment.spec.decision.subtitles.contains(track),
+        Task::Audio => xdis_pipeline::commands::has_audio_task(&assignment.spec),
+        Task::Index | Task::Mux | Task::MuxCollected(_) => true,
+    };
+    if valid && lease == assignment.lease {
+        Ok(())
+    } else {
+        Err(check_failed(
+            "assignment doesn't match the lease and frozen spec".into(),
+        ))
+    }
+}
+
+fn verify_source(assignment: &Assignment) -> Result<(), TaskError> {
+    let metadata = fs::metadata(&assignment.source).map_err(crate::process::io_failed)?;
+    let actual = probe::source_id(&metadata);
+    let expected = assignment.spec.source_id;
+    let same = if assignment.source == assignment.spec.source {
+        actual == expected
+    } else {
+        // A staged or shared mount can have a different device or inode. The transfer's full
+        // digest is verified by the coordinator; this check catches a subsequent replacement.
+        actual.size == expected.size && actual.mtime_ns == expected.mtime_ns
+    };
+    if metadata.is_file()
+        && same
+        && (match &assignment.spec.source_sample {
+            Some(expected) => {
+                files::source_sample(&assignment.source).map_err(crate::process::io_failed)?
+                    == *expected
+            }
+            None => true,
+        })
+    {
+        return Ok(());
+    }
+    Err(check_failed(
+        "the source changed since the job was planned".into(),
+    ))
+}

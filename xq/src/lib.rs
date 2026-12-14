@@ -4,11 +4,13 @@
 
 pub mod config;
 pub mod daemon;
+mod delegation;
 pub mod ledger;
 pub mod logs;
 pub mod notify;
 pub mod paths;
 pub mod proto;
+mod queue;
 pub mod remote;
 mod service;
 
@@ -29,6 +31,7 @@ use x_term::{ColorChoice, Role, Theme};
 use ledger::{Attempt, Hooks, Job, NewJob, Retry, State, Why};
 use paths::Paths;
 use proto::{Request, Response};
+use queue::Queue;
 
 /// `xq --version`: `xq <semver> (<commit>)`.
 pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("XQ_GIT"), ")");
@@ -51,6 +54,9 @@ const RECENT: Duration = Duration::from_secs(24 * 3600);
                   Examples:\n  xq ffmpeg -i a.mkv a.mp4             queue a command\n  xq                                   show the queue\n  xq log 3 -f                          follow job 3's output\n  xq -w make test                      queue, wait, and exit as it did\n  xq -n enc -p 5 x265 ...              a named job that goes ahead of others\n  xq --after enc ./publish.sh          run once enc has succeeded\n  xq --retry 3 --timeout 1h rsync ...  stop it after an hour; try up to four times\n  xq -j 4                              run four at once"
 )]
 pub struct Cli {
+    /// Address the queue on a paired xsh peer
+    #[arg(long, global = true, value_name = "PEER")]
+    queue_host: Option<String>,
     /// Jobs at once: N for the default group, GROUP=N for another
     #[arg(short = 'j', long = "parallel", value_name = "[GROUP=]N")]
     parallel: Option<String>,
@@ -187,8 +193,8 @@ enum Cmd {
     },
     /// Start a queued job next: ahead of the rest of the queue
     First { job: String },
-    /// Move a queued job just before or after another
-    #[command(group(ArgGroup::new("place").required(true).args(["before", "after"])))]
+    /// Move a queued job next to another job or into another group
+    #[command(group(ArgGroup::new("place").required(true).args(["before", "after", "group"])))]
     Move {
         job: String,
         /// Just before this job
@@ -197,6 +203,9 @@ enum Cmd {
         /// Just after this job
         #[arg(long, value_name = "JOB")]
         after: Option<String>,
+        /// Put the job at the end of this group's jobs of the same priority
+        #[arg(short, long, value_name = "GROUP")]
+        group: Option<String>,
     },
     /// Move a queued job one place up
     Bump { job: String },
@@ -432,7 +441,7 @@ impl Out {
     }
 }
 
-fn run(cli: Cli) -> i32 {
+fn run(mut cli: Cli) -> i32 {
     let choice: ColorChoice = match cli.color.parse() {
         Ok(c) => c,
         Err(e) => return error(&format!("--color: {e}"), exit::USAGE),
@@ -449,9 +458,29 @@ fn run(cli: Cli) -> i32 {
             libc::signal(libc::SIGPIPE, libc::SIG_DFL);
         }
     }
-    let paths = match Paths::new() {
-        Ok(p) => p,
-        Err(e) => return error(&e, exit::CONFIG),
+    let mut peer = cli.queue_host.take();
+    if let Some(Cmd::Add(args)) = &mut cli.command
+        && let Some(on) = &args.on
+    {
+        if peer.is_some() {
+            return error("choose either --queue-host or --on", exit::USAGE);
+        }
+        if on != "any"
+            && let Ok(Some(hosts)) = x_hosts::Hosts::load()
+            && hosts
+                .get(on)
+                .is_some_and(|host| host.transport == x_hosts::Transport::Xsh)
+        {
+            peer = args.on.take();
+        }
+    }
+    let paths = if let Some(peer) = peer {
+        Queue::Peer(peer)
+    } else {
+        match Paths::new() {
+            Ok(paths) => Queue::Local(paths),
+            Err(e) => return error(&e, exit::CONFIG),
+        }
     };
     let result = match (cli.command, cli.parallel) {
         (Some(_), Some(_)) => Err((
@@ -465,10 +494,16 @@ fn run(cli: Cli) -> i32 {
             view.json |= cli.view.json;
             list(&paths, &out, &view, &group)
         }
-        (Some(Cmd::Daemon), None) => daemon::run(paths)
-            .map(|()| exit::OK)
-            .map_err(|e| (e, exit::SOFTWARE)),
-        (Some(Cmd::Service { action }), None) => service::run(&paths, action, &out),
+        (Some(Cmd::Daemon), None) => match paths {
+            Queue::Local(paths) => daemon::run(paths)
+                .map(|()| exit::OK)
+                .map_err(|e| (e, exit::SOFTWARE)),
+            Queue::Peer(_) => Err(("daemon starts a local queue".into(), exit::USAGE)),
+        },
+        (Some(Cmd::Service { action }), None) => match &paths {
+            Queue::Local(paths) => service::run(paths, action, &out),
+            Queue::Peer(_) => Err(("service manages local systemd units".into(), exit::USAGE)),
+        },
         (Some(Cmd::Add(args)), None) => add(&paths, &out, *args),
         (
             Some(Cmd::Show {
@@ -539,12 +574,15 @@ fn duration_ms(flag: &str, text: &str) -> Result<i64, (String, i32)> {
 
 // ------------------------------------------------------------------------------------------- client
 
-/// Connects to the daemon, starting it when nothing answers.
-fn connect(paths: &Paths) -> Result<UnixStream, (String, i32)> {
+/// Connect and, if necessary, start the daemon using the caller's xq executable.
+pub fn connect_with(
+    paths: &Paths,
+    executable: impl FnOnce() -> Result<std::path::PathBuf, (String, i32)>,
+) -> Result<UnixStream, (String, i32)> {
     if let Ok(stream) = UnixStream::connect(&paths.socket) {
         return Ok(stream);
     }
-    start_daemon(paths)?;
+    start_daemon(paths, &executable()?)?;
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         match UnixStream::connect(&paths.socket) {
@@ -564,7 +602,7 @@ fn connect(paths: &Paths) -> Result<UnixStream, (String, i32)> {
     }
 }
 
-fn start_daemon(paths: &Paths) -> Result<(), (String, i32)> {
+fn start_daemon(paths: &Paths, exe: &std::path::Path) -> Result<(), (String, i32)> {
     use std::os::unix::process::CommandExt;
     let fail = |e: std::io::Error| {
         (
@@ -574,7 +612,6 @@ fn start_daemon(paths: &Paths) -> Result<(), (String, i32)> {
     };
     logs::private_dir(&paths.state).map_err(fail)?;
     let log = logs::private_append(&paths.daemon_log()).map_err(fail)?;
-    let exe = std::env::current_exe().map_err(fail)?;
     let mut cmd = std::process::Command::new(exe);
     // In the multicall binary (docs/portable.md) the tool is named by this variable.
     cmd.arg("daemon")
@@ -593,8 +630,8 @@ fn start_daemon(paths: &Paths) -> Result<(), (String, i32)> {
     Ok(())
 }
 
-fn ask(paths: &Paths, request: &Request) -> Result<Response, (String, i32)> {
-    let mut stream = connect(paths)?;
+fn ask(paths: &Queue, request: &Request) -> Result<Response, (String, i32)> {
+    let mut stream = paths.connect()?;
     let io = |e: std::io::Error| (format!("talking to the daemon: {e}"), exit::UNAVAILABLE);
     proto::send(&mut stream, request).map_err(io)?;
     match proto::receive::<Response>(&mut stream).map_err(io)? {
@@ -608,7 +645,7 @@ fn unexpected(r: Response) -> (String, i32) {
 }
 
 /// Job references to ids (the daemon knows the names).
-fn resolve(paths: &Paths, refs: &[String]) -> Result<Vec<i64>, (String, i32)> {
+fn resolve(paths: &Queue, refs: &[String]) -> Result<Vec<i64>, (String, i32)> {
     match ask(
         paths,
         &Request::Resolve {
@@ -620,7 +657,7 @@ fn resolve(paths: &Paths, refs: &[String]) -> Result<Vec<i64>, (String, i32)> {
     }
 }
 
-fn jobs_by_ids(paths: &Paths, ids: &[i64]) -> Result<Vec<Job>, (String, i32)> {
+fn jobs_by_ids(paths: &Queue, ids: &[i64]) -> Result<Vec<Job>, (String, i32)> {
     match ask(paths, &Request::Jobs { ids: ids.to_vec() })? {
         Response::Jobs { jobs } => Ok(jobs),
         r => Err(unexpected(r)),
@@ -630,11 +667,12 @@ fn jobs_by_ids(paths: &Paths, ids: &[i64]) -> Result<Vec<Job>, (String, i32)> {
 struct Detail {
     job: Job,
     log: PathBuf,
+    log_bytes: Option<u64>,
     attempts: Vec<Attempt>,
     deps: Vec<(i64, Option<State>)>,
 }
 
-fn get(paths: &Paths, reference: &str, env: bool) -> Result<Detail, (String, i32)> {
+fn get(paths: &Queue, reference: &str, env: bool) -> Result<Detail, (String, i32)> {
     match ask(
         paths,
         &Request::Get {
@@ -645,11 +683,13 @@ fn get(paths: &Paths, reference: &str, env: bool) -> Result<Detail, (String, i32
         Response::Job {
             job,
             log,
+            log_bytes,
             attempts,
             deps,
         } => Ok(Detail {
             job: *job,
             log,
+            log_bytes,
             attempts,
             deps,
         }),
@@ -657,24 +697,26 @@ fn get(paths: &Paths, reference: &str, env: bool) -> Result<Detail, (String, i32
     }
 }
 
-fn add(paths: &Paths, out: &Out, args: AddArgs) -> Outcome {
+fn add(paths: &Queue, out: &Out, args: AddArgs) -> Outcome {
     let cwd = std::env::current_dir()
         .map_err(|e| (format!("the current folder: {e}"), exit::NO_INPUT))?;
-    // The multicall binary's own variable names this client, not the job's tool.
-    let mut env: Vec<(Vec<u8>, Vec<u8>)> = std::env::vars_os()
-        .filter(|(k, _)| k != "XCALIBUR_TOOL")
-        .map(|(k, v)| (k.into_vec(), v.into_vec()))
-        .collect();
+    let mut env = if paths.local() {
+        job_environment()
+    } else {
+        Vec::new()
+    };
     for pair in &args.env {
         let Some((name, value)) = pair.split_once('=').filter(|(n, _)| !n.is_empty()) else {
             return Err((format!("-e {pair}: give NAME=VALUE"), exit::USAGE));
         };
         env.retain(|(k, _)| k != name.as_bytes());
         env.push((name.as_bytes().to_vec(), value.as_bytes().to_vec()));
-        env.push((
-            format!("{}{name}", remote::PASS).into_bytes(),
-            value.as_bytes().to_vec(),
-        ));
+        if paths.local() {
+            env.push((
+                format!("{}{name}", remote::PASS).into_bytes(),
+                value.as_bytes().to_vec(),
+            ));
+        }
     }
     let argv: Vec<Vec<u8>> = if args.shell {
         let line = args
@@ -752,7 +794,13 @@ fn add(paths: &Paths, out: &Out, args: AddArgs) -> Outcome {
         },
         notify: args.notify,
     };
-    let Response::Added { id } = ask(paths, &Request::Add { job: Box::new(job) })? else {
+    let job = Box::new(job);
+    let request = if paths.local() {
+        Request::Add { job }
+    } else {
+        Request::AddRemote { job }
+    };
+    let Response::Added { id } = ask(paths, &request)? else {
         return Err(("the daemon did not say the job's id".into(), exit::PROTOCOL));
     };
     if args.wait || args.follow {
@@ -783,7 +831,7 @@ fn add(paths: &Paths, out: &Out, args: AddArgs) -> Outcome {
 }
 
 /// `--at`: a time today or later, or a delay; repeats are xt's (`xt --every`).
-fn at(text: &str) -> Result<i64, (String, i32)> {
+pub fn at(text: &str) -> Result<i64, (String, i32)> {
     let now = x_time::now();
     match x_time::parse(text, &now) {
         Ok(x_time::When::At(time)) => Ok(time.timestamp().as_millisecond()),
@@ -794,6 +842,15 @@ fn at(text: &str) -> Result<i64, (String, i32)> {
         )),
         Err(e) => Err((format!("--at {text}: {e}"), exit::USAGE)),
     }
+}
+
+/// Capture the submitting user's environment as used by jobs.
+pub fn job_environment() -> Vec<(Vec<u8>, Vec<u8>)> {
+    // The multicall binary's variable names the client, not the job's tool.
+    std::env::vars_os()
+        .filter(|(k, _)| k != "XCALIBUR_TOOL")
+        .map(|(k, v)| (k.into_vec(), v.into_vec()))
+        .collect()
 }
 
 /// `--since`: a duration back from now (2d), or a time.
@@ -820,7 +877,7 @@ fn since(text: &str) -> Result<i64, (String, i32)> {
     }
 }
 
-fn parallel(paths: &Paths, out: &Out, spec: &str) -> Outcome {
+fn parallel(paths: &Queue, out: &Out, spec: &str) -> Outcome {
     let (group, n) = match spec.split_once('=') {
         Some((g, n)) => (g.to_string(), n),
         None => ("default".to_string(), spec),
@@ -845,7 +902,7 @@ fn done(out: &Out, response: Response) -> Outcome {
     }
 }
 
-fn control(paths: &Paths, out: &Out, cmd: Cmd) -> Outcome {
+fn control(paths: &Queue, out: &Out, cmd: Cmd) -> Outcome {
     let request = match cmd {
         Cmd::Pause { jobs, group } => Request::Pause { refs: jobs, group },
         Cmd::Resume { jobs, group } => Request::Resume { refs: jobs, group },
@@ -854,15 +911,22 @@ fn control(paths: &Paths, out: &Out, cmd: Cmd) -> Outcome {
         Cmd::Remove { jobs } => Request::Remove { refs: jobs },
         Cmd::Clean { all } => Request::Clean { all },
         Cmd::First { job } => Request::First { reference: job },
-        Cmd::Move { job, before, after } => Request::Move {
+        Cmd::Move {
+            job,
+            before,
+            after,
+            group,
+        } => Request::Move {
             reference: job,
             before,
             after,
+            group,
         },
         Cmd::Bump { job } => Request::Move {
             reference: job,
             before: None,
             after: None,
+            group: None,
         },
         Cmd::Priority { job, value } => {
             let relative = value.starts_with(['+', '-']);
@@ -877,7 +941,9 @@ fn control(paths: &Paths, out: &Out, cmd: Cmd) -> Outcome {
             }
         }
         Cmd::Shutdown { force } => {
-            if UnixStream::connect(&paths.socket).is_err() {
+            if let Queue::Local(paths) = paths
+                && UnixStream::connect(&paths.socket).is_err()
+            {
                 out.say("the daemon is not running");
                 return Ok(exit::OK);
             }
@@ -965,7 +1031,7 @@ const COLUMNS: [&str; 9] = [
     "id", "name", "state", "pri", "group", "host", "start", "time", "cmd",
 ];
 
-fn list(paths: &Paths, out: &Out, view: &ViewArgs, groups: &[String]) -> Outcome {
+fn list(paths: &Queue, out: &Out, view: &ViewArgs, groups: &[String]) -> Outcome {
     for state in &view.state {
         if State::parse(state).is_none() {
             return Err((format!("--state {state}: not a state"), exit::USAGE));
@@ -987,6 +1053,7 @@ fn list(paths: &Paths, out: &Out, view: &ViewArgs, groups: &[String]) -> Outcome
     let request = Request::List {
         since_ms,
         all: view.all,
+        ids: None,
     };
     let Some(every) = view.watch else {
         let text = queue_text(paths, out, view, groups, &request)?;
@@ -1009,7 +1076,7 @@ fn list(paths: &Paths, out: &Out, view: &ViewArgs, groups: &[String]) -> Outcome
 }
 
 fn queue_text(
-    paths: &Paths,
+    paths: &Queue,
     out: &Out,
     view: &ViewArgs,
     group_filter: &[String],
@@ -1034,7 +1101,7 @@ fn queue_text(
         if j.state == State::Queued {
             (1, j.start_key())
         } else {
-            (0, (j.id, 0))
+            (0, (std::cmp::Reverse(0), j.id, 0))
         }
     });
     if view.json {
@@ -1286,7 +1353,7 @@ fn shown_env(job: &Job, reveal: bool) -> Vec<(String, String)> {
 }
 
 fn show(
-    paths: &Paths,
+    paths: &Queue,
     out: &Out,
     reference: &str,
     env: bool,
@@ -1297,10 +1364,14 @@ fn show(
     let detail = get(paths, reference, env || env_diff || json)?;
     let job = &detail.job;
     let saved = shown_env(job, reveal);
-    let log_size = std::fs::metadata(&detail.log).map(|m| m.len()).unwrap_or(0)
-        + std::fs::metadata(logs::older(&detail.log))
-            .map(|m| m.len())
-            .unwrap_or(0);
+    let log_size = detail.log_bytes.unwrap_or_else(|| {
+        if paths.local() {
+            std::fs::metadata(&detail.log).map_or(0, |m| m.len())
+                + std::fs::metadata(logs::older(&detail.log)).map_or(0, |m| m.len())
+        } else {
+            0
+        }
+    });
     if json {
         let mut value = job_json(job);
         value["log"] = detail.log.display().to_string().into();
@@ -1502,7 +1573,10 @@ fn item_fields(job: &Job) -> Vec<(&'static str, Value)> {
     ]
 }
 
-fn log(paths: &Paths, reference: &str, follow: bool, lines: Option<usize>, json: bool) -> Outcome {
+fn log(paths: &Queue, reference: &str, follow: bool, lines: Option<usize>, json: bool) -> Outcome {
+    if !paths.local() {
+        return remote_log(paths, reference, follow, lines, json);
+    }
     let Detail {
         mut job, log: path, ..
     } = get(paths, reference, false)?;
@@ -1567,13 +1641,68 @@ fn log(paths: &Paths, reference: &str, follow: bool, lines: Option<usize>, json:
     code
 }
 
-fn wait(paths: &Paths, out: &Out, refs: &[String], json: bool) -> Outcome {
+fn remote_log(
+    paths: &Queue,
+    reference: &str,
+    follow: bool,
+    lines: Option<usize>,
+    json: bool,
+) -> Outcome {
+    let mut stream = paths.connect()?;
+    let io = |e: std::io::Error| (format!("reading the remote log: {e}"), exit::IO_ERR);
+    proto::send(
+        &mut stream,
+        &Request::Log {
+            reference: reference.into(),
+            follow,
+            lines,
+        },
+    )
+    .map_err(io)?;
+    let mut reader = std::io::BufReader::new(stream);
+    let mut stdout = std::io::stdout().lock();
+    let mut events = events_out(json && follow);
+    loop {
+        match proto::receive_line::<Response>(&mut reader).map_err(io)? {
+            Response::LogStart { id, path } => {
+                if let Some(e) = &mut events {
+                    let _ = e.start(&[
+                        ("id", id.into()),
+                        ("log", path.display().to_string().into()),
+                    ]);
+                }
+            }
+            Response::LogData { bytes } => {
+                stdout
+                    .write_all(&bytes)
+                    .and_then(|()| stdout.flush())
+                    .map_err(io)?;
+            }
+            Response::LogState { job } => {
+                if let Some(e) = &mut events {
+                    let _ = e.progress(&item_fields(&job));
+                }
+            }
+            Response::LogEnd { job, code } => {
+                if let Some(e) = &mut events {
+                    let _ = e.done(code, &item_fields(&job));
+                }
+                return Ok(code);
+            }
+            Response::Error { message, code } => return Err((message, code)),
+            response => return Err(unexpected(response)),
+        }
+    }
+}
+
+fn wait(paths: &Queue, out: &Out, refs: &[String], json: bool) -> Outcome {
     let watched: Vec<i64> = if refs.is_empty() {
         match ask(
             paths,
             &Request::List {
                 since_ms: Some(daemon::now_ms()),
                 all: false,
+                ids: None,
             },
         )? {
             Response::Queue { jobs, .. } => jobs
@@ -1624,9 +1753,9 @@ fn wait(paths: &Paths, out: &Out, refs: &[String], json: bool) -> Outcome {
 }
 
 /// `xq events`: a line per change until interrupted.
-fn events(paths: &Paths, out: &Out, json: bool) -> Outcome {
+fn events(paths: &Queue, out: &Out, json: bool) -> Outcome {
     use std::io::BufRead;
-    let mut stream = connect(paths)?;
+    let mut stream = paths.connect()?;
     let io = |e: std::io::Error| (format!("talking to the daemon: {e}"), exit::UNAVAILABLE);
     proto::send(&mut stream, &Request::Events).map_err(io)?;
     let mut reader = std::io::BufReader::new(stream);

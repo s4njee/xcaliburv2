@@ -28,7 +28,11 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+pub mod cpus;
 pub mod ssh;
+pub mod stats;
+pub mod telemetry;
+pub mod xsh;
 
 /// Overrides where hosts.toml is read from.
 pub const ENV: &str = "XCAL_HOSTS";
@@ -47,6 +51,12 @@ pub struct Host {
     pub name: String,
     /// The ssh destination; `None` for this machine.
     pub ssh: Option<String>,
+    /// Transport policy for xs transfers addressed by the host's name.
+    pub transport: Transport,
+    /// Preferred address for the paired xsh daemon, independent of the SSH destination.
+    pub address: Option<String>,
+    /// External port for the paired xsh daemon. The client defaults to 47820.
+    pub port: Option<u16>,
     pub groups: Vec<String>,
     pub roles: Vec<String>,
     /// How many jobs it takes at once; `None` lets each tool decide.
@@ -57,12 +67,23 @@ pub struct Host {
     pub tools: BTreeMap<String, toml::Table>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Transport {
+    #[default]
+    Auto,
+    Xsh,
+    Ssh,
+}
+
 impl Host {
     /// A host called `name`, reached at `ssh` (`None` for this machine), with nothing else set.
     pub fn new(name: impl Into<String>, ssh: Option<String>) -> Host {
         Host {
             name: name.into(),
             ssh,
+            transport: Transport::Auto,
+            address: None,
+            port: None,
             groups: Vec::new(),
             roles: Vec::new(),
             slots: None,
@@ -371,6 +392,17 @@ impl Hosts {
             if let Some(ssh) = &host.ssh {
                 out.push_str(&format!("ssh = {}\n", value(ssh.clone().into())));
             }
+            match host.transport {
+                Transport::Auto => {}
+                Transport::Xsh => out.push_str("transport = \"xsh\"\n"),
+                Transport::Ssh => out.push_str("transport = \"ssh\"\n"),
+            }
+            if let Some(address) = &host.address {
+                out.push_str(&format!("address = {}\n", value(address.clone().into())));
+            }
+            if let Some(port) = host.port {
+                out.push_str(&format!("port = {port}\n"));
+            }
             if let Some(slots) = host.slots {
                 out.push_str(&format!("slots = {slots}\n"));
             }
@@ -460,6 +492,22 @@ fn parse_host(i: usize, mut t: toml::Table, problems: &mut Vec<String>) -> Optio
         match (key.as_str(), value) {
             ("ssh", toml::Value::String(dest)) => host.ssh = Some(dest),
             ("ssh", _) => problems.push(format!("{label}.ssh: must be a string")),
+            ("address", toml::Value::String(address)) => host.address = Some(address),
+            ("address", _) => problems.push(format!("{label}.address: must be a string")),
+            ("port", toml::Value::Integer(n)) if (1..=i64::from(u16::MAX)).contains(&n) => {
+                host.port = Some(n as u16);
+            }
+            ("port", _) => {
+                problems.push(format!("{label}.port: must be an integer from 1 to 65535"))
+            }
+            ("transport", value) => match value.as_str() {
+                Some("auto") => host.transport = Transport::Auto,
+                Some("xsh") => host.transport = Transport::Xsh,
+                Some("ssh") => host.transport = Transport::Ssh,
+                _ => problems.push(format!(
+                    "{label}.transport: must be \"auto\", \"xsh\", or \"ssh\""
+                )),
+            },
             ("slots", toml::Value::Integer(n)) if (1..=MAX_SLOTS).contains(&n) => {
                 host.slots = Some(n as u32)
             }
@@ -506,6 +554,22 @@ fn check_host(label: &str, host: &Host, problems: &mut Vec<String>) {
         problems.push(format!(
             "{label}.ssh: must not be empty, start with '-', or contain spaces, control characters or * ? ! \" ,"
         ));
+    }
+    if let Some(address) = &host.address {
+        let ip = address.parse::<std::net::IpAddr>();
+        let hostname = !address.is_empty()
+            && address
+                .as_bytes()
+                .iter()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'));
+        if !ip.map_or(hostname, |ip| !ip.is_unspecified()) {
+            problems.push(format!("{label}.address: must be a hostname or a reachable IP address, with the port specified separately"));
+        }
+    } else if host.port.is_some() {
+        problems.push(format!("{label}.port: requires address"));
+    }
+    if host.port == Some(0) {
+        problems.push(format!("{label}.port: must be an integer from 1 to 65535"));
     }
     for (field, names) in [("groups", &host.groups), ("roles", &host.roles)] {
         for name in names {
@@ -564,10 +628,12 @@ name = "apollo"
 ssh = "sanjee@apollo"
 groups = ["lan"]
 slots = 24
+transport = "xsh"
 
 [[host]]
 name = "cloud"
 ssh = "cloud"
+transport = "ssh"
 "#;
 
     fn names(hosts: &[&Host]) -> Vec<String> {
@@ -593,6 +659,9 @@ ssh = "cloud"
         );
         assert!(hosts.get("local").unwrap().is_local());
         assert_eq!(hosts.get("apollo").unwrap().slots, Some(24));
+        assert_eq!(mac.transport, Transport::Auto);
+        assert_eq!(hosts.get("apollo").unwrap().transport, Transport::Xsh);
+        assert_eq!(hosts.get("cloud").unwrap().transport, Transport::Ssh);
         let xdis: Vec<_> = hosts.with_role("xdis").map(|h| h.name.as_str()).collect();
         assert_eq!(xdis, ["local", "mac"]);
     }
@@ -607,6 +676,24 @@ ssh = "cloud"
             hosts.get("apollo").unwrap().ssh_options,
             [("Port".into(), "2222".into())]
         );
+    }
+
+    #[test]
+    fn xsh_address_and_port_round_trip() {
+        let text = r#"
+[[host]]
+name = "server"
+ssh = "ssh-server"
+address = "2001:db8::2"
+port = 48000
+"#;
+        let parsed = Hosts::parse(text, "hosts.toml").unwrap();
+        let rendered = Hosts::parse(&parsed.to_toml(), "rendered hosts.toml").unwrap();
+        let server = rendered.get("server").unwrap();
+        assert_eq!(server.address.as_deref(), Some("2001:db8::2"));
+        assert_eq!(server.port, Some(48000));
+        assert_eq!(server.ssh.as_deref(), Some("ssh-server"));
+        assert!(Hosts::parse(&text.replace("48000", "0"), "invalid port").is_err());
     }
 
     #[test]
@@ -669,7 +756,7 @@ ssh = "nameless"
         let expect = [
             "colour: unknown key",
             "host[0] (\"a\").slots: must be between 1 and 1024 (got 0)",
-            "host[0] (\"a\").port: unknown key",
+            "host[0] (\"a\").port: requires address",
             "host[1] (\"a\").ssh: must not be empty, start with '-'",
             "host[1] (\"a\").groups: \"bad group\" is not a valid name",
             "host[2] (\"b\").ssh_options.ControlPath: set by the suite",

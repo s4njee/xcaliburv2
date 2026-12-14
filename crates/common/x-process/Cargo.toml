@@ -1,0 +1,16 @@
+[package]
+name = "x-process"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Spawn and supervise cancellable Unix process groups"
+
+[dependencies]
+nix = { workspace = true, features = ["process", "signal"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+[lints.clippy]
+all = { level = "warn", priority = -1 }

@@ -1,0 +1,166 @@
+//! File steps: hashing, atomic writes, and publishing without ever replacing a file.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha256};
+
+pub fn sha256_file(path: &Path) -> io::Result<String> {
+    let mut digest = Sha256::new();
+    io::copy(&mut File::open(path)?, &mut digest)?;
+    Ok(format!("{:x}", digest.finalize()))
+}
+
+/// A portable source identity sample. The window and order are part of the cache key.
+pub fn source_sample(path: &Path) -> io::Result<String> {
+    const WINDOW: u64 = 16 << 20;
+    let mut file = File::open(path)?;
+    let size = file.metadata()?.len();
+    let mut hash = xxhash_rust::xxh3::Xxh3::new();
+    hash.update(&size.to_le_bytes());
+    let mut buffer = vec![0u8; 256 << 10];
+    for offset in [Some(0), (size > WINDOW).then(|| size - WINDOW)]
+        .into_iter()
+        .flatten()
+    {
+        file.seek(SeekFrom::Start(offset))?;
+        let mut remaining = WINDOW.min(size - offset);
+        while remaining != 0 {
+            let len = (remaining as usize).min(buffer.len());
+            file.read_exact(&mut buffer[..len])?;
+            hash.update(&buffer[..len]);
+            remaining -= len as u64;
+        }
+    }
+    Ok(format!("{:032x}", hash.digest128()))
+}
+
+/// xxh3-128 of a file's bytes, and its size.
+pub fn hash_file(path: &Path) -> io::Result<(u64, String)> {
+    let mut f = File::open(path)?;
+    let mut h = xxhash_rust::xxh3::Xxh3::new();
+    let mut buf = vec![0u8; 4 << 20];
+    let mut size = 0u64;
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+        size += n as u64;
+    }
+    Ok((size, format!("{:032x}", h.digest128())))
+}
+
+fn fsync_dir(dir: &Path) -> io::Result<()> {
+    File::open(dir)?.sync_all()
+}
+
+/// Writes `bytes` beside `path` and renames it into place.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| io::Error::other("no parent folder"))?;
+    let tmp = dir.join(format!(
+        ".{}.{}.tmp",
+        path.file_name().unwrap_or_default().to_string_lossy(),
+        std::process::id()
+    ));
+    let mut f = File::create(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    drop(f);
+    fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = fs::remove_file(&tmp);
+    })
+}
+
+/// Where a part file for `target` goes: hidden, beside it, so the link is on one filesystem.
+pub fn part_path(target: &Path) -> PathBuf {
+    let name = target.file_name().unwrap_or_default().to_string_lossy();
+    target.with_file_name(format!(".{name}.xdis2-part"))
+}
+
+/// Copies `from` to `to` (which must not exist), fsyncs it, and checks its size and hash.
+pub fn copy_checked(from: &Path, to: &Path, size: u64, xxh3: &str) -> io::Result<()> {
+    let mut src = File::open(from)?;
+    let mut dst = OpenOptions::new().write(true).create_new(true).open(to)?;
+    io::copy(&mut src, &mut dst)?;
+    dst.sync_all()?;
+    drop(dst);
+    let (got, hash) = hash_file(to)?;
+    if (got, hash.as_str()) != (size, xxh3) {
+        let _ = fs::remove_file(to);
+        return Err(io::Error::other(format!(
+            "the copy of {} differs from it",
+            from.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Links `part` to `target` without replacing anything there, then makes both durable.
+pub fn link_no_replace(part: &Path, target: &Path) -> io::Result<()> {
+    fs::hard_link(part, target)?;
+    if let Some(dir) = target.parent() {
+        fsync_dir(dir)?;
+    }
+    Ok(())
+}
+
+/// Removes `path` if it is there, and makes the removal durable.
+pub fn remove_durably(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => path.parent().map_or(Ok(()), fsync_dir),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn samples_the_source_at_both_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source");
+        let mut file = File::create(&path).unwrap();
+        file.set_len(40 << 20).unwrap();
+        let original = source_sample(&path).unwrap();
+        file.seek(SeekFrom::Start(20 << 20)).unwrap();
+        file.write_all(b"middle").unwrap();
+        assert_eq!(source_sample(&path).unwrap(), original);
+        file.seek(SeekFrom::End(-8)).unwrap();
+        file.write_all(b"end").unwrap();
+        assert_ne!(source_sample(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn publishing_never_replaces() {
+        let d = tempfile::tempdir().unwrap();
+        let target = d.path().join("out.mkv");
+        let part = part_path(&target);
+        assert_eq!(part.file_name().unwrap(), ".out.mkv.xdis2-part");
+        fs::write(&part, b"new").unwrap();
+        link_no_replace(&part, &target).unwrap();
+        fs::write(d.path().join("other"), b"x").unwrap();
+        let err = link_no_replace(&d.path().join("other"), &target).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+    }
+
+    #[test]
+    fn copies_are_checked() {
+        let d = tempfile::tempdir().unwrap();
+        let a = d.path().join("a");
+        fs::write(&a, b"hello").unwrap();
+        let (size, hash) = hash_file(&a).unwrap();
+        copy_checked(&a, &d.path().join("b"), size, &hash).unwrap();
+        assert!(copy_checked(&a, &d.path().join("c"), size, "00").is_err());
+        assert!(!d.path().join("c").exists());
+        write_atomic(&d.path().join("j.json"), b"{}").unwrap();
+        assert_eq!(fs::read(d.path().join("j.json")).unwrap(), b"{}");
+    }
+}

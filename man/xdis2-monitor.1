@@ -1,0 +1,54 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XDIS2-MONITOR 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xdis2\-monitor \- Watch the queues, encodes and worker hosts in one terminal
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxdis2 monitor\fR [\fB\-\-config\fR] [\fB\-\-on\fR] [\fB\-\-db\fR] [\fB\-\-replay\fR] [\fB\-\-kiosk\fR] [\fB\-\-socket\fR] [\fB\-\-theme\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Watch the queues, encodes and worker hosts in one terminal
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-\-config\fR \fI<FILE>\fR
+The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]
+.TP
+\fB\-\-on\fR \fI<ON>\fR
+Read the event stream on a host from hosts.toml
+.TP
+\fB\-\-db\fR \fI<FILE>\fR
+The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]
+.TP
+\fB\-\-replay\fR \fI<FILE>\fR
+Present the latest recorded monitor state from an NDJSON file
+.TP
+\fB\-\-kiosk\fR
+Hide the control bar and keep the display up during reconnects
+.TP
+\fB\-\-socket\fR \fI<PATH>\fR
+Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]
+.TP
+\fB\-\-theme\fR \fI<THEME>\fR [default: legacy]
+Colors for progress bars and the fleet panes
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+legacy
+.IP \(bu 2
+gradient
+.RE
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH "SEE ALSO"
+.BR xdis2 (1)

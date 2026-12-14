@@ -7,6 +7,7 @@ members = [
     "crates/common/x-config",
     "crates/common/x-docs",
     "crates/common/x-hosts",
+    "crates/common/x-process",
     "crates/common/x-term",
     "crates/common/x-time",
     "crates/xcalibur",
@@ -20,6 +21,15 @@ members = [
     "xdis/crates/xdis-proto",
     "xdis/crates/xdis-transport",
     "xdis/crates/xdis-zip",
+    "xdis2/crates/xdis-agent",
+    "xdis2/crates/xdis-cli",
+    "xdis2/crates/xdis-core",
+    "xdis2/crates/xdis-fleet",
+    "xdis2/crates/xdis-monitor",
+    "xdis2/crates/xdis-pipeline",
+    "xdis2/crates/xdis-sched",
+    "xdis2/crates/xdis-store",
+    "xdis2/crates/xdis-wire",
     "xs/proto/xsv5-noop",
     "xs/rs",
     "xs/rs/xs-blast",
@@ -64,6 +74,7 @@ default-members = [
     "crates/common/x-config",
     "crates/common/x-docs",
     "crates/common/x-hosts",
+    "crates/common/x-process",
     "crates/common/x-term",
     "crates/common/x-time",
     "crates/xcalibur",
@@ -77,6 +88,15 @@ default-members = [
     "xdis/crates/xdis-proto",
     "xdis/crates/xdis-transport",
     "xdis/crates/xdis-zip",
+    "xdis2/crates/xdis-agent",
+    "xdis2/crates/xdis-cli",
+    "xdis2/crates/xdis-core",
+    "xdis2/crates/xdis-fleet",
+    "xdis2/crates/xdis-monitor",
+    "xdis2/crates/xdis-pipeline",
+    "xdis2/crates/xdis-sched",
+    "xdis2/crates/xdis-store",
+    "xdis2/crates/xdis-wire",
     "xs/rs/xs-blast",
     "xs/rs/xs-engine",
     "xs/rs/xs-rs",
@@ -254,6 +274,7 @@ xct = { version = "0.1.0", path = "xc/crates/xct", default-features = false }
 blackbird = { version = "0.1.0", path = "crates/gui/blackbird" }
 x-config = { version = "0.1.0", path = "crates/common/x-config" }
 x-hosts = { version = "0.1.0", path = "crates/common/x-hosts" }
+x-process = { version = "0.1.0", path = "crates/common/x-process" }
 x-term = { version = "0.1.0", path = "crates/common/x-term" }
 x-docs = { version = "0.1.0", path = "crates/common/x-docs" }
 x-time = { version = "0.1.0", path = "crates/common/x-time" }

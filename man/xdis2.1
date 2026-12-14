@@ -1,0 +1,78 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XDIS2 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xdis2 \- Queues of distributed video encodes (the rebuild of xdis)
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxdis2\fR [\fB\-\-config\fR] [\fB\-\-db\fR] [\fB\-\-socket\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIsubcommands\fR>
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Queues of distributed video encodes (the rebuild of xdis)
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-\-config\fR \fI<FILE>\fR
+The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]
+.TP
+\fB\-\-db\fR \fI<FILE>\fR
+The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]
+.TP
+\fB\-\-socket\fR \fI<PATH>\fR
+Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SUBCOMMANDS
+.TP
+xdis2\-plan(1)
+List what a title would make, one line per file, without adding or running anything
+.TP
+xdis2\-add(1)
+Plan and submit every file of a title to xq
+.TP
+xdis2\-migrate(1)
+Turn a legacy runner\*(Aqs job.json into a recipe of the episodes it has not published
+.TP
+xdis2\-queue(1)
+Show queues or change their policies
+.TP
+xdis2\-events(1)
+Follow coordinator snapshots and ordered events
+.TP
+xdis2\-monitor(1)
+Watch the queues, encodes and worker hosts in one terminal
+.TP
+xdis2\-job(1)
+Jobs: one source file to one published file
+.TP
+xdis2\-runtime(1)
+The runtime bundle: the tools an encode needs, the same on every host
+.TP
+xdis2\-agent(1)
+Start a fleet agent session over standard input and output
+.TP
+xdis2\-daemon(1)
+Run the per\-user fleet coordinator in the foreground
+.TP
+xdis2\-fleet(1)
+Inspect or adjust the live fleet
+.TP
+xdis2\-doctor(1)
+Check hosts, transfers and a two\-second test encode
+.TP
+xdis2\-service(1)
+Install systemd user units for socket activation
+.TP
+xdis2\-help(1)
+Print this message or the help of the given subcommand(s)
