@@ -31,6 +31,16 @@ xs_rs_path = "~/.local/bin/xs-rs"
 [[host]]
 name = "apollo"
 ssh = "apollo"
+address = "192.168.2.22"        # optional IP or DNS address for the paired xsh daemon
+port = 47820                    # optional external UDP and TCP port for xsh
 groups = ["lan"]
 slots = 24
 ssh_options = { Port = 2222 }     # any ssh_config setting but ControlMaster and ControlPath
+
+# Copies with xs-rs to or from `apollo:` use `--direct`: ssh for the login, and sealed TCP connections
+# of their own for file data. On a fast link it is the quickest way. ssh is then used even when an xsh
+# daemon answers, so `transport = "xsh"` cannot be set as well. The other machine must be reachable on
+# the ports it picks; if not, the data goes through ssh. `--no-direct` turns it off for one copy, and
+# `-e`, `--rsync-path`, `user@apollo:` and copies between two remote hosts do not use it.
+[host.xs]
+direct = true

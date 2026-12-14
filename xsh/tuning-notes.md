@@ -264,4 +264,3 @@ main thread.
 - (xsh) What does `xs-rs` cost an encode, per GiB, beside ssh's and xsh's numbers above?
 - (xs) Why does `xs-rs` over xsh copy one large file at 346 MiB/s when `--direct` reaches about 800? Candidates: lanes
   that start one at a time, TLS against sealed records, and the copies that `--direct` no longer makes.
-- (xs) `--direct` has to be asked for each time. Should a host be able to have it on by default?

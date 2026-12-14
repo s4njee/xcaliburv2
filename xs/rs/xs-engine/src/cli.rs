@@ -39,6 +39,8 @@ pub struct Cli {
     pub install: Option<OsString>,
     pub upgrade: bool,
     pub insecure_mirror: bool,
+    /// `--direct` / `--no-direct`; unset leaves it to `direct` in the host's `[host.xs]` table.
+    pub direct: Option<bool>,
     /// `--fallback` / `--no-fallback`; unset leaves it to `$XSYNC_FALLBACK`.
     pub fallback: Option<bool>,
     /// `--require-pq` / `--no-require-pq`: the connection must use a post-quantum key exchange,
@@ -194,7 +196,10 @@ impl Cli {
             "journal" => self.options.journal = on,
             "dest-index" => self.options.dest_index = on,
             "watch" => self.watch = on,
-            "direct" => self.options.direct = on,
+            "direct" => {
+                self.direct = Some(on);
+                self.options.direct = on;
+            }
             "executability" => self.options.executability = on,
             "atimes" | "U" => {
                 if !on {
@@ -565,6 +570,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                     None => iter.next().ok_or_else(|| "--direct-port needs a value".to_string())?,
                 };
                 cli.options.direct_port = text(&value).parse().map_err(|_| "--direct-port needs a port number".to_string())?;
+                cli.direct = Some(true);
                 cli.options.direct = true;
                 continue;
             }

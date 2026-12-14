@@ -236,7 +236,9 @@ xs-rs -av xsh:server/backups/src/ restored/
 each one helps. `--lanes N` fixes the number.
 
 A plain `server:path` also uses xsh when the paired daemon answers within 300 ms, and ssh otherwise. Set
-`transport = "xsh"` or `"ssh"` for a host in `hosts.toml` to decide it yourself.
+`transport = "xsh"` or `"ssh"` for a host in `hosts.toml` to decide it yourself. `--direct`, or `direct = true`
+under `[host.xs]` there, chooses ssh with data connections of its own. On a fast link that is the quickest way
+([example](../docs/hosts.example.toml)).
 
 ### Forward ports
 

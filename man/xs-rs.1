@@ -8,7 +8,7 @@ xs\-rs \- copy files like rsync, faster, over ssh
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxs\-rs\fR [\fB\-a\fR|\fB\-\-archive\fR] [\fB\-n\fR|\fB\-\-dry\-run\fR] [\fB\-\-safe\-links\fR] [\fB\-\-inplace\fR] [\fB\-j\fR|\fB\-\-jobs\fR] [\fB\-z\fR|\fB\-\-compress\fR] [\fB\-\-no\-auto\-compress\fR] [\fB\-e\fR|\fB\-\-rsh\fR] [\fB\-\-rsync\-path\fR] [\fB\-\-progress\fR] [\fB\-\-install\fR] [\fB\-\-upgrade\fR] [\fB\-\-force\fR] [\fB\-\-insecure\-mirror\fR] [\fB\-\-receiver\-sandbox\fR] [\fB\-\-no\-fallback\fR] [\fB\-\-require\-pq\fR] [\fB\-\-lanes\fR] [\fB\-\-write\-devices\fR] [\fB\-\-force\-device\fR] [\fB\-\-no\-verify\fR] [\fB\-\-server\fR] [\fB\-\-download\fR] [\fB\-s\fR|\fB\-\-split\fR] [\fB\-x\fR|\fB\-\-max\-connection\-per\-server\fR] [\fB\-\-max\-concurrent\-downloads\fR] [\fB\-k\fR|\fB\-\-min\-split\-size\fR] [\fB\-c\fR|\fB\-\-continue\fR] [\fB\-\-allow\-overwrite\fR] [\fB\-d\fR|\fB\-\-dir\fR] [\fB\-o\fR|\fB\-\-out\fR] [\fB\-i\fR|\fB\-\-input\-file\fR] [\fB\-\-checksum\fR] [\fB\-\-max\-tries\fR] [\fB\-\-retry\-wait\fR] [\fB\-\-timeout\fR] [\fB\-\-connect\-timeout\fR] [\fB\-\-header\fR] [\fB\-\-user\-agent\fR] [\fB\-\-referer\fR] [\fISRC... DEST\fR] 
+\fBxs\-rs\fR [\fB\-a\fR|\fB\-\-archive\fR] [\fB\-n\fR|\fB\-\-dry\-run\fR] [\fB\-\-safe\-links\fR] [\fB\-\-inplace\fR] [\fB\-j\fR|\fB\-\-jobs\fR] [\fB\-z\fR|\fB\-\-compress\fR] [\fB\-\-no\-auto\-compress\fR] [\fB\-\-direct\fR] [\fB\-e\fR|\fB\-\-rsh\fR] [\fB\-\-rsync\-path\fR] [\fB\-\-progress\fR] [\fB\-\-install\fR] [\fB\-\-upgrade\fR] [\fB\-\-force\fR] [\fB\-\-insecure\-mirror\fR] [\fB\-\-receiver\-sandbox\fR] [\fB\-\-no\-fallback\fR] [\fB\-\-require\-pq\fR] [\fB\-\-lanes\fR] [\fB\-\-write\-devices\fR] [\fB\-\-force\-device\fR] [\fB\-\-no\-verify\fR] [\fB\-\-server\fR] [\fB\-\-download\fR] [\fB\-s\fR|\fB\-\-split\fR] [\fB\-x\fR|\fB\-\-max\-connection\-per\-server\fR] [\fB\-\-max\-concurrent\-downloads\fR] [\fB\-k\fR|\fB\-\-min\-split\-size\fR] [\fB\-c\fR|\fB\-\-continue\fR] [\fB\-\-allow\-overwrite\fR] [\fB\-d\fR|\fB\-\-dir\fR] [\fB\-o\fR|\fB\-\-out\fR] [\fB\-i\fR|\fB\-\-input\-file\fR] [\fB\-\-checksum\fR] [\fB\-\-max\-tries\fR] [\fB\-\-retry\-wait\fR] [\fB\-\-timeout\fR] [\fB\-\-connect\-timeout\fR] [\fB\-\-header\fR] [\fB\-\-user\-agent\fR] [\fB\-\-referer\fR] [\fISRC... DEST\fR] 
 .SH DESCRIPTION
 .B xs-rs
 copies files and trees like
@@ -51,6 +51,9 @@ zstd frames
 .TP
 \fB\-\-no\-auto\-compress\fR
 pushing without \-z, never compress (by default a pushing client compresses while the link is slower than compression)
+.TP
+\fB\-\-direct\fR
+over ssh, send file data on sealed TCP connections of its own; hosts.toml can ask for it (direct = true under [host.xs]), and \-\-no\-direct turns it off
 .TP
 \fB\-e\fR, \fB\-\-rsh\fR \fI<COMMAND>\fR
 remote shell (or $XSYNC_RSH, $RSYNC_RSH)

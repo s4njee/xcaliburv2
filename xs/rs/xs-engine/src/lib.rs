@@ -1849,7 +1849,25 @@ fn configure_peer(peer: &mut Peer, cli: &cli::Cli, role: u8, files_content: &[u8
     Ok(Ok(()))
 }
 
-fn host_transport(cli: &cli::Cli, specs: &[cli::RemoteSpec], remote: &[usize]) -> io::Result<HostTransport> {
+/// `direct` in a host's `[host.xs]` table (hosts.toml): whether its copies use `--direct` unasked.
+fn host_direct(host: &x_hosts::Host) -> io::Result<bool> {
+    let invalid = |text: String| io::Error::other(format!("hosts.toml: host {:?}: {text}", host.name));
+    let mut direct = false;
+    for (key, value) in host.tool("xs").into_iter().flatten() {
+        match (key.as_str(), value.as_bool()) {
+            ("direct", Some(on)) => direct = on,
+            ("direct", None) => return Err(invalid("xs.direct must be true or false".into())),
+            _ => return Err(invalid(format!("xs.{key}: unknown key (only direct is read)"))),
+        }
+    }
+    if direct && host.transport == HostTransport::Xsh {
+        return Err(invalid("xs.direct needs ssh, and transport is \"xsh\": leave one of them out".into()));
+    }
+    Ok(direct)
+}
+
+/// How to reach the host, and `--direct` where hosts.toml asks for it.
+fn host_transport(cli: &mut cli::Cli, specs: &[cli::RemoteSpec], remote: &[usize]) -> io::Result<HostTransport> {
     // A specified shell or remote program keeps its existing behavior. An SSH user,
     // IP literal with colons, or rsync daemon address is not an xsh peer alias.
     if cli.rsh.is_some() || cli.rsync_path.is_some()
@@ -1870,7 +1888,15 @@ fn host_transport(cli: &cli::Cli, specs: &[cli::RemoteSpec], remote: &[usize]) -
     }
     let hosts = x_hosts::Hosts::load().map_err(io::Error::other)?;
     let name = std::str::from_utf8(host).expect("host alias is ASCII");
-    Ok(hosts.as_ref().and_then(|hosts| hosts.get(name)).map_or(HostTransport::Auto, |host| host.transport))
+    let host = hosts.as_ref().and_then(|hosts| hosts.get(name));
+    let transport = host.map_or(HostTransport::Auto, |host| host.transport);
+    let by_default = host.map_or(Ok(false), host_direct)?;
+    if transport == HostTransport::Xsh || cli.xsh_lanes.is_some() || cli.options.list_only {
+        return Ok(transport);
+    }
+    cli.options.direct = cli.direct.unwrap_or(by_default);
+    // An xsh daemon that answers would otherwise be used, where --direct means nothing.
+    Ok(if cli.options.direct { HostTransport::Ssh } else { transport })
 }
 
 fn peer_timeout() -> i32 {
@@ -2329,6 +2355,9 @@ usage: xs-rs [options] SRC... DEST
   -z, --compress            zstd frames
       --no-auto-compress    pushing without -z, never compress (by default a pushing
                             client compresses while the link is slower than compression)
+      --direct              over ssh, send file data on sealed TCP connections of its
+                            own; hosts.toml can ask for it (direct = true under
+                            [host.xs]), and --no-direct turns it off
   -e COMMAND                remote shell (or $XSYNC_RSH, $RSYNC_RSH)
       --rsync-path=P        remote program (default: xs-rs, ~/.local/bin/xs-rs,
                             $XSYNC_REMOTE_PATH, then the C++ xs)
@@ -2386,6 +2415,11 @@ const OPTIONS: &[x_docs::Opt] = &[
         None,
         "no-auto-compress",
         "pushing without -z, never compress (by default a pushing client compresses while the link is slower than compression)",
+    ),
+    x_docs::Opt::flag(
+        None,
+        "direct",
+        "over ssh, send file data on sealed TCP connections of its own; hosts.toml can ask for it (direct = true under [host.xs]), and --no-direct turns it off",
     ),
     x_docs::Opt::value(Some('e'), "rsh", "COMMAND", "remote shell (or $XSYNC_RSH, $RSYNC_RSH)"),
     x_docs::Opt::value(None, "rsync-path", "P", "remote program (default: xs-rs, ~/.local/bin/xs-rs, $XSYNC_REMOTE_PATH, then the C++ xs)"),

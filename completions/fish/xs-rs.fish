@@ -26,6 +26,7 @@ complete -c xs-rs -l safe-links -d 'skip symlinks whose targets leave the transf
 complete -c xs-rs -l inplace -d 'update existing regular files in place, preserving hardlinks'
 complete -c xs-rs -s z -l compress -d 'zstd frames'
 complete -c xs-rs -l no-auto-compress -d 'pushing without -z, never compress (by default a pushing client compresses while the link is slower than compression)'
+complete -c xs-rs -l direct -d 'over ssh, send file data on sealed TCP connections of its own; hosts.toml can ask for it (direct = true under [host.xs]), and --no-direct turns it off'
 complete -c xs-rs -l upgrade -d 'install the latest signed release over this executable'
 complete -c xs-rs -l force -d 'with --install or --upgrade, permit a downgrade'
 complete -c xs-rs -l insecure-mirror -d 'with --install or --upgrade, allow a signed HTTP or file mirror'

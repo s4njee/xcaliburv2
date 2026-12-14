@@ -54,6 +54,7 @@ _xs-rs() {
 '-z[zstd frames]' \
 '--compress[zstd frames]' \
 '--no-auto-compress[pushing without -z, never compress (by default a pushing client compresses while the link is slower than compression)]' \
+'--direct[over ssh, send file data on sealed TCP connections of its own; hosts.toml can ask for it (direct = true under \[host.xs\]), and --no-direct turns it off]' \
 '--upgrade[install the latest signed release over this executable]' \
 '--force[with --install or --upgrade, permit a downgrade]' \
 '--insecure-mirror[with --install or --upgrade, allow a signed HTTP or file mirror]' \

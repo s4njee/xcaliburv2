@@ -216,7 +216,7 @@ mod tests {
         assert_eq!(strip(&["--no-fallback", "--fallback", "--no-atomic", "--clone", "--no-auto-compress", "x"]), ["x"]);
         assert_eq!(strip(&["--exclude", "--jobs", "--rsh=ssh", "x"]), ["--exclude", "--jobs", "--rsh=ssh", "x"]);
         assert_eq!(strip(&["--progress=json", "-P"]), ["--progress", "-P"]);
-        assert_eq!(strip(&["--direct", "--direct-port", "7400", "--direct-port=7401", "x"]), ["x"]);
+        assert_eq!(strip(&["--direct", "--direct-port", "7400", "--direct-port=7401", "--no-direct", "x"]), ["x"]);
         assert_eq!(strip(&["--lanes", "3", "--lanes=4", "x"]), ["x"]);
         assert_eq!(strip(&["-a", "--", "-j", "--jobs"]), ["-a", "--", "-j", "--jobs"]);
         assert_eq!(strip(&["-f", "- *.o", "-j2"]), ["-f", "- *.o"]);
