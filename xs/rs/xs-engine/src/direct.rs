@@ -27,6 +27,7 @@
 
 use std::io::{self, BufWriter, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -43,12 +44,22 @@ pub use xs_wire::algorithms::DirectSuite as Suite;
 pub const RECORD: usize = 256 << 10;
 /// At most this many streams, whatever is asked.
 pub const MAX_STREAMS: u32 = 16;
+/// How many when `-j` was not given. On a 10 Gb/s link two or three carry as much as eight, and
+/// each one costs both ends another thread, its wakeups and its smaller batches.
+const DEFAULT_STREAMS: u32 = 3;
+
+/// The streams to ask for with `-j` at `jobs` (0: not given).
+pub fn streams(jobs: i64) -> u32 {
+    if jobs > 0 { (crate::parallel::sender_jobs(jobs) as u32).min(MAX_STREAMS) } else { DEFAULT_STREAMS }
+}
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the server waits for all the connections.
 const ACCEPT_DEADLINE: Duration = Duration::from_secs(10);
 /// A data stream's reader wakes this often to see if the transfer stopped.
 pub const POLL: Duration = Duration::from_millis(100);
+/// What precedes a record's body: its length, and the kind, which is sealed with it.
+const RECORD_HEAD: usize = 5;
 const HELLO: &[u8] = b"xs-direct 1 hello";
 const ACK: &[u8] = b"xs-direct 1 ack";
 /// Including the handshake and end records. Each epoch carries at most 4 GiB of user data.
@@ -135,58 +146,87 @@ impl TrafficKeys {
     }
 }
 
+/// A whole record on the wire: its length, then `kind` and `body` sealed.
 fn sealed(keys: &mut TrafficKeys, counter: u64, kind: u8, body: &[u8]) -> io::Result<Vec<u8>> {
-    let len = 1 + body.len() + TAG_LEN;
-    let mut record = Vec::with_capacity(4 + len);
-    record.extend_from_slice(&(len as u32).to_le_bytes());
-    record.push(kind);
+    let mut record = Vec::with_capacity(RECORD_HEAD + body.len() + TAG_LEN);
+    record.resize(RECORD_HEAD, 0);
     record.extend_from_slice(body);
-    record.resize(4 + len, 0);
-    let nonce = nonce(keys.way, keys.index, counter);
-    keys.at(counter)?.seal(&nonce, &mut record[4..])?;
+    seal_in_place(keys, counter, kind, &mut record)?;
     Ok(record)
+}
+
+/// Seal `record`, whose body starts at `RECORD_HEAD`, where it stands: fill in its length and
+/// kind, and append the tag.
+fn seal_in_place(keys: &mut TrafficKeys, counter: u64, kind: u8, record: &mut Vec<u8>) -> io::Result<()> {
+    record.resize(record.len() + TAG_LEN, 0);
+    let len = (record.len() - 4) as u32;
+    record[..4].copy_from_slice(&len.to_le_bytes());
+    record[4] = kind;
+    let nonce = nonce(keys.way, keys.index, counter);
+    keys.at(counter)?.seal(&nonce, &mut record[4..])
 }
 
 fn forged() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "a direct data stream sent a record that does not open with the transfer's key")
 }
 
-/// One record from `stream`, opened: its kind and body. `partial` keeps what has arrived
-/// across a read timeout, so a caller polling for a stop may call again.
-fn read_record(
-    stream: &mut TcpStream,
-    partial: &mut Vec<u8>,
-    keys: &mut TrafficKeys,
-    counter: u64,
-) -> io::Result<Option<(u8, Vec<u8>)>> {
-    let mut fill = |partial: &mut Vec<u8>, want: usize| -> io::Result<bool> {
-        let mut buffer = [0u8; 64 << 10];
-        while partial.len() < want {
-            let room = (want - partial.len()).min(buffer.len());
-            let read = stream.read(&mut buffer[..room])?;
+/// Bytes taken from a stream: the record being read or handed out, and perhaps the start of
+/// the next. One buffer serves the whole stream; records are opened where they arrived.
+#[derive(Default)]
+struct Incoming {
+    bytes: Vec<u8>,
+    have: usize,
+    /// The finished record's length, dropped when the next is read.
+    done: usize,
+}
+
+impl Incoming {
+    /// Read until `want` bytes are held, taking up to `ahead` more if they are there. What has
+    /// arrived is kept when a read times out, so the caller can try again.
+    fn fill(&mut self, stream: &mut TcpStream, want: usize, ahead: usize) -> io::Result<bool> {
+        if self.bytes.len() < want + ahead {
+            self.bytes.resize(want + ahead, 0);
+        }
+        while self.have < want {
+            let read = stream.read(&mut self.bytes[self.have..want + ahead])?;
             if read == 0 {
                 return Ok(false);
             }
-            partial.extend_from_slice(&buffer[..read]);
+            self.have += read;
         }
         Ok(true)
-    };
-    if !fill(partial, 4)? {
-        return if partial.is_empty() { Ok(None) } else { Err(cut()) };
     }
-    let len = u32::from_le_bytes(partial[..4].try_into().unwrap()) as usize;
+}
+
+/// Read one record and open it in place: its kind, and where in `incoming` its body is.
+/// `None` is the stream's end between records. `ahead` is how much of what follows may be
+/// taken too: nothing during the handshake, whose buffer is not the stream's.
+fn read_record(
+    stream: &mut TcpStream,
+    incoming: &mut Incoming,
+    keys: &mut TrafficKeys,
+    counter: u64,
+    ahead: usize,
+) -> io::Result<Option<(u8, Range<usize>)>> {
+    if incoming.done > 0 {
+        incoming.bytes.copy_within(incoming.done..incoming.have, 0);
+        incoming.have -= incoming.done;
+        incoming.done = 0;
+    }
+    if !incoming.fill(stream, 4, 0)? {
+        return if incoming.have == 0 { Ok(None) } else { Err(cut()) };
+    }
+    let len = u32::from_le_bytes(incoming.bytes[..4].try_into().unwrap()) as usize;
     if !(1 + TAG_LEN..=1 + RECORD + TAG_LEN).contains(&len) {
         return Err(forged());
     }
-    if !fill(partial, 4 + len)? {
+    if !incoming.fill(stream, 4 + len, ahead)? {
         return Err(cut());
     }
-    let mut inner = partial.split_off(4);
-    partial.clear();
     let nonce = nonce(keys.way, keys.index, counter);
-    let plain_len = keys.at(counter)?.open(&nonce, &mut inner).ok_or_else(forged)?;
-    let kind = inner[0];
-    Ok(Some((kind, inner[1..plain_len].to_vec())))
+    let plain_len = keys.at(counter)?.open(&nonce, &mut incoming.bytes[4..4 + len]).ok_or_else(forged)?;
+    incoming.done = 4 + len;
+    Ok(Some((incoming.bytes[4], RECORD_HEAD..4 + plain_len)))
 }
 
 fn cut() -> io::Error {
@@ -199,44 +239,67 @@ pub struct SealedWriter {
     keys: TrafficKeys,
     counter: u64,
     failed: bool,
+    /// The record being filled, sealed and sent from here: room for its head, then its body.
+    record: Vec<u8>,
 }
 
 impl SealedWriter {
-    fn seal_and_send(&mut self, kind: u8, body: &[u8]) -> io::Result<()> {
+    /// Seal what `record` holds and send it.
+    fn send_record(&mut self, kind: u8) -> io::Result<()> {
         if self.failed {
             return Err(io::Error::new(io::ErrorKind::BrokenPipe, "the direct data stream already failed"));
         }
         let result = (|| {
             let counter = self.counter;
             self.counter = next_counter(counter)?;
-            let record = sealed(&mut self.keys, counter, kind, body)?;
-            self.stream.write_all(&record)
+            self.record.resize(self.record.len().max(RECORD_HEAD), 0);
+            seal_in_place(&mut self.keys, counter, kind, &mut self.record)?;
+            self.stream.write_all(&self.record)
         })();
+        self.record.truncate(RECORD_HEAD);
         self.failed |= result.is_err();
         result
     }
+
+    fn send_pending(&mut self) -> io::Result<()> {
+        if self.record.len() > RECORD_HEAD {
+            self.send_record(KIND_DATA)?;
+        }
+        Ok(())
+    }
 }
 
+/// Bytes wait in the record until it is full or the caller flushes, so a frame's header
+/// shares a record with its payload.
 impl Write for SealedWriter {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        let take = buffer.len().min(RECORD);
-        if take == 0 {
+        if self.failed {
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "the direct data stream already failed"));
+        }
+        if buffer.is_empty() {
             return Ok(0);
         }
-        self.seal_and_send(KIND_DATA, &buffer[..take])?;
+        if self.record.is_empty() {
+            self.record.reserve_exact(RECORD_HEAD + RECORD + TAG_LEN);
+            self.record.resize(RECORD_HEAD, 0);
+        }
+        let take = buffer.len().min(RECORD_HEAD + RECORD - self.record.len());
+        self.record.extend_from_slice(&buffer[..take]);
+        if self.record.len() == RECORD_HEAD + RECORD {
+            self.send_record(KIND_DATA)?;
+        }
         Ok(take)
     }
 
     fn flush(&mut self) -> io::Result<()> {
+        self.send_pending()?;
         self.stream.flush()
     }
 }
 
 impl Drop for SealedWriter {
-    /// The stream's sealed end, after everything written: the writer is dropped once its
-    /// queue is done. A stream that failed gets none, and its reader reports the cut.
     fn drop(&mut self) {
-        if !self.failed && self.seal_and_send(KIND_END, &[]).is_ok() {
+        if !self.failed && self.send_pending().and_then(|()| self.send_record(KIND_END)).is_ok() {
             let _ = self.stream.shutdown(std::net::Shutdown::Write);
         }
     }
@@ -249,35 +312,34 @@ pub struct SealedReader {
     stream: TcpStream,
     keys: TrafficKeys,
     counter: u64,
-    partial: Vec<u8>,
-    plain: Vec<u8>,
-    at: usize,
+    incoming: Incoming,
+    /// What is left to hand out of the opened record in `incoming`.
+    plain: Range<usize>,
     ended: bool,
 }
 
 impl Read for SealedReader {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        while self.at == self.plain.len() {
+        while self.plain.is_empty() {
             if self.ended {
                 return Ok(0);
             }
             let next = next_counter(self.counter)?;
-            let Some((kind, body)) = read_record(&mut self.stream, &mut self.partial, &mut self.keys, self.counter)? else {
+            // With a record's body comes the next one's length, when it is there.
+            let record = read_record(&mut self.stream, &mut self.incoming, &mut self.keys, self.counter, 4)?;
+            let Some((kind, body)) = record else {
                 return Err(cut());
             };
             self.counter = next;
             match kind {
-                KIND_DATA => {
-                    self.plain = body;
-                    self.at = 0;
-                }
+                KIND_DATA => self.plain = body,
                 KIND_END if body.is_empty() => self.ended = true,
                 _ => return Err(forged()),
             }
         }
-        let take = buffer.len().min(self.plain.len() - self.at);
-        buffer[..take].copy_from_slice(&self.plain[self.at..self.at + take]);
-        self.at += take;
+        let take = buffer.len().min(self.plain.len());
+        buffer[..take].copy_from_slice(&self.incoming.bytes[self.plain.start..self.plain.start + take]);
+        self.plain.start += take;
         Ok(take)
     }
 }
@@ -488,10 +550,11 @@ fn server_handshake(mut stream: TcpStream, keys: &SessionKeys, accepted: &Mutex<
         return Err(forged());
     }
     let mut inbound = TrafficKeys::new(keys, Way::ToServer, index)?;
-    let Some((KIND_HELLO, body)) = read_record(&mut stream, &mut Vec::new(), &mut inbound, 0)? else {
+    let mut incoming = Incoming::default();
+    let Some((KIND_HELLO, body)) = read_record(&mut stream, &mut incoming, &mut inbound, 0, 0)? else {
         return Err(forged());
     };
-    if body != HELLO {
+    if &incoming.bytes[body] != HELLO {
         return Err(forged());
     }
     let mut outbound = TrafficKeys::new(keys, Way::ToClient, index)?;
@@ -550,16 +613,15 @@ fn add(
 ) -> io::Result<()> {
     if sending {
         stream.set_read_timeout(None)?;
-        streams.writers.push(SealedWriter { stream, keys: TrafficKeys::new(keys, out, index)?, counter: 1, failed: false });
+        streams.writers.push(SealedWriter { stream, keys: TrafficKeys::new(keys, out, index)?, counter: 1, failed: false, record: Vec::new() });
     } else {
         stream.set_read_timeout(Some(POLL))?;
         streams.readers.push(SealedReader {
             stream,
             keys: TrafficKeys::new(keys, inward, index)?,
             counter: 1,
-            partial: Vec::new(),
-            plain: Vec::new(),
-            at: 0,
+            incoming: Incoming::default(),
+            plain: 0..0,
             ended: false,
         });
     }
@@ -587,8 +649,9 @@ pub fn connect(offer: Offer, streams: u32, sending: bool, suite: Suite) -> io::R
                     hello.extend(sealed(&mut outbound, 0, KIND_HELLO, HELLO)?);
                     stream.write_all(&hello)?;
                     let mut inbound = TrafficKeys::new(keys, Way::ToClient, index)?;
-                    match read_record(&mut stream, &mut Vec::new(), &mut inbound, 0)? {
-                        Some((KIND_ACK, body)) if body == ACK => Ok(stream),
+                    let mut incoming = Incoming::default();
+                    match read_record(&mut stream, &mut incoming, &mut inbound, 0, 0)? {
+                        Some((KIND_ACK, body)) if &incoming.bytes[body.clone()] == ACK => Ok(stream),
                         Some(_) => Err(forged()),
                         None => Err(io::Error::other("the server closed the connection without an ack")),
                     }
@@ -665,6 +728,7 @@ mod tests {
         let (client, server) = pair(true, Suite::ChaCha);
         let mut writer = client.writers.into_iter().next().unwrap();
         writer.write_all(b"some data").unwrap();
+        writer.flush().unwrap();
         // Cut, as a failure (or anyone on the path) would: no sealed end.
         writer.failed = true;
         writer.stream.shutdown(std::net::Shutdown::Both).unwrap();
@@ -705,8 +769,10 @@ mod tests {
         writers[0].counter = RECORDS_PER_KEY - 1;
         readers[0].counter = RECORDS_PER_KEY - 1;
         writers[0].write_all(b"before").unwrap();
+        writers[0].flush().unwrap();
         writers[1].write_all(b"separate stream").unwrap();
         writers[0].write_all(b"after").unwrap();
+        writers[0].flush().unwrap();
         assert_eq!((writers[0].keys.epoch, writers[1].keys.epoch), (1, 0));
         drop(writers);
         let mut separate = Vec::new();

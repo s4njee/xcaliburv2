@@ -111,7 +111,9 @@ pub(super) fn stopped_writer(error: &io::Error) -> bool {
 /// soon as they were taken, twice this could be held, and reading large files faster than
 /// the link took a csearchv3 sender from about 110 MiB to 265.
 pub(super) const MAX_QUEUED: usize = 48 << 20;
-/// The writer hands room back to waiting senders after this much is written, not per frame.
+/// The writer hands room back to waiting senders after this much is written, not per frame. It
+/// wakes one of them: all would race for the lock that the writer itself needs next. On machines
+/// busy with encodes that took 9% longer to copy mixed files over ssh.
 const ROOM_STEP: usize = 1 << 20;
 impl Outbox {
     fn new(max_queued: usize) -> Self {
@@ -132,8 +134,13 @@ impl Outbox {
         // exceed its length by far.
         queue.bytes += charge;
         queue.frames.push_back((kind, payload, activity));
+        let room = bounded && queue.bytes < self.max_queued;
         drop(queue);
         self.ready.notify_one();
+        if room {
+            // The writer wakes one waiting thread at a time; that one passes it on while there is room.
+            self.room.notify_one();
+        }
         Ok(())
     }
 
@@ -166,6 +173,33 @@ mod queue_tests {
             assert!(matches!(early, Err(RecvTimeoutError::Timeout)));
             assert!(stopped_writer(&received.recv().unwrap().unwrap_err()));
         });
+    }
+
+    /// The writer wakes one waiting thread, which wakes the next: none may be left asleep, whatever
+    /// the frames' sizes, or the copy hangs.
+    #[test]
+    fn every_waiting_sender_gets_its_turn() {
+        const THREADS: usize = 12;
+        const FRAMES: usize = 400;
+        let (done, finished) = channel();
+        std::thread::spawn(move || {
+            let out = FrameOut::with_budget(io::sink(), None, Arc::new(IoControl::default()), 3 << 20);
+            let tx = out.tx();
+            std::thread::scope(|scope| {
+                for thread in 0..THREADS {
+                    let tx = tx.clone();
+                    scope.spawn(move || {
+                        for n in 0..FRAMES {
+                            // From a few bytes to more than the whole budget.
+                            let size = [16, 70 << 10, 900 << 10, 2 << 20, 4 << 20][(thread + n) % 5];
+                            tx.send_bounded(frame_type::DATA, Vec::with_capacity(size)).unwrap();
+                        }
+                    });
+                }
+            });
+            done.send(out.finish().is_ok()).unwrap();
+        });
+        assert!(finished.recv_timeout(Duration::from_secs(60)).expect("a sender was never woken"));
     }
 }
 
@@ -246,13 +280,13 @@ impl<W: Write + Send + 'static> FrameOut<W> {
                         crate::buffers::give(payload);
                         if written >= ROOM_STEP {
                             outbox.queue.lock().unwrap().bytes -= written;
-                            outbox.room.notify_all();
+                            outbox.room.notify_one();
                             written = 0;
                         }
                     }
                     if written > 0 {
                         outbox.queue.lock().unwrap().bytes -= written;
-                        outbox.room.notify_all();
+                        outbox.room.notify_one();
                     }
                     if outbox.queue.lock().unwrap().frames.is_empty() {
                         output.flush()?;

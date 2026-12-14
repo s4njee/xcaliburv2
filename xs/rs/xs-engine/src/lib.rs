@@ -1027,7 +1027,7 @@ fn request_direct<R: Read, W: Write>(
     keepalive: bool,
     sending: bool,
 ) -> io::Result<Result<direct::Streams, xs_wire::Message>> {
-    let streams = (parallel::sender_jobs(cli.options.jobs) as u32).min(direct::MAX_STREAMS);
+    let streams = direct::streams(cli.options.jobs);
     xs_wire::write_frame(output, frame_type::DIRECT_REQUEST, &direct::encode_request(streams, cli.options.direct_port))?;
     output.flush()?;
     let Some((kind, payload)) = direct::read_handshake(input, keepalive, features)? else {

@@ -28,7 +28,7 @@ use crate::scan::{self, SourceEntry};
 use crate::xattr;
 
 use super::msg_code;
-use super::outbox::{stopped_writer, FrameOut, FrameTx, MAX_QUEUED};
+use super::outbox::{stopped_writer, FrameOut, FrameTx};
 use super::receiver::dir::{attrs_bytes, DirectoryBudget, DirectoryCharge};
 
 /// Where one data stream's DATA frames go: a pipe a transport handed over (`DATA_STREAMS`),
@@ -67,6 +67,17 @@ const AUTO_LISTING_MIN: usize = 16 << 10;
 /// A worker carries a partial DATA block across NEEDs up to this size, then sends it:
 /// four workers can pack many one-file directories without a tiny frame each.
 const DATA_BATCH: usize = 256 << 10;
+/// Room a block has past its target, for record heads and attributes.
+const BLOCK_SLACK: usize = 64 << 10;
+/// More than a CHUNK's head takes: seven integers of at most ten bytes, and its kind.
+const CHUNK_HEAD_MAX: usize = 128;
+/// A chunk that shares its block with other records covers a multiple of this much.
+const CHUNK_STEP: usize = 128 << 10;
+/// What the data streams' queues hold together. Each has a writer of its own, and a queue
+/// only has to cover the time its reader takes to come back with more.
+const DATA_QUEUES: usize = 24 << 20;
+/// But each at least this much: two full blocks.
+const DATA_QUEUE_MIN: usize = 2 * (protocol::BLOCK_TARGET + BLOCK_SLACK);
 /// Leave work available for a new lane during the trial. On a slower link a
 /// full 48 MiB queue can keep the first lane busy for the rest of the file.
 const ADAPTIVE_QUEUE_BYTES: usize = 8 << 20;
@@ -625,7 +636,7 @@ fn flush_data(s: &Sending, block: &mut Vec<u8>, compress: bool) -> io::Result<()
     // A full block goes as it is and the worker takes a fresh one; a small one (an idle
     // worker's flush) goes as a copy, and the worker keeps its buffer.
     let payload = if block.len() >= protocol::BLOCK_TARGET / 4 {
-        std::mem::replace(block, crate::buffers::take(protocol::BLOCK_TARGET + (64 << 10)))
+        std::mem::replace(block, crate::buffers::take(protocol::BLOCK_TARGET + BLOCK_SLACK))
     } else {
         let copy = block.clone();
         block.clear();
@@ -655,14 +666,66 @@ fn fail_record(id: u32, idx: u32) -> Encoder {
 /// One CHUNK record: the file's identity, its resume prefix (`Some` even when empty), and a
 /// slice of its bytes.
 fn chunk_record(e: &mut Encoder, id: u32, idx: u32, prefix: Option<i64>, offset: u64, planned: u64, bytes: &[u8]) {
+    chunk_head(e, id, idx, prefix, offset, planned);
+    e.str(bytes);
+    crate::progress::sent(bytes.len() as u64);
+}
+
+/// A CHUNK record up to its bytes, which follow as a string.
+fn chunk_head(e: &mut Encoder, id: u32, idx: u32, prefix: Option<i64>, offset: u64, planned: u64) {
     e.var(id as u64).var(idx as u64).byte(rec::CHUNK);
     e.var(0);
     if let Some(prefix) = prefix {
         e.var(prefix.max(0) as u64);
     }
     e.var(offset).var(planned);
-    e.str(bytes);
-    crate::progress::sent(bytes.len() as u64);
+}
+
+/// Append up to `want` bytes of `file` to `bytes`, without clearing the room first. Fewer are
+/// appended only at the file's end, or before an error.
+fn read_append(file: &mut std::fs::File, bytes: &mut Vec<u8>, want: usize) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    bytes.reserve(want);
+    let mut missing = want;
+    while missing > 0 {
+        let room = &mut bytes.spare_capacity_mut()[..missing];
+        // SAFETY: the descriptor is open, and `room` is `missing` writable bytes.
+        let read = unsafe { libc::read(file.as_raw_fd(), room.as_mut_ptr().cast(), missing) };
+        match read {
+            0 => break,
+            1.. => {
+                // SAFETY: read filled that many bytes past the old length, within the capacity.
+                unsafe { bytes.set_len(bytes.len() + read as usize) };
+                missing -= read as usize;
+            }
+            _ => {
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::Interrupted {
+                    return Err(error);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Read a small file whose listing said `size` bytes. One read that asks for a byte more and
+/// gets exactly `size` has seen the end; a file that changed is read to wherever it ends now.
+fn read_whole(file: &mut std::fs::File, size: usize, contents: &mut Vec<u8>) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    contents.reserve(size + 1);
+    let room = contents.spare_capacity_mut();
+    // SAFETY: the descriptor is open, and `room` has at least `size + 1` writable bytes.
+    let read = unsafe { libc::read(file.as_raw_fd(), room.as_mut_ptr().cast(), size + 1) };
+    if read > 0 {
+        // SAFETY: read filled that many bytes past the old length, within the capacity.
+        unsafe { contents.set_len(contents.len() + read as usize) };
+    }
+    if read == size as isize {
+        return Ok(());
+    }
+    // An error is met again here, and reported.
+    file.read_to_end(contents).map(|_| ())
 }
 
 /// Ask the receiver for a file's delta signature and wait for it; only this worker waits.
@@ -755,50 +818,58 @@ fn send_large(
             return flush_data(s, block, compress);
         }
     };
-    let mut buffer = crate::buffers::take(protocol::BLOCK_TARGET);
-    buffer.resize(protocol::BLOCK_TARGET, 0);
     let mut offset = prefix.size.max(0) as u64;
     if offset > 0 && file.seek(SeekFrom::Start(offset)).is_err() {
         prefix = ResumePrefix::default();
         offset = 0;
     }
     let mut failed = false;
-    loop {
-        let want = (planned.saturating_sub(offset)).min(buffer.len() as u64) as usize;
-        if want == 0 {
-            break;
+    while offset < planned && !failed {
+        // Read into the block itself: a whole target's worth, or what is left of a block that
+        // already holds records, in steps that keep the file's offsets aligned.
+        let room = (protocol::BLOCK_TARGET + BLOCK_SLACK).saturating_sub(block.len() + CHUNK_HEAD_MAX);
+        let room = if room >= protocol::BLOCK_TARGET { protocol::BLOCK_TARGET } else { room & !(CHUNK_STEP - 1) };
+        let want = (planned - offset).min(room as u64) as usize;
+        if want == 0 || (want < CHUNK_STEP && (want as u64) < planned - offset) {
+            flush_data(s, block, compress)?;
+            continue;
         }
-        let mut got = 0;
-        while got < want {
-            match file.read(&mut buffer[got..want]) {
-                Ok(0) => break,
-                Ok(n) => got += n,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) => {
-                    crate::errors::read_failed(&entry.path, &error);
-                    failed = true;
-                    break;
-                }
-            }
+        if block.capacity() < protocol::BLOCK_TARGET + BLOCK_SLACK {
+            let held = std::mem::replace(block, crate::buffers::take(protocol::BLOCK_TARGET + BLOCK_SLACK));
+            block.extend_from_slice(&held);
         }
-        if got == 0 {
-            failed = true;
-            break;
-        }
+        let start = block.len();
         encode_into(block, |e| {
-            chunk_record(e, id, idx, resume.then_some(prefix.size), offset, planned, &buffer[..got]);
+            chunk_head(e, id, idx, resume.then_some(prefix.size), offset, planned);
+            e.var(want as u64);
             Ok(())
         })?;
+        let body = block.len();
+        if let Err(error) = read_append(&mut file, block, want) {
+            crate::errors::read_failed(&entry.path, &error);
+            failed = true;
+        }
+        let got = block.len() - body;
+        if got < want {
+            // The file shrank or could not be read: say again how much there is.
+            failed = true;
+            let bytes = block.split_off(body);
+            block.truncate(start);
+            if got == 0 {
+                break;
+            }
+            encode_into(block, |e| {
+                chunk_head(e, id, idx, resume.then_some(prefix.size), offset, planned);
+                e.str(&bytes);
+                Ok(())
+            })?;
+        }
+        crate::progress::sent(got as u64);
         offset += got as u64;
-        if block.len() >= protocol::BLOCK_TARGET || failed {
+        if block.len() >= protocol::BLOCK_TARGET {
             flush_data(s, block, compress)?;
         }
-        if failed {
-            break;
-        }
     }
-    crate::buffers::give(buffer);
-    flush_data(s, block, compress)?;
     let mut e = Encoder::new();
     e.var(id as u64).var(idx as u64).byte(rec::END);
     e.var(0);
@@ -808,8 +879,9 @@ fn send_large(
     let complete = !failed && offset == planned;
     e.var(offset).byte(if complete { 0 } else { 2 });
     put_record_attrs(s, &mut e, &entry.meta.attrs)?;
+    // Not flushed: the next file's records share the block, or the idle worker sends it.
     record(e, block);
-    flush_data(s, block, compress)
+    Ok(())
 }
 
 /// `Sender::read_one`'s delta branch: one LITERAL or COPY record per emitted op,
@@ -886,7 +958,7 @@ fn send_task(s: &Sending, task: &ReadTask, block: &mut Vec<u8>, contents: &mut V
         if entry.meta.size <= protocol::SMALL_MAX as i64 {
             // Read into the worker's reused buffer, then once into the block (`read_one`).
             contents.clear();
-            match crate::scan::open_source(&entry.path).and_then(|mut file| file.read_to_end(&mut *contents)) {
+            match crate::scan::open_source(&entry.path).and_then(|mut file| read_whole(&mut file, entry.meta.size as usize, contents)) {
                 Ok(_) => {
                     encode_into(block, |e| {
                         e.var(id as u64).var(idx as u64).byte(rec::WHOLE);
@@ -913,7 +985,6 @@ fn send_task(s: &Sending, task: &ReadTask, block: &mut Vec<u8>, contents: &mut V
                 }
             }
         } else {
-            flush_data(s, block, s.compress && !block_skip)?;
             let _row = crate::progress::sending(&scan::join_rel(&task.dir.rel, &entry.meta.name), entry.meta.size);
             send_large(
                 s,
@@ -1159,7 +1230,11 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
     output.route_diagnostics();
     // Data streams have independent writer activity and one shared rate limit.
     // Keep-alives belong to the control stream.
-    let queue_bytes = if data_out.limit.is_some() { ADAPTIVE_QUEUE_BYTES } else { MAX_QUEUED };
+    let queue_bytes = if data_out.limit.is_some() {
+        ADAPTIVE_QUEUE_BYTES
+    } else {
+        (DATA_QUEUES / data_out.writers.len().max(1)).max(DATA_QUEUE_MIN)
+    };
     let data_outs: Vec<FrameOut<DataOut>> = if features & (feature::DATA_STREAMS | feature::DIRECT_TCP) != 0 {
         data_out.writers.into_iter().map(|file| {
             FrameOut::with_budget(file, Some(link.clone()), Arc::new(control.data_lane()), queue_bytes)
@@ -1379,5 +1454,34 @@ fn read_replies<R: Read>(s: &Sending, input: &mut R, keepalive: bool, mut local_
                 return Ok(2);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod read_tests {
+    use super::*;
+
+    #[test]
+    fn a_small_file_is_read_to_its_end_whatever_the_listing_said() {
+        let mut file = tempfile::tempfile().unwrap();
+        let text: Vec<u8> = (0..50_000u32).map(|n| n as u8).collect();
+        file.write_all(&text).unwrap();
+        for listed in [0, 1, text.len() - 1, text.len(), text.len() + 1, text.len() * 2] {
+            file.rewind().unwrap();
+            let mut contents = Vec::new();
+            read_whole(&mut file, listed, &mut contents).unwrap();
+            assert!(contents == text, "listed as {listed} bytes");
+        }
+    }
+
+    #[test]
+    fn a_block_gets_what_the_file_still_has() {
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(b"abcdef").unwrap();
+        file.rewind().unwrap();
+        let mut block = b"head".to_vec();
+        read_append(&mut file, &mut block, 4).unwrap();
+        read_append(&mut file, &mut block, 4).unwrap();
+        assert_eq!(block, b"headabcdef");
     }
 }

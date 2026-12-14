@@ -150,6 +150,13 @@ pub(crate) struct ReceivedData {
     _credit: ReceiveCredit,
 }
 
+/// The last writer is done with the frame: the next one is read into its buffer.
+impl Drop for ReceivedData {
+    fn drop(&mut self) {
+        crate::buffers::give(std::mem::take(&mut self.records));
+    }
+}
+
 impl Deref for ReceivedData {
     type Target = [u8];
 

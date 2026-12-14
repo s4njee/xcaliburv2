@@ -68,6 +68,18 @@ fixed buffers sized for a LAN, and per-file costs on slow storage.
 - **Sender.** Peaks on csearchv3 copies did not fall. They are set by allocator retention (M5), not listings (research-performance.md §16).
 - **Open.** The window's size against round-trip time (L2).
 
+### M1b. What `--direct` holds and copies
+
+- **Status.** Done 2026-12-13, with the CPU side of it.
+- **What.** Records are sealed and opened in place, large files are read straight into the block that is sent, buffers
+  go back for reuse, the connections share one 24 MiB budget for waiting data, and there are three of them instead of
+  eight. The writer wakes one waiting worker at a time.
+- **Result.** freya to apollo over 10 GbE, both encoding: CPU at both ends down by a quarter on large and mixed files at
+  the same speed, and the sender's peak on mixed files from 364 to 54 MiB. Faster than one rsync and four at once on
+  small, mixed and large files, for less CPU.
+- **Figures and what did not help:** [../xsh/tuning-notes.md](../xsh/tuning-notes.md).
+- **Left.** Over plain ssh, large files only tie with rsync, for 15–20% more CPU. Writing to a disk was not measured.
+
 ### M2. Apply directory finals as subtrees finish (R3)
 
 - **What.** A directory's mode and times are applied once everything inside it is done, and its `FinalDir` is dropped then (research-performance.md §6).

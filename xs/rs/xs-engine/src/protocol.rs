@@ -73,7 +73,11 @@ pub fn decode_err(error: xs_wire::DecodeError) -> io::Error {
 /// Read the next frame, consuming legal keep-alives as `Conn::read_frame` does. A keep-alive
 /// before `F_IO_CONFIG` is negotiated, or one carrying a payload, is a protocol error.
 pub fn read_checked<R: io::Read>(input: &mut R, negotiated: bool, features: u64) -> io::Result<Option<xs_wire::Frame>> {
-    Ok(read_checked_with(input, negotiated, features, |_, len| xs_wire::frame::allocate_payload(len))?
+    let allocate = |kind, len| {
+        let kept = if kind == frame_type::DATA { crate::buffers::take_filled(len) } else { None };
+        kept.map_or_else(|| xs_wire::frame::allocate_payload(len), Ok)
+    };
+    Ok(read_checked_with(input, negotiated, features, allocate)?
         .map(|(kind, payload)| xs_wire::Frame::new(kind, payload)))
 }
 

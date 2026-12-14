@@ -18,7 +18,7 @@ use xs_wire::output::{OutputEvent, ProgressAck};
 use xs_wire::{Decoder, Frame};
 
 use crate::protocol::{feature, frame_type, msg_kind};
-use crate::{cli, direct, errors, output, parallel, progress, protocol, Peer, WireInput};
+use crate::{cli, direct, errors, output, progress, protocol, Peer, WireInput};
 
 /// Bits that only one end of a transfer acts on, so the two servers may differ in them:
 /// asked of the receiver (or the sender, for `--copy-devices`) as a push or pull asks.
@@ -210,7 +210,7 @@ pub(crate) fn run(cli: &mut cli::Cli, specs: &[cli::RemoteSpec], files_content: 
 fn connect_direct(cli: &cli::Cli, sender: &mut Peer, receiver: &mut Peer) -> io::Result<Result<(), i32>> {
     let offering = sender.features & feature::DIRECT_TCP != 0;
     let connecting = receiver.features & feature::DIRECT_RELAY != 0;
-    let streams = (parallel::sender_jobs(cli.options.jobs) as u32).min(direct::MAX_STREAMS);
+    let streams = direct::streams(cli.options.jobs);
     let offer = if offering {
         xs_wire::write_frame(
             &mut sender.output,
