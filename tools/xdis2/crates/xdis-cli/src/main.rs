@@ -10,6 +10,7 @@ mod fleet;
 mod legacy;
 mod migrate;
 mod monitor;
+mod piece;
 mod queue;
 mod run;
 mod runtime;

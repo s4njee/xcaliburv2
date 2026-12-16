@@ -112,6 +112,8 @@ enum JobCommand {
     Resume { job: i64 },
     /// Retry a finished xq job with its checked chunks.
     Retry { job: i64 },
+    #[command(hide = true)]
+    Piece(crate::piece::PieceArgs),
     /// Change a queued job's start order in xq.
     Move {
         job: i64,
@@ -296,6 +298,7 @@ pub fn main() -> Result<i32> {
         Command::Job(JobCommand::Retry { job }) => {
             crate::queue::control_job(&env, job, crate::queue::JobControl::Retry)
         }
+        Command::Job(JobCommand::Piece(args)) => crate::piece::run(&env, &args),
         Command::Job(JobCommand::Move { job, before, after }) => {
             crate::queue::control_job(&env, job, crate::queue::JobControl::Move { before, after })
         }

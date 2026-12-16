@@ -3,6 +3,9 @@
 
 Called through symlinks; the name says which tool. "Media" files are JSON:
 {"streams": [...ffprobe streams, video with "packets"...], "chapters": [...]}.
+vspipe prints Y4M frames of 2x2 pixels whose bytes say which frame of which file they are; a
+piece cut from a file (G27) keeps its "content" and says where it starts, in "first_frame".
+Keyframes are every "test_gop" frames of the video (48), and every packet has B-frames.
 
 Test knobs, from the environment:
   XDIS2_FAKE_LOG    append one line per encode, audio, OCR and mux run
@@ -10,7 +13,9 @@ Test knobs, from the environment:
   XDIS2_FAKE_DELAY  seconds to sleep per progress block of an encode
   XDIS2_FAKE_HOLD   an encode waits after its first progress block until this file exists
 """
+import hashlib
 import json
+import math
 import re
 import os
 import sys
@@ -95,7 +100,7 @@ def ffprobe(args):
         if s["codec_type"] == "video":
             s.setdefault("time_base", "1/1000")
         packets = s.pop("packets", 0)
-        if "-count_packets" in args or value(args, "-show_entries") == "packet=pts,dts":
+        if "-count_packets" in args or value(args, "-show_entries") in ("packet=pts,dts", "packet=pts_time,flags"):
             s["nb_read_packets"] = str(packets)
         if "-count_frames" in args:
             s["nb_read_frames"] = str(packets // 2 if s.get("test_field_packets") else packets)
@@ -106,6 +111,15 @@ def ffprobe(args):
             streams = [s for s in streams if s["codec_type"] == "video"][int(sel[2:]):][:1]
         else:
             streams = [s for s in streams if s["index"] == int(sel)]
+    if value(args, "-show_entries") == "packet=pts_time,flags":
+        video = streams[0]
+        rate, gop = Fraction(video["avg_frame_rate"]), video.get("test_gop", 48)
+        spans = [tuple(float(t) for t in i.split("%")) for i in value(args, "-read_intervals").split(",")]
+        for i in range(int(video["nb_read_packets"])):
+            t = float(i / rate)
+            if any(a <= t <= b for a, b in spans):
+                print(f"{t:.6f},{'K__' if i % gop == 0 else '___'}")
+        return
     if value(args, "-show_entries") == "packet=pts,dts":
         video = streams[0]
         ticks_per_frame = 1 / (Fraction(video["avg_frame_rate"]) * Fraction(video["time_base"]))
@@ -148,7 +162,14 @@ def vspipe(args):
     start, end = int(value(args, "--start")), int(value(args, "--end"))
     if end >= frames:
         die(f"Requested frame {end} is out of range")
-    print(json.dumps({"frames": end - start + 1, "rate": rate}))
+    n, d = (int(x) for x in rate.split("/"))
+    content = src.get("content", Path(opts["source"]).name)
+    base = src.get("first_frame", 0)
+    out = sys.stdout.buffer
+    out.write(f"YUV4MPEG2 W2 H2 F{n}:{d} Ip A1:1 C420jpeg\n".encode())
+    for frame in range(start, end + 1):
+        out.write(b"FRAME\n" + hashlib.md5(f"{content}:{base + frame}".encode()).digest()[:6])
+    out.flush()
 
 
 def ffmpeg(args):
@@ -173,11 +194,13 @@ def ffmpeg(args):
         return
     if inputs[0].endswith(".ffconcat"):
         return mux(args, inputs, out)
+    if value(args, "-f") == "matroska" and value(args, "-map") == "0:v:0":
+        return cut(args, inputs[0], out)
     return audio(args, inputs, out)
 
 
 def encode(args, out):
-    stream = json.loads(sys.stdin.read())
+    stream = y4m(sys.stdin.buffer.read())
     part = Path(out)
     log(f"encode {part.name} job={part.parent.parent.name}")
     fail = os.environ.get("XDIS2_FAKE_FAIL")
@@ -193,6 +216,29 @@ def encode(args, out):
     if side:
         video["side_data_list"] = side
     save(out, {"streams": [video]}, no_replace="-n" in args)
+
+
+def y4m(data):
+    """The frame count and rate of the fake vspipe's Y4M."""
+    header, _, _ = data.partition(b"\n")
+    fields = dict((f[:1], f[1:]) for f in header.decode().split()[1:])
+    return {"frames": data.count(b"FRAME\n"), "rate": fields["F"].replace(":", "/")}
+
+
+def cut(args, source, out):
+    """A stream copy from `-ss`, landing as FFmpeg does on B-frames: on the keyframe at or before
+    3/23 s earlier, keeping the packets from there."""
+    src = load(source)
+    video = next(s for s in src["streams"] if s["codec_type"] == "video")
+    rate, gop = Fraction(video["avg_frame_rate"]), video.get("test_gop", 48)
+    at = float(value(args, "-ss", "0"))
+    first = math.floor(max(0.0, at - 3 / 23) * rate / gop) * gop
+    t = value(args, "-t")
+    end = video["packets"] if t is None else min(video["packets"], round((at + float(t)) * rate))
+    piece = dict(video, packets=end - first)
+    log(f"cut {Path(out).name} frames {first} to {end - 1}")
+    save(out, {"streams": [piece], "content": src.get("content", Path(source).name),
+               "first_frame": src.get("first_frame", 0) + first})
 
 
 def colours(args):

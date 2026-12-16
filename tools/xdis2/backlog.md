@@ -647,12 +647,28 @@ Not tested: an interlaced source (none is left in the library) and QTGMC.
 
 ### Stories
 
-**G27.1 Cut and check a piece.** P1 · M
-- AC: `xdis2 piece SOURCE CHUNK` (hidden, for tests) cuts a piece and prints its fingerprint. The agent finds the
-  position, checks the four hashes, and encodes from the piece. The argv and the check have unit tests.
+**G27.1 Cut and check a piece.** P1 · M · **done 2026-12-16** (branch `xdis2-g27-pieces`)
+- AC: `xdis2 job piece JOB CHUNK --scratch DIR` (hidden, for tests) cuts a piece and prints its fingerprint
+  (`--cut-only`), encodes from it, or encodes from the whole source (`--whole`). The agent finds the position,
+  checks the four hashes, and encodes from the piece. The argv and the check have unit tests.
 - AC: an end-to-end test on the fake tools, and one on real tools (`XDIS2_TEST_RUNTIME`) with a generated open-GOP
   x264 source with B-frames, where the chunk made from a piece is byte-for-byte the chunk made from the whole file.
 - AC: a piece with one frame removed, or a fingerprint off by one frame, is refused before the encode starts.
+
+How it went:
+- `xdis-core/src/piece.rs`: the `Fingerprint`, where to cut, and finding the chunk in the piece's hashes.
+  `xdis-pipeline`: the keyframe, cut and frame commands, and hashing Y4M frames. `xdis-agent`: `make_piece`
+  (on the host with the source) and `encode_piece` (on the host with the piece).
+- "Byte for byte" is the AV1 packets and their timestamps (`-f framemd5`). The Matroska files differ, as two
+  encodes of the whole file do: each gets a random segment ID.
+- Found on the way: FFmpeg seeks 3/23 s before `-ss` in a stream with B-frames, so a seek to a keyframe's own
+  time lands on the keyframe before it, a GOP more than planned. `-ss` is given 0.2 s past the keyframe. The
+  chunk is now found where its timestamps say (frame 72 of 242 in the test, not 120 of 290).
+- The real test's refusals: a piece missing a frame ("its last frames differ at 190 and 191: a frame is missing
+  or repeated"), and a fingerprint whose first frame is the chunk's second ("its first frames are not in frames
+  24 to 122"). Neither leaves a chunk.
+- Not done here: the wire task, the scheduler and transfers (G27.2). A refusal is a capability failure, for
+  G27.2 to turn into "whole sources only".
 
 **G27.2 Pieces in the scheduler.** P1 · L
 - AC: a chunk goes to a machine that has its piece or the whole source. Pieces are cut and sent one chunk ahead

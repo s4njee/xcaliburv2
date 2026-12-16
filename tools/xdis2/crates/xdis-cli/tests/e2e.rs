@@ -3193,3 +3193,203 @@ fn a_real_sdr_clip_keeps_its_colour_tags() {
         );
     }
 }
+
+/// G27.1 on the fake tools: a QTGMC job sends whole sources; a progressive one's chunk is cut
+/// from a keyframe a GOP before it, found where its timestamps say, and encoded from the piece.
+#[test]
+fn a_piece_is_cut_found_and_encoded() {
+    let f = Fixture::new();
+    let fake_log = f.root().join("fake.log");
+    let fake = [("XDIS2_FAKE_LOG", fake_log.to_str().unwrap())];
+    let scratch = f.root().join("pieces");
+    let piece = |chunk: &str| {
+        f.run(
+            &[
+                "job",
+                "piece",
+                "1",
+                chunk,
+                "--scratch",
+                scratch.to_str().unwrap(),
+            ],
+            &fake,
+        )
+    };
+    f.add();
+    let o = piece("1");
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("capability: no pieces: QTGMC"),
+        "{o:?}"
+    );
+
+    let f = Fixture::new();
+    let fake_log = f.root().join("fake.log");
+    let fake = [("XDIS2_FAKE_LOG", fake_log.to_str().unwrap())];
+    let scratch = f.root().join("pieces");
+    let source = f.root().join("library").join(EPISODE);
+    let mut media: Value = serde_json::from_slice(&std::fs::read(&source).unwrap()).unwrap();
+    media["streams"][0]["field_order"] = json!("progressive");
+    std::fs::write(&source, media.to_string()).unwrap();
+    f.add();
+    // 375 frames at 29.97 in chunks of 150, with keyframes every 48: chunk 1 is frames 150 to
+    // 299, its piece starts at keyframe 96, and no keyframe is two after it, so it runs to the end.
+    let o = f.run(
+        &[
+            "job",
+            "piece",
+            "1",
+            "1",
+            "--scratch",
+            scratch.to_str().unwrap(),
+        ],
+        &fake,
+    );
+    assert!(o.status.success());
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["fingerprint"]["expected"], 54, "{v}");
+    assert_eq!(v["fingerprint"]["count"], 150);
+    let logged = std::fs::read_to_string(&fake_log).unwrap();
+    assert!(
+        logged.contains("cut 00001.partial.mkv frames 96 to 374"),
+        "{logged}"
+    );
+    assert!(logged.contains("encode 00001.partial.mkv"), "{logged}");
+    let chunk: Value =
+        serde_json::from_slice(&std::fs::read(v["path"].as_str().unwrap()).unwrap()).unwrap();
+    assert_eq!(chunk["streams"][0]["packets"], 150);
+    let task_log = scratch.join("xdis2/jobs/1/logs/encode-00001.log");
+    assert!(
+        std::fs::read_to_string(task_log)
+            .unwrap()
+            .contains("xdis2: piece: chunk 1 is at frame 54 of 279 (expected at 54)")
+    );
+}
+
+/// G27.1 with the real tools (`XDIS2_TEST_RUNTIME`): a chunk encoded from its piece, an open-GOP
+/// x264 clip with B-frames cut at keyframes, is byte for byte the chunk encoded from the whole
+/// file. A piece missing a frame, and a fingerprint that is not the chunk's, are refused before
+/// a frame is encoded.
+#[test]
+fn a_real_piece_encodes_to_the_same_chunk_as_the_whole_file() {
+    let Some(runtime) = std::env::var_os("XDIS2_TEST_RUNTIME").map(PathBuf::from) else {
+        eprintln!("skipped: XDIS2_TEST_RUNTIME is not set");
+        return;
+    };
+    let f = Fixture::new();
+    std::fs::write(
+        f.root().join("xdis2.toml"),
+        format!(
+            "[tools]\nruntime = {:?}\n\n[profile.test]\naudio = {{ mode = \"none\" }}\n\
+             video = {{ chunk_seconds = 5, preset = 12 }}\n",
+            runtime.display().to_string()
+        ),
+    )
+    .unwrap();
+    let ffmpeg = runtime.join("bin/ffmpeg");
+    let path = f.root().join("library").join(EPISODE);
+    let made = Command::new(&ffmpeg)
+        .args(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i"])
+        .arg("testsrc2=s=320x240:r=24000/1001:d=31")
+        .args(["-frames:v", "720", "-pix_fmt", "yuv420p", "-c:v", "libx264"])
+        // Open GOPs of two seconds, with B-frames that refer across a keyframe.
+        .args([
+            "-x264-params",
+            "keyint=48:min-keyint=48:scenecut=0:open-gop=1:bframes=3",
+        ])
+        .arg(&path)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    f.add();
+    let piece = |scratch: &str, more: &[&str]| -> (Output, Value) {
+        let dir = f.root().join(scratch);
+        let mut args = vec!["job", "piece", "1", "3", "--scratch", dir.to_str().unwrap()];
+        args.extend_from_slice(more);
+        let o = f.run(&args, &[]);
+        let v = serde_json::from_slice(&o.stdout).unwrap_or(Value::Null);
+        (o, v)
+    };
+    let (o, whole) = piece("whole", &["--whole"]);
+    assert!(o.status.success());
+    let (o, cut) = piece("piece", &[]);
+    assert!(o.status.success());
+    // Each packet's timestamps, size and hash: the files differ in Matroska's random segment ID.
+    let packets = |v: &Value| {
+        let o = Command::new(&ffmpeg)
+            .args(["-nostdin", "-v", "error", "-i", v["path"].as_str().unwrap()])
+            .args(["-map", "0:v:0", "-c", "copy", "-f", "framemd5", "-"])
+            .output()
+            .unwrap();
+        assert!(o.status.success());
+        String::from_utf8(o.stdout).unwrap()
+    };
+    let (a, b) = (packets(&cut), packets(&whole));
+    assert_eq!(a.lines().filter(|l| !l.starts_with('#')).count(), 120);
+    assert_eq!(a, b);
+    let source = std::fs::metadata(&path).unwrap().len();
+    let size = cut["piece_size"].as_u64().unwrap();
+    // Chunk 3 is 5 of the 30 seconds, with a GOP before it and two keyframes after.
+    assert!(size < source / 2, "a piece of {size} bytes, of {source}");
+
+    // The piece again, losslessly, without its 100th frame: the chunk's head is found, and its
+    // tail is a frame late.
+    let fp = f.root().join("fingerprint.json");
+    std::fs::write(&fp, cut["fingerprint"].to_string()).unwrap();
+    let short = f.root().join("short.mkv");
+    let made = Command::new(&ffmpeg)
+        .args(["-nostdin", "-v", "error", "-y", "-i"])
+        .arg(cut["piece"].as_str().unwrap())
+        .args([
+            "-vf",
+            "select=not(eq(n\\,100)),setpts=N/FRAME_RATE/TB",
+            "-c:v",
+            "ffv1",
+        ])
+        .arg(&short)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let refused = |piece: &Path, fp: &Path, why: &str| {
+        let o = piece_from(&f, piece, fp);
+        assert!(!o.status.success());
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(
+            err.contains("capability: piece: ") && err.contains(why),
+            "{err}"
+        );
+        let chunk = f.root().join("refused/xdis2/jobs/1/chunks/00003.mkv");
+        assert!(!chunk.exists() && !chunk.with_extension("partial.mkv").exists());
+    };
+    refused(&short, &fp, "a frame is missing or repeated");
+
+    // A fingerprint whose first frame is the chunk's second.
+    let mut wrong = cut["fingerprint"].clone();
+    wrong["head"][0] = wrong["head"][1].clone();
+    let wrong_fp = f.root().join("wrong.json");
+    std::fs::write(&wrong_fp, wrong.to_string()).unwrap();
+    refused(
+        Path::new(cut["piece"].as_str().unwrap()),
+        &wrong_fp,
+        "its first frames are not in",
+    );
+}
+
+fn piece_from(f: &Fixture, piece: &Path, fp: &Path) -> Output {
+    let dir = f.root().join("refused");
+    f.run(
+        &[
+            "job",
+            "piece",
+            "1",
+            "3",
+            "--scratch",
+            dir.to_str().unwrap(),
+            "--piece",
+            piece.to_str().unwrap(),
+            "--fingerprint",
+            fp.to_str().unwrap(),
+        ],
+        &[],
+    )
+}
