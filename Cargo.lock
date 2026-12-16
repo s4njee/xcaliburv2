@@ -15219,7 +15219,9 @@ name = "xx-archive"
 version = "0.0.1"
 dependencies = [
  "libc",
+ "lzma-sys",
  "tempfile",
+ "zstd-sys",
 ]
 
 [[package]]

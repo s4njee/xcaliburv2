@@ -35,6 +35,9 @@ enum Recipe {
     Compress {
         sources: Vec<Source>,
         format: Format,
+        /// Older journals leave their files as they are.
+        #[serde(default)]
+        mac: super::MacMetadata,
     },
     Extract {
         source: Source,
@@ -155,7 +158,11 @@ impl ArchiveJob {
         );
         let (destination, name) = archive_location(output, exact)?;
         let recipe = match action {
-            Action::Compress { sources, format } => {
+            Action::Compress {
+                sources,
+                format,
+                mac,
+            } => {
                 ensure!(!sources.is_empty(), "No items selected");
                 ensure!(
                     Format::WRITABLE.contains(format),
@@ -167,6 +174,7 @@ impl ArchiveJob {
                         .map(|path| Source::resolve(path))
                         .collect::<anyhow::Result<_>>()?,
                     format: *format,
+                    mac: *mac,
                 }
             }
             Action::Extract {
@@ -439,11 +447,16 @@ impl ArchiveJob {
         let destination = self.plan.destination.clone();
         let name = component(&self.plan.name.0)?.to_owned();
         match self.plan.recipe.clone() {
-            Recipe::Compress { sources, format } => compress_impl(
+            Recipe::Compress {
+                sources,
+                format,
+                mac,
+            } => compress_impl(
                 sources,
                 destination,
                 name,
                 format,
+                mac,
                 control,
                 report,
                 Some(self),
@@ -617,6 +630,7 @@ mod tests {
         let action = Action::Compress {
             sources: vec![source],
             format: Format::Tar,
+            mac: crate::archive::MacMetadata::Leave,
         };
         let job = ArchiveJob::create(&jobs, &action, &output).unwrap();
         (fixture, output, jobs, job)

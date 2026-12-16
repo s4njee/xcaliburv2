@@ -1,4 +1,5 @@
 //! External, supervised media encodes. Settings are independent of selection and UI.
+mod apple;
 mod audio;
 mod command;
 mod crop;
@@ -15,6 +16,7 @@ mod image_gain;
 mod image_geometry;
 mod image_metadata;
 mod metadata;
+mod mp4_colour;
 mod naming;
 mod presets;
 mod preview;
@@ -69,7 +71,7 @@ pub use subtitles::{
     MAX_SUBTITLE_TRACKS, SidecarKind, SubtitleSource, SubtitleStream, SubtitleTrack,
     validate_subtitles,
 };
-pub use tools::{AudioStream, Hardware, Media, Tools, probe_video};
+pub use tools::{AVCONVERT, AudioStream, Hardware, Media, Tools, VIDEOTOOLBOX, probe_video};
 pub use video_presets::{BuiltinVideoPreset, video_preset, video_presets};
 
 use serde::{Deserialize, Serialize};
@@ -153,16 +155,24 @@ pub enum Container {
     Mp4,
     Mkv,
     WebM,
+    /// QuickTime. ProRes goes here; MP4 can't carry it.
+    Mov,
 }
 
 impl Container {
-    pub const ALL: [Self; 3] = [Self::Mp4, Self::Mkv, Self::WebM];
+    pub const ALL: [Self; 4] = [Self::Mp4, Self::Mkv, Self::WebM, Self::Mov];
+
+    /// MP4 and MOV share the QuickTime box layout and its stream rules.
+    pub fn quicktime(self) -> bool {
+        matches!(self, Self::Mp4 | Self::Mov)
+    }
 
     pub fn extension(self) -> &'static str {
         match self {
             Self::Mp4 => "mp4",
             Self::Mkv => "mkv",
             Self::WebM => "webm",
+            Self::Mov => "mov",
         }
     }
 
@@ -171,6 +181,7 @@ impl Container {
             Self::Mp4 => "MP4",
             Self::Mkv => "MKV",
             Self::WebM => "WebM",
+            Self::Mov => "MOV",
         }
     }
 
@@ -179,6 +190,7 @@ impl Container {
             Self::Mp4 => "mp4",
             Self::Mkv => "matroska",
             Self::WebM => "webm",
+            Self::Mov => "mov",
         }
     }
 }
@@ -199,6 +211,11 @@ pub enum Codec {
     NvencH264,
     NvencHevc,
     NvencAv1,
+    /// Apple's hardware encoders, through FFmpeg or, without it, `avconvert`.
+    VtH264,
+    VtHevc,
+    VtHevc10,
+    VtProRes,
     Copy,
 }
 
@@ -220,6 +237,8 @@ impl Codec {
         Self::VaapiAv1Ten,
     ];
     pub const NVENC: [Self; 3] = [Self::NvencH264, Self::NvencHevc, Self::NvencAv1];
+    pub const VIDEOTOOLBOX: [Self; 4] =
+        [Self::VtH264, Self::VtHevc, Self::VtHevc10, Self::VtProRes];
 
     pub fn encoder(self) -> &'static str {
         match self {
@@ -233,6 +252,9 @@ impl Codec {
             Self::NvencH264 => "h264_nvenc",
             Self::NvencHevc => "hevc_nvenc",
             Self::NvencAv1 => "av1_nvenc",
+            Self::VtH264 => "h264_videotoolbox",
+            Self::VtHevc | Self::VtHevc10 => "hevc_videotoolbox",
+            Self::VtProRes => "prores_videotoolbox",
             Self::Copy => "copy",
         }
     }
@@ -253,13 +275,17 @@ impl Codec {
             Self::NvencH264 => "H.264 (NVENC)",
             Self::NvencHevc => "H.265 (NVENC)",
             Self::NvencAv1 => "AV1 (NVENC)",
+            Self::VtH264 => "H.264 (VideoToolbox)",
+            Self::VtHevc => "H.265 (VideoToolbox)",
+            Self::VtHevc10 => "H.265 10-bit (VideoToolbox)",
+            Self::VtProRes => "ProRes 422 (VideoToolbox)",
             Self::Copy => "Passthru (copy stream)",
         }
     }
 
     pub fn accepts(self, container: Container) -> bool {
-        container != Container::WebM
-            || matches!(
+        match container {
+            Container::WebM => matches!(
                 self,
                 Self::Av1
                     | Self::Av1Ten
@@ -267,13 +293,16 @@ impl Codec {
                     | Self::VaapiAv1
                     | Self::VaapiAv1Ten
                     | Self::NvencAv1
-            )
+            ),
+            Container::Mp4 => self != Self::VtProRes,
+            Container::Mkv | Container::Mov => true,
+        }
     }
 
     pub fn ten_bit(self) -> bool {
         matches!(
             self,
-            Self::Hevc10 | Self::Av1Ten | Self::VaapiHevc10 | Self::VaapiAv1Ten
+            Self::Hevc10 | Self::Av1Ten | Self::VaapiHevc10 | Self::VaapiAv1Ten | Self::VtHevc10
         )
     }
 }

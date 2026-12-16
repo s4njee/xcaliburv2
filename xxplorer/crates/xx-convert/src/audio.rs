@@ -72,7 +72,9 @@ impl AudioCodec {
     pub fn accepts(self, container: Container) -> bool {
         match container {
             Container::Mkv => true,
-            Container::Mp4 => !matches!(self, Self::Vorbis | Self::Flac16 | Self::Flac24),
+            Container::Mp4 | Container::Mov => {
+                !matches!(self, Self::Vorbis | Self::Flac16 | Self::Flac24)
+            }
             Container::WebM => matches!(
                 self,
                 Self::Auto | Self::Opus | Self::Vorbis | Self::Passthrough | Self::AutoPassthrough
@@ -324,6 +326,10 @@ impl Default for AudioPassthrough {
 pub fn supports_audio_copy(container: Container, codec: &str) -> bool {
     match container {
         Container::Mp4 => matches!(codec, "aac" | "opus" | "mp3" | "ac3" | "eac3" | "alac"),
+        Container::Mov => matches!(
+            codec,
+            "aac" | "mp3" | "ac3" | "eac3" | "alac" | "pcm_s16le" | "pcm_s24le" | "pcm_f32le"
+        ),
         Container::Mkv => {
             CopyAudio::ALL.iter().any(|c| c.ffprobe() == codec)
                 || matches!(codec, "mp3" | "vorbis" | "alac" | "pcm_s16le" | "pcm_s24le")

@@ -16,8 +16,10 @@ xxplorer/scripts/bundle-macos.sh
 open -a "$PWD/target/macos/XXplorer.app" "$HOME"
 ```
 
-The script builds the release binaries, creates the app icon and bundle, and signs it for local
-use. Use `--debug` for an incremental debug build. The optional output directory lets you keep
+The script fetches libarchive 3.8's source on its first run (`scripts/fetch-libarchive.sh`, into
+`xxplorer/third_party/`; CMake must be installed) and builds it into the app, so archives don't
+depend on the system's 3.7.4. It refuses a build that links any library from Homebrew. It then
+builds the release binaries, creates the app icon and bundle, and signs it for local use. Use `--debug` for an incremental debug build. The optional output directory lets you keep
 multiple builds. The script prints the resulting app path.
 
 Open the bundle in Finder or use `open -a /path/to/XXplorer.app /path/to/folder` to send a folder
@@ -45,10 +47,12 @@ Trash and undo currently use xxplorer’s own on-disk records for the startup fi
 Finder Trash integration, built-in SFTP mounts, Disk Imager device selection, and the Format
 dialog’s device backend remain follow-ups. Existing mounted shares can be browsed. SMB and NFS
 connections use the system’s NetFS framework. Those connections need testing against real
-servers. The RAR5 fixture fails with the macOS 26.6 system libarchive
-(3.7.4), but an archive made by `rar` extracts correctly. Homebrew's FFmpeg 9.0.2 reports no
-transfer or primaries for HEVC HLG and PQ video, so those clips are not recognized as HDR and the
-media suite fails there. Choose the archive’s encoding when extracting
+servers. A Mac build without the fetched libarchive links the system's 3.7.4, warns, and fails
+the RAR5 fixture. Homebrew's FFmpeg 9.0.2 loses the HLG and PQ tags of HEVC clips it tags
+itself; xxplorer reads them from the file instead (MAC-Z6), but the HDR filter test skips there for
+want of `zscale`. Convert works without Homebrew (MAC-Z5): photos through the bundled
+`xx-imageio` (ImageIO), movies through `/usr/bin/avconvert`, each only when libvips or FFmpeg is
+missing; with FFmpeg, VideoToolbox encoders and presets appear. Choose the archive’s encoding when extracting
 ZIP members whose stored names are invalid UTF-8 on APFS.
 
 Priorities and the order of work are in [`backlog.md`](../backlog.md), under the macOS epics. The checklist below
@@ -275,7 +279,8 @@ has the porting detail for each area.
   - Get privileges through `authopen` (the system's tool for opening a device as admin), not
     udisks `OpenDevice`.
   - Eligibility comes from `diskutil info -plist` (§9) instead of the udisks snapshot.
-- [ ] **Extract.** The external `7z` and `unrar` come from Homebrew (§1 `PATH`).
+- [ ] **Extract.** The external `7z` and `unrar` come from Homebrew (§1 `PATH`). Mac zips,
+  quarantine, and Apple's `.aar`, `.xip` and `.pkg` are handled (MAC-Z2 to Z4).
 - [ ] **The settings pane.** Remove options that only mean something on Linux (KDE service
   menus, Plasma jobs, `.hidden` files, the `remember_hidden` wording), and add the macOS ones
   (show the `UF_HIDDEN` flag, package handling).

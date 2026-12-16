@@ -37,6 +37,12 @@ pub struct Header {
     /// Symlink target, or the member a hard link points at.
     pub link: Option<Vec<u8>>,
     pub encrypted: bool,
+    /// The member's Mac metadata as an AppleDouble file: what a Mac zip keeps for it under
+    /// `__MACOSX`, which libarchive's zip reader takes in and leaves out of the listing.
+    pub mac_metadata: Option<Vec<u8>>,
+    /// Extended attributes stored with the member, as (name, value): pax headers in a tar
+    /// (macOS's tar keeps them there), for instance.
+    pub xattrs: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
 /// Why reading failed, sorted so the UI can respond: ask for a password, say what's missing,
@@ -245,6 +251,11 @@ impl Reader {
                 warnings: Vec::new(),
                 password_given: false,
             };
+            // On a Mac, libarchive takes any tar member named "._x" as metadata for whatever
+            // member follows, so a file of that name vanishes. Read them as members: xx-ops
+            // folds a real AppleDouble file into its item and keeps anything else (MAC-Z2).
+            #[cfg(target_os = "macos")]
+            archive_read_set_options(a, c"tar:!mac-ext".as_ptr());
             if let Some(pw) = &opts.password {
                 let pw = CString::new(pw.as_slice()).map_err(|_| Error::WrongPassword)?;
                 archive_read_add_passphrase(a, pw.as_ptr());
@@ -384,6 +395,31 @@ impl Reader {
                 mtime: (archive_entry_mtime_is_set(e) != 0).then(|| archive_entry_mtime(e) as i64),
                 link: if kind == Kind::Hardlink { hard } else { sym },
                 encrypted: archive_entry_is_encrypted(e) != 0,
+                mac_metadata: {
+                    let mut size = 0;
+                    let data = archive_entry_mac_metadata(e, &mut size);
+                    // SAFETY: libarchive owns `size` bytes at `data` until the next header.
+                    (!data.is_null() && size > 0)
+                        .then(|| std::slice::from_raw_parts(data.cast::<u8>(), size).to_vec())
+                },
+                xattrs: {
+                    let mut xattrs = Vec::new();
+                    archive_entry_xattr_reset(e);
+                    let (mut name, mut value, mut size) = (ptr::null(), ptr::null(), 0);
+                    while archive_entry_xattr_next(e, &mut name, &mut value, &mut size)
+                        == ARCHIVE_OK
+                    {
+                        // SAFETY: libarchive owns both until the next header.
+                        let Some(name) = cbytes(name) else { continue };
+                        let value = if value.is_null() {
+                            Vec::new()
+                        } else {
+                            std::slice::from_raw_parts(value.cast::<u8>(), size).to_vec()
+                        };
+                        xattrs.push((name, value));
+                    }
+                    xattrs
+                },
             }))
         }
     }
@@ -451,5 +487,20 @@ impl Reader {
     pub fn errno(&self) -> i32 {
         // SAFETY: live handle.
         unsafe { archive_errno(self.a) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// MAC-Z1: a Mac build with the fetched source carries libarchive 3.8, not the system's.
+    #[test]
+    fn the_library_is_one_xxplorer_can_use() {
+        let v = version();
+        assert!(v.starts_with("libarchive 3."), "{v}");
+        if cfg!(xx_bundled_libarchive) {
+            assert!(v.starts_with("libarchive 3.8."), "{v}");
+        }
     }
 }

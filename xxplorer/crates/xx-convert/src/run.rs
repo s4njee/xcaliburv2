@@ -146,6 +146,37 @@ fn encode_phase(
     Ok(elapsed)
 }
 
+/// Run `avconvert`, turning its percentages into elapsed source time.
+fn encode_avconvert(
+    command: &mut Command,
+    control: &JobControl,
+    timeout: Deadline,
+    source: &Path,
+    duration: Option<u64>,
+    mut report: impl FnMut(u64),
+) -> Result<u64> {
+    let mut elapsed = 0;
+    let capture = supervise(command, control, timeout, true, |line| {
+        let Some(percent) = crate::apple::progress(line) else {
+            return false;
+        };
+        if let Some(duration) = duration {
+            elapsed = (duration as f64 * percent / 100.) as u64;
+            report(elapsed);
+        }
+        true
+    })
+    .with_context(|| format!("Converting {}", source.display()))?;
+    ensure!(
+        capture.status.success(),
+        "Converting {}: {}. {}",
+        source.display(),
+        capture.status,
+        capture.stderr
+    );
+    Ok(elapsed)
+}
+
 pub(crate) fn measure_crop(
     tools: &Tools,
     video: &crate::VideoJob,
@@ -484,6 +515,9 @@ impl Encoder<'_> {
             "The source changed after planning its name: {}",
             item.source.display()
         );
+        // A Mac without FFmpeg converts video with avconvert (MAC-Z5).
+        let native = matches!(job, Job::Video(video)
+            if video.device.as_deref() == Some(crate::tools::AVCONVERT));
         let (media, audio) = match job {
             Job::Video(video) => {
                 let media = item
@@ -491,17 +525,25 @@ impl Encoder<'_> {
                     .video
                     .clone()
                     .map_or_else(|| probe_video(tools, &item.source, control), Ok)?;
-                video
-                    .filters
-                    .validate(tools, video.codec, video.container, &media)?;
-                crate::validate_subtitles(video, tools, &media.subtitles)?;
+                if native {
+                    crate::apple::validate(video, &media)?;
+                } else {
+                    video
+                        .filters
+                        .validate(tools, video.codec, video.container, &media)?;
+                    crate::validate_subtitles(video, tools, &media.subtitles)?;
+                }
                 if let Some(duration) = media.duration_ms {
                     ensure!(
                         video.start_ms < duration && video.end_ms.is_none_or(|end| end <= duration),
                         "Range is past the end of the source"
                     );
                 }
-                let audio = video.audio_plan(tools, &media.audio)?;
+                let audio = if native {
+                    Vec::new()
+                } else {
+                    video.audio_plan(tools, &media.audio)?
+                };
                 (Some(media), audio)
             }
             Job::Image(_) => (None, Vec::new()),
@@ -542,7 +584,9 @@ impl Encoder<'_> {
             .tempdir_in(&stable_parent)?;
         let staging = File::open(stage.path())?;
         let encoded = format!("encoded.{}", job.extension());
-        let two_pass = matches!(job, Job::Video(video) if video.passes != PassMode::Single);
+        // avconvert's multi-pass encode is one run.
+        let two_pass =
+            !native && matches!(job, Job::Video(video) if video.passes != PassMode::Single);
         let total_duration = duration.map(|ms| if two_pass { ms.saturating_mul(2) } else { ms });
         let mut publish_progress = |pass, elapsed, fps, speed| {
             progress(pass, elapsed, total_duration, fps, speed);
@@ -550,6 +594,20 @@ impl Encoder<'_> {
         let mut image_deadline = None;
         let mut gain_headroom = None;
         let (commands, timeout) = match job {
+            Job::Video(video) if native => {
+                let avconvert = tools
+                    .avconvert
+                    .as_ref()
+                    .context("avconvert is missing from /usr/bin")?;
+                let media = media.as_ref().expect("video was probed");
+                let command =
+                    crate::apple::video_command(avconvert, video, media, &item.source, &encoded)?;
+                // avconvert reports progress less often than FFmpeg.
+                (
+                    vec![(EncodePass::Single, command)],
+                    Deadline::Stall(Duration::from_secs(600)),
+                )
+            }
             Job::Video(video) => {
                 let ffmpeg = tools
                     .ffmpeg
@@ -632,21 +690,34 @@ impl Encoder<'_> {
             // not count up-front probing, crop detection or subtitle preparation.
             publish_progress(pass, offset, None, None);
             command.current_dir(stage.path());
-            let elapsed = encode_phase(
-                &mut command,
-                control,
-                timeout,
-                &item.source,
-                pass,
-                |elapsed, fps, speed| {
-                    publish_progress(
-                        pass,
-                        offset.saturating_add(elapsed.min(duration.unwrap_or(u64::MAX))),
-                        fps,
-                        speed,
-                    );
-                },
-            )?;
+            let elapsed = if native {
+                encode_avconvert(
+                    &mut command,
+                    control,
+                    timeout,
+                    &item.source,
+                    duration,
+                    |ms| {
+                        publish_progress(pass, ms, None, None);
+                    },
+                )?
+            } else {
+                encode_phase(
+                    &mut command,
+                    control,
+                    timeout,
+                    &item.source,
+                    pass,
+                    |elapsed, fps, speed| {
+                        publish_progress(
+                            pass,
+                            offset.saturating_add(elapsed.min(duration.unwrap_or(u64::MAX))),
+                            fps,
+                            speed,
+                        );
+                    },
+                )?
+            };
             control.check()?;
             if two_pass {
                 let live = fs::metadata(&item.source)
@@ -929,6 +1000,11 @@ pub(crate) fn image_command(
     viewport: Option<crate::ImageViewport>,
     control: &JobControl,
 ) -> Result<PreparedImage> {
+    if tools.native_images() {
+        // A Mac without libvips (MAC-Z5). Its helper draws no previews.
+        ensure!(viewport.is_none(), "Previews need libvips");
+        return crate::apple::image_command(tools, image, source, encoded);
+    }
     // libvips interprets brackets as syntax. Pass an unambiguous fixed name,
     // with source bytes only in the symlink target, never in libvips options.
     symlink(source, stage.join("input"))?;

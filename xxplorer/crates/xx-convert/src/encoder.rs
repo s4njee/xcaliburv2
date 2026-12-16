@@ -151,7 +151,7 @@ impl Codec {
 
     pub fn adjustable_profiles(self) -> &'static [Profile] {
         match self {
-            Self::H264 | Self::VaapiH264 | Self::NvencH264 => {
+            Self::H264 | Self::VaapiH264 | Self::NvencH264 | Self::VtH264 => {
                 &[Profile::Baseline, Profile::Main, Profile::High]
             }
             _ => &[],
@@ -160,8 +160,9 @@ impl Codec {
 
     pub fn fixed_profile(self) -> Option<Profile> {
         match self {
-            Self::Hevc10 | Self::VaapiHevc10 => Some(Profile::Main10),
+            Self::Hevc10 | Self::VaapiHevc10 | Self::VtHevc10 => Some(Profile::Main10),
             Self::Hevc
+            | Self::VtHevc
             | Self::VaapiHevc
             | Self::NvencHevc
             | Self::Av1
@@ -180,13 +181,14 @@ impl Codec {
 
     fn level_limits(self) -> &'static [LevelLimit] {
         match self {
-            Self::H264 | Self::VaapiH264 | Self::NvencH264 => AVC,
+            Self::H264 | Self::VaapiH264 | Self::NvencH264 | Self::VtH264 => AVC,
             Self::Hevc | Self::Hevc10 | Self::VaapiHevc | Self::VaapiHevc10 | Self::NvencHevc => {
                 HEVC
             }
             Self::Av1 | Self::Av1Ten | Self::VaapiAv1 | Self::VaapiAv1Ten | Self::NvencAv1 => AV1,
             Self::Vp9 => VP9,
-            Self::Copy => &[],
+            // FFmpeg's VideoToolbox HEVC and ProRes encoders take no level.
+            Self::VtHevc | Self::VtHevc10 | Self::VtProRes | Self::Copy => &[],
         }
     }
 }
@@ -316,7 +318,10 @@ impl EncoderOptions {
             .iter()
             .find(|cap| cap.0 == level.0)
             .expect("validated level");
-        let avc = matches!(codec, Codec::H264 | Codec::VaapiH264 | Codec::NvencH264);
+        let avc = matches!(
+            codec,
+            Codec::H264 | Codec::VaapiH264 | Codec::NvencH264 | Codec::VtH264
+        );
         let (mut w, mut h) = (u64::from(size.0), u64::from(size.1));
         if avc {
             (w, h) = (w.div_ceil(16), h.div_ceil(16));
@@ -375,7 +380,7 @@ impl EncoderOptions {
                 NvencAv1 => (),
                 _ => add("-profile:v", value),
             }
-            if matches!(codec, VaapiH264 | NvencH264) && profile == Profile::Baseline {
+            if matches!(codec, VaapiH264 | NvencH264 | VtH264) && profile == Profile::Baseline {
                 add("-bf", "0");
             }
         }
@@ -404,7 +409,7 @@ impl EncoderOptions {
                 VaapiHevc | VaapiHevc10 | NvencHevc => {
                     add("-level:v", &(major * 30 + minor * 3).to_string())
                 }
-                VaapiH264 | NvencH264 => add("-level:v", &level.0.to_string()),
+                VaapiH264 | NvencH264 | VtH264 => add("-level:v", &level.0.to_string()),
                 _ => add("-level:v", &level.to_string()),
             }
             if codec == H264

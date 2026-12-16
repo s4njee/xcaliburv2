@@ -1,6 +1,6 @@
 [package]
 name = "xx-archive"
-description = "Archive reading for xxplorer through the system libarchive, plus 7z/unrar fallbacks (headless)"
+description = "Archive reading for xxplorer through libarchive (the system's, or 3.8 built in on macOS), plus 7z/unrar fallbacks (headless)"
 version = "0.0.1"
 edition = "2024"
 rust-version = "1.100"
@@ -8,6 +8,12 @@ license = "MIT OR Apache-2.0"
 publish = false
 [dependencies]
 libc.workspace = true
+
+# The bundled libarchive's zstd and liblzma (MAC-Z1, build.rs), compiled from source: the SDK has
+# no headers for either, and Homebrew's aren't on a clean Mac.
+[target.'cfg(target_os = "macos")'.dependencies]
+zstd-sys = { version = "2.0", default-features = false }
+lzma-sys = { workspace = true, features = ["static"] }
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -29,13 +29,25 @@ if [[ -e "$app" ]]; then
     exit 1
 fi
 
-cargo build --locked -p xxplorer --bins --target-dir "$target" ${cargo_args[@]+"${cargo_args[@]}"}
+# libarchive 3.8 is built into the app (MAC-Z1): macOS's 3.7.4 can't read RAR5.
+"$root/xxplorer/scripts/fetch-libarchive.sh"
+XX_BUNDLED_LIBARCHIVE=1 \
+    cargo build --locked -p xxplorer -p xx-convert --bins --target-dir "$target" ${cargo_args[@]+"${cargo_args[@]}"}
+# xx-imageio converts images with ImageIO when libvips is missing (MAC-Z5).
+programs=(xxplorer xxdu xxplorer-thumbnailer xx-imageio)
+# The app has to run on a Mac without Homebrew: no library from it may be linked.
+for program in "${programs[@]}"; do
+    if otool -L "$target/$profile/$program" | grep -E '/(opt/homebrew|usr/local|opt/local)/'; then
+        echo "$program links a library outside macOS (above); a clean Mac won't have it." >&2
+        exit 1
+    fi
+done
 staging="$(mktemp -d "$destination/.xxplorer.XXXXXX")"
 trap 'rm -rf -- "$staging"' EXIT
 bundle="$staging/XXplorer.app"
 contents="$bundle/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources" "$staging/XXplorer.iconset"
-for program in xxplorer xxdu xxplorer-thumbnailer; do
+for program in "${programs[@]}"; do
     install -m 755 "$target/$profile/$program" "$contents/MacOS/$program"
 done
 version="$(sed -n 's/^version = "\(.*\)"$/\1/p' xxplorer/crates/xxplorer/Cargo.toml)"
@@ -79,7 +91,7 @@ done
 iconutil -c icns "$staging/XXplorer.iconset" -o "$contents/Resources/XXplorer.icns"
 cp "$root/xxplorer/assets/macos/xxplorer.sdef" "$contents/Resources/"
 plutil -lint "$contents/Info.plist"
-for program in xxdu xxplorer-thumbnailer; do
+for program in xxdu xxplorer-thumbnailer xx-imageio; do
     codesign --force --sign - "$contents/MacOS/$program"
 done
 codesign --force --sign - "$bundle"

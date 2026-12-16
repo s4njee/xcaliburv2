@@ -1,5 +1,7 @@
 //! The external fallback (plan-extract §3.3, spike E0.2): 7-Zip for what libarchive can't read
-//! (encrypted 7z, encrypted RAR, Deflate64 zip), unrar for RAR when 7-Zip is missing.
+//! (encrypted 7z, encrypted RAR, Deflate64 zip), unrar for RAR when 7-Zip is missing, and on a
+//! Mac, macOS's own tools for Apple's formats (MAC-Z4): `aa` for Apple Archive, `xip` for Xcode's
+//! signed archives and `pkgutil` for installer packages, whose signatures are checked first.
 //!
 //! The tool extracts into a private staging folder only; the caller validates the staged tree
 //! before publishing anything. The password goes to the tool's stdin, never its arguments
@@ -18,6 +20,12 @@ use crate::reader::Error;
 pub enum ToolKind {
     SevenZip,
     Unrar,
+    /// `aa` for Apple Archive (`.aar`, `.yaa`).
+    AppleArchive,
+    /// `xip`, which expands only archives Apple signed.
+    Xip,
+    /// `pkgutil --expand-full`: an installer package with its payloads unpacked.
+    Pkg,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,9 +59,26 @@ impl Tool {
         })
     }
 
-    /// The tool for an archive libarchive can't read: 7-Zip, else unrar for RAR.
+    /// macOS's tool for one of Apple's formats, by its suffix; None elsewhere.
+    pub fn apple(archive: &Path) -> Option<Tool> {
+        if !cfg!(target_os = "macos") {
+            return None;
+        }
+        let suffix = archive.extension()?.to_str()?.to_ascii_lowercase();
+        let (kind, program) = match suffix.as_str() {
+            "aar" | "yaa" => (ToolKind::AppleArchive, "/usr/bin/aa"),
+            "xip" => (ToolKind::Xip, "/usr/bin/xip"),
+            "pkg" | "mpkg" => (ToolKind::Pkg, "/usr/sbin/pkgutil"),
+            _ => return None,
+        };
+        let program = PathBuf::from(program);
+        program.is_file().then_some(Tool { kind, program })
+    }
+
+    /// The tool for an archive libarchive can't read: macOS's for Apple's formats, 7-Zip, else
+    /// unrar for RAR.
     pub fn for_archive(archive: &Path) -> Option<Tool> {
-        Tool::seven_zip().or_else(|| {
+        Tool::apple(archive).or_else(Tool::seven_zip).or_else(|| {
             let rar = archive
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("rar") || e.eq_ignore_ascii_case("cbr"));
@@ -65,6 +90,48 @@ impl Tool {
         match self.kind {
             ToolKind::SevenZip => "7-Zip",
             ToolKind::Unrar => "unrar",
+            ToolKind::AppleArchive => "Apple Archive",
+            ToolKind::Xip => "xip",
+            ToolKind::Pkg => "pkgutil",
+        }
+    }
+
+    /// What `pkgutil --check-signature` says of a package or `.xip`, for the console: its status
+    /// line, with the signer when there is one. An Err when the signature is there but broken
+    /// or untrusted: nothing is extracted. None for the formats that carry no signature.
+    pub fn signature(&self, archive: &Path) -> Result<Option<String>, Error> {
+        if !matches!(self.kind, ToolKind::Xip | ToolKind::Pkg) {
+            return Ok(None);
+        }
+        let out = Command::new("/usr/sbin/pkgutil")
+            .arg("--check-signature")
+            .arg(archive)
+            .env("LC_ALL", "C")
+            .output()
+            .map_err(|e| Error::Unsupported(format!("pkgutil couldn't start: {e}")))?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let status = text
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("Status: "))
+            .map(str::to_owned);
+        let signer = text
+            .lines()
+            .skip_while(|l| !l.contains("Certificate Chain"))
+            .find_map(|l| l.trim().strip_prefix("1. "))
+            .map(str::to_owned);
+        match status {
+            Some(s) if s == "no signature" => Ok(Some("the package isn't signed".into())),
+            Some(s) if out.status.success() && s.starts_with("signed") => Ok(Some(match signer {
+                Some(who) => format!("signature checked: {s} ({who})"),
+                None => format!("signature checked: {s}"),
+            })),
+            Some(s) => Err(Error::Corrupt(format!(
+                "the signature isn't valid ({s}); nothing was extracted"
+            ))),
+            None => Err(Error::Corrupt(format!(
+                "pkgutil couldn't read the package: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))),
         }
     }
 
@@ -90,6 +157,17 @@ impl Tool {
                     c.arg("-p-");
                 }
                 c.arg("--").arg(archive).arg(d);
+            }
+            ToolKind::AppleArchive => {
+                c.args(["extract", "-i"]).arg(archive).arg("-d").arg(dest);
+            }
+            // xip expands into the folder it runs in.
+            ToolKind::Xip => {
+                c.arg("--expand").arg(archive).current_dir(dest);
+            }
+            // pkgutil makes the folder itself; `extract` removes the empty one first.
+            ToolKind::Pkg => {
+                c.arg("--expand-full").arg(archive).arg(dest);
             }
         }
         c.env("LC_ALL", "C.UTF-8");
@@ -121,6 +199,10 @@ pub fn extract(
     cancelled: &dyn Fn() -> bool,
     mut event: impl FnMut(ToolEvent),
 ) -> Result<(), Error> {
+    if tool.kind == ToolKind::Pkg {
+        std::fs::remove_dir(dest)
+            .map_err(|e| Error::Unsupported(format!("couldn't prepare for pkgutil: {e}")))?;
+    }
     let mut cmd = tool.command(archive, dest, password.is_some());
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())

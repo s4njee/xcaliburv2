@@ -239,6 +239,7 @@ impl Shell {
         &mut self,
         sources: Vec<PathBuf>,
         format: xx_ops::archive::Format,
+        mac: xx_ops::archive::MacMetadata,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -257,7 +258,11 @@ impl Shell {
         name.push(format.extension());
         self.prompt(
             Intent::Archive {
-                action: xx_ops::archive::Action::Compress { sources, format },
+                action: xx_ops::archive::Action::Compress {
+                    sources,
+                    format,
+                    mac,
+                },
                 directory: self.location.clone(),
                 name,
             },

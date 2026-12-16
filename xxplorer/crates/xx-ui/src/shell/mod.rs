@@ -7,7 +7,7 @@
 //! content-sniffed kinds and optional system icons.
 
 pub(crate) mod alias;
-mod archives;
+pub(crate) mod archives;
 mod cloud;
 mod column_layout;
 mod column_view;
@@ -3533,12 +3533,10 @@ impl Shell {
                     && let Some(card) = photo_import::card_of(folder)
                 {
                     self.prompt_photo_import(photo_import::folder_volume(card), window, cx);
-                } else if let Some(extension) = other.strip_prefix("archive-compress:")
-                    && let Some(format) = xx_ops::archive::Format::WRITABLE
-                        .into_iter()
-                        .find(|format| format.extension() == extension)
+                } else if let Some(choice) = other.strip_prefix("archive-compress:")
+                    && let Some((format, mac)) = archives::compress_choice(choice)
                 {
-                    self.prompt_compress(targets, format, window, cx);
+                    self.prompt_compress(targets, format, mac, window, cx);
                 }
             }
         }

@@ -169,8 +169,8 @@ impl SubtitleStream {
             .then_some("copy");
         }
         Some(match container {
-            Container::Mp4 if !normalized && self.codec == "mov_text" => "copy",
-            Container::Mp4 => "mov_text",
+            Container::Mp4 | Container::Mov if !normalized && self.codec == "mov_text" => "copy",
+            Container::Mp4 | Container::Mov => "mov_text",
             Container::WebM if !normalized && self.codec == "webvtt" => "copy",
             Container::WebM => "webvtt",
             Container::Mkv => match self.codec.as_str() {

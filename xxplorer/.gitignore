@@ -3,3 +3,4 @@
 /.cargo/config.toml
 __pycache__/
 /third_party/gpui-pre-linux
+/third_party/libarchive-*

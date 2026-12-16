@@ -16,8 +16,10 @@ use crate::control::Reservation;
 use crate::tree::{self, Bytes, Dir, Kind, PinnedDir, Stamp, component};
 
 mod job;
+mod mac;
 pub(crate) use job::is_archive_journal;
 pub use job::{ArchiveJob, PendingArchive, pending_archives};
+pub use mac::MacMetadata;
 
 const CHUNK: usize = 128 * 1024;
 
@@ -320,6 +322,8 @@ pub enum Action {
     Compress {
         sources: Vec<PathBuf>,
         format: Format,
+        /// What happens to Mac-only metadata; [`MacMetadata::Leave`] off the Mac.
+        mac: MacMetadata,
     },
     Extract {
         source: PathBuf,
@@ -449,7 +453,11 @@ pub struct ReadOptions {
 impl ReadOptions {
     /// Whether the member at `path` is to be extracted.
     pub fn wanted(&self, path: &Path) -> bool {
-        self.only.is_empty() || self.only.iter().any(|o| path.starts_with(o))
+        let chosen = |path: &Path| self.only.iter().any(|o| path.starts_with(o));
+        self.only.is_empty()
+            || chosen(path)
+            // A chosen item's Mac metadata comes with it, to be folded back (MAC-Z2).
+            || (cfg!(target_os = "macos") && mac::described_by(path).is_some_and(|i| chosen(&i)))
     }
 
     /// Whether `path` is a folder holding something wanted (created for it, not for itself).
@@ -732,6 +740,8 @@ const READ_SUFFIXES: &[&[u8]] = &[
     b".lha",
     b".xar",
     b".pkg",
+    b".mpkg",
+    b".xip",
     b".deb",
     b".rpm",
     b".a",
@@ -771,8 +781,15 @@ fn read_suffix(name: &OsStr) -> Option<usize> {
     {
         return Some(4);
     }
+    // Apple Archive, which only macOS's `aa` reads (MAC-Z4).
+    let apple: &[&[u8]] = if cfg!(target_os = "macos") {
+        &[b".aar", b".yaa"]
+    } else {
+        &[]
+    };
     READ_SUFFIXES
         .iter()
+        .chain(apple)
         .find(|s| lower.ends_with(s) && lower.len() > s.len())
         .map(|s| s.len())
 }
@@ -1260,10 +1277,19 @@ fn extract_external(
         ))
         .into());
     };
-    report(Progress::Note(format!(
-        "libarchive can't read this ({reason}); extracting with {}",
-        tool.name()
-    )))?;
+    report(Progress::Note(
+        if xx_archive::external::Tool::apple(&archive).is_some() {
+            format!("{reason}: extracting with macOS's {}", tool.name())
+        } else {
+            format!(
+                "libarchive can't read this ({reason}); extracting with {}",
+                tool.name()
+            )
+        },
+    ))?;
+    if let Some(verdict) = tool.signature(&archive)? {
+        report(Progress::Note(verdict))?;
+    }
     let stage = Stage::new(destination)?;
     if let Some(job) = job.as_deref_mut() {
         stage.parent.open()?.sync()?;
@@ -1329,6 +1355,11 @@ fn extract_external(
         packed_total,
         unpacked,
     })?;
+    mac::finish_stage(
+        &dest,
+        mac::quarantine_of(&source.file()?).as_deref(),
+        report,
+    )?;
     stage.directory.open(OsStr::new("item"))?.sync()?;
     source.unchanged()?;
     report(Progress::Publishing)?;
@@ -1362,6 +1393,29 @@ fn extract_impl(
 
     // What is it? One header tells the format; listing first only when it's cheap.
     // A first header libarchive can't read (a 7z with encrypted headers) goes to 7-Zip too.
+    // On a Mac, Apple's formats go to Apple's tools, which check signatures and unpack what
+    // libarchive leaves packed (a package's payloads, a .xip's content) (MAC-Z4).
+    if !options.no_external
+        && let Some(tool) = xx_archive::external::Tool::apple(&source.path())
+    {
+        report(Progress::Opened {
+            format: tool.name().to_owned(),
+            filters: Vec::new(),
+            backend: tool.name().to_owned(),
+        })?;
+        return extract_external(
+            &source,
+            destination,
+            &name,
+            placement,
+            options,
+            "an Apple format",
+            packed_total,
+            control,
+            &mut report,
+            job,
+        );
+    }
     let (format, unreadable) = {
         let mut probe = source.reader(&mut file, options)?;
         let first = probe.next_header();
@@ -1485,6 +1539,11 @@ fn extract_impl(
         }
         // A share that keeps no modes (GVfs SMB) still gets the data.
         crate::tree::set_mode(&item, 0o644)?;
+        mac::finish_stage(
+            &stage.temp.path().join("item"),
+            mac::quarantine_of(&file).as_deref(),
+            &mut report,
+        )?;
         item.sync_all()?;
         report(Progress::Member {
             path: PathBuf::from(&name),
@@ -1535,6 +1594,24 @@ fn extract_impl(
             .path
             .file_name()
             .context("Missing archive member name")?;
+        // The member's Mac metadata, which libarchive took from the zip's `__MACOSX`: staged
+        // where a zip keeps it, for `mac::finish_stage` to fold back (MAC-Z2).
+        // A tar's attributes (pax headers, as macOS's tar writes them) take the same way.
+        #[cfg(target_os = "macos")]
+        if let Some(metadata) = header.mac_metadata.clone().or_else(|| {
+            (!header.xattrs.is_empty())
+                .then(|| mac::encode(&header.xattrs))
+                .flatten()
+        }) {
+            let sidecar = mac::sidecar_path(&entry.path).context("Missing archive member name")?;
+            let parent = make_parents(&root, &sidecar)?;
+            match parent.create_file(sidecar.file_name().context("Missing sidecar name")?) {
+                Ok(mut file) => file.write_all(&metadata)?,
+                // The zip had both, or holds the member twice: the first one stands.
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
         let mut outcome = MemberOutcome::Written;
         match entry.kind {
             EntryKind::Directory => {
@@ -1736,6 +1813,11 @@ fn extract_impl(
             d.hand_over()?;
         }
     }
+    mac::finish_stage(
+        &stage.temp.path().join("item"),
+        mac::quarantine_of(&file).as_deref(),
+        &mut report,
+    )?;
     // On a Mac, this is what makes all of it safe.
     root.sync()?;
     if format.filters.iter().any(|f| f == "gzip") {
@@ -1880,14 +1962,36 @@ fn write_tar<W: Write>(
     Ok(tar.into_inner()?)
 }
 
+/// Whether [`MacMetadata::Clean`] leaves this item out: a `.DS_Store`, or a `._` file holding
+/// AppleDouble metadata (what macOS writes beside items on disks without attributes).
+fn mac_only(dir: &Dir, name: &OsStr, stamp: Stamp) -> anyhow::Result<bool> {
+    if stamp.kind != Kind::Regular {
+        return Ok(false);
+    }
+    if mac::is_finder_file(name.as_bytes()) {
+        return Ok(true);
+    }
+    if mac::sidecar_name(name.as_bytes()).is_none() {
+        return Ok(false);
+    }
+    let mut head = [0u8; 8];
+    let mut file = file_for_archive(dir, name, stamp)?;
+    let n = file.read(&mut head)?;
+    Ok(mac::is_apple_double(&head[..n]))
+}
+
 fn write_zip(
     output: File,
     sources: &[Source],
+    metadata: MacMetadata,
     control: &JobControl,
     progress: &mut dyn FnMut(u64) -> io::Result<()>,
 ) -> anyhow::Result<File> {
     let mut zip = zip::ZipWriter::new(output);
     visit_sources(sources, control, |dir, name, path, stamp, meta| {
+        if metadata == MacMetadata::Clean && mac_only(dir, name, stamp)? {
+            return Ok(());
+        }
         let label = path.to_str().context(
             "ZIP creation requires UTF-8 filenames. Use a TAR format for this selection.",
         )?;
@@ -1912,6 +2016,24 @@ fn write_zip(
                 zip.add_symlink(label, target, options)?;
             }
         }
+        // As Finder's Compress: the item's attributes in `__MACOSX/<folder>/._<name>`.
+        #[cfg(target_os = "macos")]
+        if metadata == MacMetadata::Keep {
+            let attributes = mac::attributes_of(&dir.open_metadata(name)?)?;
+            if !attributes.is_empty() {
+                let bytes = mac::encode(&attributes)
+                    .with_context(|| format!("{label}'s Mac metadata is too large for a zip"))?;
+                let sidecar = match label.rsplit_once('/') {
+                    Some((folder, leaf)) => format!("{}/{folder}/._{leaf}", mac::FOLDER),
+                    None => format!("{}/._{label}", mac::FOLDER),
+                };
+                let options = zip::write::SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Deflated)
+                    .unix_permissions(0o644);
+                zip.start_file(sidecar, options)?;
+                zip.write_all(&bytes)?;
+            }
+        }
         Ok(())
     })?;
     Ok(zip.finish()?)
@@ -1926,19 +2048,42 @@ pub fn compress(
     control: &JobControl,
     report: impl FnMut(Progress) -> io::Result<()>,
 ) -> anyhow::Result<()> {
+    compress_with(paths, output, format, MacMetadata::Leave, control, report)
+}
+
+/// [`compress`], choosing what happens to Mac metadata (MAC-Z2). Keep and Clean are for zip.
+pub fn compress_with(
+    paths: &[PathBuf],
+    output: &Path,
+    format: Format,
+    metadata: MacMetadata,
+    control: &JobControl,
+    report: impl FnMut(Progress) -> io::Result<()>,
+) -> anyhow::Result<()> {
     let (destination, name) = archive_location(output, true)?;
     let sources = paths
         .iter()
         .map(|path| Source::resolve(path))
         .collect::<anyhow::Result<Vec<_>>>()?;
-    compress_impl(sources, destination, name, format, control, report, None)
+    compress_impl(
+        sources,
+        destination,
+        name,
+        format,
+        metadata,
+        control,
+        report,
+        None,
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compress_impl(
     sources: Vec<Source>,
     destination: PinnedDir,
     name: OsString,
     format: Format,
+    metadata: MacMetadata,
     control: &JobControl,
     mut report: impl FnMut(Progress) -> io::Result<()>,
     mut job: Option<&mut ArchiveJob>,
@@ -1947,6 +2092,10 @@ fn compress_impl(
     ensure!(
         Format::WRITABLE.contains(&format),
         "Archive format is read-only"
+    );
+    ensure!(
+        metadata == MacMetadata::Leave || format == Format::Zip,
+        "Keeping or cleaning Mac metadata is for zip archives"
     );
     let _queue = Reservation::acquire(
         sources
@@ -2004,7 +2153,7 @@ fn compress_impl(
         report(Progress::Transferring { done, total })
     };
     let file = match format {
-        Format::Zip => write_zip(file, &sources, control, &mut progress)?,
+        Format::Zip => write_zip(file, &sources, metadata, control, &mut progress)?,
         Format::Tar => write_tar(file, &sources, control, &mut progress)?,
         Format::TarGzip => write_tar(
             flate2::write::GzEncoder::new(file, flate2::Compression::default()),

@@ -98,7 +98,7 @@ impl Codec {
 
     pub fn quality_default(self) -> u8 {
         match self {
-            Self::H264 | Self::VaapiH264 | Self::NvencH264 => 22,
+            Self::H264 | Self::VaapiH264 | Self::NvencH264 | Self::VtH264 => 22,
             Self::Av1 | Self::Av1Ten | Self::Vp9 => 30,
             _ => 25,
         }
@@ -112,6 +112,10 @@ impl Codec {
             Self::Hevc | Self::Hevc10 => "Try RF 20–25 for 1080p or 22–28 for 2160p.",
             Self::Av1 | Self::Av1Ten => "Try CRF 24–32 for 1080p or 26–34 for 2160p.",
             Self::Vp9 => "Try CQ 25–32 for 1080p or 28–35 for 2160p.",
+            Self::VtH264 | Self::VtHevc | Self::VtHevc10 => {
+                "VideoToolbox maps this onto its own quality scale. Lower values keep more detail."
+            }
+            Self::VtProRes => "ProRes has a fixed quality; this setting doesn't change it.",
             _ => {
                 "The hardware encoder uses a constant quantizer. Lower values generally keep more detail."
             }

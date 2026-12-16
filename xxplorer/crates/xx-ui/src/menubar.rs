@@ -193,16 +193,9 @@ pub fn menus(state: &State) -> Vec<Menu> {
         item("Quit xxplorer", Quit, true),
     ]);
 
-    let compress = xx_ops::archive::Format::WRITABLE
+    let compress = crate::shell::archives::compress_choices()
         .into_iter()
-        .map(|format| {
-            let extension = format.extension();
-            command(
-                extension.to_uppercase(),
-                format!("archive-compress:{extension}"),
-                true,
-            )
-        })
+        .map(|(choice, label)| command(label, format!("archive-compress:{choice}"), true))
         .collect();
     let mut tags: Vec<MenuItem> = (state.tags.iter())
         .map(|tag| command(tag.clone(), format!("tag-toggle:{tag}"), true))

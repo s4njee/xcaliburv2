@@ -19,6 +19,38 @@ use crate::{
 
 const PROBE: Duration = Duration::from_secs(5);
 
+/// The `device` of VideoToolbox encoders that run through FFmpeg.
+pub const VIDEOTOOLBOX: &str = "videotoolbox";
+/// The `device` of the same encoders run through `avconvert`, on a Mac without FFmpeg.
+pub const AVCONVERT: &str = "avconvert";
+
+/// The Mac's chip, such as "Apple M2 Pro".
+fn apple_chip() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        let mut buf = [0u8; 128];
+        let mut len = buf.len();
+        // SAFETY: the name is a C string; buf and len describe a writable buffer.
+        let ok = unsafe {
+            libc::sysctlbyname(
+                c"machdep.cpu.brand_string".as_ptr(),
+                buf.as_mut_ptr().cast(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        } == 0;
+        if ok {
+            let name = String::from_utf8_lossy(&buf[..len.min(buf.len())]);
+            let name = name.trim_end_matches('\0').trim();
+            if !name.is_empty() {
+                return name.to_owned();
+            }
+        }
+    }
+    "Apple".into()
+}
+
 #[derive(Clone, Debug)]
 pub struct Hardware {
     pub codec: Codec,
@@ -40,6 +72,12 @@ pub struct Tools {
     pub(crate) magick: Option<PathBuf>,
     pub(crate) cjxl: Option<PathBuf>,
     pub(crate) djxl: Option<PathBuf>,
+    /// macOS: AVFoundation's converter, which converts video when FFmpeg is missing.
+    pub(crate) avconvert: Option<PathBuf>,
+    /// macOS: xxplorer's ImageIO helper, which converts images when libvips is missing.
+    pub(crate) imageio: Option<PathBuf>,
+    /// The formats the ImageIO helper says it can write on this Mac.
+    imageio_formats: Vec<Format>,
     encoders: HashSet<String>,
     filters: HashSet<String>,
     savers: HashSet<String>,
@@ -49,6 +87,15 @@ pub struct Tools {
 }
 
 impl Tools {
+    #[cfg(test)]
+    pub(crate) fn test_imageio(formats: &[Format]) -> Self {
+        Self {
+            imageio: Some("/Applications/XXplorer.app/Contents/MacOS/xx-imageio".into()),
+            imageio_formats: formats.to_vec(),
+            ..Self::default()
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn test_vips(vips: PathBuf) -> Self {
         Self {
@@ -83,8 +130,12 @@ impl Tools {
     }
 
     pub fn detect() -> Self {
-        let path = env::var_os("PATH").unwrap_or_default();
-        let find = |tool| executable(&path, tool);
+        Self::detect_in(&env::var_os("PATH").unwrap_or_default())
+    }
+
+    /// The tools on `path` alone. `/usr/bin:/bin` is what a Mac without Homebrew has.
+    pub fn detect_in(path: &std::ffi::OsStr) -> Self {
+        let find = |tool| executable(path, tool);
         let mut tools = Self {
             ffmpeg: find("ffmpeg"),
             ffprobe: find("ffprobe"),
@@ -195,10 +246,46 @@ impl Tools {
             }
         }
         tools.hardware = tools.probe_hardware();
+        if cfg!(target_os = "macos") {
+            tools.detect_apple(path);
+        }
         tools
     }
 
-    pub fn image_available(&self, format: Format) -> bool {
+    /// What a Mac converts with when FFmpeg or libvips is missing (MAC-Z5): `avconvert` for
+    /// video and the ImageIO helper, from beside this program or on `path`, for images.
+    fn detect_apple(&mut self, path: &std::ffi::OsStr) {
+        self.avconvert = executable(path, "avconvert");
+        if self.ffmpeg.is_none() && self.avconvert.is_some() {
+            let label = format!("{} · AVFoundation", apple_chip());
+            for codec in [Codec::VtH264, Codec::VtHevc, Codec::VtProRes] {
+                self.hardware.push(Hardware {
+                    codec,
+                    device: AVCONVERT.into(),
+                    label: label.clone(),
+                    profiles: Vec::new(),
+                });
+            }
+        }
+        self.imageio = env::current_exe()
+            .ok()
+            .map(|exe| exe.with_file_name(crate::apple::IMAGEIO))
+            .filter(|helper| {
+                fs::metadata(helper)
+                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            })
+            .or_else(|| executable(path, crate::apple::IMAGEIO));
+        if let Some(helper) = &self.imageio {
+            self.imageio_formats = crate::apple::writable_formats(helper);
+        }
+    }
+
+    /// Images go to the ImageIO helper only when libvips is missing.
+    pub(crate) fn native_images(&self) -> bool {
+        self.vips.is_none() && self.imageio.is_some()
+    }
+
+    fn vips_available(&self, format: Format) -> bool {
         match format {
             Format::Jxl => self.vips.is_some() && self.cjxl.is_some(),
             Format::Heic => self.heif_hevc,
@@ -207,8 +294,13 @@ impl Tools {
         }
     }
 
+    pub fn image_available(&self, format: Format) -> bool {
+        self.vips_available(format)
+            || (self.native_images() && self.imageio_formats.contains(&format))
+    }
+
     pub fn image_metadata_available(&self) -> bool {
-        self.vipsheader.is_some() && self.vipsedit.is_some()
+        (self.vipsheader.is_some() && self.vipsedit.is_some()) || self.native_images()
     }
 
     pub fn tiff_exif_available(&self) -> bool {
@@ -295,8 +387,17 @@ impl Tools {
                     ]);
                 }
                 command.args(["-frames:v", "1", "-c:v", codec.encoder()]);
-                if !vaapi {
-                    command.args(["-gpu", &device]);
+                match codec {
+                    c if Codec::NVENC.contains(&c) => {
+                        command.args(["-gpu", &device]);
+                    }
+                    Codec::VtHevc10 => {
+                        command.args(["-pix_fmt", "p010le"]);
+                    }
+                    Codec::VtProRes => {
+                        command.args(["-pix_fmt", "p210le"]);
+                    }
+                    _ => {}
                 }
                 if let Some(profile_name) =
                     profile.ffmpeg(codec).filter(|_| codec != Codec::NvencAv1)
@@ -352,6 +453,12 @@ impl Tools {
             );
             for codec in Codec::NVENC {
                 test(codec, "0".into(), label.clone());
+            }
+        }
+        if cfg!(target_os = "macos") {
+            let label = format!("{} · VideoToolbox", apple_chip());
+            for codec in Codec::VIDEOTOOLBOX {
+                test(codec, VIDEOTOOLBOX.into(), label.clone());
             }
         }
         found
@@ -557,6 +664,9 @@ fn fps(rate: &str) -> Option<f64> {
 }
 
 pub fn probe_video(tools: &Tools, source: &Path, control: &JobControl) -> Result<Media> {
+    if tools.ffprobe.is_none() && tools.avconvert.is_some() {
+        return crate::apple::probe(source);
+    }
     let ffprobe = tools
         .ffprobe
         .as_ref()
@@ -598,7 +708,41 @@ pub fn probe_video(tools: &Tools, source: &Path, control: &JobControl) -> Result
     ensure!(!oversized, "Video probe metadata is too large");
     let probe: Probe =
         serde_json::from_str(&output).context("Invalid video information from FFprobe")?;
-    read_probe(probe)
+    let mut media = read_probe(probe)?;
+    fill_colour(&mut media, crate::mp4_colour::read(source));
+    Ok(media)
+}
+
+/// What FFprobe left out of the video's colour, from the container's own `colr` box (MAC-Z6):
+/// FFmpeg 9.0.2 drops HEVC's HLG and PQ transfer that iPhone clips declare there. FFprobe's
+/// values win where it has them.
+pub(crate) fn fill_colour(media: &mut Media, container: Option<crate::mp4_colour::Colour>) {
+    let Some(container) = container else {
+        return;
+    };
+    let color = &mut media.color;
+    for (ours, theirs) in [
+        (&mut color.primaries, container.primaries),
+        (&mut color.transfer, container.transfer),
+        (&mut color.matrix, container.matrix),
+        (&mut color.range, container.range),
+    ] {
+        // FFprobe says "unknown" where the stream has no value, as 9.0.2 does for these.
+        if ours
+            .as_deref()
+            .is_none_or(|v| matches!(v, "unknown" | "unspecified" | "reserved"))
+            && let Some(theirs) = theirs
+        {
+            *ours = Some(theirs.to_owned());
+        }
+    }
+    if media.hdr.is_none() {
+        media.hdr = match color.transfer.as_deref() {
+            Some("arib-std-b67") => Some("HLG"),
+            Some("smpte2084") => Some("PQ"),
+            _ => None,
+        };
+    }
 }
 
 fn read_probe(probe: Probe) -> Result<Media> {
@@ -728,6 +872,42 @@ fn language(tags: &Tags) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// MAC-Z6: a clip FFprobe reports without a transfer is HDR when its `colr` box says so;
+    /// what FFprobe did report stays.
+    #[test]
+    fn the_containers_colour_fills_what_ffprobe_left_out() {
+        let container = crate::mp4_colour::Colour {
+            primaries: Some("bt2020"),
+            transfer: Some("arib-std-b67"),
+            matrix: Some("bt2020nc"),
+            range: Some("tv"),
+        };
+        let mut media = Media {
+            color: VideoColor {
+                matrix: Some("bt709".into()),
+                transfer: Some("unknown".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        fill_colour(&mut media, Some(container.clone()));
+        assert_eq!(media.hdr, Some("HLG"));
+        assert_eq!(media.color.transfer.as_deref(), Some("arib-std-b67"));
+        assert_eq!(media.color.matrix.as_deref(), Some("bt709"));
+        let mut sdr = Media {
+            color: VideoColor {
+                transfer: Some("bt709".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        fill_colour(&mut sdr, Some(container));
+        assert_eq!(sdr.hdr, None, "FFprobe's transfer wins");
+        let mut none = Media::default();
+        fill_colour(&mut none, None);
+        assert_eq!(none.hdr, None);
+    }
 
     #[test]
     fn path_lookup_skips_non_executable_and_missing_tools() {

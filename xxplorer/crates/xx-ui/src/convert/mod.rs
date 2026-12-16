@@ -771,7 +771,7 @@ impl Convert {
                     passes,
                     effort: self.value("Encoder preset", cx),
                     fps,
-                    faststart: container == Container::Mp4 && self.checked("Web optimized"),
+                    faststart: container.quicktime() && self.checked("Web optimized"),
                     device,
                     output,
                     ..VideoJob::default()
@@ -1508,7 +1508,8 @@ impl Render for Convert {
                                 d.child(self.check("Move originals to Trash afterwards"))
                             })
                             .when(
-                                self.kind == Kind::Video && self.choice("Container", cx) == 0,
+                                self.kind == Kind::Video
+                                    && Container::ALL[self.choice("Container", cx)].quicktime(),
                                 |d| d.child(self.check("Web optimized")),
                             )
                             .child(div().w_full().min_w_0().text_size(px(11.)).text_color(p.text_muted).truncate().child(match &feedback {

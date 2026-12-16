@@ -901,7 +901,17 @@ permissions again.
   on a Mac.
 - Z6: `xx-convert/src/mp4_colour.rs`; `cargo test -p xx-convert --test media hlg_clips`.
 - Not tried: a Mac without Homebrew, opening a quarantined app, a signed package or a `.xip`, a
-  real iPhone clip. Not done: `.dmg` contents without mounting, and MAC-Z5.
+  real iPhone clip. Not done: `.dmg` contents without mounting.
+
+**MAC-Z5 as built (2026-12-16)**: `xx-convert/src/apple.rs` and `src/bin/xx-imageio.rs`; check with
+`cargo test -p xx-convert --test apple` on a Mac. The clean-Mac tests search only `/usr/bin:/bin`
+(and the helper's folder); the fixtures are made with sips and Homebrew's FFmpeg.
+- Photos without libvips: no WebP or JPEG XL (ImageIO doesn't write them), no lossless HEIC/AVIF,
+  no colour conversion, box/percent resize, crop or sharpen, no previews; XMP is kept only as its
+  IPTC fields; HDR gain maps are dropped.
+- Movies without FFmpeg: MP4 and QuickTime sources only; no quality knob (avconvert presets), no
+  filters, subtitles, frame-rate change, audio choices or exact sizes; H.265 no smaller than 1080
+  lines, H.264 no smaller than 480; ProRes at the source's size.
 
 ### T — Tests, CI and speed
 

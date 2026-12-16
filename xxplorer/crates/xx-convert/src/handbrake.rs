@@ -240,7 +240,7 @@ fn convert(f: &mut Fields) -> Result<VideoJob> {
         .take::<bool>("Optimize")
         .or_else(|| f.take("Mp4HttpOptimize"))
         .unwrap_or_default();
-    if container == Container::Mp4 {
+    if container.quicktime() {
         job.faststart = optimize;
     } else if optimize {
         f.skip("Optimize (only applies to MP4)");

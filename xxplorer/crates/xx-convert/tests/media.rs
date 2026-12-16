@@ -892,6 +892,29 @@ fn subtitle_tracks_clip_keep_and_burn_with_byte_paths() {
     clean(dir.path());
 }
 
+/// MAC-Z6: an HLG clip is labelled from its own `colr` box when FFprobe loses the transfer
+/// (Homebrew's FFmpeg 9.0.2 reports "unknown"). Needs only x265, so it runs on the Mac.
+#[test]
+fn hlg_clips_are_labelled_even_where_ffprobe_drops_the_tags() {
+    let tools = Tools::cached();
+    if !tools.video_available(Codec::Hevc10) || tool_fails("ffprobe") {
+        eprintln!("Skipping HLG label fixture: requires ffmpeg with x265");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("hlg.mov");
+    run(Command::new("ffmpeg").args([
+        "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=64x64:r=5:d=1",
+        "-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1",
+        "-x265-params", "pools=none:frame-threads=1:log-level=error:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc",
+        "-color_trc", "arib-std-b67", "-color_primaries", "bt2020", "-colorspace", "bt2020nc", "-movflags", "+write_colr",
+    ]).arg(&source));
+    let media = probe_video(tools, &source, &JobControl::default()).unwrap();
+    assert_eq!(media.hdr, Some("HLG"));
+    assert_eq!(media.color.transfer.as_deref(), Some("arib-std-b67"));
+    assert_eq!(media.color.primaries.as_deref(), Some("bt2020"));
+}
+
 #[test]
 fn hdr_filters_map_hlg_pixels_to_sdr_and_keep_hlg_in_main10() {
     use xx_convert::{Container, ToneMap, VideoFilters};

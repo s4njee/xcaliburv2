@@ -109,23 +109,42 @@ pub fn video_presets(tools: &Tools) -> Vec<BuiltinVideoPreset> {
             .filter(|gpu| &gpu.device == device && &gpu.label == label)
         {
             let (format, height) = match gpu.codec {
-                Codec::VaapiH264 | Codec::NvencH264 => ("H.264", 1080),
-                Codec::VaapiHevc | Codec::NvencHevc => ("H.265", 2160),
-                Codec::VaapiHevc10 => ("H.265 10-bit", 2160),
-                Codec::VaapiAv1 | Codec::NvencAv1 => ("AV1", 2160),
-                Codec::VaapiAv1Ten => ("AV1 10-bit", 2160),
+                Codec::VaapiH264 | Codec::NvencH264 | Codec::VtH264 => ("H.264", Some(1080)),
+                Codec::VaapiHevc | Codec::NvencHevc | Codec::VtHevc => ("H.265", Some(2160)),
+                Codec::VaapiHevc10 | Codec::VtHevc10 => ("H.265 10-bit", Some(2160)),
+                Codec::VaapiAv1 | Codec::NvencAv1 => ("AV1", Some(2160)),
+                Codec::VaapiAv1Ten => ("AV1 10-bit", Some(2160)),
+                // ProRes is for editing: same size and frame rate as the source.
+                Codec::VtProRes => ("ProRes 422", None),
                 _ => continue,
+            };
+            // avconvert keeps the source's frame rate (MAC-Z5).
+            let fps = if device == crate::tools::AVCONVERT || height.is_none() {
+                Fps::Source
+            } else {
+                Fps::Peak(60)
             };
             let depth = if gpu.codec.ten_bit() { 10 } else { 8 };
             entries.push(BuiltinVideoPreset {
                 id: format!("hardware:{}:{depth}:{device}", gpu.codec.encoder()),
-                label: format!("{format} hardware · {height}p60"),
+                label: match (height, fps) {
+                    (Some(height), Fps::Peak(rate)) => {
+                        format!("{format} hardware · {height}p{rate}")
+                    }
+                    (Some(height), _) => format!("{format} hardware · {height}p"),
+                    (None, _) => format!("{format} hardware · source size"),
+                },
                 group: group.clone(),
                 settings: VideoJob {
                     codec: gpu.codec,
+                    container: if gpu.codec == Codec::VtProRes {
+                        crate::Container::Mov
+                    } else {
+                        crate::Container::Mp4
+                    },
                     device: Some(device.clone()),
-                    height: Some(height),
-                    fps: Fps::Peak(60),
+                    height,
+                    fps,
                     rate: Rate::Quality(gpu.codec.quality_default()),
                     ..VideoJob::default()
                 },

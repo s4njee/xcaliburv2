@@ -4,8 +4,8 @@ use std::path::Path;
 use anyhow::{Context, Result, ensure};
 
 use crate::{
-    Codec, Container, CropInsets, EncodePass, EncoderSpeed, Format, Fps, ImageJob, Media, PassMode,
-    Rate, VideoJob,
+    Codec, CropInsets, EncodePass, EncoderSpeed, Format, Fps, ImageJob, Media, PassMode, Rate,
+    VideoJob,
 };
 
 pub(crate) const PROTOCOLS: &str = "file,pipe";
@@ -176,6 +176,13 @@ pub(crate) struct VideoExtras {
     pub subtitles: crate::subtitles::SubtitlePlan,
 }
 
+/// The quality slider runs 0–51, lower is better. VideoToolbox's `-q:v` runs
+/// 1–100, higher is better.
+fn videotoolbox_quality(quality: u8) -> u8 {
+    let quality = u32::from(quality.min(51));
+    (100 - (quality * 99 + 25) / 51) as u8
+}
+
 pub(crate) fn ffmpeg(
     job: &VideoJob,
     media: &Media,
@@ -306,7 +313,7 @@ pub(crate) fn ffmpeg(
                 track.disposition,
             ],
         );
-        let title_tag = if job.container == Container::Mp4 {
+        let title_tag = if job.container.quicktime() {
             "handler_name"
         } else {
             "title"
@@ -323,10 +330,12 @@ pub(crate) fn ffmpeg(
     if job.codec != Copy {
         job.filters
             .validate_options(job.codec, job.container, media)?;
-        let depth = if job.codec.ten_bit() {
-            "yuv420p10le"
-        } else {
-            "yuv420p"
+        let depth = match job.codec {
+            // VideoToolbox takes semi-planar input; ProRes 422 is 10-bit 4:2:2.
+            VtHevc10 => "p010le",
+            VtProRes => "p210le",
+            codec if codec.ten_bit() => "yuv420p10le",
+            _ => "yuv420p",
         };
         // FFmpeg applies the source display matrix before our crop, explicit rotation
         // and flip. Stream copy leaves its display matrix intact.
@@ -462,6 +471,13 @@ pub(crate) fn ffmpeg(
                     );
                 } else if nvenc {
                     add(&mut args, &["-rc", "constqp", "-qp", &value]);
+                } else if job.codec == VtProRes {
+                    // ProRes has no rate control; its profile sets the quality.
+                } else if Codec::VIDEOTOOLBOX.contains(&job.codec) {
+                    add(
+                        &mut args,
+                        &["-q:v", &videotoolbox_quality(quality).to_string()],
+                    );
                 } else {
                     add(&mut args, &["-crf", &value]);
                     if job.codec == Vp9 {
@@ -469,9 +485,13 @@ pub(crate) fn ffmpeg(
                     }
                 }
             }
+            Rate::Bitrate(_) if job.codec == VtProRes => {}
             Rate::Bitrate(k) => {
                 add(&mut args, &["-b:v", &format!("{k}k")]);
             }
+        }
+        if job.codec == VtProRes {
+            add(&mut args, &["-profile:v", "standard"]);
         }
         if let Some(n) = pass.number() {
             add(&mut args, &["-pass", &n.to_string()]);
@@ -501,7 +521,7 @@ pub(crate) fn ffmpeg(
         add(&mut args, &["-f", "null", "-"]);
         return Ok(args);
     }
-    if job.container == Container::Mp4 {
+    if job.container.quicktime() {
         let flags = match (job.faststart, metadata.use_mdta) {
             (true, true) => "+faststart+use_metadata_tags",
             (true, false) => "+faststart",

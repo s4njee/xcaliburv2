@@ -14,7 +14,7 @@ use mkit::context_menu::MenuItem;
 use mkit::dialog::{Dialog, OpenChanged};
 use xx_core::format_size;
 use xx_ops::JobControl;
-use xx_ops::archive::{self, Entry, EntryKind, Format};
+use xx_ops::archive::{self, Entry, EntryKind, Format, MacMetadata};
 
 use super::Shell;
 use crate::theme::palette;
@@ -345,16 +345,47 @@ pub(super) fn compress_menu() -> MenuItem {
     MenuItem::new("archive-compress", "Compress…")
         .icon("icons/archive.svg")
         .submenu(
-            Format::WRITABLE
+            compress_choices()
                 .into_iter()
-                .map(|format| {
-                    MenuItem::new(
-                        format!("archive-compress:{}", format.extension()),
-                        format.extension().to_uppercase(),
-                    )
-                })
+                .map(|(choice, label)| MenuItem::new(format!("archive-compress:{choice}"), label))
                 .collect(),
         )
+}
+
+/// Compress ▸'s choices as (action suffix, label). On a Mac, zip comes twice (MAC-Z2): "ZIP"
+/// keeps Mac metadata as Finder's Compress does, and "ZIP for Other Systems" leaves it out,
+/// with `.DS_Store` and `._` files.
+pub(crate) fn compress_choices() -> Vec<(String, String)> {
+    let mut choices = Vec::new();
+    for format in Format::WRITABLE {
+        let extension = format.extension();
+        choices.push((extension.to_owned(), extension.to_uppercase()));
+        if cfg!(target_os = "macos") && format == Format::Zip {
+            choices.push((
+                format!("{extension}-clean"),
+                "ZIP for Other Systems".to_owned(),
+            ));
+        }
+    }
+    choices
+}
+
+/// The format and Mac metadata handling an action suffix from [`compress_choices`] stands for.
+pub(crate) fn compress_choice(choice: &str) -> Option<(Format, MacMetadata)> {
+    let (extension, clean) = match choice.strip_suffix("-clean") {
+        Some(extension) => (extension, true),
+        None => (choice, false),
+    };
+    let format = Format::WRITABLE
+        .into_iter()
+        .find(|format| format.extension() == extension)?;
+    let mac = match (cfg!(target_os = "macos") && format == Format::Zip, clean) {
+        (true, true) => MacMetadata::Clean,
+        (true, false) => MacMetadata::Keep,
+        (false, true) => return None,
+        (false, false) => MacMetadata::Leave,
+    };
+    Some((format, mac))
 }
 
 /// Zip containers that people treat as documents, not archives: offered under Extract ▸ only,
@@ -795,5 +826,35 @@ impl Shell {
         self.archive_prompt = None;
         window.focus(&self.list_focus, cx);
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// MAC-Z2: every Compress choice maps back to its format; on a Mac zip comes twice, as
+    /// Finder's (keeping Mac metadata) and for other systems.
+    #[test]
+    fn compress_choices_round_trip() {
+        let choices = compress_choices();
+        for (choice, _) in &choices {
+            assert!(compress_choice(choice).is_some(), "{choice}");
+        }
+        let zip = compress_choice("zip").unwrap();
+        if cfg!(target_os = "macos") {
+            assert_eq!(choices.len(), Format::WRITABLE.len() + 1);
+            assert_eq!(zip, (Format::Zip, MacMetadata::Keep));
+            assert_eq!(
+                compress_choice("zip-clean"),
+                Some((Format::Zip, MacMetadata::Clean))
+            );
+        } else {
+            assert_eq!(choices.len(), Format::WRITABLE.len());
+            assert_eq!(zip, (Format::Zip, MacMetadata::Leave));
+            assert_eq!(compress_choice("zip-clean"), None);
+        }
+        assert_eq!(compress_choice("tar-clean"), None);
+        assert_eq!(compress_choice("nope"), None);
     }
 }
