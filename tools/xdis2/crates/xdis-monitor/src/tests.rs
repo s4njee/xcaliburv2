@@ -118,6 +118,22 @@ fn only_running_encodes_are_listed() {
     assert!(text.contains("No active encodes"), "{text}");
 }
 
+/// G27.3: a chunk's piece on its way says which chunk and which machine.
+#[test]
+fn a_piece_on_its_way_names_its_chunk_and_machine() {
+    let mut model = recorded();
+    model.state.jobs.get_mut(&17).unwrap().transfers = vec![xdis_wire::MonitorTransfer {
+        host: "apollo".into(),
+        direction: xdis_wire::TransferDirection::Piece,
+        batch: false,
+        bytes: 62,
+        total_bytes: 100,
+        chunk: Some(14),
+    }];
+    let text = draw(&model, 200, 60).join("\n");
+    assert!(text.contains("piece 14 → apollo 62%"), "{text}");
+}
+
 #[test]
 fn each_encode_says_which_episode_it_is() {
     let mut model = recorded();

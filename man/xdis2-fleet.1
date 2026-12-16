@@ -38,6 +38,9 @@ Print help
 xdis2\-fleet\-slots(1)
 Change each named host\*(Aqs chunk slot target, as HOST=N
 .TP
+xdis2\-fleet\-set(1)
+Change settings of one or more hosts: HOST... SETTING=VALUE..., where SETTING is `slots` (0 to 32) or `staging` (`pieces` or `whole`). Every value is checked first
+.TP
 xdis2\-fleet\-drain(1)
 Stop assigning work to this host as its current tasks finish
 .TP
@@ -45,7 +48,7 @@ xdis2\-fleet\-resume(1)
 Let this host accept new tasks again
 .TP
 xdis2\-fleet\-reset(1)
-Drop live changes of slots and the memory floor: the values in hosts.toml count again
+Drop live changes of slots, the memory floor and staging: the values in hosts.toml count again
 .TP
 xdis2\-fleet\-help(1)
 Print this message or the help of the given subcommand(s)

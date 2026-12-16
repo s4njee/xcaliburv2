@@ -637,6 +637,16 @@ _arguments "${_arguments_options[@]}" : \
 '*::targets:_default' \
 && ret=0
 ;;
+(set)
+_arguments "${_arguments_options[@]}" : \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::words:_default' \
+&& ret=0
+;;
 (drain)
 _arguments "${_arguments_options[@]}" : \
 '--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
@@ -680,6 +690,10 @@ _arguments "${_arguments_options[@]}" : \
         curcontext="${curcontext%:*:*}:xdis2-fleet-help-command-$line[1]:"
         case $line[1] in
             (slots)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(set)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -980,6 +994,10 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(set)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (drain)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -1092,9 +1110,10 @@ _xdis2__subcmd__events_commands() {
 _xdis2__subcmd__fleet_commands() {
     local commands; commands=(
 'slots:Change each named host'\''s chunk slot target, as HOST=N' \
+'set:Change settings of one or more hosts\: HOST... SETTING=VALUE..., where SETTING is \`slots\` (0 to 32) or \`staging\` (\`pieces\` or \`whole\`). Every value is checked first' \
 'drain:Stop assigning work to this host as its current tasks finish' \
 'resume:Let this host accept new tasks again' \
-'reset:Drop live changes of slots and the memory floor\: the values in hosts.toml count again' \
+'reset:Drop live changes of slots, the memory floor and staging\: the values in hosts.toml count again' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'xdis2 fleet commands' commands "$@"
@@ -1108,9 +1127,10 @@ _xdis2__subcmd__fleet__subcmd__drain_commands() {
 _xdis2__subcmd__fleet__subcmd__help_commands() {
     local commands; commands=(
 'slots:Change each named host'\''s chunk slot target, as HOST=N' \
+'set:Change settings of one or more hosts\: HOST... SETTING=VALUE..., where SETTING is \`slots\` (0 to 32) or \`staging\` (\`pieces\` or \`whole\`). Every value is checked first' \
 'drain:Stop assigning work to this host as its current tasks finish' \
 'resume:Let this host accept new tasks again' \
-'reset:Drop live changes of slots and the memory floor\: the values in hosts.toml count again' \
+'reset:Drop live changes of slots, the memory floor and staging\: the values in hosts.toml count again' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'xdis2 fleet help commands' commands "$@"
@@ -1135,6 +1155,11 @@ _xdis2__subcmd__fleet__subcmd__help__subcmd__resume_commands() {
     local commands; commands=()
     _describe -t commands 'xdis2 fleet help resume commands' commands "$@"
 }
+(( $+functions[_xdis2__subcmd__fleet__subcmd__help__subcmd__set_commands] )) ||
+_xdis2__subcmd__fleet__subcmd__help__subcmd__set_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 fleet help set commands' commands "$@"
+}
 (( $+functions[_xdis2__subcmd__fleet__subcmd__help__subcmd__slots_commands] )) ||
 _xdis2__subcmd__fleet__subcmd__help__subcmd__slots_commands() {
     local commands; commands=()
@@ -1149,6 +1174,11 @@ _xdis2__subcmd__fleet__subcmd__reset_commands() {
 _xdis2__subcmd__fleet__subcmd__resume_commands() {
     local commands; commands=()
     _describe -t commands 'xdis2 fleet resume commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__fleet__subcmd__set_commands] )) ||
+_xdis2__subcmd__fleet__subcmd__set_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 fleet set commands' commands "$@"
 }
 (( $+functions[_xdis2__subcmd__fleet__subcmd__slots_commands] )) ||
 _xdis2__subcmd__fleet__subcmd__slots_commands() {
@@ -1210,9 +1240,10 @@ _xdis2__subcmd__help__subcmd__events_commands() {
 _xdis2__subcmd__help__subcmd__fleet_commands() {
     local commands; commands=(
 'slots:Change each named host'\''s chunk slot target, as HOST=N' \
+'set:Change settings of one or more hosts\: HOST... SETTING=VALUE..., where SETTING is \`slots\` (0 to 32) or \`staging\` (\`pieces\` or \`whole\`). Every value is checked first' \
 'drain:Stop assigning work to this host as its current tasks finish' \
 'resume:Let this host accept new tasks again' \
-'reset:Drop live changes of slots and the memory floor\: the values in hosts.toml count again' \
+'reset:Drop live changes of slots, the memory floor and staging\: the values in hosts.toml count again' \
     )
     _describe -t commands 'xdis2 help fleet commands' commands "$@"
 }
@@ -1230,6 +1261,11 @@ _xdis2__subcmd__help__subcmd__fleet__subcmd__reset_commands() {
 _xdis2__subcmd__help__subcmd__fleet__subcmd__resume_commands() {
     local commands; commands=()
     _describe -t commands 'xdis2 help fleet resume commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__fleet__subcmd__set_commands] )) ||
+_xdis2__subcmd__help__subcmd__fleet__subcmd__set_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help fleet set commands' commands "$@"
 }
 (( $+functions[_xdis2__subcmd__help__subcmd__fleet__subcmd__slots_commands] )) ||
 _xdis2__subcmd__help__subcmd__fleet__subcmd__slots_commands() {

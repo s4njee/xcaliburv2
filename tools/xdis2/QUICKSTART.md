@@ -329,9 +329,10 @@ This works when the source names contain the season and episode, such as `My.Sho
 - **The CPU is not fully used.** Add a slot and watch free memory: `xdis2 fleet slots main=5`.
 - **The working disk is filling up.** Source copies stay on each machine until free space drops below
   4 GB, and then unused ones are deleted. To delete them sooner, set a higher limit in that machine's
-  `[host.xdis]`, for example `min_scratch_free_mib = 100000` for about 100 GB. Or set
-  `staging = "pieces"` there: the machine then gets only the part of each source it encodes, a
-  chunk at a time, and deletes it when the chunk is done. QTGMC jobs still send whole sources.
+  `[host.xdis]`, for example `min_scratch_free_mib = 100000` for about 100 GB. Machines without
+  `library` get only the part of each source they encode, a chunk at a time, and delete it when
+  the chunk is done; QTGMC jobs still send whole sources. `staging = "whole"` there sends whole
+  sources instead, or `xdis2 fleet set workstation1 staging=whole` while it runs.
 - **`plan` refuses a file.** The reason is on the next line. `add` queues nothing until every file in
   the list is accepted, so leave that file out or fix it.
 - **`already exists without a matching publication receipt`.** The output folder has a file with that

@@ -294,20 +294,25 @@ complete -c xdis2 -n "__fish_xdis2_using_subcommand daemon" -l config -d 'The se
 complete -c xdis2 -n "__fish_xdis2_using_subcommand daemon" -l db -d 'The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand daemon" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand daemon" -s h -l help -d 'Print help'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots drain resume reset help" -l config -d 'The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]' -r -F
-complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots drain resume reset help" -l db -d 'The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]' -r -F
-complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots drain resume reset help" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
-complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots drain resume reset help" -l json
-complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots drain resume reset help" -s h -l help -d 'Print help'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots drain resume reset help" -f -a "slots" -d 'Change each named host\'s chunk slot target, as HOST=N'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots drain resume reset help" -f -a "drain" -d 'Stop assigning work to this host as its current tasks finish'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots drain resume reset help" -f -a "resume" -d 'Let this host accept new tasks again'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots drain resume reset help" -f -a "reset" -d 'Drop live changes of slots and the memory floor: the values in hosts.toml count again'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots drain resume reset help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots set drain resume reset help" -l config -d 'The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots set drain resume reset help" -l db -d 'The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots set drain resume reset help" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots set drain resume reset help" -l json
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots set drain resume reset help" -s h -l help -d 'Print help'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots set drain resume reset help" -f -a "slots" -d 'Change each named host\'s chunk slot target, as HOST=N'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots set drain resume reset help" -f -a "set" -d 'Change settings of one or more hosts: HOST... SETTING=VALUE..., where SETTING is `slots` (0 to 32) or `staging` (`pieces` or `whole`). Every value is checked first'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots set drain resume reset help" -f -a "drain" -d 'Stop assigning work to this host as its current tasks finish'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots set drain resume reset help" -f -a "resume" -d 'Let this host accept new tasks again'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots set drain resume reset help" -f -a "reset" -d 'Drop live changes of slots, the memory floor and staging: the values in hosts.toml count again'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and not __fish_seen_subcommand_from slots set drain resume reset help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from slots" -l config -d 'The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from slots" -l db -d 'The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from slots" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from slots" -s h -l help -d 'Print help'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from set" -l config -d 'The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from set" -l db -d 'The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from set" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from set" -s h -l help -d 'Print help'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from drain" -l config -d 'The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from drain" -l db -d 'The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from drain" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
@@ -321,9 +326,10 @@ complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subco
 complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from reset" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from reset" -s h -l help -d 'Print help'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from help" -f -a "slots" -d 'Change each named host\'s chunk slot target, as HOST=N'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from help" -f -a "set" -d 'Change settings of one or more hosts: HOST... SETTING=VALUE..., where SETTING is `slots` (0 to 32) or `staging` (`pieces` or `whole`). Every value is checked first'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from help" -f -a "drain" -d 'Stop assigning work to this host as its current tasks finish'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from help" -f -a "resume" -d 'Let this host accept new tasks again'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from help" -f -a "reset" -d 'Drop live changes of slots and the memory floor: the values in hosts.toml count again'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from help" -f -a "reset" -d 'Drop live changes of slots, the memory floor and staging: the values in hosts.toml count again'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand fleet; and __fish_seen_subcommand_from help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand doctor" -l scratch -d 'Coordinator scratch directory' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand doctor" -l config -d 'The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]' -r -F
@@ -388,7 +394,8 @@ complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcom
 complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from runtime" -f -a "push" -d 'Transfer, verify and activate a built runtime on a fleet host'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from runtime" -f -a "manifest" -d 'Hash every file of the bundle: the bundle\'s fingerprint, compared across hosts'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from fleet" -f -a "slots" -d 'Change each named host\'s chunk slot target, as HOST=N'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from fleet" -f -a "set" -d 'Change settings of one or more hosts: HOST... SETTING=VALUE..., where SETTING is `slots` (0 to 32) or `staging` (`pieces` or `whole`). Every value is checked first'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from fleet" -f -a "drain" -d 'Stop assigning work to this host as its current tasks finish'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from fleet" -f -a "resume" -d 'Let this host accept new tasks again'
-complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from fleet" -f -a "reset" -d 'Drop live changes of slots and the memory floor: the values in hosts.toml count again'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from fleet" -f -a "reset" -d 'Drop live changes of slots, the memory floor and staging: the values in hosts.toml count again'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand help; and __fish_seen_subcommand_from service" -f -a "install" -d 'Install and enable socket activation for this user\'s fleet coordinator'

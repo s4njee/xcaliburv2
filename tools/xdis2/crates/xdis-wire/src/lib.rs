@@ -366,15 +366,38 @@ pub enum AgentReply {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "request")]
 pub enum FleetRequest {
-    Hello { version: u16 },
-    Attach { job: i64 },
-    Heartbeat { job: i64 },
-    Stop { job: i64 },
+    Hello {
+        version: u16,
+    },
+    Attach {
+        job: i64,
+    },
+    Heartbeat {
+        job: i64,
+    },
+    Stop {
+        job: i64,
+    },
     Snapshot,
-    Subscribe { since: Option<i64> },
-    SetSlots { host: String, slots: u16 },
-    SetHost { host: String, drain: bool },
-    Reset { host: String },
+    Subscribe {
+        since: Option<i64>,
+    },
+    SetSlots {
+        host: String,
+        slots: u16,
+    },
+    SetHost {
+        host: String,
+        drain: bool,
+    },
+    /// Pieces of sources, or whole sources (G27.3).
+    SetStaging {
+        host: String,
+        pieces: bool,
+    },
+    Reset {
+        host: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -394,6 +417,13 @@ pub struct HostView {
     /// hosts.toml's memory floor, when `min_free_mib` is a live change that differs from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub normal_min_free_mib: Option<u64>,
+    /// Gets chunks as pieces of their source (G27), or whole sources. None for a host that reads
+    /// the library itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pieces: Option<bool>,
+    /// hosts.toml's choice, when `pieces` is a live change that differs from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal_pieces: Option<bool>,
     pub blocked: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub xsh: Option<XshPeer>,

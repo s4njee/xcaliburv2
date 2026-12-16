@@ -594,6 +594,14 @@ fn hosts_toml_gives_the_normal_values_and_a_live_change_stays_on_top() {
     s.ensure_host(&file(6, 200)).unwrap();
     assert_eq!((west(&s).slots, west(&s).normal_slots), (6, None));
     assert!(s.reset_host("east").is_err());
+    // Staging (G27.3): a live change stays across starts, and reset ends it.
+    assert_eq!(west(&s).pieces, None);
+    s.set_host_staging("west", Some(false)).unwrap();
+    s.ensure_host(&file(6, 200)).unwrap();
+    assert_eq!(west(&s).pieces, Some(false));
+    s.reset_host("west").unwrap();
+    assert_eq!(west(&s).pieces, None);
+    assert!(s.set_host_staging("east", Some(true)).is_err());
 }
 
 #[test]

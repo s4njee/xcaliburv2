@@ -45,11 +45,18 @@ enum FleetAction {
         #[arg(required = true)]
         targets: Vec<String>,
     },
+    /// Change settings of one or more hosts: HOST... SETTING=VALUE..., where SETTING is
+    /// `slots` (0 to 32) or `staging` (`pieces` or `whole`). Every value is checked first.
+    Set {
+        #[arg(required = true, value_name = "HOST|SETTING=VALUE")]
+        words: Vec<String>,
+    },
     /// Stop assigning work to this host as its current tasks finish.
     Drain { host: String },
     /// Let this host accept new tasks again.
     Resume { host: String },
-    /// Drop live changes of slots and the memory floor: the values in hosts.toml count again.
+    /// Drop live changes of slots, the memory floor and staging: the values in hosts.toml count
+    /// again.
     Reset {
         #[arg(required = true)]
         hosts: Vec<String>,
@@ -377,8 +384,19 @@ pub(crate) fn fleet(env: &Env, args: FleetArgs) -> Result<i32> {
                             format!(" · keeps {} MiB free (normally {mib})", host.min_free_mib)
                         })
                         .unwrap_or_default();
+                    let staging = |pieces| if pieces { "pieces" } else { "whole sources" };
+                    let staging = host
+                        .pieces
+                        .map(|pieces| {
+                            let normally = host
+                                .normal_pieces
+                                .map(|normal| format!(" (normally {})", staging(normal)))
+                                .unwrap_or_default();
+                            format!(" · {}{normally}", staging(pieces))
+                        })
+                        .unwrap_or_default();
                     println!(
-                        "{} · {state} · {}/{} slots{normally}{floor}{problem}",
+                        "{} · {state} · {}/{} slots{normally}{floor}{staging}{problem}",
                         host.name, host.running, host.slots
                     );
                 }
@@ -403,6 +421,11 @@ pub(crate) fn fleet(env: &Env, args: FleetArgs) -> Result<i32> {
                 client.request(FleetRequest::SetSlots { host, slots })?;
             }
         }
+        Some(FleetAction::Set { words }) => {
+            for request in set_requests(&words)? {
+                client.request(request)?;
+            }
+        }
         Some(FleetAction::Drain { host }) => {
             client.request(FleetRequest::SetHost { host, drain: true })?;
         }
@@ -416,4 +439,83 @@ pub(crate) fn fleet(env: &Env, args: FleetArgs) -> Result<i32> {
         }
     }
     Ok(exit::OK)
+}
+
+/// `fleet set`'s words as requests, once every one is understood.
+fn set_requests(words: &[String]) -> Result<Vec<FleetRequest>> {
+    let (settings, hosts): (Vec<_>, Vec<_>) = words.iter().partition(|word| word.contains('='));
+    ensure!(
+        !hosts.is_empty() && !settings.is_empty(),
+        "name one or more hosts, then SETTING=VALUE, for example: fleet set apollo staging=whole"
+    );
+    let mut requests = Vec::new();
+    for setting in settings {
+        let (key, value) = setting.split_once('=').expect("partitioned on '='");
+        for host in &hosts {
+            let host = (*host).clone();
+            requests.push(match key {
+                "slots" => {
+                    let slots = value
+                        .parse()
+                        .ok()
+                        .filter(|slots| *slots <= 32)
+                        .with_context(|| format!("slots is 0 to 32, not {value:?}"))?;
+                    FleetRequest::SetSlots { host, slots }
+                }
+                "staging" => FleetRequest::SetStaging {
+                    host,
+                    pieces: match value {
+                        "pieces" => true,
+                        "whole" => false,
+                        _ => bail!("staging is \"pieces\" or \"whole\", not {value:?}"),
+                    },
+                },
+                _ => bail!("{key} is not a setting fleet set knows; it knows slots and staging"),
+            });
+        }
+    }
+    Ok(requests)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(line: &str) -> Vec<String> {
+        line.split_whitespace().map(String::from).collect()
+    }
+
+    #[test]
+    fn fleet_set_checks_every_value_before_sending_any() {
+        assert_eq!(
+            set_requests(&words("north south staging=whole slots=2")).unwrap(),
+            [
+                FleetRequest::SetStaging {
+                    host: "north".into(),
+                    pieces: false
+                },
+                FleetRequest::SetStaging {
+                    host: "south".into(),
+                    pieces: false
+                },
+                FleetRequest::SetSlots {
+                    host: "north".into(),
+                    slots: 2
+                },
+                FleetRequest::SetSlots {
+                    host: "south".into(),
+                    slots: 2
+                },
+            ]
+        );
+        for wrong in [
+            "north staging=some",
+            "north slots=33",
+            "north cores=4",
+            "staging=whole",
+            "north",
+        ] {
+            assert!(set_requests(&words(wrong)).is_err(), "{wrong}");
+        }
+    }
 }

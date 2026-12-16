@@ -294,6 +294,7 @@ impl Coordinator {
                         batch: shared,
                         bytes: progress.bytes,
                         total_bytes: progress.total_bytes,
+                        chunk: None,
                     });
                 }
                 let saved = sources
@@ -334,9 +335,11 @@ impl Coordinator {
                     batch: batch.files > 1,
                     bytes: progress.bytes,
                     total_bytes: progress.total_bytes,
+                    chunk: None,
                 });
             }
         }
+        transfers.extend(self.piece_transfers(row.id));
         let episode = row.spec.source.file_stem().and_then(|stem| {
             let scene = SceneName::parse(&stem.to_string_lossy());
             Some(format!("S{:02}E{:02}", scene.season?, scene.episode?))
@@ -596,6 +599,8 @@ mod tests {
                     min_free_mib: 0,
                     normal_slots: None,
                     normal_min_free_mib: None,
+                    pieces: None,
+                    normal_pieces: None,
                     blocked: None,
                     xsh: None,
                 },

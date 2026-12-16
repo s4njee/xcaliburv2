@@ -1,6 +1,6 @@
 //! `fleet.db`'s migrations. Append; never edit a released one.
 
-pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9];
+pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10];
 
 /// Version 1: every table of plan.md §4.3. Hosts and staged sources are used from phase 2.
 const V1: &str = r#"
@@ -207,4 +207,10 @@ CREATE TABLE pieces (
     fingerprint TEXT NOT NULL
 ) STRICT;
 ALTER TABLE jobs ADD COLUMN whole_only TEXT;
+"#;
+
+/// A live change of how a host gets sources (G27.3): 'pieces' or 'whole' on top of hosts.toml,
+/// NULL when the file counts.
+const V10: &str = r#"
+ALTER TABLE hosts ADD COLUMN staging TEXT CHECK (staging IN ('pieces', 'whole'));
 "#;

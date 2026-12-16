@@ -3194,16 +3194,10 @@ fn a_real_sdr_clip_keeps_its_colour_tags() {
     }
 }
 
-/// A fleet whose remote hosts take chunks as pieces (G27.2), with a progressive source: pieces
-/// can be cut from it.
+/// A fleet with a progressive source, so pieces can be cut from it. Its remote hosts have no
+/// `library`, so they take chunks as pieces by default (G27.3).
 fn piece_fleet() -> FleetFixture {
     let f = FleetFixture::empty();
-    let text = std::fs::read_to_string(&f.hosts).unwrap();
-    std::fs::write(
-        &f.hosts,
-        text.replace("slots = 1\n", "slots = 1\nstaging = \"pieces\"\n"),
-    )
-    .unwrap();
     let source = f.fixture.root().join("library").join(EPISODE);
     let mut media: Value = serde_json::from_slice(&std::fs::read(&source).unwrap()).unwrap();
     media["streams"][0]["field_order"] = json!("progressive");
@@ -3305,6 +3299,80 @@ fn piece_hosts_get_pieces_and_never_the_source() {
     );
     assert!(store.pieces().unwrap().is_empty());
     assert!(store.whole_only().unwrap().is_empty());
+}
+
+/// G27.3: `fleet set north staging=whole` sends north the whole source while south keeps
+/// getting pieces; `fleet` shows the change on top of hosts.toml, and `reset` ends it.
+#[test]
+fn a_live_change_sends_one_host_whole_sources() {
+    let f = piece_fleet();
+    let root = f.fixture.root();
+    let mut coordinator = f.daemon();
+    let fleet = |args: &[&str]| {
+        let out = f.command(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let listed = fleet(&["fleet"]);
+    assert!(
+        listed.contains("north · ") && listed.contains(" · pieces"),
+        "{listed}"
+    );
+    fleet(&["fleet", "set", "north", "staging=whole"]);
+    let listed = fleet(&["fleet"]);
+    let north = listed.lines().find(|l| l.starts_with("north ")).unwrap();
+    assert!(
+        north.contains("whole sources (normally pieces)"),
+        "{listed}"
+    );
+    let refused = f
+        .command(&["fleet", "set", "north", "staging=most"])
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+
+    run_fleet_job(&f, &mut coordinator);
+    let store = xdis_store::Store::open(&root.join("fleet.db")).unwrap();
+    let transfers: Vec<_> = store
+        .events(0, 1000)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind == "transfer")
+        .map(|e| {
+            (
+                e.body["host"].as_str().unwrap_or_default().to_owned(),
+                e.body["direction"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect();
+    assert!(
+        transfers.contains(&("north".into(), "push".into())),
+        "{transfers:?}"
+    );
+    assert!(
+        !transfers.contains(&("north".into(), "piece".into())),
+        "{transfers:?}"
+    );
+    assert!(
+        !transfers.contains(&("south".into(), "push".into())),
+        "{transfers:?}"
+    );
+    assert!(
+        store
+            .tasks(1)
+            .unwrap()
+            .iter()
+            .any(|t| t.host.as_deref() == Some("south") && t.kind == xdis_core::TaskKind::Encode)
+    );
+
+    fleet(&["fleet", "reset", "north"]);
+    let listed = fleet(&["fleet"]);
+    let north = listed.lines().find(|l| l.starts_with("north ")).unwrap();
+    assert!(north.ends_with(" · pieces"), "{listed}");
 }
 
 /// G27.2: a piece that fails its check turns the job to whole sources, without using up an

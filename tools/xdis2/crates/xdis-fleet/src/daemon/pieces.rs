@@ -52,6 +52,36 @@ impl Piece {
 }
 
 impl Coordinator {
+    /// Whether the host gets chunks as pieces: hosts.toml's choice or a live change, for a remote
+    /// host that does not read the library itself. None for one that does.
+    pub(super) fn wants_pieces(&self, index: usize, live: Option<bool>) -> Option<bool> {
+        let target = &self.hosts[index].target;
+        (index != self.here && target.remote.is_some() && target.library.is_none())
+            .then(|| live.unwrap_or(target.pieces))
+    }
+
+    /// The job's pieces on their way, for the monitor.
+    pub(super) fn piece_transfers(&self, job: i64) -> Vec<xdis_wire::MonitorTransfer> {
+        self.pieces
+            .values()
+            .filter(|piece| piece.job == job)
+            .filter_map(|piece| {
+                let Progress::Cutting(cancel) = &piece.progress else {
+                    return None;
+                };
+                let progress = cancel.progress()?;
+                Some(xdis_wire::MonitorTransfer {
+                    host: self.hosts[piece.host].target.defaults.name.clone(),
+                    direction: xdis_wire::TransferDirection::Piece,
+                    batch: false,
+                    bytes: progress.bytes,
+                    total_bytes: progress.total_bytes,
+                    chunk: Some(piece.chunk.index),
+                })
+            })
+            .collect()
+    }
+
     /// The pieces in the ledger, after a restart. Pieces on their way were lost with the
     /// coordinator, and are sent again.
     pub(super) fn load_pieces(&mut self) -> Result<()> {

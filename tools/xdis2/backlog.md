@@ -42,6 +42,7 @@ built or run for it.
 |---|---|---|
 | Change the slots of a machine | `xdis2 fleet slots workstation1=4`, or `+` and `-` in the monitor; `xdis2 fleet reset workstation1` goes back to `hosts.toml` | **Yes.** Applies at the next pass, survives a restart. A lower number lets running chunks finish |
 | Stop giving work to a machine | `xdis2 fleet drain`, `resume`, or `d` in the monitor | **Yes** |
+| Send a machine pieces or whole sources | `staging` in `hosts.toml`, or `xdis2 fleet set workstation1 staging=whole`; `fleet reset` goes back to the file | **Yes.** Pieces already there are still used |
 | Add a machine | Edit `hosts.toml`, copy the program, push the runtime, restart the coordinator | **No.** The file is read at start only |
 | Remove a machine | Drain it, edit `hosts.toml`, restart the coordinator. Its unfinished work goes to the others (G13.1) | **No** |
 | Choose its cores | `cores` or `cpus` in `hosts.toml`, then restart the coordinator | **No.** Running chunks keep the cores they started with |
@@ -670,14 +671,14 @@ How it went:
 - Not done here: the wire task, the scheduler and transfers (G27.2). A refusal is a capability failure, for
   G27.2 to turn into "whole sources only".
 
-**G27.2 Pieces in the scheduler.** P1 · L · ✓ 2026-12-16
+**G27.2 Pieces in the scheduler.** P1 · L · **done 2026-12-16** (branch `xdis2-g27-pieces`)
 - AC: a chunk goes to a machine that has its piece or the whole source. Pieces are cut and sent one chunk ahead
   per slot, so that a slot waits for a transfer only at the start of a queue.
 - AC: a piece is deleted when its chunk is verified, or when the chunk goes to another machine. A machine's disk
   holds only the pieces of running and next chunks.
 - AC: a failed check makes the job "whole sources only" and staging carries on as today, without a lost attempt.
 - AC: after a coordinator restart, pieces that arrived are kept and pieces in transit are sent again.
-- Done: `[host.xdis] staging = "pieces"` turns it on per machine; the default stays `"whole"` until G27.3. The
+- Done: `[host.xdis] staging = "pieces"` turns it on per machine (the default since G27.3). The
   coordinator's host cuts every piece from its own index, so it indexes a piece job's source even when it has no
   slots or is outside the queue's hosts. A piece host gets at most one piece per slot ahead and one transfer at a
   time; a chunk with a piece goes only to that machine. Checked pieces are in the ledger (`pieces`, V9), and a
@@ -688,10 +689,22 @@ How it went:
   a bad piece turns the job to whole sources with no attempt used; a checked piece outlives a coordinator crash
   and is not cut again). Not yet run on real machines.
 
-**G27.3 Choose per machine.** P1 · S
+**G27.3 Choose per machine.** P1 · S · **done 2026-12-16** (branch `xdis2-g27-pieces`), except the report
 - AC: `[host.xdis] staging = "pieces"` or `"whole"`. Pieces by default for machines without `library`.
   `xdis2 fleet set apollo staging=whole` changes it live (G12.1).
 - AC: the monitor shows "piece 14 → apollo 62%", and `xdis2 report` (G24.1) shows the bytes sent per episode.
+- Done: owner decision 5, 2026-12-16: pieces by default for every machine without `library`. A live change is kept
+  in the ledger (`hosts.staging`, schema 10) on top of `hosts.toml`, like `slots`, and `fleet reset` ends it.
+  `xdis2 fleet` shows "pieces" or "whole sources", with "(normally …)" during a live change. `fleet set` is the
+  start of G12.3: it takes hosts, then `slots=N` and `staging=…`, and checks every value before it sends any.
+  Pieces already on a machine are still used after it is switched to whole sources. Chunks are numbered from 0 on
+  screen, as in the logs.
+- Not done: `xdis2 report` does not exist yet (G24.1). Every piece's bytes are already in the ledger, as a
+  `transfer` event with `direction = "piece"`, for G24.1 to add up per episode.
+- Tests: `a_live_change_sends_one_host_whole_sources`, `fleet_set_checks_every_value_before_sending_any`,
+  `a_piece_on_its_way_names_its_chunk_and_machine`, and the staging part of
+  `hosts_toml_gives_the_normal_values_and_a_live_change_stays_on_top`. The G27.2 fleet tests now rely on the
+  default.
 
 **G27.4 Pieces with QTGMC.** P2 · M
 - AC: on an interlaced source, every chunk filtered by QTGMC from a piece is bit-for-bit the one filtered from the
@@ -727,4 +740,4 @@ From part 2, **G23.1** and **G22.1** are small and protect finished work, so the
 2. **`yield`:** on by default for the machine you sit at (G15.3)?
 3. **Watching `hosts.toml`:** apply an edit by itself, or only after `xdis2 fleet reload` (G13.2)?
 4. **Removing a machine:** delete its sources and chunks by default, as G13.4 proposes, or keep them?
-5. **Pieces by default (G27.3)** for every machine without `library`, or only for machines you name?
+5. ~~**Pieces by default (G27.3)**~~: decided 2026-12-16. Every machine without `library`.

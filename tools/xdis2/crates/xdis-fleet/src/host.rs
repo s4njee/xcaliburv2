@@ -46,7 +46,8 @@ pub(crate) struct Target {
     pub cpus: Option<Vec<u16>>,
     pub cores: Option<u32>,
     pub scratch_floor: u64,
-    /// Takes chunks as pieces of their source (G27).
+    /// hosts.toml's choice: chunks as pieces of their source (G27). By default, for a machine
+    /// without `library`.
     pub pieces: bool,
     pub(crate) scratch: PathBuf,
     pub(crate) executable: Option<String>,
@@ -206,8 +207,10 @@ pub(crate) fn load_targets(
                 "{}: xdis library must be absolute",
                 host.name
             );
+            // Pieces by default for a machine that does not read the library itself.
             let pieces = match options.staging.as_deref() {
-                None | Some("whole") => false,
+                None => options.library.is_none(),
+                Some("whole") => false,
                 Some("pieces") => true,
                 Some(other) => anyhow::bail!(
                     "{}: xdis staging is \"pieces\" or \"whole\", not {other:?}",
@@ -234,6 +237,7 @@ pub(crate) fn load_targets(
                     draining: false,
                     normal_slots: None,
                     normal_min_free_mib: None,
+                    pieces: None,
                 },
                 library: options.library,
                 cpus: options.cpus,

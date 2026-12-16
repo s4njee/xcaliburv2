@@ -457,6 +457,18 @@ impl Coordinator {
                 self.store.set_host_draining(&host, drain)?;
                 FleetReply::Updated
             }
+            FleetRequest::SetStaging { host, pieces } => {
+                let index = self.require_host(&host)?;
+                if self.wants_pieces(index, None).is_none() {
+                    return Ok(Some(host_error(format!(
+                        "{host} reads the library itself, so it never gets pieces"
+                    ))));
+                }
+                let normal = self.hosts[index].target.pieces;
+                self.store
+                    .set_host_staging(&host, (pieces != normal).then_some(pieces))?;
+                FleetReply::Updated
+            }
             FleetRequest::Reset { host } => {
                 let index = self.require_host(&host)?;
                 self.store.reset_host(&host)?;
@@ -1841,10 +1853,7 @@ impl Coordinator {
                     tools.insert(format!("ffmpeg/{version}"));
                 }
             }
-            let pieces = host.target.pieces
-                && index != self.here
-                && host.target.remote.is_some()
-                && host.target.library.is_none()
+            let pieces = self.wants_pieces(index, settings.pieces) == Some(true)
                 && host.facts.as_ref().is_some_and(|facts| facts.pieces);
             hosts.push(sched::Host {
                 pieces,
@@ -2462,6 +2471,11 @@ impl Coordinator {
                 min_free_mib: settings.min_free_mib,
                 normal_slots: settings.normal_slots,
                 normal_min_free_mib: settings.normal_min_free_mib,
+                pieces: self.wants_pieces(i, settings.pieces),
+                normal_pieces: settings
+                    .pieces
+                    .filter(|pieces| *pieces != session.target.pieces)
+                    .map(|_| session.target.pieces),
                 blocked: self.compatible(i).or_else(|| session.unavailable.clone()),
                 xsh: session
                     .target

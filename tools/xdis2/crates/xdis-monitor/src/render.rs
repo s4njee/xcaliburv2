@@ -522,12 +522,17 @@ impl Screen<'_> {
             }
         }
         for transfer in &job.transfers {
+            let percent = transfer.bytes.saturating_mul(100) / transfer.total_bytes.max(1);
             let kind = match transfer.direction {
                 TransferDirection::Stage => "staging",
                 TransferDirection::Return => "returning",
+                TransferDirection::Piece => {
+                    let chunk = transfer.chunk.unwrap_or_default();
+                    labels.push(format!("piece {chunk} → {} {percent}%", transfer.host));
+                    continue;
+                }
             };
             let batch = if transfer.batch { " batch" } else { "" };
-            let percent = transfer.bytes.saturating_mul(100) / transfer.total_bytes.max(1);
             labels.push(format!("{} {kind}{batch} {percent}%", transfer.host));
         }
         for (host, source) in &job.sources {

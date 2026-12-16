@@ -23,6 +23,8 @@ pub struct HostRow {
     pub normal_slots: Option<u16>,
     /// hosts.toml's value, when `min_free_mib` is a live change that differs from it.
     pub normal_min_free_mib: Option<u64>,
+    /// A live change of how the host gets sources: pieces, or whole sources (G27.3).
+    pub pieces: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,7 +113,8 @@ impl Store {
             "SELECT name, slots, min_free_mib, state,
                 CASE WHEN slots_override AND slots != file_slots THEN file_slots END,
                 CASE WHEN min_free_override AND min_free_mib != file_min_free_mib
-                     THEN file_min_free_mib END
+                     THEN file_min_free_mib END,
+                staging
              FROM hosts ORDER BY name",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -122,6 +125,9 @@ impl Store {
                 draining: row.get::<_, String>(3)? == "draining",
                 normal_slots: row.get(4)?,
                 normal_min_free_mib: row.get::<_, Option<i64>>(5)?.map(|mib| mib.max(0) as u64),
+                pieces: row
+                    .get::<_, Option<String>>(6)?
+                    .map(|staging| staging == "pieces"),
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -146,13 +152,26 @@ impl Store {
         Ok(())
     }
 
-    /// Drops a host's live changes of `slots` and `min_free_mib`: hosts.toml's values count again.
-    /// Draining is not one of them; `resume` ends it.
+    /// A live change of how the host gets sources, or `None` to follow hosts.toml again.
+    pub fn set_host_staging(&mut self, name: &str, pieces: Option<bool>) -> Result<()> {
+        let staging = pieces.map(|pieces| if pieces { "pieces" } else { "whole" });
+        if self.conn.execute(
+            "UPDATE hosts SET staging = ?2 WHERE name = ?1",
+            params![name, staging],
+        )? == 0
+        {
+            return Err(Error::Conflict(format!("unknown fleet host {name}")));
+        }
+        Ok(())
+    }
+
+    /// Drops a host's live changes of `slots`, `min_free_mib` and staging: hosts.toml's values
+    /// count again. Draining is not one of them; `resume` ends it.
     pub fn reset_host(&mut self, name: &str) -> Result<()> {
         if self.conn.execute(
             "UPDATE hosts SET slots = COALESCE(file_slots, slots),
                 min_free_mib = COALESCE(file_min_free_mib, min_free_mib),
-                slots_override = 0, min_free_override = 0
+                slots_override = 0, min_free_override = 0, staging = NULL
              WHERE name = ?1",
             [name],
         )? == 0
