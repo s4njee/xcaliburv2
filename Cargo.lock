@@ -14730,6 +14730,7 @@ dependencies = [
  "x-hosts",
  "x-term",
  "x-time",
+ "xdis-agent",
  "xdis-core",
  "xdis-pipeline",
  "xdis-sched",

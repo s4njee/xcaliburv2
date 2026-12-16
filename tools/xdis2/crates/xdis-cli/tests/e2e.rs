@@ -3194,6 +3194,190 @@ fn a_real_sdr_clip_keeps_its_colour_tags() {
     }
 }
 
+/// A fleet whose remote hosts take chunks as pieces (G27.2), with a progressive source: pieces
+/// can be cut from it.
+fn piece_fleet() -> FleetFixture {
+    let f = FleetFixture::empty();
+    let text = std::fs::read_to_string(&f.hosts).unwrap();
+    std::fs::write(
+        &f.hosts,
+        text.replace("slots = 1\n", "slots = 1\nstaging = \"pieces\"\n"),
+    )
+    .unwrap();
+    let source = f.fixture.root().join("library").join(EPISODE);
+    let mut media: Value = serde_json::from_slice(&std::fs::read(&source).unwrap()).unwrap();
+    media["streams"][0]["field_order"] = json!("progressive");
+    std::fs::write(&source, media.to_string()).unwrap();
+    f.fixture.add();
+    f
+}
+
+fn run_fleet_job(f: &FleetFixture, coordinator: &mut DaemonProcess) {
+    let client = f
+        .command(&["job", "run", "1"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    await_child(
+        coordinator.0.as_mut().unwrap(),
+        || f.fixture.output().is_file(),
+        || f.diagnostics(),
+    );
+    assert!(client.wait_with_output().unwrap().status.success());
+}
+
+fn files_named(dir: &Path, name: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                found.extend(files_named(&path, name));
+            } else if path
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().contains(name))
+            {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
+/// G27.2: the remote hosts get only the pieces of the chunks they encode, cut by the
+/// coordinator, one ahead per slot; no whole source goes to them, and every piece is deleted.
+#[test]
+fn piece_hosts_get_pieces_and_never_the_source() {
+    let f = piece_fleet();
+    let root = f.fixture.root();
+    let mut coordinator = f.daemon();
+    run_fleet_job(&f, &mut coordinator);
+    let store = xdis_store::Store::open(&root.join("fleet.db")).unwrap();
+    let encodes: Vec<_> = store
+        .tasks(1)
+        .unwrap()
+        .into_iter()
+        .filter(|task| task.kind == xdis_core::TaskKind::Encode)
+        .collect();
+    assert_eq!(encodes.len(), 3);
+    for task in &encodes {
+        assert!(
+            matches!(task.host.as_deref(), Some("north" | "south")),
+            "{task:?}"
+        );
+        assert_eq!(task.attempts, 0, "{task:?}");
+    }
+    let events = store.events(0, 1000).unwrap();
+    let directions: Vec<_> = events
+        .iter()
+        .filter(|e| e.kind == "transfer")
+        .map(|e| e.body["direction"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(
+        directions.iter().filter(|d| *d == "piece").count(),
+        3,
+        "{directions:?}"
+    );
+    assert!(!directions.iter().any(|d| d == "push"), "{directions:?}");
+    let cuts = f
+        .fixture
+        .log()
+        .into_iter()
+        .filter(|l| l.starts_with("cut "))
+        .count();
+    assert_eq!(cuts, 3);
+    for host in ["north", "south"] {
+        assert_eq!(
+            files_named(&root.join(host), "source.mkv"),
+            Vec::<PathBuf>::new()
+        );
+        let pieces = root.join(host).join("xdis2/pieces");
+        assert_eq!(
+            files_named(&pieces, ".mkv"),
+            Vec::<PathBuf>::new(),
+            "{host}"
+        );
+    }
+    assert_eq!(
+        files_named(&root.join("fleet-scratch/xdis2/pieces"), ".mkv").len(),
+        0
+    );
+    assert!(store.pieces().unwrap().is_empty());
+    assert!(store.whole_only().unwrap().is_empty());
+}
+
+/// G27.2: a piece that fails its check turns the job to whole sources, without using up an
+/// attempt; the hosts are staged as before, and the job publishes.
+#[test]
+fn a_piece_that_fails_its_check_sends_whole_sources() {
+    let f = piece_fleet();
+    let root = f.fixture.root();
+    let mut coordinator = f.daemon_with(|daemon| {
+        daemon.env("XDIS2_FAKE_BAD_PIECE", "1");
+    });
+    run_fleet_job(&f, &mut coordinator);
+    let store = xdis_store::Store::open(&root.join("fleet.db")).unwrap();
+    let why = store.whole_only().unwrap();
+    assert!(
+        why.get(&1)
+            .is_some_and(|m| m.contains("its last frames differ")),
+        "{why:?}"
+    );
+    for task in store.tasks(1).unwrap() {
+        if task.kind == xdis_core::TaskKind::Encode {
+            assert_eq!(task.attempts, 0, "{task:?}");
+            assert!(task.failure.is_none(), "{task:?}");
+        }
+    }
+    let events = store.events(0, 1000).unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|e| e.kind == "transfer" && e.body["direction"] == "push")
+    );
+    assert!(store.pieces().unwrap().is_empty());
+}
+
+/// G27.2: a piece that arrived before the coordinator crashed is kept and encoded after it
+/// restarts, not cut and sent again.
+#[test]
+fn a_checked_piece_outlives_a_coordinator_restart() {
+    let f = piece_fleet();
+    let root = f.fixture.root();
+    let db = root.join("fleet.db");
+    let waiting = || -> Option<i64> {
+        let store = xdis_store::Store::open_read_only(&db).ok()?;
+        store.pieces().ok()?.into_iter().find_map(|piece| {
+            let task = store.task(piece.task).ok()?;
+            (task.state == xdis_core::TaskState::Planned).then_some(piece.task)
+        })
+    };
+    let mut first = f.daemon();
+    let mut client = f
+        .command(&["job", "run", "1"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    await_child(&mut client, || waiting().is_some(), || f.diagnostics());
+    let kept = waiting().unwrap();
+    first.crash();
+    let _ = client.wait();
+
+    let mut restarted = f.daemon();
+    run_fleet_job(&f, &mut restarted);
+    let store = xdis_store::Store::open(&db).unwrap();
+    let chunk = store.task(kept).unwrap().ordinal;
+    let cut = format!("cut {chunk:05}.partial.mkv ");
+    let log = f.fixture.log();
+    assert_eq!(
+        log.iter().filter(|l| l.starts_with(&cut)).count(),
+        1,
+        "{log:?}"
+    );
+    assert!(store.pieces().unwrap().is_empty());
+}
+
 /// G27.1 on the fake tools: a QTGMC job sends whole sources; a progressive one's chunk is cut
 /// from a keyframe a GOP before it, found where its timestamps say, and encoded from the piece.
 #[test]

@@ -37,6 +37,7 @@ mod indexes;
 mod monitor;
 mod notifications;
 mod peers;
+mod pieces;
 mod publishing;
 
 pub(crate) use indexes::install as install_index;
@@ -130,6 +131,9 @@ struct Coordinator {
     served: BTreeMap<String, u64>,
     next_file_host: usize,
     transfer: SyncSender<Completion>,
+    /// Pieces of sources for hosts that take them (G27), by encode task.
+    pieces: BTreeMap<i64, pieces::Piece>,
+    piece_retry: HashMap<usize, Instant>,
 }
 
 pub fn run(options: Options) -> Result<()> {
@@ -204,8 +208,11 @@ pub fn run(options: Options) -> Result<()> {
         served: BTreeMap::new(),
         next_file_host: 0,
         transfer,
+        pieces: BTreeMap::new(),
+        piece_retry: HashMap::new(),
     };
     coordinator.recover_returned()?;
+    coordinator.load_pieces()?;
     coordinator.forget_removed_hosts()?;
     let signals = Arc::new(AtomicUsize::new(0));
     let mut signal_rx = signal_hook::iterator::Signals::new([
@@ -293,6 +300,11 @@ pub fn run(options: Options) -> Result<()> {
     }
     for cancel in coordinator.index_copies.values() {
         cancel.cancel();
+    }
+    for piece in coordinator.pieces.values() {
+        if let pieces::Progress::Cutting(cancel) = &piece.progress {
+            cancel.cancel();
+        }
     }
     coordinator.settle_publishes(&transfers);
     result
@@ -760,6 +772,7 @@ impl Coordinator {
                     && task.state == TaskState::Leased
                 {
                     self.store.release(task.id, task.epoch)?;
+                    self.unlease_piece(task.id);
                     self.store
                         .event("log", Some(task.job), &json!({"message":message}))?;
                 }
@@ -772,6 +785,21 @@ impl Coordinator {
             AgentReply::SourceReady { key, error } => self.source_ready(index, &key, error)?,
             AgentReply::SourceChecked { key, error } => self.source_checked(index, &key, error)?,
             AgentReply::SourceEvicted { key, error } => self.source_evicted(index, &key, error)?,
+            AgentReply::PieceReady { key, chunk, error } => {
+                self.piece_ready(index, &key, chunk, error)?
+            }
+            AgentReply::PieceChecked { key, chunk, error } => {
+                self.piece_checked(index, &key, chunk, error)?
+            }
+            AgentReply::PieceDropped { error, .. } => {
+                if let Some(message) = error {
+                    self.store.event(
+                        "log",
+                        None,
+                        &json!({"host":self.hosts[index].target.defaults.name,"message":message}),
+                    )?;
+                }
+            }
             AgentReply::Collected { lease, error } => self.collected(index, lease, error)?,
             AgentReply::CollectionBusy { lease } => self.collection_busy(index, lease),
             AgentReply::Error { message } => {
@@ -873,7 +901,11 @@ impl Coordinator {
                 FailureClass::Deterministic,
                 "agent returned the wrong kind of artifact",
             )?,
-            LeaseState::Failed { class, message } => self.failure(&task, class, &message)?,
+            LeaseState::Failed { class, message } => {
+                if !self.piece_failed(&task, class, &message)? {
+                    self.failure(&task, class, &message)?
+                }
+            }
             LeaseState::Cancelled => {
                 self.progress.remove(&lease);
                 self.store.release(task.id, task.epoch)?;
@@ -1138,6 +1170,12 @@ impl Coordinator {
                 millis,
             } => self.index_copied(host, from, job, key, result, millis)?,
             Completion::Publish { job, step } => self.published_step(job, step)?,
+            Completion::Piece {
+                host,
+                task,
+                result,
+                millis,
+            } => self.piece_sent(host, task, result, millis)?,
             Completion::Pull {
                 host,
                 batch,
@@ -1803,7 +1841,13 @@ impl Coordinator {
                     tools.insert(format!("ffmpeg/{version}"));
                 }
             }
+            let pieces = host.target.pieces
+                && index != self.here
+                && host.target.remote.is_some()
+                && host.target.library.is_none()
+                && host.facts.as_ref().is_some_and(|facts| facts.pieces);
             hosts.push(sched::Host {
+                pieces,
                 name: name.clone(),
                 accepting: host.facts.is_some()
                     && !settings.draining
@@ -1825,6 +1869,7 @@ impl Coordinator {
             });
         }
         let mut queues = BTreeMap::<String, sched::Queue>::new();
+        let whole_only = self.store.whole_only()?;
         let open: BTreeSet<_> = self
             .clients
             .values()
@@ -1906,6 +1951,10 @@ impl Coordinator {
                         .failure
                         .filter(|(class, _)| *class == FailureClass::Deterministic)
                         .and(row.host),
+                    piece: self
+                        .pieces
+                        .get(&row.id)
+                        .map(|p| p.view(&self.hosts[p.host].target.defaults.name)),
                 });
             }
             if !queues.contains_key(&job.queue) {
@@ -1932,6 +1981,9 @@ impl Coordinator {
                     "ffprobe".into(),
                     "vspipe".into(),
                 ]),
+                pieces: job.spec.settings.video.schedule == Schedule::Chunks
+                    && xdis_core::piece::refused(&job.spec.decision).is_none()
+                    && !whole_only.contains_key(&job.id),
                 tasks,
             });
         }
@@ -1939,6 +1991,8 @@ impl Coordinator {
             hosts,
             queues: queues.into_values().collect(),
             next_file_host: self.next_file_host,
+            // Pieces are cut from the coordinator's own agent's index; without it, whole sources.
+            cutter: self.hosts[self.here].facts.is_some().then(|| here.clone()),
         })
     }
 
@@ -1949,6 +2003,8 @@ impl Coordinator {
         self.reservations
             .retain(|(_, started, _)| started.elapsed() < sched::RESERVATION_WINDOW);
         self.stage_retry.retain(|_, next| Instant::now() < *next);
+        self.piece_retry.retain(|_, next| Instant::now() < *next);
+        self.sweep_pieces()?;
         let jobs = self.active_jobs()?;
         let mut lookahead = BTreeMap::new();
         for job in &jobs {
@@ -1996,7 +2052,8 @@ impl Coordinator {
                 Action::Assign { host, job, .. }
                 | Action::Stage { host, job, .. }
                 | Action::Index { host, job, .. }
-                | Action::Cancel { host, job, .. } => (host, *job),
+                | Action::Cancel { host, job, .. }
+                | Action::SendPiece { host, job, .. } => (host, *job),
             };
             let index = self
                 .hosts
@@ -2103,15 +2160,20 @@ impl Coordinator {
                     }
                     // The same indexed source may have been first requested by a different job.
                     let owner = self.store.job(row.job)?;
-                    self.assign(index, &row, &owner, source)?;
+                    self.assign(index, &row, &owner, source, None)?;
                     self.place_file(job, index)?;
                 }
+                Action::SendPiece { task, .. } => self.send_piece(index, job, task)?,
                 Action::Assign { task, .. } => {
                     let row = self.store.task(task)?;
+                    if let Some((piece, path)) = self.lease_piece(index, task) {
+                        self.assign(index, &row, job, path, Some(piece))?;
+                        continue;
+                    }
                     let Some(source) = self.source_path(index, &job.spec, &sources) else {
                         continue;
                     };
-                    self.assign(index, &row, job, source)?;
+                    self.assign(index, &row, job, source, None)?;
                     if row.kind == TaskKind::Encode {
                         self.place_file(job, index)?;
                     }
@@ -2234,6 +2296,8 @@ impl Coordinator {
                                 .as_ref()
                                 .is_none_or(|allow| allow.contains(&host.name))
                             && job.file_host.as_ref().is_none_or(|pin| pin == &host.name)
+                            // A host that takes this job's pieces never has its source.
+                            && !(host.pieces && job.pieces)
                     })
                     .collect();
                 if hosts.is_empty() {
@@ -2270,8 +2334,18 @@ impl Coordinator {
         Ok(())
     }
 
-    fn assign(&mut self, index: usize, row: &TaskRow, job: &JobRow, source: PathBuf) -> Result<()> {
-        let task = if row.kind == TaskKind::Mux && index != self.here {
+    /// Leases a task to the host. `piece` is an encode from a piece (G27), whose path is `source`.
+    fn assign(
+        &mut self,
+        index: usize,
+        row: &TaskRow,
+        job: &JobRow,
+        source: PathBuf,
+        piece: Option<xdis_wire::Task>,
+    ) -> Result<()> {
+        let task = if let Some(piece) = piece {
+            piece
+        } else if row.kind == TaskKind::Mux && index != self.here {
             match self.collected_inputs(index, job.id) {
                 Ok(inputs) => xdis_wire::Task::MuxCollected(inputs),
                 Err(error) => {

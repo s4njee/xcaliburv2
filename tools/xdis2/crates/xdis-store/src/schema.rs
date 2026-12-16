@@ -1,6 +1,6 @@
 //! `fleet.db`'s migrations. Append; never edit a released one.
 
-pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8];
+pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9];
 
 /// Version 1: every table of plan.md §4.3. Hosts and staged sources are used from phase 2.
 const V1: &str = r#"
@@ -195,4 +195,16 @@ ALTER TABLE hosts ADD COLUMN file_slots INTEGER CHECK (file_slots BETWEEN 0 AND 
 ALTER TABLE hosts ADD COLUMN file_min_free_mib INTEGER;
 ALTER TABLE hosts ADD COLUMN slots_override INTEGER NOT NULL DEFAULT 0 CHECK (slots_override IN (0, 1));
 ALTER TABLE hosts ADD COLUMN min_free_override INTEGER NOT NULL DEFAULT 0 CHECK (min_free_override IN (0, 1));
+"#;
+
+/// Pieces of sources on the hosts that will encode them (backlog.md G27): checked when they came,
+/// and kept across a restart. `whole_only` says why a job's chunks go as whole sources.
+const V9: &str = r#"
+CREATE TABLE pieces (
+    task INTEGER PRIMARY KEY REFERENCES tasks (id) ON DELETE CASCADE,
+    host TEXT NOT NULL REFERENCES hosts (name),
+    path BLOB NOT NULL,
+    fingerprint TEXT NOT NULL
+) STRICT;
+ALTER TABLE jobs ADD COLUMN whole_only TEXT;
 "#;

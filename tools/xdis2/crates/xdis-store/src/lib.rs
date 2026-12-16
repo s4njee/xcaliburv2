@@ -17,7 +17,7 @@ mod fleet;
 mod notifications;
 mod queues;
 mod schema;
-pub use fleet::{CapabilityFailures, ForgottenHost, HostRow, SourceRow};
+pub use fleet::{CapabilityFailures, ForgottenHost, HostRow, PieceRow, SourceRow};
 pub use queues::{EncodedJob, LegacyPublication, SubmissionBuilder};
 
 #[derive(Debug, thiserror::Error)]

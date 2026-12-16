@@ -43,7 +43,9 @@ fn check_failed(message: String) -> TaskError {
 
 fn log_name(task: &Task) -> String {
     match task {
-        Task::Encode(c) => format!("encode-{:05}.log", c.index),
+        Task::Encode(c) | Task::EncodePiece { chunk: c, .. } => {
+            format!("encode-{:05}.log", c.index)
+        }
         Task::Subs(t) => format!("subs-{}.log", t.ordinal),
         other => format!("{}.log", other.kind()),
     }
@@ -133,7 +135,9 @@ impl Agent {
     pub fn result_path(&self, job: i64, task: &Task) -> Option<PathBuf> {
         match task {
             Task::Index => None,
-            Task::Encode(c) => Some(self.layout.chunk(job, c.index)),
+            Task::Encode(c) | Task::EncodePiece { chunk: c, .. } => {
+                Some(self.layout.chunk(job, c.index))
+            }
             Task::Audio => Some(self.layout.audio(job)),
             Task::Subs(t) => Some(self.layout.sub(job, t.ordinal)),
             Task::Mux | Task::MuxCollected(_) => Some(self.layout.mux(job)),
@@ -167,6 +171,21 @@ impl Agent {
         match task {
             Task::Index => self.index(&ctx, &log, cancel).map(|()| None),
             Task::Encode(c) => self.encode(&ctx, c, &log, cancel, progress).map(Some),
+            Task::EncodePiece { chunk, fingerprint } => {
+                let result = if fingerprint.chunk == chunk.index {
+                    self.encode_piece(job, spec, source, fingerprint, cancel, progress)
+                } else {
+                    Err(check_failed(format!(
+                        "chunk {}'s piece came with chunk {}'s fingerprint",
+                        chunk.index, fingerprint.chunk
+                    )))
+                };
+                // Used or not, the piece goes: a retry gets a new one, here or elsewhere.
+                if let Err(e) = self.drop_piece(&spec.source_key(), chunk.index) {
+                    note(&log, &format!("piece: could not delete it: {e}"));
+                }
+                result.map(Some)
+            }
             Task::Audio => self.audio(&ctx, &log, cancel, progress).map(Some),
             Task::Subs(t) => self.subs(&ctx, t, &log, cancel).map(Some),
             Task::Mux => self.mux(&ctx, &log, cancel, progress, None).map(Some),
@@ -354,6 +373,23 @@ impl Agent {
         .map_err(|e| check_failed(format!("frames {first} to {last}: {e}")))
     }
 
+    /// Deletes a chunk's piece and its index, if they are here.
+    pub fn drop_piece(&self, source_key: &str, chunk: u32) -> std::io::Result<()> {
+        let piece = self.layout.piece(source_key, chunk);
+        let index = self.layout.piece_index_prefix(source_key, chunk);
+        let Some(dir) = piece.parent().filter(|d| d.is_dir()) else {
+            return Ok(());
+        };
+        let stale = format!("{}.", index.file_name().unwrap().to_string_lossy());
+        for entry in std::fs::read_dir(dir)?.flatten() {
+            if entry.file_name().to_string_lossy().starts_with(&stale) {
+                files::remove_durably(&entry.path())?;
+            }
+        }
+        files::remove_durably(&piece)?;
+        files::remove_durably(&Layout::partial(&piece))
+    }
+
     /// Encodes a chunk from its piece: indexes the piece, finds the chunk's first frames in it,
     /// checks its last, and encodes those frames. A piece that fails a check is a capability
     /// failure: the chunk is encoded from the whole source instead.
@@ -371,6 +407,14 @@ impl Agent {
             return Err(check_failed(format!("the job has no chunk {}", fp.chunk)));
         };
         let refuse = |why: String| failed(FailureClass::Capability, format!("piece: {why}"));
+        if !piece_path.is_file() {
+            // Gone with the scratch folder, say: another one is sent, so no reason to give up on
+            // pieces.
+            return Err(failed(
+                FailureClass::Transient,
+                format!("chunk {}'s piece is missing", fp.chunk),
+            ));
+        }
         if fp.count != chunk.count {
             return Err(refuse(format!(
                 "chunk {} has {} frames, not {}",

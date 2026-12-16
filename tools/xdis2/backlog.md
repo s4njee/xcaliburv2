@@ -670,13 +670,23 @@ How it went:
 - Not done here: the wire task, the scheduler and transfers (G27.2). A refusal is a capability failure, for
   G27.2 to turn into "whole sources only".
 
-**G27.2 Pieces in the scheduler.** P1 · L
+**G27.2 Pieces in the scheduler.** P1 · L · ✓ 2026-12-16
 - AC: a chunk goes to a machine that has its piece or the whole source. Pieces are cut and sent one chunk ahead
   per slot, so that a slot waits for a transfer only at the start of a queue.
 - AC: a piece is deleted when its chunk is verified, or when the chunk goes to another machine. A machine's disk
   holds only the pieces of running and next chunks.
 - AC: a failed check makes the job "whole sources only" and staging carries on as today, without a lost attempt.
 - AC: after a coordinator restart, pieces that arrived are kept and pieces in transit are sent again.
+- Done: `[host.xdis] staging = "pieces"` turns it on per machine; the default stays `"whole"` until G27.3. The
+  coordinator's host cuts every piece from its own index, so it indexes a piece job's source even when it has no
+  slots or is outside the queue's hosts. A piece host gets at most one piece per slot ahead and one transfer at a
+  time; a chunk with a piece goes only to that machine. Checked pieces are in the ledger (`pieces`, V9), and a
+  job's "whole sources only" reason is `jobs.whole_only`. The agent deletes a piece when its encode ends; the
+  coordinator has it deleted when its chunk goes elsewhere, finishes, or its job ends. Needs agents from this
+  build: older ones say nothing about pieces and are sent whole sources.
+- Tests: the simulation's piece test, and three fleet tests on the fake tools (only pieces reach north and south;
+  a bad piece turns the job to whole sources with no attempt used; a checked piece outlives a coordinator crash
+  and is not cut again). Not yet run on real machines.
 
 **G27.3 Choose per machine.** P1 · S
 - AC: `[host.xdis] staging = "pieces"` or `"whole"`. Pieces by default for machines without `library`.

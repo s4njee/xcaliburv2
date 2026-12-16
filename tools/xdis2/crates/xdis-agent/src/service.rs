@@ -129,6 +129,21 @@ pub fn serve(
                     },
                 )?;
             }
+            Ok(Ok(Some(AgentRequest::VerifyPiece {
+                key,
+                chunk,
+                manifest,
+            }))) if checking < 2 => {
+                let output = verified.clone();
+                let layout = agent.layout.clone();
+                checking += 1;
+                std::thread::spawn(move || {
+                    let error = check_piece(&layout, &key, chunk, &manifest)
+                        .err()
+                        .map(|error| error.to_string());
+                    let _ = output.send(AgentReply::PieceChecked { key, chunk, error });
+                });
+            }
             Ok(Ok(Some(
                 request @ (AgentRequest::VerifySource { .. } | AgentRequest::ImportSource { .. }),
             ))) if checking < 2 => {
@@ -306,6 +321,32 @@ fn handle(
             .map(|error| error.to_string());
             Ok(AgentReply::SourceReady { key, error })
         }
+        AgentRequest::PreparePiece { key, chunk } => {
+            let error = source_path(&agent.layout, &key)
+                .and_then(|_| {
+                    let piece = agent.layout.piece(&key, chunk);
+                    let folder = piece.parent().expect("piece folder");
+                    ensure_cache_directory(folder.parent().expect("pieces"))?;
+                    ensure_cache_directory(folder)?;
+                    // An earlier piece of this chunk, sent before a coordinator restart.
+                    agent.drop_piece(&key, chunk)
+                })
+                .err()
+                .map(|error| error.to_string());
+            Ok(AgentReply::PieceReady { key, chunk, error })
+        }
+        AgentRequest::VerifyPiece { key, chunk, .. } => Ok(AgentReply::PieceChecked {
+            key,
+            chunk,
+            error: Some("two checks are already running".into()),
+        }),
+        AgentRequest::DropPiece { key, chunk } => {
+            let error = source_path(&agent.layout, &key)
+                .and_then(|_| agent.drop_piece(&key, chunk))
+                .err()
+                .map(|error| error.to_string());
+            Ok(AgentReply::PieceDropped { key, chunk, error })
+        }
         AgentRequest::VerifySource { key, .. } | AgentRequest::ImportSource { key, .. } => {
             Ok(AgentReply::SourceChecked {
                 key,
@@ -476,6 +517,33 @@ fn check_staged(
     Ok(())
 }
 
+/// A sent piece, at its place, and the bytes that were sent (G27).
+fn check_piece(
+    layout: &xdis_pipeline::Layout,
+    key: &str,
+    chunk: u32,
+    manifest: &Manifest,
+) -> io::Result<()> {
+    source_path(layout, key)?;
+    if manifest.path != layout.piece(key, chunk) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid piece path",
+        ));
+    }
+    if !fs::symlink_metadata(&manifest.path)?.is_file() {
+        return Err(io::Error::other("the piece is not a regular file"));
+    }
+    let (size, hash) = files::hash_file(&manifest.path)?;
+    if size != manifest.size || hash != manifest.xxh3 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the piece does not match its manifest",
+        ));
+    }
+    Ok(())
+}
+
 fn source_path(layout: &xdis_pipeline::Layout, key: &str) -> io::Result<std::path::PathBuf> {
     if key.len() == 24 && key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         Ok(layout.source_dir(key).join("source.mkv"))
@@ -571,7 +639,7 @@ fn assign(
                 now.saturating_sub(record.started_ms) < RESERVATION_WINDOW.as_millis() as u64
             })
             .fold(0u64, |sum, record| sum.saturating_add(record.memory_mib));
-        let reservation = if matches!(assignment.task, Task::Encode(_)) {
+        let reservation = if matches!(assignment.task, Task::Encode(_) | Task::EncodePiece { .. }) {
             assignment.spec.encode_memory_mib()
         } else {
             0
@@ -690,7 +758,7 @@ pub fn worker(agent: &Agent, lease: Lease) -> io::Result<()> {
         }
         let assignment: Assignment =
             read_json(&folder.join("assignment.json")).map_err(crate::process::io_failed)?;
-        validate_assignment(lease, &assignment)?;
+        validate_assignment(&agent.layout, lease, &assignment)?;
         let limits = registry.limits().map_err(crate::process::io_failed)?;
         if let Some(set) = cpu_set(&limits).map_err(crate::process::io_failed)? {
             sched_setaffinity(Pid::from_raw(0), &set).map_err(|error| {
@@ -700,7 +768,10 @@ pub fn worker(agent: &Agent, lease: Lease) -> io::Result<()> {
                 )
             })?;
         }
-        verify_source(&assignment)?;
+        if !matches!(assignment.task, Task::EncodePiece { .. }) {
+            // A piece was checked against its hash when it came, and is checked frame by frame.
+            verify_source(&assignment)?;
+        }
         let time = Mutex::new(None);
         agent.run_on(
             lease.job,
@@ -733,9 +804,19 @@ pub fn worker(agent: &Agent, lease: Lease) -> io::Result<()> {
     })
 }
 
-fn validate_assignment(lease: Lease, assignment: &Assignment) -> Result<(), TaskError> {
+fn validate_assignment(
+    layout: &xdis_pipeline::Layout,
+    lease: Lease,
+    assignment: &Assignment,
+) -> Result<(), TaskError> {
     let valid = match &assignment.task {
         Task::Encode(chunk) => assignment.spec.decision.chunks.contains(chunk),
+        Task::EncodePiece { chunk, fingerprint } => {
+            assignment.spec.decision.chunks.contains(chunk)
+                && fingerprint.chunk == chunk.index
+                && fingerprint.count == chunk.count
+                && assignment.source == layout.piece(&assignment.spec.source_key(), chunk.index)
+        }
         Task::Subs(track) => assignment.spec.decision.subtitles.contains(track),
         Task::Audio => xdis_pipeline::commands::has_audio_task(&assignment.spec),
         Task::Index | Task::Mux | Task::MuxCollected(_) => true,

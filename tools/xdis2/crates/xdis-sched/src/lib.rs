@@ -63,6 +63,9 @@ pub struct Host {
     pub tools: BTreeSet<String>,
     /// Keyed by the content-addressed source key, so two jobs can share one preparation.
     pub sources: BTreeMap<String, SourceState>,
+    /// Gets a chunk's piece of its source, not the whole source, for jobs that allow it
+    /// (backlog.md G27).
+    pub pieces: bool,
 }
 
 impl Host {
@@ -100,6 +103,15 @@ pub struct Task {
     pub excluded_hosts: BTreeSet<String>,
     /// Prefer a different host after a deterministic failure if another eligible one exists.
     pub failed_on: Option<String>,
+    /// An encode's piece, on its way to a host or there (G27). Only that host encodes it.
+    pub piece: Option<Piece>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Piece {
+    pub host: String,
+    /// Checked on the host, so the chunk can be assigned.
+    pub ready: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -112,6 +124,9 @@ pub struct Job {
     pub file_host: Option<String>,
     /// Runtime and tools needed to stage and index this source for encoding.
     pub tools: BTreeSet<String>,
+    /// Its chunks can go as pieces (G27): no QTGMC, timestamps that place frames, chunks and not
+    /// whole files, and no piece that failed its check.
+    pub pieces: bool,
     pub tasks: Vec<Task>,
 }
 
@@ -134,6 +149,9 @@ pub struct State {
     pub queues: Vec<Queue>,
     /// Index into `hosts` at which to start looking for the next whole-file job.
     pub next_file_host: usize,
+    /// The host that cuts pieces (G27): the coordinator's, which reads the library. It needs a
+    /// job's source indexed to fingerprint its chunks.
+    pub cutter: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -155,6 +173,12 @@ pub enum Action {
         source_key: String,
     },
     Cancel {
+        host: String,
+        job: i64,
+        task: i64,
+    },
+    /// Cut the encode's piece and send it to the host (G27).
+    SendPiece {
         host: String,
         job: i64,
         task: i64,
@@ -194,7 +218,97 @@ pub fn plan(state: &State) -> Vec<Action> {
         }
     }
     prepare_sources(state, &mut hosts, &mut files, &mut actions);
+    send_pieces(state, &hosts, &assigned, &mut actions);
     actions
+}
+
+/// Whether the host takes this job's chunks as pieces (G27).
+fn by_piece(state: &State, host: &Host, job: &Job) -> bool {
+    host.pieces
+        && job.pieces
+        && state.cutter.is_some()
+        && host.source(&job.source_key) != SourceState::Indexed
+}
+
+/// Whether the cutter has the job's source indexed, so pieces can be cut.
+fn cuttable(state: &State, hosts: &[Host], job: &Job) -> bool {
+    state.cutter.as_ref().is_some_and(|cutter| {
+        hosts
+            .iter()
+            .any(|h| h.name == *cutter && h.source(&job.source_key) == SourceState::Indexed)
+    })
+}
+
+/// A piece for each slot of a piece host, ahead of its chunk: the next chunk is there when a
+/// slot comes free. One transfer at a time per host.
+fn send_pieces(state: &State, hosts: &[Host], assigned: &BTreeSet<i64>, actions: &mut Vec<Action>) {
+    let mut queue_indices: Vec<_> = (0..state.queues.len())
+        .filter(|&qi| !state.queues[qi].paused)
+        .collect();
+    let served: Vec<_> = state
+        .queues
+        .iter()
+        .map(|q| u128::from(q.served_slot_ms))
+        .collect();
+    queue_indices.sort_by(|&a, &b| queue_order(state, &served, a, b));
+    let pieces = || {
+        state
+            .queues
+            .iter()
+            .flat_map(|q| &q.jobs)
+            .flat_map(|j| &j.tasks)
+            .filter(|t| t.state == TaskState::Planned)
+            .filter_map(|t| t.piece.as_ref())
+    };
+    let mut ahead: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    for piece in pieces() {
+        let entry = ahead.entry(piece.host.as_str()).or_default();
+        entry.0 += 1;
+        entry.1 += usize::from(!piece.ready);
+    }
+    let mut chosen = BTreeSet::new();
+    for wanted in [JobStatus::Open, JobStatus::Queued] {
+        for &qi in &queue_indices {
+            let queue = &state.queues[qi];
+            for job in jobs_for(queue, wanted) {
+                if !cuttable(state, hosts, job) {
+                    continue;
+                }
+                for host in hosts {
+                    let (waiting, sending) =
+                        ahead.get(host.name.as_str()).copied().unwrap_or_default();
+                    if !by_piece(state, host, job)
+                        || !can_prepare(host, queue, job)
+                        || !host.memory.allows(0)
+                        || sending > 0
+                        || waiting >= usize::from(host.slots)
+                    {
+                        continue;
+                    }
+                    let Some(task) = job.tasks.iter().find(|task| {
+                        task.kind == TaskKind::Encode
+                            && task.state == TaskState::Planned
+                            && task.ready
+                            && task.piece.is_none()
+                            && task.on_host.as_ref().is_none_or(|pin| *pin == host.name)
+                            && !assigned.contains(&task.id)
+                            && !chosen.contains(&task.id)
+                            && task.tools.is_subset(&host.tools)
+                            && !task.excluded_hosts.contains(&host.name)
+                    }) else {
+                        continue;
+                    };
+                    chosen.insert(task.id);
+                    ahead.insert(&host.name, (waiting + 1, sending + 1));
+                    actions.push(Action::SendPiece {
+                        host: host.name.clone(),
+                        job: job.id,
+                        task: task.id,
+                    });
+                }
+            }
+        }
+    }
 }
 
 fn next_assignment<'a>(
@@ -267,6 +381,14 @@ fn assignment_host(
         };
         placement && task.tools.is_subset(&host.tools) && !task.excluded_hosts.contains(&host.name)
     };
+    // A piece on its way to a host that can take it is that host's chunk.
+    let reserved = task
+        .piece
+        .as_ref()
+        .filter(|piece| hosts.iter().any(|h| h.name == piece.host && h.accepting));
+    let eligible = |host: &Host| {
+        eligible(host) && reserved.is_none_or(|piece| piece.host == host.name && piece.ready)
+    };
     let alternative = task.failed_on.as_ref().is_some_and(|failed| {
         hosts
             .iter()
@@ -276,6 +398,10 @@ fn assignment_host(
         let source = host.source(&job.source_key);
         let ready = if task.kind == TaskKind::Encode {
             source == SourceState::Indexed
+                || task
+                    .piece
+                    .as_ref()
+                    .is_some_and(|piece| piece.ready && piece.host == host.name)
         } else {
             source.has_source()
         };
@@ -405,11 +531,19 @@ fn prepare_sources(
         for &qi in &queue_indices {
             let queue = &state.queues[qi];
             for job in jobs_for(queue, wanted) {
+                // The cutter fingerprints chunks from its index, whatever it encodes itself.
+                let wants_pieces = hosts
+                    .iter()
+                    .any(|host| by_piece(state, host, job) && can_prepare(host, queue, job));
                 for (hi, host) in hosts.iter_mut().enumerate() {
-                    let for_encode = can_prepare(host, queue, job)
-                        && files
-                            .for_job(queue, job)
-                            .is_none_or(|target| target == host.name);
+                    let cutter =
+                        wants_pieces && state.cutter.as_ref() == Some(&host.name) && host.accepting;
+                    let for_encode = cutter
+                        || (can_prepare(host, queue, job)
+                            && !(host.pieces && job.pieces && state.cutter.is_some())
+                            && files
+                                .for_job(queue, job)
+                                .is_none_or(|target| target == host.name));
                     let for_mux = host.accepting
                         && host.slots > 0
                         && job.tasks.iter().any(|task| {

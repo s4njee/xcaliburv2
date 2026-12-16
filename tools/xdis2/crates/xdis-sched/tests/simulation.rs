@@ -19,6 +19,7 @@ fn host(name: &str, slots: u16) -> Host {
         },
         tools: BTreeSet::from(["ffmpeg/base".into()]),
         sources: BTreeMap::new(),
+        pieces: false,
     }
 }
 
@@ -36,6 +37,7 @@ fn task(id: i64, kind: TaskKind) -> Task {
         lease_host: None,
         excluded_hosts: BTreeSet::new(),
         failed_on: None,
+        piece: None,
     }
 }
 
@@ -47,6 +49,7 @@ fn job(id: i64, tasks: i64) -> Job {
         schedule: Schedule::Chunks,
         file_host: None,
         tools: BTreeSet::from(["ffmpeg/base".into()]),
+        pieces: false,
         tasks: (0..tasks)
             .map(|n| task(id * 100 + n, TaskKind::Encode))
             .collect(),
@@ -259,6 +262,7 @@ fn whole_file_placements_rotate_and_an_absent_pinned_host_stays_pinned() {
         hosts: vec![host("freya", 3), host("apollo", 3)],
         queues: vec![queue("docs", 1, jobs)],
         next_file_host: 1,
+        cutter: None,
     };
     for host in &mut state.hosts {
         for job in &state.queues[0].jobs {
@@ -278,6 +282,91 @@ fn whole_file_placements_rotate_and_an_absent_pinned_host_stays_pinned() {
     assert_eq!(
         plan(&state),
         [assign("apollo", 2, 200), assign("freya", 3, 300)]
+    );
+}
+
+fn nth(state: &mut State, task: usize) -> &mut Task {
+    &mut state.queues[0].jobs[0].tasks[task]
+}
+
+fn send_piece(host: &str, job: i64, task: i64) -> Action {
+    Action::SendPiece {
+        host: host.into(),
+        job,
+        task,
+    }
+}
+
+/// G27.2: apollo takes pieces, freya cuts them from its index. Apollo gets one piece at a time,
+/// up to one waiting per slot; a chunk with a piece goes only to the piece's host, once the piece
+/// is checked; and the cutter indexes a source that a piece host wants, though it has no slots.
+#[test]
+fn piece_hosts_get_a_piece_ahead_per_slot_and_only_their_chunks() {
+    use xdis_sched::{Piece, SourceState::*};
+    let mut piecemeal = job(1, 6);
+    piecemeal.pieces = true;
+    let mut apollo = host("apollo", 2);
+    apollo.pieces = true;
+    let mut state = State {
+        hosts: vec![host("freya", 1), apollo],
+        queues: vec![queue("tv", 1, vec![piecemeal])],
+        cutter: Some("freya".into()),
+        ..State::default()
+    };
+    state.hosts[0].sources.insert("source-1".into(), Indexed);
+    assert_eq!(
+        plan(&state),
+        [assign("freya", 1, 100), send_piece("apollo", 1, 101)]
+    );
+    let piece = |ready| {
+        Some(Piece {
+            host: "apollo".into(),
+            ready,
+        })
+    };
+    nth(&mut state, 0).state = TaskState::Running;
+    nth(&mut state, 1).piece = piece(false);
+    state.hosts[0].running_slots = 1;
+    // Freya is busy, and apollo's piece is on its way: nothing until it is checked.
+    assert_eq!(plan(&state), []);
+    nth(&mut state, 1).piece = piece(true);
+    assert_eq!(
+        plan(&state),
+        [assign("apollo", 1, 101), send_piece("apollo", 1, 102)]
+    );
+    // Freya is free again: chunk 102 is apollo's, so freya takes 103.
+    state.hosts[0].running_slots = 0;
+    nth(&mut state, 1).state = TaskState::Running;
+    nth(&mut state, 2).piece = piece(false);
+    state.hosts[1].running_slots = 1;
+    assert_eq!(plan(&state), [assign("freya", 1, 103)]);
+    // Two pieces wait on apollo, one per slot: no third.
+    nth(&mut state, 2).piece = piece(true);
+    nth(&mut state, 3).state = TaskState::Running;
+    nth(&mut state, 4).piece = piece(true);
+    state.hosts[0].running_slots = 1;
+    state.hosts[1].running_slots = 2;
+    assert_eq!(plan(&state), []);
+
+    // A piece that failed its check: the job's chunks go as whole sources, staged as before.
+    state.queues[0].jobs[0].pieces = false;
+    for task in &mut state.queues[0].jobs[0].tasks {
+        task.piece = None;
+    }
+    assert!(matches!(&plan(&state)[..], [Action::Stage { host, .. }] if host == "apollo"));
+
+    // A cutter with no slots still indexes the source a piece host wants.
+    state.queues[0].jobs[0].pieces = true;
+    state.hosts[0].slots = 0;
+    state.hosts[0].running_slots = 0;
+    state.hosts[0].sources.insert("source-1".into(), Staged);
+    assert_eq!(
+        plan(&state),
+        [Action::Index {
+            host: "freya".into(),
+            job: 1,
+            source_key: "source-1".into()
+        }]
     );
 }
 
@@ -514,6 +603,7 @@ fn simulated_fleets_settle_with_no_double_assignments_or_oversubscription() {
                         assert_eq!(host.sources.insert(source_key, Indexed), Some(Staged));
                     }
                     Action::Cancel { .. } => panic!("no job was stopped"),
+                    Action::SendPiece { .. } => panic!("no host takes pieces"),
                 }
             }
         }

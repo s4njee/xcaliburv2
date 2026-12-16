@@ -437,6 +437,8 @@ impl Store {
                     [job],
                 )?;
             }
+            // Its pieces went with it.
+            tx.execute("DELETE FROM pieces WHERE host = ?1", [&name])?;
             let unpinned = tx.execute(
                 &format!("DELETE FROM file_placements WHERE host = ?1 AND job IN ({UNFINISHED})"),
                 [&name],
@@ -504,5 +506,80 @@ impl Store {
             .query_row("SELECT ended_ms FROM tasks WHERE id=?1", [task], |row| {
                 row.get(0)
             })?)
+    }
+}
+
+/// A checked piece on the host that will encode it (G27).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PieceRow {
+    pub task: i64,
+    pub host: String,
+    pub path: PathBuf,
+    pub fingerprint: xdis_core::Fingerprint,
+}
+
+impl Store {
+    pub fn add_piece(&mut self, piece: &PieceRow) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO pieces (task, host, path, fingerprint) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (task) DO UPDATE SET host = excluded.host, path = excluded.path,
+             fingerprint = excluded.fingerprint",
+            params![
+                piece.task,
+                piece.host,
+                bytes(&piece.path),
+                serde_json::to_string(&piece.fingerprint).expect("a fingerprint serializes"),
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_piece(&mut self, task: i64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM pieces WHERE task = ?1", [task])?;
+        Ok(())
+    }
+
+    pub fn pieces(&self) -> Result<Vec<PieceRow>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT task, host, path, fingerprint FROM pieces ORDER BY task")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get::<_, Vec<u8>>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (task, host, raw, fingerprint) = row?;
+            Ok(PieceRow {
+                task,
+                host,
+                path: path(raw),
+                fingerprint: serde_json::from_str(&fingerprint)
+                    .map_err(|e| Error::Corrupt(format!("piece of task {task}: {e}")))?,
+            })
+        })
+        .collect()
+    }
+
+    /// From now on, the job's chunks go as whole sources, for `why`.
+    pub fn set_whole_only(&mut self, job: i64, why: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE jobs SET whole_only = ?2 WHERE id = ?1 AND whole_only IS NULL",
+            params![job, why],
+        )?;
+        Ok(())
+    }
+
+    /// Jobs whose chunks go as whole sources, and why.
+    pub fn whole_only(&self) -> Result<BTreeMap<i64, String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, whole_only FROM jobs WHERE whole_only IS NOT NULL")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 }

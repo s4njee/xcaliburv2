@@ -34,6 +34,9 @@ pub(crate) struct Options {
     pub(crate) xs: Option<String>,
     cpus: Option<Vec<u16>>,
     cores: Option<u32>,
+    /// `"pieces"`: chunks come as pieces of their source (backlog.md G27). `"whole"`, the
+    /// default: the whole source is staged.
+    staging: Option<String>,
 }
 
 pub(crate) struct Target {
@@ -43,6 +46,8 @@ pub(crate) struct Target {
     pub cpus: Option<Vec<u16>>,
     pub cores: Option<u32>,
     pub scratch_floor: u64,
+    /// Takes chunks as pieces of their source (G27).
+    pub pieces: bool,
     pub(crate) scratch: PathBuf,
     pub(crate) executable: Option<String>,
     runtime: Option<String>,
@@ -201,6 +206,14 @@ pub(crate) fn load_targets(
                 "{}: xdis library must be absolute",
                 host.name
             );
+            let pieces = match options.staging.as_deref() {
+                None | Some("whole") => false,
+                Some("pieces") => true,
+                Some(other) => anyhow::bail!(
+                    "{}: xdis staging is \"pieces\" or \"whole\", not {other:?}",
+                    host.name
+                ),
+            };
             let remote = if host.transport == Transport::Xsh {
                 Some(Remote::Xsh(host.name.clone()))
             } else if host.is_local() {
@@ -225,6 +238,7 @@ pub(crate) fn load_targets(
                 library: options.library,
                 cpus: options.cpus,
                 cores: options.cores,
+                pieces,
                 scratch_floor: options
                     .min_scratch_free_mib
                     .unwrap_or(4096)

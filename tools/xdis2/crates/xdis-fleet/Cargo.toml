@@ -17,6 +17,7 @@ tempfile.workspace = true
 x-hosts.workspace = true
 x-term.workspace = true
 x-time.workspace = true
+xdis-agent = { path = "../xdis-agent" }
 xdis-core = { path = "../xdis-core" }
 xdis-pipeline = { path = "../xdis-pipeline" }
 xdis-sched = { path = "../xdis-sched" }

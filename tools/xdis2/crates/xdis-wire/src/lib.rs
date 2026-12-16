@@ -4,7 +4,7 @@ use std::io::{self, BufRead, Read, Write};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use xdis_core::{Chunk, FailureClass, JobState, Spec, SubTrack, TaskKind};
+use xdis_core::{Chunk, FailureClass, Fingerprint, JobState, Spec, SubTrack, TaskKind};
 
 mod monitor;
 pub use monitor::*;
@@ -71,6 +71,12 @@ pub struct MuxInput {
 pub enum Task {
     Index,
     Encode(Chunk),
+    /// A chunk from its piece of the source (backlog.md G27): the assignment's `source` is the
+    /// piece, and the agent finds the chunk in it by its fingerprint.
+    EncodePiece {
+        chunk: Chunk,
+        fingerprint: Fingerprint,
+    },
     Audio,
     Subs(SubTrack),
     Mux,
@@ -81,7 +87,7 @@ impl Task {
     pub fn kind(&self) -> TaskKind {
         match self {
             Self::Index => TaskKind::Index,
-            Self::Encode(_) => TaskKind::Encode,
+            Self::Encode(_) | Self::EncodePiece { .. } => TaskKind::Encode,
             Self::Audio => TaskKind::Audio,
             Self::Subs(_) => TaskKind::Subs,
             Self::Mux | Self::MuxCollected(_) => TaskKind::Mux,
@@ -178,6 +184,22 @@ pub enum AgentRequest {
         key: String,
         staged: bool,
     },
+    /// Make the folder a chunk's piece is sent to (G27).
+    PreparePiece {
+        key: String,
+        chunk: u32,
+    },
+    /// Check a sent piece against its manifest.
+    VerifyPiece {
+        key: String,
+        chunk: u32,
+        manifest: Manifest,
+    },
+    /// Delete a piece that will not be encoded here, and its index.
+    DropPiece {
+        key: String,
+        chunk: u32,
+    },
     Release {
         job: i64,
     },
@@ -204,6 +226,9 @@ pub struct AgentFacts {
     pub sensors: bool,
     #[serde(default)]
     pub remote_mux: bool,
+    /// Takes chunks as pieces of their source (G27).
+    #[serde(default)]
+    pub pieces: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -301,6 +326,21 @@ pub enum AgentReply {
     },
     SourceEvicted {
         key: String,
+        error: Option<String>,
+    },
+    PieceReady {
+        key: String,
+        chunk: u32,
+        error: Option<String>,
+    },
+    PieceChecked {
+        key: String,
+        chunk: u32,
+        error: Option<String>,
+    },
+    PieceDropped {
+        key: String,
+        chunk: u32,
         error: Option<String>,
     },
     Collected {

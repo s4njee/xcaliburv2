@@ -12,6 +12,7 @@ Test knobs, from the environment:
   XDIS2_FAKE_FAIL   an encode whose output path contains this fails, with "broken frame"
   XDIS2_FAKE_DELAY  seconds to sleep per progress block of an encode
   XDIS2_FAKE_HOLD   an encode waits after its first progress block until this file exists
+  XDIS2_FAKE_BAD_PIECE  every piece decodes without its sixth frame
 """
 import hashlib
 import json
@@ -165,10 +166,13 @@ def vspipe(args):
     n, d = (int(x) for x in rate.split("/"))
     content = src.get("content", Path(opts["source"]).name)
     base = src.get("first_frame", 0)
+    # XDIS2_FAKE_BAD_PIECE: a piece that lost its sixth frame.
+    lost = 1 if "first_frame" in src and os.environ.get("XDIS2_FAKE_BAD_PIECE") else 0
     out = sys.stdout.buffer
     out.write(f"YUV4MPEG2 W2 H2 F{n}:{d} Ip A1:1 C420jpeg\n".encode())
     for frame in range(start, end + 1):
-        out.write(b"FRAME\n" + hashlib.md5(f"{content}:{base + frame}".encode()).digest()[:6])
+        n = base + frame + (lost if frame >= 5 else 0)
+        out.write(b"FRAME\n" + hashlib.md5(f"{content}:{n}".encode()).digest()[:6])
     out.flush()
 
 

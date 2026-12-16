@@ -102,6 +102,7 @@ pub(crate) fn serve(env: &Env, args: AgentArgs) -> Result<i32> {
         batch_push: true,
         sensors: true,
         remote_mux: true,
+        pieces: true,
     };
     service::serve(
         &agent,
