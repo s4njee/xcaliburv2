@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use blackbird::theme::{self as kit, Accent, Scheme};
 use gpui::{App, Global, Hsla, WindowAppearance, rgb};
+use xx_core::config::BackgroundTint;
 
 /// The theme setting: System (mkit dark or Metal Light, following the desktop), Blackbird
 /// dark or light, mkit dark (Dark), Metal Light (Light), or high contrast.
@@ -356,9 +357,11 @@ fn tokens(
     appearance: WindowAppearance,
     accent: Option<[u8; 3]>,
     sharp: bool,
+    tint: BackgroundTint,
 ) -> (kit::Palette, bool) {
     let scheme = choice.scheme(appearance);
     let mut tokens = kit::Palette::new(scheme, Accent::Amber);
+    tint_backgrounds(&mut tokens, tint);
     if sharp {
         // Pills stay pills: `radius_full` makes dots and switches round, not boxes.
         for radius in [
@@ -378,9 +381,83 @@ fn tokens(
     }
 }
 
+/// How dark a chosen background goes: this share of the theme's own brightness, so Blackbird's
+/// #101214 becomes about #080808. Borders keep theirs, so panes still stand apart.
+const TINT_DEPTH: f32 = 0.45;
+/// How far a tint leans toward its hue: the leading channel at most this share above grey...
+const TINT_SHARE: f32 = 0.25;
+/// ...and never more than 2 levels of 255, so it is barely there even on a border.
+const TINT_MOST: f32 = 2. / 255.;
+
+/// `colour` at `depth` of its brightness, as plain grey (`hue` None) or leaned toward `hue`
+/// degrees by a hair.
+fn tinted(colour: gpui::Rgba, hue: Option<f32>, depth: f32) -> gpui::Rgba {
+    let grey = (colour.r + colour.g + colour.b) / 3. * depth;
+    let Some(hue) = hue else {
+        return gpui::Rgba {
+            r: grey,
+            g: grey,
+            b: grey,
+            a: colour.a,
+        };
+    };
+    let pure = gpui::Rgba::from(Hsla {
+        h: hue / 360.,
+        s: 1.,
+        l: 0.5,
+        a: 1.,
+    });
+    let mean = (pure.r + pure.g + pure.b) / 3.;
+    // A pure primary sits 2/3 above the mean: scaled so that one reaches the amount.
+    let amount = (TINT_SHARE * grey).min(TINT_MOST) * 1.5;
+    let lean = |part: f32| (grey + amount * (part - mean)).clamp(0., 1.);
+    gpui::Rgba {
+        r: lean(pure.r),
+        g: lean(pure.g),
+        b: lean(pure.b),
+        a: colour.a,
+    }
+}
+
+/// The dark themes' backgrounds, darker and with `tint` (Settings › Appearance › Background),
+/// and their borders with the tint; light and high-contrast themes keep theirs, as do text and
+/// the accent.
+fn tint_backgrounds(t: &mut kit::Palette, tint: BackgroundTint) {
+    if !t.dark || t.scheme == Scheme::HighContrast || tint == BackgroundTint::Theme {
+        return;
+    }
+    let hue = tint.hue();
+    for colour in [
+        &mut t.bg_canvas,
+        &mut t.bg_app,
+        &mut t.bg_row_alt,
+        &mut t.bg_panel,
+        &mut t.bg_chrome,
+        &mut t.bg_elevated,
+        &mut t.bg_control,
+        &mut t.bg_control_active,
+        &mut t.bg_track,
+        &mut t.bg_track_dim,
+        &mut t.bg_sidebar,
+        &mut t.bg_toolbar,
+    ] {
+        *colour = tinted(*colour, hue, TINT_DEPTH);
+    }
+    for colour in [
+        &mut t.border_default,
+        &mut t.border_control,
+        &mut t.border_subtle,
+        &mut t.border_row,
+        &mut t.border_row_dim,
+        &mut t.border_window,
+    ] {
+        *colour = tinted(*colour, hue, 1.);
+    }
+}
+
 /// The palette `choice` paints with, with the theme's own accent.
 pub fn palette_for(choice: ThemeChoice, appearance: WindowAppearance) -> Palette {
-    let (t, desktop) = tokens(choice, appearance, None, false);
+    let (t, desktop) = tokens(choice, appearance, None, false, BackgroundTint::Theme);
     Palette::from_tokens(&t, desktop)
 }
 
@@ -390,7 +467,7 @@ impl Global for SystemAppearance {}
 
 /// Install the kit's palette and mkit's `Theme` (components read them) and our `Palette`.
 pub fn apply(choice: ThemeChoice, appearance: WindowAppearance, cx: &mut App) {
-    apply_with_accent(choice, appearance, None, false, cx);
+    apply_with_accent(choice, appearance, None, false, BackgroundTint::Theme, cx);
 }
 
 /// As [`apply`], with the desktop's accent colour (B13) on the theme's accent and focus and
@@ -401,9 +478,10 @@ pub fn apply_with_accent(
     appearance: WindowAppearance,
     accent: Option<[u8; 3]>,
     sharp: bool,
+    tint: BackgroundTint,
     cx: &mut App,
 ) {
-    let (t, desktop) = tokens(choice, appearance, accent, sharp);
+    let (t, desktop) = tokens(choice, appearance, accent, sharp, tint);
     kit::apply(t, cx);
     let mut palette = Palette::from_tokens(&t, desktop);
     if sharp {
@@ -511,7 +589,8 @@ pub fn refresh(cx: &mut App) {
     let accent = crate::settings::accent(cx);
     let mac = crate::plasma::mac(cx);
     let sharp = crate::settings::corners(cx) == xx_core::config::Corners::Sharp;
-    apply_with_accent(choice(cx), appearance, accent, sharp, cx);
+    let tint = crate::settings::tint(cx);
+    apply_with_accent(choice(cx), appearance, accent, sharp, tint, cx);
     // The Mac's highlight colour goes with its accent, and only where that is followed.
     if let (Some(highlight), xx_core::config::Accent::Plasma, false) = (
         mac.highlight,
@@ -596,6 +675,77 @@ pub fn palette(cx: &App) -> Palette {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_tint_is_barely_there_and_much_darker() {
+        let theme = |tint| {
+            tokens(
+                ThemeChoice::Blackbird,
+                WindowAppearance::Dark,
+                None,
+                false,
+                tint,
+            )
+            .0
+        };
+        let own = theme(BackgroundTint::Theme);
+        assert_eq!(own, kit::Palette::new(Scheme::BlackbirdDark, Accent::Amber));
+        let level = |c: gpui::Rgba| (c.r + c.g + c.b) / 3.;
+        let spread = |c: gpui::Rgba| c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b);
+        let byte = |c: gpui::Rgba| [c.r, c.g, c.b].map(|part| (part * 255.).round() as u8);
+        let neutral = theme(BackgroundTint::Neutral);
+        assert_eq!(byte(neutral.bg_app), [8, 8, 8]);
+        assert_eq!(spread(neutral.bg_sidebar), 0.);
+        let mut apps = Vec::new();
+        for tint in BackgroundTint::ALL
+            .into_iter()
+            .filter(|t| t.hue().is_some())
+        {
+            let t = theme(tint);
+            for (was, now, depth) in [
+                (own.bg_canvas, t.bg_canvas, TINT_DEPTH),
+                (own.bg_app, t.bg_app, TINT_DEPTH),
+                (own.bg_sidebar, t.bg_sidebar, TINT_DEPTH),
+                (own.border_default, t.border_default, 1.),
+            ] {
+                assert!(
+                    (level(now) - level(was) * depth).abs() < 0.5 / 255.,
+                    "{tint:?}"
+                );
+                // Never more than 3 levels of 255 between its channels.
+                assert!(spread(now) <= 3.01 / 255., "{tint:?} {:?}", byte(now));
+                assert!(spread(now) > 0., "{tint:?}: tinted at all");
+            }
+            assert!(level(t.bg_app) < 10. / 255., "{tint:?}: all but black");
+            let hue = Hsla::from(t.bg_app).h * 360.;
+            let wanted = tint.hue().unwrap();
+            let off = ((hue - wanted + 540.) % 360. - 180.).abs();
+            assert!(off < 3., "{tint:?}: hue {hue}");
+            assert_eq!((t.text_primary, t.accent), (own.text_primary, own.accent));
+            apps.push(t.bg_app);
+        }
+        apps.dedup();
+        assert_eq!(apps.len(), 6, "every tint differs");
+        assert_eq!(byte(theme(BackgroundTint::Red).bg_sidebar), [13, 10, 10]);
+        assert_eq!(byte(theme(BackgroundTint::Brown).bg_sidebar), [13, 11, 10]);
+        for choice in [ThemeChoice::BlackbirdLight, ThemeChoice::HighContrast] {
+            let plain = tokens(
+                choice,
+                WindowAppearance::Dark,
+                None,
+                false,
+                BackgroundTint::Theme,
+            );
+            let tinted = tokens(
+                choice,
+                WindowAppearance::Dark,
+                None,
+                false,
+                BackgroundTint::Red,
+            );
+            assert_eq!(plain.0, tinted.0, "{choice:?}");
+        }
+    }
+
     #[gpui::test]
     fn blackbird_is_dense_amber_and_plex(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
@@ -603,7 +753,14 @@ mod tests {
                 (ThemeChoice::Blackbird, true),
                 (ThemeChoice::BlackbirdLight, false),
             ] {
-                apply_with_accent(choice, WindowAppearance::Light, None, false, cx);
+                apply_with_accent(
+                    choice,
+                    WindowAppearance::Light,
+                    None,
+                    false,
+                    BackgroundTint::Theme,
+                    cx,
+                );
                 let p = palette(cx);
                 let t = *cx.global::<kit::Palette>();
                 assert!(p.dense && p.dark == dark, "{choice:?}");
@@ -650,7 +807,14 @@ mod tests {
                 ThemeChoice::Light,
                 ThemeChoice::HighContrast,
             ] {
-                apply_with_accent(choice, WindowAppearance::Dark, None, true, cx);
+                apply_with_accent(
+                    choice,
+                    WindowAppearance::Dark,
+                    None,
+                    true,
+                    BackgroundTint::Theme,
+                    cx,
+                );
                 let p = palette(cx);
                 assert!(p.sharp, "{choice:?}");
                 assert_eq!((p.row_radius, p.corner(6.)), (0., gpui::px(0.)));
@@ -677,6 +841,7 @@ mod tests {
                 WindowAppearance::Dark,
                 Some([200, 40, 40]),
                 false,
+                BackgroundTint::Theme,
                 cx,
             );
             let p = palette(cx);
@@ -694,6 +859,7 @@ mod tests {
                 WindowAppearance::Dark,
                 Some([200, 40, 40]),
                 false,
+                BackgroundTint::Theme,
                 cx,
             );
             let p = palette(cx);

@@ -243,6 +243,7 @@ pub fn init(cx: &mut App) {
         gpui::WindowAppearance::Dark,
         settings::accent(cx),
         settings::corners(cx) == xx_core::config::Corners::Sharp,
+        settings::tint(cx),
         cx,
     );
     cx.set_global(Desktop {

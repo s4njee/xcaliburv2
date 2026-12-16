@@ -259,6 +259,77 @@ impl Corners {
     }
 }
 
+/// The dark themes' backgrounds (2026-12-16): the theme's own, or all but black (under half the
+/// theme's brightness) in plain grey or with a hue barely there, at most 2 levels of 255.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BackgroundTint {
+    #[default]
+    Theme,
+    Neutral,
+    Blue,
+    Violet,
+    Green,
+    Teal,
+    Red,
+    Brown,
+}
+
+impl BackgroundTint {
+    pub const ALL: [BackgroundTint; 8] = [
+        BackgroundTint::Theme,
+        BackgroundTint::Neutral,
+        BackgroundTint::Blue,
+        BackgroundTint::Violet,
+        BackgroundTint::Green,
+        BackgroundTint::Teal,
+        BackgroundTint::Red,
+        BackgroundTint::Brown,
+    ];
+
+    pub fn token(self) -> &'static str {
+        match self {
+            BackgroundTint::Theme => "theme",
+            BackgroundTint::Neutral => "neutral",
+            BackgroundTint::Blue => "blue",
+            BackgroundTint::Violet => "violet",
+            BackgroundTint::Green => "green",
+            BackgroundTint::Teal => "teal",
+            BackgroundTint::Red => "red",
+            BackgroundTint::Brown => "brown",
+        }
+    }
+
+    pub fn from_token(token: &str) -> Option<BackgroundTint> {
+        Self::ALL.into_iter().find(|t| t.token() == token)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            BackgroundTint::Theme => "Theme's own",
+            BackgroundTint::Neutral => "Neutral",
+            BackgroundTint::Blue => "Blue",
+            BackgroundTint::Violet => "Violet",
+            BackgroundTint::Green => "Green",
+            BackgroundTint::Teal => "Teal",
+            BackgroundTint::Red => "Red",
+            BackgroundTint::Brown => "Brown",
+        }
+    }
+
+    /// The hue leaned toward, in degrees; None for the theme's own and for neutral grey.
+    pub fn hue(self) -> Option<f32> {
+        match self {
+            BackgroundTint::Theme | BackgroundTint::Neutral => None,
+            BackgroundTint::Blue => Some(220.),
+            BackgroundTint::Violet => Some(265.),
+            BackgroundTint::Green => Some(145.),
+            BackgroundTint::Teal => Some(180.),
+            BackgroundTint::Red => Some(0.),
+            BackgroundTint::Brown => Some(28.),
+        }
+    }
+}
+
 /// `#rrggbb` (or `rrggbb`) as a colour.
 pub fn parse_hex(text: &str) -> Option<[u8; 3]> {
     let hex = text.trim().trim_start_matches('#');
@@ -336,6 +407,8 @@ pub struct Config {
     pub badges: BadgeStyle,
     /// Rounded or square corners on panels, rows, buttons and menus.
     pub corners: Corners,
+    /// The dark themes' background tint (`appearance.tint`).
+    pub tint: BackgroundTint,
     pub scale: Scale,
     pub click: Click,
     /// Hover tooltips on items (B15), on unless turned off.
@@ -368,6 +441,7 @@ impl Default for Config {
             accent_chosen: false,
             badges: BadgeStyle::default(),
             corners: Corners::default(),
+            tint: BackgroundTint::default(),
             scale: Scale::default(),
             click: Click::default(),
             tooltips: true,
@@ -1097,6 +1171,18 @@ impl Config {
                 }
             }
         }
+        if let Some(tint) = appearance("tint") {
+            match tint.as_str().and_then(BackgroundTint::from_token) {
+                Some(t) => config.tint = t,
+                None => {
+                    let names: Vec<_> = BackgroundTint::ALL.iter().map(|t| t.token()).collect();
+                    problem = Some(Problem(format!(
+                        "config.toml: appearance.tint must be one of {}",
+                        names.join(", ")
+                    )))
+                }
+            }
+        }
         if let Some(accent) = appearance("accent") {
             match accent.as_str().and_then(Accent::from_token) {
                 Some(a) => {
@@ -1360,6 +1446,11 @@ impl Config {
     /// Write `corners` into `file`, as [`Config::save_theme`] does.
     pub fn save_corners(file: &Path, corners: Corners) -> std::io::Result<()> {
         save_appearance(file, "corners", corners.token().into())
+    }
+
+    /// Write `tint` into `file`, as [`Config::save_theme`] does.
+    pub fn save_tint(file: &Path, tint: BackgroundTint) -> std::io::Result<()> {
+        save_appearance(file, "tint", tint.token().into())
     }
 
     /// Write `badges` into `file`, as [`Config::save_theme`] does.
@@ -2036,6 +2127,7 @@ mod tests {
                     accent_chosen: false,
                     badges: BadgeStyle::Blue,
                     corners: Corners::Rounded,
+                    tint: BackgroundTint::Theme,
                     scale: Scale::Plasma,
                     click: Click::Plasma,
                     tooltips: true,
@@ -2080,6 +2172,12 @@ mod tests {
         let (config, problem) = Config::parse("[appearance]\ncorners = \"bevelled\"\n");
         assert_eq!(config.corners, Corners::Rounded);
         assert!(problem.unwrap().0.contains("\"sharp\""));
+        assert_eq!(Config::load(&file).0.tint, BackgroundTint::Theme);
+        Config::save_tint(&file, BackgroundTint::Violet).unwrap();
+        assert_eq!(Config::load(&file).0.tint, BackgroundTint::Violet);
+        let (config, problem) = Config::parse("[appearance]\ntint = \"plaid\"\n");
+        assert_eq!(config.tint, BackgroundTint::Theme);
+        assert!(problem.unwrap().0.contains("violet"));
         Config::save_scale(&file, Scale::Percent(125)).unwrap();
         assert!(
             std::fs::read_to_string(&file)

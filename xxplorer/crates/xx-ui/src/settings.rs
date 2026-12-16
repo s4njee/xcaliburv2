@@ -5,7 +5,9 @@
 use std::path::PathBuf;
 
 use gpui::{App, AppContext, BorrowAppContext, Global, Task};
-use xx_core::config::{Accent, BadgeStyle, Click, Config, Corners, Problem, Scale, Theme};
+use xx_core::config::{
+    Accent, BackgroundTint, BadgeStyle, Click, Config, Corners, Problem, Scale, Theme,
+};
 use xx_core::hidden::HiddenPrefs;
 
 use crate::theme::ThemeChoice;
@@ -486,6 +488,26 @@ pub fn corners(cx: &App) -> Corners {
     cx.try_global::<Settings>()
         .map(|s| s.config.corners)
         .unwrap_or_default()
+}
+
+pub fn tint(cx: &App) -> BackgroundTint {
+    cx.try_global::<Settings>()
+        .map(|s| s.config.tint)
+        .unwrap_or_default()
+}
+
+/// The background tint picked in the settings pane: applied to every window now, then saved.
+pub fn set_tint(tint: BackgroundTint, cx: &mut App) -> Task<std::io::Result<()>> {
+    let settings = cx.global_mut::<Settings>();
+    settings.config.tint = tint;
+    let file = settings.file.clone();
+    crate::theme::refresh(cx);
+    cx.background_spawn(async move {
+        match file {
+            Some(file) => Config::save_tint(&file, tint),
+            None => Ok(()),
+        }
+    })
 }
 
 /// The corners picked in the settings pane: applied to every window now, then saved.

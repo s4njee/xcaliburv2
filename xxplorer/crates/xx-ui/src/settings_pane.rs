@@ -16,9 +16,9 @@ use mkit::select::{OptionItem, Select, ValueChanged as SelectChanged};
 use mkit::slider::Slider;
 use mkit::switch::Switch;
 use xx_core::config::{
-    Accent, ArchivePrefs, BadgeStyle, Click, ConsoleDetail, Corners, DiskUsagePrefs, DuColours,
-    DuHidden, DuSize, ExternalTools, ExtractHere, GeneralPrefs, OpenArchives, PreviewPrefs,
-    PreviewType, Scale, SearchIndex, Startup, Theme, Typing,
+    Accent, ArchivePrefs, BackgroundTint, BadgeStyle, Click, ConsoleDetail, Corners,
+    DiskUsagePrefs, DuColours, DuHidden, DuSize, ExternalTools, ExtractHere, GeneralPrefs,
+    OpenArchives, PreviewPrefs, PreviewType, Scale, SearchIndex, Startup, Theme, Typing,
 };
 use xx_core::dates::DateStyle;
 use xx_core::hidden::{HiddenFolders, HiddenPrefs, Remember};
@@ -1051,6 +1051,7 @@ pub struct SettingsPane {
     icons: Entity<Select>,
     badges: Entity<Select>,
     corners: Entity<Select>,
+    tint: Entity<Select>,
     accent: Entity<Select>,
     /// A custom accent as `#rrggbb`; applied once it reads as a colour.
     accent_hex: Entity<mkit::text_field::TextField>,
@@ -1123,6 +1124,17 @@ impl SettingsPane {
                 Corners::ALL
                     .iter()
                     .map(|c| OptionItem::new(c.token(), c.label()))
+                    .collect(),
+                Some(current.token().into()),
+            )
+        });
+        let current = crate::settings::tint(cx);
+        let tint = cx.new(|_| {
+            Select::new(
+                "Background",
+                BackgroundTint::ALL
+                    .iter()
+                    .map(|t| OptionItem::new(t.token(), t.label()))
                     .collect(),
                 Some(current.token().into()),
             )
@@ -1321,6 +1333,14 @@ impl SettingsPane {
                     this.saved(task, cx);
                 }
             }),
+            cx.subscribe(&tint, |this, _, ev: &SelectChanged, cx| {
+                if let Some(tint) = ev.0.as_deref().and_then(BackgroundTint::from_token)
+                    && (crate::settings::tint(cx) != tint || this.save_error.is_some())
+                {
+                    let task = crate::settings::set_tint(tint, cx);
+                    this.saved(task, cx);
+                }
+            }),
             cx.subscribe(
                 &accent_hex,
                 |this, field, _: &mkit::text_field::InputChanged, cx| {
@@ -1399,6 +1419,7 @@ impl SettingsPane {
                     (&this.accent, accent_id(crate::settings::accent_setting(cx))),
                     (&this.badges, config.badges.token()),
                     (&this.corners, config.corners.token()),
+                    (&this.tint, config.tint.token()),
                     (&this.click, config.click.token()),
                     (&this.dates, date_token(config.dates)),
                     (&this.terminal, config.terminal.token()),
@@ -1438,6 +1459,7 @@ impl SettingsPane {
             icons,
             badges,
             corners,
+            tint,
             accent,
             accent_hex,
             last_custom,
@@ -1859,6 +1881,15 @@ impl SettingsPane {
                 .description(
                     "Rounded, or sharp: square panels, rows, buttons and menus everywhere.",
                 ),
+            )
+            .row(
+                FormRow::new(
+                    "Background",
+                    div()
+                        .debug_selector(|| "settings-tint".into())
+                        .child(self.tint.clone()),
+                )
+                .description("Dark themes only: all but black, with a barely noticeable colour, or the theme's own."),
             )
             .row(
                 FormRow::new(
