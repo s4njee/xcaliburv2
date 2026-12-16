@@ -10,6 +10,38 @@ use crate::runs::path_blob;
 use crate::{FileStamp, Ledger, Result};
 
 impl Ledger {
+    pub fn video_quality_probe(&self, identity: &str, crf: u8) -> Result<Option<String>> {
+        Ok(self.conn().query_row(
+            "SELECT score_json FROM video_quality_probes WHERE identity = ?1 AND crf = ?2",
+            params![identity, crf], |r| r.get(0),
+        ).optional()?)
+    }
+
+    pub fn store_video_quality_probe(&mut self, identity: &str, crf: u8, json: &str) -> Result<()> {
+        self.write(|tx| {
+            tx.execute("INSERT OR REPLACE INTO video_quality_probes VALUES (?1, ?2, ?3)",
+                params![identity, crf, json])?;
+            Ok(())
+        })
+    }
+
+    /// A checked chunk manifest for this source/encoder identity and span number.
+    pub fn video_chunk(&self, identity: &str, chunk: u32) -> Result<Option<String>> {
+        Ok(self.conn().query_row(
+            "SELECT manifest_json FROM video_chunks WHERE identity = ?1 AND chunk = ?2",
+            params![identity, chunk], |r| r.get(0),
+        ).optional()?)
+    }
+
+    /// Record a chunk only after its encoded file is durable and fully verified.
+    pub fn store_video_chunk(&mut self, identity: &str, chunk: u32, json: &str) -> Result<()> {
+        self.write(|tx| {
+            tx.execute("INSERT OR REPLACE INTO video_chunks VALUES (?1, ?2, ?3)",
+                params![identity, chunk, json])?;
+            Ok(())
+        })
+    }
+
     /// The probe stored for `path`, if the file still has `stamp` and it was taken by probe
     /// `version`.
     pub fn probe(&self, path: &Path, stamp: FileStamp, version: u32) -> Result<Option<String>> {
@@ -99,6 +131,26 @@ mod tests {
 
     fn stamp(size: u64) -> FileStamp {
         FileStamp { size, mtime_ns: 5, dev: 1, ino: 2, ctime_ns: 6 }
+    }
+
+    #[test]
+    fn v4_migrates_and_checkpoints_video_chunks_by_identity_and_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("xdis.db");
+        let mut old = Ledger {
+            conn: crate::open_database(&path, &crate::schema::MIGRATIONS[..4]).unwrap(),
+            path: path.clone(),
+        };
+        let source = Path::new("/films/test.mkv");
+        old.store_probe(source, stamp(10), 1, "{}", 1).unwrap();
+        drop(old);
+        let mut ledger = Ledger::open(&path).unwrap();
+        assert_eq!(ledger.probe(source, stamp(10), 1).unwrap().as_deref(), Some("{}"));
+        ledger.store_video_chunk("test", 2, "{\"frames\":10}").unwrap();
+        ledger.store_video_chunk("test", 2, "{\"frames\":11}").unwrap();
+        assert_eq!(ledger.video_chunk("test", 2).unwrap().as_deref(), Some("{\"frames\":11}"));
+        assert_eq!(ledger.video_chunk("other", 2).unwrap(), None);
+        assert_eq!(ledger.video_chunk("test", 1).unwrap(), None);
     }
 
     #[test]

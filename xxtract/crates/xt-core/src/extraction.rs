@@ -4,14 +4,18 @@
 use std::{
     ffi::{OsStr, OsString},
     fmt, fs, io,
-    os::unix::ffi::{OsStrExt, OsStringExt},
+    os::unix::{
+        ffi::{OsStrExt, OsStringExt},
+        fs::MetadataExt,
+    },
     path::{Path, PathBuf},
 };
 
 use crate::{
     browse::ArchiveSession,
     engine::{
-        job::{Extract, Request},
+        cancel,
+        job::{Extract, ExtractSelected, Request},
         questions::OnConflict,
     },
 };
@@ -93,6 +97,10 @@ impl ExtractOptions {
                 strip_components: usize::from(self.strip_top_directory),
                 members,
                 keep_going: false,
+                limits: xc_core::job::Limits {
+                    ask: true,
+                    ..Default::default()
+                },
             },
             child,
         })
@@ -105,29 +113,78 @@ pub struct ExtractPlan {
     child: Option<OsString>,
 }
 
+/// An empty wrapper created by extraction preparation. Jobs keep it once
+/// started. A cancelled preparation may release it on a worker.
+#[derive(Debug)]
+pub struct DestinationReservation {
+    path: PathBuf,
+    device: u64,
+    inode: u64,
+}
+
+impl DestinationReservation {
+    pub fn release(self) -> io::Result<()> {
+        let metadata = match fs::symlink_metadata(&self.path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        if metadata.is_dir() && metadata.dev() == self.device && metadata.ino() == self.inode {
+            match fs::remove_dir(self.path) {
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::DirectoryNotEmpty | io::ErrorKind::NotFound
+                    ) => {}
+                result => return result,
+            }
+        }
+        Ok(())
+    }
+}
+
 impl ExtractPlan {
     /// Read-only destination shown in the dialog. Never create a folder just
     /// because the dialog is open. Resolve again when starting the job.
     pub fn preview_destination(&self) -> io::Result<PathBuf> {
-        self.choose_destination(false)
+        self.choose_destination(false).map(|(path, _)| path)
     }
 
     /// Prepare the actual job. Reserve a unique wrapper directory atomically
     /// so parallel jobs don't accidentally use the same destination.
-    pub fn prepare(mut self) -> io::Result<Request> {
-        self.options.destination = self.choose_destination(true)?;
-        Ok(Request::Extract(self.options))
+    pub fn prepare(self) -> io::Result<Request> {
+        self.prepare_reserved().map(|(request, _)| request)
     }
 
-    fn choose_destination(&self, reserve: bool) -> io::Result<PathBuf> {
+    pub fn prepare_reserved(mut self) -> io::Result<(Request, Option<DestinationReservation>)> {
+        let (path, reservation) = self.choose_destination(true)?;
+        self.options.destination = path;
+        let request = if self.options.members.is_empty() {
+            Request::Extract(self.options)
+        } else {
+            Request::ExtractSelected(ExtractSelected {
+                extract: self.options,
+                selection: Vec::new(),
+                re_root: false,
+            })
+        };
+        Ok((request, reservation))
+    }
+
+    fn choose_destination(
+        &self,
+        reserve: bool,
+    ) -> io::Result<(PathBuf, Option<DestinationReservation>)> {
+        cancel::check()?;
         let base = &self.options.destination;
         let Some(child) = &self.child else {
-            return Ok(base.clone());
+            return Ok((base.clone(), None));
         };
         if reserve {
             fs::create_dir_all(base)?;
         }
         for ordinal in 1.. {
+            cancel::check()?;
             let mut name = child.clone();
             if ordinal > 1 {
                 name.push(format!(" ({ordinal})"));
@@ -135,14 +192,26 @@ impl ExtractPlan {
             let candidate = base.join(name);
             if reserve {
                 match fs::create_dir(&candidate) {
-                    Ok(()) => return Ok(candidate),
+                    Ok(()) => {
+                        let reservation = fs::symlink_metadata(&candidate)
+                            .ok()
+                            .filter(|metadata| metadata.is_dir())
+                            .map(|metadata| DestinationReservation {
+                                path: candidate.clone(),
+                                device: metadata.dev(),
+                                inode: metadata.ino(),
+                            });
+                        return Ok((candidate, reservation));
+                    }
                     Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
                     Err(error) => return Err(error),
                 }
             } else {
                 match fs::symlink_metadata(&candidate) {
                     Ok(_) => continue,
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(candidate),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        return Ok((candidate, None));
+                    }
                     Err(error) => return Err(error),
                 }
             }

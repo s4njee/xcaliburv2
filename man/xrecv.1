@@ -1,0 +1,83 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XRECV 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xrecv \- Receive files or clipboard contents from another machine
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxrecv\fR [\fB\-\-lan\-only\fR] [\fB\-\-xv\-config\-dir\fR] [\fB\-\-listen\fR] [\fB\-\-pair\fR] [\fB\-\-name\fR] [\fB\-o\fR|\fB\-\-output\fR] [\fB\-\-bind\fR] [\fB\-\-no\-mdns\fR] [\fB\-\-no\-clipboard\fR] [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Receive files or clipboard contents from another machine
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-\-lan\-only\fR
+Use only direct addresses on the local network
+.TP
+\fB\-\-xv\-config\-dir\fR \fI<XV_CONFIG_DIR>\fR
+xv configuration directory for existing identities and pairings
+.RS
+May also be specified with the \fBXV_CONFIG_DIR\fR environment variable. 
+.RE
+.TP
+\fB\-\-listen\fR
+Listen for files and clipboard transfers from paired senders
+.TP
+\fB\-\-pair\fR
+Show a four\-digit PIN and allow one pairing attempt
+.TP
+\fB\-\-name\fR \fI<NAME>\fR
+Receiver name advertised on the LAN (defaults to the hostname)
+.TP
+\fB\-o\fR, \fB\-\-output\fR \fI<OUTPUT>\fR
+Save files here (defaults to ~/Downloads/xsend)
+.RS
+May also be specified with the \fBXCAL_XRECV_OUTPUT\fR environment variable. 
+.RE
+.TP
+\fB\-\-bind\fR \fI<BIND>\fR
+Bind an IPv4 address and UDP port (defaults to an available port)
+.TP
+\fB\-\-no\-mdns\fR
+Skip the local network announcement
+.TP
+\fB\-\-no\-clipboard\fR
+Accept files only in paired listener mode
+.TP
+\fB\-\-json\fR
+Emit receiver events as JSON, including the full receiver public key
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH PAIRING
+Run \fBxrecv \-\-listen\fR to accept files and clipboard data from paired senders.
+An existing xv viewer to server pairing also authorizes a transfer in that direction.
+To pair for file transfer, run \fBxrecv \-\-pair\fR on the receiver and
+\fBxsend \-\-pair HOST\fR on the sender, then enter the displayed four-digit PIN.
+Restart the receiver with \fB\-\-listen\fR after pairing.
+.PP
+On the LAN, HOST is the receiver's advertised name. On other networks, set
+\fBid\fR to the receiver's displayed endpoint ID in the host's \fB[host.xsend]\fR
+section of \fBhosts.toml\fR. An optional \fBaddress\fR gives a direct HOST:PORT route.
+A host alias can use \fBxv_name\fR to identify its existing xv pin.
+.SH ONE-TIME CODES
+Run \fBxrecv\fR to display a code, then run \fBxsend \-\-code CODE FILE\fR.
+The code is valid for one transfer and expires after ten minutes if unused.
+The same sender and item may resume an interrupted guest transfer before expiry.
+Share the code privately with the intended sender.
+.SH FILES
+A transfer accepts one regular file or directory tree. The receiver stages it
+privately, checks its BLAKE3 digest, and publishes it atomically. Existing items
+are preserved. Retry the same command to resume eligible interrupted files.
+.SH EXIT STATUS
+0 on success, 1 on a failed transfer, 2 for invalid arguments, 3 for a refused
+overwrite, and 20 on interruption.

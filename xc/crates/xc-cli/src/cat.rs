@@ -7,12 +7,15 @@
 
 use crate::diagnostics::{self, Diagnostic, Result};
 use crate::stdout;
-use std::io::{self, IsTerminal, Read, Seek, SeekFrom, Write};
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, IsTerminal, Read, Seek, SeekFrom, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use xc_core::Error;
 use xc_core::archive::Format;
 use xc_core::browse::{ArchiveIndex, EntryInfo, EntryKind, IndexCache, OpenOptions};
+use xc_core::codec::Filter;
+use xc_core::manifest::{self, Member, Reader};
 use xc_core::progress::{Phase, Progress};
 
 /// A member name without a leading `./` or trailing `/`, to compare names.
@@ -27,7 +30,11 @@ pub fn run(
     progress: &Progress,
     view: Option<bool>,
     slice: Option<Slice>,
+    verify: bool,
 ) -> Result<()> {
+    if verify && crate::remote::is_url(archive) {
+        return Err(Error::invalid_request("--verify needs a local archive manifest").into());
+    }
     // A cache lookup or index scan precedes reading the requested members.
     // Keep its work separate from the counts for the bytes sent to stdout.
     progress.begin(None, Phase::Scanning);
@@ -84,12 +91,44 @@ pub fn run(
                 "Use xc list to find a file inside the directory.",
             ));
         }
+        if verify && entry.kind != EntryKind::File {
+            return Err(
+                Error::invalid_request("--verify needs a regular archive member")
+                    .at_member(member)
+                    .into(),
+            );
+        }
         progress.file(
             member,
             (entry.kind == EntryKind::File).then_some(entry.size),
         );
         let mut input = index.read(entry.id)?;
-        if let Some(slice) = slice {
+        if verify {
+            let declared = manifest_member(archive, index.format(), &entry)
+                .map_err(|error| error.at_member(member))?;
+            let size = input.size();
+            if declared.size != size {
+                return Err(
+                    Error::corrupt("manifest member size does not match the archive")
+                        .at_member(member)
+                        .into(),
+                );
+            }
+            let (start, len) = slice.map_or(Ok((0, size)), |slice| slice.within(size))?;
+            let mut staged = tempfile::tempfile()?;
+            let mut writer = io::BufWriter::new(&mut staged);
+            manifest::copy_verified(&mut input, &declared, start..start + len, &mut writer)
+                .map_err(|error| error.at_member(member))?;
+            writer.flush()?;
+            drop(writer);
+            staged.rewind()?;
+            let mut reader = progress.reader(staged);
+            if let Some(force) = view.filter(|_| io::stdout().is_terminal()) {
+                crate::pager::view_member(&mut reader, &entry, force, &mut out)?;
+            } else {
+                xc_core::copy(&mut reader, &mut out)?;
+            }
+        } else if let Some(slice) = slice {
             let (start, len) = slice.within(input.size())?;
             input.seek(SeekFrom::Start(start))?;
             xc_core::copy(&mut progress.reader(input).take(len), &mut out)?;
@@ -103,6 +142,46 @@ pub fn run(
     }
     out.flush()?;
     Ok(())
+}
+
+fn manifest_member(archive: &Path, format: Format, entry: &EntryInfo) -> xc_core::Result<Member> {
+    match File::open(crate::backup::manifest_path(archive)) {
+        Ok(file) => return find_record(Reader::new(BufReader::new(file))?, format, entry),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    if format == Format::Tar(Filter::Zstd)
+        && let Some(reader) = manifest::embedded_tar_zstd(&mut File::open(archive)?)?
+    {
+        return find_record(reader, format, entry);
+    }
+    Err(Error::invalid_request(
+        "--verify needs a manifest next to the archive or embedded in seekable tar.zst",
+    ))
+}
+
+fn find_record(
+    mut reader: Reader<impl BufRead>,
+    format: Format,
+    entry: &EntryInfo,
+) -> xc_core::Result<Member> {
+    let raw = plain(&entry.raw_name);
+    let shown = plain(listed_bytes(entry, format == Format::Zip));
+    let mut exact = None;
+    let mut decoded = None;
+    // Use the same last-entry rule as cat for duplicate names.
+    while let Some(member) = reader.next_member()? {
+        let path = member.decoded_path()?;
+        let name = plain(path.as_os_str().as_bytes());
+        if name == raw {
+            exact = Some(member);
+        } else if name == shown {
+            decoded = Some(member);
+        }
+    }
+    exact
+        .or(decoded)
+        .ok_or_else(|| Error::corrupt("member is missing from the manifest"))
 }
 
 #[derive(Clone, Copy)]

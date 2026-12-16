@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::UNIX_EPOCH;
 
 use jiff::tz::TimeZone;
+use xx_core::cloud;
 
 /// One photo or video.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,6 +34,8 @@ pub struct Item {
     pub video: bool,
     /// Whether `taken` came from EXIF rather than the file's time.
     pub dated: bool,
+    /// Online only when scanned: its EXIF is read once it has been downloaded.
+    pub online_only: bool,
 }
 
 const PHOTOS: &[&str] = &[
@@ -131,8 +134,10 @@ fn parse_offset(text: &str) -> Option<jiff::tz::Offset> {
     jiff::tz::Offset::from_seconds(seconds).ok()
 }
 
-/// A photo's date taken from its EXIF, if it has one.
+/// A photo's date taken from its EXIF, if it has one and is on this computer.
 pub fn exif_taken(path: &Path, tz: &TimeZone) -> Option<i64> {
+    let _local = cloud::no_downloads();
+    cloud::local(path).ok()?;
     let file = std::fs::File::open(path).ok()?;
     let exif = exif::Reader::new()
         .read_from_container(&mut BufReader::new(file))
@@ -165,6 +170,7 @@ struct Cached {
     mtime: i64,
     taken: i64,
     dated: bool,
+    online_only: bool,
 }
 
 /// What earlier scans found, by path.
@@ -201,14 +207,16 @@ impl Cache {
             let size = u64::from_le_bytes(take(8)?.try_into().ok()?);
             let mtime = i64::from_le_bytes(take(8)?.try_into().ok()?);
             let taken = i64::from_le_bytes(take(8)?.try_into().ok()?);
-            let dated = take(1)?[0] == 1;
+            // 0: undated, 1: dated, 2: online only, so not known yet.
+            let state = take(1)?[0];
             map.insert(
                 path,
                 Cached {
                     size,
                     mtime,
                     taken,
-                    dated,
+                    dated: state == 1,
+                    online_only: state == 2,
                 },
             );
         }
@@ -230,7 +238,11 @@ impl Cache {
             out.write_all(&item.size.to_le_bytes())?;
             out.write_all(&item.mtime.to_le_bytes())?;
             out.write_all(&item.taken.to_le_bytes())?;
-            out.write_all(&[u8::from(item.dated)])?;
+            out.write_all(&[if item.online_only {
+                2
+            } else {
+                u8::from(item.dated)
+            }])?;
         }
         out.into_inner().map_err(|e| e.into_error())?.sync_all()?;
         std::fs::rename(&tmp, file)
@@ -251,6 +263,7 @@ impl Cache {
                     mtime: c.mtime,
                     video: media(path)?,
                     dated: c.dated,
+                    online_only: c.online_only,
                 })
             })
             .collect();
@@ -278,7 +291,13 @@ pub fn default_cache() -> PathBuf {
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache")
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(
+                if cfg!(target_os = "macos") {
+                    "Library/Caches"
+                } else {
+                    ".cache"
+                },
+            )
         })
         .join("xxplorer/gallery.idx")
 }
@@ -310,7 +329,9 @@ fn seconds(time: std::io::Result<std::time::SystemTime>) -> i64 {
 }
 
 /// Walk `roots` (in parallel, not following links), reading EXIF only for files the cache
-/// doesn't know at this size and time. `progress` gets the running count now and then.
+/// doesn't know at this size and time. Nothing is downloaded: online-only photos go by their
+/// file's date, and online-only folders are skipped. `progress` gets the running count now and
+/// then.
 pub fn scan(
     roots: &[PathBuf],
     cache: &Cache,
@@ -332,7 +353,7 @@ pub fn scan(
         .filter_entry(|entry| {
             entry.depth() == 0
                 || !entry.file_type().is_some_and(|t| t.is_dir())
-                || !skip_dir(entry.path())
+                || !(skip_dir(entry.path()) || cloud::online_only(entry.path()))
         });
     let found = Mutex::new(Vec::new());
     let seen = AtomicUsize::new(0);
@@ -355,8 +376,14 @@ pub fn scan(
                 return ignore::WalkState::Continue;
             };
             let (size, mtime) = (meta.len(), seconds(meta.modified()));
+            let online_only = cloud::is_online_only(path, &meta);
             let (taken, dated) = match cache.map.get(path) {
-                Some(c) if c.size == size && c.mtime == mtime => (c.taken, c.dated),
+                // One that wasn't here last time may have its date now.
+                Some(c)
+                    if c.size == size && c.mtime == mtime && (online_only || !c.online_only) =>
+                {
+                    (c.taken, c.dated)
+                }
                 _ => {
                     let exif = (!video
                         && extension(path).is_some_and(|e| EXIF.contains(&e.as_str())))
@@ -372,6 +399,7 @@ pub fn scan(
                 mtime,
                 video,
                 dated,
+                online_only: online_only && !dated,
             });
             let n = seen.fetch_add(1, Ordering::Relaxed) + 1;
             if n.is_multiple_of(512) {

@@ -71,6 +71,21 @@ fn json_field<'a>(json: &'a str, key: &str) -> &'a str {
         .unwrap_or_else(|| panic!("no {key} in {json}"))
 }
 
+fn assert_peer_key(json: &str, certificate: &Path) {
+    let der = std::fs::read(certificate).unwrap();
+    let digest = streetlight_proto::pair::fingerprint(&der);
+    assert_eq!(
+        json_field(json, "fingerprint"),
+        streetlight_proto::pair::fingerprint_hex(&digest)
+    );
+    let (_, parsed) = x509_parser::parse_x509_certificate(&der).unwrap();
+    assert_eq!(
+        json_field(json, "key"),
+        hex::encode(parsed.public_key().raw)
+    );
+    assert_eq!(json_field(json, "key_format"), "spki-der-hex");
+}
+
 fn pairing_gap() {
     std::thread::sleep(Duration::from_millis(5200));
 }
@@ -165,12 +180,66 @@ fn viewer(dir: &Path, host: &str) -> Viewer {
     viewer_with(dir, &[host])
 }
 
+#[test]
+fn iroh_direct_keeps_the_streetlight_pin_and_saved_address() {
+    let root = tempfile::tempdir().unwrap();
+    let host = root.path().join("host");
+    let client = root.path().join("client");
+    let replacement = root.path().join("replacement");
+    for dir in [&host, &client, &replacement] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    let reserved = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let remote_port = reserved.local_addr().unwrap().port();
+    let native_port = free_port_pair();
+    drop(reserved);
+    let settings = format!("[server.remote]\nport = {remote_port}\n");
+    std::fs::write(host.join("config.toml"), &settings).unwrap();
+    let mut server = Server::start(&host, native_port);
+
+    let key: [u8; 32] = std::fs::read(host.join("server/remote.key"))
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let endpoint = iroh::SecretKey::from_bytes(&key).public();
+    std::fs::write(client.join("config.toml"), format!(
+        "[hosts.iroh-desk.remote]\nendpoint = \"{endpoint}\"\naddresses = [\"127.0.0.1:{remote_port}\"]\n"
+    )).unwrap();
+    let pairing = viewer(&client, "iroh-desk");
+    let pin = pairing.pin();
+    server.answer(&pin);
+    let (code, log) = pairing.finish();
+    assert_eq!(code, 0, "{log}");
+    assert!(
+        log.contains("connected to \"e2e server\"") && log.contains("iroh direct"),
+        "{log}"
+    );
+    let saved = std::fs::read_to_string(client.join("viewer/hosts.json")).unwrap();
+    assert!(saved.contains("iroh-desk:47810"), "{saved}");
+    assert!(!saved.contains("127.0.0.1:"), "{saved}");
+
+    assert_eq!(xv(&host, &["server", "stop"]).0, 0);
+    assert!(server.wait_exit(Duration::from_secs(3)).success());
+    std::fs::create_dir(replacement.join("server")).unwrap();
+    std::fs::write(replacement.join("server/remote.key"), key).unwrap();
+    std::fs::write(replacement.join("config.toml"), settings).unwrap();
+    let _replacement = Server::start(&replacement, native_port);
+    let (code, log) = viewer(&client, "iroh-desk").finish();
+    assert_eq!(code, 4, "{log}");
+    assert!(log.contains("presented:"), "{log}");
+}
+
 fn viewer_with(dir: &Path, args: &[&str]) -> Viewer {
+    let mut args = args.to_vec();
+    args.extend(["--frames", "10", "--headless", "--codec", "h264"]);
+    spawn_viewer(dir, &args)
+}
+
+fn spawn_viewer(dir: &Path, args: &[&str]) -> Viewer {
     let mut child = Command::new(XV)
         .arg("--config-dir")
         .arg(dir)
         .args(args)
-        .args(["--frames", "10", "--headless"])
         .env("XV_LOG", "warn")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -229,6 +298,12 @@ fn pair_view_reconnect_and_exit_codes() {
     wait_for(&server.out, "wrong PIN notice", |l| {
         l.contains("PIN did not match")
     });
+    assert!(xv(viewer_dir.path(), &["hosts", "--json"]).1.is_empty());
+    assert!(
+        xv(server_dir.path(), &["server", "devices", "--json"])
+            .1
+            .is_empty()
+    );
 
     // Streetlight allows one pairing attempt per address every 5 s; the viewer says so.
     let (code, text) = viewer(viewer_dir.path(), &addr).finish();
@@ -256,15 +331,54 @@ fn pair_view_reconnect_and_exit_codes() {
         listed.contains("\"e2e server\"") && listed.contains(&addr),
         "{listed}"
     );
+    let server_cert = server_dir.path().join("server/host.crt.der");
+    let viewer_cert = viewer_dir.path().join("viewer/client.crt.der");
+    assert_peer_key(&listed, &server_cert);
+    let (_, devices, _) = xv(server_dir.path(), &["server", "devices", "--json"]);
+    assert_peer_key(&devices, &viewer_cert);
     assert_eq!(
         xv(viewer_dir.path(), &["hosts", "rename", "e2e server", "e2e"]).0,
         0
     );
 
-    // Again, by its saved name: no PIN this time.
+    // Old records still authorize the same peer and recover its certificate on reconnect.
+    server.interrupt();
+    let hosts = viewer_dir.path().join("viewer/hosts.json");
+    let clients = server_dir.path().join("server/clients.json");
+    let read = |path: &Path| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    };
+    let mut hosts_data = read(&hosts);
+    let mut clients_data = read(&clients);
+    for entry in [&mut hosts_data["hosts"][0], &mut clients_data[0]] {
+        entry
+            .as_object_mut()
+            .unwrap()
+            .remove("certificate_der")
+            .unwrap();
+    }
+    std::fs::write(&hosts, serde_json::to_vec(&hosts_data).unwrap()).unwrap();
+    std::fs::write(&clients, serde_json::to_vec(&clients_data).unwrap()).unwrap();
+    let server = Server::start(server_dir.path(), port);
+    assert!(
+        !xv(viewer_dir.path(), &["hosts", "--json"])
+            .1
+            .contains("\"key\":")
+    );
+    assert!(
+        !xv(server_dir.path(), &["server", "devices", "--json"])
+            .1
+            .contains("\"key\":")
+    );
+
     let (code, text) = viewer(viewer_dir.path(), "e2e").finish();
     assert_eq!(code, 0, "{text}");
     assert!(!text.contains("PIN"), "{text}");
+    assert_peer_key(&xv(viewer_dir.path(), &["hosts", "--json"]).1, &server_cert);
+    assert_peer_key(
+        &xv(server_dir.path(), &["server", "devices", "--json"]).1,
+        &viewer_cert,
+    );
 
     // Its saved address goes dead: the route it last answered on still reaches it (BL-102),
     // and `xv hosts` says where it was seen.
@@ -310,6 +424,7 @@ fn pair_view_reconnect_and_exit_codes() {
         text.contains(&grouped.join(" ")),
         "the new fingerprint in full: {text}"
     );
+    assert_peer_key(&xv(viewer_dir.path(), &["hosts", "--json"]).1, &server_cert);
     other.interrupt();
 
     // Nothing listening: exit 2.
@@ -325,6 +440,19 @@ fn control_channel_devices_guests_and_stop() {
     let addr = format!("127.0.0.1:{port}");
     let mut server = Server::start(server_dir.path(), port);
     let dir = server_dir.path();
+
+    let (code, status, err) = xv(dir, &["server", "status", "--json"]);
+    assert_eq!(code, 0, "{err}");
+    let pin = json_field(&status, "fingerprint");
+    let short = json_field(&status, "fingerprint_short");
+    assert_eq!(short, format!("xsh:{}-{}", &pin[..4], &pin[4..8]));
+    assert!(xv(dir, &["server", "status"]).1.contains(short));
+    let cert = std::fs::read(dir.join("server/host.crt.der")).unwrap();
+    let (_, cert) = x509_parser::parse_x509_certificate(&cert).unwrap();
+    assert_eq!(
+        json_field(&status, "key"),
+        hex::encode(cert.public_key().raw)
+    );
 
     // One server per user: a second one names the first and exits 1.
     let (code, _, err) = xv(
@@ -367,7 +495,9 @@ fn control_channel_devices_guests_and_stop() {
     assert_eq!(code, 0);
     assert!(devices.contains("\"control\""), "{devices}");
     let id = json_field(&devices, "id").to_string();
-    let (code, out, err) = xv(dir, &["server", "deny", &id, "control"]);
+    let fingerprint = json_field(&devices, "fingerprint_short");
+    assert!(xv(dir, &["server", "devices"]).1.contains(fingerprint));
+    let (code, out, err) = xv(dir, &["server", "deny", fingerprint, "control"]);
     assert_eq!(code, 0, "{err}");
     assert!(out.contains("may now: view"), "{out}");
     let (code, _, err) = xv(dir, &["server", "allow", &id, "telepathy"]);
@@ -433,6 +563,85 @@ fn control_channel_devices_guests_and_stop() {
     assert!(err.contains("no xv server is running"), "{err}");
 }
 
+#[test]
+fn exchanges_selected_files_and_folders_with_host_approval() {
+    use std::fs;
+    let server_dir = tempfile::tempdir().unwrap();
+    let viewer_dir = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let port = free_port_pair();
+    let address = format!("127.0.0.1:{port}");
+    let mut server = Server::start(server_dir.path(), port);
+    let host = |args: &[&str]| xv(server_dir.path(), args);
+    let view = viewer(viewer_dir.path(), &address);
+    server.answer(&view.pin());
+    assert_eq!(view.finish().0, 0);
+    let (code, devices, err) = host(&["server", "devices", "--json"]);
+    assert_eq!(code, 0, "{err}");
+    let device = json_field(&devices, "id");
+
+    let source = data.path().join("source");
+    let upload = data.path().join("upload");
+    let download = data.path().join("download");
+    let payload = vec![0x85; streetlight_proto::transfer::CHUNK_BYTES * 2 + 11];
+    fs::create_dir_all(source.join("資料/empty")).unwrap();
+    fs::write(source.join("資料/content"), &payload).unwrap();
+    fs::create_dir(&upload).unwrap();
+    fs::create_dir(&download).unwrap();
+    fs::write(upload.join("source"), b"keep").unwrap();
+    let dir = upload.to_str().unwrap();
+    let args = ["send", &address, source.to_str().unwrap()];
+    let (code, _, err) = xv(viewer_dir.path(), &args);
+    assert_ne!(code, 0, "{err}");
+    assert!(
+        err.contains("file transfer permission not granted"),
+        "{err}"
+    );
+
+    let (code, _, err) = host(&["server", "allow", device, "files"]);
+    assert_eq!(code, 0, "{err}");
+    let sender = spawn_viewer(viewer_dir.path(), &args);
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let id = loop {
+        let (_, status, _) = host(&["server", "files", "status"]);
+        if let Some(record) = status.lines().find(|line| line.starts_with("incoming ")) {
+            break record.split_whitespace().nth(1).unwrap().to_owned();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the host did not get a file offer"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let (code, _, err) = host(&["server", "files", "approve", &id, dir]);
+    assert_ne!(code, 0, "{err}");
+    assert!(err.contains("DestinationExists"), "{err}");
+    let (code, _, err) = host(&["server", "files", "approve", &id, dir, "--rename", "saved"]);
+    assert_eq!(code, 0, "{err}");
+    let (code, err) = sender.finish();
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(fs::read(upload.join("source")).unwrap(), b"keep");
+    let received = upload.join("saved/資料/content");
+    assert_eq!(fs::read(&received).unwrap(), payload);
+    assert!(upload.join("saved/資料/empty").is_dir());
+
+    let receiver = spawn_viewer(
+        viewer_dir.path(),
+        &["recv", &address, download.to_str().unwrap()],
+    );
+    wait_for(&receiver.err, "receiver session", |line| {
+        line.contains("Waiting for a file offer")
+    });
+    let (code, _, err) = host(&["server", "files", "offer", received.to_str().unwrap()]);
+    assert_eq!(code, 0, "{err}");
+    let (code, err) = receiver.finish();
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(fs::read(download.join("content")).unwrap(), payload);
+
+    assert_eq!(host(&["server", "stop"]).0, 0);
+    assert!(server.wait_exit(Duration::from_secs(5)).success());
+}
+
 #[cfg(unix)]
 #[test]
 fn ssh_pairs_without_a_pin_and_stops_the_remote() {
@@ -465,6 +674,8 @@ fn ssh_pairs_without_a_pin_and_stops_the_remote() {
                 "--frames",
                 "5",
                 "--headless",
+                "--codec",
+                "h264",
                 "--",
             ])
             .args(["--fake-capture", "--name", "lab", "--port", &port])
@@ -494,6 +705,7 @@ fn ssh_pairs_without_a_pin_and_stops_the_remote() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn server_without_capture_exits_10() {
     // No graphical session to capture: the KDE backend needs WAYLAND_DISPLAY.
     let dir = tempfile::tempdir().unwrap();
@@ -532,7 +744,14 @@ fn a_viewer_rides_out_a_server_restart() {
     let mut child = Command::new(XV)
         .arg("--config-dir")
         .arg(viewer_dir.path())
-        .args(["e2e server", "--headless", "--duration", "8"])
+        .args([
+            "e2e server",
+            "--headless",
+            "--duration",
+            "8",
+            "--codec",
+            "h264",
+        ])
         .env("XV_LOG", "warn")
         .stdin(Stdio::null())
         .stdout(Stdio::null())

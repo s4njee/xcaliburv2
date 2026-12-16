@@ -5,6 +5,7 @@ use std::path::Path;
 
 use anyhow::{Context, bail};
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits, RgbaImage};
+use xx_core::cloud;
 
 /// Largest source the built-in decoders open (plan §6.3: "max file size, default 100 MB").
 pub const MAX_BUILTIN_BYTES: u64 = 100 * 1000 * 1000;
@@ -129,11 +130,16 @@ pub fn folder_preview(dir: &Path, max: u32) -> anyhow::Result<RgbaImage> {
         })
         .collect();
     names.sort();
+    let mut elsewhere = false;
     let cell = (max / 2).saturating_sub(1).max(1);
     let mut tiles = Vec::new();
     for p in names {
         if tiles.len() == 4 {
             break;
+        }
+        if cloud::online_only(&p) {
+            elsewhere = true;
+            continue;
         }
         // One unreadable image shouldn't spoil the preview.
         if std::fs::metadata(&p).map_or(true, |m| m.len() > max_builtin_bytes()) {
@@ -148,6 +154,9 @@ pub fn folder_preview(dir: &Path, max: u32) -> anyhow::Result<RgbaImage> {
         }
     }
     if tiles.is_empty() {
+        if elsewhere {
+            return Err(std::io::Error::other(cloud::ONLINE_ONLY).into());
+        }
         bail!("No images in the folder");
     }
     let mut canvas = RgbaImage::new(max, max);

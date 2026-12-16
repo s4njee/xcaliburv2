@@ -273,11 +273,11 @@ xq --on any ./render.sh   # the remote host with the most free slots
 xq --on @gpu ./train.sh   # any x-hosts selector: @group, a,b, all,-zeus
 ```
 
-The job runs over ssh, in the same folder on that machine, so the folder must exist there (a
-shared or mirrored tree). It gets the host's own login environment and the `-e` variables, not
-your local environment. A host runs as many xq jobs at once as its `slots` in hosts.toml
-(default 1). A job whose hosts are all full waits in the queue. `kill`, `pause`, `resume` and
-timeouts reach the process on the host.
+The SSH scheduler runs each job in the same folder on the worker, so that folder
+must exist there. The job receives the worker's login environment and any `-e`
+overrides. A host runs as many jobs at once as its `slots` in hosts.toml (default 1).
+A job waits if every eligible host is full. `kill`, `pause`, `resume` and timeouts
+reach the process group on the worker.
 
 ### Start it with the session (systemd)
 
@@ -291,6 +291,30 @@ xq service uninstall
 ```
 
 `xq shutdown` stops the daemon. It refuses while jobs are running unless you add `--force`.
+
+### Remote queues over xsh
+
+Configure the paired host's xsh daemon to forward to its xq socket. The
+pair needs the owner role and the `login` grant. [Socket setup](../xsh/README.md#xq-remote-queues)
+
+```sh
+xq --queue-host apollo add make -j32
+xq --queue-host apollo list
+xq --queue-host apollo log 12 -f
+xq --queue-host apollo pause 12
+xq --queue-host apollo kill 12
+```
+
+An exact `xq --on apollo` submission also uses that host's queue when
+`apollo` has `transport = "xsh"` in `hosts.toml`. Job IDs belong to the
+selected queue. The remote daemon supplies the job's environment and the
+client sends `-e` overrides. The working directory must exist on the worker.
+
+`xq add --on any` and selectors such as `--on @gpu` keep the job ID and
+log in the local queue. The scheduler counts its jobs against each host's
+slots and delegates to the xq daemon on a selected xsh host. The worker's
+group limits also apply. Use the local job ID to pause, resume, kill, or
+follow the job. Both daemons need a version of xq that supports delegation.
 
 ## How it works
 
@@ -383,12 +407,19 @@ the old process is still alive, it is killed: the pid is checked against its sta
 `interrupted` (with its hooks and notifications), or `queued` again with `--retry-interrupted`.
 `xq shutdown --force` and `systemctl --user stop xq` lead to the same result.
 
-**Remote jobs** (`src/remote.rs`, XQ-7). For `--on`, the scheduler picks a host from hosts.toml
-(x-hosts), runs ssh through x-hosts' private config and shared connection, and treats the ssh
-process as the job. The remote shell prints `xq-pid <pid>` as its first line, which xq reads and
+**SSH remote jobs** (`src/remote.rs`, XQ-7). The scheduler picks a host from hosts.toml (x-hosts),
+runs ssh through x-hosts' private config and shared connection, and treats the ssh process as the
+job. The remote shell prints `xq-pid <pid>` as its first line, which xq reads and
 keeps out of the log. It then starts a session of its own (`setsid -w`, so ssh lasts as long as
 the job) and `exec`s the command in the same folder. `kill` and `pause` run `kill -SIG -- -pid`
 on the host through a second ssh. The job's exit code comes back as ssh's.
+
+**Delegated xsh jobs** (`src/delegation.rs`, XQ-7). The local ledger saves an attempt key
+before submitting to the peer's queue. The worker runs the command, handles signals, and
+streams its output and result to the local daemon. On restart the local daemon checks the worker
+and cancels any outstanding attempt before retrying with `--retry-interrupted`. The job keeps
+its slot until the worker confirms the outcome. This can take until the worker is reachable
+again.
 
 ## Files and settings
 
@@ -403,6 +434,7 @@ on the host through a second ssh. The job's exit code comes back as ssh's.
 | `XCAL_XQ_DIR` | one folder for the ledger, logs and socket (the tests use it) |
 | `XCAL_XQ_LOG_MAX` | output kept per job: `16M` by default; bytes, or K, M, G |
 | `XCAL_SSH` | the ssh client (the suite's setting) |
+| `XS_XSH_BIN` | the local xsh connector for paired queues |
 
 Exit codes follow the suite (x-term): 0 ok; 1 some of the named jobs could not be changed, or
 some jobs waited for did not succeed; 2 usage; 3 refused (`shutdown` with jobs running, a name in

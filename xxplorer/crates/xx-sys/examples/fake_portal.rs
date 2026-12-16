@@ -4,6 +4,10 @@
 //! (`dbus-run-session --config-file=scripts/e2e/session.conf`): it claims
 //! `org.freedesktop.portal.Desktop`.
 //!   fake_portal            then write `dark` or `light` lines to its stdin
+//!
+//! With `FAKE_PORTAL_PRINT=DIR` it also serves `org.freedesktop.portal.Print` for the V16 script:
+//! the "dialog" answers at once with A4 and 10 mm margins (or is cancelled while `DIR/cancel`
+//! exists), and each document printed is written to `DIR/printed-N.pdf`.
 
 use std::collections::HashMap;
 use std::io::BufRead;
@@ -70,6 +74,112 @@ impl Settings {
     }
 }
 
+/// The token the fake dialog hands out; `Print` with another fails.
+const PRINT_TOKEN: u32 = 7;
+
+struct Print {
+    out: std::path::PathBuf,
+    printed: AtomicU32,
+}
+
+impl Print {
+    /// Answers the request `handle_token` names with `code` and `results`.
+    async fn respond(
+        connection: &zbus::Connection,
+        sender: Option<&str>,
+        options: &HashMap<String, OwnedValue>,
+        code: u32,
+        results: HashMap<&str, Value<'_>>,
+    ) -> zbus::fdo::Result<zbus::zvariant::OwnedObjectPath> {
+        let token = options
+            .get("handle_token")
+            .and_then(|v| <&str>::try_from(v).ok())
+            .unwrap_or("t")
+            .to_owned();
+        let sender = sender
+            .unwrap_or("")
+            .trim_start_matches(':')
+            .replace('.', "_");
+        let path = format!("{PATH}/request/{sender}/{token}");
+        connection
+            .emit_signal(
+                None::<&str>,
+                path.as_str(),
+                "org.freedesktop.portal.Request",
+                "Response",
+                &(code, results),
+            )
+            .await?;
+        zbus::zvariant::OwnedObjectPath::try_from(path)
+            .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))
+    }
+}
+
+#[interface(name = "org.freedesktop.portal.Print")]
+impl Print {
+    #[allow(clippy::too_many_arguments)]
+    async fn prepare_print(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        _parent: &str,
+        _title: &str,
+        _settings: HashMap<String, OwnedValue>,
+        _page_setup: HashMap<String, OwnedValue>,
+        options: HashMap<String, OwnedValue>,
+    ) -> zbus::fdo::Result<zbus::zvariant::OwnedObjectPath> {
+        let sender = header.sender().map(|s| s.to_string());
+        if self.out.join("cancel").exists() {
+            return Self::respond(connection, sender.as_deref(), &options, 1, HashMap::new()).await;
+        }
+        let page: HashMap<&str, Value<'_>> = HashMap::from([
+            ("Width", Value::from(210.0)),
+            ("Height", Value::from(297.0)),
+            ("MarginTop", Value::from(10.0)),
+            ("MarginBottom", Value::from(10.0)),
+            ("MarginLeft", Value::from(10.0)),
+            ("MarginRight", Value::from(10.0)),
+            ("Orientation", Value::from("portrait")),
+        ]);
+        let results = HashMap::from([
+            ("token", Value::from(PRINT_TOKEN)),
+            ("settings", Value::from(HashMap::<&str, Value<'_>>::new())),
+            ("page-setup", Value::from(page)),
+        ]);
+        Self::respond(connection, sender.as_deref(), &options, 0, results).await
+    }
+
+    async fn print(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        _parent: &str,
+        _title: &str,
+        fd: zbus::zvariant::OwnedFd,
+        options: HashMap<String, OwnedValue>,
+    ) -> zbus::fdo::Result<zbus::zvariant::OwnedObjectPath> {
+        use std::io::Read;
+        let sender = header.sender().map(|s| s.to_string());
+        let token = options.get("token").and_then(|v| u32::try_from(v).ok());
+        if token != Some(PRINT_TOKEN) {
+            return Self::respond(connection, sender.as_deref(), &options, 2, HashMap::new()).await;
+        }
+        let mut file = std::fs::File::from(std::os::fd::OwnedFd::from(fd));
+        let mut document = Vec::new();
+        file.read_to_end(&mut document)
+            .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
+        let n = self.printed.fetch_add(1, Ordering::Relaxed) + 1;
+        std::fs::write(self.out.join(format!("printed-{n}.pdf")), document)
+            .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
+        Self::respond(connection, sender.as_deref(), &options, 0, HashMap::new()).await
+    }
+
+    #[zbus(property)]
+    fn version(&self) -> u32 {
+        4
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     if !std::env::var("DBUS_SESSION_BUS_ADDRESS").is_ok_and(|a| a.contains("/tmp/dbus-")) {
         anyhow::bail!("refusing to run outside a private dbus-run-session bus");
@@ -82,8 +192,18 @@ fn main() -> anyhow::Result<()> {
             Settings {
                 scheme: scheme.clone(),
             },
-        )?
-        .build()?;
+        )?;
+    let conn = match std::env::var_os("FAKE_PORTAL_PRINT") {
+        Some(out) => conn.serve_at(
+            PATH,
+            Print {
+                out: out.into(),
+                printed: AtomicU32::new(0),
+            },
+        )?,
+        None => conn,
+    }
+    .build()?;
     println!("ready");
     for line in std::io::stdin().lock().lines() {
         let value = match line?.trim() {

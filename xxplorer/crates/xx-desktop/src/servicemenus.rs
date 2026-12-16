@@ -238,6 +238,20 @@ mod tests {
         assert!(!menu.matches(&db, &[], "file"));
     }
 
+    /// V16: our Set as Wallpaper stands aside for a service menu that does the same.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_service_menu_that_sets_the_wallpaper_is_recognised() {
+        let menu = |text: &str| parse("w.desktop", Path::new("/w.desktop"), text, "C").unwrap();
+        let plasma = "[Desktop Entry]\nType=Service\nMimeType=image/*;\nActions=set;\n\
+            [Desktop Action set]\nName=Use as background\nExec=plasma-apply-wallpaperimage %f\n";
+        let named = "[Desktop Entry]\nType=Service\nMimeType=image/*;\nActions=set;\n\
+            [Desktop Action set]\nName=Set as Wallpaper\nExec=feh --bg-fill %f\n";
+        assert!(crate::wallpaper::offered_by(&menu(plasma)));
+        assert!(crate::wallpaper::offered_by(&menu(named)));
+        assert!(!crate::wallpaper::offered_by(&menu(SERVICE)));
+    }
+
     #[test]
     fn executable_user_files_shadow_system_files() {
         let f = tempfile::tempdir().unwrap();

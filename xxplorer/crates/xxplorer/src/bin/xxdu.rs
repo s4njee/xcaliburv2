@@ -14,23 +14,24 @@
 //!       Compare two exports of the same folder (exit 1 if they differ).
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use xx_du::{ROOT, ScanOptions, SizeMode, Tree};
+use xx_sys::dbus::DiskUsageScan;
 use xx_ui::assets::Assets;
 use xx_ui::diskusage::Overrides;
 use xx_ui::diskusage::standalone::{self, Source};
 
+const USAGE: &str = "usage: xxdu [--apparent] [-x|--no-one-file-system] [--exclude GLOB]... [PATH]\n       \
+    xxdu --import FILE.json\n       \
+    xxdu --export FILE.json [options] [PATH]\n       \
+    xxdu --summary FILE.json\n       xxdu --compare A.json B.json";
+
 fn usage() -> ExitCode {
-    eprintln!(
-        "usage: xxdu [--apparent] [-x|--no-one-file-system] [--exclude GLOB]... [PATH]\n       \
-         xxdu --import FILE.json\n       \
-         xxdu --export FILE.json [-x|--no-one-file-system] [--exclude GLOB]... [PATH]\n       \
-         xxdu --summary FILE.json\n       xxdu --compare A.json B.json"
-    );
+    eprintln!("{USAGE}");
     ExitCode::from(2)
 }
 
@@ -59,9 +60,16 @@ fn summary(t: &Tree, mode: SizeMode) {
     }
 }
 
-fn load(path: &str) -> Result<Tree, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
-    xx_du::ncdu::import(&bytes).map_err(|e| format!("{path}: {e}"))
+fn load(path: &Path) -> Result<Tree, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    xx_du::ncdu::import(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+enum ExportAction {
+    Write(PathBuf),
+    Open(PathBuf),
+    Summarize(PathBuf),
+    Compare(PathBuf, PathBuf),
 }
 
 fn main() -> ExitCode {
@@ -71,46 +79,64 @@ fn main() -> ExitCode {
                 .unwrap_or_else(|_| "warn".into()),
         )
         .init();
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let mut export = None;
-    let mut import = None;
-    let mut print = None;
+    let mut action = None;
     let mut overrides = Overrides::default();
-    let mut compare = Vec::new();
-    let mut opts = ScanOptions::default();
-    let mut mode = SizeMode::Allocated;
     let mut root = None;
-    let mut it = args.into_iter();
+    let mut it = std::env::args_os().skip(1);
     while let Some(a) = it.next() {
-        match a.as_str() {
-            "--export" => export = it.next(),
-            "--import" => import = it.next(),
-            "--summary" => print = it.next(),
-            "--compare" => compare = it.by_ref().take(2).collect(),
-            "--apparent" => {
-                mode = SizeMode::Apparent;
-                overrides.apparent = true;
+        match a.to_str() {
+            Some(flag @ ("--export" | "--import" | "--summary" | "--compare")) => {
+                if action.is_some() {
+                    return usage();
+                }
+                let Some(path) = it.next().map(PathBuf::from) else {
+                    return usage();
+                };
+                action = Some(match flag {
+                    "--export" => ExportAction::Write(path),
+                    "--import" => ExportAction::Open(path),
+                    "--summary" => ExportAction::Summarize(path),
+                    _ => {
+                        let Some(other) = it.next().map(PathBuf::from) else {
+                            return usage();
+                        };
+                        ExportAction::Compare(path, other)
+                    }
+                });
             }
-            "-x" | "--one-file-system" => {
-                opts.one_filesystem = true;
-                overrides.one_filesystem = Some(true);
+            Some("--apparent") => overrides.apparent = true,
+            Some("-x" | "--one-file-system") => overrides.one_filesystem = Some(true),
+            Some("--no-one-file-system") => overrides.one_filesystem = Some(false),
+            Some("--exclude") => {
+                let Some(glob) = it.next().and_then(|arg| arg.into_string().ok()) else {
+                    return usage();
+                };
+                overrides.exclude.push(glob);
             }
-            "--no-one-file-system" => {
-                opts.one_filesystem = false;
-                overrides.one_filesystem = Some(false);
+            Some("-h" | "--help") => {
+                println!("{USAGE}");
+                return ExitCode::SUCCESS;
             }
-            "--exclude" => {
-                let glob = it.next();
-                opts.exclude.extend(glob.clone());
-                overrides.exclude.extend(glob);
+            Some("--") => {
+                if root.is_none() {
+                    root = it.next().map(PathBuf::from);
+                }
+                if it.next().is_some() {
+                    return usage();
+                }
+                break;
             }
-            "-h" | "--help" => return usage(),
-            _ if a.starts_with('-') => return usage(),
+            _ if root.is_some() || a.as_encoded_bytes().starts_with(b"-") => return usage(),
             _ => root = Some(PathBuf::from(a)),
         }
     }
-    if compare.len() == 2 {
-        let (a, b) = match (load(&compare[0]), load(&compare[1])) {
+    let mode = if overrides.apparent {
+        SizeMode::Apparent
+    } else {
+        SizeMode::Allocated
+    };
+    if let Some(ExportAction::Compare(left, right)) = action {
+        let (a, b) = match (load(&left), load(&right)) {
             (Ok(a), Ok(b)) => (a, b),
             (Err(e), _) | (_, Err(e)) => {
                 eprintln!("xxdu: {e}");
@@ -129,7 +155,7 @@ fn main() -> ExitCode {
         }
         return ExitCode::FAILURE;
     }
-    if let Some(path) = print {
+    if let Some(ExportAction::Summarize(path)) = action {
         return match load(&path) {
             Ok(t) => {
                 summary(&t, mode);
@@ -141,21 +167,26 @@ fn main() -> ExitCode {
             }
         };
     }
-    if let Some(path) = import {
+    if let Some(ExportAction::Open(path)) = action {
         return match load(&path) {
-            Ok(tree) => window(Source::Import(Box::new(tree)), overrides, None),
+            Ok(tree) => window(Source::Import(Box::new(tree)), overrides),
             Err(e) => {
                 eprintln!("xxdu: {e}");
                 ExitCode::FAILURE
             }
         };
     }
-    let Some(out) = export else {
+    let Some(ExportAction::Write(out)) = action else {
         let root = root.unwrap_or_else(home_dir);
         let root = std::fs::canonicalize(&root).unwrap_or(root);
-        return window(Source::Scan(root.clone()), overrides, Some(root));
+        return window(Source::Scan(root), overrides);
     };
     let root = root.unwrap_or_else(home_dir);
+    let opts = ScanOptions {
+        one_filesystem: overrides.one_filesystem.unwrap_or(true),
+        exclude: overrides.exclude,
+        ..ScanOptions::default()
+    };
     let cancel = Arc::new(AtomicBool::new(false));
     let mut last = std::time::Instant::now();
     let tree = xx_du::scan_path(&root, &opts, &cancel, |_, p| {
@@ -167,13 +198,13 @@ fn main() -> ExitCode {
     let file = match std::fs::File::create(&out) {
         Ok(f) => f,
         Err(e) => {
-            eprintln!("xxdu: {out}: {e}");
+            eprintln!("xxdu: {}: {e}", out.display());
             return ExitCode::FAILURE;
         }
     };
     let mut w = std::io::BufWriter::new(file);
     if let Err(e) = xx_du::ncdu::export(&tree, &mut w).and_then(|()| w.flush()) {
-        eprintln!("xxdu: {out}: {e}");
+        eprintln!("xxdu: {}: {e}", out.display());
         return ExitCode::FAILURE;
     }
     eprintln!(
@@ -189,23 +220,27 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Run the app with one window on `source`. With `single` (a path to scan), a running
-/// instance gets the path instead and this launch exits (`dev.xxplorer.DiskUsage`).
-fn window(source: Source, overrides: Overrides, single: Option<PathBuf>) -> ExitCode {
-    let (tx, rx) = async_channel::unbounded::<PathBuf>();
+/// Run the app with one window on `source`, or give a scan request to the running instance.
+fn window(source: Source, overrides: Overrides) -> ExitCode {
+    let (tx, rx) = async_channel::unbounded::<DiskUsageScan>();
     let snapshot: xx_sys::dbus::LocationsSnapshot = Arc::new(std::sync::Mutex::new(Vec::new()));
+    #[cfg(target_os = "linux")]
     let mut bus = None;
-    if let Some(path) = &single
+    #[cfg(target_os = "linux")]
+    if let Source::Scan(path) = &source
         && std::env::var_os("XXDU_MULTI_INSTANCE").is_none()
     {
-        match xx_sys::dbus::disk_usage_instance(path, tx.clone(), snapshot.clone()) {
+        match xx_sys::dbus::disk_usage_instance(path, &overrides, tx, snapshot.clone()) {
             Ok(None) => return ExitCode::SUCCESS,
             Ok(Some(conn)) => bus = Some(conn),
             Err(e) => eprintln!("xxdu: no single instance ({e:#})"),
         }
     }
     // The connection serves requests for the life of the process.
+    #[cfg(target_os = "linux")]
     let _bus = bus;
+    #[cfg(target_os = "macos")]
+    let _tx = tx;
     gpui_platform::application()
         .with_assets(Assets)
         .run(move |cx: &mut gpui::App| {
@@ -217,11 +252,13 @@ fn window(source: Source, overrides: Overrides, single: Option<PathBuf>) -> Exit
                 return;
             }
             cx.spawn(async move |cx| {
-                while let Ok(path) = rx.recv().await {
+                while let Ok(request) = rx.recv().await {
                     cx.update(|cx| {
-                        if let Err(e) =
-                            standalone::open_window(Source::Scan(path), Overrides::default(), cx)
-                        {
+                        if let Err(e) = standalone::open_window(
+                            Source::Scan(request.path),
+                            request.overrides,
+                            cx,
+                        ) {
                             tracing::warn!("opening a Disk Usage window: {e:#}");
                         }
                     });

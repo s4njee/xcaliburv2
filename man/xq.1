@@ -8,7 +8,7 @@ xq \- A job queue: long commands run one after another in the background
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxq\fR [\fB\-j\fR|\fB\-\-parallel\fR] [\fB\-\-json\fR] [\fB\-a\fR|\fB\-\-all\fR] [\fB\-\-state\fR] [\fB\-\-since\fR] [\fB\-\-format\fR] [\fB\-W\fR|\fB\-\-watch\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIsubcommands\fR]
+\fBxq\fR [\fB\-\-queue\-host\fR] [\fB\-j\fR|\fB\-\-parallel\fR] [\fB\-\-json\fR] [\fB\-a\fR|\fB\-\-all\fR] [\fB\-\-state\fR] [\fB\-\-since\fR] [\fB\-\-format\fR] [\fB\-W\fR|\fB\-\-watch\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIsubcommands\fR]
 .SH DESCRIPTION
 .B xq
 queues commands and runs them in the background, one after another or a few at once, kept by a
@@ -34,6 +34,9 @@ The daemon answers its own user only.
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH OPTIONS
+.TP
+\fB\-\-queue\-host\fR \fI<PEER>\fR
+Address the queue on a paired xsh peer
 .TP
 \fB\-j\fR, \fB\-\-parallel\fR \fI<[GROUP=]N>\fR
 Jobs at once: N for the default group, GROUP=N for another
@@ -111,7 +114,7 @@ xq\-first(1)
 Start a queued job next: ahead of the rest of the queue
 .TP
 xq\-move(1)
-Move a queued job just before or after another
+Move a queued job next to another job or into another group
 .TP
 xq\-bump(1)
 Move a queued job one place up
@@ -130,6 +133,12 @@ Stop the daemon
 .TP
 xq\-service(1)
 Install or remove the systemd user units (socket activation)
+.SH "REMOTE QUEUES"
+\fB\-\-queue\-host PEER\fR addresses a paired host's xq queue through xsh.
+An exact \fB\-\-on HOST\fR submission also uses that queue when the host has
+\fBtransport = "xsh"\fR in hosts.toml. Job IDs belong to the selected queue.
+The remote xq daemon owns its jobs and logs and uses its own environment with
+the submitted \fB\-e\fR overrides.
 .SH "NAMING JOBS"
 Every command that takes a job takes its id (\fB12\fR), its name (\fB\-n enc\fR), \fBlast\fR (the
 newest job), a range (\fB3\-7\fR) or a group (\fB@encode\fR). A name is unique among jobs that have

@@ -68,6 +68,16 @@ pub enum ErrorKind {
     PasswordRequired,
     /// The password given was wrong.
     WrongPassword,
+    /// The signature's key has no matching trust entry.
+    UnknownSigner {
+        /// The signing key fingerprint, or the Minisign ID for a legacy signature.
+        fingerprint: String,
+    },
+    /// The signing key is known but its trust rules do not cover the archive.
+    SignerOutOfScope {
+        /// The signing key fingerprint.
+        fingerprint: String,
+    },
     /// The archive's structure or data is damaged.
     Corrupt {
         /// The damaged member, when known.
@@ -150,6 +160,8 @@ impl ErrorKind {
             Self::UnsupportedMethod { .. } => "unsupported_method",
             Self::PasswordRequired => "password_required",
             Self::WrongPassword => "wrong_password",
+            Self::UnknownSigner { .. } => "unknown_signer",
+            Self::SignerOutOfScope { .. } => "signer_out_of_scope",
             Self::Corrupt { .. } => "corrupt",
             Self::Truncated => "truncated",
             Self::LimitExceeded { .. } => "limit_exceeded",
@@ -173,7 +185,13 @@ impl ErrorKind {
     pub fn suggestion(&self) -> Option<&'static str> {
         Some(match self {
             Self::PasswordRequired => "Enter the archive's password.",
-            Self::WrongPassword => "Check the password and try again.",
+            Self::WrongPassword => "Check the password or key and try again.",
+            Self::UnknownSigner { .. } => {
+                "Confirm the public key through a trusted channel before using xc key trust."
+            }
+            Self::SignerOutOfScope { .. } => {
+                "Check the archive's name and the trust rule for this signer."
+            }
             Self::Corrupt { .. } | Self::Truncated => {
                 "The archive is damaged. Get a fresh copy, or extract what can be read."
             }
@@ -549,12 +567,32 @@ pub fn unwrapped(error: anyhow::Error) -> anyhow::Error {
     }
 }
 
+/// EXT-4: an xz or LZMA stream that wants more than [`crate::job::DECODER_MEMORY`], itself or
+/// inside I/O errors, which decoders wrap in one another.
+fn decoder_memory(cause: &(dyn std::error::Error + 'static)) -> bool {
+    let mut next = Some(cause);
+    while let Some(error) = next {
+        if matches!(error.downcast_ref(), Some(xz2::stream::Error::MemLimit)) {
+            return true;
+        }
+        next = (error.downcast_ref::<io::Error>())
+            .and_then(io::Error::get_ref)
+            .map(|inner| inner as &(dyn std::error::Error + 'static));
+    }
+    false
+}
+
 fn classify(error: &anyhow::Error) -> ErrorKind {
     let mut io_kind = None;
     let mut engine_kind = None;
     for cause in causes(error) {
         if cause.is::<Cancelled>() {
             return ErrorKind::Cancelled;
+        }
+        if decoder_memory(cause) {
+            engine_kind.get_or_insert_with(|| ErrorKind::LimitExceeded {
+                limit: crate::job::limit_name::DECODER_MEMORY.into(),
+            });
         }
         if let Some(io) = cause.downcast_ref::<io::Error>() {
             io_kind.get_or_insert_with(|| ErrorKind::from_io(io));
@@ -618,6 +656,7 @@ from_std_errors!(
     std::num::ParseIntError,
     std::num::TryFromIntError,
     std::array::TryFromSliceError,
+    serde_json::Error,
     tempfile::PersistError,
     xz2::stream::Error,
 );

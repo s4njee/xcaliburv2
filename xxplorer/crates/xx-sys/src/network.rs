@@ -1,14 +1,32 @@
 //! Network mount requests. SMB and NFS use the session's GVfs and its POSIX bridge; NFS is
 //! read-only in xxplorer while it goes through GVfs (share backlog N6, `xx_core::shares`).
 
+// Loopback NFS on the Mac (MAC-N5); tested on Linux too.
+#[cfg(any(target_os = "macos", test))]
+mod nfs_bridge;
+#[cfg(target_os = "macos")]
+pub(crate) use nfs_bridge::bridged;
 pub mod sftp;
+#[cfg(target_os = "linux")]
+pub mod xs;
 
+#[cfg(target_os = "macos")]
+#[path = "network/macos.rs"]
+pub(crate) mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::{
+    list_smb_shares, mount_netfs, mount_nfs, mount_smb, open_screen_sharing, remount, unmount_gvfs,
+};
+
+#[cfg(target_os = "linux")]
 use std::cell::RefCell;
 use std::path::PathBuf;
+#[cfg(target_os = "linux")]
 use std::rc::Rc;
 use std::time::Duration;
 
 use anyhow::{Context, bail, ensure};
+#[cfg(target_os = "linux")]
 use gio::prelude::*;
 use percent_encoding::{percent_decode_str, percent_encode};
 use url::Url;
@@ -19,6 +37,14 @@ pub enum Protocol {
     Sftp,
     /// NFSv3 through GVfs: no sign-in, read-only in xxplorer (share backlog N6).
     Nfs,
+    /// Another machine through an xs browse session (`xs-rs --browse` over ssh), read-only
+    /// through FUSE. Linux only: a Mac has no FUSE (backlog.md, MAC-DEC7).
+    Xs,
+    /// A WebDAV folder (`http://` or `https://`) through NetFS. Mac only (MAC-N6).
+    WebDav,
+    /// An AFP volume (`afp://server/volume`), for older Macs and Time Capsules, through NetFS.
+    /// Mac only (MAC-N6).
+    Afp,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -35,8 +61,13 @@ pub struct Typed {
     pub password: Option<String>,
 }
 
+#[cfg(not(target_os = "linux"))]
 const ADDRESS_HELP: &str = "Enter an address such as smb://server/share, \\\\server\\share, \
-     nfs://server/export, sftp://server/folder, or a server name";
+     nfs://server/export, sftp://server/folder, afp://server/volume, \
+     https://server/folder, or a server name";
+#[cfg(target_os = "linux")]
+const ADDRESS_HELP: &str = "Enter an address such as smb://server/share, \\\\server\\share, \
+     nfs://server/export, sftp://server/folder, xs://host/folder, or a server name";
 
 impl Server {
     /// Parse an address and drop any password in it ([`Server::parse_typed`] keeps it).
@@ -76,7 +107,16 @@ impl Server {
             }
             "sftp" => Protocol::Sftp,
             "nfs" => Protocol::Nfs,
-            _ => bail!("Connect to Server supports SMB, NFS and SFTP addresses"),
+            #[cfg(target_os = "linux")]
+            "xs" => Protocol::Xs,
+            #[cfg(target_os = "macos")]
+            "http" | "https" => Protocol::WebDav,
+            #[cfg(target_os = "macos")]
+            "afp" => Protocol::Afp,
+            #[cfg(target_os = "linux")]
+            _ => bail!("Connect to Server supports SMB, NFS, SFTP and xs addresses"),
+            #[cfg(not(target_os = "linux"))]
+            _ => bail!("Connect to Server supports SMB, AFP, NFS, SFTP and WebDAV addresses"),
         };
         ensure!(
             uri.host_str().is_some_and(|host| !host.is_empty()),
@@ -138,10 +178,10 @@ impl Server {
         (!raw.is_empty()).then(|| percent_decode_str(raw).decode_utf8_lossy().into_owned())
     }
 
-    /// The SMB share, the first path segment; for NFS, the whole path (the export and any
-    /// folder in it, `/srv/media/Films`). Bytes, as names needn't be UTF-8.
+    /// The SMB share or AFP volume, the first path segment; for NFS and WebDAV, the whole path
+    /// (the export and any folder in it, `/srv/media/Films`). Bytes, as names needn't be UTF-8.
     pub fn share(&self) -> Option<Vec<u8>> {
-        if self.protocol == Protocol::Nfs {
+        if matches!(self.protocol, Protocol::Nfs | Protocol::WebDav) {
             let path: Vec<u8> = percent_decode_str(self.uri.path()).collect();
             let path = path.strip_suffix(b"/").unwrap_or(&path);
             return (!path.is_empty()).then(|| path.to_vec());
@@ -180,10 +220,10 @@ impl Server {
     pub fn title(&self) -> String {
         let host = self.uri.host_str().unwrap_or_default();
         match self.share() {
-            Some(share) if self.protocol == Protocol::Smb => {
+            Some(share) if matches!(self.protocol, Protocol::Smb | Protocol::Afp) => {
                 format!("{} on {host}", String::from_utf8_lossy(&share))
             }
-            Some(path) if self.protocol == Protocol::Nfs => {
+            Some(path) if matches!(self.protocol, Protocol::Nfs | Protocol::WebDav) => {
                 let name = path.rsplit(|&b| b == b'/').next().unwrap_or(&path);
                 format!("{} on {host}", String::from_utf8_lossy(name))
             }
@@ -268,8 +308,21 @@ pub enum MountResult {
     Authentication(Authentication),
 }
 
+/// Mount a share that dropped (after sleep or a network change) without asking anything: a
+/// remembered password or guest access, else it stays dropped (N9).
+#[cfg(target_os = "linux")]
+pub fn remount(server: &Server) -> anyhow::Result<()> {
+    match server.protocol {
+        Protocol::Smb => mount_smb(server, None).map(drop),
+        Protocol::Nfs => mount_nfs(server).map(drop),
+        Protocol::Sftp | Protocol::Xs => bail!("xxplorer's own mounts reconnect from the bar"),
+        Protocol::WebDav | Protocol::Afp => bail!("Only a Mac connects to WebDAV and AFP"),
+    }
+}
+
 /// Mount SMB through the session's credential and share negotiation service.
 /// Credentials are supplied in memory, and GIO is asked not to save them.
+#[cfg(target_os = "linux")]
 pub fn mount_smb(server: &Server, supplied: Option<Credentials>) -> anyhow::Result<MountResult> {
     ensure!(server.protocol == Protocol::Smb, "Expected an SMB address");
     with_gio(|| async {
@@ -306,6 +359,8 @@ pub struct Share {
 }
 
 pub enum ShareList {
+    #[cfg(target_os = "macos")]
+    SystemPicker,
     Listed(Vec<Share>),
     Authentication(Authentication),
 }
@@ -313,6 +368,7 @@ pub enum ShareList {
 /// The shares `server` (an `smb://host` address without a share) offers, through GVfs's SMB
 /// browser. Signs in like [`mount_smb`]; the browse mount is removed again afterwards unless it
 /// was already there.
+#[cfg(target_os = "linux")]
 pub fn list_smb_shares(
     server: &Server,
     supplied: Option<Credentials>,
@@ -412,6 +468,7 @@ pub fn list_nfs_exports(server: &Server) -> anyhow::Result<Vec<Share>> {
 /// server is asked for its exports first: GVfs reports every failure as "Mount point does not
 /// exist", and the export list tells a missing server, a silent one and an unexported folder
 /// apart.
+#[cfg(target_os = "linux")]
 pub fn mount_nfs(server: &Server) -> anyhow::Result<PathBuf> {
     ensure!(server.protocol == Protocol::Nfs, "Expected an NFS address");
     let host = server.host();
@@ -461,6 +518,7 @@ pub fn mount_nfs(server: &Server) -> anyhow::Result<PathBuf> {
 /// Dolphin's and Finder's eject buttons do (share backlog N8). GVfs itself unmounts under open
 /// files, which then fail in the programs holding them; so while another program has a file or
 /// its working folder on the share, this refuses with an error [`is_busy`] recognises.
+#[cfg(target_os = "linux")]
 pub fn unmount_gvfs(path: &std::path::Path) -> anyhow::Result<()> {
     let me = std::process::id();
     if crate::udisks::busy_processes(path)
@@ -497,14 +555,19 @@ pub fn unmount_gvfs(path: &std::path::Path) -> anyhow::Result<()> {
 /// Whether an unmount failed because files on the share are still in use.
 pub fn is_busy(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
+        #[cfg(target_os = "linux")]
+        if cause
+            .downcast_ref::<gio::glib::Error>()
+            .is_some_and(|e| e.matches(gio::IOErrorEnum::Busy))
+        {
+            return true;
+        }
         cause.is::<crate::mounts::Busy>()
-            || cause
-                .downcast_ref::<gio::glib::Error>()
-                .is_some_and(|cause| cause.matches(gio::IOErrorEnum::Busy))
     })
 }
 
 /// Run a GIO future on a private main context, on this thread.
+#[cfg(target_os = "linux")]
 fn with_gio<T, F: std::future::Future<Output = anyhow::Result<T>>>(
     task: impl FnOnce() -> F,
 ) -> anyhow::Result<T> {
@@ -512,6 +575,7 @@ fn with_gio<T, F: std::future::Future<Output = anyhow::Result<T>>>(
     worker.with_thread_default(|| worker.block_on(task()))?
 }
 
+#[cfg(target_os = "linux")]
 enum Mounting {
     /// Mounted; `fresh` when this call made the mount (rather than finding it).
     Mounted {
@@ -522,6 +586,7 @@ enum Mounting {
 
 /// Mount `file`'s location, answering GVfs's password question from `supplied`. Without
 /// usable credentials it reports what GVfs asked for instead.
+#[cfg(target_os = "linux")]
 async fn mount_location(
     file: &gio::File,
     supplied: Option<Credentials>,
@@ -768,7 +833,32 @@ mod tests {
     #[test]
     fn other_schemes_are_refused_with_a_reason() {
         let ftp = Server::parse("ftp://nas/export").unwrap_err().to_string();
-        assert!(ftp.contains("SMB, NFS and SFTP"), "{ftp}");
+        assert!(ftp.contains("SMB") && ftp.contains("NFS"), "{ftp}");
+        // WebDAV and AFP go through NetFS: a Mac only (MAC-N6).
+        let mac = cfg!(target_os = "macos");
+        for address in [
+            "https://dav.example/files/",
+            "http://nas:8080/dav",
+            "afp://old/Data",
+        ] {
+            assert_eq!(Server::parse(address).is_ok(), mac, "{address}");
+        }
+        if mac {
+            let dav = Server::parse("https://me@dav.example/remote.php/files/").unwrap();
+            assert_eq!(dav.protocol(), Protocol::WebDav);
+            assert_eq!(dav.user().as_deref(), Some("me"));
+            assert_eq!(dav.title(), "files on dav.example");
+            let afp = Server::parse("afp://old/Data").unwrap();
+            assert_eq!(afp.protocol(), Protocol::Afp);
+            assert_eq!(afp.share().as_deref(), Some(&b"Data"[..]));
+            assert_eq!(afp.title(), "Data on old");
+        }
+        // xs:// needs FUSE: Linux only.
+        assert_eq!(
+            Server::parse("xs://mac").is_ok(),
+            cfg!(target_os = "linux"),
+            "xs://"
+        );
         assert!(Server::parse("smb://nas/x?y=1").is_err());
         assert!(Server::parse(r"\\").is_err());
     }

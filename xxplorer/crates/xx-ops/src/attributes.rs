@@ -241,15 +241,8 @@ impl AttributeJob {
     }
 
     fn open_root(&self) -> io::Result<File> {
-        use rustix::fs::{CWD, Mode, openat};
         let root = self.plan.entries.last().expect("plan has a root").before;
-        let file: File = openat(
-            CWD,
-            &self.plan.root.0,
-            OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::DIRECTORY,
-            Mode::empty(),
-        )?
-        .into();
+        let file = crate::mutations::open_attributes(&self.plan.root.0, OFlags::DIRECTORY)?;
         let now = EntryAttributes::from(&file.metadata()?);
         if (now.identity.0, now.identity.1) != (root.identity.0, root.identity.1) {
             return Err(io::Error::other("The folder was replaced"));

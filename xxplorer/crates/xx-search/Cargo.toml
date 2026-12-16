@@ -18,6 +18,10 @@ grep-regex.workspace = true
 grep-matcher.workspace = true
 rustix = { workspace = true, features = ["fs"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# Spotlight (MAC-X1, X4).
+xx-sys.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
 

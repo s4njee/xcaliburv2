@@ -56,6 +56,8 @@ pub enum Filesystem {
     Xfs,
     Zfs,
     Apfs,
+    /// Mac OS Extended (Journaled), HFS+ (MAC-D5).
+    Hfs,
 }
 
 impl Filesystem {
@@ -70,7 +72,12 @@ impl Filesystem {
         Filesystem::Zfs,
     ];
     /// Offered on macOS.
-    pub const MACOS: [Filesystem; 3] = [Filesystem::Apfs, Filesystem::Exfat, Filesystem::Fat32];
+    pub const MACOS: [Filesystem; 4] = [
+        Filesystem::Apfs,
+        Filesystem::Exfat,
+        Filesystem::Fat32,
+        Filesystem::Hfs,
+    ];
 
     pub fn for_platform(platform: Platform) -> &'static [Filesystem] {
         match platform {
@@ -90,6 +97,7 @@ impl Filesystem {
             Filesystem::Xfs => "xfs",
             Filesystem::Zfs => "zfs",
             Filesystem::Apfs => "apfs",
+            Filesystem::Hfs => "hfs",
         }
     }
 
@@ -111,6 +119,7 @@ impl Filesystem {
             Filesystem::Xfs => "XFS",
             Filesystem::Zfs => "ZFS",
             Filesystem::Apfs => "APFS",
+            Filesystem::Hfs => "Mac OS Extended",
         }
     }
 
@@ -125,6 +134,7 @@ impl Filesystem {
             Filesystem::Xfs => "Linux; large files",
             Filesystem::Zfs => "A one-disk ZFS pool (OpenZFS)",
             Filesystem::Apfs => "macOS",
+            Filesystem::Hfs => "Older Macs (before macOS 10.13)",
         }
     }
 
@@ -137,7 +147,7 @@ impl Filesystem {
             Filesystem::Ext4 => Some("ext4"),
             Filesystem::Btrfs => Some("btrfs"),
             Filesystem::Xfs => Some("xfs"),
-            Filesystem::Zfs | Filesystem::Apfs => None,
+            Filesystem::Zfs | Filesystem::Apfs | Filesystem::Hfs => None,
         }
     }
 
@@ -160,7 +170,7 @@ impl Filesystem {
             Filesystem::Btrfs => "mkfs.btrfs (btrfs-progs)",
             Filesystem::Xfs => "mkfs.xfs (xfsprogs)",
             Filesystem::Zfs => "zpool (zfs-utils) and pkexec",
-            Filesystem::Apfs => "diskutil",
+            Filesystem::Apfs | Filesystem::Hfs => "diskutil",
         }
     }
 
@@ -196,6 +206,7 @@ impl Filesystem {
             Filesystem::Xfs => 300 * MIB,
             Filesystem::Zfs => 64 * MIB,
             Filesystem::Apfs => 32 * MIB,
+            Filesystem::Hfs => 8 * MIB,
         }
     }
 
@@ -245,6 +256,8 @@ impl Filesystem {
             "ext2" | "ext3" | "ext4" => Filesystem::Ext4,
             "xfs" => Filesystem::Xfs,
             "btrfs" => Filesystem::Btrfs,
+            "apfs" if cfg!(target_os = "macos") => Filesystem::Apfs,
+            "hfs" if cfg!(target_os = "macos") => Filesystem::Hfs,
             _ => return None,
         })
     }
@@ -290,6 +303,10 @@ impl Filesystem {
             Filesystem::Btrfs if label.len() > 255 => too_long(255, "bytes"),
             Filesystem::Apfs if label.len() > 255 => too_long(255, "bytes"),
             Filesystem::Apfs if label.contains(':') => Err("APFS names can't contain :".into()),
+            Filesystem::Hfs if utf16 > 255 => too_long(255, "characters"),
+            Filesystem::Hfs if label.contains(':') => {
+                Err("Mac OS Extended names can't contain :".into())
+            }
             Filesystem::Zfs => check_pool_name(label).map(|()| label.to_owned()),
             _ => Ok(label.to_owned()),
         }
@@ -392,6 +409,8 @@ pub struct Block {
     pub loop_file: Option<PathBuf>,
     /// The imported ZFS pool this device belongs to (`zpool list -v`).
     pub pool: Option<String>,
+    /// A Time Machine backup disk (MAC-D5).
+    pub time_machine: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -417,6 +436,8 @@ pub enum Refusal {
     Loop,
     /// The device isn't known to udisks2.
     Unknown,
+    /// It holds Time Machine backups (MAC-D5).
+    TimeMachine,
 }
 
 impl std::fmt::Display for Refusal {
@@ -432,8 +453,15 @@ impl std::fmt::Display for Refusal {
             ),
             Refusal::ReadOnly => write!(f, "it is read-only"),
             Refusal::NoMedia => write!(f, "there is no medium in it"),
+            Refusal::Loop if cfg!(target_os = "macos") => write!(f, "it is a disk image"),
             Refusal::Loop => write!(f, "it is a loop device"),
+            Refusal::Unknown if cfg!(target_os = "macos") => write!(f, "macOS doesn't list it"),
             Refusal::Unknown => write!(f, "udisks2 doesn't know it"),
+            Refusal::TimeMachine => write!(
+                f,
+                "it holds Time Machine backups; remove it in System Settings › General › \
+                 Time Machine first"
+            ),
         }
     }
 }
@@ -618,11 +646,14 @@ pub fn target(
         if b.swap_active {
             return Err(Refusal::System("swap".into()));
         }
-        if let Some(at) = b
-            .mount_points
-            .iter()
-            .find(|m| SYSTEM_MOUNTS.iter().any(|s| Path::new(s) == m.as_path()))
-        {
+        if b.time_machine {
+            return Err(Refusal::TimeMachine);
+        }
+        // The Mac's startup disk keeps its other volumes under /System/Volumes.
+        if let Some(at) = b.mount_points.iter().find(|m| {
+            SYSTEM_MOUNTS.iter().any(|s| Path::new(s) == m.as_path())
+                || m.starts_with("/System/Volumes")
+        }) {
             return Err(Refusal::System(format!("mounted at {}", at.display())));
         }
         if let Some((_, kind)) = VOLUME_MEMBERS.iter().find(|(t, _)| *t == b.fs_type) {
@@ -844,10 +875,40 @@ pub fn plan(
     }
 
     if platform == Platform::MacOs {
+        // An APFS container needs a GUID partition map (measured: diskutil "Couldn't modify
+        // partition map" on an MBR partition).
+        if fs == Filesystem::Apfs
+            && scope == Scope::Volume
+            && target.whole.table.as_deref() == Some("dos")
+        {
+            return Err(
+                "APFS needs a GUID partition map, which this drive doesn't have; format the \
+                 whole drive instead"
+                    .into(),
+            );
+        }
         let device = match (scope, &target.volume) {
             (Scope::Volume, Some(v)) => &v.device,
             _ => &target.whole.device,
         };
+        // A partition holding an APFS container is erased by deleting the container (measured:
+        // eraseVolume says "use diskutil apfs deleteContainer"), which can make the new one.
+        if let (Scope::Volume, Some(v)) = (scope, &target.volume)
+            && target
+                .parts
+                .iter()
+                .any(|p| p.fs_type == "apfs" && p.crypto_backing.as_deref() == Some(&v.object))
+        {
+            let name = if label.is_empty() { "Untitled" } else { &label };
+            return Ok(vec![Step::Diskutil(vec![
+                "apfs".into(),
+                "deleteContainer".into(),
+                device.to_string_lossy().into_owned(),
+                personality(fs).into(),
+                name.into(),
+                "0".into(),
+            ])]);
+        }
         return Ok(vec![Step::Diskutil(diskutil_args(
             fs,
             &label,
@@ -946,19 +1007,29 @@ pub fn plan(
 }
 
 /// `diskutil` arguments (macOS): erase a whole disk with a new table, or one volume.
-pub fn diskutil_args(fs: Filesystem, name: &str, device: &str, scope: Scope) -> Vec<String> {
-    let personality = match fs {
+/// `diskutil`'s name for a filesystem.
+fn personality(fs: Filesystem) -> &'static str {
+    match fs {
         Filesystem::Apfs => "APFS",
         Filesystem::Exfat => "ExFAT",
         Filesystem::Fat32 => "FAT32",
+        Filesystem::Hfs => "JHFS+",
         // Not offered on macOS; diskutil would refuse.
         other => other.name(),
-    };
+    }
+}
+
+pub fn diskutil_args(fs: Filesystem, name: &str, device: &str, scope: Scope) -> Vec<String> {
+    let personality = personality(fs);
     // diskutil wants a name; an empty one becomes "Untitled", as Finder does.
     let name = if name.is_empty() { "Untitled" } else { name };
     match scope {
         Scope::WholeDrive => {
-            let scheme = if fs == Filesystem::Apfs { "GPT" } else { "MBR" };
+            let scheme = if matches!(fs, Filesystem::Apfs | Filesystem::Hfs) {
+                "GPT"
+            } else {
+                "MBR"
+            };
             vec![
                 "eraseDisk".into(),
                 personality.into(),
@@ -1135,6 +1206,7 @@ pub fn snapshot_from(objects: HashMap<OwnedObjectPath, Interfaces>) -> Snapshot 
             crypto_backing: path_prop(&i, BLOCK, "CryptoBackingDevice"),
             loop_file: bytes_prop(&i, LOOP, "BackingFile"),
             pool: None,
+            time_machine: false,
         });
     }
     s.blocks.sort_by(|a, b| a.object.cmp(&b.object));

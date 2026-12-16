@@ -1,0 +1,607 @@
+diff -ru a/src/endpoint/quic.rs b/src/endpoint/quic.rs
+--- a/src/endpoint/quic.rs
++++ b/src/endpoint/quic.rs
+@@ -259,6 +259,7 @@
+     ///
+     /// Disabling fairness can reduce fragmentation and protocol overhead for workloads that use
+     /// many small streams.
++    #[allow(deprecated)]
+     pub fn send_fairness(mut self, value: bool) -> Self {
+         self.0.send_fairness(value);
+         self
+diff -ru a/src/endpoint.rs b/src/endpoint.rs
+--- a/src/endpoint.rs
++++ b/src/endpoint.rs
+@@ -132,6 +132,8 @@
+     secret_key: Option<SecretKey>,
+     alpn_protocols: Vec<Vec<u8>>,
+     transport_config: QuicTransportConfig,
++    max_udp_payload_size: Option<u16>,
++    discover_interfaces_later: bool,
+     keylog: bool,
+     address_lookup: Vec<Box<dyn DynAddressLookupBuilder>>,
+     address_lookup_user_data: Option<UserData>,
+@@ -202,6 +204,8 @@
+             secret_key: Default::default(),
+             alpn_protocols: Default::default(),
+             transport_config: QuicTransportConfig::default(),
++            max_udp_payload_size: None,
++            discover_interfaces_later: false,
+             keylog: Default::default(),
+             address_lookup: Default::default(),
+             address_lookup_user_data: Default::default(),
+@@ -283,6 +287,8 @@
+             portmapper_config: self.portmapper_config,
+             net_report_config: self.net_report_config,
+             static_config,
++            max_udp_payload_size: self.max_udp_payload_size,
++            discover_interfaces_later: self.discover_interfaces_later,
+             configured_addrs: self.configured_addrs,
+         };
+ 
+@@ -680,6 +686,31 @@
+         self
+     }
+ 
++    /// Sets the largest UDP payload this endpoint accepts from its peers.
++    ///
++    /// Peers never send larger packets than this, whatever upper bound their
++    /// [`MtuDiscoveryConfig`] sets. The default of 1472 bytes suits paths with an MTU of 1500.
++    /// Raise it on both ends for links with jumbo frames. The receive buffer grows with it.
++    ///
++    /// Values are clamped to the range that QUIC allows, 1200 to 65527.
++    pub fn max_udp_payload_size(mut self, size: u16) -> Self {
++        self.max_udp_payload_size = Some(size);
++        self
++    }
++
++    /// Lets [`Builder::bind`] return before the local network interfaces are known.
++    ///
++    /// Listing them takes long on a machine with many interfaces, and a peer with a known address
++    /// can be dialed without them. They are then listed beside the first connection, which finds
++    /// its further paths once that is done. Until then [`Endpoint::addr`] misses the local
++    /// addresses, so this suits endpoints that dial and not those that advertise themselves.
++    ///
++    /// If the interfaces cannot be watched, that is logged and `bind` does not fail.
++    pub fn discover_interfaces_later(mut self, later: bool) -> Self {
++        self.discover_interfaces_later = later;
++        self
++    }
++
+     /// Optionally sets a custom DNS resolver to use for this endpoint.
+     ///
+     /// The DNS resolver is used to resolve relay hostnames, and endpoint addresses if
+diff -ru a/src/net_report/reportgen.rs b/src/net_report/reportgen.rs
+--- a/src/net_report/reportgen.rs
++++ b/src/net_report/reportgen.rs
+@@ -1061,7 +1061,7 @@
+         let dns_resolver = DnsResolver::default();
+ 
+         let (report, conn) =
+-            super::super::run_probe_v4(relay, quic_client, dns_resolver, CancellationToken::new())
++            super::super::run_probe_v4(relay, quic_client, dns_resolver)
+                 .await
+                 .unwrap();
+ 
+diff -ru a/src/net_report.rs b/src/net_report.rs
+--- a/src/net_report.rs
++++ b/src/net_report.rs
+@@ -227,7 +227,7 @@
+ struct QadConn {
+     conn: noq::Connection,
+     observer: Watchable<Option<QadProbeReport>>,
+-    _handle: AbortOnDropHandle<Option<()>>,
++    _handle: AbortOnDropHandle<()>,
+ }
+ 
+ #[derive(Debug)]
+@@ -509,13 +509,12 @@
+                 let dns_resolver = self.socket_state.dns_resolver.clone();
+                 let quic_client = quic_client.clone();
+                 let relay_url = relay.url.clone();
+-                let inner_token = cancel_v4.child_token();
+                 v4_buf.spawn(
+                     cancel_v4
+                         .child_token()
+                         .run_until_cancelled_owned(time::timeout(
+                             PROBES_TIMEOUT,
+-                            run_probe_v4(relay, quic_client, dns_resolver, inner_token),
++                            run_probe_v4(relay, quic_client, dns_resolver),
+                         ))
+                         .instrument(info_span!("QADv4", %relay_url)),
+                 );
+@@ -526,13 +525,12 @@
+                 let dns_resolver = self.socket_state.dns_resolver.clone();
+                 let quic_client = quic_client.clone();
+                 let relay_url = relay.url.clone();
+-                let inner_token = cancel_v6.child_token();
+                 v6_buf.spawn(
+                     cancel_v6
+                         .child_token()
+                         .run_until_cancelled_owned(time::timeout(
+                             PROBES_TIMEOUT,
+-                            run_probe_v6(relay, quic_client, dns_resolver, inner_token),
++                            run_probe_v6(relay, quic_client, dns_resolver),
+                         ))
+                         .instrument(info_span!("QADv6", %relay_url)),
+                 );
+@@ -827,7 +825,6 @@
+     relay: Arc<RelayConfig>,
+     quic_client: QuicClient,
+     dns_resolver: DnsResolver,
+-    shutdown_token: CancellationToken,
+ ) -> n0_error::Result<(QadProbeReport, QadConn), QadProbeError> {
+     use noq_proto::PathId;
+ 
+@@ -855,9 +852,11 @@
+         latency: conn.rtt(PathId::ZERO).unwrap_or_default(),
+     };
+ 
+-    let observer = Watchable::new(None);
++    // The relay only reports changes from here on. They are followed for as long as the
++    // connection is kept, which is longer than the probes run.
++    let observer = Watchable::new(Some(report.clone()));
+     let endpoint = relay.url.clone();
+-    let handle = task::spawn(shutdown_token.run_until_cancelled_owned({
++    let handle = task::spawn({
+         let conn = conn.clone();
+         let observer = observer.clone();
+         async move {
+@@ -875,7 +874,7 @@
+                     .ok();
+             }
+         }
+-    }));
++    });
+     let handle = AbortOnDropHandle::new(handle);
+ 
+     Ok((
+@@ -893,7 +892,6 @@
+     relay: Arc<RelayConfig>,
+     quic_client: QuicClient,
+     dns_resolver: DnsResolver,
+-    shutdown_token: CancellationToken,
+ ) -> n0_error::Result<(QadProbeReport, QadConn), QadProbeError> {
+     use noq_proto::PathId;
+ 
+@@ -921,9 +919,11 @@
+         latency: conn.rtt(PathId::ZERO).unwrap_or_default(),
+     };
+ 
+-    let observer = Watchable::new(None);
++    // The relay only reports changes from here on. They are followed for as long as the
++    // connection is kept, which is longer than the probes run.
++    let observer = Watchable::new(Some(report.clone()));
+     let endpoint = relay.url.clone();
+-    let handle = task::spawn(shutdown_token.run_until_cancelled_owned({
++    let handle = task::spawn({
+         let observer = observer.clone();
+         let conn = conn.clone();
+         async move {
+@@ -941,7 +941,7 @@
+                     .ok();
+             }
+         }
+-    }));
++    });
+     let handle = AbortOnDropHandle::new(handle);
+ 
+     Ok((
+@@ -1086,7 +1086,6 @@
+                 Arc::new(relay),
+                 client,
+                 DnsResolver::new(),
+-                shutdown.clone(),
+             )
+             .await
+             .map_err(|err| format!("IPv6 literal QAD probe failed: {err:#}"))?;
+@@ -1159,6 +1158,12 @@
+             assert!(r.global_v4.is_some(), "expected globalV4 set");
+             assert!(r.preferred_relay.is_some(),);
+             cancel.cancel();
++
++            // The next report uses this connection instead of probing every relay again.
++            tokio::time::sleep(Duration::from_millis(50)).await;
++            assert!(client.qad_conns.current_v4().is_some());
++            let (_, kept) = client.qad_conns.v4.as_ref().unwrap();
++            assert!(!kept._handle.is_finished(), "nobody follows the address");
+         }
+ 
+         drop(client);
+diff -ru a/src/socket/transports.rs b/src/socket/transports.rs
+--- a/src/socket/transports.rs
++++ b/src/socket/transports.rs
+@@ -1052,11 +1052,20 @@
+ pub(crate) struct Transport {
+     sock: Arc<Socket>,
+     transports: Transports,
++    max_udp_payload_size: u64,
+ }
+ 
+ impl Transport {
+-    pub(crate) fn new(sock: Arc<Socket>, transports: Transports) -> Self {
+-        Self { sock, transports }
++    pub(crate) fn new(
++        sock: Arc<Socket>,
++        transports: Transports,
++        max_udp_payload_size: u64,
++    ) -> Self {
++        Self {
++            sock,
++            transports,
++            max_udp_payload_size,
++        }
+     }
+ }
+ 
+@@ -1124,7 +1133,12 @@
+     }
+ 
+     fn max_receive_segments(&self) -> NonZeroUsize {
+-        self.transports.max_receive_segments()
++        // noq makes 32 buffers for this many packets of the largest size. The kernel never
++        // returns more than 64 KiB at once, whatever the size of the packets.
++        const MOST: u64 = 64 * 1024;
++        let enough = MOST.div_ceil(self.max_udp_payload_size.max(1)) as usize;
++        let enough = NonZeroUsize::new(enough).unwrap_or(NonZeroUsize::MIN);
++        self.transports.max_receive_segments().min(enough)
+     }
+ 
+     fn may_fragment(&self) -> bool {
+diff -ru a/src/socket.rs b/src/socket.rs
+--- a/src/socket.rs
++++ b/src/socket.rs
+@@ -194,6 +194,12 @@
+     /// Static configuration for the endpoint.
+     pub(crate) static_config: StaticConfig,
+ 
++    /// The largest UDP payload accepted from peers, or noq's default.
++    pub(crate) max_udp_payload_size: Option<u16>,
++
++    /// Whether to list the network interfaces after binding, and not during it.
++    pub(crate) discover_interfaces_later: bool,
++
+     /// Explicitly configured external addresses to advertise.
+     pub(crate) configured_addrs: BTreeSet<SocketAddr>,
+ }
+@@ -888,6 +894,8 @@
+             portmapper_config,
+             net_report_config,
+             static_config,
++            max_udp_payload_size,
++            discover_interfaces_later,
+             configured_addrs,
+         } = opts;
+ 
+@@ -1016,23 +1024,35 @@
+         // through to noq. We set the first byte of the packet to zero, which makes noq ignore
+         // the packet if grease_quic_bit is set to false.
+         endpoint_config.grease_quic_bit(false);
++        if let Some(size) = max_udp_payload_size {
++            // noq refuses less than 1200 bytes and more than fits into a datagram.
++            endpoint_config
++                .max_udp_payload_size(size.clamp(1200, 65_527))
++                .expect("clamped to the valid range");
++        }
+ 
+         let local_addrs_watch = transports.local_addrs_watch();
+         let transports_network_change = transports.create_network_change_sender();
+ 
+         let runtime = Arc::new(Runtime::new(secret_key.public()));
+ 
++        let largest = endpoint_config.get_max_udp_payload_size();
+         let endpoint = noq::Endpoint::new_with_abstract_socket(
+             endpoint_config,
+             Some(server_config),
+-            Box::new(Transport::new(sock.clone(), transports)),
++            Box::new(Transport::new(sock.clone(), transports, largest)),
+             runtime.clone(),
+         )
+         .map_err(|err| e!(BindError::CreateQuicEndpoint, err))?;
+ 
+-        let network_monitor = netmon::Monitor::new()
+-            .await
+-            .map_err(|err| e!(BindError::CreateNetmonMonitor, anyerr!(err)))?;
++        let (network_monitor, pending_monitor) = if discover_interfaces_later {
++            (None, MaybeFuture::Some(monitor_beside()))
++        } else {
++            let monitor = netmon::Monitor::new()
++                .await
++                .map_err(|err| e!(BindError::CreateNetmonMonitor, anyerr!(err)))?;
++            (Some(monitor), MaybeFuture::None)
++        };
+ 
+         #[cfg(not(wasm_browser))]
+         let net_report_config = {
+@@ -1075,7 +1095,9 @@
+             sock.shutdown.at_close_start.child_token(),
+         );
+ 
+-        let local_interfaces_watcher = network_monitor.interface_state();
++        let local_interfaces_watcher = network_monitor
++            .as_ref()
++            .map(netmon::Monitor::interface_state);
+ 
+         #[cfg_attr(not(wasm_browser), allow(unused_mut))]
+         let mut actor = Actor {
+@@ -1084,6 +1106,7 @@
+             remote_map,
+             periodic_re_stun_timer: new_re_stun_timer(false),
+             network_monitor,
++            pending_monitor,
+             local_interfaces_watcher,
+             direct_addr_update_state,
+             transports_network_change,
+@@ -1438,6 +1461,22 @@
+     }
+ }
+ 
++type PendingMonitor = n0_future::boxed::BoxFuture<Result<netmon::Monitor, AnyError>>;
++
++/// Starts a monitor without holding up the caller, or the threads that serve connections.
++///
++/// Listing the interfaces blocks its thread.
++fn monitor_beside() -> PendingMonitor {
++    #[cfg(not(wasm_browser))]
++    {
++        let runtime = tokio::runtime::Handle::current();
++        let task = tokio::task::spawn_blocking(move || runtime.block_on(netmon::Monitor::new()));
++        Box::pin(async move { task.await.map_err(|err| anyerr!(err))?.map_err(|err| anyerr!(err)) })
++    }
++    #[cfg(wasm_browser)]
++    Box::pin(async { netmon::Monitor::new().await.map_err(|err| anyerr!(err)) })
++}
++
+ struct Actor {
+     /// A clone of the quinn Endpoint.
+     ///
+@@ -1464,9 +1503,13 @@
+     /// An actor watching the local network interfaces.
+     ///
+     /// The monitored changes are emitted via [`Self::local_interfaces_watcher`].
+-    network_monitor: netmon::Monitor,
++    ///
++    /// `None` until [`Self::pending_monitor`] is done.
++    network_monitor: Option<netmon::Monitor>,
++    /// The monitor of an endpoint that did not wait for it.
++    pending_monitor: MaybeFuture<PendingMonitor>,
+     /// Watcher for changes to the local network interfaces, IP addresses and routes.
+-    local_interfaces_watcher: n0_watcher::Direct<netmon::State>,
++    local_interfaces_watcher: Option<n0_watcher::Direct<netmon::State>>,
+     transports_network_change: transports::NetworkChangeSender,
+     /// Indicates the direct addr update state.
+     direct_addr_update_state: DirectAddrUpdateState,
+@@ -1488,7 +1531,7 @@
+         mut local_addrs_watcher: impl Watcher<Value = Vec<transports::Addr>> + Send + Sync,
+     ) {
+         // Setup network monitoring
+-        let mut current_netmon_state = self.local_interfaces_watcher.get();
++        let mut current_netmon_state = self.interfaces();
+ 
+         let mut portmap_watcher = self
+             .direct_addr_update_state
+@@ -1515,6 +1558,15 @@
+             };
+             n0_future::pin!(notify_quic_network_change);
+ 
++            let interfaces_watcher = &mut self.local_interfaces_watcher;
++            let has_interfaces_watcher = interfaces_watcher.is_some();
++            let interfaces_updated = async move {
++                match interfaces_watcher {
++                    Some(watcher) => watcher.updated().await,
++                    None => std::future::pending().await,
++                }
++            };
++
+             tokio::select! {
+                 _ = shutdown_token.cancelled() => {
+                     debug!("tick: shutting down");
+@@ -1568,8 +1620,9 @@
+                     match reason {
+                         Some(()) => {
+                             // check if a new run needs to be scheduled
+-                            let state = self.local_interfaces_watcher.get();
+-                            self.direct_addr_update_state.try_run(state.into());
++                            if let Some(state) = self.interfaces() {
++                                self.direct_addr_update_state.try_run(state.into());
++                            }
+                         }
+                         None => {
+                             warn!("direct addr watcher died");
+@@ -1594,20 +1647,37 @@
+                     debug!("external address updated: {new_external_address:?}");
+                     self.re_stun(UpdateReason::PortmapUpdated);
+                 },
+-                state = self.local_interfaces_watcher.updated() => {
++                monitor = &mut self.pending_monitor, if self.network_monitor.is_none() => {
++                    self.pending_monitor = MaybeFuture::None;
++                    match monitor {
++                        Ok(monitor) => {
++                            self.local_interfaces_watcher = Some(monitor.interface_state());
++                            self.network_monitor = Some(monitor);
++                            current_netmon_state = self.interfaces();
++                            // What `bind` and the first tick did not have the interfaces for.
++                            #[cfg(not(wasm_browser))]
++                            self.update_direct_addresses(None);
++                            self.re_stun(UpdateReason::Periodic);
++                        }
++                        Err(err) => warn!("network interfaces are not watched: {err:#}"),
++                    }
++                }
++                state = interfaces_updated, if has_interfaces_watcher => {
+                     let Ok(state) = state else {
+                         trace!("tick: link change receiver closed");
+                         self.sock.metrics.socket.actor_tick_other.inc();
+                         continue;
+                     };
+-                    let is_major = state.is_major_change(&current_netmon_state);
++                    let is_major = current_netmon_state
++                        .as_ref()
++                        .is_none_or(|current| state.is_major_change(current));
+                     event!(
+                         target: "iroh::_events::link_change",
+                         Level::DEBUG,
+                         ?state,
+                         is_major
+                     );
+-                    current_netmon_state = state;
++                    current_netmon_state = Some(state);
+                     self.sock.metrics.socket.actor_link_change.inc();
+                     self.handle_network_change(is_major);
+                 }
+@@ -1639,6 +1709,11 @@
+         }
+     }
+ 
++    /// The local network interfaces, once they are known.
++    fn interfaces(&mut self) -> Option<netmon::State> {
++        self.local_interfaces_watcher.as_mut().map(Watcher::get)
++    }
++
+     /// Whether the local network has a default route and at least one IP address.
+     fn has_usable_network(&mut self) -> bool {
+         #[cfg(target_family = "wasm")]
+@@ -1647,9 +1722,10 @@
+         }
+         #[cfg(not(target_family = "wasm"))]
+         {
+-            let interfaces = self.local_interfaces_watcher.get();
+-            interfaces.default_route_interface.is_some()
+-                && (interfaces.have_v4 || interfaces.have_v6)
++            self.interfaces().is_some_and(|interfaces| {
++                interfaces.default_route_interface.is_some()
++                    && (interfaces.have_v4 || interfaces.have_v6)
++            })
+         }
+     }
+ 
+@@ -1742,12 +1818,14 @@
+         let hint = Hint {
+             #[cfg(not(wasm_browser))]
+             local_addrs: {
+-                let interfaces = self.local_interfaces_watcher.get();
+-                interfaces
+-                    .local_addresses
++                let addresses = self
++                    .interfaces()
++                    .map(|interfaces| interfaces.local_addresses)
++                    .unwrap_or_default();
++                addresses
+                     .regular
+                     .iter()
+-                    .chain(interfaces.local_addresses.loopback.iter())
++                    .chain(addresses.loopback.iter())
+                     .copied()
+                     .collect()
+             },
+@@ -1764,7 +1842,10 @@
+     }
+ 
+     fn re_stun(&mut self, why: UpdateReason) {
+-        let state = self.local_interfaces_watcher.get();
++        // Once the interfaces are known, this runs again.
++        let Some(state) = self.interfaces() else {
++            return;
++        };
+ 
+         // This block is a band-aid for https://github.com/n0-computer/iroh/issues/4588
+         // See patchbay test `lan_switch_advertises_new_addr_without_relay`
+@@ -1789,7 +1870,10 @@
+     async fn handle_actor_message(&mut self, msg: ActorMessage) {
+         match msg {
+             ActorMessage::NetworkChange => {
+-                self.network_monitor.network_change().await.ok();
++                // Without a monitor, the interfaces are about to be read anyway.
++                if let Some(monitor) = &self.network_monitor {
++                    monitor.network_change().await.ok();
++                }
+             }
+             ActorMessage::RelayMapChange => {
+                 self.handle_relay_map_change();
+@@ -1908,7 +1992,7 @@
+         &mut self,
+         addrs: &mut BTreeMap<SocketAddr, (DirectAddrType, Option<Ipv6AddrFlags>)>,
+     ) {
+-        let netmon_state = self.local_interfaces_watcher.get();
++        let netmon_state = self.interfaces();
+ 
+         // Matches the addresses that have been bound vs the requested ones.
+         let local_addrs: Vec<(SocketAddr, SocketAddr)> = self
+@@ -1945,7 +2029,10 @@
+             let LocalAddresses {
+                 regular: mut ips,
+                 loopback,
+-            } = self.local_interfaces_watcher.get().local_addresses;
++            } = netmon_state
++                .as_ref()
++                .map(|state| state.local_addresses.clone())
++                .unwrap_or_default();
+             if ips.is_empty() && addrs.is_empty() {
+                 // Include loopback addresses only if there are no other interfaces
+                 // or public addresses, this allows testing offline.
+@@ -1959,7 +2046,7 @@
+                 };
+                 if let Some(port) = port_if_unspecified {
+                     let addr = SocketAddr::new(ip, port);
+-                    let flags = find_flags(&netmon_state, ip);
++                    let flags = find_flags(netmon_state.as_ref(), ip);
+                     addrs.entry(addr).or_insert((DirectAddrType::Local, flags));
+                 }
+             }
+@@ -1968,7 +2055,7 @@
+         // If a socket is bound to a specific address, add it.
+         for (bound, local) in local_addrs {
+             if !bound.ip().is_unspecified() {
+-                let flags = find_flags(&netmon_state, local.ip());
++                let flags = find_flags(netmon_state.as_ref(), local.ip());
+                 addrs.entry(local).or_insert((DirectAddrType::Local, flags));
+             }
+         }
+@@ -1993,9 +2080,9 @@
+ }
+ 
+ #[cfg(not(wasm_browser))]
+-fn find_flags(state: &netmon::State, ip: IpAddr) -> Option<Ipv6AddrFlags> {
++fn find_flags(state: Option<&netmon::State>, ip: IpAddr) -> Option<Ipv6AddrFlags> {
+     if ip.is_ipv6() {
+-        state
++        state?
+             .interfaces
+             .values()
+             .flat_map(|i| i.addrs())
+@@ -2196,6 +2283,8 @@
+             portmapper_config: Default::default(),
+             net_report_config: Default::default(),
+             static_config,
++            max_udp_payload_size: None,
++            discover_interfaces_later: false,
+             configured_addrs: Default::default(),
+         }
+     }
+@@ -2612,6 +2701,8 @@
+             portmapper_config: Default::default(),
+             net_report_config: Default::default(),
+             static_config,
++            max_udp_payload_size: None,
++            discover_interfaces_later: false,
+             configured_addrs: Default::default(),
+         };
+         let sock = EndpointInner::bind(opts).await?;
+diff -ru a/src/tls.rs b/src/tls.rs
+--- a/src/tls.rs
++++ b/src/tls.rs
+@@ -120,6 +120,14 @@
+             crypto.key_log = Arc::new(rustls::KeyLogFile::new());
+         }
+ 
++        // A provider that lists ChaCha20 first does so because its processor lacks AES. Its choice wins;
++        // otherwise the client's does, so that a client without AES gets ChaCha20 as well.
++        crypto.ignore_client_order = self
++            .crypto_provider
++            .cipher_suites
++            .first()
++            .is_some_and(|suite| suite.suite() == rustls::CipherSuite::TLS13_CHACHA20_POLY1305_SHA256);
++
+         // must be u32::MAX or 0 (the default). Any other value panics with QUIC
+         // This is specified in RFC 9001: https://www.rfc-editor.org/rfc/rfc9001#section-4.6.1
+         crypto.max_early_data_size = u32::MAX;

@@ -1,0 +1,24 @@
+[package]
+name = "xdis-pipeline"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "xdis2: probe, plan and the argv, checks and publishing of each video task"
+
+[dependencies]
+sha2.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+thiserror.workspace = true
+xdis-core = { path = "../xdis-core" }
+xxhash-rust = { workspace = true, features = ["xxh3"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"
+[lints.clippy]
+all = { level = "warn", priority = -1 }

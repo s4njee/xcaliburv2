@@ -6,6 +6,8 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
+use xs_wire::algorithms::{Checksum64, FileDigest};
+
 #[repr(C)]
 struct Timespec {
     tv_sec: i64,
@@ -117,9 +119,11 @@ extern "C" {
     fn getrlimit(resource: c_int, limit: *mut Rlimit) -> c_int;
     fn setrlimit(resource: c_int, limit: *const Rlimit) -> c_int;
     fn XXH3_64bits(input: *const c_void, length: usize) -> u64;
+    fn XXH3_64bits_withSeed(input: *const c_void, length: usize, seed: u64) -> u64;
     fn XXH3_createState() -> *mut c_void;
     fn XXH3_freeState(state: *mut c_void) -> c_int;
     fn XXH3_128bits_reset(state: *mut c_void) -> c_int;
+    fn XXH3_128bits_reset_withSeed(state: *mut c_void, seed: u64) -> c_int;
     fn XXH3_128bits_update(state: *mut c_void, input: *const c_void, length: usize) -> c_int;
     fn XXH3_128bits_digest(state: *const c_void) -> Xxh128;
     fn ZSTD_compressBound(src_size: usize) -> usize;
@@ -135,6 +139,8 @@ extern "C" {
     ) -> usize;
     fn ZSTD_createDCtx() -> *mut c_void;
     fn ZSTD_freeDCtx(dctx: *mut c_void) -> usize;
+    fn ZSTD_getFrameContentSize(src: *const c_void, src_size: usize) -> u64;
+    fn ZSTD_findFrameCompressedSize(src: *const c_void, src_size: usize) -> usize;
     fn ZSTD_decompressDCtx(
         dctx: *mut c_void,
         dst: *mut c_void,
@@ -268,6 +274,26 @@ pub fn xxh3_64(bytes: &[u8]) -> u64 {
     unsafe { XXH3_64bits(bytes.as_ptr().cast(), bytes.len()) }
 }
 
+pub fn checksum64(algorithm: Checksum64, bytes: &[u8], seed: u64) -> u64 {
+    match algorithm {
+        Checksum64::Xxh3 => xxh3_64_seeded(bytes, seed),
+    }
+}
+
+fn xxh3_64_seeded(bytes: &[u8], seed: u64) -> u64 {
+    if seed == 0 {
+        return xxh3_64(bytes);
+    }
+    // SAFETY: the pointer and length describe a live slice for the call.
+    unsafe { XXH3_64bits_withSeed(bytes.as_ptr().cast(), bytes.len(), seed) }
+}
+
+pub fn file_hasher(algorithm: FileDigest, seed: u64) -> io::Result<Xxh3_128> {
+    match algorithm {
+        FileDigest::Xxh3_128 => Xxh3_128::with_seed(seed),
+    }
+}
+
 /// Incremental XXH3-128, the hash `hash_prefix_fd` computes over a resume prefix.
 pub struct Xxh3_128 {
     state: *mut c_void,
@@ -275,6 +301,10 @@ pub struct Xxh3_128 {
 
 impl Xxh3_128 {
     pub fn new() -> io::Result<Self> {
+        Self::with_seed(0)
+    }
+
+    pub fn with_seed(seed: u64) -> io::Result<Self> {
         // SAFETY: createState allocates the opaque state; we free it on drop.
         let state = unsafe { XXH3_createState() };
         if state.is_null() {
@@ -282,7 +312,10 @@ impl Xxh3_128 {
         }
         let hash = Self { state };
         // SAFETY: the state came from createState and is live.
-        if unsafe { XXH3_128bits_reset(hash.state) } != 0 {
+        let status = unsafe {
+            if seed == 0 { XXH3_128bits_reset(hash.state) } else { XXH3_128bits_reset_withSeed(hash.state, seed) }
+        };
+        if status != 0 {
             return Err(io::Error::other("cannot reset an XXH3-128 state"));
         }
         Ok(hash)
@@ -397,7 +430,39 @@ pub fn zstd_compress_append(raw: &[u8], level: i32, out: &mut Vec<u8>) -> io::Re
 }
 
 pub fn zstd_decompress(src: &[u8], raw_len: usize) -> io::Result<Vec<u8>> {
-    let mut out = vec![0u8; raw_len];
+    zstd_decompress_bounded(src, raw_len, 1 << 30)
+}
+
+/// RFC 8878 section 3.1.1.4.1. Call after libzstd validates the frame header.
+fn zstd_window_size(src: &[u8], content_size: u64) -> io::Result<u64> {
+    let flags = src.get(4).ok_or_else(|| crate::protocol::io_err("zstd frame header"))?;
+    if flags & (1 << 5) != 0 {
+        return Ok(content_size);
+    }
+    let descriptor = src.get(5).ok_or_else(|| crate::protocol::io_err("zstd window descriptor"))?;
+    let base = 1u64 << (10 + (descriptor >> 3));
+    Ok(base + (base / 8) * u64::from(descriptor & 7))
+}
+
+pub fn zstd_decompress_bounded(src: &[u8], raw_len: usize, limit: usize) -> io::Result<Vec<u8>> {
+    // The one-shot decoder uses the output for history. Check the declared window too,
+    // since ZSTD_d_windowLogMax applies only to the streaming decoder.
+    const MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
+    // SAFETY: libzstd reads at most the supplied slice length.
+    let size = unsafe { ZSTD_getFrameContentSize(src.as_ptr().cast(), src.len()) };
+    if raw_len > limit || size == u64::MAX - 1 || (size != u64::MAX && size != raw_len as u64) || !src.starts_with(&MAGIC) {
+        return crate::protocol::bad("protocol error: invalid zstd frame size");
+    }
+    if zstd_window_size(src, size)? > limit as u64 {
+        return crate::protocol::bad("protocol error: oversized zstd window");
+    }
+    // SAFETY: the call reads the framing within the supplied slice.
+    if unsafe { ZSTD_findFrameCompressedSize(src.as_ptr().cast(), src.len()) } != src.len() {
+        return crate::protocol::bad("protocol error: expected one complete zstd frame");
+    }
+    let mut out = Vec::new();
+    out.try_reserve_exact(raw_len).map_err(|error| io::Error::new(io::ErrorKind::OutOfMemory, error))?;
+    out.resize(raw_len, 0);
     let n = CONTEXTS.with(|contexts| {
         let mut contexts = contexts.borrow_mut();
         if contexts.decompress.is_null() {
@@ -413,7 +478,7 @@ pub fn zstd_decompress(src: &[u8], raw_len: usize) -> io::Result<Vec<u8>> {
     if n == raw_len && unsafe { ZSTD_isError(n) } == 0 {
         Ok(out)
     } else {
-        Err(io::Error::new(io::ErrorKind::InvalidData, "zstd frame did not decompress to its advertised size"))
+        crate::protocol::bad("protocol error: zstd frame did not decompress to its advertised size")
     }
 }
 
@@ -713,6 +778,21 @@ pub fn create_at(dir: &std::fs::File, name: &[u8], mode: u32) -> io::Result<std:
     Ok(unsafe { std::fs::File::from_raw_fd(fd) })
 }
 
+/// Open an existing output relative to its directory without following a symlink.
+pub fn open_output_at(dir: &std::fs::File, name: &[u8], read: bool) -> io::Result<std::fs::File> {
+    use std::os::unix::io::{AsRawFd, FromRawFd};
+    let name = c_name(name)?;
+    let access = if read { libc::O_RDWR } else { libc::O_WRONLY };
+    let flags = access | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK;
+    // SAFETY: the NUL-terminated name and directory descriptor live through the call.
+    let fd = unsafe { openat(dir.as_raw_fd(), name.as_ptr(), flags) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: openat returned a new descriptor that nothing else owns.
+    Ok(unsafe { std::fs::File::from_raw_fd(fd) })
+}
+
 /// Rename within one directory.
 pub fn rename_at(dir: &std::fs::File, from: &[u8], to: &[u8]) -> io::Result<()> {
     use std::os::unix::io::AsRawFd;
@@ -794,6 +874,25 @@ mod tests {
         ];
         assert_eq!(zstd_compress_exact(&raw, 3).unwrap(), expected);
         assert_eq!(zstd_decompress(&expected, raw.len()).unwrap(), raw);
+    }
+
+    #[test]
+    fn zstd_window_uses_the_segment_size_or_the_window_descriptor() {
+        assert_eq!(zstd_window_size(&[0, 0, 0, 0, 1 << 5], 13).unwrap(), 13);
+        assert_eq!(zstd_window_size(&[0, 0, 0, 0, 0, 4], 13).unwrap(), 1536);
+        assert!(zstd_window_size(&[0, 0, 0, 0, 0], 13).is_err());
+    }
+
+    #[test]
+    fn a_small_frame_with_an_explicit_window_obeys_the_window_limit() {
+        let raw = b"test zstd window".repeat(4);
+        let mut encoded = zstd_compress_exact(&raw, 3).unwrap();
+        assert_eq!(encoded[4..6], [1 << 5, raw.len() as u8]);
+        // Use the smallest explicit window (1 KiB) and omit the optional content size.
+        encoded[4..6].copy_from_slice(&[0, 0]);
+        assert_eq!(zstd_decompress_bounded(&encoded, raw.len(), 1024).unwrap(), raw);
+        let error = zstd_decompress_bounded(&encoded, raw.len(), 1023).unwrap_err();
+        assert_eq!(error.to_string(), "protocol error: oversized zstd window");
     }
 
     #[test]

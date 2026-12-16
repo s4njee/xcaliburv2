@@ -1,8 +1,8 @@
 //! `xv server` (XV-202, XV-301..XV-303): share this desktop until Ctrl+C or `xv server stop`.
 //!
-//! The real capture backends come with E5–E7. Until then the server refuses to start without the
-//! hidden `--fake-capture` flag, which runs the full service (pairing, trust, sessions, input) with
-//! placeholder frames that no decoder can show. Tests and the lab use it.
+//! The server uses the selected build's desktop backend. The hidden
+//! `--fake-capture` flag runs pairing, trust, sessions and input with placeholder
+//! frames for automated tests.
 //!
 //! Pairing requests are answered from this terminal, from `xv server pair PIN` through the control
 //! channel, or, with `--print-pairing`, automatically for the one viewer `xv ssh` named.
@@ -13,9 +13,9 @@ use std::sync::mpsc::{self, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use xv_ctl::{Device, PendingPairing, Reply, Request, ServerStatus};
-use xv_server::core::control::PairPrompt;
+use xv_server::core::control::{PairPrompt, PairedClient};
 use xv_server::desktop::DesktopPlatform;
 use xv_server::desktop::{Service, StreamFormat};
 use xv_server::fake::FakePlatform;
@@ -49,7 +49,10 @@ enum Answer {
 struct Shared {
     service: Arc<Service>,
     guard: Arc<xv_server::guard::Guard>,
+    #[cfg(windows)]
+    windows: Option<Arc<xv_server::platform::Windows>>,
     name: String,
+    hardware_video: Vec<String>,
     /// Each prompt's owner → when it was first seen, and how it was answered.
     seen: Mutex<HashMap<u64, (Instant, Option<Answer>)>>,
 }
@@ -132,6 +135,49 @@ impl Shared {
                 },
                 Err(e) => error(e),
             },
+            Request::FilesStatus => self
+                .files(|room| {
+                    use streetlight_proto::transfer::Direction;
+                    let transfers: Vec<_> = [
+                        ("incoming", Direction::ToHost),
+                        ("outgoing", Direction::ToViewer),
+                    ]
+                    .into_iter()
+                    .filter_map(|(label, direction)| {
+                        let transfer = room.status(direction)?;
+                        Some(format!(
+                            "{label} {} {:?} ({:?}, {}/{} bytes)",
+                            transfer.id,
+                            transfer.manifest.name,
+                            transfer.phase,
+                            transfer.done,
+                            transfer.total,
+                        ))
+                    })
+                    .collect();
+                    Ok(if transfers.is_empty() {
+                        "No file offers.".into()
+                    } else {
+                        transfers.join("\n")
+                    })
+                })
+                .map_or_else(error, ok),
+            Request::FilesOffer { path } => self
+                .files(|room| {
+                    let id = room.offer_path(&path)?;
+                    Ok(format!("Offered file or folder {id}."))
+                })
+                .map_or_else(error, ok),
+            Request::FilesApprove {
+                id,
+                directory,
+                rename,
+            } => self
+                .files(|room| {
+                    room.approve_in_directory(id, &directory, rename.as_deref())?;
+                    Ok(format!("Approved file or folder {id}."))
+                })
+                .map_or_else(error, ok),
             Request::Kick => match self.service.status().client {
                 Some(name) => {
                     self.service.disconnect_viewer();
@@ -146,8 +192,24 @@ impl Shared {
         }
     }
 
+    fn files(
+        &self,
+        operation: impl FnOnce(
+            &xv_server::desktop::SessionFiles,
+        ) -> Result<String, streetlight_proto::transfer::Failure>,
+    ) -> Result<String, String> {
+        let room = self
+            .service
+            .status()
+            .files_room
+            .and_then(|id| self.service.session_files(&id))
+            .ok_or_else(|| "no active session with file permissions".to_owned())?;
+        operation(&room).map_err(|failure| format!("file transfer: {failure:?}"))
+    }
+
     fn status(&self) -> ServerStatus {
         let status = self.service.status();
+        let input_only = status.client.is_some() && status.format.is_none();
         let own_viewer = status.client.is_some() && self.guard.blocked();
         let pending = status.pending.map(|p| PendingPairing {
             waiting_secs: self
@@ -168,7 +230,35 @@ impl Shared {
             fingerprint: self.service.fingerprint(),
             pending,
             viewer: status.client,
-            stream: status.format.map(|f| describe(&f, status.access)),
+            stream: status
+                .format
+                .map(|f| {
+                    let description = describe(&f, status.access);
+                    match self.guard.capture_path() {
+                        Some(path) => format!("{description}, {path}"),
+                        None => description,
+                    }
+                })
+                .or_else(|| input_only.then(|| "input only".into())),
+            #[cfg(windows)]
+            encoder: self.windows.as_ref().map(|windows| windows.encoder_name()),
+            #[cfg(not(windows))]
+            encoder: None,
+            hardware_encode_profiles: self.hardware_video.clone(),
+            #[cfg(windows)]
+            input_integrity: self
+                .windows
+                .as_ref()
+                .and_then(|windows| windows.input_integrity),
+            #[cfg(not(windows))]
+            input_integrity: None,
+            #[cfg(windows)]
+            last_blocked_input_window: self
+                .windows
+                .as_ref()
+                .and_then(|windows| windows.last_blocked_window()),
+            #[cfg(not(windows))]
+            last_blocked_input_window: None,
             devices: status.devices.len(),
             input_ms_ago: self.guard.since_input().map(|d| d.as_millis() as u64),
             own_viewer,
@@ -182,15 +272,16 @@ impl Shared {
             .into_iter()
             .map(|d| Device {
                 id: d.fingerprint.chars().take(8).collect(),
-                permissions: crate::perms::names(d.permissions),
+                permissions: device_permissions(&d),
                 name: d.name,
+                key: crate::hosts::certificate_public_key(&d.certificate_der, &d.fingerprint),
                 fingerprint: d.fingerprint,
                 paired_at: d.paired_at,
             })
             .collect()
     }
 
-    /// A device by id or fingerprint prefix (4+ hex digits, spaces ignored) or by name.
+    /// A device by display fingerprint, hex prefix (4+ digits) or name.
     fn find_device(&self, query: &str) -> Result<Device, String> {
         let devices = self.devices();
         let hex: String = query
@@ -198,10 +289,12 @@ impl Shared {
             .filter(|c| !c.is_whitespace())
             .collect::<String>()
             .to_ascii_lowercase();
+        let short = hex.strip_prefix("xsh:").map(|value| value.replace('-', ""));
+        let hex = short.as_deref().unwrap_or(&hex);
         let by_id: Vec<&Device> = if hex.len() >= 4 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
             devices
                 .iter()
-                .filter(|d| d.fingerprint.starts_with(&hex))
+                .filter(|d| d.fingerprint.starts_with(hex))
                 .collect()
         } else {
             Vec::new()
@@ -238,14 +331,58 @@ impl Shared {
             .devices
             .into_iter()
             .find(|p| p.fingerprint == d.fingerprint)
-            .map(|p| p.permissions)
-            .unwrap_or_default();
-        let mut next = current;
+            .ok_or_else(|| "paired device disappeared".to_string())?;
+        let mut next = current.permissions;
+        let mut gamepad = current.gamepad;
+        let mut apps = current.apps;
+        let mut wake = current.wake;
+        let mut curtain = current.curtain;
+        let mut asks_for_gamepad = false;
         for name in names {
-            next = crate::perms::apply(next, name, allow).map_err(|e| e.to_string())?;
+            if name.eq_ignore_ascii_case("curtain") {
+                if allow && !self.guard.supports_curtain() {
+                    return Err("this server backend does not support curtain mode".into());
+                }
+                curtain = allow;
+                next.view |= curtain;
+                continue;
+            }
+            if name.eq_ignore_ascii_case("wake") {
+                wake = allow && self.guard.supports_wake_relay();
+                curtain = allow && self.guard.supports_curtain();
+                next.view |= wake;
+                continue;
+            }
+            if name.eq_ignore_ascii_case("apps") {
+                apps = allow && self.guard.supports_apps();
+                next.view |= apps;
+                continue;
+            }
+            let explicit = name.eq_ignore_ascii_case("gamepad");
+            if explicit && allow && !self.guard.accepts_gamepads() {
+                #[cfg(windows)]
+                if self.windows.is_some() {
+                    return Err("ViGEmBus is unavailable. Run xv doctor or xv server --install-gamepad-driver, then restart xv server".into());
+                }
+                return Err("the server backend does not support gamepads".into());
+            }
+            if explicit || name.eq_ignore_ascii_case("all") {
+                asks_for_gamepad = true;
+                gamepad = allow && self.guard.accepts_gamepads();
+            }
+            if name.eq_ignore_ascii_case("all") {
+                apps = allow && self.guard.supports_apps();
+                wake = allow && self.guard.supports_wake_relay();
+            }
+            if !explicit {
+                next = crate::perms::apply(next, name, allow).map_err(|e| e.to_string())?;
+            }
+        }
+        if allow && asks_for_gamepad && !next.control {
+            return Err("grant control before gamepad".into());
         }
         self.service
-            .set_device_policy(&d.fingerprint, Some(next))
+            .set_device_extended_grants(&d.fingerprint, next, gamepad, apps, wake, curtain)
             .map_err(|e| format!("{e:#}"))?;
         let now = self
             .service
@@ -253,9 +390,8 @@ impl Shared {
             .devices
             .into_iter()
             .find(|p| p.fingerprint == d.fingerprint)
-            .map(|p| p.permissions)
-            .unwrap_or(next);
-        let granted = crate::perms::names(now);
+            .ok_or_else(|| "paired device disappeared".to_string())?;
+        let granted = device_permissions(&now);
         let mut message = format!(
             "\"{}\" ({}) may now: {}",
             d.name,
@@ -267,38 +403,79 @@ impl Shared {
             }
         );
         if allow
-            && let Some(missing) = names
-                .iter()
-                .find(|n| !crate::perms::apply(now, n, true).is_ok_and(|p| p == now))
+            && let Some(missing) = names.iter().find(|n| {
+                if n.eq_ignore_ascii_case("apps") {
+                    return !now.apps;
+                }
+                !n.eq_ignore_ascii_case("gamepad")
+                    && !crate::perms::apply(now.permissions, n, true)
+                        .is_ok_and(|p| p == now.permissions)
+            })
         {
             message.push_str(&format!(
                 ". This server does not offer {missing}, so it stays off"
             ));
         }
-        if now != current {
+        if (now.permissions, now.gamepad) != (current.permissions, current.gamepad) {
             message.push_str(". Its current session, if any, was ended so the change applies");
         }
         Ok(Reply::Ok { message })
     }
 }
 
+fn device_permissions(client: &PairedClient) -> Vec<String> {
+    let mut permissions = crate::perms::names(client.permissions);
+    if client.gamepad {
+        permissions.push("gamepad".into());
+    }
+    if client.apps {
+        permissions.push("apps".into());
+    }
+    if client.wake {
+        permissions.push("wake".into());
+    }
+    if client.curtain {
+        permissions.push("curtain".into());
+    }
+    permissions
+}
+
 fn describe(f: &StreamFormat, access: Option<Permissions>) -> String {
     format!(
-        "{}×{}@{} {}{}",
+        "{}×{}@{} {}{}{}",
         f.width,
         f.height,
         f.fps,
         match f.codec {
             Codec::H264 => "H.264",
+            Codec::H264444 => "H.264 4:4:4",
             Codec::Hevc => "HEVC",
             Codec::Av1 => "AV1",
             Codec::Auto => "auto",
+        },
+        if f.color == streetlight_proto::control::ColorSpace::Hdr10 {
+            " HDR10"
+        } else if f.color.bit_depth() == 10 {
+            " 10-bit"
+        } else {
+            ""
         },
         match access {
             Some(p) if p.control => ", with control",
             _ => ", view only",
         }
     )
+}
+
+pub fn server_ports(requested: Option<u16>, configured: Option<u16>) -> Result<(u16, u16)> {
+    let port = requested.or(configured).unwrap_or(crate::cli::CONTROL_PORT);
+    let media_port = port.checked_add(1).filter(|_| port != 0).ok_or_else(|| {
+        fail(
+            Code::Usage,
+            format!("port {port} leaves no room for the media port after it"),
+        )
+    })?;
+    Ok((port, media_port))
 }
 
 pub fn run(paths: &Paths, config: &Config, args: &ServerArgs, quiet: bool) -> Result<()> {
@@ -308,17 +485,8 @@ pub fn run(paths: &Paths, config: &Config, args: &ServerArgs, quiet: bool) -> Re
         .clone()
         .or_else(|| defaults.name.clone())
         .unwrap_or_else(crate::this_computer);
-    let port = args
-        .port
-        .or(defaults.port)
-        .unwrap_or(crate::cli::CONTROL_PORT);
-    let media_port = port.checked_add(1).filter(|_| port != 0).ok_or_else(|| {
-        fail(
-            Code::Usage,
-            format!("port {port} leaves no room for the media port after it"),
-        )
-    })?;
-    let view_only = args.view_only || defaults.view_only.unwrap_or(false);
+    let (port, media_port) = server_ports(args.port, defaults.port)?;
+    let view_only = args.view_only || args.window.is_some() || defaults.view_only.unwrap_or(false);
     let audio = !args.no_audio && defaults.audio.unwrap_or(true);
     let clipboard = !args.no_clipboard && defaults.clipboard.unwrap_or(true);
     let ticket_viewer = match (&args.viewer, args.print_pairing) {
@@ -365,7 +533,24 @@ pub fn run(paths: &Paths, config: &Config, args: &ServerArgs, quiet: bool) -> Re
 
     let mut service_config =
         xv_server::service_config(&name, &data_dir, backend.size.0, backend.size.1);
+    service_config.wake_targets = crate::wake::local_targets();
+    #[cfg(windows)]
+    if let Some(windows) = &backend.windows {
+        if args.window.is_none() {
+            service_config.displays = windows.displays.clone();
+        }
+        service_config.max_width = 3840;
+        service_config.max_height = 2160;
+        service_config.hdr_metadata = defaults.hdr_metadata.clone();
+    }
     service_config.control_port = port;
+    #[cfg(all(target_os = "linux", feature = "linux-server"))]
+    if backend.kde.is_some() {
+        service_config.max_fps = 240;
+        service_config.max_width = backend.size.0.min(3840);
+        service_config.max_height = backend.size.1.min(2160);
+        service_config.hdr_metadata = defaults.hdr_metadata.clone();
+    }
     // Viewers find this server by identity when its address changes (BL-102). Service::open loads
     // the same identity file.
     if let Ok(identity) = streetlight_proto::net::Identity::load_or_create(&data_dir, "host") {
@@ -391,14 +576,27 @@ pub fn run(paths: &Paths, config: &Config, args: &ServerArgs, quiet: bool) -> Re
         service_config.mdns_txt.insert("addrs".into(), addrs);
     }
     service_config.media_port = media_port;
-    service_config.codecs = vec![Codec::H264];
+    service_config.hardware_video = backend.hardware_video.clone();
+    service_config.codecs = backend.codecs.clone();
     service_config.control = !view_only && backend.input.is_ok();
     service_config.audio = audio && backend.audio;
-    // Clipboard and file transfer come with E10.
-    service_config.files = false;
+    let file_drag = service_config.control && backend.platform.supports_dragged_file();
+    service_config.files = true;
     service_config.advertise = !args.no_advertise && !args.print_pairing;
     service_config.new_device_permissions = Permissions::basic(true, !view_only, audio);
-    let guard = Arc::new(xv_server::guard::Guard::new(backend.platform.clone()));
+    let forwarded = Arc::new(crate::remote::ForwardedPeers::default());
+    let viewer_paths = paths.clone();
+    let mut guard = xv_server::guard::Guard::new(backend.platform.clone())
+        .with_own_viewer(move |peer| own_viewer_fingerprint(&viewer_paths).as_deref() == Some(peer))
+        .with_clipboard(clipboard && backend.fake.is_none())
+        .with_wake_sender(crate::wake::send_relay);
+    if backend.fake.is_none() && defaults.lock_on_leave != Some(false) {
+        let forwarded = forwarded.clone();
+        let setting = defaults.lock_on_leave;
+        guard = guard
+            .with_lock_on_leave(move |peer| setting.unwrap_or_else(|| forwarded.off_lan(peer)));
+    }
+    let guard = Arc::new(guard);
     let service = Arc::new(Service::open(service_config, guard.clone()).map_err(|e| {
         let text = format!("{e:#}");
         if text.to_ascii_lowercase().contains("in use") {
@@ -410,10 +608,34 @@ pub fn run(paths: &Paths, config: &Config, args: &ServerArgs, quiet: bool) -> Re
             fail(Code::Usage, format!("cannot start the server: {text}"))
         }
     })?);
+    guard.bind_service(&service);
+    let remote = defaults
+        .remote
+        .as_ref()
+        .filter(|_| !args.print_pairing)
+        .map(|config| {
+            crate::remote::Server::start(
+                config,
+                &data_dir,
+                [service.port(), service.media_port()],
+                forwarded,
+            )
+        })
+        .transpose()
+        .context("cannot start remote access")?;
     let shared = Arc::new(Shared {
         service: service.clone(),
         guard: guard.clone(),
+        #[cfg(windows)]
+        windows: backend.windows.clone(),
         name: name.clone(),
+        hardware_video: backend
+            .hardware_video
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(|profile| format!("{} {}-bit", profile.name(), profile.bit_depth()))
+            .collect(),
         seen: Mutex::new(HashMap::new()),
     });
     let control_path = listener.path().to_path_buf();
@@ -439,6 +661,9 @@ pub fn run(paths: &Paths, config: &Config, args: &ServerArgs, quiet: bool) -> Re
         service.port(),
         service.media_port()
     ));
+    if let Some(remote) = &remote {
+        out(format!("  remote       iroh endpoint {}", remote.id()));
+    }
     out(format!(
         "  mDNS         {}",
         if service_config_advertised(args) {
@@ -461,9 +686,18 @@ pub fn run(paths: &Paths, config: &Config, args: &ServerArgs, quiet: bool) -> Re
         offered.push("audio");
     }
     out(format!(
-        "  new viewers  {}; no clipboard or files yet (E10){}",
+        "  new viewers  {}{}{}",
         offered.join(", "),
-        if clipboard { "" } else { " (clipboard off)" }
+        if file_drag {
+            " (file-send grant enables drag out)"
+        } else {
+            ""
+        },
+        if service.status().clipboard_available {
+            " (clipboard grant enables sync)"
+        } else {
+            " (clipboard off)"
+        }
     ));
     out(format!(
         "  fingerprint  {}",
@@ -473,6 +707,13 @@ pub fn run(paths: &Paths, config: &Config, args: &ServerArgs, quiet: bool) -> Re
         "  control      {} (`xv server status`, `pair`, `devices`, `stop`)",
         control_path.display()
     ));
+    #[cfg(windows)]
+    if backend.windows.is_some() {
+        out(
+            "  firewall     If Windows asks, allow xv on private networks to accept viewers."
+                .into(),
+        );
+    }
 
     let ticket_pin = ticket_viewer
         .as_ref()
@@ -508,6 +749,7 @@ pub fn run(paths: &Paths, config: &Config, args: &ServerArgs, quiet: bool) -> Re
     let mut last_check = Instant::now();
     while !crate::signal::stopping() {
         std::thread::sleep(Duration::from_millis(50));
+        guard.lock_when_due(&service);
         #[cfg(target_os = "macos")]
         if awaiting_control && last_check.elapsed() >= Duration::from_secs(2) {
             last_check = Instant::now();
@@ -565,7 +807,7 @@ pub fn run(paths: &Paths, config: &Config, args: &ServerArgs, quiet: bool) -> Re
         }
         watch.update(&shared, &out);
         had_session |= watch.client.is_some();
-        if args.once && had_session && watch.client.is_none() {
+        if args.once && had_session && watch.client.is_none() && !guard.lock_pending() {
             out("the viewer left; stopping (--once)".into());
             break;
         }
@@ -602,6 +844,7 @@ pub fn run(paths: &Paths, config: &Config, args: &ServerArgs, quiet: bool) -> Re
     }
     let stopping = Instant::now();
     service.halt();
+    guard.lock_due();
     drop(frames);
     drop(shared);
     drop(service);
@@ -704,8 +947,14 @@ impl Watch {
             match (&self.client, &status.client, &status.format) {
                 (_, Some(client), Some(f)) => out(format!(
                     "streaming {} to \"{client}\"",
-                    describe(f, status.access)
+                    match shared.guard.capture_path() {
+                        Some(path) => format!("{}, {path}", describe(f, status.access)),
+                        None => describe(f, status.access),
+                    }
                 )),
+                (_, Some(client), None) => {
+                    out(format!("sharing keyboard and mouse with \"{client}\""))
+                }
                 (Some(old), None, _) => out(format!("\"{old}\" disconnected")),
                 _ => {}
             }
@@ -725,13 +974,16 @@ fn spawn_fake_frames(
         .spawn(move || {
             let mut n = 0u64;
             while !crate::signal::stopping() {
-                let Some((epoch, format)) = platform.active() else {
+                let Some((epoch, _)) = platform.active() else {
                     std::thread::sleep(Duration::from_millis(20));
                     continue;
                 };
-                let fps = u64::from(format.fps.max(1));
-                let keyframe = service.video_controls(epoch).is_some_and(|c| c.keyframe)
-                    || n.is_multiple_of(fps);
+                let Some(controls) = service.video_controls(epoch) else {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                };
+                let fps = u64::from(controls.fps.max(1));
+                let keyframe = controls.keyframe || n.is_multiple_of(fps);
                 service.video(
                     epoch,
                     FakePlatform::frame(n),
@@ -771,6 +1023,12 @@ pub fn own_viewer_fingerprint(paths: &Paths) -> Option<String> {
 /// The fingerprint of this machine's own xv server identity, if it has one.
 pub fn own_server_fingerprint(paths: &Paths) -> Option<String> {
     identity_fingerprint(&paths.server_dir(), "host")
+}
+
+/// Return the server's complete DER SubjectPublicKeyInfo in hex for local status JSON.
+pub fn server_public_key(paths: &Paths, pin: &str) -> Option<String> {
+    let cert = std::fs::read(paths.server_dir().join("host.crt.der")).ok()?;
+    crate::hosts::certificate_public_key(&cert, pin)
 }
 
 /// The fingerprint of the Streetlight identity `name` in `dir`, without creating one.
@@ -856,12 +1114,16 @@ struct Backend {
     kde: Option<Arc<xv_server::platform::Kde>>,
     #[cfg(target_os = "macos")]
     mac: Option<Arc<xv_server::platform::Mac>>,
+    #[cfg(windows)]
+    windows: Option<Arc<xv_server::platform::Windows>>,
     /// The captured display's size in pixels.
     size: (u32, u32),
     audio: bool,
     input: Result<(), String>,
     capture: String,
     encoder: String,
+    codecs: Vec<Codec>,
+    hardware_video: Option<Vec<streetlight_proto::video_caps::VideoProfile>>,
 }
 
 impl Backend {
@@ -875,61 +1137,167 @@ impl Backend {
                 kde: None,
                 #[cfg(target_os = "macos")]
                 mac: None,
+                #[cfg(windows)]
+                windows: None,
                 size: (1920, 1080),
                 audio: false,
                 input: Ok(()),
                 capture: "fake: placeholder frames, nothing a viewer can show".into(),
                 encoder: "none".into(),
+                codecs: vec![Codec::H264],
+                hardware_video: None,
             });
         }
         #[cfg(all(target_os = "linux", feature = "linux-server"))]
         {
             let node = render_node.unwrap_or("/dev/dri/renderD128");
-            let kde = Arc::new(xv_server::platform::Kde::probe(node).map_err(|e| {
-                fail(
+            let kde = xv_server::platform::Kde::probe(node)
+                .and_then(|kde| match &args.window {
+                    Some(query) => kde.with_window(query),
+                    None => Ok(kde),
+                })
+                .map_err(|e| {
+                    fail(
+                        Code::ServerCapture,
+                        format!("cannot capture this desktop: {e:#}"),
+                    )
+                })?;
+            let kde = Arc::new(kde);
+            let profiles =
+                xv_server::platform::hardware_encode_profiles(node).map_err(|error| {
+                    fail(
+                        Code::ServerCapture,
+                        format!("cannot probe encoders on {node}: {error:#}"),
+                    )
+                })?;
+            if profiles.is_empty() {
+                return Err(fail(
                     Code::ServerCapture,
-                    format!("cannot capture this desktop: {e:#}"),
-                )
-            })?);
+                    format!("no hardware H.264, HEVC, or AV1 encoder on {node}"),
+                ));
+            }
             return Ok(Self {
                 platform: kde.clone(),
                 fake: None,
                 size: kde.size,
-                audio: true,
+                audio: args.window.is_none(),
                 input: kde.input_check(),
-                capture: format!(
-                    "KWin, mirroring {} ({}×{}), cursor drawn in",
-                    kde.output(),
-                    kde.size.0,
-                    kde.size.1
-                ),
-                encoder: format!("VA-API H.264 on {node}"),
+                capture: if args.window.is_some() {
+                    format!(
+                        "KWin window {:?} ({}×{})",
+                        kde.output(),
+                        kde.size.0,
+                        kde.size.1
+                    )
+                } else {
+                    format!(
+                        "KWin, mirroring {} ({}×{}), cursor drawn in",
+                        kde.output(),
+                        kde.size.0,
+                        kde.size.1
+                    )
+                },
+                encoder: format!("VA-API on {node}"),
+                codecs: [Codec::Av1, Codec::Hevc, Codec::H264]
+                    .into_iter()
+                    .filter(|codec| profiles.iter().any(|profile| profile.codec() == *codec))
+                    .collect(),
+                hardware_video: Some(profiles),
                 kde: Some(kde),
             });
         }
         #[cfg(target_os = "macos")]
         {
             let _ = render_node;
-            let mac = Arc::new(xv_server::platform::Mac::probe().map_err(|e| {
-                fail(
-                    Code::ServerCapture,
-                    format!("cannot capture this desktop: {e:#}"),
-                )
-            })?);
+            let mac = xv_server::platform::Mac::probe()
+                .and_then(|mac| match &args.window {
+                    Some(query) => mac.with_window(query),
+                    None => Ok(mac),
+                })
+                .map_err(|e| {
+                    fail(
+                        Code::ServerCapture,
+                        format!("cannot capture this desktop: {e:#}"),
+                    )
+                })?;
+            let mac = Arc::new(mac);
+            let profiles = xv_server::platform::hardware_encode_profiles();
             return Ok(Self {
                 platform: mac.clone(),
                 fake: None,
                 size: mac.size,
-                audio: true,
-                input: mac.input_check(),
-                capture: format!(
-                    "ScreenCaptureKit, main display {} ({}×{}), cursor drawn in",
-                    mac.display_id(),
-                    mac.size.0,
-                    mac.size.1
-                ),
-                encoder: "VideoToolbox H.264".into(),
+                audio: args.window.is_none(),
+                input: if args.window.is_some() {
+                    Ok(())
+                } else {
+                    mac.input_check()
+                },
+                capture: if let Some(title) = mac.window_title() {
+                    format!(
+                        "ScreenCaptureKit window {title:?} ({}×{})",
+                        mac.size.0, mac.size.1
+                    )
+                } else {
+                    format!(
+                        "ScreenCaptureKit, main display {} ({}×{}), cursor drawn in",
+                        mac.display_id(),
+                        mac.size.0,
+                        mac.size.1
+                    )
+                },
+                encoder: "VideoToolbox".into(),
+                codecs: std::iter::once(Codec::H264)
+                    .chain(
+                        profiles
+                            .iter()
+                            .map(|profile| profile.codec())
+                            .filter(|codec| *codec != Codec::H264),
+                    )
+                    .collect(),
+                hardware_video: Some(profiles),
                 mac: Some(mac),
+            });
+        }
+        #[cfg(windows)]
+        {
+            let _ = render_node;
+            let windows = Arc::new(
+                xv_server::platform::Windows::probe(args.encoder.unwrap_or_default())
+                    .and_then(|windows| match &args.window {
+                        Some(query) => windows.with_window(query),
+                        None => Ok(windows),
+                    })
+                    .map_err(|error| {
+                        fail(
+                            Code::ServerCapture,
+                            format!("cannot capture this desktop: {error:#}"),
+                        )
+                    })?,
+            );
+            let first = &windows.displays[0];
+            let window = windows
+                .window_info()
+                .map_err(|error| fail(Code::ServerCapture, format!("{error:#}")))?;
+            return Ok(Self {
+                platform: windows.clone(),
+                fake: None,
+                size: window.map_or((first.width, first.height), |(_, width, height)| {
+                    (width, height)
+                }),
+                audio: window.is_none(),
+                input: Ok(()),
+                capture: if let Some((title, width, height)) = window {
+                    format!("Windows Graphics Capture window {title:?} ({width}×{height})")
+                } else {
+                    format!(
+                        "DXGI Desktop Duplication, {} connected display(s)",
+                        windows.displays.len(),
+                    )
+                },
+                encoder: windows.encoder_name(),
+                codecs: windows.codecs(),
+                hardware_video: Some(windows.hardware_encode_profiles()),
+                windows: Some(windows),
             });
         }
         #[allow(unreachable_code)]
@@ -953,6 +1321,10 @@ impl Backend {
         #[cfg(target_os = "macos")]
         if let Some(mac) = &self.mac {
             mac.attach(service);
+        }
+        #[cfg(windows)]
+        if let Some(windows) = &self.windows {
+            windows.attach(service);
         }
         let _ = service;
     }

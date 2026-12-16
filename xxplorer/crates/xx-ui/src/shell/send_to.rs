@@ -186,6 +186,10 @@ mod tests {
             can_unmount: true,
             can_eject: true,
             locked: false,
+            drive: None,
+            image: false,
+            media: xx_sys::mounts::Media::Disk,
+            read_only: false,
             pool: None,
         };
         let desktop = home.join("Desktop");

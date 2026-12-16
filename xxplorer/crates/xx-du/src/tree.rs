@@ -66,9 +66,17 @@ pub mod flags {
     pub const INCOMPLETE: u16 = 1 << 10;
     /// A folder replaced by another between being listed and being opened.
     pub const CHANGED: u16 = 1 << 11;
+    /// Skipped: the same folder is counted where macOS firmlinks it (`/Users` for
+    /// `/System/Volumes/Data/Users`; MAC-D8).
+    pub const FIRMLINKED: u16 = 1 << 2;
+    /// An APFS clone: only the blocks it doesn't share are counted (or, for whole copies, the
+    /// first one found counts them all; MAC-D8).
+    pub const CLONE: u16 = 1 << 12;
+    /// An iCloud Drive file whose data is only in the cloud.
+    pub const DATALESS: u16 = 1 << 13;
 
     /// Not entered on purpose (the UI shows these as boxes that can be scanned on request).
-    pub const SKIPPED: u16 = EXCLUDED | OTHER_FS | KERNEL_FS | STALLED;
+    pub const SKIPPED: u16 = EXCLUDED | OTHER_FS | KERNEL_FS | STALLED | FIRMLINKED;
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -602,13 +610,31 @@ impl Tree {
         true
     }
 
+    /// Set a node's own modified time (seconds since the Unix epoch), after changing a folder
+    /// ourselves: [`crate::verify`] would otherwise take that for someone else's change.
+    pub fn set_mtime(&mut self, id: NodeId, mtime: i64) {
+        self.nodes.get_mut(id).mtime = mtime_u32(mtime);
+    }
+
     /// Replace folder `id`'s contents with a fresh scan of it (`sub`, whose root is the same
     /// folder). The old nodes stay in the arena, unreachable. Totals are recomputed for the
-    /// whole tree (O(nodes)), so hard links across the boundary come out right.
+    /// whole tree (O(nodes)), so hard links across the boundary come out right. The folder's
+    /// own size and modified time, whether it was read, and the errors below it are the new scan's.
     pub fn graft(&mut self, id: NodeId, sub: &Tree) {
         if !self.is_dir(id) || sub.is_empty() || !sub.is_dir(ROOT) {
             return;
         }
+        let read = flags::SKIPPED | flags::READ_ERROR | flags::INCOMPLETE | flags::CHANGED;
+        let new = sub.nodes.get(ROOT);
+        let node = self.nodes.get_mut(id);
+        node.flags = (node.flags & !read) | (new.flags & read);
+        node.apparent = new.apparent;
+        node.allocated = new.allocated;
+        node.mtime = new.mtime;
+        let path = self.path(id);
+        let before = self.errors.len();
+        self.errors.retain(|e| !e.path.starts_with(&path));
+        self.info.errors -= (before - self.errors.len()) as u64;
         for c in self.children(id).collect::<Vec<_>>() {
             self.set_flags(c, flags::REMOVED);
         }
@@ -894,5 +920,31 @@ pub(crate) mod tests {
         assert_eq!(t.items(ROOT), 5);
         assert!(t.find(Path::new("/r/sub/inner/leaf")).is_some());
         assert!(t.find(Path::new("/r/sub/old")).is_none());
+    }
+
+    #[test]
+    fn graft_takes_the_folders_new_state() {
+        let mut t = build(&[(0, "sub", dir()), (0, "other", dir())]);
+        t.set_flags(1, flags::OTHER_FS | flags::HIDDEN);
+        t.push_error("/r/sub/x".into(), "denied".into());
+        t.push_error("/r/subway".into(), "denied".into());
+        let mut sub = Tree::new(
+            b"/r/sub",
+            NodeData {
+                mtime: 1_700_000_000,
+                ..dir()
+            },
+            1,
+        );
+        sub.push_error("/r/sub/y".into(), "denied".into());
+        t.graft(1, &sub);
+        assert_eq!(t.flags(1), flags::HIDDEN, "read now, and still hidden");
+        assert_eq!(
+            t.mtime(1),
+            Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))
+        );
+        let paths: Vec<_> = t.errors.iter().map(|e| e.path.to_str().unwrap()).collect();
+        assert_eq!(paths, ["/r/subway", "/r/sub/y"]);
+        assert_eq!(t.info.errors, 2);
     }
 }

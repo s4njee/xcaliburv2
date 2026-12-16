@@ -15,7 +15,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::exit::{Code, fail};
 
@@ -112,14 +112,92 @@ pub struct Config {
     pub server: ServerDefaults,
     /// Per saved host, by name: overrides `[viewer]` for that host (XV-204).
     pub hosts: BTreeMap<String, ViewerDefaults>,
+    pub modes: ModeProfiles,
 }
 
-#[derive(Debug, Default, Clone, Deserialize, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    #[default]
+    Work,
+    Play,
+}
+
+impl Mode {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Work => "work",
+            Self::Play => "play",
+        }
+    }
+
+    pub fn other(self) -> Self {
+        match self {
+            Self::Work => Self::Play,
+            Self::Play => Self::Work,
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ModeProfiles {
+    pub work: ViewerDefaults,
+    pub play: ViewerDefaults,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(untagged)]
+pub enum KeyMap {
+    Preset(KeyMapPreset),
+    Keys(BTreeMap<String, String>),
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum KeyMapPreset {
+    MacToLinux,
+}
+
+impl KeyMap {
+    pub(crate) fn compile(&self) -> Result<BTreeMap<u16, u16>> {
+        use xv_keymap::evdev;
+        match self {
+            Self::Preset(KeyMapPreset::MacToLinux) => Ok(BTreeMap::from([
+                (evdev::KEY_LEFTMETA, evdev::KEY_LEFTCTRL),
+                (evdev::KEY_LEFTCTRL, evdev::KEY_LEFTMETA),
+                (evdev::KEY_RIGHTMETA, evdev::KEY_RIGHTCTRL),
+                (evdev::KEY_RIGHTCTRL, evdev::KEY_RIGHTMETA),
+            ])),
+            Self::Keys(keys) => {
+                let code = |name: &str| {
+                    xv_keymap::winit_table()
+                        .iter()
+                        .find_map(|(key, code)| (format!("{key:?}") == name).then_some(*code))
+                        .ok_or_else(|| {
+                            fail(
+                                Code::Usage,
+                                format!("unknown physical key {name:?} in the viewer keymap"),
+                            )
+                        })
+                };
+                keys.iter()
+                    .map(|(from, to)| Ok((code(from)?, code(to)?)))
+                    .collect()
+            }
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct ViewerDefaults {
+    /// App to start when selecting the host itself in the launcher.
+    pub launch_app: Option<String>,
     /// A display number, or "all".
     pub display: Option<String>,
     pub codec: Option<String>,
+    pub bit_depth: Option<u8>,
     /// For example "20M".
     pub bitrate: Option<String>,
     pub fps: Option<u32>,
@@ -128,6 +206,24 @@ pub struct ViewerDefaults {
     /// Part of an output device's name; `--audio-device list` shows them.
     pub audio_device: Option<String>,
     pub fullscreen: Option<bool>,
+    /// Prefer immediate presentation when supported by the GPU and display.
+    pub immediate: Option<bool>,
+    /// Minimum adaptive audio buffer, in milliseconds.
+    pub audio_buffer_ms: Option<u16>,
+    pub gamepads: Option<bool>,
+    pub menu_buttons: Option<[String; 2]>,
+    pub menu_hold_ms: Option<u16>,
+    pub remote: Option<crate::remote::PeerConfig>,
+    /// A preset name or an inline table of physical key names.
+    pub keymap: Option<KeyMap>,
+    pub clipboard: Option<bool>,
+    pub clipboard_background: Option<bool>,
+}
+
+pub struct ViewerProfile {
+    pub mode: Mode,
+    pub settings: ViewerDefaults,
+    pub sources: BTreeMap<&'static str, String>,
 }
 
 #[derive(Debug, Default, Clone, Deserialize, PartialEq)]
@@ -139,8 +235,13 @@ pub struct ServerDefaults {
     pub view_only: Option<bool>,
     pub audio: Option<bool>,
     pub clipboard: Option<bool>,
+    /// Omit to lock only after viewing from outside the host's LAN.
+    pub lock_on_leave: Option<bool>,
+    pub remote: Option<crate::remote::ServerConfig>,
     /// The VA-API device to encode on, default /dev/dri/renderD128.
     pub render_node: Option<String>,
+    /// HDR10 mastering and content-light metadata for the captured content.
+    pub hdr_metadata: Option<streetlight_proto::hdr::Metadata>,
 }
 
 impl Config {
@@ -158,21 +259,69 @@ impl Config {
         toml::from_str(text)
     }
 
-    /// The viewer defaults for one host: its own section over `[viewer]`.
-    pub fn viewer_for(&self, host: &str) -> ViewerDefaults {
-        let base = self.viewer.clone();
-        let Some(h) = self.hosts.get(host) else {
-            return base;
+    /// A host can override its chosen mode, which in turn overrides general viewer settings.
+    pub fn viewer_profile(&self, host: &str, mode: Option<Mode>) -> ViewerProfile {
+        let mut sources = BTreeMap::from([(
+            "mode",
+            if mode.is_some() {
+                "command line".into()
+            } else {
+                "built-in default".into()
+            },
+        )]);
+        let mode = mode.unwrap_or_default();
+        let play = mode == Mode::Play;
+        let named = match mode {
+            Mode::Work => &self.modes.work,
+            Mode::Play => &self.modes.play,
         };
-        ViewerDefaults {
-            display: h.display.clone().or(base.display),
-            codec: h.codec.clone().or(base.codec),
-            bitrate: h.bitrate.clone().or(base.bitrate),
-            fps: h.fps.or(base.fps),
-            view_only: h.view_only.or(base.view_only),
-            audio: h.audio.or(base.audio),
-            audio_device: h.audio_device.clone().or(base.audio_device),
-            fullscreen: h.fullscreen.or(base.fullscreen),
+        let host_section = format!("[hosts.{host}]");
+        let mode_section = format!("[modes.{}]", mode.name());
+        let fallback = format!("built-in {} profile", mode.name());
+        let layers = [
+            (self.hosts.get(host), host_section.as_str()),
+            (Some(named), mode_section.as_str()),
+            (Some(&self.viewer), "[viewer]"),
+        ];
+        macro_rules! resolve {
+            ($key:ident, $default:expr) => {{
+                let (value, source) = layers
+                    .iter()
+                    .find_map(|(layer, source)| {
+                        layer
+                            .and_then(|layer| layer.$key.as_ref().cloned())
+                            .map(|value| (Some(value), *source))
+                    })
+                    .unwrap_or(($default, fallback.as_str()));
+                sources.insert(stringify!($key), source.into());
+                value
+            }};
+        }
+        let settings = ViewerDefaults {
+            launch_app: resolve!(launch_app, None),
+            display: resolve!(display, None),
+            codec: resolve!(codec, Some("auto".into())),
+            bit_depth: resolve!(bit_depth, Some(8)),
+            bitrate: resolve!(bitrate, Some("20M".into())),
+            fps: resolve!(fps, (!play).then_some(60)),
+            view_only: resolve!(view_only, Some(false)),
+            audio: resolve!(audio, Some(true)),
+            audio_device: resolve!(audio_device, None),
+            fullscreen: resolve!(fullscreen, Some(false)),
+            immediate: resolve!(immediate, Some(play)),
+            audio_buffer_ms: resolve!(audio_buffer_ms, Some(if play { 10 } else { 20 })),
+            gamepads: resolve!(gamepads, Some(play)),
+            menu_buttons: resolve!(menu_buttons, None),
+            menu_hold_ms: resolve!(menu_hold_ms, None),
+            remote: resolve!(remote, None),
+            keymap: resolve!(keymap, None),
+            clipboard: resolve!(clipboard, Some(true)),
+            clipboard_background: resolve!(clipboard_background, Some(false)),
+        };
+        ViewerProfile {
+            mode,
+            settings,
+            sources,
         }
     }
 }
@@ -208,12 +357,57 @@ mod tests {
         )
         .unwrap();
         assert_eq!(config.server.port, Some(47820));
-        let desk = config.viewer_for("desk");
+        let desk = config.viewer_profile("desk", None).settings;
         assert_eq!(
             (desk.codec.as_deref(), desk.fps, desk.display.as_deref()),
             (Some("h264"), Some(30), Some("all"))
         );
-        assert_eq!(config.viewer_for("other").fps, Some(60));
+        assert_eq!(config.viewer_profile("other", None).settings.fps, Some(60));
+    }
+
+    #[test]
+    fn each_mode_setting_reports_the_layer_that_supplied_it() {
+        let config = Config::parse(
+            r#"
+            [viewer]
+            bitrate = "12M"
+            [modes.play]
+            fps = 90
+            audio_buffer_ms = 15
+            [hosts.desk]
+            fps = 75
+            "#,
+        )
+        .unwrap();
+        let play = config.viewer_profile("desk", Some(Mode::Play));
+        assert_eq!(play.settings.fps, Some(75));
+        assert_eq!(play.settings.immediate, Some(true));
+        assert_eq!(play.settings.audio_buffer_ms, Some(15));
+        assert_eq!(play.sources["fps"], "[hosts.desk]");
+        assert_eq!(play.sources["audio_buffer_ms"], "[modes.play]");
+        assert_eq!(play.sources["bitrate"], "[viewer]");
+        assert_eq!(play.sources["immediate"], "built-in play profile");
+        assert_eq!(play.sources["mode"], "command line");
+
+        let work = config.viewer_profile("other", None);
+        assert_eq!(work.mode, Mode::Work);
+        assert_eq!(work.settings.fps, Some(60));
+        assert_eq!(work.settings.immediate, Some(false));
+        assert_eq!(work.settings.audio_buffer_ms, Some(20));
+        assert_eq!(
+            config
+                .viewer_profile("other", Some(Mode::Play))
+                .settings
+                .fps,
+            Some(90)
+        );
+        assert_eq!(
+            Config::default()
+                .viewer_profile("other", Some(Mode::Play))
+                .settings
+                .fps,
+            None
+        );
     }
 
     #[test]
@@ -253,4 +447,37 @@ mod tests {
             assert_eq!(mode(&paths.root), 0o700);
         }
     }
+}
+#[test]
+fn host_keymap_overrides_mode_and_builtin_swaps_both_modifier_pairs() {
+    use xv_keymap::evdev as key;
+    let config = Config::parse(
+        r#"
+            [viewer]
+            keymap = "mac-to-linux"
+
+            [modes.play]
+            keymap = {}
+
+            [hosts.desk]
+            keymap = { CapsLock = "Escape", ControlRight = "ControlLeft" }
+        "#,
+    )
+    .unwrap();
+    let home = config.viewer_profile("other", Some(Mode::Work));
+    let map = home.settings.keymap.unwrap().compile().unwrap();
+    assert_eq!(map[&key::KEY_LEFTMETA], key::KEY_LEFTCTRL);
+    assert_eq!(map[&key::KEY_RIGHTCTRL], key::KEY_RIGHTMETA);
+    let play = config.viewer_profile("other", Some(Mode::Play));
+    assert!(play.settings.keymap.unwrap().compile().unwrap().is_empty());
+    let desk = config.viewer_profile("desk", Some(Mode::Play));
+    assert_eq!(desk.sources["keymap"], "[hosts.desk]");
+    let map = desk.settings.keymap.unwrap().compile().unwrap();
+    assert_eq!(map[&key::KEY_RIGHTCTRL], key::KEY_LEFTCTRL);
+    assert!(map.values().any(|&code| code == key::KEY_ESC));
+    assert!(
+        KeyMap::Keys(BTreeMap::from([("Typo".into(), "Escape".into())]))
+            .compile()
+            .is_err()
+    );
 }

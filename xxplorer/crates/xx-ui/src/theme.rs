@@ -3,6 +3,8 @@
 //! `subtle_border`, the folder blues, the metal bars). The values live in the kit; this module
 //! picks among them per theme.
 
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+
 use blackbird::theme::{self as kit, Accent, Scheme};
 use gpui::{App, Global, Hsla, WindowAppearance, rgb};
 
@@ -50,12 +52,51 @@ pub struct Palette {
     /// (metal light, as Finder's does).
     pub unified_toolbar: bool,
     pub dark: bool,
-    /// The UI font: Geist, or IBM Plex Sans in Blackbird.
+    /// The UI font: Geist, IBM Plex Sans in Blackbird, or Inter in Dark.
     pub font: &'static str,
+    /// The UI text and line size: 13/20 in Dark, 14/20 elsewhere.
+    pub text_size: (f32, f32),
+    /// Dark's shape, OpenCode's (2026-12-14): the window behind everything, the content in a
+    /// rounded panel on it, selections as rounded grey fills with no bar, and quieter names.
+    pub panels: bool,
+    /// What the window paints behind its sidebar and panel.
+    pub window: Hsla,
+    /// A bar or side pane that is part of the content: `surface`, or the panel itself in Dark.
+    pub pane: Hsla,
+    /// Text a step quieter than `text_muted`: section labels and list details.
+    pub text_faint: Hsla,
+    /// An item's name in a list that isn't selected, and its icon.
+    pub name: Hsla,
+    pub icon: Hsla,
+    /// Accent-coloured text that can be clicked.
+    pub link: Hsla,
+    /// Under the pointer: buttons and sidebar rows, then list rows.
+    pub hover: Hsla,
+    pub row_hover: Hsla,
+    /// The corners of a selected row: square, or 6 px in Dark.
+    pub row_radius: f32,
+    /// Square corners everywhere (Settings › Appearance › Corners, 2026-12-14): see
+    /// [`Palette::corner`].
+    pub sharp: bool,
     /// Blackbird's density: shorter rows, uppercase column headers, striped rows, square tabs.
     pub dense: bool,
-    /// The fill of every other row in list views when `dense`.
+    /// The fill of every other row in list views when `dense` or `mac`.
     pub row_alt: Hsla,
+    /// The macOS themes' shape, Finder's on Tahoe (2026-12-16): the sidebar a rounded card
+    /// inside the window, the content straight on the window, toolbar buttons in capsules,
+    /// striped rounded rows, and selected items filled with the selection blue, in white.
+    pub mac: bool,
+    /// A toolbar capsule's fill and hairline, and a pressed segment inside one.
+    pub capsule: Hsla,
+    pub capsule_edge: Hsla,
+    pub capsule_on: Hsla,
+    /// A selected item in the list and column views: its fill, and its name's and details'
+    /// colours when they change (white on the selection blue in macOS); `selected` elsewhere.
+    pub item_selected: Hsla,
+    pub item_selected_text: Option<Hsla>,
+    pub item_selected_detail: Option<Hsla>,
+    /// The sidebar's icons when not selected: `text_muted`, or the accent in macOS.
+    pub place_icon: Hsla,
     /// The Extract dialog's console (plan-extract §4.2; `console-*` in
     /// `design/mkit-tokens.json`): near-black in every theme.
     pub console: ConsoleColors,
@@ -125,8 +166,28 @@ impl Palette {
             unified_toolbar: false,
             dark: t.dark,
             font: t.font,
+            text_size: (14., 20.),
+            panels: t.scheme == Scheme::MkitDark,
+            window: h(t.bg_app),
+            pane: h(t.bg_sidebar),
+            text_faint: h(t.text_dim),
+            name: h(t.text_primary),
+            icon: h(t.text_dim),
+            link: h(t.accent),
+            hover: h(t.bg_control_active),
+            row_hover: h(t.bg_control_active).opacity(0.5),
+            row_radius: 0.,
+            sharp: false,
             dense: t.dense,
             row_alt: h(t.bg_app),
+            mac: t.scheme.is_mac(),
+            capsule: h(t.bg_control_active),
+            capsule_edge: gpui::transparent_black(),
+            capsule_on: h(t.bg_app),
+            item_selected: h(t.bg_control_active),
+            item_selected_text: None,
+            item_selected_detail: None,
+            place_icon: h(t.text_dim),
             console: ConsoleColors::new(t.scheme == Scheme::HighContrast),
         };
         if t.dense {
@@ -150,11 +211,120 @@ impl Palette {
             palette.selection = palette.accent;
             palette.selection_ring = palette.accent;
         }
+        if palette.mac {
+            // Over the window: white in dark, black in light, at the board's strengths.
+            let over = |dark: f32, light: f32| {
+                if t.dark {
+                    Hsla::from(rgb(0xffffff)).opacity(dark)
+                } else {
+                    Hsla::from(rgb(0x000000)).opacity(light)
+                }
+            };
+            palette.text_size = (13., 18.);
+            palette.window = h(t.bg_app);
+            palette.pane = h(t.bg_app);
+            palette.toolbar = (h(t.bg_app), h(t.bg_app));
+            palette.chrome = (h(t.bg_app), h(t.bg_app));
+            palette.chrome_edge = h(t.border_subtle);
+            palette.selection = palette.accent;
+            palette.selection_ring = palette.accent;
+            palette.muted = over(0.10, 0.07);
+            palette.selected = over(0.12, 0.08);
+            palette.hover = over(0.07, 0.05);
+            palette.row_hover = over(0.04, 0.03);
+            palette.row_radius = 6.;
+            palette.row_alt = over(0.035, 0.035);
+            palette.capsule = over(0.07, 0.06);
+            palette.capsule_edge = over(0.12, 0.08);
+            palette.capsule_on = if t.dark {
+                over(0.16, 0.)
+            } else {
+                rgb(0xffffff).into()
+            };
+            palette.item_selected = palette.accent;
+            palette.item_selected_text = Some(h(t.on_accent));
+            palette.item_selected_detail = Some(h(t.on_accent).opacity(0.92));
+            palette.place_icon = h(t.focus);
+            palette.text_faint = h(t.text_dim);
+            palette.name = h(t.text_body);
+            palette.icon = h(t.text_dim);
+            palette.link = h(t.accent_text);
+            if t.dark {
+                palette.folder = rgb(0x4a9ff0).into();
+                palette.folder_fill = rgb(0x3b8ee6).into();
+            }
+        } else {
+            palette.item_selected = palette.selected;
+        }
         if desktop_accent {
             palette.selection = palette.accent;
             palette.selection_ring = palette.accent;
+            if palette.mac {
+                palette.place_icon = palette.accent;
+            }
+        }
+        if palette.panels {
+            // OpenCode lays white over what is beneath: 6 % under the pointer, 10 % selected.
+            let over = |alpha: f32| Hsla::from(rgb(0xffffff)).opacity(alpha);
+            palette.text_size = (13., 20.);
+            palette.window = h(t.bg_canvas);
+            palette.pane = palette.background;
+            palette.surface = h(t.bg_control);
+            palette.chrome = (palette.background, palette.background);
+            palette.muted = over(0.10);
+            palette.selected = over(0.10);
+            palette.hover = over(0.06);
+            palette.row_hover = over(0.06);
+            palette.row_radius = 6.;
+            palette.selection_ring = gpui::transparent_black();
+            palette.text_faint = h(t.text_faint);
+            palette.name = palette.text_muted;
+            palette.icon = palette.text_faint;
+            palette.link = h(t.accent_text);
+            palette.folder = palette.text_muted;
+            palette.folder_fill = h(t.text_ghost);
+            palette.item_selected = palette.selected;
         }
         palette
+    }
+
+    /// A corner of `radius` px at the UI scale, or none when corners are sharp. Circles (dots,
+    /// switch knobs, the window buttons) keep `rounded_full`.
+    pub fn corner(&self, radius: f32) -> gpui::Pixels {
+        crate::scale::px(if self.sharp { 0. } else { radius })
+    }
+
+    /// The same palette with square corners: rows, and through [`Palette::corner`] the rest.
+    pub fn squared(mut self) -> Self {
+        self.sharp = true;
+        self.row_radius = 0.;
+        self
+    }
+
+    /// The bar beside a selected row, for `.shadow()`; Dark and macOS have none.
+    pub fn bar(&self) -> Vec<gpui::BoxShadow> {
+        if self.panels || self.mac {
+            return Vec::new();
+        }
+        vec![blackbird::widgets::inset_bar(self.selection)]
+    }
+
+    /// The weight of the window's own titles: OpenCode's medium in Dark.
+    pub fn title_weight(&self) -> gpui::FontWeight {
+        if self.panels {
+            gpui::FontWeight::MEDIUM
+        } else {
+            gpui::FontWeight::SEMIBOLD
+        }
+    }
+
+    /// The weight of a selected item's name.
+    pub fn selected_weight(&self) -> gpui::FontWeight {
+        if self.panels || self.mac {
+            gpui::FontWeight::NORMAL
+        } else {
+            gpui::FontWeight::MEDIUM
+        }
     }
 
     /// The header bar's fill.
@@ -185,9 +355,23 @@ fn tokens(
     choice: ThemeChoice,
     appearance: WindowAppearance,
     accent: Option<[u8; 3]>,
+    sharp: bool,
 ) -> (kit::Palette, bool) {
     let scheme = choice.scheme(appearance);
-    let tokens = kit::Palette::new(scheme, Accent::Amber);
+    let mut tokens = kit::Palette::new(scheme, Accent::Amber);
+    if sharp {
+        // Pills stay pills: `radius_full` makes dots and switches round, not boxes.
+        for radius in [
+            &mut tokens.radius_chip,
+            &mut tokens.radius_control,
+            &mut tokens.radius_card,
+            &mut tokens.radius_panel,
+            &mut tokens.radius_native,
+            &mut tokens.radius_native_window,
+        ] {
+            *radius = 0.;
+        }
+    }
     match accent.filter(|_| scheme != Scheme::HighContrast) {
         Some(rgb) => (tokens.with_accent(rgb), true),
         None => (tokens, false),
@@ -196,7 +380,7 @@ fn tokens(
 
 /// The palette `choice` paints with, with the theme's own accent.
 pub fn palette_for(choice: ThemeChoice, appearance: WindowAppearance) -> Palette {
-    let (t, desktop) = tokens(choice, appearance, None);
+    let (t, desktop) = tokens(choice, appearance, None, false);
     Palette::from_tokens(&t, desktop)
 }
 
@@ -206,21 +390,37 @@ impl Global for SystemAppearance {}
 
 /// Install the kit's palette and mkit's `Theme` (components read them) and our `Palette`.
 pub fn apply(choice: ThemeChoice, appearance: WindowAppearance, cx: &mut App) {
-    apply_with_accent(choice, appearance, None, cx);
+    apply_with_accent(choice, appearance, None, false, cx);
 }
 
 /// As [`apply`], with the desktop's accent colour (B13) on the theme's accent and focus and
-/// the selection marks. High contrast keeps its own colours.
+/// the selection marks. High contrast keeps its own colours. `sharp`: square corners in the
+/// kit, mkit's components and our own views.
 pub fn apply_with_accent(
     choice: ThemeChoice,
     appearance: WindowAppearance,
     accent: Option<[u8; 3]>,
+    sharp: bool,
     cx: &mut App,
 ) {
-    let (t, desktop) = tokens(choice, appearance, accent);
+    let (t, desktop) = tokens(choice, appearance, accent, sharp);
     kit::apply(t, cx);
-    cx.set_global(Palette::from_tokens(&t, desktop));
+    let mut palette = Palette::from_tokens(&t, desktop);
+    if sharp {
+        palette = palette.squared();
+        // mkit's own radii come from the kit only in its dense and Dark themes.
+        let radii = &mut cx.global_mut::<mkit::core::theme::Theme>().radii;
+        radii.small = 0.;
+        radii.medium = 0.;
+        radii.large = 0.;
+    }
+    SHARP.store(sharp, Ordering::Relaxed);
+    PANELS.store(palette.panels, Ordering::Relaxed);
+    MAC.store(palette.mac, Ordering::Relaxed);
+    cx.set_global(palette);
 }
+
+static SHARP: AtomicBool = AtomicBool::new(false);
 
 /// Whether the theme in effect is dense (Blackbird): for layout code that has no context at
 /// hand, like the row height.
@@ -228,12 +428,61 @@ pub fn dense() -> bool {
     kit::dense()
 }
 
-/// The window edge xxplorer draws round its windows: a hairline in `border`, 10 px corners and
-/// a soft shadow.
+static PANELS: AtomicBool = AtomicBool::new(false);
+
+/// Whether the theme in effect is Dark, with OpenCode's shape ([`Palette::panels`]).
+pub fn panels() -> bool {
+    PANELS.load(Ordering::Relaxed)
+}
+
+static MAC: AtomicBool = AtomicBool::new(false);
+
+/// Whether the theme in effect is a macOS one ([`Palette::mac`]).
+pub fn mac() -> bool {
+    MAC.load(Ordering::Relaxed)
+}
+
+/// The sidebar's width.
+pub fn sidebar_width() -> f32 {
+    if panels() { 240. } else { 220. }
+}
+
+/// The gap between the window's edge, the sidebar and the content panel ([`Palette::panels`]).
+pub const PANEL_GAP: f32 = 8.;
+
+/// The monospace font: Geist Mono, OpenMono in Dark, or the macOS themes' own.
+pub fn mono() -> &'static str {
+    if mac() {
+        blackbird::fonts::MAC_MONO
+    } else if panels() {
+        blackbird::fonts::OPEN_MONO
+    } else {
+        blackbird::fonts::MONO
+    }
+}
+
+/// The font of figures and paths in lists and bars: monospace, except that Dark sets them in
+/// its UI font as OpenCode does.
+pub fn figures() -> &'static str {
+    if mac() {
+        blackbird::fonts::MAC_UI
+    } else if panels() {
+        blackbird::fonts::INTER
+    } else {
+        blackbird::fonts::MONO
+    }
+}
+
+/// The window edge xxplorer draws round its windows: a hairline in `border`, 10 px corners (or
+/// square ones, when corners are sharp) and a soft shadow.
 pub fn frame(border: Hsla) -> blackbird::csd::Frame {
     blackbird::csd::Frame {
         border,
-        radius: gpui::px(10.),
+        radius: gpui::px(if SHARP.load(Ordering::Relaxed) {
+            0.
+        } else {
+            10.
+        }),
         shadow: gpui::BoxShadow {
             color: Hsla {
                 h: 0.,
@@ -255,10 +504,61 @@ pub fn refresh(cx: &mut App) {
     let appearance = cx
         .try_global::<SystemAppearance>()
         .map_or(WindowAppearance::Dark, |a| a.0);
-    crate::scale::set(crate::settings::scale(cx));
+    // Unit tests run side by side and share the scale, so there it stays at 100 %.
+    if !cfg!(test) {
+        crate::scale::set(crate::settings::scale(cx));
+    }
     let accent = crate::settings::accent(cx);
-    apply_with_accent(crate::settings::theme_choice(cx), appearance, accent, cx);
+    let mac = crate::plasma::mac(cx);
+    let sharp = crate::settings::corners(cx) == xx_core::config::Corners::Sharp;
+    apply_with_accent(choice(cx), appearance, accent, sharp, cx);
+    // The Mac's highlight colour goes with its accent, and only where that is followed.
+    if let (Some(highlight), xx_core::config::Accent::Plasma, false) = (
+        mac.highlight,
+        crate::settings::accent_setting(cx),
+        choice(cx) == ThemeChoice::HighContrast,
+    ) {
+        let palette = cx.global_mut::<Palette>();
+        let [r, g, b] = highlight.map(|part| f32::from(part) / 255.);
+        let color = Hsla::from(gpui::Rgba { r, g, b, a: 1. });
+        palette.selected = color.opacity(if palette.dark { 0.3 } else { 0.7 });
+        if !palette.mac {
+            palette.item_selected = palette.selected;
+        }
+    }
+    SIDEBAR_ICONS.store(mac.sidebar_icons, Ordering::Relaxed);
     cx.refresh_windows();
+}
+
+/// The theme to paint with: the one set, except that System with the Mac's Increase Contrast
+/// on is High contrast.
+fn choice(cx: &App) -> ThemeChoice {
+    match crate::settings::theme_choice(cx) {
+        ThemeChoice::System if crate::plasma::mac(cx).increase_contrast => {
+            ThemeChoice::HighContrast
+        }
+        choice => choice,
+    }
+}
+
+/// System Settings' sidebar icon size: 1 small, 2 medium, 3 large.
+static SIDEBAR_ICONS: AtomicU8 = AtomicU8::new(2);
+
+/// The size of a sidebar icon, and how much higher or lower than usual its row is.
+pub fn sidebar_icons() -> (f32, f32) {
+    match SIDEBAR_ICONS.load(Ordering::Relaxed) {
+        1 => (14., -4.),
+        3 => (20., 6.),
+        _ => (16., 0.),
+    }
+}
+
+/// Whether the theme to paint with is Dark, picked or because the desktop is dark.
+pub fn in_dark(cx: &App) -> bool {
+    let appearance = cx
+        .try_global::<SystemAppearance>()
+        .map_or(WindowAppearance::Dark, |a| a.0);
+    choice(cx).scheme(appearance) == Scheme::MkitDark
 }
 
 /// A window learned (or saw a change in) the system appearance.
@@ -276,6 +576,8 @@ pub fn choice_of(theme: xx_core::config::Theme) -> ThemeChoice {
         Theme::BlackbirdLight => ThemeChoice::BlackbirdLight,
         Theme::Dark => ThemeChoice::Dark,
         Theme::Light => ThemeChoice::Light,
+        Theme::MacDark => ThemeChoice::MacDark,
+        Theme::MacLight => ThemeChoice::MacLight,
         Theme::HighContrast => ThemeChoice::HighContrast,
     }
 }
@@ -301,7 +603,7 @@ mod tests {
                 (ThemeChoice::Blackbird, true),
                 (ThemeChoice::BlackbirdLight, false),
             ] {
-                apply_with_accent(choice, WindowAppearance::Light, None, cx);
+                apply_with_accent(choice, WindowAppearance::Light, None, false, cx);
                 let p = palette(cx);
                 let t = *cx.global::<kit::Palette>();
                 assert!(p.dense && p.dark == dark, "{choice:?}");
@@ -322,8 +624,7 @@ mod tests {
             apply(ThemeChoice::Dark, WindowAppearance::Light, cx);
             let p = palette(cx);
             assert!(!p.dense);
-            assert_eq!(p.font, crate::assets::SANS);
-            assert_eq!(p.selected, p.muted);
+            assert_eq!(p.font, blackbird::fonts::INTER);
         });
     }
 
@@ -341,6 +642,33 @@ mod tests {
     }
 
     #[gpui::test]
+    fn sharp_corners_square_the_kit_mkit_and_our_rows(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            for choice in [
+                ThemeChoice::Blackbird,
+                ThemeChoice::Dark,
+                ThemeChoice::Light,
+                ThemeChoice::HighContrast,
+            ] {
+                apply_with_accent(choice, WindowAppearance::Dark, None, true, cx);
+                let p = palette(cx);
+                assert!(p.sharp, "{choice:?}");
+                assert_eq!((p.row_radius, p.corner(6.)), (0., gpui::px(0.)));
+                let r = cx.global::<mkit::core::theme::Theme>().radii;
+                assert_eq!((r.small, r.medium, r.large), (0., 0., 0.), "{choice:?}");
+                let t = *cx.global::<kit::Palette>();
+                assert_eq!((t.radius_control, t.radius_panel), (0., 0.));
+                assert!(t.radius_full > 100., "pills stay round");
+            }
+            apply(ThemeChoice::Dark, WindowAppearance::Dark, cx);
+            let p = palette(cx);
+            assert!(!p.sharp);
+            assert_eq!((p.row_radius, p.corner(6.)), (6., gpui::px(6.)));
+            assert!(cx.global::<mkit::core::theme::Theme>().radii.medium > 0.);
+        });
+    }
+
+    #[gpui::test]
     fn the_accent_maps_onto_tokens_but_not_onto_high_contrast(cx: &mut gpui::TestAppContext) {
         let red: Hsla = rgb(0xc82828).into();
         cx.update(|cx| {
@@ -348,11 +676,12 @@ mod tests {
                 ThemeChoice::Dark,
                 WindowAppearance::Dark,
                 Some([200, 40, 40]),
+                false,
                 cx,
             );
             let p = palette(cx);
             assert_eq!(
-                (p.accent, p.focus, p.selection, p.selection_ring),
+                (p.accent, p.focus, p.selection, p.link),
                 (red, red, red, red)
             );
             assert_eq!(
@@ -364,6 +693,7 @@ mod tests {
                 ThemeChoice::HighContrast,
                 WindowAppearance::Dark,
                 Some([200, 40, 40]),
+                false,
                 cx,
             );
             let p = palette(cx);
@@ -374,7 +704,106 @@ mod tests {
 
             apply(ThemeChoice::Dark, WindowAppearance::Light, cx);
             let p = palette(cx);
-            assert_eq!((p.selection, p.selection_ring), (p.text, p.border));
+            assert_eq!(p.selection, p.text);
+        });
+    }
+
+    #[gpui::test]
+    fn dark_has_opencodes_shape(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            apply(ThemeChoice::Dark, WindowAppearance::Light, cx);
+            let p = palette(cx);
+            assert!(p.panels);
+            assert_eq!(
+                (p.window, p.background),
+                (rgb(0x080808).into(), rgb(0x161616).into())
+            );
+            assert_eq!((p.text_size, p.row_radius), ((13., 20.), 6.));
+            assert!(p.bar().is_empty(), "a grey fill marks the selection");
+            assert_eq!(p.link, Hsla::from(rgb(0xa2bcff)));
+            for other in [
+                ThemeChoice::Blackbird,
+                ThemeChoice::BlackbirdLight,
+                ThemeChoice::Light,
+                ThemeChoice::HighContrast,
+            ] {
+                apply(other, WindowAppearance::Light, cx);
+                let p = palette(cx);
+                assert!(!p.panels, "{other:?}");
+                assert_eq!((p.row_radius, p.bar().len()), (0., 1), "{other:?}");
+                assert_eq!((p.window, p.name), (p.background, p.text), "{other:?}");
+                assert_eq!(p.hover, p.muted, "{other:?}");
+            }
+        });
+    }
+
+    /// The default red is for the themes drawn round it; Dark is blue until a colour is picked.
+    #[gpui::test]
+    fn the_default_accent_is_not_darks(cx: &mut gpui::TestAppContext) {
+        use xx_core::config::{Accent, Config, Theme};
+        let red = Some([0xe5, 0x48, 0x4d]);
+        let accent = |theme, accent_chosen, cx: &mut App| {
+            let config = Config {
+                theme,
+                accent_chosen,
+                ..Default::default()
+            };
+            crate::settings::install(config, cx);
+            crate::settings::accent(cx)
+        };
+        cx.update(|cx| {
+            assert_eq!(accent(Theme::Blackbird, false, cx), red);
+            assert_eq!(accent(Theme::Dark, false, cx), None);
+            assert_eq!(crate::settings::accent_setting(cx), Accent::Theme);
+            assert_eq!(accent(Theme::Dark, true, cx), red);
+            // The macOS themes keep the system's blue in both appearances until one is picked.
+            for mac in [Theme::MacDark, Theme::MacLight] {
+                assert_eq!(accent(mac, false, cx), None, "{mac:?}");
+                assert_eq!(accent(mac, true, cx), red, "{mac:?}");
+            }
+        });
+    }
+
+    /// The macOS themes, the canvas's "Browse · macOS native" boards: a sidebar card on the
+    /// window, selected items filled with the selection blue in white, striped rounded rows.
+    #[gpui::test]
+    fn macos_has_finders_shape_in_both_appearances(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            for (choice, window, blue) in [
+                (ThemeChoice::MacDark, 0x1e1e20, 0x0058d0),
+                (ThemeChoice::MacLight, 0xffffff, 0x0063e1),
+            ] {
+                apply(choice, WindowAppearance::Dark, cx);
+                let p = palette(cx);
+                assert!(p.mac && !p.panels && !p.dense, "{choice:?}");
+                assert!(mac() && !panels());
+                assert_eq!(
+                    (p.window, p.background),
+                    (rgb(window).into(), rgb(window).into())
+                );
+                assert_eq!(p.item_selected, Hsla::from(rgb(blue)), "{choice:?}");
+                assert_eq!(p.item_selected_text, Some(rgb(0xffffff).into()));
+                assert_ne!(
+                    p.selected, p.item_selected,
+                    "the sidebar's selection is grey"
+                );
+                assert!(p.bar().is_empty());
+                assert_eq!((p.text_size, p.row_radius), ((13., 18.), 6.));
+                assert_ne!(p.row_alt, gpui::transparent_black());
+                assert_eq!(p.place_icon, p.focus, "the sidebar's icons are tinted");
+            }
+            for other in [
+                ThemeChoice::Blackbird,
+                ThemeChoice::Dark,
+                ThemeChoice::Light,
+            ] {
+                apply(other, WindowAppearance::Light, cx);
+                let p = palette(cx);
+                assert!(!p.mac && !mac(), "{other:?}");
+                assert_eq!(p.item_selected, p.selected, "{other:?}");
+                assert_eq!(p.item_selected_text, None, "{other:?}");
+                assert_eq!(p.place_icon, p.text_muted, "{other:?}");
+            }
         });
     }
 }

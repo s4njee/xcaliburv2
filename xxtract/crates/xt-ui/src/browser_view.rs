@@ -9,10 +9,11 @@ use crate::{
     window::{TitleParts, titlebar},
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, CursorStyle, Div, DragMoveEvent, ExternalPaths,
-    FontWeight, InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement, Render,
-    Role, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledImage, Window, div,
-    img, prelude::*, uniform_list,
+    AccessibleAction, AnyElement, App, Bounds, ClickEvent, ContentMask, Context, CursorStyle, Div,
+    DragMoveEvent, ExternalPaths, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
+    Modifiers, MouseButton, ObjectFit, Orientation, ParentElement, Render, Role, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, StyledImage, TextAlign, TextStyle, TruncateFrom,
+    Window, accesskit::ActionData, canvas, div, img, point, prelude::*, size, uniform_list,
 };
 use xt_core::{
     browse::{Column, EntryRow, Folder, NodeId, Query},
@@ -23,12 +24,46 @@ use xt_core::{
 
 #[derive(Clone, Copy)]
 struct DragTab(u64);
+
+const RESIZE_STEP: f32 = 16.;
+
 #[derive(Clone, Copy)]
-enum Resize {
+enum Pane {
     Folders,
     Details,
-    Column(usize),
 }
+
+impl Pane {
+    fn limits(self) -> (f32, f32) {
+        match self {
+            Self::Folders => (180., 360.),
+            Self::Details => (240., 420.),
+        }
+    }
+
+    fn resize(
+        self,
+        browser: &mut Browser,
+        new_width: impl FnOnce(f32) -> f32,
+        cx: &mut Context<Browser>,
+    ) {
+        let width = match self {
+            Self::Folders => &mut browser.folder_width,
+            Self::Details => &mut browser.details_width,
+        };
+        let (min, max) = self.limits();
+        let value = new_width(*width).clamp(min, max);
+        if *width != value {
+            *width = value;
+            browser.queue_state_save(cx);
+            cx.notify();
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ResizeColumn(usize);
+
 struct DragPreview(Option<String>);
 impl Render for DragPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -97,7 +132,9 @@ impl Render for BrowserOverlay {
                     .or_else(|| browser.render_convert(p, cx))
                     .or_else(|| browser.render_info(p, cx))
                     .or_else(|| browser.render_extract(p, cx))
+                    .or_else(|| browser.render_extract_preparation(p, cx))
                     .or_else(|| browser.render_job(p, cx))
+                    .or_else(|| browser.render_settings(p, cx))
                     .or_else(|| browser.render_desktop_flow(p, cx))
             })
             .ok()
@@ -262,11 +299,10 @@ impl Render for Browser {
                 cx.listener(|this, _: &MenuTools, w, cx| this.toggle_menu(Menu::Tools, w, cx)),
             )
             .on_action(cx.listener(|this, _: &MenuHelp, w, cx| this.toggle_menu(Menu::Help, w, cx)))
-            .on_action(
-                cx.listener(|this, _: &MenuSettings, w, cx| {
-                    this.toggle_menu(Menu::Settings, w, cx)
-                }),
-            )
+            .on_action(cx.listener(|this, _: &MenuSettings, w, cx| {
+                this.dismiss_menu(w, cx);
+                this.show_settings(w, cx);
+            }))
             .on_action(cx.listener(|this, _: &KeyboardShortcuts, w, cx| {
                 this.toggle_menu(Menu::Shortcuts, w, cx)
             }))
@@ -280,7 +316,7 @@ impl Render for Browser {
             .child(self.tabbar(p, cx))
             .child(self.toolbar(p, cx))
             .child(match tab.map(|t| &t.state) {
-                Some(TabState::Ready(_)) => self.panes(width, p, cx).into_any_element(),
+                Some(TabState::Ready(_)) => self.panes(width, p, window, cx).into_any_element(),
                 Some(TabState::Stream(stream)) => {
                     self.stream_pane(stream, p, cx).into_any_element()
                 }
@@ -775,7 +811,13 @@ impl Browser {
             )
     }
 
-    fn panes(&self, width: f32, p: Palette, cx: &Context<Self>) -> impl IntoElement {
+    fn panes(
+        &self,
+        width: f32,
+        p: Palette,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         div()
             .id("archive-body")
             .debug_selector(|| "archive-body".into())
@@ -785,24 +827,53 @@ impl Browser {
             .flex()
             .when(self.show_folders && width >= 840., |d| {
                 d.child(self.folder_pane(p, cx))
-                    .child(self.splitter(Resize::Folders, p, cx))
+                    .child(self.splitter(Pane::Folders, p, cx))
             })
-            .child(self.file_list(p, cx))
+            .child(self.file_list(p, window, cx))
             .when(self.show_details && width >= 1000., |d| {
-                d.child(self.splitter(Resize::Details, p, cx))
+                d.child(self.splitter(Pane::Details, p, cx))
                     .child(self.details(p, cx))
             })
     }
 
-    fn splitter(&self, target: Resize, p: Palette, cx: &Context<Self>) -> impl IntoElement {
-        let name = match target {
-            Resize::Folders => "folder-splitter",
-            _ => "details-splitter",
+    fn splitter(&self, pane: Pane, p: Palette, cx: &Context<Self>) -> impl IntoElement {
+        let (id, label, width, direction) = match pane {
+            Pane::Folders => (
+                "folder-splitter",
+                "Folder pane width",
+                self.folder_width,
+                1.,
+            ),
+            Pane::Details => (
+                "details-splitter",
+                "Details pane width",
+                self.details_width,
+                -1.,
+            ),
         };
+        let (min, max) = pane.limits();
+        let increase = cx.listener(move |this, _: &(), _, cx| {
+            pane.resize(this, |width| width + RESIZE_STEP, cx);
+        });
+        let decrease = cx.listener(move |this, _: &(), _, cx| {
+            pane.resize(this, |width| width - RESIZE_STEP, cx);
+        });
+        let set_width = cx.listener(move |this, width: &f64, _, cx| {
+            pane.resize(this, |_| *width as f32, cx);
+        });
         div()
-            .id(name)
+            .id(id)
+            .debug_selector(move || id.into())
             .role(Role::Splitter)
-            .aria_label("Resize pane")
+            .aria_label(label)
+            .aria_description("Use Left or Right to move the divider, or Home or End for minimum or maximum width.")
+            .aria_orientation(Orientation::Vertical)
+            .aria_numeric_value(f64::from(width))
+            .aria_min_numeric_value(f64::from(min))
+            .aria_max_numeric_value(f64::from(max))
+            .aria_numeric_value_step(f64::from(RESIZE_STEP))
+            .focusable()
+            .tab_index(0)
             .w(px(5.))
             .ml(px(-2.))
             .mr(px(-2.))
@@ -810,21 +881,44 @@ impl Browser {
             .h_full()
             .cursor(CursorStyle::ResizeLeftRight)
             .hover(move |s| s.bg(p.accent_tint))
-            .on_drag(target, |_, _, _, cx| cx.new(|_| DragPreview(None)))
-            .on_drag_move::<Resize>(cx.listener(
-                move |this, event: &DragMoveEvent<Resize>, window, cx| {
+            .focus_visible(move |s| s.border_2().border_color(p.accent))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.modifiers != Modifiers::default() {
+                    return;
+                }
+                let step = RESIZE_STEP * direction;
+                match event.keystroke.key.as_str() {
+                    "left" => pane.resize(this, |width| width - step, cx),
+                    "right" => pane.resize(this, |width| width + step, cx),
+                    "home" => pane.resize(this, |_| min, cx),
+                    "end" => pane.resize(this, |_| max, cx),
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
+            .on_a11y_action(AccessibleAction::Increment, move |_, window, app| {
+                increase(&(), window, app);
+            })
+            .on_a11y_action(AccessibleAction::Decrement, move |_, window, app| {
+                decrease(&(), window, app);
+            })
+            .on_a11y_action(AccessibleAction::SetValue, move |data, window, app| {
+                if let Some(ActionData::NumericValue(value)) = data
+                    && value.is_finite()
+                {
+                    set_width(value, window, app);
+                }
+            })
+            .on_drag(pane, |_, _, _, cx| cx.new(|_| DragPreview(None)))
+            .on_drag_move::<Pane>(cx.listener(
+                move |this, event: &DragMoveEvent<Pane>, window, cx| {
                     let x = f32::from(event.event.position.x) / scale::get();
-                    match event.drag(cx) {
-                        Resize::Folders => this.folder_width = (x - 10.).clamp(180., 360.),
-                        Resize::Details => {
-                            this.details_width =
-                                (f32::from(window.viewport_size().width) / scale::get() - x - 10.)
-                                    .clamp(240., 420.)
-                        }
-                        _ => return,
-                    }
-                    this.queue_state_save(cx);
-                    cx.notify();
+                    let target = *event.drag(cx);
+                    let width = match target {
+                        Pane::Folders => x - 10.,
+                        Pane::Details => f32::from(window.viewport_size().width) / scale::get() - x - 10.,
+                    };
+                    target.resize(this, |_| width, cx);
                 },
             ))
     }
@@ -1164,7 +1258,7 @@ impl Browser {
             )
     }
 
-    fn file_list(&self, p: Palette, cx: &Context<Self>) -> impl IntoElement {
+    fn file_list(&self, p: Palette, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let tab = self.tab().expect("an open archive");
         let details = tab.mode == ViewMode::Details;
         div()
@@ -1172,6 +1266,9 @@ impl Browser {
             .debug_selector(|| "files-pane".into())
             .track_focus(&self.list_focus)
             .key_context("ArchiveRows")
+            .on_action(cx.listener(|this, _: &ShowEntryActions, window, cx| {
+                this.show_entry_actions(window, cx);
+            }))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                 let stroke = &event.keystroke;
                 let mods = stroke.modifiers;
@@ -1197,7 +1294,7 @@ impl Browser {
             .flex_1()
             .min_w_0()
             .h_full()
-            .when(details, |d| d.overflow_x_scroll())
+            .when(details, |d| d.overflow_x_scroll().track_scroll(&self.column_scroll))
             .on_action(cx.listener(|this, _: &RowUp, w, cx| {
                 let step = this.tab().map_or(1, |tab| tab.visual_columns) as isize;
                 this.move_cursor(-step, w.modifiers(), cx);
@@ -1217,28 +1314,31 @@ impl Browser {
             .on_action(cx.listener(|this, _: &RowPageDown, w, cx| {
                 this.move_cursor(this.tab().map_or(20, Tab::cursor_page), w.modifiers(), cx);
             }))
-            .child(if details { self.archive_table(tab, p, cx).into_any_element() } else { self.archive_grid(tab, p, cx).into_any_element() })
+            .child(if details { self.archive_table(tab, p, window, cx).into_any_element() } else { self.archive_grid(tab, p, cx).into_any_element() })
     }
 
-    fn archive_table(&self, tab: &Tab, p: Palette, cx: &Context<Self>) -> impl IntoElement {
-        let table_width: f32 = Column::ALL
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| !self.col_hidden[*i])
-            .map(|(i, _)| self.col_widths[i] + 10.)
-            .sum::<f32>()
-            + 18.;
+    fn archive_table(
+        &self,
+        tab: &Tab,
+        p: Palette,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         div()
             .id("archive-table")
             .role(Role::Table)
             .aria_label("Archive entries")
+            .when(window.is_a11y_active(), |d| {
+                d.aria_row_count(tab.view.rows.len() + 1)
+                    .aria_column_count(self.col_hidden.iter().filter(|&&hidden| !hidden).count())
+            })
             .w_full()
-            .min_w(px(table_width))
+            .min_w(self.table_width())
             .h_full()
             .flex_none()
             .flex()
             .flex_col()
-            .child(self.header(tab, p, cx))
+            .child(self.header(tab, p, window, cx))
             .child(
                 div()
                     .flex_1()
@@ -1250,8 +1350,10 @@ impl Browser {
                         uniform_list(
                             "archive-rows",
                             tab.view.rows.len(),
-                            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                                range.map(|i| this.row(i, p, cx)).collect::<Vec<_>>()
+                            cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
+                                range
+                                    .map(|i| this.row(i, p, window, cx))
+                                    .collect::<Vec<_>>()
                             }),
                         )
                         .track_scroll(&tab.scroll)
@@ -1387,10 +1489,37 @@ impl Browser {
         }
     }
 
-    fn header(&self, tab: &Tab, p: Palette, cx: &Context<Self>) -> impl IntoElement {
+    fn header(
+        &self,
+        tab: &Tab,
+        p: Palette,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let focused = self.column_focus.is_focused(window);
+        let cursor = self.focused_column();
         div()
             .id("file-list-header")
             .role(Role::Row)
+            .aria_label("Archive column headers")
+            .aria_row_index(0)
+            .aria_description("Use Left or Right to select a column, Enter to sort, Shift+Left or Shift+Right to resize, and Shift+F10 to show or hide columns.")
+            .track_focus(&self.column_focus)
+            .key_context("ArchiveColumnHeader")
+            .on_action(cx.listener(|this, _: &PreviousColumn, _, cx| this.step_column(false, cx)))
+            .on_action(cx.listener(|this, _: &NextColumn, _, cx| this.step_column(true, cx)))
+            .on_action(cx.listener(|this, _: &SortColumn, _, cx| {
+                this.set_sort(Column::ALL[this.focused_column()], cx);
+            }))
+            .on_action(cx.listener(|this, _: &NarrowColumn, _, cx| this.adjust_focused_column(-RESIZE_STEP, cx)))
+            .on_action(cx.listener(|this, _: &WidenColumn, _, cx| this.adjust_focused_column(RESIZE_STEP, cx)))
+            .on_action(cx.listener(move |this, _: &ShowColumns, window, cx| {
+                let viewport = this.column_scroll.bounds();
+                let (left, _) = this.column_span(this.focused_column());
+                let x = (viewport.left() + left + this.column_scroll.offset().x)
+                    .clamp(viewport.left(), viewport.right());
+                this.show_column_menu(point(x, viewport.top() + px(p.h_header)), window, cx);
+            }))
             .debug_selector(|| "file-list-header".into())
             .flex_none()
             .h(px(p.h_header) + gpui::px(1.))
@@ -1408,7 +1537,8 @@ impl Browser {
                     .into_iter()
                     .enumerate()
                     .filter(|(i, _)| !self.col_hidden[*i])
-                    .map(|(index, column)| {
+                    .enumerate()
+                    .map(|(visible_index, (index, column))| {
                         let chosen = tab.sort.column == column;
                         let label = if chosen {
                             format!(
@@ -1420,11 +1550,26 @@ impl Browser {
                             column.label().to_owned()
                         };
                         let width = self.col_widths[index];
+                        let descending = tab.sort.descending;
                         let cell = div()
                             .id(("column", index))
                             .debug_selector(move || format!("archive-column-{index}"))
                             .role(Role::ColumnHeader)
-                            .aria_label(label.clone())
+                            .aria_label(column.label())
+                            .aria_column_index(visible_index)
+                            .when(chosen, |d| d.a11y_synthetic_children(move |builder| {
+                                use gpui::accesskit::SortDirection;
+                                builder.parent_node().set_sort_direction(if descending {
+                                    SortDirection::Descending
+                                } else {
+                                    SortDirection::Ascending
+                                });
+                            }))
+                            .when(focused && index == cursor, |d| {
+                                d.aria_active_descendant().when(window.last_input_was_keyboard(), |d| {
+                                    d.child(div().absolute().inset_0().border_2().border_color(p.accent))
+                                })
+                            })
                             .relative()
                             .flex()
                             .items_center()
@@ -1439,10 +1584,14 @@ impl Browser {
                                 |d| d.justify_end(),
                             )
                             .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| this.set_sort(column, cx)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.column_cursor = index;
+                                this.set_sort(column, cx);
+                            }))
                             .on_mouse_down(
                                 MouseButton::Right,
-                                cx.listener(|this, event: &gpui::MouseDownEvent, w, cx| {
+                                cx.listener(move |this, event: &gpui::MouseDownEvent, w, cx| {
+                                    this.column_cursor = index;
                                     this.show_column_menu(event.position, w, cx);
                                 }),
                             )
@@ -1465,23 +1614,17 @@ impl Browser {
                                     .w(px(5.))
                                     .cursor(CursorStyle::ResizeLeftRight)
                                     .hover(move |s| s.bg(p.accent_tint))
-                                    .on_drag(Resize::Column(index), |_, _, _, cx| {
+                                    .on_drag(ResizeColumn(index), |_, _, _, cx| {
                                         cx.new(|_| DragPreview(None))
                                     })
-                                    .on_drag_move::<Resize>(cx.listener(
-                                        move |this, event: &DragMoveEvent<Resize>, _, cx| {
-                                            let Resize::Column(source) = event.drag(cx) else {
-                                                return;
-                                            };
+                                    .on_drag_move::<ResizeColumn>(cx.listener(
+                                        move |this, event: &DragMoveEvent<ResizeColumn>, _, cx| {
+                                            let ResizeColumn(source) = event.drag(cx);
                                             if *source == index {
                                                 let left = event.bounds.origin.x
                                                     - px(this.col_widths[index] - 5.);
-                                                this.col_widths[index] =
-                                                    (f32::from(event.event.position.x - left)
-                                                        / scale::get())
-                                                    .clamp(18., 400.);
-                                                this.queue_state_save(cx);
-                                                cx.notify();
+                                                let width = f32::from(event.event.position.x - left) / scale::get();
+                                                this.resize_column(index, width, cx);
                                             }
                                         },
                                     )),
@@ -1491,7 +1634,7 @@ impl Browser {
             )
     }
 
-    fn row(&self, i: usize, p: Palette, cx: &Context<Self>) -> AnyElement {
+    fn row(&self, i: usize, p: Palette, window: &Window, cx: &Context<Self>) -> AnyElement {
         let Some(tab) = self.tab() else {
             return div().into_any_element();
         };
@@ -1500,7 +1643,34 @@ impl Browser {
         };
         let damage = member_damage(tab, row);
         let global = matches!(tab.query, Query::Archive(_));
+        let columns = Column::ALL
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| !self.col_hidden[*i]);
         self.member_item(tab, row, Role::Row, p, cx)
+            .when(window.is_a11y_active(), |d| {
+                let cells = columns
+                    .clone()
+                    .map(|(_, column)| {
+                        let label = match column {
+                            Column::Name if global => row.path.clone(),
+                            _ => value(row, column),
+                        };
+                        (column, label)
+                    })
+                    .collect::<Vec<_>>();
+                d.aria_row_index(i + 1)
+                    .a11y_synthetic_children(move |builder| {
+                        // Details cells painted on canvases have no accessibility nodes.
+                        for (index, (column, label)) in cells.into_iter().enumerate() {
+                            let mut node = gpui::accesskit::Node::new(Role::Cell);
+                            node.set_column_index(index);
+                            node.set_label(label);
+                            node.set_description(column.label());
+                            builder.push_child(builder.synthetic_node_id(column), node);
+                        }
+                    })
+            })
             .items_center()
             .flex_none()
             .w_full()
@@ -1513,17 +1683,35 @@ impl Browser {
                 d.bg(p.bg_row_alt)
             })
             .children(
-                Column::ALL
-                    .into_iter()
-                    .enumerate()
-                    .filter(|(i, _)| !self.col_hidden[*i])
+                columns
+                    .clone()
+                    .filter(|(_, column)| matches!(column, Column::Encrypted | Column::Name))
                     .map(|(index, column)| {
-                        let mut cell = div().flex().items_center().overflow_hidden();
-                        cell = match column {
-                            Column::Encrypted => cell.when(row.encrypted == Some(true), |d| {
-                                d.child(widgets::icon("lock", 13., p.accent_text))
-                            }),
-                            Column::Name => cell
+                        if column == Column::Name
+                            && !row.folder
+                            && damage.is_none()
+                            && row.version_count <= 1
+                        {
+                            return sized(
+                                table_name(row, global, p),
+                                column,
+                                self.col_widths[index],
+                            )
+                            .into_any_element();
+                        }
+                        let cell = if column == Column::Encrypted {
+                            div()
+                                .flex()
+                                .items_center()
+                                .overflow_hidden()
+                                .when(row.encrypted == Some(true), |d| {
+                                    d.child(widgets::icon("lock", 13., p.accent_text))
+                                })
+                        } else {
+                            div()
+                                .flex()
+                                .items_center()
+                                .overflow_hidden()
                                 .gap(px(8.))
                                 .child(if row.folder {
                                     widgets::icon("folder", 16., p.accent_text).into_any_element()
@@ -1560,21 +1748,19 @@ impl Browser {
                                             .text_size(px(10.))
                                             .child(format!("×{}", row.version_count)),
                                     )
-                                }),
-                            Column::Size | Column::Packed | Column::Ratio => cell
-                                .justify_end()
-                                .text_color(p.text_secondary)
-                                .child(value(row, column)),
-                            _ => cell
-                                .text_color(p.text_secondary)
-                                .when(matches!(column, Column::Attr | Column::Crc), |d| {
-                                    d.font_family(p.mono).text_size(px(11.))
                                 })
-                                .child(text(value(row, column))),
                         };
-                        sized(cell, column, self.col_widths[index])
+                        sized(cell, column, self.col_widths[index]).into_any_element()
                     }),
             )
+            .children(table_metadata(
+                row,
+                columns
+                    .filter(|(_, column)| !matches!(column, Column::Encrypted | Column::Name))
+                    .map(|(index, column)| (column, self.col_widths[index])),
+                p,
+                window,
+            ))
             .into_any_element()
     }
 
@@ -2089,8 +2275,8 @@ fn property(title: &'static str, value: String, p: Palette) -> Div {
         )
 }
 
-fn entry_badge(row: &EntryRow, large: bool, p: Palette) -> Div {
-    let ext = if row.folder {
+fn badge_text(row: &EntryRow) -> String {
+    if row.folder {
         "DIR".into()
     } else {
         row.name
@@ -2099,7 +2285,10 @@ fn entry_badge(row: &EntryRow, large: bool, p: Palette) -> Div {
             .map_or("FILE".into(), |(_, ext)| {
                 ext.chars().take(5).collect::<String>().to_uppercase()
             })
-    };
+    }
+}
+
+fn entry_badge(row: &EntryRow, large: bool, p: Palette) -> Div {
     div()
         .flex_none()
         .w(px(if large { 48. } else { 30. }))
@@ -2124,7 +2313,7 @@ fn entry_badge(row: &EntryRow, large: bool, p: Palette) -> Div {
         .child(if row.folder && !large {
             widgets::icon("folder", 16., p.accent_text).into_any_element()
         } else {
-            text(ext).text_center().into_any_element()
+            text(badge_text(row)).text_center().into_any_element()
         })
 }
 
@@ -2141,6 +2330,222 @@ fn value(row: &EntryRow, column: Column) -> String {
         Column::Name => Some(row.name.clone()),
     };
     text.unwrap_or_else(|| UNKNOWN.into())
+}
+
+fn table_name(row: &EntryRow, global: bool, palette: Palette) -> impl IntoElement + Styled {
+    let name = SharedString::from(if global { &row.path } else { &row.name }.clone());
+    let name_color = if row.unsafe_name.is_some() {
+        palette.error_text
+    } else {
+        palette.text_primary
+    };
+    let badge = SharedString::from(badge_text(row));
+    canvas(
+        move |bounds, window, cx| {
+            let badge_size = size(window.pixel_snap(px(30.)), window.pixel_snap(px(15.)));
+            let badge_bounds = Bounds::new(
+                point(
+                    bounds.left(),
+                    window.pixel_snap(bounds.top() + (bounds.size.height - badge_size.height) / 2.),
+                ),
+                badge_size,
+            );
+            let name_bounds = Bounds::from_corners(
+                point(
+                    (badge_bounds.right() + window.pixel_snap(px(8.))).min(bounds.right()),
+                    bounds.top(),
+                ),
+                bounds.bottom_right(),
+            );
+            let mut style = window.text_style();
+            style.color = name_color.into();
+            let label = TableText::layout(name, name_bounds, &style, TextAlign::Left, window, cx);
+            style.color = palette.text_dim.into();
+            style.font_family = palette.mono.into();
+            style.font_size = px(8.5).into();
+            let badge =
+                TableText::layout(badge, badge_bounds, &style, TextAlign::Center, window, cx);
+            (badge_bounds, badge, label)
+        },
+        move |bounds, (badge_bounds, badge, name), window, cx| {
+            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                window.paint_quad(
+                    gpui::fill(badge_bounds, palette.bg_track)
+                        .corner_radii(px(palette.radius_chip)),
+                );
+                window.paint_layer(bounds, |window| {
+                    badge.paint(window, cx);
+                    name.paint(window, cx);
+                });
+            });
+        },
+    )
+    .h_full()
+}
+
+struct TableText {
+    line: std::sync::Arc<gpui::LineLayout>,
+    bounds: Bounds<gpui::Pixels>,
+    origin: gpui::Point<gpui::Pixels>,
+    baseline: gpui::Pixels,
+    color: gpui::Hsla,
+}
+
+impl TableText {
+    fn layout(
+        text: SharedString,
+        bounds: Bounds<gpui::Pixels>,
+        style: &TextStyle,
+        align: TextAlign,
+        window: &Window,
+        cx: &App,
+    ) -> Self {
+        let font_size = style.font_size.to_pixels(window.rem_size());
+        let line_height = window.pixel_snap(
+            style
+                .line_height
+                .to_pixels(font_size.into(), window.rem_size()),
+        );
+        let runs = [style.to_run(text.len())];
+        let mut line = window
+            .text_system()
+            .layout_line(&text, font_size, &runs, None);
+        if align != TextAlign::Right && line.width > bounds.size.width {
+            let (short, runs) = cx
+                .text_system()
+                .line_wrapper(style.font(), font_size)
+                .truncate_line(text, bounds.size.width, "…", &runs, TruncateFrom::End);
+            line = window
+                .text_system()
+                .layout_line(&short, font_size, &runs, None);
+        }
+        let x = match align {
+            TextAlign::Left => bounds.left(),
+            TextAlign::Center => (bounds.left() + bounds.right() - line.width) / 2.,
+            TextAlign::Right => bounds.right() - line.width.ceil(),
+        };
+        let y = window.pixel_snap(bounds.top() + (bounds.size.height - line_height) / 2.);
+        let baseline = (line_height - line.ascent - line.descent) / 2. + line.ascent;
+        Self {
+            line,
+            bounds,
+            origin: point(x, y),
+            baseline,
+            color: style.color,
+        }
+    }
+
+    fn paint(&self, window: &mut Window, cx: &App) {
+        window.with_content_mask(
+            Some(ContentMask {
+                bounds: self.bounds,
+            }),
+            |window| {
+                let visible = window.content_mask().bounds;
+                if visible.is_empty() {
+                    return;
+                }
+                for run in &self.line.runs {
+                    let extent = cx
+                        .text_system()
+                        .bounding_box(run.font_id, self.line.font_size)
+                        .size;
+                    for glyph in &run.glyphs {
+                        let x = self.origin.x + glyph.position.x;
+                        if !Bounds::new(point(x, self.origin.y), extent).intersects(&visible) {
+                            continue;
+                        }
+                        let position = point(x, self.origin.y + self.baseline + glyph.position.y);
+                        if glyph.is_emoji {
+                            let _ = window.paint_emoji(
+                                position,
+                                run.font_id,
+                                glyph.id,
+                                self.line.font_size,
+                            );
+                        } else {
+                            let _ = window.paint_glyph(
+                                position,
+                                run.font_id,
+                                glyph.id,
+                                self.line.font_size,
+                                self.color,
+                            );
+                        }
+                    }
+                }
+            },
+        );
+    }
+}
+
+// The metadata columns have fixed widths and no interactions of their own.
+// Paint them together so each visible row needs a single layout node for them.
+fn table_metadata(
+    row: &EntryRow,
+    columns: impl Iterator<Item = (Column, f32)>,
+    palette: Palette,
+    window: &Window,
+) -> Option<impl IntoElement> {
+    let gap = window.pixel_snap(px(10.));
+    let mut offset = gpui::px(0.);
+    let cells: Vec<_> = columns
+        .map(|(column, width)| {
+            let width = window.pixel_snap(px(width));
+            let left = offset;
+            offset += width + gap;
+            (column, left, width, SharedString::from(value(row, column)))
+        })
+        .collect();
+    if cells.is_empty() {
+        return None;
+    }
+    let color = gpui::Hsla::from(palette.text_secondary);
+    Some(
+        canvas(
+            move |bounds, window, cx| {
+                let mut text_style = window.text_style();
+                text_style.color = color;
+                let mut mono_style = text_style.clone();
+                mono_style.font_family = palette.mono.into();
+                mono_style.font_size = px(11.).into();
+                cells
+                    .into_iter()
+                    .map(|(column, offset, width, text)| {
+                        let align =
+                            if matches!(column, Column::Size | Column::Packed | Column::Ratio) {
+                                TextAlign::Right
+                            } else {
+                                TextAlign::Left
+                            };
+                        let style = if matches!(column, Column::Attr | Column::Crc) {
+                            &mono_style
+                        } else {
+                            &text_style
+                        };
+                        let left = bounds.left() + offset;
+                        let clip = Bounds::from_corners(
+                            point(left, bounds.top()),
+                            point(left + width, bounds.bottom()),
+                        );
+                        TableText::layout(text, clip, style, align, window, cx)
+                    })
+                    .collect::<Vec<_>>()
+            },
+            move |bounds, cells, window, cx| {
+                // The clipped cells cannot overlap. Give their glyphs one
+                // paint order so GPUI records one layer for the row.
+                window.paint_layer(bounds, |window| {
+                    for cell in cells {
+                        cell.paint(window, cx);
+                    }
+                });
+            },
+        )
+        .w(offset - gap)
+        .h_full()
+        .flex_none(),
+    )
 }
 
 fn totals(info: &EngineInfo) -> String {
@@ -2186,7 +2591,7 @@ enum Command {
     OpenRecent(usize),
     OpenFavorite(usize),
     RemoveFavorite(usize),
-    Reopen,
+    Settings,
     Sort(Column),
     GoTo(NodeId),
     OpenMenu(Menu),
@@ -2217,6 +2622,7 @@ impl Command {
             Self::View => Box::new(ViewMember),
             Self::ExtractTo => Box::new(ExtractTo),
             Self::ExtractHere => Box::new(ExtractHere),
+            Self::Settings => Box::new(MenuSettings),
             _ => return None,
         })
     }
@@ -2282,13 +2688,98 @@ fn menu_parent(menu: Menu) -> Option<Menu> {
     match menu {
         Menu::Recent => Some(Menu::File),
         Menu::Sort => Some(Menu::View),
-        Menu::Settings => Some(Menu::Tools),
         Menu::Shortcuts | Menu::About => Some(Menu::Help),
         _ => None,
     }
 }
 
 impl Browser {
+    pub(crate) fn focused_column(&self) -> usize {
+        if self.col_hidden[self.column_cursor] {
+            Column::ALL
+                .iter()
+                .position(|col| *col == Column::Name)
+                .unwrap()
+        } else {
+            self.column_cursor
+        }
+    }
+
+    fn table_width(&self) -> gpui::Pixels {
+        let columns: f32 = self
+            .col_widths
+            .iter()
+            .zip(self.col_hidden)
+            .filter(|(_, hidden)| !hidden)
+            .map(|(width, _)| width + 10.)
+            .sum();
+        px(columns + 18.)
+    }
+
+    fn column_span(&self, index: usize) -> (gpui::Pixels, gpui::Pixels) {
+        // The Name column fills the room left over after every column's minimum width.
+        let extra_name_width =
+            (self.column_scroll.bounds().size.width - self.table_width()).max(gpui::px(0.));
+        let mut left = px(14.);
+        for (i, column) in Column::ALL.into_iter().enumerate() {
+            if self.col_hidden[i] {
+                continue;
+            }
+            let mut width = px(self.col_widths[i]);
+            if column == Column::Name {
+                width += extra_name_width;
+            }
+            let right = left + width;
+            if i == index {
+                return (left, right);
+            }
+            left = right + px(10.);
+        }
+        (left, left)
+    }
+
+    pub(crate) fn reveal_column(&self, index: usize) {
+        let viewport = self.column_scroll.bounds().size.width;
+        let (left, right) = self.column_span(index);
+        let mut offset = self.column_scroll.offset();
+        if left + offset.x < gpui::px(0.) || right - left > viewport {
+            offset.x = -left;
+        } else if right + offset.x > viewport {
+            offset.x = viewport - right;
+        }
+        self.column_scroll.set_offset(offset);
+    }
+
+    fn step_column(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let index = self.focused_column();
+        let next = if forward {
+            (index + 1..Column::ALL.len()).find(|&i| !self.col_hidden[i])
+        } else {
+            (0..index).rev().find(|&i| !self.col_hidden[i])
+        };
+        if let Some(next) = next {
+            self.column_cursor = next;
+            self.reveal_column(next);
+            cx.notify();
+        }
+    }
+
+    fn resize_column(&mut self, index: usize, width: f32, cx: &mut Context<Self>) {
+        let width = width.clamp(18., 400.);
+        if self.col_widths[index] != width {
+            self.col_widths[index] = width;
+            self.queue_state_save(cx);
+            cx.notify();
+        }
+    }
+
+    fn adjust_focused_column(&mut self, delta: f32, cx: &mut Context<Self>) {
+        let index = self.focused_column();
+        self.resize_column(index, self.col_widths[index] + delta, cx);
+        self.reveal_column(index);
+        cx.notify();
+    }
+
     fn show_column_menu(
         &mut self,
         point: gpui::Point<gpui::Pixels>,
@@ -2360,9 +2851,13 @@ impl Browser {
             ("Find in current folder", "Ctrl+F"),
             ("Find in entire archive", "Enter in search"),
             ("Select all entries", "Ctrl+A"),
+            ("Open entry actions", "Shift+F10 on the list"),
             ("Copy entry path", "Ctrl+Shift+C"),
             ("Toggle folder pane", "F9"),
             ("Toggle details panel", "F11"),
+            ("Move across focused column headers", "Left / Right"),
+            ("Resize focused column", "Shift+Left / Shift+Right"),
+            ("Show or hide Details columns", "Shift+F10 on a header"),
         ]
         .into_iter()
         .map(move |(label, shortcut)| {
@@ -2375,6 +2870,45 @@ impl Browser {
                 .child(div().flex_1().child(label))
                 .child(div().text_color(p.text_dim).child(key_hint(shortcut)))
         })
+    }
+
+    fn show_entry_actions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let details_left = self.column_scroll.bounds().left();
+        let Some(tab) = self.tab_mut() else {
+            return;
+        };
+        let Some(pitch) = tab.measured_line_height() else {
+            return;
+        };
+        let scroll = tab.scroll.0.borrow();
+        let viewport = scroll.base_handle.bounds();
+        let offset = scroll.base_handle.offset().y;
+        let columns = tab.visual_columns;
+        let index = tab
+            .selection
+            .cursor
+            .and_then(|id| tab.view.positions.get(&id).copied())
+            .unwrap_or_else(|| ((-offset / pitch) as usize).saturating_mul(columns));
+        let Some(entry) = tab.view.rows.get(index) else {
+            return;
+        };
+        let id = entry.id;
+        let below_entry = offset + pitch * ((index / columns) + 1);
+        let last_pixel = (viewport.size.height - gpui::px(1.)).max(gpui::px(0.));
+        let y = viewport.top() + below_entry.clamp(gpui::px(0.), last_pixel);
+        let x = if tab.mode == ViewMode::Details {
+            details_left + px(14.)
+        } else {
+            let step = (viewport.size.width - px(2. * GRID_PADDING - GRID_GAP)) / columns as f32;
+            viewport.left() + px(GRID_PADDING) + step * (index % columns)
+        };
+        drop(scroll);
+        if tab.selection.contains(id) {
+            tab.selection.cursor = Some(id);
+        } else {
+            self.select_row(id, Modifiers::default(), cx);
+        }
+        self.open_menu(Menu::Entry, Some(point(x, y)), window, cx);
     }
 
     fn open_menu(
@@ -2560,17 +3094,8 @@ impl Browser {
             .collect(),
             Menu::Tools => vec![
                 E::unavailable("Benchmark", "", "Not available in this build"),
-                E::item("Settings…", "Ctrl+,", OpenMenu(Menu::Settings)),
+                E::item("Settings…", "Ctrl+,", Settings),
             ],
-            Menu::Settings => vec![E::item(
-                if self.reopen {
-                    "✓ Reopen archive tabs"
-                } else {
-                    "Reopen archive tabs"
-                },
-                "",
-                Reopen,
-            )],
             Menu::Recent => self
                 .recent
                 .archives
@@ -2657,7 +3182,6 @@ impl Browser {
                     }
                 }
             }
-            Command::Reopen => self.reopen = !self.reopen,
             Command::Sort(col) => self.set_sort(col, cx),
             Command::GoTo(id) => {
                 self.navigate(id, cx);
@@ -2665,7 +3189,7 @@ impl Browser {
             }
             _ => {}
         }
-        if matches!(action, Command::Reopen | Command::RemoveFavorite(_)) {
+        if matches!(action, Command::RemoveFavorite(_)) {
             self.write_state();
         }
         cx.notify();
@@ -2755,7 +3279,11 @@ impl Browser {
         let popup = div()
             .id("menu-popup")
             .role(Role::Menu)
-            .aria_label("Menu commands")
+            .aria_label(if menu == Menu::Entry {
+                "Archive entry actions"
+            } else {
+                "Menu commands"
+            })
             .min_w(px(225.))
             .when(matches!(menu, Menu::Ancestors(_)), |d| {
                 d.max_w(px(400.))

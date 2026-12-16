@@ -55,8 +55,9 @@ The network caps what can move:
    ranges) and send back encoded bitstreams.
 2. **Frame-exact or not at all.** A chunked encode must have the same frame count, timestamps and order as the
    source. It is checked before publishing, like every other xdis output.
-3. **One encoder build per output.** All chunks of one file come from fingerprint-identical encoders (E8), or
-   the file is re-encoded with one build.
+3. **One FFmpeg version and encode configuration per output.** Every worker uses the same FFmpeg version
+   and the same encoder arguments, apart from the input paths and trim range. CPU architecture and exact
+   encoded bytes may differ. Hash each cached chunk to detect corruption, not to decide whether hosts match.
 4. **Constant quality across chunks.** CRF or CQ modes, or per-scene targets chosen by measurement, never
    bitrate targets per chunk.
 5. **Everything resumes.** Probes, scene lists, encoded chunks and quality scores are task outputs in the ledger,
@@ -151,7 +152,8 @@ pts. A sample of the Criterion folder (1080p, 2.4 TiB, 267 films, nearly all H.2
 - **Still to do:**
   - Detection runs where the command runs, not yet as a task on a worker.
   - Segments are pushed after the whole split, not as each one is cut.
-  - The ffmpeg round trip (`cargo test -p xdis-media --test split -- --ignored`) is written but has not run yet.
+  - The closed and open GOP H.264 round trips passed on 2026-12-10. The additional HEVC, VC-1, field-coded
+    MPEG-2 and VFR cases from F2.4 are still open.
 
 ## F3. Encoding chunks (L)
 
@@ -164,10 +166,10 @@ pts. A sample of the Criterion folder (1080p, 2.4 TiB, 267 films, nearly all H.2
     statistics.
 - **F3.2: Threads per chunk.** As the operator, I want the most frames per second from each machine.
   *AC:*
-  - A chunk task declares its thread count (`--lp` for SVT-AV1, `--threads` for aomenc, `pools` for x265) and
-    reserves that many slots (backlog-parallel.md P6.1).
-  - A calibration run tries 1, 2, 4 and 8 threads per chunk on each host with a test clip. It picks the setting
-    with the highest frames per second per host, and stores it per encoder and preset.
+  - Each AV1 chunk reserves the declared `--cpus-per-task` against its host's slot budget (P6.1).
+    This is separate from SVT-AV1's `--lp` level, which stays the same on every host for the job.
+  - Calibration of per-host slot budgets at fixed encoding flags, and storing those measurements per
+    encoder and preset, remain open.
 - **F3.3: Rate control that works across chunks.** *AC:*
   - Only CRF or CQ modes are allowed for chunked jobs, unless F5 sets a per-scene value.
   - Two-pass is allowed, per chunk.
@@ -176,18 +178,22 @@ pts. A sample of the Criterion folder (1080p, 2.4 TiB, 267 films, nearly all H.2
   - AV1 film grain (`--film-grain` in SVT-AV1 and aomenc, or a photon-noise table as av1an generates) is applied
     the same way in every chunk.
   - A grain table, if used, is generated once per file and shipped to workers as a base file.
-- **F3.5: HDR and Dolby Vision.** *AC:*
+- **F3.5: HDR and Dolby Vision.** · **AV1 Done 2026-12-10 12:36:36 CST** *AC:*
   - HDR10 mastering and light-level metadata are passed to every chunk's encoder from the probe.
   - HDR10+ dynamic metadata is split per chunk by frame range (with `hdr10plus_tool`) and injected per chunk.
   - Dolby Vision RPUs are extracted once, cut per chunk (with `dovi_tool editor` and frame ranges), and injected
     into each encoded chunk (HEVC), or carried as supported for AV1.
   - A test checks that the final file's per-frame metadata matches the source.
-- **F3.6: Same encoder everywhere.** *AC:*
-  - E8 calibration for video encoders encodes a built-in 2-second clip with the job's exact argv on each host,
-    and compares the bitstream hash.
-  - Hosts whose hash differs prompt as in E8.3.
-  - The default answer for chunked jobs is "exclude", because a visible change at a chunk boundary is worse than
-    a slower encode.
+  - AV1 uses native FFmpeg frame side data instead of separate extract, trim and injection tools. HDR10+
+    selects libaom-av1. Dolby Vision converts single-layer HEVC 8.1/8.4 to AV1 10.1/10.4. The HEVC
+    output path and conversion of enhancement layers remain out of scope for `xdis av1`.
+- **F3.6: Same encoder everywhere.** · **Done 2026-12-10 09:44:32 CST**
+  *AC:*
+  - Compare the complete version token from `ffmpeg -version` and check that the requested encoder is available.
+  - Build the encode argv once from the job settings and use the same encoding flags on every host. Input and
+    trim arguments differ by chunk. Do not compare the bitstreams generated on two architectures.
+  - Reject an explicitly selected host with a different version before encoding. Whole-job output checks still
+    have to pass before publication.
 
 ## F4. Other passes worth spreading (M)
 
@@ -201,33 +207,35 @@ pts. A sample of the Criterion folder (1080p, 2.4 TiB, 267 films, nearly all H.2
 - **F4.3: Analysis passes.** *AC:* scene detection (F2.2), crop detection (`cropdetect` on samples spread through
   the file), black-frame detection and HDR peak analysis run as tasks on spans of the source. Their results are
   merged on the coordinator.
-- **F4.4: Renditions.** As the operator, I want an ABR ladder made in parallel.
+- **F4.4: Renditions.** · **Done 2026-12-10 12:56:38 CST** As the operator, I want an ABR ladder made in parallel.
   *AC:*
   - A job can list renditions (resolution, codec, quality). Each rendition of each chunk is its own task.
   - Packaging to HLS or DASH (`ffmpeg -f hls`, or `shaka-packager`) runs once at the end on the coordinator.
+  - Implemented with `xdis ladder --spec`. One FFmpeg DASH mux pass can emit both static DASH and HLS
+    playlists over shared fragmented MP4 media.
 - **F4.5: Thumbnails and previews.** *AC:* sprite sheets and preview clips run as small tasks on spans of the file,
   and are joined on the coordinator.
 
-## F5. Quality targets per scene (L)
+## F5. Quality targets per scene (L) · Implemented 2026-12-10 12:09:04 CST
 
 av1an's target-quality mode encodes short probes of each scene at a few CRF values, measures them, and picks the
 CRF that meets the target. Each probe is an independent task, which suits xdis well.
 
-- **F5.1: Probe tasks.** *AC:*
+- **F5.1: Probe tasks.** · **Done 2026-12-10 12:09:04 CST** *AC:*
   - For each scene, the planner creates probe tasks: encode the scene, or a sample of it, at a CRF; then
     measure it against the source.
   - Probes run on any worker. The coordinator fits the scores and picks the CRF for the scene's final encode
     task.
   - The search is a bounded binary search or an interpolation (default: at most 4 probes per scene), recorded in
     the ledger.
-- **F5.2: Metrics.** *AC:*
+- **F5.2: Metrics.** · **CPU metrics Done 2026-12-10 12:09:04 CST**, CUDA hardware verification open. *AC:*
   - VMAF (libvmaf in ffmpeg, with the model shipped as a base file), SSIMULACRA2 and XPSNR can be chosen.
   - Metrics run on worker CPUs. A GPU (CUDA VMAF) is used where a worker has the `gpu` tag.
   - The target is a score at a percentile over frames (for example, the 5th percentile of VMAF ≥ 93), not only
     the mean.
-- **F5.3: Zones.** *AC:* a job file can set per-scene or per-range overrides (CRF, preset, grain, filters), as
+- **F5.3: Zones.** · **Done 2026-12-10 12:09:04 CST** *AC:* a job file can set per-scene or per-range overrides (CRF, preset, grain, filters), as
   av1an's zones file does. Overrides apply after the target-quality choice.
-- **F5.4: Report.** *AC:* after a file, `xdis report FILE` shows, per scene: the frames, the chosen CRF, the score,
+- **F5.4: Report.** · **Done 2026-12-10 12:09:04 CST** *AC:* after a file, `xdis report FILE` shows, per scene: the frames, the chosen CRF, the score,
   the size and the host that encoded it. It is also kept as JSON beside the run log.
 
 ## F6. Joining and checking (M)
@@ -280,16 +288,19 @@ CRF that meets the target. Each probe is an independent task, which suits xdis w
 
 ## F9. Running it (M)
 
-- **F9.1: A command for the common case.** As the operator, I want one line for the usual AV1 encode.
+- **F9.1: A command for the common case.** · **Done 2026-12-10 12:09:04 CST** As the operator, I want one line for the usual AV1 encode.
   *AC:*
   - `xdis av1 --crf 30 --preset 4 --output DIR SOURCE…` builds a chunked job with sensible defaults: SVT-AV1,
     scene chunks, Opus audio, copied subtitles, MKV output, and the checks in F6.2.
   - `--target vmaf:93` switches to F5.
-  - `--dry-run` prints the plan for each file: chunk count, hosts, estimated time.
+  - `--dry-run` prints the plan, chunk count and hosts without contacting workers. Passing
+    `--estimate-fps` with a measured fleet rate adds an encode-time estimate. Unmeasured estimates
+    remain unknown.
 - **F9.2: Job files.** *AC:* the E9 TOML form gains `kind = "ffmpeg-chunked"` with sections for video (encoder,
   argv, threads, rate control, grain), audio streams, chunking (method, lengths), quality target and zones. Unknown
   keys are an error.
-- **F9.3: The live view.** *AC:*
+- **F9.3: The live view.** · **Done 2026-12-10 11:52:35 CST**
+  *AC:*
   - The open-units box shows each file's chunks as a strip: planned, pushed, encoding (with host), pulled,
     verified.
   - The file's fps (frames encoded per second, across hosts) and the ETA come from frames, not tasks.
@@ -301,6 +312,108 @@ CRF that meets the target. Each probe is an independent task, which suits xdis w
 ---
 
 ## 4. Experiments to run first
+
+### First end-to-end slice, 2026-12-10
+
+- `xdis av1` now runs one SVT-AV1 chunk at a time per participating host. It reuses the F1/F2 probe, scene
+  list and stream-copy layout, runs FFmpeg through the suite's SSH connection, and transfers compressed bytes
+  only. It does not require an xdis binary on the remote host. Worker version and encoder flags, source stamp
+  and frame span identify the cached chunks. The ledger records frame count, size, xxh3, elapsed time and host.
+- Opus audio encodes alongside video work on the coordinator. The coordinator joins the AV1 stream, muxes
+  prepared Opus (or the original audio), and copies subtitles, chapters, attachments and metadata.
+  It decodes the candidate, checks frame timestamps and packet order and checks
+  audio alignment before publishing without overwriting. The initial scope is progressive SDR, CFR,
+  yuv420p/yuv420p10le and a zero-start timeline. VFR, interlace, HDR and edit lists are refused for now.
+- Test fixtures used x86-64 locally and aarch64 on `neo.local`, with separate binaries from the same BtbN
+  `n9.1-34-g0cad0744d7-20261210` release. A generated 28-second 23.976 fps clip produced 672 decoded frames
+  across eight chunks: `neo.local` encoded two chunks (192 frames), and the coordinator encoded the other six.
+  The output contained AV1 and Opus, preserved the input title, and passed frame and audio timing checks.
+- A second clip had four scene cuts between source keyframes. Six chunks decoded 192 extra source frames
+  as padding; the output still had exactly 672 frames. `neo.local` encoded three chunks (381 output frames).
+  Selecting neo's original 7.1.5 install failed before encoding. After corrupting one cached chunk in the first
+  run, the rerun reused seven and encoded only the damaged chunk, successfully joining chunks from both CPUs.
+- This is the first slice of F3, F6, F7 and F9, not the throughput study below. Audio and scene analysis still
+  run on the coordinator; independently scheduled audio streams and loudness passes are still open.
+  Transfer starts after splitting. VMAF targets and HDR were added later in F5 and F3.5.
+  General job files, extra packaging, and the E9 worker integration remain open.
+
+### AV1 weighted slots · Done 2026-12-10 10:44:52 CST
+
+- `--cpus-per-task` reserves slots per chunk. `--local-slots` and `--host-slots DEST=N`
+  set independent host budgets. One chunk is seeded on each available host before filling
+  extra lanes, then each free lane takes the next chunk. Changing budgets does not change
+  encoding arguments or invalidate verified chunks.
+- Verified on the coordinator and aarch64 `neo.local` with the same FFmpeg
+  `n9.1-34-g0cad0744d7-20261210`, SVT-AV1 preset 7, CRF 30 and `lp=2`. With two slots
+  per chunk, the coordinator's two-slot budget peaked at one FFmpeg process, while Neo's
+  five-slot budget peaked at two processes and four reserved slots. Both completed three
+  chunks. Process instrumentation confirmed one shared argv template apart from the trim
+  spans. The final MKV decoded to all 672 frames. No bitstream equality was checked.
+
+### AV1 live chunk view · Done 2026-12-10 11:52:35 CST
+
+- AV1 publishes an output-scoped `live-av1.json`; the built-in dashboard and `xdis view --file`
+  show its chunk strip, hosts, slot use, per-chunk FPS and frame-based encode ETA. JSON progress has
+  the same frame counts and worker states. Cached frames do not inflate measured throughput.
+- Verified against `neo.local` using the same FFmpeg version and encoder arguments with a 672-frame
+  CFR clip. Captured timed snapshots with positive per-chunk FPS on Neo and non-null fleet ETA while
+  encoding, verified the push/encode/pull transitions, and drew the open-videos panel in a separate
+  terminal. The final MKV decoded to all 672 frames.
+- The common `xdis av1` command and dry-run estimate are in place. The quality target option landed with F5.
+
+### Per-scene AV1 quality targets · Implemented 2026-12-10 12:09:04 CST
+
+- Weighted worker lanes run up to four short searches per scene by default. The ledger records the
+  sampled span, CRF, percentile result, and worker for each probe. The coordinator requests the
+  highest measured passing CRF, or the best measured score when no probe passes. The final report
+  records actual metric scores and flags misses, including misses caused by explicit zone overrides.
+- A mixed local and `neo.local` run at p5 VMAF 93 published all 672 expected frames, with all five
+  final scenes at or above target. Neo ran 8 of 16 probes and encoded 2 of 5 final scenes. Both hosts
+  used FFmpeg `n9.1-34-g0cad0744d7-20261210` and the same encoder-argument template. Changing one
+  scene's zone reused all probes and the other four verified encodes.
+- XPSNR and SSIMULACRA2 were also tested on both machines. CUDA VMAF is selected with
+  `--gpu-host`. The missing-filter preflight was exercised, but the scoring path still needs a CUDA host.
+
+### AV1 HDR preservation · Done 2026-12-10 12:36:36 CST
+
+- The coordinator scans HDR metadata in decoded frame order. FFmpeg's frame trims carry HDR10+
+  and Dolby Vision into the encoder without external metadata extraction or injection. It compares
+  static source values, color tags and dynamic metadata against each verified chunk and the joined file.
+- Tested with matching FFmpeg `n9.1-34-g0cad0744d7-20261210` builds and matching encoder arguments
+  on the coordinator and `neo.local`. The joined files preserved 12 HDR10+ frames with three
+  distinct payloads, 120 Dolby Vision 8.1 frames as AV1 10.1, and 100 Dolby Vision 8.4 frames as
+  AV1 10.4. Neo encoded 6, 59, and 53 frames respectively. Re-encoding the AV1 Dolby Vision
+  outputs also preserved every RPU. No bitstream equality was required.
+- The HDR10+ regression fixture has no dynamic metadata in the opening frames. It tests a cut
+  inside a GOP and confirms that stripping dynamic metadata at final mux leaves no published file.
+- Source fixtures for the fleet test came from the [FFmpeg HEVC tests](https://fate-suite.ffmpeg.org/hevc/)
+  and the [Chromium media tests](https://chromium.googlesource.com/chromium/src/media/+/refs/heads/main/test/data/).
+
+### Rendition ladders · Done 2026-12-10 12:56:38 CST
+
+- A common source-frame grid supplies separate weighted tasks for each rendition and segment.
+  The coordinator checks the final frame counts, segment boundaries, codecs, resolutions and
+  shared audio before atomically publishing the package. Verified chunks are reusable.
+- On `neo.local` and the coordinator, two AV1, one AVC and one HEVC renditions each decoded to
+  78 frames with switch points at frames 0 and 48. Each host encoded one segment of every
+  rendition. Instrumentation confirmed FFmpeg `n9.1-34-g0cad0744d7-20261210` on both and the
+  same args per rendition apart from frame trims (48- and 30-frame segments). Only the coordinator
+  ran packaging, once for both manifests. No byte-exact check was required.
+- Tested HLS-only, DASH-only, HEVC codec signaling in both manifests, reuse after changing a
+  rendition's CRF, and refusal to publish a package missing a media fragment. This initial
+  ladder path is SDR with shared AAC.
+
+### File scheduling for video batches · Done 2026-12-10 15:15:47 CST
+
+- `xdis av1` and `xdis ladder` now assign inputs to file lanes when a batch contains more than one
+  file. A lane holds its slot reservation through publication and takes the next queued file when
+  free. All of a file's video tasks use its assigned worker. The coordinator still verifies and
+  muxes or packages the result. Single-input auto scheduling still spreads chunks across hosts.
+- Verified with two inputs and matching FFmpeg on the coordinator and `neo.local` for both
+  commands. Each host encoded one entire input's video work. Explicit `--schedule chunks` spread
+  each input across both hosts again.
+
+### Remaining performance experiments
 
 Measure on the two real machines (7950X and 7900X, 1 GbE) before committing to the design:
 

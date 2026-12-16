@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::scale::px;
+use crate::words::{PROPERTIES, pick};
 use gpui::{
     App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
     Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, actions,
@@ -28,8 +29,10 @@ use xx_core::info::{Checksums, DirSize};
 use xx_core::{Entry, format_size};
 use xx_ops::EntryAttributes;
 
+#[cfg(target_os = "macos")]
+mod get_info;
+
 use super::Shell;
-use crate::assets::MONO;
 use crate::theme::{Palette, palette};
 
 actions!(xxplorer, [ShowProperties]);
@@ -99,6 +102,9 @@ struct Info {
     created: Option<SystemTime>,
     accessed: Option<SystemTime>,
     link_target: Option<PathBuf>,
+    cloud: Option<xx_core::cloud::CloudStatus>,
+    sharing: Option<xx_sys::cloud::Sharing>,
+    versions: Vec<xx_core::versions::Version>,
     attributes: EntryAttributes,
     owner: String,
     group: String,
@@ -137,6 +143,9 @@ pub(crate) struct PropertiesView {
     drive_note: Option<(String, bool)>,
     /// The tab to open on once it exists (Drive, from a volume's sidebar menu).
     preferred: Option<Tab>,
+    /// What only a Mac has, once read.
+    #[cfg(target_os = "macos")]
+    get_info: Option<get_info::GetInfo>,
     _subs: Vec<Subscription>,
 }
 
@@ -164,7 +173,7 @@ impl PropertiesView {
     fn action_button(
         id: usize,
         label: &'static str,
-        action: fn(&mut Self, &mut Context<Self>),
+        action: impl Fn(&mut Self, &mut Context<Self>) + 'static,
         cx: &Context<Self>,
     ) -> Button {
         let view = cx.weak_entity();
@@ -172,7 +181,7 @@ impl PropertiesView {
             .id(id)
             .size(Size::Small)
             .on_activate(move |_, cx| {
-                let _ = view.update(cx, action);
+                let _ = view.update(cx, &action);
             })
     }
 
@@ -216,8 +225,12 @@ impl PropertiesView {
             drive_busy: false,
             drive_note: None,
             preferred: None,
+            #[cfg(target_os = "macos")]
+            get_info: None,
             _subs: subscribers,
         };
+        #[cfg(target_os = "macos")]
+        view.load_get_info(cx);
         if view.paths.len() > 1 {
             view.load_selection(cx);
         } else {
@@ -236,9 +249,13 @@ impl PropertiesView {
     /// thread; a plain folder only costs a read of mountinfo).
     fn load_drive(&mut self, cx: &mut Context<Self>) {
         let path = self.path.clone();
+        #[cfg(not(target_os = "macos"))]
         let task = cx.background_spawn(async move {
             xx_sys::udisks::UDisks::system().ok()?.drive_tools(&path)
         });
+        // diskutil's SMART status and NVMe log (MAC-D11).
+        #[cfg(target_os = "macos")]
+        let task = cx.background_spawn(async move { xx_sys::drive_tools::mac_drive_tools(&path) });
         cx.spawn(async move |this, cx| {
             let tools = task.await;
             this.update(cx, |this, cx| {
@@ -356,7 +373,7 @@ impl PropertiesView {
             .map(|t| TabItem::new(t.token(), t.label()))
             .collect();
         let selected = self.tab.token();
-        let entity = cx.new(|_| Tabs::new("Properties", items, Some(selected.into())));
+        let entity = cx.new(|_| Tabs::new(PROPERTIES, items, Some(selected.into())));
         let sub = cx.subscribe(&entity, move |this, _, ev: &TabChanged, cx| {
             if let Some(t) = tabs.iter().find(|t| ev.0.as_deref() == Some(t.token())) {
                 this.tab = *t;
@@ -383,17 +400,32 @@ impl PropertiesView {
                 .map(EntryAttributes::from)
                 != Some(attributes)
             {
-                return Err("The item changed while opening Properties");
+                return Err(pick(
+                    "The item changed while opening Properties",
+                    "The item changed while opening its information",
+                ));
             }
             entry.mode = attributes.mode;
             let link_target = entry
                 .is_symlink
                 .then(|| std::fs::read_link(&path).ok())
-                .flatten();
+                .flatten()
+                .or_else(|| {
+                    (entry.is_alias)
+                        .then(|| xx_core::alias::resolve(&path, false).ok())
+                        .flatten()
+                });
             Ok::<_, &'static str>(Info {
                 created: meta.created().ok(),
                 accessed: meta.accessed().ok(),
                 link_target,
+                cloud: xx_sys::cloud::status(&path),
+                sharing: xx_sys::cloud::sharing(&path),
+                versions: if entry.is_symlink {
+                    Vec::new()
+                } else {
+                    xx_core::versions::of(&path)
+                },
                 owner: xx_core::info::user_name(attributes.uid)
                     .unwrap_or_else(|| attributes.uid.to_string()),
                 group: xx_core::info::group_name(attributes.gid)
@@ -444,6 +476,8 @@ impl PropertiesView {
             self.app_choices(&info.entry, cx);
         }
         self.info = Some(info);
+        #[cfg(target_os = "macos")]
+        self.sync_levels(cx);
         cx.notify();
     }
 
@@ -503,25 +537,13 @@ impl PropertiesView {
     }
 
     fn app_choices(&mut self, e: &Entry, cx: &mut Context<Self>) {
-        let Some(desktop) = cx.try_global::<crate::Desktop>().cloned() else {
-            return;
-        };
-        let mime = e
-            .mime
-            .as_deref()
-            .unwrap_or(xx_desktop::mime::OCTET_STREAM)
-            .to_string();
-        let default = desktop
-            .apps
-            .default_for(&desktop.mime, &mime)
-            .map(|a| a.id.clone());
+        let mime = (e.mime.as_deref()).unwrap_or(xx_desktop::mime::OCTET_STREAM);
+        let default = crate::openers::default(&e.path, mime, cx).map(|app| app.id);
         let mut seen = std::collections::HashSet::new();
-        let options: Vec<OptionItem> = desktop
-            .apps
-            .apps_for(&desktop.mime, &mime)
+        let options: Vec<OptionItem> = crate::openers::for_file(&e.path, mime, cx)
             .into_iter()
-            .filter(|a| seen.insert(a.id.clone()))
-            .map(|a| OptionItem::new(a.id.clone(), a.name.clone()))
+            .filter(|app| seen.insert(app.id.clone()))
+            .map(|app| OptionItem::new(app.id, app.name))
             .collect();
         if options.is_empty() {
             return;
@@ -537,6 +559,66 @@ impl PropertiesView {
         self.apps = Some(select);
     }
 
+    /// What the chosen app can become the default for.
+    fn default_buttons(&self, differs: bool, cx: &Context<Self>) -> Vec<Button> {
+        #[cfg(target_os = "macos")]
+        {
+            use xx_sys::openers::Scope;
+            let button = |id, label, scope| {
+                Self::action_button(id, label, move |this, cx| this.set_opener(scope, cx), cx)
+                    .variant(Variant::Outline)
+            };
+            vec![
+                button(2, "This file", Scope::File).disabled(self.saving || !differs),
+                button(5, "Change all", Scope::Type).disabled(self.saving),
+            ]
+        }
+        #[cfg(target_os = "linux")]
+        vec![
+            Self::action_button(2, "Set as default", Self::set_default, cx)
+                .variant(Variant::Outline)
+                .disabled(self.saving || !differs),
+        ]
+    }
+
+    /// Finder too opens this file, or every file of its type, with the chosen app (MAC-S2).
+    #[cfg(target_os = "macos")]
+    fn set_opener(&mut self, scope: xx_sys::openers::Scope, cx: &mut Context<Self>) {
+        use xx_sys::openers::Scope;
+        let (Some(app), Some(info)) = (self.chosen_app.clone(), self.info.as_ref()) else {
+            return;
+        };
+        if self.saving {
+            return;
+        }
+        let file = info.entry.path.clone();
+        self.saving = true;
+        self.notice = None;
+        cx.notify();
+        let answer = xx_sys::openers::set_default(Path::new(&app), &file, scope);
+        cx.spawn(async move |this, cx| {
+            let answer = answer.recv().await;
+            let _ = this.update(cx, |this, cx| {
+                this.saving = false;
+                this.notice = Some(match answer {
+                    Ok(Ok(())) => {
+                        this.default_app = Some(app.clone());
+                        let name = xx_sys::openers::name(Path::new(&app));
+                        match scope {
+                            Scope::File => format!("This file opens with {name} now"),
+                            Scope::Type => format!("Every file like this opens with {name} now"),
+                        }
+                    }
+                    Ok(Err(why)) => format!("Couldn't set the app: {why}"),
+                    Err(_) => "macOS didn't say whether it worked".into(),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    #[cfg(target_os = "linux")]
     fn set_default(&mut self, cx: &mut Context<Self>) {
         if self.saving {
             return;
@@ -769,6 +851,8 @@ impl PropertiesView {
                             });
                         }
                         this.update_owner_fields(attributes, cx);
+                        #[cfg(target_os = "macos")]
+                        this.sync_levels(cx);
                         this.notice = Some(notice);
                     }
                     Err(e) => this.notice = Some(format!("Couldn't update attributes · {e}")),
@@ -854,7 +938,9 @@ fn row(
                 .min_w_0()
                 .overflow_hidden()
                 .text_ellipsis()
-                .when(mono, |d| d.font_family(MONO).text_size(px(12.)))
+                .when(mono, |d| {
+                    d.font_family(crate::theme::mono()).text_size(px(12.))
+                })
                 .child(value.into()),
         )
 }
@@ -899,7 +985,7 @@ fn checksum_row(id: usize, label: &'static str, value: &str, p: Palette) -> impl
                 .flex_1()
                 .text_size(px(12.))
                 .line_height(px(18.))
-                .font_family(MONO)
+                .font_family(crate::theme::mono())
                 .child(displayed),
         )
         .child(
@@ -1054,7 +1140,15 @@ impl PropertiesView {
             .child(row("Modified", format_modified(e.modified), false, p))
             .when_some(info.accessed, |d, t| {
                 d.child(row("Accessed", format_modified(Some(t)), false, p))
+            })
+            .children(self.more_dates(p))
+            .when_some(info.cloud.as_ref(), |d, status| {
+                d.child(row("Cloud", status.text(), false, p))
             });
+        for (label, text) in info.sharing.iter().flat_map(|sharing| sharing.rows()) {
+            body = body.child(row(label, text, false, p));
+        }
+        body = body.children(self.get_info_panel(p, cx));
         if let Some(select) = &self.apps {
             let differs = self.chosen_app.is_some() && self.chosen_app != self.default_app;
             body = body.child(section("Open with", p)).child(
@@ -1063,14 +1157,95 @@ impl PropertiesView {
                     .items_center()
                     .gap(px(8.))
                     .child(div().flex_1().child(select.clone()))
-                    .child(
-                        Self::action_button(2, "Set as default", Self::set_default, cx)
-                            .variant(Variant::Outline)
-                            .disabled(self.saving || !differs),
-                    ),
+                    .children(self.default_buttons(differs, cx)),
             );
         }
+        if !info.versions.is_empty() {
+            body = body
+                .child(section("Versions", p))
+                .child(self.versions(info, p, cx));
+        }
         body
+    }
+
+    /// Earlier versions, the newest first (MAC-F12).
+    fn versions(&self, info: &Info, p: Palette, cx: &Context<Self>) -> impl IntoElement {
+        let rows = info.versions.iter().enumerate().map(|(i, version)| {
+            let view = cx.weak_entity();
+            let when = format_modified(Some(version.saved));
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(div().flex_1().min_w_0().truncate().child(when).when_some(
+                    version.conflict.as_ref(),
+                    |d, computer| {
+                        d.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(p.text_muted)
+                                .truncate()
+                                .child(format!("Conflict, from {computer}")),
+                        )
+                    },
+                ))
+                .child(
+                    Button::new("Restore a copy")
+                        .id(100 + i)
+                        .size(Size::Small)
+                        .variant(Variant::Outline)
+                        .disabled(self.saving)
+                        .on_activate(move |_, cx| {
+                            let _ = view.update(cx, |this, cx| this.restore_version(i, cx));
+                        }),
+                )
+        });
+        div()
+            .id("versions")
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .max_h(px(180.))
+            .overflow_y_scroll()
+            .children(rows)
+    }
+
+    fn restore_version(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(version) = self.info.as_ref().and_then(|info| info.versions.get(index)) else {
+            return;
+        };
+        let (file, contents) = (self.path.clone(), version.contents.clone());
+        let when = jiff::Timestamp::try_from(version.saved)
+            .unwrap_or_default()
+            .to_zoned(jiff::tz::TimeZone::system())
+            .strftime("%Y-%m-%d %H.%M.%S")
+            .to_string();
+        self.saving = true;
+        self.notice = None;
+        let task = cx.background_spawn(async move {
+            #[cfg(target_os = "macos")]
+            return xx_ops::UndoHistory::new(crate::operations::job_directory())
+                .restore_version(&file, &contents, &when);
+            // Linux keeps no versions, so nothing gets here.
+            #[cfg(target_os = "linux")]
+            anyhow::bail!("{file:?} {contents:?} {when}")
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.saving = false;
+                this.notice = Some(match result {
+                    Ok::<PathBuf, _>(path) => format!(
+                        "Saved as “{}”",
+                        path.file_name().unwrap_or_default().to_string_lossy()
+                    ),
+                    Err(error) => format!("Could not restore the version · {error:#}"),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     fn permissions(&self, info: &Info, p: Palette, cx: &Context<Self>) -> gpui::Div {
@@ -1094,7 +1269,16 @@ impl PropertiesView {
                 p,
             ))
             .child(row("Mode", e.permissions(), true, p));
-        for (i, who) in ["Owner", "Group", "Others"].iter().enumerate() {
+        let (levels, each) = match self.level_rows(p, cx) {
+            Some((levels, each)) => (Some(levels), each),
+            None => (None, true),
+        };
+        body = body.children(levels);
+        for (i, who) in ["Owner", "Group", "Others"]
+            .iter()
+            .enumerate()
+            .filter(|_| each)
+        {
             body = body.child(
                 div()
                     .flex()
@@ -1118,7 +1302,10 @@ impl PropertiesView {
                         .text_size(px(12.))
                         .text_color(p.text_muted)
                         .child(if e.is_symlink {
-                            "Open Properties on the target to edit its permissions."
+                            pick(
+                                "Open Properties on the target to edit its permissions.",
+                                "Get Info on the original to edit its permissions.",
+                            )
                         } else {
                             "Only the owner or administrator can change permissions."
                         }),
@@ -1152,6 +1339,7 @@ impl PropertiesView {
                         ),
                 )
             })
+            .child(self.access_list(info, p, cx))
     }
 
     fn checksums(&self, info: &Info, p: Palette, cx: &Context<Self>) -> gpui::Div {
@@ -1196,7 +1384,7 @@ impl PropertiesView {
     }
 
     /// Several items: what they are, where, and their combined size.
-    fn summary(&self, selection: &Selection, p: Palette) -> gpui::Div {
+    fn summary(&self, selection: &Selection, p: Palette, cx: &Context<Self>) -> gpui::Div {
         let plural =
             |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
         let what = match (selection.folders, selection.files) {
@@ -1222,6 +1410,28 @@ impl PropertiesView {
                 d.child(row("Location", l.display().to_string(), true, p))
             })
             .child(size_row(size, detail, p))
+            .children(self.get_info_panel(p, cx))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn more_dates(&self, _: Palette) -> Option<gpui::Div> {
+        None
+    }
+
+    #[cfg(target_os = "linux")]
+    fn get_info_panel(&self, _: Palette, _: &Context<Self>) -> Option<gpui::Div> {
+        None
+    }
+
+    /// Owner, group and everyone as one choice each, and whether to show every permission.
+    #[cfg(target_os = "linux")]
+    fn level_rows(&self, _: Palette, _: &Context<Self>) -> Option<(gpui::Div, bool)> {
+        None
+    }
+
+    #[cfg(target_os = "linux")]
+    fn access_list(&self, _: &Info, _: Palette, _: &Context<Self>) -> gpui::Div {
+        div()
     }
 }
 
@@ -1517,7 +1727,7 @@ impl Render for PropertiesView {
         let viewport = div()
             .id("properties")
             .role(Role::Group)
-            .aria_label("Properties")
+            .aria_label(PROPERTIES)
             .w(px(460.))
             .max_w_full()
             .max_h(max_height)
@@ -1537,7 +1747,7 @@ impl Render for PropertiesView {
         };
         let body = if let Some(selection) = &self.selection {
             body.child(title(format!("{} items", self.paths.len())))
-                .child(self.summary(selection, p))
+                .child(self.summary(selection, p, cx))
         } else if let Some(info) = &self.info {
             let panel = match self.tab {
                 Tab::General => self.general(info, p, cx),
@@ -1618,7 +1828,7 @@ impl Shell {
         let content = view.clone();
         let close = cx.weak_entity();
         let dialog = cx.new(move |cx| {
-            let mut d = Dialog::with_content("Properties", move || {
+            let mut d = Dialog::with_content(pick("Properties", "Info"), move || {
                 let close = close.clone();
                 div()
                     .flex()
@@ -1862,12 +2072,72 @@ mod tests {
         assert_eq!((size.files, size.dirs, size.bytes), (2, 0, 150));
     }
 
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn the_macs_get_info_and_dialogs(cx: &mut gpui::TestAppContext) {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let r = d.path();
+        let file = r.join("a.txt");
+        std::fs::write(&file, "x").unwrap();
+        let (shell, visual) = open(cx, r);
+        visual.update(|window, cx| {
+            shell.update(cx, |s, cx| s.show_properties(file.clone(), window, cx))
+        });
+        visual.run_until_parked();
+        let view = view_of(&shell, visual);
+        // Reading is off the UI thread.
+        let settled = |visual: &mut gpui::VisualTestContext,
+                       done: &dyn Fn(&PropertiesView) -> bool| {
+            for _ in 0..500 {
+                visual.run_until_parked();
+                if visual.update(|_, cx| done(view.read(cx))) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            panic!("the panel never got there");
+        };
+        settled(visual, &|v| v.get_info.is_some());
+        visual.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.choose_level(2, 0, false, cx);
+                assert_eq!(v.new_mode(cx) & 0o7, 0);
+                v.tab = Tab::Permissions;
+                cx.notify();
+            })
+        });
+        visual.run_until_parked();
+        assert_eq!(
+            file.metadata().unwrap().permissions().mode() & 0o4,
+            0o4,
+            "not saved yet"
+        );
+
+        visual.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                s.prompt_batch_rename(vec![file.clone()], window, cx)
+            })
+        });
+        visual.run_until_parked();
+        assert!(visual.update(|_, cx| shell.read(cx).file_prompt.is_some()));
+        let found = vec![(file.clone(), 4096), (r.join("b"), 0)];
+        visual.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                s.show_uninstall("Tool".into(), found, window, cx)
+            })
+        });
+        visual.run_until_parked();
+        visual.update(|window, cx| shell.update(cx, |s, cx| s.dismiss_prompt(window, cx)));
+        assert!(file.exists());
+    }
+
     #[test]
     fn the_last_total_stands_in_until_the_new_count_passes_it() {
         let before = DirSize {
             files: 1000,
             dirs: 10,
-            bytes: 5_000_000,
+            bytes: 5_200_000,
             ..DirSize::default()
         };
         let early = SizeState::Counting {
@@ -1878,7 +2148,7 @@ mod tests {
             previous: Some((before, Instant::now())),
         };
         let (main, detail) = size_text(&early, true);
-        assert_eq!(main, "5.0 MB · 1000 files, 10 folders");
+        assert_eq!(main, "5.2 MB · 1000 files, 10 folders");
         assert_eq!(
             detail.as_deref(),
             Some("as of a moment ago, counting again…")

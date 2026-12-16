@@ -2360,6 +2360,7 @@ fn create(options: &Options, archive: &Path, listing: &Listing) -> Result<i32> {
                 .remove_files
                 .then_some(&mut complete as &mut dyn FnMut(usize)),
             label: label.as_ref(),
+            manifest_member: None,
         };
         if interactive_walk {
             let sources = options
@@ -3144,6 +3145,7 @@ fn mutate(options: &Options, action: Action, archive: &Path, listing: &Listing) 
                     .remove_files
                     .then_some(&mut complete as &mut dyn FnMut(usize)),
                 label: None,
+                manifest_member: None,
             };
             if let Some(inputs) = interactive_inputs.take() {
                 tarball::create_streaming(

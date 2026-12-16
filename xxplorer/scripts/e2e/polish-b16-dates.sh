@@ -55,16 +55,16 @@ if [[ "${1:-}" == --nested ]]; then
 
     keys ctrl-shift-comma
     sleep 0.6
-    ptr move "${B16_TAB_X:-404}" "${B16_TAB_Y:-281}" click
+    ptr move "${B16_TAB_X:-277}" "${B16_TAB_Y:-241}" click
     sleep 0.3
     grim "$out/b16-settings.png"
     if "${B16_PROBE:-false}"; then
         echo 0 > "$W/result"
         exit
     fi
-    ptr move "${B16_SELECT_X:-795}" "${B16_SELECT_Y:-261}" click
+    ptr move "${B16_SELECT_X:-811}" "${B16_SELECT_Y:-167}" click
     sleep 0.3
-    ptr move "${B16_SELECT_X:-795}" "${B16_ABSOLUTE_Y:-340}" click
+    ptr move "${B16_SELECT_X:-811}" "${B16_ABSOLUTE_Y:-246}" click
     keys escape
     ptr move 1200 700
     expect_dates absolute "Settings → View → Absolute" \
@@ -114,7 +114,7 @@ export XDG_RUNTIME_DIR="$W/runtime" XDG_CACHE_HOME="$W/xdg/cache" XDG_STATE_HOME
     XDG_DATA_HOME="$W/xdg/data" XDG_CONFIG_HOME="$W/xdg/config" HOME="$H" W \
     WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER=pixman XDG_CURRENT_DESKTOP=labwc \
     XXPLORER_THEME=shadcn-light
-# The design's own sizes (the default is 90 %, B13), which the coordinates below assume.
+# The design's own sizes (the default is 85 %, B13), which the coordinates below assume.
 export XXPLORER_SCALE=100
 unset WAYLAND_DISPLAY DISPLAY XXPLORER_FILEMANAGER1 XXPLORER_MULTI_INSTANCE
 printf -v startup '%q --nested %q' "$0" "$out"

@@ -1,0 +1,1751 @@
+#compdef xdis2
+
+autoload -U is-at-least
+
+_xdis2() {
+    typeset -A opt_args
+    typeset -a _arguments_options
+    local ret=1
+
+    if is-at-least 5.2; then
+        _arguments_options=(-s -S -C)
+    else
+        _arguments_options=(-s -C)
+    fi
+
+    local context curcontext="$curcontext" state line
+    _arguments "${_arguments_options[@]}" : \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+":: :_xdis2_commands" \
+"*::: :->xdis2" \
+&& ret=0
+    case $state in
+    (xdis2)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xdis2-command-$line[1]:"
+        case $line[1] in
+            (plan)
+_arguments "${_arguments_options[@]}" : \
+'-o+[The folder to publish into (with files and folders)]:DIR:_files' \
+'--output=[The folder to publish into (with files and folders)]:DIR:_files' \
+'-p+[A profile from the settings file]:PROFILE:_default' \
+'--profile=[A profile from the settings file]:PROFILE:_default' \
+'--name=[The title'\''s name \[default\: the recipe'\''s, or the first input'\''s name\]]:NAME:_default' \
+'-q+[The queue, whose profile applies when none is given]:QUEUE:_default' \
+'--queue=[The queue, whose profile applies when none is given]:QUEUE:_default' \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'--json[One JSON object per file]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::inputs -- Recipe files (.toml), or video files and folders:_files' \
+&& ret=0
+;;
+(add)
+_arguments "${_arguments_options[@]}" : \
+'-o+[The folder to publish into (with files and folders)]:DIR:_files' \
+'--output=[The folder to publish into (with files and folders)]:DIR:_files' \
+'-p+[A profile from the settings file]:PROFILE:_default' \
+'--profile=[A profile from the settings file]:PROFILE:_default' \
+'--name=[The title'\''s name \[default\: the recipe'\''s, or the first input'\''s name\]]:NAME:_default' \
+'-q+[The queue, whose profile applies when none is given]:QUEUE:_default' \
+'--queue=[The queue, whose profile applies when none is given]:QUEUE:_default' \
+'--priority=[xq job priority within the group]:PRIORITY:_default' \
+'*--after=[Wait for these xq job references to succeed]:JOB:_default' \
+'--at=[Wait until this time or delay (xq --at syntax)]:TIME:_default' \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'--json[One JSON object per file]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::inputs -- Recipe files (.toml), or video files and folders:_files' \
+&& ret=0
+;;
+(migrate)
+_arguments "${_arguments_options[@]}" : \
+'-o+[Write the recipe here instead of to stdout. An existing file is not replaced]:FILE:_files' \
+'--output=[Write the recipe here instead of to stdout. An existing file is not replaced]:FILE:_files' \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+':job -- The runner'\''s resolved recipe, beside its runner.py:_files' \
+&& ret=0
+;;
+(queue)
+_arguments "${_arguments_options[@]}" : \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'--json[Output JSON]' \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_xdis2__subcmd__queue_commands" \
+"*::: :->queue" \
+&& ret=0
+
+    case $state in
+    (queue)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xdis2-queue-command-$line[1]:"
+        case $line[1] in
+            (show)
+_arguments "${_arguments_options[@]}" : \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'--json[Output JSON]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':name:_default' \
+&& ret=0
+;;
+(new)
+_arguments "${_arguments_options[@]}" : \
+'--priority=[Priority relative to other queues]:PRIORITY:_default' \
+'--weight=[Fleet share among queues of the same priority]:WEIGHT:_default' \
+'--open=[Simultaneously open jobs]:OPEN:_default' \
+'--prepare-ahead=[Queued jobs to stage and index ahead of starting]:PREPARE_AHEAD:_default' \
+'--hosts=[Comma-separated host names or '\''all'\'']:HOSTS:_default' \
+'--profile=[Default profile for new jobs]:PROFILE:_default' \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'--json[Output JSON]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':name:_default' \
+&& ret=0
+;;
+(set)
+_arguments "${_arguments_options[@]}" : \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'--json[Output JSON]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':name:_default' \
+'*::settings:_default' \
+&& ret=0
+;;
+(rm)
+_arguments "${_arguments_options[@]}" : \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'--json[Output JSON]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':name:_default' \
+&& ret=0
+;;
+(pause)
+_arguments "${_arguments_options[@]}" : \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'--json[Output JSON]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':name:_default' \
+&& ret=0
+;;
+(resume)
+_arguments "${_arguments_options[@]}" : \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'--json[Output JSON]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':name:_default' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_xdis2__subcmd__queue__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xdis2-queue-help-command-$line[1]:"
+        case $line[1] in
+            (show)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(new)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(set)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(rm)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(pause)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(resume)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+;;
+(events)
+_arguments "${_arguments_options[@]}" : \
+'--since=[Replay retained events after this sequence]:SEQ:_default' \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'--json[Write one JSON object per event, starting with a snapshot]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(monitor)
+_arguments "${_arguments_options[@]}" : \
+'(--replay)--on=[Read the event stream on a host from hosts.toml]:ON:_default' \
+'--replay=[Present the latest recorded monitor state from an NDJSON file]:FILE:_files' \
+'--theme=[Colors for progress bars and the fleet panes]:THEME:(legacy gradient)' \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'--kiosk[Hide the control bar and keep the display up during reconnects]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(job)
+_arguments "${_arguments_options[@]}" : \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_xdis2__subcmd__job_commands" \
+"*::: :->job" \
+&& ret=0
+
+    case $state in
+    (job)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xdis2-job-command-$line[1]:"
+        case $line[1] in
+            (add)
+_arguments "${_arguments_options[@]}" : \
+'-o+[The folder to publish into (with files and folders)]:DIR:_files' \
+'--output=[The folder to publish into (with files and folders)]:DIR:_files' \
+'-p+[A profile from the settings file]:PROFILE:_default' \
+'--profile=[A profile from the settings file]:PROFILE:_default' \
+'--name=[The title'\''s name \[default\: the recipe'\''s, or the first input'\''s name\]]:NAME:_default' \
+'-q+[The queue, whose profile applies when none is given]:QUEUE:_default' \
+'--queue=[The queue, whose profile applies when none is given]:QUEUE:_default' \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'--json[One JSON object per file]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::inputs -- Recipe files (.toml), or video files and folders:_files' \
+&& ret=0
+;;
+(list)
+_arguments "${_arguments_options[@]}" : \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'--json[]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(show)
+_arguments "${_arguments_options[@]}" : \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'--json[]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':job:_default' \
+&& ret=0
+;;
+(run)
+_arguments "${_arguments_options[@]}" : \
+'--slots=[Chunks encoded at once here]:SLOTS:_default' \
+'--min-free-mib=[Start no chunk while free memory would fall below this]:MIB:_default' \
+'--scratch=[Scratch folder \[default\: \[fleet\] coordinator_scratch, else ~/.cache/xcalibur/xdis2\]]:DIR:_files' \
+'--every=[Seconds between status lines while encoding]:EVERY:_default' \
+'(--local)--progress=[Write structured progress to stderr]:PROGRESS:(text json)' \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'--local[Run the original single-host pipeline without a fleet daemon]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':job:_default' \
+&& ret=0
+;;
+(stop)
+_arguments "${_arguments_options[@]}" : \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+':job:_default' \
+&& ret=0
+;;
+(rename)
+_arguments "${_arguments_options[@]}" : \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+':job:_default' \
+':name:_default' \
+&& ret=0
+;;
+(pause)
+_arguments "${_arguments_options[@]}" : \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+':job:_default' \
+&& ret=0
+;;
+(resume)
+_arguments "${_arguments_options[@]}" : \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+':job:_default' \
+&& ret=0
+;;
+(retry)
+_arguments "${_arguments_options[@]}" : \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+':job:_default' \
+&& ret=0
+;;
+(move)
+_arguments "${_arguments_options[@]}" : \
+'(--after)--before=[]:BEFORE:_default' \
+'(--before)--after=[]:AFTER:_default' \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+':job:_default' \
+&& ret=0
+;;
+(log)
+_arguments "${_arguments_options[@]}" : \
+'-n+[]:LINES:_default' \
+'--lines=[]:LINES:_default' \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+':job:_default' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_xdis2__subcmd__job__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xdis2-job-help-command-$line[1]:"
+        case $line[1] in
+            (add)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(list)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(show)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(run)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(stop)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(rename)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(pause)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(resume)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(retry)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(move)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(log)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+;;
+(runtime)
+_arguments "${_arguments_options[@]}" : \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_xdis2__subcmd__runtime_commands" \
+"*::: :->runtime" \
+&& ret=0
+
+    case $state in
+    (runtime)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xdis2-runtime-command-$line[1]:"
+        case $line[1] in
+            (build)
+_arguments "${_arguments_options[@]}" : \
+'--from=[Reference runtime \[default\: ~/.local/share/xdis-war\]]:DIR:_files' \
+'--python=[CPython 3.12 install \[default\: the reference OCR venv'\''s interpreter\]]:DIR:_files' \
+'--pins=[The input checksums \[default\: the reference runtime'\''s checked-in pins\]]:FILE:_files' \
+'--to=[The bundle \[default\: \[tools\] runtime, else ~/.local/share/xdis-runtime\]]:DIR:_files' \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(pin)
+_arguments "${_arguments_options[@]}" : \
+'--from=[Reference runtime \[default\: ~/.local/share/xdis-war\]]:DIR:_files' \
+'--python=[CPython 3.12 install \[default\: the reference OCR venv'\''s interpreter\]]:DIR:_files' \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(push)
+_arguments "${_arguments_options[@]}" : \
+'--from=[The installed runtime to send \[default\: \[tools\] runtime, else ~/.local/share/xdis-runtime\]]:DIR:_files' \
+'--to=[Destination on the host \[default\: ~/.local/share/xdis-runtime\]]:DIR:_default' \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+':host:_default' \
+&& ret=0
+;;
+(manifest)
+_arguments "${_arguments_options[@]}" : \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'--json[]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'::dir -- The bundle \[default\: \[tools\] runtime, else ~/.local/share/xdis-runtime\]:_files' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_xdis2__subcmd__runtime__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xdis2-runtime-help-command-$line[1]:"
+        case $line[1] in
+            (build)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(pin)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(push)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(manifest)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+;;
+(agent)
+_arguments "${_arguments_options[@]}" : \
+'--scratch=[Scratch directory \[default\: \[fleet\] coordinator_scratch, else ~/.cache/xcalibur/xdis2\]]:DIR:_files' \
+'--host=[Host name used by the fleet \[default\: this machine'\''s hostname\]]:HOST:_default' \
+'--runtime-dir=[Installed bundle to use for this agent session]:DIR:_files' \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'--stdio[Speak the versioned agent protocol on stdin and stdout]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(daemon)
+_arguments "${_arguments_options[@]}" : \
+'--slots=[The local agent'\''s initial chunk slots]:SLOTS:_default' \
+'--min-free-mib=[The local agent'\''s minimum free memory in MiB]:MIN_FREE_MIB:_default' \
+'--scratch=[Coordinator scratch directory]:SCRATCH:_files' \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(fleet)
+_arguments "${_arguments_options[@]}" : \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'--json[]' \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_xdis2__subcmd__fleet_commands" \
+"*::: :->fleet" \
+&& ret=0
+
+    case $state in
+    (fleet)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xdis2-fleet-command-$line[1]:"
+        case $line[1] in
+            (slots)
+_arguments "${_arguments_options[@]}" : \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::targets:_default' \
+&& ret=0
+;;
+(drain)
+_arguments "${_arguments_options[@]}" : \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+':host:_default' \
+&& ret=0
+;;
+(resume)
+_arguments "${_arguments_options[@]}" : \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+':host:_default' \
+&& ret=0
+;;
+(reset)
+_arguments "${_arguments_options[@]}" : \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::hosts:_default' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_xdis2__subcmd__fleet__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xdis2-fleet-help-command-$line[1]:"
+        case $line[1] in
+            (slots)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(drain)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(resume)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(reset)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+;;
+(doctor)
+_arguments "${_arguments_options[@]}" : \
+'--scratch=[Coordinator scratch directory]:DIR:_files' \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'--json[Report checks as JSON]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::hosts -- Fleet host names \[default\: all\]:_default' \
+&& ret=0
+;;
+(service)
+_arguments "${_arguments_options[@]}" : \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_xdis2__subcmd__service_commands" \
+"*::: :->service" \
+&& ret=0
+
+    case $state in
+    (service)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xdis2-service-command-$line[1]:"
+        case $line[1] in
+            (install)
+_arguments "${_arguments_options[@]}" : \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_xdis2__subcmd__service__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xdis2-service-help-command-$line[1]:"
+        case $line[1] in
+            (install)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+;;
+(agent-worker)
+_arguments "${_arguments_options[@]}" : \
+'--scratch=[]:SCRATCH:_files' \
+'--host=[]:HOST:_default' \
+'--runtime-dir=[]:RUNTIME_DIR:_files' \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+':job:_default' \
+':task:_default' \
+':epoch:_default' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_xdis2__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xdis2-help-command-$line[1]:"
+        case $line[1] in
+            (plan)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(add)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(migrate)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(queue)
+_arguments "${_arguments_options[@]}" : \
+":: :_xdis2__subcmd__help__subcmd__queue_commands" \
+"*::: :->queue" \
+&& ret=0
+
+    case $state in
+    (queue)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xdis2-help-queue-command-$line[1]:"
+        case $line[1] in
+            (show)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(new)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(set)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(rm)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(pause)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(resume)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+(events)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(monitor)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(job)
+_arguments "${_arguments_options[@]}" : \
+":: :_xdis2__subcmd__help__subcmd__job_commands" \
+"*::: :->job" \
+&& ret=0
+
+    case $state in
+    (job)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xdis2-help-job-command-$line[1]:"
+        case $line[1] in
+            (add)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(list)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(show)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(run)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(stop)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(rename)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(pause)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(resume)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(retry)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(move)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(log)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+(runtime)
+_arguments "${_arguments_options[@]}" : \
+":: :_xdis2__subcmd__help__subcmd__runtime_commands" \
+"*::: :->runtime" \
+&& ret=0
+
+    case $state in
+    (runtime)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xdis2-help-runtime-command-$line[1]:"
+        case $line[1] in
+            (build)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(pin)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(push)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(manifest)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+(agent)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(daemon)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(fleet)
+_arguments "${_arguments_options[@]}" : \
+":: :_xdis2__subcmd__help__subcmd__fleet_commands" \
+"*::: :->fleet" \
+&& ret=0
+
+    case $state in
+    (fleet)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xdis2-help-fleet-command-$line[1]:"
+        case $line[1] in
+            (slots)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(drain)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(resume)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(reset)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+(doctor)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(service)
+_arguments "${_arguments_options[@]}" : \
+":: :_xdis2__subcmd__help__subcmd__service_commands" \
+"*::: :->service" \
+&& ret=0
+
+    case $state in
+    (service)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xdis2-help-service-command-$line[1]:"
+        case $line[1] in
+            (install)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+(agent-worker)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+}
+
+(( $+functions[_xdis2_commands] )) ||
+_xdis2_commands() {
+    local commands; commands=(
+'plan:List what a title would make, one line per file, without adding or running anything' \
+'add:Plan and submit every file of a title to xq' \
+'migrate:Turn a legacy runner'\''s job.json into a recipe of the episodes it has not published' \
+'queue:Show queues or change their policies' \
+'events:Follow coordinator snapshots and ordered events' \
+'monitor:Watch the queues, encodes and worker hosts in one terminal' \
+'job:Jobs\: one source file to one published file' \
+'runtime:The runtime bundle\: the tools an encode needs, the same on every host' \
+'agent:Start a fleet agent session over standard input and output' \
+'daemon:Run the per-user fleet coordinator in the foreground' \
+'fleet:Inspect or adjust the live fleet' \
+'doctor:Check hosts, transfers and a two-second test encode' \
+'service:Install systemd user units for socket activation' \
+'agent-worker:' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'xdis2 commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__add_commands] )) ||
+_xdis2__subcmd__add_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 add commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__agent_commands] )) ||
+_xdis2__subcmd__agent_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 agent commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__agent-worker_commands] )) ||
+_xdis2__subcmd__agent-worker_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 agent-worker commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__daemon_commands] )) ||
+_xdis2__subcmd__daemon_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 daemon commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__doctor_commands] )) ||
+_xdis2__subcmd__doctor_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 doctor commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__events_commands] )) ||
+_xdis2__subcmd__events_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 events commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__fleet_commands] )) ||
+_xdis2__subcmd__fleet_commands() {
+    local commands; commands=(
+'slots:Change each named host'\''s chunk slot target, as HOST=N' \
+'drain:Stop assigning work to this host as its current tasks finish' \
+'resume:Let this host accept new tasks again' \
+'reset:Drop live changes of slots and the memory floor\: the values in hosts.toml count again' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'xdis2 fleet commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__fleet__subcmd__drain_commands] )) ||
+_xdis2__subcmd__fleet__subcmd__drain_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 fleet drain commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__fleet__subcmd__help_commands] )) ||
+_xdis2__subcmd__fleet__subcmd__help_commands() {
+    local commands; commands=(
+'slots:Change each named host'\''s chunk slot target, as HOST=N' \
+'drain:Stop assigning work to this host as its current tasks finish' \
+'resume:Let this host accept new tasks again' \
+'reset:Drop live changes of slots and the memory floor\: the values in hosts.toml count again' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'xdis2 fleet help commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__fleet__subcmd__help__subcmd__drain_commands] )) ||
+_xdis2__subcmd__fleet__subcmd__help__subcmd__drain_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 fleet help drain commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__fleet__subcmd__help__subcmd__help_commands] )) ||
+_xdis2__subcmd__fleet__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 fleet help help commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__fleet__subcmd__help__subcmd__reset_commands] )) ||
+_xdis2__subcmd__fleet__subcmd__help__subcmd__reset_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 fleet help reset commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__fleet__subcmd__help__subcmd__resume_commands] )) ||
+_xdis2__subcmd__fleet__subcmd__help__subcmd__resume_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 fleet help resume commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__fleet__subcmd__help__subcmd__slots_commands] )) ||
+_xdis2__subcmd__fleet__subcmd__help__subcmd__slots_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 fleet help slots commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__fleet__subcmd__reset_commands] )) ||
+_xdis2__subcmd__fleet__subcmd__reset_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 fleet reset commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__fleet__subcmd__resume_commands] )) ||
+_xdis2__subcmd__fleet__subcmd__resume_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 fleet resume commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__fleet__subcmd__slots_commands] )) ||
+_xdis2__subcmd__fleet__subcmd__slots_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 fleet slots commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help_commands] )) ||
+_xdis2__subcmd__help_commands() {
+    local commands; commands=(
+'plan:List what a title would make, one line per file, without adding or running anything' \
+'add:Plan and submit every file of a title to xq' \
+'migrate:Turn a legacy runner'\''s job.json into a recipe of the episodes it has not published' \
+'queue:Show queues or change their policies' \
+'events:Follow coordinator snapshots and ordered events' \
+'monitor:Watch the queues, encodes and worker hosts in one terminal' \
+'job:Jobs\: one source file to one published file' \
+'runtime:The runtime bundle\: the tools an encode needs, the same on every host' \
+'agent:Start a fleet agent session over standard input and output' \
+'daemon:Run the per-user fleet coordinator in the foreground' \
+'fleet:Inspect or adjust the live fleet' \
+'doctor:Check hosts, transfers and a two-second test encode' \
+'service:Install systemd user units for socket activation' \
+'agent-worker:' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'xdis2 help commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__add_commands] )) ||
+_xdis2__subcmd__help__subcmd__add_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help add commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__agent_commands] )) ||
+_xdis2__subcmd__help__subcmd__agent_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help agent commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__agent-worker_commands] )) ||
+_xdis2__subcmd__help__subcmd__agent-worker_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help agent-worker commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__daemon_commands] )) ||
+_xdis2__subcmd__help__subcmd__daemon_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help daemon commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__doctor_commands] )) ||
+_xdis2__subcmd__help__subcmd__doctor_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help doctor commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__events_commands] )) ||
+_xdis2__subcmd__help__subcmd__events_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help events commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__fleet_commands] )) ||
+_xdis2__subcmd__help__subcmd__fleet_commands() {
+    local commands; commands=(
+'slots:Change each named host'\''s chunk slot target, as HOST=N' \
+'drain:Stop assigning work to this host as its current tasks finish' \
+'resume:Let this host accept new tasks again' \
+'reset:Drop live changes of slots and the memory floor\: the values in hosts.toml count again' \
+    )
+    _describe -t commands 'xdis2 help fleet commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__fleet__subcmd__drain_commands] )) ||
+_xdis2__subcmd__help__subcmd__fleet__subcmd__drain_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help fleet drain commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__fleet__subcmd__reset_commands] )) ||
+_xdis2__subcmd__help__subcmd__fleet__subcmd__reset_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help fleet reset commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__fleet__subcmd__resume_commands] )) ||
+_xdis2__subcmd__help__subcmd__fleet__subcmd__resume_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help fleet resume commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__fleet__subcmd__slots_commands] )) ||
+_xdis2__subcmd__help__subcmd__fleet__subcmd__slots_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help fleet slots commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__help_commands] )) ||
+_xdis2__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help help commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__job_commands] )) ||
+_xdis2__subcmd__help__subcmd__job_commands() {
+    local commands; commands=(
+'add:Add a title'\''s files as jobs, in order. Files already added are found, not added again' \
+'list:List jobs' \
+'show:Everything about one job\: its spec, its tasks and where its output goes' \
+'run:Attach to an encode on the fleet, starting the coordinator if needed' \
+'stop:Stop an encode on the fleet and keep its checked chunks' \
+'rename:Change an unpublished job'\''s output filename and keep its checked chunks' \
+'pause:Pause an active job through xq' \
+'resume:Resume a paused job through xq' \
+'retry:Retry a finished xq job with its checked chunks' \
+'move:Change a queued job'\''s start order in xq' \
+'log:Print the saved output from this job'\''s xq client' \
+    )
+    _describe -t commands 'xdis2 help job commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__job__subcmd__add_commands] )) ||
+_xdis2__subcmd__help__subcmd__job__subcmd__add_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help job add commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__job__subcmd__list_commands] )) ||
+_xdis2__subcmd__help__subcmd__job__subcmd__list_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help job list commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__job__subcmd__log_commands] )) ||
+_xdis2__subcmd__help__subcmd__job__subcmd__log_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help job log commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__job__subcmd__move_commands] )) ||
+_xdis2__subcmd__help__subcmd__job__subcmd__move_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help job move commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__job__subcmd__pause_commands] )) ||
+_xdis2__subcmd__help__subcmd__job__subcmd__pause_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help job pause commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__job__subcmd__rename_commands] )) ||
+_xdis2__subcmd__help__subcmd__job__subcmd__rename_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help job rename commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__job__subcmd__resume_commands] )) ||
+_xdis2__subcmd__help__subcmd__job__subcmd__resume_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help job resume commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__job__subcmd__retry_commands] )) ||
+_xdis2__subcmd__help__subcmd__job__subcmd__retry_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help job retry commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__job__subcmd__run_commands] )) ||
+_xdis2__subcmd__help__subcmd__job__subcmd__run_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help job run commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__job__subcmd__show_commands] )) ||
+_xdis2__subcmd__help__subcmd__job__subcmd__show_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help job show commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__job__subcmd__stop_commands] )) ||
+_xdis2__subcmd__help__subcmd__job__subcmd__stop_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help job stop commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__migrate_commands] )) ||
+_xdis2__subcmd__help__subcmd__migrate_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help migrate commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__monitor_commands] )) ||
+_xdis2__subcmd__help__subcmd__monitor_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help monitor commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__plan_commands] )) ||
+_xdis2__subcmd__help__subcmd__plan_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help plan commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__queue_commands] )) ||
+_xdis2__subcmd__help__subcmd__queue_commands() {
+    local commands; commands=(
+'show:List jobs in a queue, grouped by title' \
+'new:Set up a queue with its initial policy' \
+'set:Update a queue'\''s policy with one or more KEY=VALUE settings' \
+'rm:Remove an unused queue and its xq group' \
+'pause:Pause the group'\''s starts and fleet dispatch' \
+'resume:Resume the group'\''s starts and fleet dispatch' \
+    )
+    _describe -t commands 'xdis2 help queue commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__queue__subcmd__new_commands] )) ||
+_xdis2__subcmd__help__subcmd__queue__subcmd__new_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help queue new commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__queue__subcmd__pause_commands] )) ||
+_xdis2__subcmd__help__subcmd__queue__subcmd__pause_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help queue pause commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__queue__subcmd__resume_commands] )) ||
+_xdis2__subcmd__help__subcmd__queue__subcmd__resume_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help queue resume commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__queue__subcmd__rm_commands] )) ||
+_xdis2__subcmd__help__subcmd__queue__subcmd__rm_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help queue rm commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__queue__subcmd__set_commands] )) ||
+_xdis2__subcmd__help__subcmd__queue__subcmd__set_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help queue set commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__queue__subcmd__show_commands] )) ||
+_xdis2__subcmd__help__subcmd__queue__subcmd__show_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help queue show commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__runtime_commands] )) ||
+_xdis2__subcmd__help__subcmd__runtime_commands() {
+    local commands; commands=(
+'build:Build and install the runtime from pinned inputs' \
+'pin:Write the checksums for a new set of runtime inputs to stdout' \
+'push:Transfer, verify and activate a built runtime on a fleet host' \
+'manifest:Hash every file of the bundle\: the bundle'\''s fingerprint, compared across hosts' \
+    )
+    _describe -t commands 'xdis2 help runtime commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__runtime__subcmd__build_commands] )) ||
+_xdis2__subcmd__help__subcmd__runtime__subcmd__build_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help runtime build commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__runtime__subcmd__manifest_commands] )) ||
+_xdis2__subcmd__help__subcmd__runtime__subcmd__manifest_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help runtime manifest commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__runtime__subcmd__pin_commands] )) ||
+_xdis2__subcmd__help__subcmd__runtime__subcmd__pin_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help runtime pin commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__runtime__subcmd__push_commands] )) ||
+_xdis2__subcmd__help__subcmd__runtime__subcmd__push_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help runtime push commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__service_commands] )) ||
+_xdis2__subcmd__help__subcmd__service_commands() {
+    local commands; commands=(
+'install:Install and enable socket activation for this user'\''s fleet coordinator' \
+    )
+    _describe -t commands 'xdis2 help service commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__service__subcmd__install_commands] )) ||
+_xdis2__subcmd__help__subcmd__service__subcmd__install_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help service install commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__job_commands] )) ||
+_xdis2__subcmd__job_commands() {
+    local commands; commands=(
+'add:Add a title'\''s files as jobs, in order. Files already added are found, not added again' \
+'list:List jobs' \
+'show:Everything about one job\: its spec, its tasks and where its output goes' \
+'run:Attach to an encode on the fleet, starting the coordinator if needed' \
+'stop:Stop an encode on the fleet and keep its checked chunks' \
+'rename:Change an unpublished job'\''s output filename and keep its checked chunks' \
+'pause:Pause an active job through xq' \
+'resume:Resume a paused job through xq' \
+'retry:Retry a finished xq job with its checked chunks' \
+'move:Change a queued job'\''s start order in xq' \
+'log:Print the saved output from this job'\''s xq client' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'xdis2 job commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__job__subcmd__add_commands] )) ||
+_xdis2__subcmd__job__subcmd__add_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 job add commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__job__subcmd__help_commands] )) ||
+_xdis2__subcmd__job__subcmd__help_commands() {
+    local commands; commands=(
+'add:Add a title'\''s files as jobs, in order. Files already added are found, not added again' \
+'list:List jobs' \
+'show:Everything about one job\: its spec, its tasks and where its output goes' \
+'run:Attach to an encode on the fleet, starting the coordinator if needed' \
+'stop:Stop an encode on the fleet and keep its checked chunks' \
+'rename:Change an unpublished job'\''s output filename and keep its checked chunks' \
+'pause:Pause an active job through xq' \
+'resume:Resume a paused job through xq' \
+'retry:Retry a finished xq job with its checked chunks' \
+'move:Change a queued job'\''s start order in xq' \
+'log:Print the saved output from this job'\''s xq client' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'xdis2 job help commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__job__subcmd__help__subcmd__add_commands] )) ||
+_xdis2__subcmd__job__subcmd__help__subcmd__add_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 job help add commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__job__subcmd__help__subcmd__help_commands] )) ||
+_xdis2__subcmd__job__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 job help help commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__job__subcmd__help__subcmd__list_commands] )) ||
+_xdis2__subcmd__job__subcmd__help__subcmd__list_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 job help list commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__job__subcmd__help__subcmd__log_commands] )) ||
+_xdis2__subcmd__job__subcmd__help__subcmd__log_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 job help log commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__job__subcmd__help__subcmd__move_commands] )) ||
+_xdis2__subcmd__job__subcmd__help__subcmd__move_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 job help move commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__job__subcmd__help__subcmd__pause_commands] )) ||
+_xdis2__subcmd__job__subcmd__help__subcmd__pause_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 job help pause commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__job__subcmd__help__subcmd__rename_commands] )) ||
+_xdis2__subcmd__job__subcmd__help__subcmd__rename_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 job help rename commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__job__subcmd__help__subcmd__resume_commands] )) ||
+_xdis2__subcmd__job__subcmd__help__subcmd__resume_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 job help resume commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__job__subcmd__help__subcmd__retry_commands] )) ||
+_xdis2__subcmd__job__subcmd__help__subcmd__retry_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 job help retry commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__job__subcmd__help__subcmd__run_commands] )) ||
+_xdis2__subcmd__job__subcmd__help__subcmd__run_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 job help run commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__job__subcmd__help__subcmd__show_commands] )) ||
+_xdis2__subcmd__job__subcmd__help__subcmd__show_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 job help show commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__job__subcmd__help__subcmd__stop_commands] )) ||
+_xdis2__subcmd__job__subcmd__help__subcmd__stop_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 job help stop commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__job__subcmd__list_commands] )) ||
+_xdis2__subcmd__job__subcmd__list_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 job list commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__job__subcmd__log_commands] )) ||
+_xdis2__subcmd__job__subcmd__log_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 job log commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__job__subcmd__move_commands] )) ||
+_xdis2__subcmd__job__subcmd__move_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 job move commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__job__subcmd__pause_commands] )) ||
+_xdis2__subcmd__job__subcmd__pause_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 job pause commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__job__subcmd__rename_commands] )) ||
+_xdis2__subcmd__job__subcmd__rename_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 job rename commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__job__subcmd__resume_commands] )) ||
+_xdis2__subcmd__job__subcmd__resume_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 job resume commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__job__subcmd__retry_commands] )) ||
+_xdis2__subcmd__job__subcmd__retry_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 job retry commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__job__subcmd__run_commands] )) ||
+_xdis2__subcmd__job__subcmd__run_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 job run commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__job__subcmd__show_commands] )) ||
+_xdis2__subcmd__job__subcmd__show_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 job show commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__job__subcmd__stop_commands] )) ||
+_xdis2__subcmd__job__subcmd__stop_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 job stop commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__migrate_commands] )) ||
+_xdis2__subcmd__migrate_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 migrate commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__monitor_commands] )) ||
+_xdis2__subcmd__monitor_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 monitor commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__plan_commands] )) ||
+_xdis2__subcmd__plan_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 plan commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__queue_commands] )) ||
+_xdis2__subcmd__queue_commands() {
+    local commands; commands=(
+'show:List jobs in a queue, grouped by title' \
+'new:Set up a queue with its initial policy' \
+'set:Update a queue'\''s policy with one or more KEY=VALUE settings' \
+'rm:Remove an unused queue and its xq group' \
+'pause:Pause the group'\''s starts and fleet dispatch' \
+'resume:Resume the group'\''s starts and fleet dispatch' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'xdis2 queue commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__queue__subcmd__help_commands] )) ||
+_xdis2__subcmd__queue__subcmd__help_commands() {
+    local commands; commands=(
+'show:List jobs in a queue, grouped by title' \
+'new:Set up a queue with its initial policy' \
+'set:Update a queue'\''s policy with one or more KEY=VALUE settings' \
+'rm:Remove an unused queue and its xq group' \
+'pause:Pause the group'\''s starts and fleet dispatch' \
+'resume:Resume the group'\''s starts and fleet dispatch' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'xdis2 queue help commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__queue__subcmd__help__subcmd__help_commands] )) ||
+_xdis2__subcmd__queue__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 queue help help commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__queue__subcmd__help__subcmd__new_commands] )) ||
+_xdis2__subcmd__queue__subcmd__help__subcmd__new_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 queue help new commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__queue__subcmd__help__subcmd__pause_commands] )) ||
+_xdis2__subcmd__queue__subcmd__help__subcmd__pause_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 queue help pause commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__queue__subcmd__help__subcmd__resume_commands] )) ||
+_xdis2__subcmd__queue__subcmd__help__subcmd__resume_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 queue help resume commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__queue__subcmd__help__subcmd__rm_commands] )) ||
+_xdis2__subcmd__queue__subcmd__help__subcmd__rm_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 queue help rm commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__queue__subcmd__help__subcmd__set_commands] )) ||
+_xdis2__subcmd__queue__subcmd__help__subcmd__set_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 queue help set commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__queue__subcmd__help__subcmd__show_commands] )) ||
+_xdis2__subcmd__queue__subcmd__help__subcmd__show_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 queue help show commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__queue__subcmd__new_commands] )) ||
+_xdis2__subcmd__queue__subcmd__new_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 queue new commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__queue__subcmd__pause_commands] )) ||
+_xdis2__subcmd__queue__subcmd__pause_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 queue pause commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__queue__subcmd__resume_commands] )) ||
+_xdis2__subcmd__queue__subcmd__resume_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 queue resume commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__queue__subcmd__rm_commands] )) ||
+_xdis2__subcmd__queue__subcmd__rm_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 queue rm commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__queue__subcmd__set_commands] )) ||
+_xdis2__subcmd__queue__subcmd__set_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 queue set commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__queue__subcmd__show_commands] )) ||
+_xdis2__subcmd__queue__subcmd__show_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 queue show commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__runtime_commands] )) ||
+_xdis2__subcmd__runtime_commands() {
+    local commands; commands=(
+'build:Build and install the runtime from pinned inputs' \
+'pin:Write the checksums for a new set of runtime inputs to stdout' \
+'push:Transfer, verify and activate a built runtime on a fleet host' \
+'manifest:Hash every file of the bundle\: the bundle'\''s fingerprint, compared across hosts' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'xdis2 runtime commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__runtime__subcmd__build_commands] )) ||
+_xdis2__subcmd__runtime__subcmd__build_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 runtime build commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__runtime__subcmd__help_commands] )) ||
+_xdis2__subcmd__runtime__subcmd__help_commands() {
+    local commands; commands=(
+'build:Build and install the runtime from pinned inputs' \
+'pin:Write the checksums for a new set of runtime inputs to stdout' \
+'push:Transfer, verify and activate a built runtime on a fleet host' \
+'manifest:Hash every file of the bundle\: the bundle'\''s fingerprint, compared across hosts' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'xdis2 runtime help commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__runtime__subcmd__help__subcmd__build_commands] )) ||
+_xdis2__subcmd__runtime__subcmd__help__subcmd__build_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 runtime help build commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__runtime__subcmd__help__subcmd__help_commands] )) ||
+_xdis2__subcmd__runtime__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 runtime help help commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__runtime__subcmd__help__subcmd__manifest_commands] )) ||
+_xdis2__subcmd__runtime__subcmd__help__subcmd__manifest_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 runtime help manifest commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__runtime__subcmd__help__subcmd__pin_commands] )) ||
+_xdis2__subcmd__runtime__subcmd__help__subcmd__pin_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 runtime help pin commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__runtime__subcmd__help__subcmd__push_commands] )) ||
+_xdis2__subcmd__runtime__subcmd__help__subcmd__push_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 runtime help push commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__runtime__subcmd__manifest_commands] )) ||
+_xdis2__subcmd__runtime__subcmd__manifest_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 runtime manifest commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__runtime__subcmd__pin_commands] )) ||
+_xdis2__subcmd__runtime__subcmd__pin_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 runtime pin commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__runtime__subcmd__push_commands] )) ||
+_xdis2__subcmd__runtime__subcmd__push_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 runtime push commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__service_commands] )) ||
+_xdis2__subcmd__service_commands() {
+    local commands; commands=(
+'install:Install and enable socket activation for this user'\''s fleet coordinator' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'xdis2 service commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__service__subcmd__help_commands] )) ||
+_xdis2__subcmd__service__subcmd__help_commands() {
+    local commands; commands=(
+'install:Install and enable socket activation for this user'\''s fleet coordinator' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'xdis2 service help commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__service__subcmd__help__subcmd__help_commands] )) ||
+_xdis2__subcmd__service__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 service help help commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__service__subcmd__help__subcmd__install_commands] )) ||
+_xdis2__subcmd__service__subcmd__help__subcmd__install_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 service help install commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__service__subcmd__install_commands] )) ||
+_xdis2__subcmd__service__subcmd__install_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 service install commands' commands "$@"
+}
+
+if [ "$funcstack[1]" = "_xdis2" ]; then
+    _xdis2 "$@"
+else
+    compdef _xdis2 xdis2
+fi

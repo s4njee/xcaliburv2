@@ -1,0 +1,8 @@
+build:
+    cargo build --locked -p xon
+
+test:
+    cargo test --locked -p xon
+
+run *args:
+    cargo run --locked -p xon -- {{args}}

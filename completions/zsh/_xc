@@ -62,14 +62,16 @@ zip\:""
 7z\:""
 rar\:""))' \
 '--level=[Override the format'\''s default compression level. See xc help levels]:LEVEL:_default' \
+'(--no-manifest --split-size --encrypt)--sign=[Sign the manifest with a managed key name or key file prefix. Implies --manifest]:KEY:_files' \
+'*--hash=[Select manifest hashes. Repeat this option or separate values with commas]:ALGORITHM:(blake3 sha256 sha3-256 sha512)' \
 '--for=[Use desktop-compatible ZIP names and metadata]:PLATFORM:(windows mac portable)' \
 '--prefix=[Prepend this relative path to member names]:PATH:_files' \
 '--split-size=[Write independent tar shards of at most this size (for example 1G)]:SIZE:_default' \
 '--encrypt=[Encrypt a ZIP with AES or the legacy ZipCrypto method]:ENCRYPT:(aes zipcrypto)' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
-'-T+[Use at most N compression threads (default\: one per processor)]:N:_default' \
-'--threads=[Use at most N compression threads (default\: one per processor)]:N:_default' \
+'-T+[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
+'--threads=[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
 '--memory-limit=[Keep compression memory under SIZE, such as 512M (default\: half the memory limit, at most 2G)]:SIZE:_default' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
@@ -82,9 +84,12 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--verify[Read back and verify every member before publishing the new archive]' \
 '--no-verify[Don'\''t verify, even when create.verify is set]' \
 '--checksum[Write a SHA-256 checksum to ARCHIVE.sha256]' \
+'--manifest[Write archive and member digests to ARCHIVE.manifest. Defaults to BLAKE3]' \
+'(--hash --outboard)--no-manifest[Skip manifest creation, even when create.manifest is set]' \
+'--outboard[Record BLAKE3 range proofs for members larger than 64 MiB]' \
 '--keep-mac-metadata[Include .DS_Store when creating a ZIP]' \
 '--print-size-hint[Print the exact encoded byte count for the receiver of a pipe]' \
-'--reproducible[Sort entries and normalize release metadata using SOURCE_DATE_EPOCH]' \
+'--reproducible[Normalize release metadata using SOURCE_DATE_EPOCH. With --sign, also write SHA256SUMS]' \
 '--git[Archive tracked working-tree files, ignoring untracked files]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
@@ -119,14 +124,16 @@ zip\:""
 7z\:""
 rar\:""))' \
 '--level=[Override the format'\''s default compression level. See xc help levels]:LEVEL:_default' \
+'(--no-manifest --split-size --encrypt)--sign=[Sign the manifest with a managed key name or key file prefix. Implies --manifest]:KEY:_files' \
+'*--hash=[Select manifest hashes. Repeat this option or separate values with commas]:ALGORITHM:(blake3 sha256 sha3-256 sha512)' \
 '--for=[Use desktop-compatible ZIP names and metadata]:PLATFORM:(windows mac portable)' \
 '--prefix=[Prepend this relative path to member names]:PATH:_files' \
 '--split-size=[Write independent tar shards of at most this size (for example 1G)]:SIZE:_default' \
 '--encrypt=[Encrypt a ZIP with AES or the legacy ZipCrypto method]:ENCRYPT:(aes zipcrypto)' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
-'-T+[Use at most N compression threads (default\: one per processor)]:N:_default' \
-'--threads=[Use at most N compression threads (default\: one per processor)]:N:_default' \
+'-T+[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
+'--threads=[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
 '--memory-limit=[Keep compression memory under SIZE, such as 512M (default\: half the memory limit, at most 2G)]:SIZE:_default' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
@@ -139,9 +146,12 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--verify[Read back and verify every member before publishing the new archive]' \
 '--no-verify[Don'\''t verify, even when create.verify is set]' \
 '--checksum[Write a SHA-256 checksum to ARCHIVE.sha256]' \
+'--manifest[Write archive and member digests to ARCHIVE.manifest. Defaults to BLAKE3]' \
+'(--hash --outboard)--no-manifest[Skip manifest creation, even when create.manifest is set]' \
+'--outboard[Record BLAKE3 range proofs for members larger than 64 MiB]' \
 '--keep-mac-metadata[Include .DS_Store when creating a ZIP]' \
 '--print-size-hint[Print the exact encoded byte count for the receiver of a pipe]' \
-'--reproducible[Sort entries and normalize release metadata using SOURCE_DATE_EPOCH]' \
+'--reproducible[Normalize release metadata using SOURCE_DATE_EPOCH. With --sign, also write SHA256SUMS]' \
 '--git[Archive tracked working-tree files, ignoring untracked files]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
@@ -157,6 +167,34 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 ;;
 (verify)
 _arguments "${_arguments_options[@]}" : \
+'--tree=[Compare a restored directory with the supplied manifest]:DIRECTORY:_files' \
+'--key=[Require both signatures using a trusted key name, public key file, or key prefix]:KEY:_files' \
+'--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
+always\:"Also log progress when stderr is redirected"
+plain\:"Print periodic, screen-reader-friendly sentences without redraws"
+never\:"Do not show progress"
+json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'(--tree)--members[Also read and compare every archived member against the manifest]' \
+'--content-only[Compare paths and contents while ignoring ownership, modes, times, and hardlink identity]' \
+'--json[Write one versioned verification report on stdout]' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':archive -- Archive to verify, or the manifest file when using --tree:_files' \
+&& ret=0
+;;
+(sign)
+_arguments "${_arguments_options[@]}" : \
+'--key=[Managed signing key name or prefix of the signing key files]:KEY:_files' \
+'(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
+'--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
 plain\:"Print periodic, screen-reader-friendly sentences without redraws"
@@ -172,7 +210,189 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--no-config[Ignore the configuration file. XC_* variables still apply]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
-':archive -- Archive with a matching ARCHIVE.sha256 file:_files' \
+':archive -- Archive whose manifest to sign:_files' \
+&& ret=0
+;;
+(key)
+_arguments "${_arguments_options[@]}" : \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+":: :_xc__subcmd__key_commands" \
+"*::: :->key" \
+&& ret=0
+
+    case $state in
+    (key)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xc-key-command-$line[1]:"
+        case $line[1] in
+            (new)
+_arguments "${_arguments_options[@]}" : \
+'(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
+'--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--sign[Generate independent Ed25519 and ML-DSA-65 signing keys]' \
+'--protect[Encrypt the private key with an age passphrase]' \
+'--json[Print the key'\''s public information as JSON]' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':name -- Name to use when signing or showing the public key:_default' \
+&& ret=0
+;;
+(list)
+_arguments "${_arguments_options[@]}" : \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--sign[List managed signing keys]' \
+'--json[Print public key information as JSON]' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(show)
+_arguments "${_arguments_options[@]}" : \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--sign[Show the signing public key]' \
+'--json[Print the key'\''s public information as JSON]' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':name -- Name of the key to show:_default' \
+&& ret=0
+;;
+(trust)
+_arguments "${_arguments_options[@]}" : \
+'--for=[Limit this trust entry to archive basenames matching this glob]:PATTERN:_default' \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':name -- Local name for the signer:_default' \
+':public_key -- Public bundle produced by xc key show --sign:_files' \
+&& ret=0
+;;
+(protect)
+_arguments "${_arguments_options[@]}" : \
+'(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
+'--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--sign[Protect a signing key]' \
+'--keyring[Remember the passphrase in the system keyring]' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':name -- Name of the key to protect:_default' \
+&& ret=0
+;;
+(export)
+_arguments "${_arguments_options[@]}" : \
+'(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
+'--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--sign[Export a signing key]' \
+'--paper[Write a printable backup with checksums and a QR code]' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':name -- Name of the key to back up:_default' \
+&& ret=0
+;;
+(import)
+_arguments "${_arguments_options[@]}" : \
+'--input=[Read the backup from a file. The default is stdin]:FILE:_files' \
+'(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
+'--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--sign[Import a signing key]' \
+'--paper[Parse a printable backup and verify its line checksums]' \
+'--protect[Encrypt the recovered private key with an age passphrase]' \
+'--json[Print the recovered key'\''s public information as JSON]' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'::name -- Restore the key under this name. Defaults to the name in the backup:_default' \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+(manifest)
+_arguments "${_arguments_options[@]}" : \
+'(--hash --outboard)--export=[Export a verification file for a restored directory]:FORMAT:(b3sum sha256sum mtree)' \
+'*--hash=[Select manifest hashes. Repeat this option or separate values with commas]:ALGORITHM:(blake3 sha256 sha3-256 sha512)' \
+'-T+[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
+'--threads=[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
+'--memory-limit=[Keep compression memory under SIZE, such as 512M (default\: half the memory limit, at most 2G)]:SIZE:_default' \
+'--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
+always\:"Also log progress when stderr is redirected"
+plain\:"Print periodic, screen-reader-friendly sentences without redraws"
+never\:"Do not show progress"
+json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--outboard[Record BLAKE3 range proofs for members larger than 64 MiB]' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':archive -- Archive to read, or a .manifest file with --export. Use - for an archive on stdin:_files' \
 && ret=0
 ;;
 (convert)
@@ -196,8 +416,8 @@ zip\:""
 7z\:""
 rar\:""))' \
 '--level=[Override the output codec'\''s default level]:LEVEL:_default' \
-'-T+[Use at most N compression threads (default\: one per processor)]:N:_default' \
-'--threads=[Use at most N compression threads (default\: one per processor)]:N:_default' \
+'-T+[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
+'--threads=[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
 '--memory-limit=[Keep compression memory under SIZE, such as 512M (default\: half the memory limit, at most 2G)]:SIZE:_default' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
@@ -242,8 +462,8 @@ zip\:""
 7z\:""
 rar\:""))' \
 '--level=[Override the output codec'\''s default level]:LEVEL:_default' \
-'-T+[Use at most N compression threads (default\: one per processor)]:N:_default' \
-'--threads=[Use at most N compression threads (default\: one per processor)]:N:_default' \
+'-T+[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
+'--threads=[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
 '--memory-limit=[Keep compression memory under SIZE, such as 512M (default\: half the memory limit, at most 2G)]:SIZE:_default' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
@@ -267,8 +487,8 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 (append)
 _arguments "${_arguments_options[@]}" : \
 '--level=[Zstandard level for the new frames]:LEVEL:_default' \
-'-T+[Use at most N compression threads (default\: one per processor)]:N:_default' \
-'--threads=[Use at most N compression threads (default\: one per processor)]:N:_default' \
+'-T+[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
+'--threads=[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
 '--memory-limit=[Keep compression memory under SIZE, such as 512M (default\: half the memory limit, at most 2G)]:SIZE:_default' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
@@ -293,8 +513,8 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 _arguments "${_arguments_options[@]}" : \
 '*--exclude=[Exclude members matching this glob (repeatable)]:GLOB:_default' \
 '*--exclude-from=[Read excludes from a newline-delimited file]:FILE:_files' \
-'-T+[Use at most N compression threads (default\: one per processor)]:N:_default' \
-'--threads=[Use at most N compression threads (default\: one per processor)]:N:_default' \
+'-T+[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
+'--threads=[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
 '--memory-limit=[Keep compression memory under SIZE, such as 512M (default\: half the memory limit, at most 2G)]:SIZE:_default' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
@@ -322,8 +542,8 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 _arguments "${_arguments_options[@]}" : \
 '*--exclude=[Exclude members matching this glob (repeatable)]:GLOB:_default' \
 '*--exclude-from=[Read excludes from a newline-delimited file]:FILE:_files' \
-'-T+[Use at most N compression threads (default\: one per processor)]:N:_default' \
-'--threads=[Use at most N compression threads (default\: one per processor)]:N:_default' \
+'-T+[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
+'--threads=[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
 '--memory-limit=[Keep compression memory under SIZE, such as 512M (default\: half the memory limit, at most 2G)]:SIZE:_default' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
@@ -351,8 +571,8 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 _arguments "${_arguments_options[@]}" : \
 '*--exclude=[Exclude members matching this glob (repeatable)]:GLOB:_default' \
 '*--exclude-from=[Read excludes from a newline-delimited file]:FILE:_files' \
-'-T+[Use at most N compression threads (default\: one per processor)]:N:_default' \
-'--threads=[Use at most N compression threads (default\: one per processor)]:N:_default' \
+'-T+[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
+'--threads=[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
 '--memory-limit=[Keep compression memory under SIZE, such as 512M (default\: half the memory limit, at most 2G)]:SIZE:_default' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
@@ -559,6 +779,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
 '--pager[Page text when stdout is a terminal]' \
 '--force[Allow binary data on the terminal when using --pager]' \
+'--verify[Verify the selected bytes against the archive manifest]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
 '*-v[Print processed entries to stderr. Repeat to explain decisions]' \
@@ -646,6 +867,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--rename[Keep both versions, naming the incoming file like a (2).txt]' \
 '--backup[Replace existing files after saving them under a name like a.txt~]' \
 '--skip-identical[Leave byte-for-byte identical files untouched, regardless of policy]' \
+'--no-verify[Skip digest checks against a detached or embedded manifest]' \
 '--keep-mac-metadata[Keep AppleDouble and Finder metadata when unpacking ZIPs]' \
 '--no-input[Never prompt for a conflict, even on a terminal]' \
 '--re-root[Drop the parent of each selected member or subtree]' \
@@ -690,6 +912,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--rename[Keep both versions, naming the incoming file like a (2).txt]' \
 '--backup[Replace existing files after saving them under a name like a.txt~]' \
 '--skip-identical[Leave byte-for-byte identical files untouched, regardless of policy]' \
+'--no-verify[Skip digest checks against a detached or embedded manifest]' \
 '--keep-mac-metadata[Keep AppleDouble and Finder metadata when unpacking ZIPs]' \
 '--no-input[Never prompt for a conflict, even on a terminal]' \
 '--re-root[Drop the parent of each selected member or subtree]' \
@@ -720,8 +943,8 @@ bz3\:"Experimental bzip3 stream (requires the experimental-bzip3 feature)"
 xz\:""
 zst\:""))' \
 '--level=[Override the codec'\''s default compression level. See xc help levels]:LEVEL:_default' \
-'-T+[Use at most N compression threads (default\: one per processor)]:N:_default' \
-'--threads=[Use at most N compression threads (default\: one per processor)]:N:_default' \
+'-T+[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
+'--threads=[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
 '--memory-limit=[Keep compression memory under SIZE, such as 512M (default\: half the memory limit, at most 2G)]:SIZE:_default' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
@@ -862,7 +1085,7 @@ _arguments "${_arguments_options[@]}" : \
 '--no-config[Ignore the configuration file. XC_* variables still apply]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
-'::topic -- Command or topic to explain. Omit to show top-level help:(create verify convert recompress append add rm mv grep list info cat view browse extract compress decompress test worker config help formats levels presets)' \
+'::topic -- Command or topic to explain. Omit to show top-level help:(create verify sign key manifest convert recompress append add rm mv grep list info cat view browse extract compress decompress test worker config help formats levels presets)' \
 && ret=0
 ;;
         esac
@@ -875,7 +1098,10 @@ _xc_commands() {
     local commands; commands=(
 'create:Create an archive from one or more files or directories' \
 'c:Create an archive from one or more files or directories' \
-'verify:Check an archive against its SHA-256 sidecar' \
+'verify:Check an archive or restored directory against a manifest' \
+'sign:Sign an archive manifest with Ed25519 and ML-DSA-65' \
+'key:Manage named signing keys' \
+'manifest:Generate an archive and member manifest on stdout' \
 'convert:Convert an archive to another writable format' \
 'recompress:Compress an archive again, keeping the original' \
 'append:Append members to an xc seekable tar.zst archive' \
@@ -968,10 +1194,63 @@ _xc__subcmd__info_commands() {
     local commands; commands=()
     _describe -t commands 'xc info commands' commands "$@"
 }
+(( $+functions[_xc__subcmd__key_commands] )) ||
+_xc__subcmd__key_commands() {
+    local commands; commands=(
+'new:Generate a named key pair' \
+'list:List named keys and fingerprints' \
+'show:Print a named key'\''s public half' \
+'trust:Trust a published signing key under a local name' \
+'protect:Encrypt a private key or save its passphrase in the system wallet' \
+'export:Print a private key for offline recovery' \
+'import:Recover a private key from a printable backup' \
+    )
+    _describe -t commands 'xc key commands' commands "$@"
+}
+(( $+functions[_xc__subcmd__key__subcmd__export_commands] )) ||
+_xc__subcmd__key__subcmd__export_commands() {
+    local commands; commands=()
+    _describe -t commands 'xc key export commands' commands "$@"
+}
+(( $+functions[_xc__subcmd__key__subcmd__import_commands] )) ||
+_xc__subcmd__key__subcmd__import_commands() {
+    local commands; commands=()
+    _describe -t commands 'xc key import commands' commands "$@"
+}
+(( $+functions[_xc__subcmd__key__subcmd__list_commands] )) ||
+_xc__subcmd__key__subcmd__list_commands() {
+    local commands; commands=()
+    _describe -t commands 'xc key list commands' commands "$@"
+}
+(( $+functions[_xc__subcmd__key__subcmd__new_commands] )) ||
+_xc__subcmd__key__subcmd__new_commands() {
+    local commands; commands=()
+    _describe -t commands 'xc key new commands' commands "$@"
+}
+(( $+functions[_xc__subcmd__key__subcmd__protect_commands] )) ||
+_xc__subcmd__key__subcmd__protect_commands() {
+    local commands; commands=()
+    _describe -t commands 'xc key protect commands' commands "$@"
+}
+(( $+functions[_xc__subcmd__key__subcmd__show_commands] )) ||
+_xc__subcmd__key__subcmd__show_commands() {
+    local commands; commands=()
+    _describe -t commands 'xc key show commands' commands "$@"
+}
+(( $+functions[_xc__subcmd__key__subcmd__trust_commands] )) ||
+_xc__subcmd__key__subcmd__trust_commands() {
+    local commands; commands=()
+    _describe -t commands 'xc key trust commands' commands "$@"
+}
 (( $+functions[_xc__subcmd__list_commands] )) ||
 _xc__subcmd__list_commands() {
     local commands; commands=()
     _describe -t commands 'xc list commands' commands "$@"
+}
+(( $+functions[_xc__subcmd__manifest_commands] )) ||
+_xc__subcmd__manifest_commands() {
+    local commands; commands=()
+    _describe -t commands 'xc manifest commands' commands "$@"
 }
 (( $+functions[_xc__subcmd__mv_commands] )) ||
 _xc__subcmd__mv_commands() {
@@ -987,6 +1266,11 @@ _xc__subcmd__recompress_commands() {
 _xc__subcmd__rm_commands() {
     local commands; commands=()
     _describe -t commands 'xc rm commands' commands "$@"
+}
+(( $+functions[_xc__subcmd__sign_commands] )) ||
+_xc__subcmd__sign_commands() {
+    local commands; commands=()
+    _describe -t commands 'xc sign commands' commands "$@"
 }
 (( $+functions[_xc__subcmd__test_commands] )) ||
 _xc__subcmd__test_commands() {

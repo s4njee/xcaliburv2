@@ -23,7 +23,52 @@ Interrupted; rerunning the same command resumes the run.
 Workers and settings.
 .TP
 .I ~/.local/state/xcalibur/xdis/xdis.db
-The ledger: runs, units, failures.
+The ledger: runs, units, failures, video probes, AV1 quality trials and verified AV1 chunks.
+.SH AV1 ENCODING
+.B xdis av1 --host neo.local --output DIR VIDEO
+uses the coordinator and the selected SSH workers to encode chunks of the same source.
+Workers must report the same FFmpeg version and support the selected encoder. The encoding flags are shared;
+the encoded bytes do not have to match across CPU architectures. Only compressed video goes over
+SSH. Reruns reuse verified chunks, and the final MKV is published only after the joined frame
+and audio timelines have been checked.
+.PP
+Use \fB\-\-cpus\-per\-task N\fR with \fB\-\-local\-slots N\fR or
+\fB\-\-host\-slots DEST=N\fR to set weighted video chunk scheduling budgets.
+Slots control how many chunks run concurrently; they are not OS CPU limits and do not change
+the FFmpeg flags or invalidate the cache. Without a budget, each host runs one chunk at a time.
+.PP
+The AV1 dashboard shows chunk states, host, FPS and the frame-based encode ETA.
+Watch it in another terminal with
+.BR "xdis view \-\-file OUTPUT/.xdis/live-av1.json" .
+Use \fB\-\-progress=json\fR for NDJSON on stderr. A dry run does not contact workers;
+use \fB\-\-estimate\-fps FPS\fR with a measured fleet rate for an encode-time estimate.
+.PP
+Use \fB\-\-target vmaf:93\fR for bounded per-scene CRF probes with the bundled VMAF model.
+\fB\-\-percentile\fR selects the frame percentile (default 5) and
+\fB\-\-quality\-probes\fR limits the trials (default 4).
+XPSNR and SSIMULACRA2 are also selectable.
+\fB\-\-gpu\-host DEST\fR uses CUDA VMAF where explicitly enabled.
+\fB\-\-zones FILE\fR applies a TOML file of CRF, preset, grain and filter overrides after the search.
+\fBxdis report FILE\fR displays the chosen settings, measured scores, sizes and hosts.
+It reads the \fIFILE.quality.json\fR sidecar; scores below target are flagged.
+.PP
+HDR10 mastering and light metadata are preserved. HDR10+ switches to HDR10+ capable
+libaom-av1 (presets 0 through 8). Single-layer Dolby Vision HEVC 8.1 and 8.4, and AV1
+10.1 and 10.4 sources produce AV1 profile 10. The coordinator compares decoded dynamic
+HDR metadata frame by frame after encoding and again before publication.
+.SH RENDITION LADDERS
+.B xdis ladder --spec LADDER.toml --host neo.local --output DIR VIDEO
+encodes one task per rendition and segment, using the same frame grid and FFmpeg
+version across the fleet. The spec sets an output format and a list of rendition
+names, dimensions, codecs and CRF settings. AV1, AVC and HEVC are supported.
+The coordinator packages HLS, DASH or both in one fragmented MP4 pass and verifies
+the result before publishing a new
+.I VIDEO.ladder
+directory. See the xdis README for the TOML format.
+.PP
+Both video commands schedule multiple input files across the fleet by default, keeping each
+file's video work on one host. A single input instead shares chunks across hosts.
+Use \fB\-\-schedule files\fR or \fB\-\-schedule chunks\fR to select either mode explicitly.
 .SH "SEE ALSO"
 .BR xd (1),
 .BR xs-rs (1);

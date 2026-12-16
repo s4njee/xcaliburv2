@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use serde::Serialize;
+use streetlight_proto::control::{AppInfo, WakeTarget};
 use xv_viewer::core::store::{KnownHost, KnownHosts};
 
 use crate::exit::{Code, fail};
@@ -20,11 +21,17 @@ pub struct Saved {
     /// What a connection to `name` uses: the address set with `set-address`, otherwise the last one.
     pub address: String,
     pub fingerprint: String,
+    #[serde(skip)]
+    pub key: Option<String>,
     /// Unix seconds.
     pub last_used: u64,
     /// Every address this host is known by: the one set with `set-address`, then the last one.
     #[serde(skip)]
     pub known: Vec<String>,
+    #[serde(skip)]
+    pub wake_targets: Vec<WakeTarget>,
+    #[serde(skip)]
+    pub apps: Vec<AppInfo>,
 }
 
 impl Saved {
@@ -36,7 +43,10 @@ impl Saved {
                 .clone()
                 .unwrap_or_else(|| host.last_addr.clone()),
             fingerprint: host.fingerprint.clone(),
+            key: certificate_public_key(&host.certificate_der, &host.fingerprint),
             last_used: host.last_used,
+            wake_targets: host.wake_targets.clone(),
+            apps: host.apps.clone(),
             known: host
                 .preferred_addr
                 .iter()
@@ -176,6 +186,53 @@ impl Hosts {
         Ok(())
     }
 
+    /// Keep a newly paired iroh host under the name of its viewer profile.
+    pub fn note_remote_alias(
+        &mut self,
+        fingerprint: &str,
+        logical: &str,
+        alias: &str,
+    ) -> Result<()> {
+        if let Some(host) = self.known.get(fingerprint)
+            && host.last_addr == logical
+            && host.display_name.is_none()
+        {
+            let preferred = host.preferred_addr.clone().unwrap_or_default();
+            if self.known.edit(fingerprint, alias, &preferred) {
+                self.save()?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn remember_wake(&mut self, fingerprint: &str, targets: Vec<WakeTarget>) -> Result<()> {
+        if let Some(host) = self
+            .known
+            .hosts
+            .iter_mut()
+            .find(|host| host.fingerprint == fingerprint)
+            && host.wake_targets != targets
+        {
+            host.wake_targets = targets;
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    pub fn remember_apps(&mut self, fingerprint: &str, apps: &[AppInfo]) -> Result<()> {
+        if let Some(host) = self
+            .known
+            .hosts
+            .iter_mut()
+            .find(|host| host.fingerprint == fingerprint)
+            && host.apps != apps
+        {
+            host.apps = apps.to_vec();
+            self.save()?;
+        }
+        Ok(())
+    }
+
     fn require(&self, name: &str) -> Result<Saved> {
         self.find(name)?.ok_or_else(|| {
             fail(
@@ -192,15 +249,23 @@ impl Hosts {
     }
 }
 
-/// `ab12 cd34 ef56 7890`: the first 16 hex digits, in groups of four.
+/// The shared display form of the pinned certificate digest.
 pub fn short_fingerprint(fp: &str) -> String {
-    fp.chars()
-        .take(16)
-        .collect::<Vec<_>>()
-        .chunks(4)
-        .map(|c| c.iter().collect::<String>())
-        .collect::<Vec<_>>()
-        .join(" ")
+    x_term::fmt::peer_fingerprint(fp).unwrap_or_else(|| "-".into())
+}
+
+/// The complete DER SubjectPublicKeyInfo in hex, from the certificate matching the saved pin.
+pub(crate) fn certificate_public_key(der: &[u8], pin: &str) -> Option<String> {
+    if der.is_empty() {
+        return None;
+    }
+    let digest = streetlight_proto::pair::fingerprint(der);
+    if !streetlight_proto::pair::fingerprint_hex(&digest).eq_ignore_ascii_case(pin) {
+        return None;
+    }
+    let (rest, certificate) = x509_parser::parse_x509_certificate(der).ok()?;
+    rest.is_empty()
+        .then(|| hex::encode(certificate.public_key().raw))
 }
 
 /// "just now", "5 min ago", "3 h ago", "2 days ago", or "never".
@@ -270,7 +335,7 @@ mod tests {
     fn fingerprint_and_age_formatting() {
         assert_eq!(
             short_fingerprint(&"0123456789abcdef".repeat(4)),
-            "0123 4567 89ab cdef"
+            "xsh:0123-4567"
         );
         assert_eq!(ago(0), "never");
     }

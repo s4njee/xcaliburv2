@@ -2,31 +2,7 @@
 
 use std::path::PathBuf;
 
-fn env_path(var: &str) -> Option<PathBuf> {
-    std::env::var_os(var)
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-}
-
-pub fn home() -> PathBuf {
-    env_path("HOME").unwrap_or_else(|| "/".into())
-}
-
-pub fn config_home() -> PathBuf {
-    env_path("XDG_CONFIG_HOME").unwrap_or_else(|| home().join(".config"))
-}
-
-pub fn data_home() -> PathBuf {
-    env_path("XDG_DATA_HOME").unwrap_or_else(|| home().join(".local/share"))
-}
-
-pub fn cache_home() -> PathBuf {
-    env_path("XDG_CACHE_HOME").unwrap_or_else(|| home().join(".cache"))
-}
-
-pub fn state_home() -> PathBuf {
-    env_path("XDG_STATE_HOME").unwrap_or_else(|| home().join(".local/state"))
-}
+pub use xx_core::paths::{cache_home, config_home, data_home, home, state_home};
 
 fn split(var: &str, default: &str) -> Vec<PathBuf> {
     std::env::var(var)

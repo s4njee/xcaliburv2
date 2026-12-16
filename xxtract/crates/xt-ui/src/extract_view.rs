@@ -306,6 +306,54 @@ fn line_text(value: impl Into<gpui::SharedString>) -> Div {
 }
 
 impl Browser {
+    pub(crate) fn render_extract_preparation(
+        &self,
+        p: Palette,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        if self.extract_preparation.is_none() || self.desktop_flow.is_some() {
+            return None;
+        }
+        let label = if self.stopping_extraction_preparation() {
+            "Cancelling preparation…"
+        } else {
+            "Preparing extraction…"
+        };
+        let content = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id("extract-preparation-status")
+                    .role(Role::Status)
+                    .flex_1()
+                    .p(px(16.))
+                    .child(label),
+            )
+            .child(footer(p).justify_end().child(button(
+                "extract-preparation-cancel",
+                "Cancel",
+                Button::Default,
+                true,
+                p,
+                cx,
+                |this, window, cx| this.dismiss_modal(window, cx),
+            )));
+        Some(
+            modal_frame(
+                self,
+                "extract-preparation",
+                label,
+                (440., 150.),
+                content,
+                p,
+                cx,
+            )
+            .into_any_element(),
+        )
+    }
+
     pub(crate) fn render_extract(&mut self, p: Palette, cx: &Context<Self>) -> Option<AnyElement> {
         let d = self.extract_dialog.as_mut()?;
         let reveal_destination = std::mem::take(&mut d.reveal_destination);
@@ -337,7 +385,15 @@ impl Browser {
             subtitle = format!("{step} · {subtitle}");
         }
         let preview = d.preview.as_deref().unwrap_or(&d.destination);
-        let can_submit = !d.destination.as_os_str().is_empty() && !self.preparing_extract;
+        let can_submit =
+            !d.destination.as_os_str().is_empty() && self.extract_preparation.is_none();
+        let (submit_label, unavailable_reason) = if self.stopping_extraction_preparation() {
+            ("Cancelling…", "Waiting for preparation to stop")
+        } else if self.extract_preparation.is_some() {
+            ("Preparing…", "Preparing extraction")
+        } else {
+            (verb, "Choose a destination folder.")
+        };
         let locked = self.standalone_destination_locked();
         let mut dest_header = div()
             .flex()
@@ -537,7 +593,7 @@ impl Browser {
                             .child(radio(
                                 "Flatten (no paths)",
                                 false,
-                                Some("Flattening needs xc re-rooting support (EXT-1)."),
+                                Some("xc does not yet support extracting every file directly into one folder."),
                                 p,
                                 cx,
                                 |_, _, _| {},
@@ -788,13 +844,9 @@ impl Browser {
                         .into_any_element()
                     } else {
                         widgets::unavailable(
-                            bb::button("extract-submit", verb, Button::Disabled, true, p),
-                            verb,
-                            if self.preparing_extract {
-                                "Preparing extraction"
-                            } else {
-                                "Choose a destination folder."
-                            },
+                            bb::button("extract-submit", submit_label, Button::Disabled, true, p),
+                            submit_label,
+                            unavailable_reason,
                         )
                         .into_any_element()
                     }),

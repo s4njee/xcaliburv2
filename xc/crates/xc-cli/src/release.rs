@@ -6,6 +6,7 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use xc_core::archive::Format;
+use xc_core::codec::ZstdSeekIndex;
 use xc_core::entry::{self, Kind, Source};
 use xc_core::progress::{Phase, Progress};
 use xc_core::tarball::{
@@ -120,26 +121,64 @@ pub(crate) fn write(
     sources: &[Source],
     progress: &Progress,
     stamp: Option<FileTime>,
-) -> Result<()> {
-    let Some(stamp) = stamp else {
-        return format.encode(output, level, sources, progress);
-    };
+    mut manifest_member: Option<tarball::ManifestMembers<'_>>,
+) -> Result<Option<ZstdSeekIndex>> {
+    if stamp.is_none() && manifest_member.is_none() {
+        format.encode(output, level, sources, progress)?;
+        return Ok(None);
+    }
     let Format::Tar(filter) = format else {
-        return Err(Error::invalid_request(
-            "this writer supports only reproducible tar output",
-        ));
+        return Err(Error::invalid_request("this writer requires tar output"));
     };
-    let metadata = CreateMetadata {
-        reproducible: true,
-        owner: Some(Account::parse(OsStr::new("0"), NameKind::User, None)?),
-        group: Some(Account::parse(OsStr::new("0"), NameKind::Group, None)?),
-        numeric_owner: true,
-        time: Some(stamp),
-        ..CreateMetadata::default()
+    let use_parallel_hashing = manifest_member.as_ref().is_some_and(|recorder| {
+        use xc_core::manifest::{Algorithm, PARALLEL_MEMBER_THRESHOLD};
+        !recorder.options.outboard
+            && recorder.options.algorithms.contains(&Algorithm::Blake3)
+            && sources.iter().any(|source| {
+                matches!(source.entry.kind, Kind::File)
+                    && source.entry.size > PARALLEL_MEMBER_THRESHOLD
+            })
+    });
+    let (plan, hash_threads) = if !use_parallel_hashing {
+        (None, 1)
+    } else if filter == xc_core::codec::Filter::Zstd {
+        let (plan, threads) = xc_core::resources::zstd_manifest_plan(level.unwrap_or(3));
+        (Some(plan), threads)
+    } else {
+        (None, xc_core::resources::manifest_hash_threads())
     };
-    filter.encode_archive(
+    if manifest_member.is_some() && crate::progress::verbose() > 0 {
+        if let Some(plan) = plan
+            && hash_threads > 1
+        {
+            let level = level.unwrap_or(3);
+            crate::progress::warning_line(format!(
+                "xc: zstd level {level}: {plan} with {hash_threads} BLAKE3 workers"
+            ));
+        } else {
+            crate::backup::explain_plan(format, level);
+            if hash_threads > 1 {
+                crate::progress::warning_line(format!("xc: {hash_threads} BLAKE3 workers"));
+            }
+        }
+    }
+    let metadata = match stamp {
+        Some(stamp) => CreateMetadata {
+            reproducible: true,
+            owner: Some(Account::parse(OsStr::new("0"), NameKind::User, None)?),
+            group: Some(Account::parse(OsStr::new("0"), NameKind::Group, None)?),
+            numeric_owner: true,
+            time: Some(stamp),
+            ..CreateMetadata::default()
+        },
+        None => CreateMetadata::default(),
+    };
+    let options = manifest_member.as_ref().map(|recorder| recorder.options);
+    let mut visit = |member| (manifest_member.as_mut().expect("manifest recorder").visit)(member);
+    filter.encode_archive_with_plan(
         output,
         level,
+        plan,
         |writer| {
             tarball::create_with(
                 writer,
@@ -156,6 +195,11 @@ pub(crate) fn write(
                     read_failure: None,
                     completed_source: None,
                     label: None,
+                    manifest_member: options.map(|options| tarball::ManifestMembers {
+                        options,
+                        hash_threads,
+                        visit: &mut visit,
+                    }),
                 },
             )
         },

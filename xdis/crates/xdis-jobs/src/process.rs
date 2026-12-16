@@ -2,15 +2,12 @@
 //! cancel kills it together with anything it started (plan.md E2.4, E7).
 
 use std::ffi::OsStr;
-use std::io::{self, Read};
-use std::os::unix::process::CommandExt;
+use std::io::{self, BufRead, BufReader, Read};
 use std::process::{Command, ExitStatus, Stdio};
-use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use nix::sys::signal::{killpg, Signal};
-use nix::unistd::Pid;
+use x_process::{Control, Outcome, ProcessGroup};
 
 use crate::CancelToken;
 
@@ -48,8 +45,42 @@ pub enum ToolError {
 /// Runs `cmd` to completion with stdin closed and its output captured. A non-zero exit is an
 /// error. When `cancel` fires, the child's whole process group is killed and `Cancelled` returned.
 pub fn run(cmd: &mut Command, cancel: &CancelToken) -> Result<Output, ToolError> {
+    run_io(cmd, cancel, Stdio::null(), Stdio::piped())
+}
+
+/// Runs a cancellable tool, optionally streaming its input and output via open files.
+/// Diagnostics on stderr are still captured and the child's status is checked.
+pub fn run_io(
+    cmd: &mut Command,
+    cancel: &CancelToken,
+    stdin: Stdio,
+    stdout: Stdio,
+) -> Result<Output, ToolError> {
+    checked(cmd, cancel, stdin, stdout, None)
+}
+
+type Observer = Box<dyn FnMut(&[u8]) -> bool + Send>;
+
+/// Observe stderr as it arrives. Lines the observer consumes are not included
+/// in captured diagnostics. The observer runs on the pipe's reader thread.
+pub fn run_observed(
+    cmd: &mut Command,
+    cancel: &CancelToken,
+    stdout: Stdio,
+    observe: impl FnMut(&[u8]) -> bool + Send + 'static,
+) -> Result<Output, ToolError> {
+    checked(cmd, cancel, Stdio::null(), stdout, Some(Box::new(observe)))
+}
+
+fn checked(
+    cmd: &mut Command,
+    cancel: &CancelToken,
+    stdin: Stdio,
+    stdout: Stdio,
+    observe: Option<Observer>,
+) -> Result<Output, ToolError> {
     let program = program_name(cmd.get_program());
-    let output = run_unchecked(cmd, cancel)?;
+    let output = run_with_io(cmd, cancel, stdin, stdout, observe)?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -68,48 +99,57 @@ pub fn run(cmd: &mut Command, cancel: &CancelToken) -> Result<Output, ToolError>
 
 /// Like [`run`], but returns the output whatever the exit status.
 pub fn run_unchecked(cmd: &mut Command, cancel: &CancelToken) -> Result<Output, ToolError> {
+    run_with_io(cmd, cancel, Stdio::null(), Stdio::piped(), None)
+}
+
+fn run_with_io(
+    cmd: &mut Command,
+    cancel: &CancelToken,
+    stdin: Stdio,
+    stdout: Stdio,
+    observe: Option<Observer>,
+) -> Result<Output, ToolError> {
     if cancel.is_cancelled() {
         return Err(ToolError::Cancelled);
     }
     let program = program_name(cmd.get_program());
-    let mut child = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0)
-        .spawn()
-        .map_err(|source| ToolError::Spawn { program, source })?;
-    let pgid = Pid::from_raw(child.id() as i32);
+    cmd.stdin(stdin).stdout(stdout).stderr(Stdio::piped());
+    let (group, mut child) =
+        ProcessGroup::spawn(cmd).map_err(|source| ToolError::Spawn { program, source })?;
     let stdout = drain(child.stdout.take());
-    let stderr = drain(child.stderr.take());
-    let (tx, rx) = mpsc::channel();
-    let waiter = thread::spawn(move || {
-        let _ = tx.send(child.wait());
-    });
-    let status = loop {
-        match rx.recv_timeout(POLL) {
-            Ok(status) => break status,
-            Err(mpsc::RecvTimeoutError::Timeout) if cancel.is_cancelled() => {
-                let _ = killpg(pgid, Signal::SIGKILL);
-                let _ = rx.recv();
-                let _ = waiter.join();
-                let _ = (stdout.join(), stderr.join());
-                return Err(ToolError::Cancelled);
+    let stderr = match (child.stderr.take(), observe) {
+        (Some(pipe), Some(mut observe)) => thread::spawn(move || {
+            let mut pipe = BufReader::new(pipe);
+            let mut line = Vec::new();
+            let mut diagnostic = Vec::new();
+            while pipe.read_until(b'\n', &mut line).is_ok_and(|n| n != 0) {
+                if !observe(&line) {
+                    diagnostic.extend_from_slice(&line);
+                }
+                line.clear();
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                break Err(io::Error::other("the process waiter stopped"));
-            }
-        }
+            diagnostic
+        }),
+        (pipe, _) => drain(pipe),
     };
-    let _ = waiter.join();
-    // The group is not killed after a normal exit: the child is reaped, so its id may already
-    // belong to someone else. The tools xdis runs do not leave children behind.
-    let status = status.map_err(|e| ToolError::Failed(format!("wait for child: {e}")))?;
+    let outcome = group
+        .wait(std::slice::from_mut(&mut child), POLL, Duration::ZERO, || {
+            if cancel.is_cancelled() {
+                Control::Cancel
+            } else {
+                Control::Run
+            }
+        })
+        .map_err(|e| ToolError::Failed(format!("wait for child: {e}")))?;
+    let stdout = stdout.join().unwrap_or_default();
+    let stderr = stderr.join().unwrap_or_default();
+    let Outcome::Exited(statuses) = outcome else {
+        return Err(ToolError::Cancelled);
+    };
     Ok(Output {
-        status,
-        stdout: stdout.join().unwrap_or_default(),
-        stderr: stderr.join().unwrap_or_default(),
+        status: statuses[0],
+        stdout,
+        stderr,
     })
 }
 
@@ -130,6 +170,7 @@ fn program_name(program: &OsStr) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc;
     use std::time::Instant;
 
     fn sh(script: &str) -> Command {
@@ -158,6 +199,28 @@ mod tests {
         assert!(
             matches!(err, ToolError::Spawn { ref source, .. } if source.kind() == io::ErrorKind::NotFound)
         );
+    }
+
+    #[test]
+    fn stderr_observer_consumes_progress_but_preserves_failures() {
+        let (tx, rx) = mpsc::channel();
+        let err = run_observed(
+            &mut sh("printf 'frame=12\\n' >&2; printf 'decoder error\\n' >&2; exit 3"),
+            &CancelToken::new(),
+            Stdio::null(),
+            move |line| {
+                if line.starts_with(b"frame=") {
+                    tx.send(line.to_vec()).unwrap();
+                    true
+                } else {
+                    false
+                }
+            },
+        )
+        .unwrap_err();
+        assert_eq!(rx.recv().unwrap(), b"frame=12\n");
+        assert!(err.to_string().ends_with("decoder error"));
+        assert!(!err.to_string().contains("frame="));
     }
 
     #[test]

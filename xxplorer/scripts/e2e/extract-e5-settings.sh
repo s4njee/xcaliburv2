@@ -34,10 +34,12 @@ if [[ "${1:-}" == --nested ]]; then
     shot() {
         grim "$out/$1.png"
         # The negative too: OCR misses dark text on light buttons ("Show in Folder").
-        magick "$out/$1.png" -negate "$W/$1-neg.png"
-        for img in "$out/$1.png" "$W/$1-neg.png"; do
+        # Twice the size: 13 px text is small for OCR.
+        magick "$out/$1.png" -resize 200% "$W/$1-big.png"
+        magick "$W/$1-big.png" -negate "$W/$1-neg.png"
+        for img in "$W/$1-big.png" "$W/$1-neg.png"; do
             tesseract "$img" stdout --psm 11 tsv 2>/dev/null |
-                awk -F '\t' 'NR > 1 && $12 != "" { print $12 "\t" int($7 + $9 / 2) "\t" int($8 + $10 / 2) }'
+                awk -F '\t' 'NR > 1 && $12 != "" { print $12 "\t" int(($7 + $9 / 2) / 2) "\t" int(($8 + $10 / 2) / 2) }'
         done > "$W/$1.words"
     }
     # OCR sometimes adds punctuation ("Here|"); an empty result fails `read` (bash's read of

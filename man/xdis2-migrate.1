@@ -1,0 +1,38 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XDIS2-MIGRATE 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xdis2\-migrate \- Turn a legacy runner\*(Aqs job.json into a recipe of the episodes it has not published
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxdis2 migrate\fR [\fB\-\-config\fR] [\fB\-o\fR|\fB\-\-output\fR] [\fB\-\-db\fR] [\fB\-\-socket\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIJOB.JSON\fR> 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Turn a legacy runner\*(Aqs job.json into a recipe of the episodes it has not published
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-\-config\fR \fI<FILE>\fR
+The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]
+.TP
+\fB\-o\fR, \fB\-\-output\fR \fI<FILE>\fR
+Write the recipe here instead of to stdout. An existing file is not replaced
+.TP
+\fB\-\-db\fR \fI<FILE>\fR
+The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]
+.TP
+\fB\-\-socket\fR \fI<PATH>\fR
+Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fIJOB.JSON\fR>
+The runner\*(Aqs resolved recipe, beside its runner.py
+.SH "SEE ALSO"
+.BR xdis2 (1)

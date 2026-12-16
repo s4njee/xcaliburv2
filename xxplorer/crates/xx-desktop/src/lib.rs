@@ -3,6 +3,7 @@
 
 pub mod address;
 pub mod apps;
+pub mod assistants;
 pub mod executables;
 pub mod glob;
 pub mod icons;
@@ -14,6 +15,10 @@ pub mod mime;
 pub mod places;
 pub mod recent;
 pub mod servicemenus;
+#[cfg(target_os = "macos")]
+pub mod uti;
+#[cfg(target_os = "linux")]
+pub mod wallpaper;
 pub mod xdg;
 
 /// Text of an entity reference event (`&amp;`, `&#38;`); quick-xml ≥ 0.38 reports them

@@ -19,6 +19,43 @@ pub(crate) const CRASH_AFTER_LINK: u32 = 1 << 6;
 pub(crate) const CRASH_AFTER_CLAIM: u32 = 1 << 7;
 /// One-shot: fail right after an overwrite moved the old item aside.
 pub(crate) const CRASH_AFTER_DISPLACE: u32 = 1 << 8;
+/// No access lists, flags, settable creation dates or extended attributes (macOS writing to
+/// FAT, NFS and some SMB servers).
+#[cfg(target_os = "macos")]
+pub(crate) const NO_ACL: u32 = 1 << 9;
+#[cfg(target_os = "macos")]
+pub(crate) const NO_FLAGS: u32 = 1 << 10;
+#[cfg(target_os = "macos")]
+pub(crate) const NO_CREATED: u32 = 1 << 11;
+#[cfg(target_os = "macos")]
+pub(crate) const NO_XATTR: u32 = 1 << 12;
+/// One-shot: fail after a published item got its access list, before it is locked.
+#[cfg(target_os = "macos")]
+pub(crate) const CRASH_DURING_SEAL: u32 = 1 << 13;
+/// One-shot: fail right after a published item is locked, before the job records it.
+#[cfg(target_os = "macos")]
+pub(crate) const CRASH_AFTER_SEAL: u32 = 1 << 14;
+/// One-shot: fail after Undo unlocked a copy, before it reaches the Trash.
+#[cfg(target_os = "macos")]
+pub(crate) const CRASH_AFTER_UNSEAL: u32 = 1 << 15;
+/// The volume can't clone files (macOS on anything but APFS).
+#[cfg(target_os = "macos")]
+pub(crate) const NO_CLONE: u32 = 1 << 16;
+/// One-shot: fail right after a file is cloned, while it still has its source's lock.
+#[cfg(target_os = "macos")]
+pub(crate) const CRASH_AFTER_CLONE: u32 = 1 << 17;
+/// One-shot: fail right after an item the user agreed to unlock was unlocked.
+#[cfg(target_os = "macos")]
+pub(crate) const CRASH_AFTER_UNLOCK: u32 = 1 << 18;
+/// One-shot: fail when the item has been moved, before it is locked again.
+#[cfg(target_os = "macos")]
+pub(crate) const CRASH_BEFORE_RELOCK: u32 = 1 << 19;
+/// One-shot: fail right after macOS moved an item to its Trash, before anything records where.
+#[cfg(target_os = "macos")]
+pub(crate) const CRASH_AFTER_TRASH: u32 = 1 << 20;
+/// Every folder belongs to a cloud provider, so other apps are asked to make way.
+#[cfg(target_os = "macos")]
+pub(crate) const CLOUD: u32 = 1 << 21;
 
 #[cfg(not(test))]
 mod imp {

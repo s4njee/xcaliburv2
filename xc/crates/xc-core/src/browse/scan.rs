@@ -25,25 +25,6 @@ pub(super) fn trim_slash(name: &[u8]) -> &[u8] {
     }
 }
 
-/// Whether a file that is not recognizably anything else is a ZIP with a
-/// prefix, such as a self-extracting executable.
-fn looks_like_zip(source: &dyn Source) -> Result<bool> {
-    let len = source.len();
-    let mut start = [0u8; 4];
-    let read = read_at_most(source, &mut start, 0)?;
-    let executable = start[..read].starts_with(b"MZ") || start[..read].starts_with(b"\x7fELF");
-    if !executable || len < 22 {
-        return Ok(false);
-    }
-    // A comment moves the end record; look for it in the last 64 KiB.
-    let tail_len = len.min(65_557);
-    let mut tail = vec![0u8; tail_len as usize];
-    let read = read_at_most(source, &mut tail, len - tail_len)?;
-    Ok(tail[..read]
-        .windows(4)
-        .any(|window| window == [0x50, 0x4b, 0x05, 0x06]))
-}
-
 /// Read the list of entries of the archive in `source`.
 pub(super) fn build(
     source: &Arc<dyn Source>,
@@ -63,7 +44,12 @@ pub(super) fn build(
     let mut builder = Builder::default();
     let mut packed = None;
     let (format, facts) = match detected {
-        Format::Tar(Filter::None) if looks_like_zip(&**source)? => {
+        Format::Tar(Filter::None)
+            if crate::archive::is_zip_stub(&prefix[..read])
+                && crate::archive::prefixed_zip_tail(source.len(), |at, buf| {
+                    read_at_most(&**source, buf, at)
+                })? =>
+        {
             (Format::Zip, scan_zip(source, &mut builder, progress)?)
         }
         Format::Tar(filter) => {

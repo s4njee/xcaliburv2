@@ -6,10 +6,10 @@ rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 publish = false
 [dependencies]
-nix = { workspace = true, features = ["signal", "process"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 thiserror.workspace = true
+x-process.workspace = true
 xdis-zip = { version = "0.1.0", path = "../xdis-zip" }
 xxhash-rust = { workspace = true, features = ["xxh3"] }
 

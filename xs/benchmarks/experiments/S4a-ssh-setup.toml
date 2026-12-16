@@ -1,0 +1,38 @@
+# K41 login, first byte and tiny copy, with fresh and reused connections.
+id = "S4a-ssh-setup"
+kind = "screening"
+hypothesis = "SSH setup latency and the negotiated algorithms stay stable across runs."
+primary = "setup_s"
+delta = 0.03
+blocks = 2
+control = "classical"
+verify = "first-last"
+cleanup = "eager"
+
+[arms.classical]
+tool = "xs-rs"
+rev = "7ef014aff7df"
+expected_kex = "curve25519-sha256"
+
+[arms.hybrid]
+tool = "xs-rs"
+rev = "7ef014aff7df"
+expected_kex = "mlkem768x25519-sha256"
+
+[arms.sntrup]
+tool = "xs-rs"
+rev = "7ef014aff7df"
+expected_kex = "sntrup761x25519-sha512"
+
+[matrix]
+link = "freya-orion"
+corpus = ["tiny-one"]
+scenario = ["fresh"]
+direction = ["freya>orion"]
+client = ["initiator"]
+cache = ["warm"]
+
+[matrix.ssh_setup]
+workload = ["true", "first-byte", "tiny-one"]
+reuse = [false, true]
+delay_ms = [0, 50]

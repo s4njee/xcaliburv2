@@ -46,8 +46,8 @@ if [[ "${1:-}" == --nested ]]; then
     differs() { magick compare -metric AE -fuzz 10% "$W/$1.png" "$W/$2.png" null: 2>&1 | cut -d' ' -f1 || :; }
     mean() { magick "$W/$1.png" -colorspace gray -format '%[fx:mean]' info:; }
     list="$out/b10-list.png"
-    icon_at "$list" 197 a; icon_at "$list" 229 link; icon_at "$list" 261 listed
-    icon_at "$list" 293 plain; icon_at "$list" 325 secret
+    icon_at "$list" 133 a; icon_at "$list" 165 link; icon_at "$list" 197 plain
+    icon_at "$list" 229 secret; icon_at "$list" 325 listed
     awk -v d="$(differs plain secret)" 'BEGIN { exit !(d > 8) }' ||
         fail "the unreadable file carries an emblem ($(differs plain secret) px differ)"
     awk -v d="$(differs a link)" 'BEGIN { exit !(d > 8) }' ||
@@ -60,11 +60,11 @@ if [[ "${1:-}" == --nested ]]; then
     # Icon view tiles (129 px apart, first icon centred at x 296): the badge sits at the
     # bottom-right of the 64 px glyph.
     corner() { magick "$out/b10-icons.png" -crop "28x28+$(($2 + 14))+112" +repage "$W/$1.png"; }
-    corner a 668; corner link 797; corner plain 1055; corner secret 1184
-    awk -v l="$(mean link)" -v a="$(mean a)" 'BEGIN { exit !(l > a + 0.05) }' ||
-        fail "the icon view's link tile has an emblem ($(mean link) vs $(mean a))"
-    awk -v s="$(mean secret)" -v p="$(mean plain)" 'BEGIN { exit !(s > p + 0.05) }' ||
-        fail "the icon view's unreadable tile has an emblem ($(mean secret) vs $(mean plain))"
+    corner a 410; corner link 539; corner plain 668; corner secret 797
+    awk -v d="$(differs a link)" 'BEGIN { exit !(d > 40) }' ||
+        fail "the icon view's link tile has an emblem ($(differs a link) px differ)"
+    awk -v d="$(differs plain secret)" 'BEGIN { exit !(d > 40) }' ||
+        fail "the icon view's unreadable tile has an emblem ($(differs plain secret) px differ)"
     pass "B10 emblems sit on the icon view's tiles too"
     echo 0 > "$W/result"
     exit
@@ -103,8 +103,8 @@ XML
 export XDG_RUNTIME_DIR="$W/runtime" XDG_CACHE_HOME="$W/xdg/cache" XDG_STATE_HOME="$W/xdg/state" \
     XDG_DATA_HOME="$W/xdg/data" XDG_CONFIG_HOME="$W/xdg/config" HOME="$W/home" W \
     WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER=pixman XDG_CURRENT_DESKTOP=labwc \
-    XXPLORER_THEME=shadcn-dark
-# The design's own sizes (the default is 90 %, B13), which the coordinates below assume.
+    XXPLORER_THEME=high-contrast
+# The design's own sizes (the default is 85 %, B13), which the coordinates below assume.
 export XXPLORER_SCALE=100
 unset WAYLAND_DISPLAY DISPLAY XXPLORER_FILEMANAGER1 XXPLORER_MULTI_INSTANCE
 printf -v startup '%q --nested %q' "$0" "$out"

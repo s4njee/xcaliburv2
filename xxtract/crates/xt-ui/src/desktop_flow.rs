@@ -9,7 +9,11 @@ use std::{
 use gpui::{AnyElement, Context, IntoElement, Role, Window, div, prelude::*};
 use xt_core::{
     caps::unavailable_reason,
-    engine::{job::Status, questions::Secret},
+    engine::{
+        cancel,
+        job::Status,
+        questions::{OnConflict, Secret},
+    },
     extraction::{ExtractOptions, Members},
     messages::UserMessage,
     state::{ExtractPreferences, Store},
@@ -20,7 +24,9 @@ use xt_core::{
 use crate::{
     bb::Button,
     browser::Browser,
-    extract_ui::{archive_parent, display_path, prepare_stream_job},
+    extract_ui::{
+        Prepared as PreparedExtraction, archive_parent, display_path, prepare_stream_job,
+    },
     extract_view::{button, footer, modal_frame, title_bar},
     job_ui::{CreateStep, JobLaunch, open_directory},
     scale::px,
@@ -57,6 +63,7 @@ enum Phase {
     Configuring,
     Working,
     PreparationFailed(String),
+    PreparationCancelled,
     Result,
 }
 
@@ -128,6 +135,7 @@ impl Browser {
             let _ = this.update_in(cx, |this, window, cx| {
                 if let Some(saved) = settings {
                     this.extract_preferences = saved.settings.extract;
+                    this.use_keyring = saved.settings.use_keyring;
                     this.recent = saved.recent;
                     this.favorites = saved.favorites;
                 }
@@ -151,34 +159,37 @@ impl Browser {
         flow.phase = Phase::Preparing;
         let action = flow.action;
         let choices = flow.choices.clone();
-        self.capture_modal_focus(window, cx);
-        self.preparing_extract = true;
-        cx.spawn_in(window, async move |this, cx| {
-            let result = cx
-                .background_spawn(async move { prepare(path, action, choices) })
-                .await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.preparing_extract = false;
-                match result {
-                    Ok(Prepared::NeedsOptions(source, name, destination)) => {
-                        if let Some(flow) = &mut this.desktop_flow {
-                            flow.phase = Phase::Configuring;
-                            window.resize(gpui::size(px(920.), px(700.)));
-                        }
-                        this.open_unselected_extract_options(source, name, destination, window, cx);
+        let conflicts = self.extract_preferences.conflicts;
+        self.prepare_extraction(
+            window,
+            cx,
+            move || prepare(path, action, choices, conflicts),
+            |this, window, cx, result| match result {
+                Ok(Prepared::NeedsOptions(source, name, destination)) => {
+                    if let Some(flow) = &mut this.desktop_flow {
+                        flow.phase = Phase::Configuring;
+                        window.resize(gpui::size(px(920.), px(700.)));
                     }
-                    Ok(Prepared::Job(launch)) => {
-                        if let Err(error) = this.launch_job(*launch, window, cx) {
-                            this.desktop_preparation_failed(error);
-                        }
-                    }
-                    Err(error) => this.desktop_preparation_failed(error),
+                    this.open_unselected_extract_options(source, name, destination, window, cx);
                 }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
+                Ok(Prepared::Job(launch)) => {
+                    if let Err(error) = this.launch_job(*launch, window, cx) {
+                        this.desktop_preparation_failed(error);
+                    }
+                }
+                Err(error) => this.desktop_preparation_failed(error),
+            },
+        );
+    }
+
+    pub(crate) fn cancel_desktop_preparation(&mut self) -> bool {
+        let Some(flow) = self.desktop_flow.as_mut() else {
+            return false;
+        };
+        flow.remaining.clear();
+        flow.credential = None;
+        flow.phase = Phase::PreparationCancelled;
+        true
     }
 
     fn desktop_preparation_failed(&mut self, error: String) {
@@ -206,7 +217,9 @@ impl Browser {
                 flow.open_here_result = Some(destination);
             }
         }
-        if !matches!(flow.phase, Phase::Working) {
+        // An Extract Here window already starts at the progress size.
+        // Switch sizes when leaving an options form.
+        if matches!(flow.phase, Phase::Configuring) {
             window.resize(gpui::size(px(760.), px(620.)));
         }
         flow.phase = Phase::Working;
@@ -218,6 +231,7 @@ impl Browser {
         &mut self,
         status: Status,
         has_error: bool,
+        stop_requested: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -228,9 +242,9 @@ impl Browser {
         else {
             return;
         };
-        if status != Status::Succeeded || has_error {
+        if status != Status::Succeeded || has_error || stop_requested {
             flow.credential = None;
-            if status == Status::Cancelled {
+            if status == Status::Cancelled || stop_requested {
                 flow.remaining.clear();
             }
             flow.phase = Phase::Result;
@@ -290,9 +304,15 @@ impl Browser {
             Phase::PreparationFailed(error) => Some(error),
             _ => None,
         };
-        let message = failure
-            .cloned()
-            .unwrap_or_else(|| "Reading archive information…".into());
+        let message = failure.cloned().unwrap_or_else(|| {
+            if self.stopping_extraction_preparation() {
+                "Cancelling preparation…".into()
+            } else if matches!(flow.phase, Phase::PreparationCancelled) {
+                "Extraction preparation cancelled.".into()
+            } else {
+                "Reading archive information…".into()
+            }
+        });
         let title = flow.action.title();
         let content = div()
             .size_full()
@@ -360,7 +380,9 @@ fn prepare(
     path: PathBuf,
     action: DesktopAction,
     choices: Option<Choices>,
-) -> Result<Prepared, String> {
+    conflicts: OnConflict,
+) -> Result<PreparedExtraction<Prepared>, String> {
+    cancel::check().map_err(|e| e.to_string())?;
     // "Here" means beside the entry the user selected in the file manager,
     // even when that entry is a symlink to an archive elsewhere.
     let path = std::path::absolute(&path).unwrap_or(path);
@@ -371,9 +393,8 @@ fn prepare(
         OpenedSource::Archive(session) => session,
         OpenedSource::Stream(stream) => {
             if action == DesktopAction::ExtractTo && choices.is_none() {
-                return Ok(Prepared::NeedsOptions(
-                    OpenedSource::Stream(stream),
-                    name,
+                return Ok((
+                    Prepared::NeedsOptions(OpenedSource::Stream(stream), name, None),
                     None,
                 ));
             }
@@ -383,23 +404,21 @@ fn prepare(
                 .output_exists(&stream.output_in(&destination))
                 .map_err(|err| err.to_string())?
             {
-                return Ok(Prepared::NeedsOptions(
-                    OpenedSource::Stream(stream),
-                    name,
-                    Some(destination),
+                return Ok((
+                    Prepared::NeedsOptions(OpenedSource::Stream(stream), name, Some(destination)),
+                    None,
                 ));
             }
             return prepare_stream_job(stream, name, destination, false, None)
-                .map(|job| Prepared::Job(Box::new(job)));
+                .map(|job| (Prepared::Job(Box::new(job)), None));
         }
     };
     if let Some(reason) = unavailable_reason(&session.support.extract) {
         return Err(format!("{name} · {reason}"));
     }
     if action == DesktopAction::ExtractTo && choices.is_none() {
-        return Ok(Prepared::NeedsOptions(
-            OpenedSource::Archive(session),
-            name,
+        return Ok((
+            Prepared::NeedsOptions(OpenedSource::Archive(session), name, None),
             None,
         ));
     }
@@ -419,20 +438,25 @@ fn prepare(
             trash,
         )
     } else {
-        (ExtractOptions::here(&session), None)
+        let mut options = ExtractOptions::here(&session);
+        options.conflicts = conflicts;
+        (options, None)
     };
-    let request = options
+    let (request, reservation) = options
         .plan(&session)
         .map_err(|err| err.to_string())?
-        .prepare()
+        .prepare_reserved()
         .map_err(|err| format!("{name} · {err}"))?;
-    Ok(Prepared::Job(Box::new(JobLaunch {
-        request,
-        name,
-        open_when_done: false,
-        estimate: Some((session.info.entries, session.info.unpacked_size)),
-        preferences: None,
-        trash,
-        create_step: CreateStep::None,
-    })))
+    Ok((
+        Prepared::Job(Box::new(JobLaunch {
+            request,
+            name,
+            open_when_done: false,
+            estimate: Some((session.info.entries, session.info.unpacked_size)),
+            preferences: None,
+            trash,
+            create_step: CreateStep::None,
+        })),
+        reservation,
+    ))
 }

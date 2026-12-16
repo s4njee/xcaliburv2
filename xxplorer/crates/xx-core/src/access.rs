@@ -105,27 +105,45 @@ pub struct Node {
     pub acl: Option<Acl>,
     pub immutable: bool,
     pub append_only: bool,
+    /// The Mac's System Integrity Protection.
+    pub protection: Option<Protection>,
+}
+
+/// How macOS keeps everyone, administrators included, from changing something (MAC-F9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Protection {
+    /// It and what is in it.
+    System,
+    /// It stays where it is, but its contents can change, such as /Applications.
+    Place,
+    /// It is on the sealed volume that holds macOS.
+    Sealed,
 }
 
 impl Node {
     fn read(path: &Path) -> std::io::Result<Self> {
         let meta = std::fs::symlink_metadata(path)?;
-        let mut buf = vec![0u8; 4096];
-        let acl = rustix::fs::lgetxattr(path, "system.posix_acl_access", &mut buf[..])
-            .ok()
-            .and_then(|n| Acl::parse(&buf[..n]));
-        let (immutable, append_only) = rustix::fs::statx(
-            rustix::fs::CWD,
-            path,
-            rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
-            rustix::fs::StatxFlags::BASIC_STATS,
-        )
-        .map(|s| {
-            use rustix::fs::StatxAttributes as A;
-            let on = s.stx_attributes & s.stx_attributes_mask;
-            (on.contains(A::IMMUTABLE), on.contains(A::APPEND))
-        })
-        .unwrap_or_default();
+        #[cfg(target_os = "linux")]
+        let (acl, immutable, append_only) = linux_node_details(path);
+        #[cfg(target_os = "linux")]
+        let protection = None;
+        #[cfg(target_os = "macos")]
+        let (acl, immutable, append_only, protection) = {
+            use std::os::macos::fs::MetadataExt as _;
+            const SF_RESTRICTED: u32 = 0x0008_0000;
+            const SF_NOUNLINK: u32 = 0x0010_0000;
+            let flags = meta.st_flags();
+            (
+                None,
+                flags & (libc::UF_IMMUTABLE | libc::SF_IMMUTABLE) != 0,
+                flags & (libc::UF_APPEND | libc::SF_APPEND) != 0,
+                if flags & SF_RESTRICTED != 0 {
+                    Some(Protection::System)
+                } else {
+                    (flags & SF_NOUNLINK != 0).then_some(Protection::Place)
+                },
+            )
+        };
         Ok(Self {
             path: path.to_owned(),
             mode: meta.mode(),
@@ -134,12 +152,34 @@ impl Node {
             acl,
             immutable,
             append_only,
+            protection,
         })
     }
 
     pub fn is_dir(&self) -> bool {
         self.mode & 0o170000 == 0o040000
     }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_node_details(path: &Path) -> (Option<Acl>, bool, bool) {
+    let mut buf = vec![0u8; 4096];
+    let acl = rustix::fs::lgetxattr(path, "system.posix_acl_access", &mut buf[..])
+        .ok()
+        .and_then(|n| Acl::parse(&buf[..n]));
+    let (immutable, append_only) = rustix::fs::statx(
+        rustix::fs::CWD,
+        path,
+        rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+        rustix::fs::StatxFlags::BASIC_STATS,
+    )
+    .map(|s| {
+        use rustix::fs::StatxAttributes as A;
+        let on = s.stx_attributes & s.stx_attributes_mask;
+        (on.contains(A::IMMUTABLE), on.contains(A::APPEND))
+    })
+    .unwrap_or_default();
+    (acl, immutable, append_only)
 }
 
 /// Which part of the permissions applied to the user.
@@ -236,6 +276,8 @@ pub enum Reason {
     Immutable { node: Node, append_only: bool },
     /// A sticky folder: only an item's owner (or the folder's) may remove it.
     Sticky { folder: Node, item: Node },
+    /// macOS allows no one to change `node`.
+    Protected { node: Node, by: Protection },
     /// Something on the way doesn't exist.
     Missing { path: PathBuf },
     /// The permissions allow it; a network server decides for itself.
@@ -297,6 +339,23 @@ impl System for Live {
         Node::read(path)
     }
 
+    #[cfg(target_os = "macos")]
+    fn mount(&self, path: &Path) -> Option<Mount> {
+        // What is about to be made isn't there yet.
+        let there = path.ancestors().find_map(|p| rustix::fs::statfs(p).ok())?;
+        let text = |field: &[libc::c_char]| -> Vec<u8> {
+            (field.iter().map(|c| *c as u8))
+                .take_while(|c| *c != 0)
+                .collect()
+        };
+        Some(Mount {
+            point: PathBuf::from(OsStr::from_bytes(&text(&there.f_mntonname))),
+            fstype: String::from_utf8_lossy(&text(&there.f_fstypename)).into_owned(),
+            read_only: there.f_flags & libc::MNT_RDONLY as u32 != 0,
+        })
+    }
+
+    #[cfg(target_os = "linux")]
     fn mount(&self, path: &Path) -> Option<Mount> {
         let table = std::fs::read("/proc/self/mounts").ok()?;
         let mut best: Option<Mount> = None;
@@ -329,6 +388,12 @@ impl System for Live {
         best
     }
 
+    #[cfg(target_os = "macos")]
+    fn security(&self, _: &Path) -> Option<(String, Option<String>)> {
+        None
+    }
+
+    #[cfg(target_os = "linux")]
     fn security(&self, path: &Path) -> Option<(String, Option<String>)> {
         let mut buf = vec![0u8; 512];
         let label = |name: &str, buf: &mut Vec<u8>| {
@@ -356,6 +421,7 @@ impl System for Live {
 }
 
 /// `/proc/mounts` escapes spaces and the like as `\040`.
+#[cfg(target_os = "linux")]
 fn unescape(field: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(field.len());
     let mut i = 0;
@@ -385,8 +451,72 @@ fn mount_owned(fstype: &str) -> bool {
 fn remote(fstype: &str) -> bool {
     matches!(
         fstype,
-        "nfs" | "nfs4" | "cifs" | "smb3" | "smbfs" | "sshfs" | "9p" | "afs" | "davfs"
+        "nfs"
+            | "nfs4"
+            | "cifs"
+            | "smb3"
+            | "smbfs"
+            | "sshfs"
+            | "9p"
+            | "afs"
+            | "afpfs"
+            | "davfs"
+            | "webdav"
     ) || fstype.starts_with("fuse.")
+}
+
+/// What macOS protects that `need` would change, and how. Never anything on Linux.
+fn protected(path: &Path, need: Need, system: &dyn System) -> Option<(Node, Protection)> {
+    let folder = match need {
+        Need::List | Need::Read => return None,
+        Need::Create | Need::Write => path,
+        Need::Remove => path.parent()?,
+    };
+    if need == Need::Remove
+        && let Ok(node) = system.node(path)
+        && let Some(by) = node.protection
+    {
+        return Some((node, by));
+    }
+    let node = system.node(folder).ok()?;
+    if node.protection == Some(Protection::System) {
+        return Some((node, Protection::System));
+    }
+    let sealed = system.mount(folder).is_some_and(|m| {
+        m.read_only
+            && m.fstype == "apfs"
+            && (m.point == Path::new("/") || m.point.starts_with("/System"))
+    });
+    sealed.then_some((node, Protection::Sealed))
+}
+
+/// Why macOS would refuse `need` on `path` whatever its permissions say, in a sentence. Looks at
+/// the disk, but never at another one than the Mac's own, which could be slow.
+pub fn refused_by_system(path: &Path, need: Need) -> Option<String> {
+    if cfg!(target_os = "linux") || path.starts_with("/Volumes") {
+        return None;
+    }
+    protected(path, need, &Live).map(|(node, by)| protection_text(&node, by))
+}
+
+fn protection_text(node: &Node, by: Protection) -> String {
+    let name = if node.path == Path::new("/") {
+        "The top folder of the disk".into()
+    } else {
+        format!("“{}”", name(&node.path))
+    };
+    match by {
+        Protection::System => {
+            format!("{name} is protected by macOS: nobody can change, move or delete it.")
+        }
+        Protection::Place => format!(
+            "{name} is needed by macOS where it is: what's in it can change, but it can't be \
+             renamed, moved or deleted."
+        ),
+        Protection::Sealed => {
+            format!("{name} is on the part of the disk that holds macOS, which can't be changed.")
+        }
+    }
 }
 
 /// Why `user` can't do `need` to `target`, on the running system.
@@ -405,6 +535,14 @@ pub fn diagnose_with(target: &Path, need: Need, user: &User, system: &dyn System
         fix,
         steps,
     };
+    // Before the permissions: an administrator could do nothing about this either.
+    if let Some((node, by)) = protected(&target, need, system) {
+        let step = Step {
+            node: node.clone(),
+            ok: false,
+        };
+        return done(Reason::Protected { node, by }, None, vec![step]);
+    }
     // Which item carries the final check: the target, or its folder for Create.
     let (folder, item) = match need {
         Need::Create => (target.clone(), None),
@@ -630,11 +768,13 @@ fn mode_finding(
 }
 
 fn chattr_fix(path: &Path, append_only: bool) -> Fix {
-    Fix::Command(format!(
-        "sudo chattr -{} {}",
-        if append_only { "a" } else { "i" },
-        quote(path)
-    ))
+    let path = quote(path);
+    Fix::Command(match (cfg!(target_os = "macos"), append_only) {
+        (true, true) => format!("sudo chflags nosappnd,nouappnd {path}"),
+        (true, false) => format!("sudo chflags noschg,nouchg {path}"),
+        (false, true) => format!("sudo chattr -a {path}"),
+        (false, false) => format!("sudo chattr -i {path}"),
+    })
 }
 
 /// `path` as one shell word.
@@ -724,6 +864,13 @@ impl Diagnosis {
             Reason::Immutable {
                 node,
                 append_only: false,
+            } if cfg!(target_os = "macos") => format!(
+                "“{}” is locked: nobody can change, delete or rename it until it is unlocked.",
+                name(&node.path)
+            ),
+            Reason::Immutable {
+                node,
+                append_only: false,
             } => format!(
                 "“{}” is marked immutable: nobody can change, delete or rename it.",
                 name(&node.path)
@@ -741,6 +888,7 @@ impl Diagnosis {
                 user_name(item.uid),
                 name(&folder.path)
             ),
+            Reason::Protected { node, by } => protection_text(node, *by),
             Reason::Missing { path } => format!("“{}” isn't there any more.", path.display()),
             Reason::Remote { fstype } => {
                 format!("It's on a network share ({fstype}): the server refused, by its own rules.")
@@ -832,6 +980,11 @@ impl Diagnosis {
                 ));
                 out.push("Unmounting and mounting it again as you usually helps.".into());
             }
+            Reason::Immutable { .. } if cfg!(target_os = "macos") => out.push(
+                "Its Locked flag is set. Its owner can clear it in Finder's Get Info, unless \
+                 macOS or an administrator set it."
+                    .into(),
+            ),
             Reason::Immutable { append_only, .. } => out.push(if *append_only {
                 "The append-only attribute (chattr +a) is set; an administrator can remove it."
                     .into()
@@ -854,6 +1007,16 @@ impl Diagnosis {
                     out.push(format!("Label: {label}."));
                 }
                 out.push("The system's audit log says what was refused.".into());
+            }
+            Reason::Protected { by, .. } => {
+                out.push(
+                    match by {
+                        Protection::Place => "System Integrity Protection keeps it in place.",
+                        _ => "Only macOS and its updates change it, not even an administrator.",
+                    }
+                    .into(),
+                );
+                out.push("You can open it, and copy it to another folder.".into());
             }
             Reason::Missing { .. } | Reason::Allowed => {}
         }
@@ -943,6 +1106,7 @@ mod tests {
                 acl: None,
                 immutable: false,
                 append_only: false,
+                protection: None,
             };
             self.nodes.entry(path.into()).or_insert(node)
         }
@@ -988,6 +1152,77 @@ mod tests {
         User {
             uid: 1000,
             groups: vec![1000, 50],
+        }
+    }
+
+    #[test]
+    fn what_macos_protects_is_found_before_the_permissions() {
+        let mut fake = Fake::default();
+        fake.add("/", 0o40755, 0, 0);
+        fake.add("/Applications", 0o40775, 0, 80).protection = Some(Protection::Place);
+        fake.add("/Applications/Mine.app", 0o40755, 1000, 80);
+        fake.add("/usr", 0o40755, 0, 0).protection = Some(Protection::System);
+        fake.add("/usr/new", 0o40777, 1000, 0);
+        fake.add("/etc", 0o40755, 0, 0);
+        fake.mounts.push(Mount {
+            point: "/".into(),
+            fstype: "apfs".into(),
+            read_only: true,
+        });
+        fake.mounts.push(Mount {
+            point: "/Applications".into(),
+            fstype: "apfs".into(),
+            read_only: false,
+        });
+        let find = |path: &str, need| {
+            let found = diagnose_with(Path::new(path), need, &me(), &fake);
+            match found.reason {
+                Reason::Protected { node, by } => Some((node.path.display().to_string(), by)),
+                _ => None,
+            }
+        };
+        let found = |path: &str, by| Some((path.to_owned(), by));
+        use Protection::{Place, Sealed, System};
+        // It stays, and can be added to.
+        assert_eq!(
+            find("/Applications", Need::Remove),
+            found("/Applications", Place)
+        );
+        assert_eq!(find("/Applications", Need::Create), None);
+        assert_eq!(find("/Applications/Mine.app", Need::Remove), None);
+        assert_eq!(find("/usr", Need::Create), found("/usr", System));
+        assert_eq!(find("/usr/new", Need::Remove), found("/usr", System));
+        assert_eq!(find("/etc", Need::Create), found("/etc", Sealed));
+        assert_eq!(find("/etc", Need::Remove), found("/", Sealed));
+        // Looking is fine.
+        assert_eq!(find("/usr", Need::List), None);
+        let d = diagnose_with(Path::new("/usr/new"), Need::Remove, &me(), &fake);
+        assert!(d.headline().contains("protected by macOS"));
+        assert!(d.fix.is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn this_mac_says_what_it_protects() {
+        for (path, need) in [
+            ("/Applications", Need::Remove),
+            ("/usr/bin", Need::Create),
+            ("/bin/ls", Need::Remove),
+            ("/System/Library", Need::Remove),
+            ("/", Need::Create),
+        ] {
+            let refused = refused_by_system(Path::new(path), need);
+            eprintln!("{path}: {refused:?}");
+            assert!(refused.is_some(), "{path}");
+        }
+        let folder = tempfile::tempdir().unwrap();
+        for (path, need) in [
+            (Path::new("/Applications"), Need::Create),
+            (Path::new("/usr/local"), Need::Create),
+            (folder.path(), Need::Create),
+            (folder.path(), Need::Remove),
+        ] {
+            assert_eq!(refused_by_system(path, need), None, "{}", path.display());
         }
     }
 
@@ -1143,7 +1378,11 @@ mod tests {
         ));
         assert_eq!(
             d.fix,
-            Some(Fix::Command("sudo chattr -i '/home/me/keep.txt'".into()))
+            Some(Fix::Command(if cfg!(target_os = "macos") {
+                "sudo chflags noschg,nouchg '/home/me/keep.txt'".into()
+            } else {
+                "sudo chattr -i '/home/me/keep.txt'".into()
+            }))
         );
 
         fake.add("/tmp", 0o41777, 0, 0);

@@ -320,7 +320,7 @@ impl Convert {
                         .child(div().text_size(px(10.)).child(key))
                         .child(
                             div()
-                                .font_family(crate::assets::MONO)
+                                .font_family(crate::theme::mono())
                                 .child(format!("{value}")),
                         )
                 })
@@ -347,7 +347,7 @@ impl Convert {
                     .flex_col()
                     .items_center()
                     .gap(px(5.))
-                    .rounded(px(4.))
+                    .rounded(p.corner(4.))
                     .border_1()
                     .border_color(p.border)
                     .bg(p.surface)

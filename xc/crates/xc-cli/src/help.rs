@@ -28,12 +28,28 @@ pub const ROOT_EXAMPLES: &str = examples!(
     "xc help formats",
 );
 pub const CREATE_EXAMPLES: &str = examples!(
-    "xc create daily.tar.zst project/",
+    "xc create daily.tar.zst project/ --manifest",
+    "xc create release.tar.zst project/ --reproducible --sign release",
     "xc create release.tar.gz --level 9 project/ notes.txt",
     "xc create - --format tar.gz project/ | xc list -",
 );
 pub const LIST_EXAMPLES: &str = examples!("xc list backup.tar.zst", "xc list - < backup.tar.gz",);
 pub const VERIFY_EXAMPLES: &str = examples!("xc verify backup.tar.zst", "xc verify backup.tar.gz");
+pub const SIGN_EXAMPLES: &str = examples!(
+    "xc sign backup.tar.zst --key release",
+    "xc verify backup.tar.zst --key release",
+);
+pub const KEY_EXAMPLES: &str = examples!(
+    "xc key new --sign release",
+    "xc key show --sign release > release.xc-sign.pub",
+    "xc key trust release release.xc-sign.pub --for 'release-*.tar.zst'",
+);
+pub const MANIFEST_EXAMPLES: &str = examples!(
+    "xc manifest backup.tar.gz --hash blake3,sha256 > backup.tar.gz.manifest",
+    "xc manifest backup.tar.zst --export sha256sum > restored.sha256",
+    "xc manifest - < backup.tar.zst",
+    "xc manifest --dupes backup.tar.zst",
+);
 pub const CONVERT_EXAMPLES: &str = examples!(
     "xc convert backup.tar.gz converted.tar.zst",
     "xc convert backup.tar.zst converted.tar.gz",
@@ -109,6 +125,9 @@ pub enum Topic {
     #[value(alias = "c")]
     Create,
     Verify,
+    Sign,
+    Key,
+    Manifest,
     Convert,
     Recompress,
     Append,

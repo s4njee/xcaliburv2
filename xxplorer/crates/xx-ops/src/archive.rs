@@ -1416,9 +1416,9 @@ fn extract_impl(
     }
     let listed = if format.cheap_listing() && !format.is_raw() {
         let (catalog, _) = catalog(&source, &mut file, options, control, &mut report)?;
-        let space = rustix::fs::statvfs(&destination.path.0)?;
+        let (available, _) = xx_core::fs::free_space(&destination.path.0)?;
         ensure!(
-            catalog.bytes <= space.f_bavail.saturating_mul(space.f_frsize),
+            catalog.bytes <= available,
             "Archive does not fit in the destination ({} needed)",
             xx_core::format_size(catalog.bytes)
         );
@@ -1547,7 +1547,18 @@ fn extract_impl(
             }
             EntryKind::File => {
                 let parent = make_parents(&root, &entry.path)?;
-                let mut output = parent.create_file(file_name)?;
+                let mut output = parent.create_file(file_name).map_err(|error| {
+                    let twice = error.kind() == io::ErrorKind::AlreadyExists;
+                    let error = anyhow::Error::from(error);
+                    if twice {
+                        error.context(format!(
+                            "The archive has two files that are both “{}” on this disk",
+                            entry.path.display()
+                        ))
+                    } else {
+                        error
+                    }
+                })?;
                 let mut data = MemberData {
                     reader: &mut reader,
                     control,
@@ -1601,7 +1612,8 @@ fn extract_impl(
                     outcome = MemberOutcome::Warning("setuid/setgid/sticky bits removed".into());
                 }
                 crate::tree::set_mode(&output, mode & 0o777)?;
-                output.sync_all()?;
+                crate::tree::hand_over(&output)?;
+                #[cfg(target_os = "linux")]
                 parent.sync()?;
                 files.insert(entry.path.clone());
                 report(Progress::Member {
@@ -1695,7 +1707,7 @@ fn extract_impl(
             &parent,
             path.file_name().unwrap(),
         )?;
-        parent.sync()?;
+        parent.hand_over()?;
     }
     for (path, target) in &symlinks {
         control.check()?;
@@ -1710,7 +1722,7 @@ fn extract_impl(
         }
         let parent = make_parents(&root, path)?;
         parent.symlink(path.file_name().unwrap(), target)?;
-        parent.sync()?;
+        parent.hand_over()?;
     }
     for entry in seen
         .entries
@@ -1721,9 +1733,10 @@ fn extract_impl(
         if let Ok(d) =
             parent_at(&root, &entry.path).and_then(|p| Ok(p.open(entry.path.file_name().unwrap())?))
         {
-            d.sync()?;
+            d.hand_over()?;
         }
     }
+    // On a Mac, this is what makes all of it safe.
     root.sync()?;
     if format.filters.iter().any(|f| f == "gzip") {
         report(Progress::Note("verifying the gzip checksum".into()))?;
@@ -1752,7 +1765,7 @@ fn visit_sources(
         item: &mut impl FnMut(&Dir, &OsStr, &Path, Stamp, fs::Metadata) -> anyhow::Result<()>,
     ) -> anyhow::Result<()> {
         control.check()?;
-        let meta = fs::symlink_metadata(dir.path(name))?;
+        let meta = dir.entry_metadata(name)?;
         ensure!(
             Stamp::of(&meta)? == stamp,
             "Source changed while compressing: {}",
@@ -1762,7 +1775,7 @@ fn visit_sources(
         if stamp.kind == Kind::Directory {
             let children = dir.open(name)?;
             ensure!(children.inode()? == stamp.inode, "Source folder changed");
-            for child in children.names()? {
+            for child in children.items()? {
                 let before = children
                     .stamp(&child)?
                     .context("Source disappeared during compression")?;
@@ -1859,7 +1872,7 @@ fn write_tar<W: Write>(
             }
             Kind::Symlink => {
                 header.set_entry_type(tar::EntryType::Symlink);
-                tar.append_link(&mut header, path, fs::read_link(dir.path(name))?)?;
+                tar.append_link(&mut header, path, dir.read_link(name)?)?;
             }
         }
         Ok(())
@@ -1894,7 +1907,7 @@ fn write_zip(
             }
             Kind::Directory => zip.add_directory(label, options)?,
             Kind::Symlink => {
-                let target = fs::read_link(dir.path(name))?;
+                let target = dir.read_link(name)?;
                 let target = target.to_str().context("ZIP creation requires UTF-8 link targets. Use a TAR format for this selection.")?;
                 zip.add_symlink(label, target, options)?;
             }
@@ -1966,6 +1979,7 @@ fn compress_impl(
             &source.parent.open()?,
             component(&source.name.0)?,
             source.stamp,
+            xx_core::names::Rules::EXACT,
             &mut |info| {
                 control.check()?;
                 items += 1;

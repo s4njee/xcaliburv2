@@ -58,6 +58,23 @@ impl Fingerprint {
         Fingerprint::from_json(&serde_json::from_str(text).ok()?)
     }
 
+    pub fn missing_required_tools(&self) -> Vec<Difference> {
+        self.fields
+            .iter()
+            .filter(|(field, value)| {
+                field.starts_with("tool.")
+                    && value.as_str() == MISSING
+                    && severity(field, Some(value)) == Severity::Blocking
+            })
+            .map(|(field, value)| Difference {
+                field: field.clone(),
+                baseline: None,
+                worker: Some(value.clone()),
+                severity: Severity::Blocking,
+            })
+            .collect()
+    }
+
     /// The calibration fields: equal for two workers that produce the same bytes.
     pub fn calibration(&self) -> BTreeMap<&str, &str> {
         self.fields
@@ -299,10 +316,82 @@ impl Profile {
     }
 }
 
+const VERSION_FLAGS: [&str; 2] = ["--version", "-version"];
+
+fn record_tool(fields: &mut BTreeMap<String, String>, name: &str, path: &str, version: &str) {
+    let key = format!("tool.{name}");
+    if path.is_empty() {
+        fields.insert(key, MISSING.into());
+    } else {
+        fields.insert(format!("{key}.version"), version.into());
+        fields.insert(key, path.into());
+    }
+}
+
+/// POSIX-shell form of the exec fingerprint probe for SSH hosts without xdis.
+pub fn tool_probe_script() -> String {
+    let flags = VERSION_FLAGS.join(" ");
+    let script = r#"
+find_tool() {
+    case $1 in
+        */*) [ -f "$1" ] && [ -x "$1" ] && printf '%sx' "$1";;
+        *)
+            dirs=${PATH-}
+            while :; do
+                dir=${dirs%%:*}
+                file=${dir:-.}/$1
+                if [ -f "$file" ] && [ -x "$file" ]; then
+                    printf '%sx' "$file"
+                    return
+                fi
+                case $dirs in *:*) dirs=${dirs#*:};; *) break;; esac
+            done
+            ;;
+    esac
+}
+for tool do
+    found=$(find_tool "$tool")
+    path=${found%x}
+    version=
+    if [ -n "$path" ]; then
+        for flag in @VERSION_FLAGS@; do
+            if raw=$("$path" "$flag" 2>&1); then
+                version=$(printf '%s\n' "$raw" | LC_ALL=C awk '{
+                    gsub(/^[[:space:]]+|[[:space:]]+$/, "");
+                    if (length) { print; exit }
+                }')
+                if [ -n "$version" ]; then break; fi
+            fi
+        done
+        if [ -z "$version" ]; then version=unknown; fi
+    fi
+    printf '%s\000%s\000' "$path" "$version"
+done
+"#;
+    script.replace("@VERSION_FLAGS@", &flags)
+}
+
+/// Reads a report from the SSH probe and assigns it the same fingerprint fields as xdis.
+pub fn tool_probe_report(tools: &[String], output: &[u8]) -> std::io::Result<Fingerprint> {
+    let malformed =
+        || std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid tool fingerprint report");
+    let mut parts = output.split(|&byte| byte == 0);
+    let mut fields = BTreeMap::new();
+    for tool in tools {
+        let path = String::from_utf8_lossy(parts.next().ok_or_else(malformed)?);
+        let version = String::from_utf8_lossy(parts.next().ok_or_else(malformed)?);
+        record_tool(&mut fields, tool, &path, &version);
+    }
+    if parts.next() != Some(b"") || parts.next().is_some() {
+        return Err(malformed());
+    }
+    Ok(Fingerprint::new(fields))
+}
+
 /// The first line `<tool> --version` prints, or `<tool> -version` (ffmpeg's spelling), when it
 /// succeeds.
 fn version_line(path: &Path) -> String {
-    for flag in ["--version", "-version"] {
+    for flag in VERSION_FLAGS {
         let mut cmd = Command::new(path);
         cmd.arg(flag);
         let Ok(out) = process::run_unchecked(&mut cmd, &CancelToken::new()) else {
@@ -338,14 +427,10 @@ fn fields(profile: &Profile, xs_rs: Option<&Path>) -> BTreeMap<String, String> {
         Profile::Comics(tools) => tools,
         Profile::Exec { tools } => {
             for name in tools {
-                match resolve(OsStr::new(name)) {
-                    Some(path) => {
-                        f.insert(format!("tool.{name}.version"), version_line(&path));
-                        f.insert(format!("tool.{name}"), path.display().to_string());
-                    }
-                    None => {
-                        f.insert(format!("tool.{name}"), MISSING.into());
-                    }
+                if let Some(path) = resolve(OsStr::new(name)) {
+                    record_tool(&mut f, name, &path.display().to_string(), &version_line(&path));
+                } else {
+                    record_tool(&mut f, name, "", "");
                 }
             }
             xs_rs_field(&mut f, xs_rs);
@@ -477,6 +562,10 @@ mod tests {
         assert!(table(&diffs).contains("1.4.2"));
 
         let broken = fp(&[("proto", "2"), ("tool.avifenc", MISSING)]);
+        assert_eq!(broken.missing_required_tools()[0].field, "tool.avifenc");
+        assert!(fp(&[("tool.magick", MISSING)])
+            .missing_required_tools()
+            .is_empty());
         let diffs = compare(&base, &broken);
         assert_eq!(worst(&diffs), Some(Severity::Blocking));
         assert_eq!(

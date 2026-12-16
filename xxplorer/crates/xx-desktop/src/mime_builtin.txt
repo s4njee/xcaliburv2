@@ -1,0 +1,196 @@
+# File types for systems without a shared-mime-info database, such as macOS (src/mime.rs).
+# MIME type | description | parent types | generic icon | name patterns (shared-mime-info globs)
+# Type names match shared-mime-info's, so icons, previews and thumbnails work as on Linux.
+
+# Images
+image/png|PNG image|||*.png
+image/jpeg|JPEG image|||*.jpg *.jpeg *.jpe *.jfif
+image/gif|GIF image|||*.gif
+image/webp|WebP image|||*.webp
+image/bmp|Windows BMP image|||*.bmp *.dib
+image/tiff|TIFF image|||*.tif *.tiff
+image/vnd.microsoft.icon|Windows icon|||*.ico
+image/x-icns|macOS icon|||*.icns
+image/qoi|QOI image|||*.qoi
+image/avif|AVIF image|||*.avif *.avifs
+image/heif|HEIF image|||*.heic *.heif *.hif
+image/jxl|JPEG XL image|||*.jxl
+image/jp2|JPEG 2000 image|||*.jp2 *.jpg2
+image/svg+xml|SVG image|application/xml||*.svg
+image/svg+xml-compressed|compressed SVG image|application/gzip||*.svgz
+image/x-exr|EXR image|||*.exr
+image/x-tga|TGA image|||*.tga
+image/vnd.adobe.photoshop|Photoshop image|||*.psd
+image/x-xcf|GIMP image|||*.xcf
+image/openraster|OpenRaster image|application/zip||*.ora
+application/x-krita|Krita document|application/zip||*.kra
+image/x-adobe-dng|Adobe DNG negative|image/x-dcraw image/tiff||*.dng
+image/x-canon-cr2|Canon CR2 raw image|image/x-dcraw image/tiff||*.cr2
+image/x-canon-cr3|Canon CR3 raw image|image/x-dcraw||*.cr3
+image/x-nikon-nef|Nikon NEF raw image|image/x-dcraw image/tiff||*.nef
+image/x-sony-arw|Sony ARW raw image|image/x-dcraw image/tiff||*.arw
+image/x-fuji-raf|Fujifilm RAF raw image|image/x-dcraw||*.raf
+image/x-olympus-orf|Olympus ORF raw image|image/x-dcraw||*.orf
+image/x-panasonic-rw2|Panasonic RW2 raw image|image/x-dcraw||*.rw2
+
+# Video
+video/mp4|MPEG-4 video|||*.mp4 *.m4v
+video/quicktime|QuickTime video|||*.mov *.qt
+video/matroska|Matroska video|||*.mkv
+video/webm|WebM video|||*.webm
+video/vnd.avi|AVI video|||*.avi
+video/mpeg|MPEG video|||*.mpg *.mpeg *.vob
+video/mp2t|MPEG-2 transport stream|||*.m2ts *.mts *.m2t
+video/x-flv|Flash video|||*.flv
+video/x-ms-wmv|Windows Media video|||*.wmv
+video/ogg|Ogg video|||*.ogv
+video/3gpp|3GPP video|||*.3gp
+
+# Audio
+audio/mpeg|MP3 audio|||*.mp3
+audio/mp4|MPEG-4 audio|||*.m4a
+audio/x-m4b|MPEG-4 audiobook|audio/mp4||*.m4b
+audio/aac|AAC audio|||*.aac
+audio/flac|FLAC audio|||*.flac
+audio/ogg|Ogg audio|||*.oga *.ogg
+audio/x-opus+ogg|Opus audio|audio/ogg||*.opus
+audio/vnd.wave|WAV audio|||*.wav
+audio/x-aiff|AIFF audio|||*.aif *.aiff *.aifc
+audio/x-ms-wma|Windows Media audio|||*.wma
+audio/x-ape|Monkey's Audio|||*.ape
+audio/midi|MIDI audio|||*.mid *.midi
+audio/x-mpegurl|M3U playlist|text/plain||*.m3u *.m3u8
+audio/x-scpls|PLS playlist|text/plain||*.pls
+
+# Documents
+application/pdf|PDF document|||*.pdf
+application/epub+zip|EPUB e-book|application/zip||*.epub
+application/rtf|RTF document|text/plain|x-office-document|*.rtf
+application/postscript|PostScript document|text/plain|x-office-document|*.ps
+application/msword|Word document||x-office-document|*.doc
+application/vnd.ms-excel|Excel spreadsheet||x-office-spreadsheet|*.xls
+application/vnd.ms-powerpoint|PowerPoint presentation||x-office-presentation|*.ppt
+application/vnd.openxmlformats-officedocument.wordprocessingml.document|Word document|application/zip|x-office-document|*.docx
+application/vnd.openxmlformats-officedocument.spreadsheetml.sheet|Excel spreadsheet|application/zip|x-office-spreadsheet|*.xlsx
+application/vnd.openxmlformats-officedocument.presentationml.presentation|PowerPoint presentation|application/zip|x-office-presentation|*.pptx
+application/vnd.oasis.opendocument.text|OpenDocument text|application/zip|x-office-document|*.odt
+application/vnd.oasis.opendocument.spreadsheet|OpenDocument spreadsheet|application/zip|x-office-spreadsheet|*.ods
+application/vnd.oasis.opendocument.presentation|OpenDocument presentation|application/zip|x-office-presentation|*.odp
+application/vnd.oasis.opendocument.graphics|OpenDocument drawing|application/zip|x-office-drawing|*.odg
+application/vnd.apple.pages|Pages document|application/zip|x-office-document|*.pages
+application/vnd.apple.numbers|Numbers spreadsheet|application/zip|x-office-spreadsheet|*.numbers
+application/vnd.apple.keynote|Keynote presentation|application/zip|x-office-presentation|*.key
+message/rfc822|email message|text/plain||*.eml
+text/calendar|iCalendar file|text/plain||*.ics
+text/vcard|contact card|text/plain||*.vcf
+
+# Text and data
+text/plain|plain text document|||*.txt *.text
+text/markdown|Markdown document|text/plain||*.md *.markdown *.mkd
+text/csv|CSV document|text/plain||*.csv
+text/tab-separated-values|TSV document|text/plain||*.tsv
+text/x-log|application log|text/plain||*.log
+text/html|HTML document|text/plain||*.html *.htm
+application/xhtml+xml|XHTML page|application/xml||*.xhtml
+text/css|CSS stylesheet|text/plain||*.css
+text/x-scss|SCSS stylesheet|text/plain||*.scss
+application/xml|XML document|text/plain||*.xml *.xsl *.xsd
+application/x-apple-plist|property list|application/xml|text-x-config|*.plist
+application/json|JSON document|text/plain||*.json *.map
+application/x-ipynb+json|Jupyter notebook|application/json||*.ipynb
+application/geo+json|GeoJSON document|application/json||*.geojson
+application/toml|TOML document|text/plain||*.toml
+application/yaml|YAML document|text/plain||*.yaml *.yml
+text/x-ini|INI configuration|text/plain||*.ini *.conf *.cfg
+application/sql|SQL code|text/plain||*.sql
+application/x-subrip|SubRip subtitles|text/plain||*.srt
+text/vtt|WebVTT subtitles|text/plain||*.vtt
+text/x-ssa|SSA subtitles|text/plain||*.ssa *.ass
+text/x-patch|patch|text/plain||*.patch *.diff
+text/x-tex|TeX document|text/plain||*.tex
+
+# Source code
+text/rust|Rust source code|text/plain||*.rs
+text/x-python|Python script|text/plain||*.py *.pyi
+text/x-csrc|C source code|text/plain||*.c
+text/x-chdr|C header|text/x-csrc||*.h
+text/x-c++src|C++ source code|text/x-csrc||*.cpp *.cc *.cxx *.c++
+text/x-c++hdr|C++ header|text/x-chdr||*.hpp *.hh *.hxx
+text/x-objcsrc|Objective-C source code|text/x-csrc||*.m
+text/x-objc++src|Objective-C++ source code|text/x-c++src||*.mm
+text/x-swift|Swift source code|text/plain||*.swift
+text/x-go|Go source code|text/plain||*.go
+text/x-java|Java source code|text/x-csrc||*.java
+text/x-kotlin|Kotlin source code|text/plain||*.kt *.kts
+text/x-csharp|C# source code|text/x-csrc||*.cs
+text/x-scala|Scala source code|text/plain||*.scala *.sc
+text/x-haskell|Haskell source code|text/plain||*.hs
+text/x-lua|Lua script|text/plain||*.lua
+text/x-dart|Dart source code|text/plain||*.dart
+text/x-zig|Zig source code|text/plain||*.zig
+text/javascript|JavaScript program|text/plain||*.js *.mjs *.cjs *.jsx
+text/x-typescript|TypeScript program|text/plain||*.ts *.tsx *.cts
+text/x-shellscript|shell script|text/plain||*.sh *.bash *.zsh *.command
+application/x-fishscript|fish script|text/plain|text-x-script|*.fish
+application/x-ruby|Ruby script|text/plain||*.rb
+application/x-perl|Perl script|text/plain||*.pl *.pm
+application/x-php|PHP script|text/plain||*.php
+application/x-applescript|AppleScript|text/plain|text-x-script|*.applescript
+text/x-makefile|Makefile|text/plain||makefile GNUmakefile *.mk
+text/x-cmake|CMake source code|text/plain||CMakeLists.txt *.cmake
+
+# Archives, packages and disk images
+application/zip|Zip archive||package-x-generic|*.zip
+application/x-tar|tar archive||package-x-generic|*.tar
+application/gzip|Gzip archive||package-x-generic|*.gz
+application/x-compressed-tar|tar archive (gzip-compressed)|application/gzip|package-x-generic|*.tar.gz *.tgz
+application/x-bzip2|Bzip2 archive||package-x-generic|*.bz2
+application/x-bzip2-compressed-tar|tar archive (bzip2-compressed)|application/x-bzip2|package-x-generic|*.tar.bz2 *.tbz2 *.tbz
+application/x-xz|XZ archive||package-x-generic|*.xz
+application/x-xz-compressed-tar|tar archive (XZ-compressed)|application/x-xz|package-x-generic|*.tar.xz *.txz
+application/zstd|Zstandard archive||package-x-generic|*.zst
+application/x-zstd-compressed-tar|tar archive (Zstandard-compressed)|application/zstd|package-x-generic|*.tar.zst *.tzst
+application/x-lz4|LZ4 archive||package-x-generic|*.lz4
+application/x-7z-compressed|7-Zip archive||package-x-generic|*.7z
+application/vnd.rar|RAR archive||package-x-generic|*.rar
+application/x-cpio|CPIO archive||package-x-generic|*.cpio
+application/java-archive|Java archive|application/zip|package-x-generic|*.jar
+application/vnd.comicbook+zip|comic book archive|application/zip|package-x-generic|*.cbz
+application/vnd.comicbook-rar|comic book archive|application/vnd.rar|package-x-generic|*.cbr
+application/x-xar|macOS installer package||package-x-generic|*.pkg *.xar
+application/vnd.debian.binary-package|Debian package||package-x-generic|*.deb
+application/x-rpm|RPM package||package-x-generic|*.rpm
+application/vnd.android.package-archive|Android package|application/java-archive|package-x-generic|*.apk
+application/x-apple-diskimage|Apple disk image||application-x-cd-image|*.dmg
+application/vnd.efi.iso|raw CD image||application-x-cd-image|*.iso
+application/x-raw-disk-image|raw disk image|||*.img
+application/x-qemu-disk|QEMU disk image|||*.qcow2
+application/x-virtualbox-vdi|VirtualBox disk image|||*.vdi
+application/x-virtualbox-vmdk|VMware disk image|||*.vmdk
+
+# Programs, keys and other files
+application/x-sharedlib|shared library|||*.dylib *.so
+application/x-object|object code|||*.o
+application/vnd.microsoft.portable-executable|Windows program|||*.exe *.dll
+application/x-msi|Windows installer package|||*.msi
+application/wasm|WebAssembly module||application-x-executable|*.wasm
+application/x-mach-binary|macOS program||application-x-executable|
+application/x-executable|program|||
+application/vnd.sqlite3|SQLite database|||*.sqlite *.sqlite3 *.db
+application/x-bittorrent|BitTorrent seed|||*.torrent
+application/pgp-encrypted|PGP-encrypted message|||*.gpg *.pgp
+application/x-x509-ca-cert|certificate|||*.crt *.cer *.der
+application/x-pem-file|PEM certificate or key|text/plain|application-x-x509-ca-cert|*.pem
+application/x-mswinurl|web link|text/plain||*.url *.webloc
+application/x-partial-download|partial download|||*.part *.crdownload *.download
+font/ttf|TrueType font|font/sfnt|font-x-generic|*.ttf
+font/otf|OpenType font|font/sfnt|font-x-generic|*.otf
+font/collection|font collection|font/sfnt|font-x-generic|*.ttc *.otc
+font/woff|WOFF font||font-x-generic|*.woff
+font/woff2|WOFF2 font||font-x-generic|*.woff2
+model/stl|STL 3D model|||*.stl
+model/obj|OBJ 3D model|text/plain|model-x-generic|*.obj
+model/gltf+json|glTF 3D model|application/json|model-x-generic|*.gltf
+model/gltf-binary|glTF 3D model (binary)|||*.glb
+model/3mf|3MF 3D model|application/zip|model-x-generic|*.3mf
+application/x-blender|Blender scene|||*.blend

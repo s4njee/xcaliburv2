@@ -78,8 +78,8 @@ struct Queue {
     closed: bool,
 }
 
-#[derive(Default)]
 struct Outbox {
+    max_queued: usize,
     queue: Mutex<Queue>,
     /// The writer waits here for frames,
     ready: Condvar,
@@ -110,13 +110,21 @@ pub(super) fn stopped_writer(error: &io::Error) -> bool {
 /// Frames the writer has taken count until they are written: when they stopped counting as
 /// soon as they were taken, twice this could be held, and reading large files faster than
 /// the link took a csearchv3 sender from about 110 MiB to 265.
-const MAX_QUEUED: usize = 48 << 20;
-/// The writer hands room back to waiting senders after this much is written, not per frame.
+pub(super) const MAX_QUEUED: usize = 48 << 20;
+/// The writer hands room back to waiting senders after this much is written, not per frame. It
+/// wakes one of them: all would race for the lock that the writer itself needs next. On machines
+/// busy with encodes that took 9% longer to copy mixed files over ssh.
 const ROOM_STEP: usize = 1 << 20;
 impl Outbox {
+    fn new(max_queued: usize) -> Self {
+        Self { max_queued, queue: Mutex::default(), ready: Condvar::new(), room: Condvar::new() }
+    }
+
     fn push(&self, kind: u8, payload: Vec<u8>, activity: bool, bounded: bool) -> io::Result<()> {
         let mut queue = self.queue.lock().unwrap();
-        while bounded && queue.bytes >= MAX_QUEUED && !queue.closed {
+        let charge = payload.capacity();
+        // A legal control frame can exceed the queue limit. Let it through alone.
+        while bounded && queue.bytes != 0 && charge > self.max_queued.saturating_sub(queue.bytes) && !queue.closed {
             queue = self.room.wait(queue).unwrap();
         }
         if queue.closed {
@@ -124,10 +132,15 @@ impl Outbox {
         }
         // What a frame holds is its capacity, which a payload built in a reused buffer can
         // exceed its length by far.
-        queue.bytes += payload.capacity();
+        queue.bytes += charge;
         queue.frames.push_back((kind, payload, activity));
+        let room = bounded && queue.bytes < self.max_queued;
         drop(queue);
         self.ready.notify_one();
+        if room {
+            // The writer wakes one waiting thread at a time; that one passes it on while there is room.
+            self.room.notify_one();
+        }
         Ok(())
     }
 
@@ -138,10 +151,62 @@ impl Outbox {
     }
 }
 
+#[cfg(test)]
+mod queue_tests {
+    use super::*;
+    use std::sync::mpsc::{channel, RecvTimeoutError};
+
+    #[test]
+    fn the_next_data_frame_has_to_fit_in_the_remaining_budget() {
+        let outbox = Outbox::new(MAX_QUEUED);
+        outbox.push(frame_type::DATA, Vec::with_capacity(MAX_QUEUED - 1), true, true).unwrap();
+        let (started, ready) = channel();
+        let (sent, received) = channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                started.send(()).unwrap();
+                sent.send(outbox.push(frame_type::DATA, Vec::with_capacity(2), true, true)).unwrap();
+            });
+            ready.recv().unwrap();
+            let early = received.recv_timeout(Duration::from_millis(50));
+            outbox.close();
+            assert!(matches!(early, Err(RecvTimeoutError::Timeout)));
+            assert!(stopped_writer(&received.recv().unwrap().unwrap_err()));
+        });
+    }
+
+    /// The writer wakes one waiting thread, which wakes the next: none may be left asleep, whatever
+    /// the frames' sizes, or the copy hangs.
+    #[test]
+    fn every_waiting_sender_gets_its_turn() {
+        const THREADS: usize = 12;
+        const FRAMES: usize = 400;
+        let (done, finished) = channel();
+        std::thread::spawn(move || {
+            let out = FrameOut::with_budget(io::sink(), None, Arc::new(IoControl::default()), 3 << 20);
+            let tx = out.tx();
+            std::thread::scope(|scope| {
+                for thread in 0..THREADS {
+                    let tx = tx.clone();
+                    scope.spawn(move || {
+                        for n in 0..FRAMES {
+                            // From a few bytes to more than the whole budget.
+                            let size = [16, 70 << 10, 900 << 10, 2 << 20, 4 << 20][(thread + n) % 5];
+                            tx.send_bounded(frame_type::DATA, Vec::with_capacity(size)).unwrap();
+                        }
+                    });
+                }
+            });
+            done.send(out.finish().is_ok()).unwrap();
+        });
+        assert!(finished.recv_timeout(Duration::from_secs(60)).expect("a sender was never woken"));
+    }
+}
+
 /// A writer thread and its queue. `send` never waits, so a receiver that answers each
 /// listing with a NEED never deadlocks against a sender that is busy writing; the sender's
 /// threads write through `FrameTx::send_bounded`, which waits while `MAX_QUEUED` is queued.
-pub(super) struct FrameOut<W: Write + Send + 'static> {
+pub(crate) struct FrameOut<W: Write + Send + 'static> {
     outbox: Arc<Outbox>,
     handle: Option<JoinHandle<io::Result<()>>>,
     _marker: std::marker::PhantomData<W>,
@@ -149,7 +214,7 @@ pub(super) struct FrameOut<W: Write + Send + 'static> {
 
 /// A handle on a `FrameOut`'s queue that other threads can hold.
 #[derive(Clone)]
-pub(super) struct FrameTx {
+pub(crate) struct FrameTx {
     outbox: Arc<Outbox>,
 }
 
@@ -158,7 +223,7 @@ impl FrameTx {
         self.outbox.push(kind, payload, true, false)
     }
 
-    pub(super) fn send_bounded(&self, kind: u8, payload: Vec<u8>) -> io::Result<()> {
+    pub(crate) fn send_bounded(&self, kind: u8, payload: Vec<u8>) -> io::Result<()> {
         self.outbox.push(kind, payload, true, true)
     }
 
@@ -169,8 +234,14 @@ impl FrameTx {
 }
 
 impl<W: Write + Send + 'static> FrameOut<W> {
-    pub(super) fn new(output: W, link: Option<Arc<CompressionLink>>, control: Arc<IoControl>) -> Self {
-        let outbox = Arc::new(Outbox::default());
+    pub(crate) fn new(output: W, link: Option<Arc<CompressionLink>>, control: Arc<IoControl>) -> Self {
+        Self::with_budget(output, link, control, MAX_QUEUED)
+    }
+
+    pub(super) fn with_budget(
+        output: W, link: Option<Arc<CompressionLink>>, control: Arc<IoControl>, max_queued: usize,
+    ) -> Self {
+        let outbox = Arc::new(Outbox::new(max_queued));
         control.set_writer_active(true);
         let worker_control = control.clone();
         let writer_outbox = outbox.clone();
@@ -199,7 +270,7 @@ impl<W: Write + Send + 'static> FrameOut<W> {
                         continue;
                     }
                     // Take everything queued at once, as `Conn::writer` swaps its queue out. The
-                    // frames still count against `MAX_QUEUED` until each is written.
+                    // frames still count against the budget until each is written.
                     let frames = std::mem::take(&mut queue.frames);
                     drop(queue);
                     let mut written = 0;
@@ -209,13 +280,13 @@ impl<W: Write + Send + 'static> FrameOut<W> {
                         crate::buffers::give(payload);
                         if written >= ROOM_STEP {
                             outbox.queue.lock().unwrap().bytes -= written;
-                            outbox.room.notify_all();
+                            outbox.room.notify_one();
                             written = 0;
                         }
                     }
                     if written > 0 {
                         outbox.queue.lock().unwrap().bytes -= written;
-                        outbox.room.notify_all();
+                        outbox.room.notify_one();
                     }
                     if outbox.queue.lock().unwrap().frames.is_empty() {
                         output.flush()?;
@@ -230,8 +301,26 @@ impl<W: Write + Send + 'static> FrameOut<W> {
         Self { outbox, handle: Some(handle), _marker: std::marker::PhantomData }
     }
 
-    pub(super) fn tx(&self) -> FrameTx {
+    pub(crate) fn tx(&self) -> FrameTx {
         FrameTx { outbox: self.outbox.clone() }
+    }
+
+    /// Use the primary writer's frame queue for diagnostics in a stream server.
+    pub(crate) fn route_diagnostics(&self) {
+        crate::context::with(|ctx| {
+            if let Some(sink) = &ctx.peer_diagnostics {
+                let tx = self.tx();
+                *sink.lock().unwrap() = Some(Arc::new(move |message| {
+                    let kind = match message.stream {
+                        crate::Stream::Stdout => msg_kind::OUT,
+                        crate::Stream::Stderr => msg_kind::ERROR,
+                    };
+                    let text = message.text.strip_prefix("xs-rs: ").unwrap_or(&message.text).to_string();
+                    let wire = xs_wire::Message { kind, code: message.code.unwrap_or(0) as u64, text };
+                    let _ = tx.send(frame_type::MSG, wire.encode());
+                }));
+            }
+        });
     }
 
     pub(super) fn send(&mut self, kind: u8, payload: &[u8]) -> io::Result<()> {
@@ -242,7 +331,7 @@ impl<W: Write + Send + 'static> FrameOut<W> {
         self.outbox.push(kind, payload.to_vec(), activity, false)
     }
 
-    pub(super) fn finish(mut self) -> io::Result<()> {
+    pub(crate) fn finish(mut self) -> io::Result<()> {
         self.outbox.close();
         match self.handle.take().unwrap().join() {
             Ok(result) => result,

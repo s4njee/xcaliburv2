@@ -50,7 +50,11 @@ impl JournalLock {
     /// (answered at once) or in another one (after [`SETTLE`]).
     pub(crate) fn acquire(file: &File) -> Result<Self, Errno> {
         let stat = fstat(file)?;
-        let key = (stat.st_dev, stat.st_ino);
+        #[cfg(target_os = "linux")]
+        let device = stat.st_dev;
+        #[cfg(target_os = "macos")]
+        let device = u64::from(stat.st_dev as u32);
+        let key = (device, stat.st_ino);
         let deadline = Instant::now() + SETTLE;
         loop {
             if held(key) {

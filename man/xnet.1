@@ -1,0 +1,64 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XNET 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xnet \- Measure network traffic on local interfaces
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxnet\fR [\fB\-\-json\fR] [\fB\-\-names\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIsubcommands\fR]
+.SH DESCRIPTION
+With no subcommand, sample the local Linux network interfaces one second apart and report
+received and sent bytes per second. The table shows unknown when a counter has no baseline
+or has reset. With \fB\-\-json\fR, unknown rates are null and idle rates are zero.
+.PP
+The process view, link tests and path diagnostics are planned. The reserved commands exit
+with status 69. The interface snapshot sends no probes and performs no name lookups.
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-\-json\fR
+Write interface rates as JSON
+.TP
+\fB\-\-names\fR
+Resolve peer names in the process view (planned)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SUBCOMMANDS
+.TP
+xnet\-test(1)
+Measure throughput in both directions (planned)
+.TP
+xnet\-path(1)
+Measure latency and packet loss along a path (planned)
+.TP
+xnet\-help(1)
+Print this message or the help of the given subcommand(s)
+.SH EXAMPLES
+.TP
+.B xnet
+Show receive and send rates for each interface.
+.TP
+.B xnet \-\-json
+Write the same rates as a JSON array.
+.SH EXIT STATUS
+.TP
+.B 0
+Success.
+.TP
+.B 2
+Usage error.
+.TP
+.B 69
+Command unavailable or interface sampling unsupported on this platform.
+.PP
+Other failures use the suite's standard I/O exit codes.

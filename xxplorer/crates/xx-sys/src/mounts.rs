@@ -37,16 +37,123 @@ pub struct Volume {
     pub source: String,
     /// (available, total) bytes; local volumes only, refreshed in the background.
     pub usage: Option<(u64, u64)>,
-    /// udisks2 block object (`/org/freedesktop/UDisks2/block_devices/…`), if any.
+    /// udisks2 block object (`/org/freedesktop/UDisks2/block_devices/…`), if any. On the Mac,
+    /// the disk's name (`disk4s1`).
     pub block: Option<String>,
     pub removable: bool,
     pub can_unmount: bool,
     pub can_eject: bool,
     /// An unlocked-able LUKS container (shown with a lock; mounting asks for the passphrase).
     pub locked: bool,
+    /// The piece of hardware it is on, the same for every volume that Eject takes with it.
+    pub drive: Option<String>,
     /// A ZFS pool on removable drives (`crate::zfs`): Eject exports it, opening an exported
     /// one imports it.
     pub pool: Option<crate::zfs::Pool>,
+    /// A disk image (MAC-D2): it is ejected, not unplugged.
+    pub image: bool,
+    /// What kind of drive it is on (MAC-E3): its icon, and a word to tell two apart.
+    pub media: Media,
+    /// Mounted read-only (MAC-E9): NTFS on a Mac, a card with its lock switch on.
+    pub read_only: bool,
+}
+
+/// What kind of drive a volume is on (MAC-E3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Media {
+    /// The computer's own disk, or one not known better.
+    #[default]
+    Disk,
+    /// A drive on a cable that isn't a stick: an SSD or a hard disk.
+    External,
+    /// A USB stick: removable media on USB.
+    Stick,
+    /// An SD or other memory card, in a reader.
+    Card,
+    /// A CD, DVD or Blu-ray.
+    Disc,
+    /// An attached disk image (a loop device on Linux).
+    Image,
+    /// A Time Machine backup disk.
+    Backup,
+}
+
+/// What the system says about a drive, for [`Media::guess`].
+#[derive(Debug, Default)]
+pub struct MediaFacts<'a> {
+    /// `usb`, `sdio`, `USB`, `Secure Digital`, `PCI-Express`…
+    pub bus: &'a str,
+    /// udisks2's `Media` (`thumb`, `flash_sd`, `optical_dvd`) or the Mac's `DAMediaKind`
+    /// (`IOCDMedia`, `IODVDMedia`, `IOBDMedia`).
+    pub media: &'a str,
+    pub model: &'a str,
+    pub internal: bool,
+    /// The medium comes out of the drive (a card from its reader, a stick's flash).
+    pub removable_media: bool,
+    pub optical: bool,
+    pub image: bool,
+    pub backup: bool,
+}
+
+impl Media {
+    /// The kind from what the system says. Sticks and SSDs both sit on USB; a stick reports
+    /// removable media, an SSD doesn't.
+    pub fn guess(f: &MediaFacts<'_>) -> Self {
+        let bus = f.bus.to_ascii_lowercase();
+        let media = f.media.to_ascii_lowercase();
+        let model = f.model.to_ascii_lowercase();
+        if f.backup {
+            Media::Backup
+        } else if f.image {
+            Media::Image
+        } else if f.optical
+            || media.starts_with("optical")
+            || ["iocdmedia", "iodvdmedia", "iobdmedia"].contains(&media.as_str())
+        {
+            Media::Disc
+        } else if bus == "sdio"
+            || bus == "secure digital"
+            || media.starts_with("flash_")
+            || model.contains("card reader")
+            || model.contains("sd card")
+            || model
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|word| ["sd", "sdxc", "sdhc", "microsd", "mmc"].contains(&word))
+        {
+            Media::Card
+        } else if f.internal {
+            Media::Disk
+        } else if media == "thumb" || (bus == "usb" && f.removable_media) {
+            Media::Stick
+        } else {
+            Media::External
+        }
+    }
+
+    /// The kind in a few words.
+    pub fn label(self) -> &'static str {
+        match self {
+            Media::Disk => "Disk",
+            Media::External => "External drive",
+            Media::Stick => "USB stick",
+            Media::Card => "SD card",
+            Media::Disc => "Disc",
+            Media::Image => "Disk image",
+            Media::Backup => "Time Machine disk",
+        }
+    }
+
+    /// The sidebar's line icon.
+    pub fn glyph(self) -> &'static str {
+        match self {
+            Media::Disk | Media::External => "drive",
+            Media::Stick => "usb-stick",
+            Media::Card => "sd-card",
+            Media::Disc => "disc",
+            Media::Image => "disk-image",
+            Media::Backup => "history",
+        }
+    }
 }
 
 impl Volume {
@@ -64,6 +171,10 @@ impl Volume {
             can_unmount: false,
             can_eject: false,
             locked: false,
+            drive: None,
+            image: false,
+            media: Media::Disk,
+            read_only: m.options.split(',').any(|option| option == "ro"),
             pool: None,
         }
     }
@@ -170,6 +281,49 @@ pub fn gvfs_label(name: &str) -> String {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub fn current_volumes() -> Vec<Volume> {
+    let mut out = Vec::new();
+    for mount in xx_core::fs::system_mounts().unwrap_or_default() {
+        let path = mount.path;
+        let root = path == Path::new("/");
+        // xxplorer's own SFTP mounts (MAC-N5) sit in its private temporary folder.
+        let bridged = crate::network::bridged(&path);
+        let bridged_mount = bridged.is_some();
+        if !root
+            && bridged.is_none()
+            && (path.parent() != Some(Path::new("/Volumes")) || !mount.browsable)
+        {
+            continue;
+        }
+        let label = bridged.unwrap_or_else(|| {
+            path.file_name().map_or_else(
+                || "Startup Disk".into(),
+                |name| name.to_string_lossy().into_owned(),
+            )
+        });
+        let kind = if root {
+            VolumeKind::Root
+        } else if !mount.local {
+            VolumeKind::Network
+        } else {
+            VolumeKind::Local
+        };
+        let entry = MountEntry {
+            mount_point: path,
+            fs_type: mount.kind,
+            source: mount.source,
+            options: if mount.read_only { "ro" } else { "rw" }.into(),
+        };
+        let mut volume = Volume::mounted(kind, label, &entry);
+        // xxplorer disconnects its own SFTP mounts, as on Linux.
+        volume.can_unmount = !root && !bridged_mount;
+        out.push(volume);
+    }
+    out.sort_by_key(|volume| volume.kind != VolumeKind::Root);
+    crate::drives::merge(out, &crate::drives::disks())
+}
+
 /// The GVfs share holding `path` and its name for people (share backlog N7): the folder under
 /// the FUSE bridge (`…/gvfs/smb-share:server=nas,share=media`) and "media on nas". Lexical, so
 /// it never waits on the server.
@@ -189,6 +343,49 @@ pub fn gvfs_share_root(path: &Path) -> Option<(PathBuf, String)> {
         after_gvfs = name == "gvfs";
     }
     None
+}
+
+/// The address to reconnect a Mac share by, from its mount table entry: `smbfs`
+/// `//user@server/share` is `smb://user@server/share` (a guest's or a password's part left out),
+/// `nfs` `server:/export` is `nfs://server/export`. `None` for xxplorer's own loopback mounts and
+/// anything else (MAC-N3).
+pub fn share_address(fs_type: &str, source: &str) -> Option<String> {
+    match fs_type {
+        "smbfs" | "afpfs" => {
+            let scheme = if fs_type == "smbfs" { "smb" } else { "afp" };
+            let rest = source.strip_prefix("//")?;
+            let (user, place) = match rest.split_once('@') {
+                Some((user, place)) => (user.split(':').next().unwrap_or_default(), place),
+                None => ("", rest),
+            };
+            let (host, share) = place.split_once('/')?;
+            if host.is_empty() || share.is_empty() {
+                return None;
+            }
+            Some(if user.is_empty() || user.eq_ignore_ascii_case("guest") {
+                format!("{scheme}://{host}/{share}")
+            } else {
+                format!("{scheme}://{user}@{host}/{share}")
+            })
+        }
+        // WebDAV names the folder by its address (MAC-N6); a password in it is dropped.
+        "webdav" => {
+            let mut url = url::Url::parse(source).ok()?;
+            if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+                return None;
+            }
+            let _ = url.set_password(None);
+            Some(url.to_string())
+        }
+        "nfs" => {
+            let (host, export) = source.split_once(':')?;
+            if host.is_empty() || host == "127.0.0.1" || !export.starts_with('/') {
+                return None;
+            }
+            Some(format!("nfs://{host}{export}"))
+        }
+        _ => None,
+    }
 }
 
 /// The address to reconnect a gvfs share by (`smb-share:server=nas,share=media` is
@@ -275,8 +472,19 @@ impl std::error::Error for Busy {}
 
 /// Unmount an fstab `user`/`users` mount as this user, as `umount PATH` in a terminal would.
 pub fn unmount_as_user(path: &Path) -> anyhow::Result<()> {
-    let output = std::process::Command::new("umount")
-        .arg("--")
+    #[cfg(target_os = "linux")]
+    let mut command = {
+        let mut command = std::process::Command::new("umount");
+        command.arg("--");
+        command
+    };
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = std::process::Command::new("/usr/sbin/diskutil");
+        command.arg("unmount");
+        command
+    };
+    let output = command
         .arg(path)
         .env("LC_ALL", "C")
         .stdin(std::process::Stdio::null())
@@ -286,7 +494,7 @@ pub fn unmount_as_user(path: &Path) -> anyhow::Result<()> {
         return Ok(());
     }
     let message = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-    if message.contains("busy") {
+    if message.to_ascii_lowercase().contains("busy") {
         return Err(Busy.into());
     }
     let message = message
@@ -355,7 +563,27 @@ pub fn volumes_from_mounts(
     out
 }
 
+/// Whether `v` is a ZFS dataset inside another listed one: `tank/movies` at `/mnt/raid6/movies`
+/// when `tank` is at `/mnt/raid6`. A dataset mounted somewhere else isn't, because its parent's
+/// folder doesn't lead to it.
+pub fn is_nested_dataset(v: &Volume, all: &[Volume]) -> bool {
+    let Some(at) = v.mount_point.as_deref().filter(|_| v.fs_type == "zfs") else {
+        return false;
+    };
+    all.iter().any(|parent| {
+        parent.fs_type == "zfs"
+            && v.source
+                .strip_prefix(&parent.source)
+                .is_some_and(|rest| rest.starts_with('/'))
+            && parent
+                .mount_point
+                .as_deref()
+                .is_some_and(|mount| at != mount && at.starts_with(mount))
+    })
+}
+
 /// The current mounted volumes on this machine.
+#[cfg(target_os = "linux")]
 pub fn current_volumes() -> Vec<Volume> {
     let text = std::fs::read("/proc/self/mountinfo").unwrap_or_default();
     let entries = parse_mountinfo(&text);
@@ -403,6 +631,7 @@ pub fn is_gvfs_share(v: &Volume) -> bool {
 
 /// Block until the mount table changes or `timeout` passes (mountinfo signals changes with
 /// POLLPRI). Returns whether it changed.
+#[cfg(target_os = "linux")]
 pub fn wait_for_change(timeout: std::time::Duration) -> bool {
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
     let Ok(file) = std::fs::File::open("/proc/self/mountinfo") else {
@@ -417,9 +646,88 @@ pub fn wait_for_change(timeout: std::time::Duration) -> bool {
     matches!(poll(&mut fds, Some(&ts)), Ok(n) if n > 0)
 }
 
+#[cfg(target_os = "macos")]
+pub use crate::drives::wait_for_change;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_drive_is_known_by_what_the_system_says_of_it() {
+        let guess = |f: MediaFacts<'_>| Media::guess(&f);
+        // Linux, from udisks2.
+        let usb = |media, removable_media| MediaFacts {
+            bus: "usb",
+            media,
+            removable_media,
+            ..MediaFacts::default()
+        };
+        assert_eq!(guess(usb("thumb", true)), Media::Stick);
+        assert_eq!(guess(usb("", true)), Media::Stick);
+        assert_eq!(guess(usb("", false)), Media::External);
+        assert_eq!(guess(usb("flash_sd", true)), Media::Card);
+        assert_eq!(guess(usb("optical_dvd", true)), Media::Disc);
+        let reader = MediaFacts {
+            model: "SD/MMC Card Reader",
+            ..usb("", true)
+        };
+        assert_eq!(guess(reader), Media::Card);
+        let sdio = MediaFacts {
+            bus: "sdio",
+            internal: true,
+            ..MediaFacts::default()
+        };
+        assert_eq!(guess(sdio), Media::Card);
+        let nvme = MediaFacts {
+            internal: true,
+            ..MediaFacts::default()
+        };
+        assert_eq!(guess(nvme), Media::Disk);
+        // The Mac, from Disk Arbitration: the SD slot is internal, its cards come out.
+        let slot = MediaFacts {
+            bus: "Secure Digital",
+            removable_media: true,
+            ..MediaFacts::default()
+        };
+        assert_eq!(guess(slot), Media::Card);
+        let mac_usb = |removable_media| MediaFacts {
+            bus: "USB",
+            media: "IOMedia",
+            removable_media,
+            ..MediaFacts::default()
+        };
+        assert_eq!(guess(mac_usb(true)), Media::Stick);
+        assert_eq!(guess(mac_usb(false)), Media::External);
+        let dvd = MediaFacts {
+            media: "IODVDMedia",
+            ..mac_usb(true)
+        };
+        assert_eq!(guess(dvd), Media::Disc);
+        let thunderbolt = MediaFacts {
+            bus: "PCI-Express",
+            ..MediaFacts::default()
+        };
+        assert_eq!(guess(thunderbolt), Media::External);
+        // An image or a backup disk, whatever else it says.
+        let image = MediaFacts {
+            image: true,
+            ..mac_usb(true)
+        };
+        assert_eq!(guess(image), Media::Image);
+        let backup = MediaFacts {
+            backup: true,
+            image: true,
+            ..MediaFacts::default()
+        };
+        assert_eq!(guess(backup), Media::Backup);
+        // "sd" only as a word: a "SanDisk Extreme" SSD is not a card.
+        let sandisk = MediaFacts {
+            model: "SanDisk Extreme 55AE",
+            ..usb("", false)
+        };
+        assert_eq!(guess(sandisk), Media::External);
+    }
 
     const SAMPLE: &str = "\
 28 35 0:26 / /proc rw,nosuid shared:5 - proc proc rw
@@ -436,6 +744,60 @@ bad line
 ";
 
     #[test]
+    fn a_read_only_mount_is_marked() {
+        let entry = |options: &str| MountEntry {
+            mount_point: "/run/media/me/CARD".into(),
+            fs_type: "vfat".into(),
+            source: "/dev/sdc1".into(),
+            options: options.into(),
+        };
+        let volume = |options| Volume::mounted(VolumeKind::Local, "CARD".into(), &entry(options));
+        assert!(volume("ro,nosuid,nodev,relatime").read_only);
+        assert!(!volume("rw,nosuid,nodev,errors=remount-ro").read_only);
+    }
+
+    #[test]
+    fn mac_shares_reconnect_by_their_mount_source() {
+        assert_eq!(
+            share_address("smbfs", "//sanjee@FREYA._smb._tcp.local/tmp").as_deref(),
+            Some("smb://sanjee@FREYA._smb._tcp.local/tmp")
+        );
+        assert_eq!(
+            share_address("smbfs", "//GUEST:@freya/tmp").as_deref(),
+            Some("smb://freya/tmp")
+        );
+        assert_eq!(
+            share_address("smbfs", "//me:secret@nas/media").as_deref(),
+            Some("smb://me@nas/media"),
+            "a password never travels in an address"
+        );
+        assert_eq!(
+            share_address("smbfs", "//nas/media").as_deref(),
+            Some("smb://nas/media")
+        );
+        assert_eq!(share_address("smbfs", "//nas"), None);
+        assert_eq!(
+            share_address("nfs", "freya:/mnt/raid6/tv").as_deref(),
+            Some("nfs://freya/mnt/raid6/tv")
+        );
+        assert_eq!(
+            share_address("nfs", "127.0.0.1:/0123456789abcdef0123456789abcdef"),
+            None,
+            "xxplorer's own SFTP bridge"
+        );
+        assert_eq!(
+            share_address("afpfs", "//sam@timecapsule.local/Data").as_deref(),
+            Some("afp://sam@timecapsule.local/Data")
+        );
+        assert_eq!(
+            share_address("webdav", "https://me:secret@dav.example/remote.php/files/").as_deref(),
+            Some("https://me@dav.example/remote.php/files/")
+        );
+        assert_eq!(share_address("webdav", "/dev/whatever"), None);
+        assert_eq!(share_address("apfs", "/dev/disk3s1"), None);
+    }
+
+    #[test]
     fn parses_and_unescapes() {
         let e = parse_mountinfo(SAMPLE.as_bytes());
         assert_eq!(e.len(), 10);
@@ -444,6 +806,32 @@ bad line
         assert_eq!(e[3].source, "/dev/sdb1");
         assert_eq!(unescape(b"a\\134b\\011c"), b"a\\b\tc");
         assert_eq!(unescape(b"trailing\\04"), b"trailing\\04");
+    }
+
+    #[test]
+    fn datasets_inside_a_listed_one_are_nested() {
+        let text = "\
+35 2 0:32 / / rw shared:1 - zfs zp/ROOT/cos/root rw
+36 35 0:33 / /home rw shared:2 - zfs zp/ROOT/cos/home rw
+40 35 0:50 / /mnt/raid6 rw shared:9 - zfs tank rw
+41 40 0:51 / /mnt/raid6/movies rw shared:10 - zfs tank/movies rw
+42 41 0:52 / /mnt/raid6/movies/old rw shared:11 - zfs tank/movies/old rw
+43 35 0:53 / /mnt/elsewhere rw shared:12 - zfs tank/elsewhere rw
+44 40 0:54 / /mnt/raid6/other rw shared:13 - zfs tanker/other rw
+45 40 8:17 / /mnt/raid6/stick rw shared:14 - ext4 /dev/sdb1 rw
+46 35 0:55 / /mnt/alone rw shared:15 - zfs bare/alone rw
+";
+        let all = volumes_from_mounts(&parse_mountinfo(text.as_bytes()), "me", &[], &[]);
+        let shown: Vec<&str> = all
+            .iter()
+            .filter(|v| !is_nested_dataset(v, &all))
+            .map(|v| v.label.as_str())
+            .collect();
+        // Another pool, another filesystem and a dataset out of its parent's reach stay.
+        assert_eq!(
+            shown,
+            ["Root", "raid6", "elsewhere", "other", "stick", "alone"]
+        );
     }
 
     #[test]

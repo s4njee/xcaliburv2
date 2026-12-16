@@ -9,6 +9,7 @@ use std::{
 };
 
 use xc_core::browse::{ArchiveIndex, ArchiveInfo, EntryKind, ListOptions, NodeInfo, OpenOptions};
+use xc_core::cancel;
 use xc_core::capabilities::Support;
 use xc_core::questions::Timestamp;
 
@@ -96,11 +97,16 @@ impl EntryRow {
     fn from_node(index: &ArchiveIndex, node: NodeInfo) -> Self {
         let entry = node.entry.and_then(|id| index.entry(id));
         let folder = node.kind == EntryKind::Directory || node.children > 0;
+        let (name, path) = if node.unsafe_name.is_some() {
+            (fmt::label(&node.name), fmt::label(&node.path))
+        } else {
+            (node.name, node.path)
+        };
         Self {
             id: node.id,
             entry: node.entry,
-            name: fmt::label(&node.name),
-            path: fmt::label(&node.path),
+            name,
+            path,
             kind: node.kind,
             folder,
             size: if folder {
@@ -182,8 +188,9 @@ impl View {
 }
 
 pub struct ArchiveSession {
-    index: ArchiveIndex,
+    index: Arc<ArchiveIndex>,
     trash_source: TrashSource,
+    single_top_directory: bool,
     pub info: ArchiveInfo,
     pub support: Support,
 }
@@ -191,6 +198,7 @@ pub struct ArchiveSession {
 impl ArchiveSession {
     /// Reads the archive and builds the engine directory tree. Call off the UI thread.
     pub fn open(path: &Path) -> xc_core::Result<Arc<Self>> {
+        cancel::check()?;
         let metadata = std::fs::metadata(path)?;
         if !metadata.is_file() {
             return Err(xc_core::Error::new(
@@ -198,7 +206,17 @@ impl ArchiveSession {
                 "expected a regular archive file",
             ));
         }
-        let index = ArchiveIndex::open_with(path, &OpenOptions::default())?;
+        let mut index = ArchiveIndex::open_with(path, &OpenOptions::default())?;
+        index.prepare_tree()?;
+        let single_top_directory = {
+            let tree = index.tree();
+            let mut top_level = tree.children(tree.root());
+            top_level.len() == 1
+                && top_level
+                    .next()
+                    .and_then(|id| tree.node(id))
+                    .is_some_and(|node| is_directory(&node) && node.unsafe_name.is_none())
+        };
         let info = index.info();
         use xc_core::{archive::Format, capabilities::Build};
         let support = if info.format == Format::Rar {
@@ -206,10 +224,11 @@ impl ArchiveSession {
         } else {
             info.format.support_with(&Build::compiled())
         };
-        let _ = index.tree();
+        cancel::check()?;
         Ok(Arc::new(Self {
-            index,
+            index: Arc::new(index),
             trash_source: TrashSource::new(info.path.clone(), &metadata),
+            single_top_directory,
             info,
             support,
         }))
@@ -229,9 +248,7 @@ impl ArchiveSession {
 
     /// Whether every visible member is beneath one safe top-level directory.
     pub fn has_single_top_directory(&self) -> bool {
-        let tree = self.index.tree();
-        let page = tree.list(tree.root(), &ListOptions::new().page(0, 2));
-        matches!(&page.nodes[..], [node] if is_directory(node) && node.unsafe_name.is_none())
+        self.single_top_directory
     }
 
     /// The on-disk member name for engine operations, never a display string.
@@ -242,8 +259,14 @@ impl ArchiveSession {
             .map(|entry| std::ffi::OsString::from_vec(entry.raw_name).into())
     }
 
-    pub(crate) fn check_identity(&self) -> std::io::Result<()> {
-        self.trash_source.check_identity()
+    pub(crate) fn check_identity(&self) -> xc_core::Result<()> {
+        self.trash_source.check_identity().map_err(|error| {
+            if error.kind() == std::io::ErrorKind::Other && error.raw_os_error().is_none() {
+                xc_core::Error::source_changed(error.to_string())
+            } else {
+                xc_core::Error::io(error, "checking", &self.info.path)
+            }
+        })
     }
 
     /// Find what dragging these rows would extract, using the engine tree
@@ -252,7 +275,7 @@ impl ArchiveSession {
         &self,
         selected: &std::collections::HashSet<NodeId>,
     ) -> xc_core::Result<crate::member_run::DragPlan> {
-        use crate::member_run::{DRAG_BYTES, DRAG_ENTRIES, DRAG_LIMIT, DragPlan};
+        use crate::member_run::{DRAG_ENTRIES, DRAG_LIMIT, DragPlan};
         use std::{collections::HashMap, ffi::OsStr, os::unix::ffi::OsStrExt, path::Component};
         use xc_core::{Error, cancel};
 
@@ -287,16 +310,14 @@ impl ArchiveSession {
             }
         }
 
-        let mut entries = 0u64;
-        let mut size = 0u64;
+        let mut members = Vec::new();
         for entry in self.index.entries() {
             cancel::check()?;
             let mut node = tree.node_of(entry.id);
             while let Some(id) = node {
                 if let Some((depth, path)) = roots.get_mut(&id) {
-                    entries += 1;
-                    size = size.saturating_add(entry.size);
-                    if entries > DRAG_ENTRIES || size > DRAG_BYTES {
+                    members.push(entry.id);
+                    if members.len() > DRAG_ENTRIES as usize {
                         return Err(Error::invalid_request(DRAG_LIMIT));
                     }
                     if entry.encrypted {
@@ -346,7 +367,32 @@ impl ArchiveSession {
             })
             .collect::<xc_core::Result<Vec<_>>>()?;
         paths.sort_unstable();
-        Ok(DragPlan { paths, entries })
+        Ok(DragPlan { paths, members })
+    }
+
+    pub(crate) fn stage_drag(
+        &self,
+        members: Vec<EntryId>,
+        destination: &Path,
+        byte_limit: u64,
+    ) -> xc_core::Result<u64> {
+        use crate::member_run::{DRAG_ENTRIES, temp_limit_message};
+        xc_core::job::stage_selection(
+            self.index.clone(),
+            members,
+            destination,
+            DRAG_ENTRIES,
+            byte_limit,
+        )
+        .map_err(|error| match error.kind() {
+            xc_core::ErrorKind::LimitExceeded { limit } if limit == "extraction bytes" => {
+                xc_core::Error::invalid_request(format!(
+                    "{} Use Extract to…",
+                    temp_limit_message("Drag-out", byte_limit),
+                ))
+            }
+            _ => error,
+        })
     }
 
     /// BRW-4's confined, cancellable member copy for a desktop application.
@@ -354,11 +400,22 @@ impl ArchiveSession {
         &self,
         entry: EntryId,
         area: &xc_core::browse::TempArea,
+        byte_limit: u64,
         token: &xc_core::cancel::CancelToken,
     ) -> xc_core::Result<xc_core::browse::TempMember> {
         xc_core::cancel::scope(token, || {
             xc_core::cancel::check()?;
+            self.check_identity()?;
+            if self.index.member_size(entry)? > byte_limit {
+                return Err(xc_core::Error::new(
+                    xc_core::ErrorKind::LimitExceeded {
+                        limit: crate::member_run::TEMP_COPY_LIMIT.into(),
+                    },
+                    crate::member_run::temp_limit_message("Opening this member", byte_limit),
+                ));
+            }
             let copy = self.index.extract_to_temp(entry, area)?;
+            self.check_identity()?;
             xc_core::cancel::check()?;
             Ok(copy)
         })
@@ -395,44 +452,49 @@ impl ArchiveSession {
     /// Resolve selected tree nodes to byte-preserving names for job requests.
     /// Walking engine IDs also covers implicit directories and normalized
     /// display names that cannot round-trip through UTF-8.
-    pub fn extraction_members(&self, ids: &std::collections::HashSet<NodeId>) -> Vec<PathBuf> {
+    pub fn extraction_members(
+        &self,
+        ids: &std::collections::HashSet<NodeId>,
+    ) -> xc_core::Result<Vec<PathBuf>> {
         use std::os::unix::ffi::OsStringExt;
+        self.check_identity()?;
         let tree = self.index.tree();
         let mut seen = std::collections::HashSet::new();
-        self.index
-            .entries()
-            .filter_map(|entry| {
-                let mut node = tree.node_of(entry.id);
-                while let Some(id) = node {
-                    if ids.contains(&id) {
-                        let name = PathBuf::from(std::ffi::OsString::from_vec(entry.raw_name));
-                        return seen.insert(name.clone()).then_some(name);
+        let mut members = Vec::new();
+        for entry in self.index.entries() {
+            xc_core::cancel::check()?;
+            let mut node = tree.node_of(entry.id);
+            while let Some(id) = node {
+                if ids.contains(&id) {
+                    let name = PathBuf::from(std::ffi::OsString::from_vec(entry.raw_name));
+                    if seen.insert(name.clone()) {
+                        members.push(name);
                     }
-                    node = tree.parent(id);
+                    break;
                 }
-                None
-            })
-            .collect()
+                node = tree.parent(id);
+            }
+        }
+        Ok(members)
     }
 
-    pub fn folder_children(&self, dir: NodeId) -> Vec<Folder> {
-        self.index
+    pub fn folder_children(&self, dir: NodeId) -> xc_core::Result<Vec<Folder>> {
+        Ok(self
+            .index
             .tree()
-            .list(dir, &ListOptions::new())
-            .nodes
+            .try_list_directories(dir)?
             .iter()
-            .filter(|node| is_directory(node))
             .map(Folder::from)
-            .collect()
+            .collect())
     }
 
     /// Produces the display snapshot for a tab. Sorting and searching can touch
     /// every entry, so compute this off the UI thread.
-    pub fn initial_view(&self, limit: usize) -> Arc<View> {
+    pub fn initial_view(&self, limit: usize) -> xc_core::Result<Arc<View>> {
         self.build_view(self.root(), &Query::All, Sort::default(), Some(limit))
     }
 
-    pub fn view(&self, dir: NodeId, query: &Query, sort: Sort) -> Arc<View> {
+    pub fn view(&self, dir: NodeId, query: &Query, sort: Sort) -> xc_core::Result<Arc<View>> {
         self.build_view(dir, query, sort, None)
     }
 
@@ -442,19 +504,8 @@ impl ArchiveSession {
         query: &Query,
         sort: Sort,
         limit: Option<usize>,
-    ) -> Arc<View> {
+    ) -> xc_core::Result<Arc<View>> {
         let tree = self.index.tree();
-        let mut options = ListOptions::new();
-        if let Some(limit) = limit {
-            options = options.page(0, limit);
-        }
-        let page = tree.list(dir, &options);
-        let folders = page
-            .nodes
-            .iter()
-            .filter(|node| is_directory(node))
-            .map(Folder::from)
-            .collect();
         let mut crumbs = Vec::new();
         let mut at = Some(dir);
         while let Some(id) = at {
@@ -464,56 +515,77 @@ impl ArchiveSession {
             at = tree.parent(id);
         }
         crumbs.reverse();
-        let within = page.total;
-        let mut rows: Vec<_> = match query {
-            Query::All => page
-                .nodes
-                .into_iter()
-                .map(|node| EntryRow::from_node(&self.index, node))
-                .collect(),
-            Query::Folder(text) => {
-                let text = text.to_lowercase();
-                page.nodes
-                    .into_iter()
-                    .filter(|node| contains(&node.name, &text))
-                    .map(|node| EntryRow::from_node(&self.index, node))
-                    .collect()
-            }
+        let mut rows = Vec::new();
+        let (folders, within) = match query {
             Query::Archive(text) => {
                 let text = text.to_lowercase();
-                self.index
-                    .entries()
-                    .filter(|entry| contains(&entry.name, &text))
-                    .filter_map(|entry| {
-                        tree.node_of(entry.id)
-                            .and_then(|node| tree.node(node))
-                            .filter(|node| node.entry == Some(entry.id))
-                    })
-                    .map(|node| EntryRow::from_node(&self.index, node))
-                    .collect()
+                for (entry, name) in self.index.entry_names() {
+                    if entry.0.is_multiple_of(256) {
+                        cancel::check()?;
+                    }
+                    if contains(&name, &text)
+                        && let Some(node) = tree.node_of(entry).and_then(|id| tree.node(id))
+                        && node.entry == Some(entry)
+                    {
+                        rows.push(EntryRow::from_node(&self.index, node));
+                    }
+                }
+                (self.folder_children(dir)?, tree.children(dir).len())
+            }
+            Query::All | Query::Folder(_) => {
+                let mut options = ListOptions::new();
+                if let Some(limit) = limit {
+                    options = options.page(0, limit);
+                }
+                let page = tree.try_list(dir, &options)?;
+                let folders = page
+                    .nodes
+                    .iter()
+                    .filter(|node| is_directory(node))
+                    .map(Folder::from)
+                    .collect();
+                let filter = match query {
+                    Query::Folder(text) => Some(text.to_lowercase()),
+                    _ => None,
+                };
+                if filter.is_none() {
+                    rows.reserve(page.nodes.len());
+                }
+                for (i, node) in page.nodes.into_iter().enumerate() {
+                    if i.is_multiple_of(256) {
+                        cancel::check()?;
+                    }
+                    if filter
+                        .as_deref()
+                        .is_none_or(|text| contains(&node.name, text))
+                    {
+                        rows.push(EntryRow::from_node(&self.index, node));
+                    }
+                }
+                (folders, page.total)
             }
         };
+        cancel::check()?;
         if sort != Sort::default() || matches!(query, Query::Archive(_)) {
             // The engine has already naturally sorted a folder by name. For
             // other columns preserve that name order as the stable tie-breaker.
             let folder_listing = !matches!(query, Query::Archive(_));
             rows.sort_by(|a, b| compare_rows(a, b, sort, folder_listing));
         }
-        let positions = rows
-            .iter()
-            .enumerate()
-            .map(|(i, row)| (row.id, i))
-            .collect();
-        let size = rows
-            .iter()
-            .fold(0u64, |sum, row| sum.saturating_add(row.size));
-        let mut prefix: Vec<_> = rows
-            .iter()
-            .enumerate()
-            .map(|(i, row)| (row.name.to_lowercase(), i))
-            .collect();
+        let mut positions = HashMap::with_capacity(rows.len());
+        let mut size = 0u64;
+        let mut prefix = Vec::with_capacity(rows.len());
+        for (i, row) in rows.iter().enumerate() {
+            if i.is_multiple_of(256) {
+                cancel::check()?;
+            }
+            positions.insert(row.id, i);
+            size = size.saturating_add(row.size);
+            prefix.push((row.name.to_lowercase(), i));
+        }
         prefix.sort_unstable();
-        Arc::new(View {
+        cancel::check()?;
+        Ok(Arc::new(View {
             prefix,
             size,
             rows,
@@ -521,7 +593,7 @@ impl ArchiveSession {
             crumbs,
             folders,
             within,
-        })
+        }))
     }
 
     pub fn node(&self, id: NodeId) -> Option<NodeInfo> {

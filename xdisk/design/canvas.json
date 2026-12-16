@@ -1,0 +1,120 @@
+{
+ "v": 3,
+ "createdOnFiles": {
+  "v": 1,
+  "at": "2026-12-14T17:17:58Z"
+ },
+ "title": "Drives: the xxdisk desktop app",
+ "launch": {
+  "view": "canvas"
+ },
+ "pages": [],
+ "boards": {
+  "Main.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1360,
+   "h": 860,
+   "title": "Overview · four things need attention",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "AllClear.dc.html": {
+   "x": 1440,
+   "y": 0,
+   "w": 1360,
+   "h": 860,
+   "title": "Overview · nothing needs attention",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "AllDrives.dc.html": {
+   "x": 2880,
+   "y": 0,
+   "w": 1360,
+   "h": 860,
+   "title": "All drives",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "MachineOff.dc.html": {
+   "x": 4320,
+   "y": 0,
+   "w": 1360,
+   "h": 840,
+   "title": "A machine that does not answer",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "Drive.dc.html": {
+   "x": 0,
+   "y": 1120,
+   "w": 1360,
+   "h": 990,
+   "title": "A drive that is failing",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "DriveUnknown.dc.html": {
+   "x": 1440,
+   "y": 1120,
+   "w": 1360,
+   "h": 840,
+   "title": "A drive with no reading",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "PoolRebuilding.dc.html": {
+   "x": 2880,
+   "y": 1120,
+   "w": 1360,
+   "h": 1020,
+   "title": "A pool that is rebuilding",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "PoolOverdue.dc.html": {
+   "x": 4320,
+   "y": 1120,
+   "w": 1360,
+   "h": 840,
+   "title": "A pool whose scrub is overdue",
+   "expand": "fill",
+   "is_interactive": true
+  }
+ },
+ "order": [
+  "Main.dc.html",
+  "AllClear.dc.html",
+  "AllDrives.dc.html",
+  "MachineOff.dc.html",
+  "Drive.dc.html",
+  "DriveUnknown.dc.html",
+  "PoolRebuilding.dc.html",
+  "PoolOverdue.dc.html"
+ ],
+ "notes": {
+  "title": {
+   "x": 0,
+   "y": -320,
+   "text": "Drives (xxdisk), in Blackbird with the indigo accent",
+   "kind": "title1",
+   "maxW": 4000
+  },
+  "data": {
+   "x": 4320,
+   "y": -230,
+   "w": 420,
+   "text": "Example data. The machine and most readings are modelled on the workstation; the failure, the rebuild, the history and the serial numbers are made up."
+  }
+ },
+ "designSystems": [
+  {
+   "title": "Blackbird",
+   "namespace": "blackbird",
+   "artifact": "https://claude.ai/artifact/KVZcXekdSuWTvBH4DeMWnq",
+   "version": "1796561116-5104",
+   "copiedAt": "2026-12-14T17:17:58Z"
+  }
+ ]
+}

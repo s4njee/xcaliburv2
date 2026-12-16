@@ -37,9 +37,12 @@ pub mod diagnostics;
 // (docs/api-stability.md), so it may change in any release.
 #[doc(hidden)]
 pub mod entry;
+pub mod envelope;
 pub mod error;
 mod interned;
 pub mod job;
+#[doc(hidden)]
+pub mod manifest;
 #[doc(hidden)]
 pub mod mutation;
 #[cfg(feature = "libarchive")]
@@ -47,6 +50,8 @@ mod native;
 pub mod progress;
 pub mod questions;
 pub mod resources;
+#[doc(hidden)]
+pub mod stream;
 #[doc(hidden)]
 pub mod tarball;
 #[doc(hidden)]
@@ -218,11 +223,14 @@ pub fn canonical_output(dest: &Path) -> Result<Option<PathBuf>> {
 
 #[doc(hidden)]
 pub fn copy(input: &mut dyn Read, output: &mut dyn Write) -> io::Result<u64> {
+    copy_buffered(input, output, &mut [0; 64 * 1024])
+}
+
+fn copy_buffered(input: &mut dyn Read, output: &mut dyn Write, buf: &mut [u8]) -> io::Result<u64> {
     let mut count = 0;
-    let mut buf = [0u8; 64 * 1024];
     loop {
         check_interrupt()?;
-        let n = match input.read(&mut buf) {
+        let n = match input.read(buf) {
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             result => result?,
         };

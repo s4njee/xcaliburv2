@@ -616,7 +616,13 @@ impl Ui {
             ("dry_run", self.dry_run.into()),
         ]);
         if complete.is_some() {
-            fields.push(("transport", Value::Raw(crate::transport::json())));
+            if let Some([(_, source), (_, destination)]) = crate::transport::relay_hops() {
+                let source = crate::transport::json_info(source.as_ref());
+                let destination = crate::transport::json_info(destination.as_ref());
+                fields.push(("transports", Value::Raw(format!("{{\"source\":{source},\"destination\":{destination}}}"))));
+            } else {
+                fields.push(("transport", Value::Raw(crate::transport::json())));
+            }
         }
         raw(&self.events.line(if complete.is_some() { Kind::Done } else { Kind::Progress }, &fields));
     }
@@ -965,7 +971,20 @@ pub fn start(settings: Settings) {
     };
     if ui.mode == Mode::Json {
         let direction = if ui.pushing { "push" } else { "pull" };
-        raw(&ui.events.line(Kind::Start, &[("direction", direction.into()), ("dry_run", ui.dry_run.into())]));
+        let transport = crate::transport::json();
+        let mut fields = vec![("direction", direction.into()), ("dry_run", ui.dry_run.into())];
+        if crate::transport::info().is_some_and(|info| info.kind == crate::TransportKind::Xsh) {
+            fields.push(("transport", Value::Raw(transport.clone())));
+        }
+        raw(&ui.events.line(Kind::Start, &fields));
+        if let Some(hops) = crate::transport::relay_hops() {
+            for (role, info) in hops {
+                let transport = Value::Raw(crate::transport::json_info(info.as_ref()));
+                raw(&ui.events.line(Kind::Connection, &[("role", role.into()), ("transport", transport)]));
+            }
+        } else if transport != "null" {
+            raw(&ui.events.line(Kind::Connection, &[("transport", Value::Raw(transport))]));
+        }
         ui.json_totals(&totals(ui.pushing), now_ns(), None);
     }
     state(|state| {
@@ -1235,7 +1254,12 @@ pub fn summary(stats: bool, verbose: i64, dry_run: bool, human: bool) -> String 
             fmt_num(total),
             if dry_run { " (DRY RUN)" } else { "" }
         ));
-        if let Some(transport) = crate::transport::describe() {
+        if let Some(hops) = crate::transport::relay_hops() {
+            for (role, info) in hops {
+                let description = info.as_ref().map_or_else(|| "unreported".into(), crate::transport::describe_relay_hop);
+                out.push_str(&format!("{role} transport is {description}\n"));
+            }
+        } else if let Some(transport) = crate::transport::describe() {
             out.push_str(&format!("transport is {transport}\n"));
         }
     }

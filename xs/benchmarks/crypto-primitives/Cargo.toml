@@ -1,0 +1,13 @@
+[package]
+name = "xs-crypto-primitives"
+version = "0.1.0"
+edition = "2021"
+publish = false
+default-run = "xs-crypto-primitives"
+
+[dependencies]
+aws-lc-rs.workspace = true
+blake3 = { workspace = true, features = ["rayon"] }
+rayon.workspace = true
+rustls = { workspace = true, features = ["aws_lc_rs", "std"] }
+sha2.workspace = true

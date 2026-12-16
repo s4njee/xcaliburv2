@@ -1,0 +1,333 @@
+//! The command line (plan.md §4.8, phase 1's part of it).
+
+use std::path::PathBuf;
+
+use anyhow::{Context, Result};
+use clap::{Args, Parser, Subcommand};
+use xdis_core::Config;
+use xdis_store::Store;
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "xdis2",
+    version,
+    about = "Queues of distributed video encodes (the rebuild of xdis)"
+)]
+struct Cli {
+    /// The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]
+    #[arg(long, global = true, value_name = "FILE")]
+    config: Option<PathBuf>,
+    /// The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]
+    #[arg(long, global = true, value_name = "FILE")]
+    db: Option<PathBuf>,
+    /// Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]
+    #[arg(long, global = true, value_name = "PATH")]
+    socket: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// List what a title would make, one line per file, without adding or running anything.
+    Plan(TitleArgs),
+    /// Plan and submit every file of a title to xq.
+    Add(crate::queue::AddArgs),
+    /// Turn a legacy runner's job.json into a recipe of the episodes it has not published.
+    Migrate(crate::migrate::Args),
+    /// Show queues or change their policies.
+    Queue(crate::queue::QueueArgs),
+    /// Follow coordinator snapshots and ordered events.
+    Events(crate::events::Args),
+    /// Watch the queues, encodes and worker hosts in one terminal.
+    Monitor(crate::monitor::Args),
+    /// Jobs: one source file to one published file.
+    #[command(subcommand)]
+    Job(JobCommand),
+    /// The runtime bundle: the tools an encode needs, the same on every host.
+    #[command(subcommand)]
+    Runtime(RuntimeCommand),
+    /// Start a fleet agent session over standard input and output.
+    Agent(crate::agent::AgentArgs),
+    /// Run the per-user fleet coordinator in the foreground.
+    Daemon(crate::fleet::DaemonArgs),
+    /// Inspect or adjust the live fleet.
+    Fleet(crate::fleet::FleetArgs),
+    /// Check hosts, transfers and a two-second test encode.
+    Doctor(crate::doctor::Args),
+    /// Install systemd user units for socket activation.
+    #[command(subcommand)]
+    Service(crate::service::ServiceCommand),
+    #[command(hide = true)]
+    AgentWorker(crate::agent::WorkerArgs),
+}
+
+/// A title: a recipe file, or files and folders with --output.
+#[derive(Debug, Args)]
+pub(crate) struct TitleArgs {
+    /// Recipe files (.toml), or video files and folders
+    #[arg(required = true, value_name = "RECIPE|PATH")]
+    pub inputs: Vec<PathBuf>,
+    /// The folder to publish into (with files and folders)
+    #[arg(short, long, value_name = "DIR")]
+    pub output: Option<PathBuf>,
+    /// A profile from the settings file
+    #[arg(short, long)]
+    pub profile: Option<String>,
+    /// The title's name [default: the recipe's, or the first input's name]
+    #[arg(long)]
+    pub name: Option<String>,
+    /// The queue, whose profile applies when none is given
+    #[arg(short, long, default_value = "default")]
+    pub queue: String,
+    /// One JSON object per file
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Subcommand)]
+enum JobCommand {
+    /// Add a title's files as jobs, in order. Files already added are found, not added again.
+    Add(TitleArgs),
+    /// List jobs.
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Everything about one job: its spec, its tasks and where its output goes.
+    Show {
+        job: i64,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Attach to an encode on the fleet, starting the coordinator if needed.
+    Run(RunArgs),
+    /// Stop an encode on the fleet and keep its checked chunks.
+    Stop { job: i64 },
+    /// Change an unpublished job's output filename and keep its checked chunks.
+    Rename { job: i64, name: String },
+    /// Pause an active job through xq.
+    Pause { job: i64 },
+    /// Resume a paused job through xq.
+    Resume { job: i64 },
+    /// Retry a finished xq job with its checked chunks.
+    Retry { job: i64 },
+    /// Change a queued job's start order in xq.
+    Move {
+        job: i64,
+        #[arg(long, conflicts_with = "after", required_unless_present = "after")]
+        before: Option<i64>,
+        #[arg(long, conflicts_with = "before", required_unless_present = "before")]
+        after: Option<i64>,
+    },
+    /// Print the saved output from this job's xq client.
+    Log {
+        job: i64,
+        #[arg(short = 'n', long, default_value_t = 80)]
+        lines: usize,
+    },
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct RunArgs {
+    pub job: i64,
+    /// Run the original single-host pipeline without a fleet daemon.
+    #[arg(long)]
+    pub local: bool,
+    /// Chunks encoded at once here
+    #[arg(long, default_value_t = 2)]
+    pub slots: u16,
+    /// Start no chunk while free memory would fall below this
+    #[arg(long, default_value_t = 2048, value_name = "MIB")]
+    pub min_free_mib: u64,
+    /// Scratch folder [default: [fleet] coordinator_scratch, else ~/.cache/xcalibur/xdis2]
+    #[arg(long, value_name = "DIR")]
+    pub scratch: Option<PathBuf>,
+    /// Seconds between status lines while encoding
+    #[arg(long, default_value_t = 15)]
+    pub every: u64,
+    /// Write structured progress to stderr
+    #[arg(long, value_enum, conflicts_with = "local")]
+    pub progress: Option<ProgressFormat>,
+}
+
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+pub(crate) enum ProgressFormat {
+    Text,
+    Json,
+}
+
+#[derive(Debug, Subcommand)]
+enum RuntimeCommand {
+    /// Build and install the runtime from pinned inputs.
+    Build {
+        #[command(flatten)]
+        inputs: crate::runtime::Inputs,
+        /// The input checksums [default: the reference runtime's checked-in pins]
+        #[arg(long, value_name = "FILE")]
+        pins: Option<PathBuf>,
+        /// The bundle [default: [tools] runtime, else ~/.local/share/xdis-runtime]
+        #[arg(long, value_name = "DIR")]
+        to: Option<PathBuf>,
+    },
+    /// Write the checksums for a new set of runtime inputs to stdout.
+    Pin(crate::runtime::Inputs),
+    /// Transfer, verify and activate a built runtime on a fleet host.
+    Push {
+        host: String,
+        /// The installed runtime to send [default: [tools] runtime, else ~/.local/share/xdis-runtime]
+        #[arg(long, value_name = "DIR")]
+        from: Option<PathBuf>,
+        /// Destination on the host [default: ~/.local/share/xdis-runtime]
+        #[arg(long, value_name = "DIR")]
+        to: Option<String>,
+    },
+    /// Hash every file of the bundle: the bundle's fingerprint, compared across hosts.
+    Manifest {
+        /// The bundle [default: [tools] runtime, else ~/.local/share/xdis-runtime]
+        dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+pub(crate) struct Env {
+    pub config: Config,
+    pub config_path: PathBuf,
+    db: Option<PathBuf>,
+    socket: Option<PathBuf>,
+}
+
+impl Env {
+    pub fn database(&self) -> Result<PathBuf> {
+        self.db
+            .clone()
+            .or_else(Store::default_path)
+            .context("cannot find a place for the ledger")
+    }
+
+    pub fn socket(&self) -> PathBuf {
+        self.socket
+            .clone()
+            .or_else(|| x_config::var("xdis2", "socket", &[]).map(PathBuf::from))
+            .unwrap_or_else(xdis_fleet::socket::default_path)
+    }
+
+    pub fn store(&self) -> Result<Store> {
+        let path = self.database()?;
+        Store::open(&path).with_context(|| format!("open {}", path.display()))
+    }
+
+    pub fn cache(&self) -> Option<PathBuf> {
+        Some(x_config::Dirs::new()?.cache("xdis2"))
+    }
+}
+
+fn config_path(given: Option<PathBuf>) -> Result<PathBuf> {
+    if let Some(p) = given.or_else(|| x_config::var("xdis2", "config", &[]).map(PathBuf::from)) {
+        return Ok(p);
+    }
+    Ok(x_config::Dirs::new()
+        .context("no home folder")?
+        .config_file("xdis2"))
+}
+
+/// A reader such as `head` may close the pipe early, which is not a failure of a command that
+/// only prints. Rust reports it by panicking.
+fn stop_quietly_on_a_closed_pipe() {
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        let closed = panic
+            .payload()
+            .downcast_ref::<String>()
+            .is_some_and(|m| m.starts_with("failed printing to stdout: Broken pipe"));
+        if closed {
+            std::process::exit(x_term::exit::OK);
+        }
+        report(panic);
+    }));
+}
+
+pub fn main() -> Result<i32> {
+    let cli = Cli::parse();
+    // These go on working after their output is gone, or report it themselves.
+    if !matches!(
+        cli.command,
+        Command::Daemon(_)
+            | Command::Agent(_)
+            | Command::AgentWorker(_)
+            | Command::Events(_)
+            | Command::Job(JobCommand::Run(_))
+    ) {
+        stop_quietly_on_a_closed_pipe();
+    }
+    let config_path = config_path(cli.config)?;
+    let config = Config::load(&config_path)?;
+    let env = Env {
+        config,
+        config_path,
+        db: cli.db,
+        socket: cli.socket,
+    };
+    match cli.command {
+        Command::Plan(args) => crate::title::plan(&env, &args),
+        Command::Add(args) => crate::title::add(&env, &args.title, Some(&args)),
+        Command::Migrate(args) => crate::migrate::run(&args),
+        Command::Queue(args) => crate::queue::run(&env, args),
+        Command::Events(args) => crate::events::run(&env, args),
+        Command::Monitor(args) => crate::monitor::run(&env, args),
+        Command::Job(JobCommand::Add(args)) => crate::title::add(&env, &args, None),
+        Command::Job(JobCommand::List { json }) => crate::show::list(&env, json),
+        Command::Job(JobCommand::Show { job, json }) => crate::show::show(&env, job, json),
+        Command::Job(JobCommand::Run(args)) if args.local => crate::run::run(&env, &args),
+        Command::Job(JobCommand::Run(args)) => crate::fleet::run_job(&env, args),
+        Command::Job(JobCommand::Stop { job }) => crate::fleet::stop(&env, job),
+        Command::Job(JobCommand::Rename { job, name }) => {
+            let output = env.store()?.rename_output(job, &name)?;
+            println!("{}", output.display());
+            Ok(x_term::exit::OK)
+        }
+        Command::Job(JobCommand::Pause { job }) => {
+            crate::queue::control_job(&env, job, crate::queue::JobControl::Pause)
+        }
+        Command::Job(JobCommand::Resume { job }) => {
+            crate::queue::control_job(&env, job, crate::queue::JobControl::Resume)
+        }
+        Command::Job(JobCommand::Retry { job }) => {
+            crate::queue::control_job(&env, job, crate::queue::JobControl::Retry)
+        }
+        Command::Job(JobCommand::Move { job, before, after }) => {
+            crate::queue::control_job(&env, job, crate::queue::JobControl::Move { before, after })
+        }
+        Command::Job(JobCommand::Log { job, lines }) => {
+            crate::queue::control_job(&env, job, crate::queue::JobControl::Log { lines })
+        }
+        Command::Daemon(args) => crate::fleet::daemon(&env, args),
+        Command::Fleet(args) => crate::fleet::fleet(&env, args),
+        Command::Doctor(args) => crate::doctor::run(&env, args),
+        Command::Service(crate::service::ServiceCommand::Install) => crate::service::install(&env),
+        Command::Agent(args) => crate::agent::serve(&env, args),
+        Command::AgentWorker(args) => crate::agent::worker(&env, args),
+        Command::Runtime(RuntimeCommand::Build { inputs, pins, to }) => {
+            crate::runtime::build(&env.config.tools, inputs, pins, to)
+        }
+        Command::Runtime(RuntimeCommand::Pin(inputs)) => crate::runtime::pin(inputs),
+        Command::Runtime(RuntimeCommand::Push { host, from, to }) => {
+            crate::runtime::push(&env.config.tools, &host, from, to.as_deref())
+        }
+        Command::Runtime(RuntimeCommand::Manifest { dir, json }) => {
+            let dir = dir.unwrap_or_else(|| crate::runtime::default_path(&env.config.tools));
+            crate::runtime::manifest(&dir, json)
+        }
+    }
+}
+
+#[cfg(test)]
+mod docs_tests {
+    use clap::CommandFactory;
+
+    #[test]
+    fn man_pages_and_completions() {
+        x_docs::check(super::Cli::command(), "");
+    }
+}

@@ -1,4 +1,6 @@
-//! Bundled assets: the design's line icons (path data copied from `design/*.dc.html`)
+//! Bundled assets: the design's line icons (path data copied from `design/*.dc.html`), the owner's
+//! badges (blue `cloud*` and `lock-badge`, and the `metal/` set in a shade for dark and one for
+//! light backgrounds; drawn in their own colours by `widgets::badge_icon`)
 //! and the Flat paper, Soft 3D, Sonoma and Graphite kind icon sets (`assets/kind-icons`, embedded by `build.rs`;
 //! plan §6.2).
 
@@ -14,14 +16,25 @@ macro_rules! icons {
 }
 
 const FILES: &[(&str, &[u8])] = icons!(
+    "airdrop",
+    "share",
     "archive",
+    "arrow-up",
     "chevron-down",
     "chevron-left",
     "chevron-right",
     "chevron-up",
     "check",
+    "circle-check",
     "clock",
     "close",
+    "cloud",
+    "cloud-alert",
+    "cloud-download",
+    "cloud-line",
+    "cloud-off",
+    "cloud-upload",
+    "cloud-waiting",
     "columns",
     "copy",
     "download",
@@ -35,30 +48,61 @@ const FILES: &[(&str, &[u8])] = icons!(
     "folder-tree",
     "folder-line",
     "folder-line-thin",
+    "gallery-view",
     "globe",
     "grid",
     "home",
     "image",
+    "keyboard",
     "link",
     "list",
     "lock",
+    "laptop",
+    "lock-badge",
     "maximize",
+    "metal/cloud-dark",
+    "metal/cloud-light",
+    "metal/cloud-alert-dark",
+    "metal/cloud-alert-light",
+    "metal/cloud-download-dark",
+    "metal/cloud-download-light",
+    "metal/cloud-off-dark",
+    "metal/cloud-off-light",
+    "metal/cloud-upload-dark",
+    "metal/cloud-upload-light",
+    "metal/cloud-waiting-dark",
+    "metal/cloud-waiting-light",
+    "metal/lock-badge-dark",
+    "metal/lock-badge-light",
     "minimize",
     "monitor",
     "music",
+    "palette",
     "pencil",
     "file-audio",
     "more",
     "minus",
     "plus",
+    "pointer",
+    "printer",
+    "usb-stick",
+    "sd-card",
+    "disc",
+    "disk-image",
+    "history",
     "scissors",
     "search",
     "send",
+    "server",
     "sidebar",
+    "split-close",
+    "split-open",
+    "sliders",
     "tag",
     "terminal",
     "treemap",
     "trash",
+    "users",
     "video",
 );
 
@@ -123,6 +167,19 @@ pub fn load_fonts(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An icon that isn't in [`FILES`] draws nothing, without an error.
+    #[test]
+    fn every_icon_in_the_folder_is_bundled() {
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/icons");
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            if name.ends_with(".svg") {
+                let path = format!("icons/{name}");
+                assert!(FILES.iter().any(|(file, _)| *file == path), "{path}");
+            }
+        }
+    }
 
     #[test]
     fn every_icon_is_valid_svg_markup() {

@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "xc verify report, version 1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "path", "source", "ok", "archive", "members"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "path": { "type": "string", "minLength": 1 },
+    "source": { "enum": ["manifest", "sha256"] },
+    "ok": { "type": "boolean" },
+    "signer": { "$ref": "#/$defs/signer" },
+    "archive": { "$ref": "#/$defs/archive" },
+    "members": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/members" }] }
+  },
+  "$defs": {
+    "signer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fingerprint"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "fingerprint": { "type": "string", "pattern": "^xc:[0-9a-f]{64}$" },
+        "slh_dsa": { "const": "slh-dsa-sha2-192f" }
+      }
+    },
+    "count": { "type": "integer", "minimum": 0 },
+    "optionalCount": { "type": ["integer", "null"], "minimum": 0 },
+    "digests": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": false,
+      "properties": {
+        "blake3": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "sha3-256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "sha512": { "type": "string", "pattern": "^[0-9a-f]{128}$" }
+      }
+    },
+    "archive": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file_bytes", "expected_bytes", "hashed_bytes", "expected", "actual", "layout_error"],
+      "properties": {
+        "file_bytes": { "$ref": "#/$defs/count" },
+        "expected_bytes": { "$ref": "#/$defs/optionalCount" },
+        "hashed_bytes": { "$ref": "#/$defs/count" },
+        "expected": { "$ref": "#/$defs/digests" },
+        "actual": { "$ref": "#/$defs/digests" },
+        "layout_error": { "type": ["string", "null"] }
+      }
+    },
+    "range": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["start", "end"],
+      "properties": {
+        "start": { "$ref": "#/$defs/count" },
+        "end": { "$ref": "#/$defs/count" }
+      }
+    },
+    "frame": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["frame", "compressed", "decoded", "message"],
+      "properties": {
+        "frame": { "$ref": "#/$defs/count" },
+        "compressed": { "$ref": "#/$defs/range" },
+        "decoded": { "$ref": "#/$defs/range" },
+        "message": { "type": "string" }
+      }
+    },
+    "problem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "index", "code", "message"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "index": { "$ref": "#/$defs/optionalCount" },
+        "code": { "enum": ["unreadable", "unexpected", "damaged_frame", "digest_mismatch", "metadata_mismatch", "out_of_order"] },
+        "message": { "type": "string" }
+      }
+    },
+    "members": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["expected", "checked", "problems", "frames", "tar_headers", "scan_error"],
+      "properties": {
+        "expected": { "$ref": "#/$defs/count" },
+        "checked": { "$ref": "#/$defs/count" },
+        "problems": { "type": "array", "items": { "$ref": "#/$defs/problem" } },
+        "frames": { "type": "array", "items": { "$ref": "#/$defs/frame" } },
+        "tar_headers": { "type": "array", "items": { "$ref": "#/$defs/count" } },
+        "scan_error": { "type": ["string", "null"] }
+      }
+    }
+  }
+}

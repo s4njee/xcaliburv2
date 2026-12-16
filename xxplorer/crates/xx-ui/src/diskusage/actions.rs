@@ -3,11 +3,11 @@
 //! with the scan (`xx_du::verify`); trash goes through `xx-ops`' undo history, so Ctrl+Z puts
 //! it back; the tree loses only the items that really went.
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::scale::px;
+use crate::shell::{cloud_note, locked_note};
 use gpui::{
     AppContext, Context, Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Point,
     Styled, Window, div, prelude::FluentBuilder,
@@ -36,21 +36,7 @@ impl DiskUsageView {
         let mut items = vec![MenuItem::new("open", "Open").icon("icons/file.svg")];
         if let Some(desktop) = cx.try_global::<crate::Desktop>().cloned() {
             let mime = desktop.mime.guess(&first, is_dir);
-            let mut seen = HashSet::new();
-            let apps: Vec<MenuItem> = desktop
-                .apps
-                .apps_for(&desktop.mime, &mime)
-                .into_iter()
-                .filter(|a| seen.insert(a.name.clone()))
-                .take(12)
-                .map(|a| {
-                    let item = MenuItem::new(format!("with:{}", a.id), a.name.clone());
-                    match crate::app_icon(a, 16., cx) {
-                        Some(path) => item.image(path),
-                        None => item,
-                    }
-                })
-                .collect();
+            let apps = crate::openers::menu_items(&first, &mime, cx);
             if !apps.is_empty() {
                 items.push(
                     MenuItem::new("open-with", "Open with")
@@ -69,9 +55,9 @@ impl DiskUsageView {
                 },
             )
             .icon("icons/folder.svg"),
-            MenuItem::new("terminal", "Open in terminal").icon("icons/terminal.svg"),
+            MenuItem::new("terminal", "Open Terminal Here").icon("icons/terminal.svg"),
             MenuItem::new("copy-path", "Copy path").icon("icons/link.svg"),
-            MenuItem::new("properties", "Properties"),
+            MenuItem::new("properties", crate::words::PROPERTIES),
             MenuItem::separator(),
             MenuItem::new(
                 "rescan",
@@ -101,6 +87,7 @@ impl DiskUsageView {
                 .shortcut("Delete"),
             MenuItem::new("delete", "Delete permanently…").shortcut("Shift+Delete"),
         ]);
+        let items = crate::keymap::mac_menu(items, cx);
         let menu = cx.new(|_| {
             ContextMenu::controlled(items, true)
                 .min_width(240.)
@@ -162,10 +149,16 @@ impl DiskUsageView {
                 } else {
                     first.parent().map_or(first.clone(), Path::to_path_buf)
                 };
-                cx.background_spawn(async move {
+                let terminal = crate::settings::terminal(cx);
+                let task = cx.background_spawn(async move {
                     let token = xx_sys::activation::request_token("terminal");
-                    if let Err(e) = xx_desktop::launch::open_terminal(&dir, token) {
-                        tracing::warn!("opening a terminal: {e}");
+                    xx_desktop::launch::open_terminal(&dir, terminal, token)
+                });
+                cx.spawn(async move |this, cx| {
+                    if let Err(error) = task.await {
+                        let _ = this.update(cx, |this, cx| {
+                            this.notice(format!("Could not open terminal · {error}"), cx);
+                        });
                     }
                 })
                 .detach();
@@ -188,28 +181,15 @@ impl DiskUsageView {
                 self.rescan_folder(dir, cx);
             }
             "exclude" => self.exclude(paths, cx),
-            "trash" => self.trash(paths, cx),
+            "trash" => self.trash(paths, window, cx),
             "delete" => self.confirm_delete(paths, window, cx),
             "clean-command" => self.confirm_command(paths, window, cx),
             other => {
-                if let Some(app) = other.strip_prefix("with:")
-                    && let Some(entry) = cx
-                        .try_global::<crate::Desktop>()
-                        .and_then(|d| d.apps.get(app).cloned())
-                {
+                if let Some(app) = other.strip_prefix("with:") {
                     let cwd = first.parent().map(Path::to_path_buf);
-                    cx.background_spawn(async move {
-                        let token = xx_sys::activation::request_token(&entry.id);
-                        let opts = xx_desktop::launch::Launch {
-                            cwd,
-                            activation_token: token,
-                            app_id: entry.id.clone(),
-                        };
-                        if let Err(e) = xx_desktop::launch::launch(&entry, &paths, &opts) {
-                            tracing::warn!("launching {}: {e}", entry.id);
-                        }
-                    })
-                    .detach();
+                    crate::openers::open(app, paths, cwd, cx, |why, _| {
+                        tracing::warn!("opening with an app: {why}");
+                    });
                 }
             }
         }
@@ -229,6 +209,19 @@ impl DiskUsageView {
         };
         let mut ids = Vec::new();
         for p in paths {
+            // The Mac's own folders (MAC-D8): refused before anything is asked.
+            if cfg!(target_os = "macos") {
+                let home = std::env::var_os("HOME").map(PathBuf::from);
+                let bsd_flags = bsd_flags(p);
+                if let Some(why) = xx_du::protect::protected(p, home.as_deref(), bsd_flags) {
+                    let name = p
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| p.display().to_string());
+                    self.notice(format!("Nothing was changed: “{name}”: {why}."), cx);
+                    return None;
+                }
+            }
             let found = tree.find(p);
             let problem = match found {
                 None => Some("isn't in the scan".to_owned()),
@@ -253,15 +246,67 @@ impl DiskUsageView {
 
     /// Move `paths` to the Trash through `xx-ops` (undoable with Ctrl+Z), then drop from the
     /// tree what really went.
-    pub(super) fn trash(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+    pub(super) fn trash(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if paths.is_empty() || self.checked(&paths, cx).is_none() {
+            return;
+        }
+        if cfg!(target_os = "linux") {
+            self.trash_checked(paths, false, cx);
+            return;
+        }
+        let task = cx.background_spawn(async move {
+            let locked = xx_ops::locked_items(&paths).len();
+            let no_trash = xx_ops::without_trash(&paths).len() == paths.len();
+            let cloud = xx_sys::cloud::provider_of(&paths, &xx_desktop::xdg::home());
+            (paths, locked, no_trash, cloud)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (paths, locked, no_trash, cloud) = task.await;
+            let _ = cx.update(|window, cx| {
+                let _ = this.update(cx, |v, cx| {
+                    if no_trash {
+                        v.notice("This disk has no Trash".into(), cx);
+                        return v.confirm_delete(paths, window, cx);
+                    }
+                    let ask = crate::settings::general(cx).confirm_cloud_trash;
+                    let cloud = cloud.filter(|_| ask);
+                    if locked == 0 && cloud.is_none() {
+                        return v.trash_checked(paths, false, cx);
+                    }
+                    v.confirm(
+                        format!("Move {} to the Trash?", count(paths.len())),
+                        (locked_note(locked) + &cloud_note(cloud.as_deref(), paths.len()))
+                            .trim_start()
+                            .to_owned(),
+                        "Move to Trash".into(),
+                        window,
+                        cx,
+                        move |v, cx| v.trash_checked(paths.clone(), locked > 0, cx),
+                    );
+                });
+            });
+        })
+        .detach();
+    }
+
+    /// `unlock`: the user was asked about the locked items and agreed.
+    fn trash_checked(&mut self, paths: Vec<PathBuf>, unlock: bool, cx: &mut Context<Self>) {
+        if self.checked(&paths, cx).is_none() {
             return;
         }
         let cleanup = self.cleanup_row(&paths[0]).is_some();
         let task = cx.background_spawn({
             let paths = paths.clone();
             async move {
-                let trash = xx_ops::Trash::new(&xx_desktop::xdg::data_home());
+                let mut trash = xx_ops::Trash::system(&xx_desktop::xdg::data_home());
+                if unlock {
+                    trash = trash.unlocking();
+                }
                 let history = xx_ops::UndoHistory::new(crate::operations::job_directory());
                 history.trash(&trash, &paths)
             }
@@ -272,8 +317,10 @@ impl DiskUsageView {
             let _ = this.update(cx, |v, cx| {
                 let (gone, bytes) = v.remove_gone(&paths);
                 v.last_trashed = gone.clone();
+                let undo =
+                    crate::keymap::name_of("DiskUsageUndo", crate::words::pick("Ctrl+Z", ""), cx);
                 let mut text = format!(
-                    "Moved {} to the Trash ({}) · Ctrl+Z puts {} back",
+                    "Moved {} to the Trash ({}) · {undo} puts {} back",
                     count(gone.len()),
                     format_size(bytes),
                     if gone.len() == 1 { "it" } else { "them" }
@@ -317,9 +364,35 @@ impl DiskUsageView {
                 format!("{items} items")
             }
         );
-        self.confirm(title, text, "Delete".into(), window, cx, move |v, cx| {
-            v.delete(paths.clone(), cx)
+        if cfg!(target_os = "linux") {
+            self.confirm(title, text, "Delete".into(), window, cx, move |v, cx| {
+                v.delete(paths.clone(), false, cx)
+            });
+            return;
+        }
+        let task = cx.background_spawn(async move {
+            // What can't be read is reported when deleting it fails.
+            let locked: usize = paths
+                .iter()
+                .filter_map(|path| xx_ops::ErasePlan::prepare(path).ok())
+                .map(|plan| plan.locked())
+                .sum();
+            let cloud = xx_sys::cloud::provider_of(&paths, &xx_desktop::xdg::home());
+            (paths, locked, cloud)
         });
+        cx.spawn_in(window, async move |this, cx| {
+            let (paths, locked, cloud) = task.await;
+            let _ = cx.update(|window, cx| {
+                let _ = this.update(cx, |v, cx| {
+                    let text =
+                        text + &locked_note(locked) + &cloud_note(cloud.as_deref(), paths.len());
+                    v.confirm(title, text, "Delete".into(), window, cx, move |v, cx| {
+                        v.delete(paths.clone(), locked > 0, cx)
+                    });
+                });
+            });
+        })
+        .detach();
     }
 
     /// Ask before running a Clean up row's clean command: like a permanent delete, it can't
@@ -456,7 +529,7 @@ impl DiskUsageView {
         .detach();
     }
 
-    fn delete(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+    fn delete(&mut self, paths: Vec<PathBuf>, unlock: bool, cx: &mut Context<Self>) {
         // Checked again: time passed while the dialog was open.
         if self.checked(&paths, cx).is_none() {
             return;
@@ -466,7 +539,10 @@ impl DiskUsageView {
             async move {
                 let mut errors = Vec::new();
                 for p in &paths {
-                    if let Err(e) = xx_ops::ErasePlan::prepare(p).and_then(|plan| plan.run()) {
+                    let erase = |plan: xx_ops::ErasePlan| {
+                        if unlock { plan.unlocking() } else { plan }.run()
+                    };
+                    if let Err(e) = xx_ops::ErasePlan::prepare(p).and_then(erase) {
                         errors.push(e);
                     }
                 }
@@ -493,7 +569,7 @@ impl DiskUsageView {
     pub(super) fn undo(&mut self, cx: &mut Context<Self>) {
         let task = cx.background_spawn(async move {
             let history = xx_ops::UndoHistory::new(crate::operations::job_directory());
-            let trash = xx_ops::Trash::new(&xx_desktop::xdg::data_home());
+            let trash = xx_ops::Trash::system(&xx_desktop::xdg::data_home());
             history.undo(&trash)
         });
         let folders: Vec<PathBuf> = std::mem::take(&mut self.last_trashed)
@@ -685,7 +761,20 @@ fn glob_escape(p: &Path) -> String {
 }
 
 /// Free bytes on the filesystem holding `path`.
+/// A path's BSD flags (`st_flags`), without following a symlink; 0 off macOS.
+fn bsd_flags(path: &Path) -> u32 {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::darwin::fs::MetadataExt;
+        std::fs::symlink_metadata(path).map_or(0, |m| m.st_flags())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        0
+    }
+}
+
 pub(super) fn free_space(path: &Path) -> Option<u64> {
-    let s = rustix::fs::statvfs(path).ok()?;
-    Some(s.f_bavail.saturating_mul(s.f_frsize))
+    xx_core::fs::free_space(path).ok().map(|(free, _)| free)
 }

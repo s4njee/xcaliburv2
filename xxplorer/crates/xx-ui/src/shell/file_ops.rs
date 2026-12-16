@@ -31,21 +31,90 @@ impl DragFiles {
     }
 }
 
-struct DragPreview(String);
+pub(super) struct DragPreview(pub(super) String);
+
+impl DragPreview {
+    /// A new drag's preview, with no drop hint until it is over a pane.
+    pub(super) fn start(label: String, cx: &mut gpui::App) -> gpui::Entity<Self> {
+        cx.set_global(DropHint::default());
+        cx.new(|_| DragPreview(label))
+    }
+}
+
+/// What dropping the dragged files where the pointer is would do (UI-21), under the drag's
+/// label: "Copy to Documents". Set by the pane under the pointer, cleared when it leaves.
+/// The pane that set it goes with it, so another pane the pointer left doesn't clear it.
+#[derive(Default)]
+pub(super) struct DropHint(pub(super) Option<(gpui::EntityId, String)>);
+
+impl gpui::Global for DropHint {}
 
 impl Render for DragPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
+        let hint = (cx.try_global::<DropHint>())
+            .and_then(|hint| hint.0.as_ref().map(|(_, text)| text.clone()));
         div()
             .px(px(8.))
             .py(px(4.))
-            .rounded(px(4.))
+            .rounded(p.corner(4.))
             .border_1()
             .border_color(p.border)
             .text_color(p.text)
             .bg(p.surface)
             .child(self.0.clone())
+            .children(hint.map(|hint| {
+                div()
+                    .debug_selector(|| "drop-hint".into())
+                    .text_size(px(12.))
+                    .text_color(p.text_muted)
+                    .child(hint)
+            }))
     }
+}
+
+/// The words for [`drop_cursor`]'s cases, which [`Shell::drop_files`] carries out.
+pub(super) fn drop_hint(paths: &[PathBuf], target: &Path, keys: gpui::Modifiers) -> String {
+    if target == xx_desktop::places::trash_files_dir() {
+        return "Move to Trash".into();
+    }
+    let name = folder_name(target);
+    if makes_alias(keys) {
+        return format!("Make alias in {name}");
+    }
+    if paths
+        .iter()
+        .any(|p| p == target || p.parent() == Some(target) || target.starts_with(p))
+    {
+        return if paths.iter().any(|p| p.parent() == Some(target)) {
+            format!("Already in {name}")
+        } else {
+            "Can't move a folder into itself".into()
+        };
+    }
+    if xx_core::shares::read_only_share(target) {
+        return format!("{name} is read-only");
+    }
+    match (keys.control, keys.shift) {
+        (true, true) => format!("Link in {name}"),
+        (true, false) => format!("Copy to {name}"),
+        (false, true) => format!("Move to {name}"),
+        (false, false) if installs_apps(paths, target) => format!("Copy to {name}"),
+        (false, false) => format!(
+            "Into {name} · {}",
+            crate::words::pick("Ctrl copies, Shift moves", "⌃ copies, ⇧ moves")
+        ),
+    }
+}
+
+/// A folder as a drop hint names it.
+fn folder_name(path: &Path) -> String {
+    if path == xx_desktop::xdg::home() {
+        return "Home".into();
+    }
+    xx_core::localized::shown_folder_name(path)
+        .or_else(|| Some(path.file_name()?.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| "/".into())
 }
 
 enum ClipboardRequest {
@@ -83,14 +152,18 @@ fn clipboard_worker() -> Option<&'static async_channel::Sender<ClipboardRequest>
 /// [`Shell::drop_files`] does there: Ctrl copies, Shift moves, both link, and no modifier asks
 /// with a menu. Onto one of the dragged folders, or into the folder they are already in, a drop
 /// does nothing: not allowed. Trash takes anything, by moving it there.
-pub(super) fn drop_cursor(
-    paths: &[PathBuf],
-    target: &Path,
-    control: bool,
-    shift: bool,
-) -> CursorStyle {
+/// ⌥⌘ while dropping, as in Finder (MAC-F10).
+fn makes_alias(keys: gpui::Modifiers) -> bool {
+    cfg!(target_os = "macos") && keys.platform && keys.alt
+}
+
+pub(super) fn drop_cursor(paths: &[PathBuf], target: &Path, keys: gpui::Modifiers) -> CursorStyle {
     if target == xx_desktop::places::trash_files_dir() {
         return CursorStyle::Arrow;
+    }
+    // An alias may go next to its original.
+    if makes_alias(keys) {
+        return CursorStyle::DragLink;
     }
     if paths
         .iter()
@@ -98,12 +171,27 @@ pub(super) fn drop_cursor(
     {
         return CursorStyle::OperationNotAllowed;
     }
-    match (control, shift) {
+    match (keys.control, keys.shift) {
         (true, true) => CursorStyle::DragLink,
         (true, false) => CursorStyle::DragCopy,
         (false, true) => CursorStyle::Arrow,
         (false, false) => CursorStyle::ContextualMenu,
     }
+}
+
+/// Apps brought from a disk image or another disk into an Applications folder: there is only one
+/// thing that can mean (MAC-S8).
+fn installs_apps(paths: &[PathBuf], destination: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let device = |path: &Path| path.metadata().map(|meta| meta.dev()).ok();
+    cfg!(target_os = "macos")
+        && (destination == Path::new("/Applications")
+            || destination == xx_desktop::xdg::home().join("Applications"))
+        && paths.iter().all(|path| {
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+                && device(path) != device(destination)
+        })
 }
 
 impl Shell {
@@ -147,7 +235,16 @@ impl Shell {
         .detach();
     }
 
-    pub(super) fn clipboard_paste(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn clipboard_paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.paste_files(false, window, cx);
+    }
+
+    pub(super) fn paste_files(
+        &mut self,
+        move_items: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.is_trash() {
             return;
         }
@@ -159,22 +256,97 @@ impl Shell {
             self.status_notice("File clipboard is unavailable".into(), cx);
             return;
         }
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let result = rx.recv().await;
-            let _ = this.update(cx, |this, cx| match result {
-                Ok(Ok(selection)) => crate::operations::enqueue(
-                    selection.paths,
-                    destination,
-                    if selection.cut {
-                        Transfer::Move
-                    } else {
-                        Transfer::Copy
-                    },
-                    cx,
-                ),
+            // No files: a picture or text becomes one (MAC-S12, UI-30).
+            if !move_items && matches!(result, Ok(Err(_))) {
+                let contents = cx.background_spawn(async { clipboard::read_contents() });
+                if let Some(contents) = contents.await {
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.paste_contents(contents, window, cx)
+                    });
+                    return;
+                }
+            }
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(Ok(selection)) if selection.cut || move_items => {
+                    this.move_files(selection.paths, destination, window, cx)
+                }
+                Ok(Ok(selection)) => {
+                    crate::operations::enqueue(selection.paths, destination, Transfer::Copy, cx)
+                }
                 Ok(Err(error)) => this.status_notice(format!("Cannot paste files · {error:#}"), cx),
                 Err(_) => this.status_notice("File clipboard stopped".into(), cx),
             });
+        })
+        .detach();
+    }
+
+    /// What was copied, as a new file in this folder with a name for now, which you then
+    /// type over: "Pasted image 2026-12-15 14.02.png" (on the Mac "Picture 2026-…").
+    fn paste_contents(
+        &mut self,
+        contents: clipboard::Contents,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let here = self.location.clone();
+        let folder = here.clone();
+        let task = cx.background_spawn(async move {
+            let now = xx_core::dates::file_stamp(std::time::SystemTime::now());
+            let what = if contents.is_text() {
+                crate::words::pick("Pasted text", "Text")
+            } else {
+                crate::words::pick("Pasted image", "Picture")
+            };
+            let template = PasteTemplate::write(&contents.bytes)?;
+            let history = xx_ops::UndoHistory::new(crate::operations::job_directory());
+            let mut name = format!("{what} {now}.{}", contents.extension);
+            for number in 2.. {
+                if std::fs::symlink_metadata(folder.join(&name)).is_err() {
+                    break;
+                }
+                name = format!("{what} {now} {number}.{}", contents.extension);
+            }
+            history.make_file(&folder, name.as_ref(), Some(&template.0))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let made = task.await;
+            let _ = this.update_in(cx, |this, window, cx| match made {
+                Ok(file) if this.location == here => {
+                    this.load(here, vec![file.clone()], cx);
+                    this.rename_when_listed(file, window, cx);
+                }
+                Ok(_) => {}
+                Err(error) => this.status_notice(format!("Couldn't paste · {error:#}"), cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Start renaming `file` once the folder's listing shows it (UI-30); give up after a few
+    /// seconds, or if you went elsewhere meanwhile.
+    fn rename_when_listed(&mut self, file: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let here = self.location.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            for _ in 0..100 {
+                let done = this.update_in(cx, |this, window, cx| {
+                    if this.location != here || this.renaming.is_some() {
+                        return true;
+                    }
+                    if this.listing.loading || this.listing.index_of(&file).is_none() {
+                        return false;
+                    }
+                    this.begin_inline_rename(file.clone(), window, cx);
+                    true
+                });
+                if done.unwrap_or(true) {
+                    return;
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(50))
+                    .await;
+            }
         })
         .detach();
     }
@@ -218,7 +390,7 @@ impl Shell {
                 } else {
                     format!("{} items", entries.len())
                 };
-                cx.new(|_| DragPreview(label))
+                DragPreview::start(label, cx)
             },
         )
         .external_drag_payload(|drag: &DragFiles, _, _| {
@@ -361,9 +533,32 @@ impl Shell {
             .cloned()
             .unwrap_or_else(|| self.location.clone());
         let keys = window.modifiers();
-        let cursor = drop_cursor(&paths, &target, keys.control, keys.shift);
+        let cursor = drop_cursor(&paths, &target, keys);
         if cx.active_drag_cursor_style() != Some(cursor) {
             cx.set_active_drag_cursor_style(cursor, window);
+        }
+        // MAC-E9: a read-only drive says so before the drop, as a read-only share does.
+        let hint = match crate::volumes::read_only_drive(&crate::volumes::list(cx), &target) {
+            Some(_) => format!("{} is read-only", folder_name(&target)),
+            None => drop_hint(&paths, &target, keys),
+        };
+        let hint = Some((cx.entity_id(), hint));
+        if cx.try_global::<DropHint>().map(|h| &h.0) != Some(&hint) {
+            cx.set_global(DropHint(hint));
+            window.refresh();
+        }
+    }
+
+    /// The pointer left this pane during a drag: its hint no longer applies.
+    pub(super) fn leave_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let me = cx.entity_id();
+        if self.dragging.take().is_some()
+            && cx
+                .try_global::<DropHint>()
+                .is_some_and(|hint| hint.0.as_ref().is_some_and(|(owner, _)| *owner == me))
+        {
+            cx.set_global(DropHint::default());
+            window.refresh();
         }
     }
 
@@ -388,31 +583,45 @@ impl Shell {
             self.trash_items(paths, window, cx);
             return;
         }
+        if let Some(reason) =
+            xx_core::access::refused_by_system(&destination, xx_core::access::Need::Create)
+        {
+            self.status_notice(reason, cx);
+            return;
+        }
         let keys = window.modifiers();
+        if makes_alias(keys) {
+            self.make_aliases(paths, destination, cx);
+            return;
+        }
         let operation = match (keys.control, keys.shift) {
             (true, true) => Some(Transfer::Link),
             (true, false) => Some(Transfer::Copy),
             (false, true) => Some(Transfer::Move),
-            (false, false) if external => Some(Transfer::Copy),
+            (false, false) if external || installs_apps(&paths, &destination) => {
+                Some(Transfer::Copy)
+            }
             (false, false) => None,
         };
         if let Some(operation) = operation {
-            crate::operations::enqueue(paths, destination, operation, cx);
+            if operation == Transfer::Move {
+                self.move_files(paths, destination, window, cx);
+            } else {
+                crate::operations::enqueue(paths, destination, operation, cx);
+            }
             return;
         }
         window.focus(&self.list_focus, cx);
-        self.show_menu(
-            vec![
-                MenuItem::new("drop-copy", "Copy here"),
-                MenuItem::new("drop-move", "Move here"),
-                MenuItem::new("drop-link", "Link here"),
-                MenuItem::new("cancel-drop", "Cancel"),
-            ],
-            paths,
-            window.mouse_position(),
-            window,
-            cx,
-        );
+        let mut choices = vec![
+            MenuItem::new("drop-copy", "Copy here"),
+            MenuItem::new("drop-move", "Move here"),
+            MenuItem::new("drop-link", "Link here"),
+        ];
+        if cfg!(target_os = "macos") {
+            choices.push(MenuItem::new("drop-alias", "Make alias here"));
+        }
+        choices.push(MenuItem::new("cancel-drop", "Cancel"));
+        self.show_menu(choices, paths, window.mouse_position(), window, cx);
         if let Some(menu) = &mut self.menu {
             menu.drop_destination = Some(destination);
         }
@@ -438,8 +647,8 @@ impl Shell {
             );
             return;
         }
-        if xx_core::shares::read_only_share(&destination) {
-            self.status_notice(xx_core::shares::ReadOnlyShare.to_string(), cx);
+        if let Some(reason) = crate::volumes::read_only_reason(&destination, cx) {
+            self.status_notice(reason, cx);
             return;
         }
         let task = cx.background_spawn(async move { drag.extract_to(&destination) });
@@ -453,31 +662,118 @@ impl Shell {
     }
 }
 
+/// The pasted bytes in a temporary file, for `make_file` to copy in; removed when dropped.
+struct PasteTemplate(PathBuf);
+
+impl PasteTemplate {
+    fn write(bytes: &[u8]) -> std::io::Result<Self> {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("xxplorer-paste-{}-{n}", std::process::id()));
+        let template = Self(path);
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&template.0)?;
+        std::io::Write::write_all(&mut file, bytes)?;
+        // Written for its owner only; the new file is for everyone to read, as any new file.
+        std::fs::set_permissions(&template.0, std::fs::Permissions::from_mode(0o644))?;
+        Ok(template)
+    }
+}
+
+impl Drop for PasteTemplate {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 #[cfg(test)]
 mod drag_cursor_tests {
     use super::*;
+
+    #[test]
+    fn drop_hints_say_what_a_drop_does_there() {
+        let docs = Path::new("/srv/xx-hint/Documents");
+        let file = vec![PathBuf::from("/srv/xx-hint/Downloads/a.txt")];
+        assert_eq!(
+            drop_hint(&file, docs, keys(true, false)),
+            "Copy to Documents"
+        );
+        assert_eq!(
+            drop_hint(&file, docs, keys(false, true)),
+            "Move to Documents"
+        );
+        assert_eq!(
+            drop_hint(&file, docs, keys(true, true)),
+            "Link in Documents"
+        );
+        assert!(drop_hint(&file, docs, keys(false, false)).starts_with("Into Documents · "));
+        // Where it is already, or into itself: nothing happens.
+        let downloads = Path::new("/srv/xx-hint/Downloads");
+        assert_eq!(
+            drop_hint(&file, downloads, keys(true, false)),
+            "Already in Downloads"
+        );
+        let folder = vec![PathBuf::from("/srv/xx-hint/Documents")];
+        assert_eq!(
+            drop_hint(&folder, &docs.join("inner"), keys(false, true)),
+            "Can't move a folder into itself"
+        );
+        assert_eq!(
+            drop_hint(
+                &file,
+                &xx_desktop::places::trash_files_dir(),
+                keys(false, false)
+            ),
+            "Move to Trash"
+        );
+    }
+
+    fn keys(control: bool, shift: bool) -> gpui::Modifiers {
+        gpui::Modifiers {
+            control,
+            shift,
+            ..Default::default()
+        }
+    }
 
     #[test]
     fn the_cursor_says_what_a_drop_would_do() {
         let paths = [PathBuf::from("/h/src/a.txt"), PathBuf::from("/h/src/docs")];
         let to = Path::new("/h/dst");
         assert_eq!(
-            drop_cursor(&paths, to, false, false),
+            drop_cursor(&paths, to, keys(false, false)),
             CursorStyle::ContextualMenu
         );
-        assert_eq!(drop_cursor(&paths, to, true, false), CursorStyle::DragCopy);
-        assert_eq!(drop_cursor(&paths, to, false, true), CursorStyle::Arrow);
-        assert_eq!(drop_cursor(&paths, to, true, true), CursorStyle::DragLink);
+        assert_eq!(
+            drop_cursor(&paths, to, keys(true, false)),
+            CursorStyle::DragCopy
+        );
+        assert_eq!(
+            drop_cursor(&paths, to, keys(false, true)),
+            CursorStyle::Arrow
+        );
+        assert_eq!(
+            drop_cursor(&paths, to, keys(true, true)),
+            CursorStyle::DragLink
+        );
         // Into the folder they came from, onto a dragged folder, or inside one: nothing to do.
         for nowhere in ["/h/src", "/h/src/docs", "/h/src/docs/inner"] {
             assert_eq!(
-                drop_cursor(&paths, Path::new(nowhere), true, false),
+                drop_cursor(&paths, Path::new(nowhere), keys(true, false)),
                 CursorStyle::OperationNotAllowed,
                 "{nowhere}"
             );
         }
         assert_eq!(
-            drop_cursor(&paths, &xx_desktop::places::trash_files_dir(), false, false),
+            drop_cursor(
+                &paths,
+                &xx_desktop::places::trash_files_dir(),
+                keys(false, false)
+            ),
             CursorStyle::Arrow,
             "Trash takes anything, moving it"
         );

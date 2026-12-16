@@ -255,7 +255,22 @@ fn execute_inner(
             Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(65)),
         }
     };
-    let plan = plan(tools, &job.name_plan_request()?, paths, control)?;
+    let request = job.name_plan_request()?;
+    let mut plan = plan(tools, &request, paths, control)?;
+    // What a conversion had finished when the program died may take the names chosen here.
+    let folders: HashSet<_> = plan
+        .iter()
+        .filter_map(|item| item.target.parent())
+        .collect();
+    let mut found = 0;
+    for folder in folders {
+        if let Ok(folder) = File::open(folder) {
+            found += xx_ops::finish_publications(&folder).unwrap_or(0);
+        }
+    }
+    if found > 0 {
+        plan = self::plan(tools, &request, paths, control)?;
+    }
     match job {
         Job::Video(video) => {
             video.validate_rate()?;
@@ -336,7 +351,7 @@ fn execute_inner(
             // Test actual write access, including directory ACLs, before any encoder writes.
             tempfile::Builder::new()
                 .prefix(".xxpart-")
-                .tempdir_in(descriptor_path(&directory))
+                .tempdir_in(descriptor_path(&directory)?)
                 .with_context(|| format!("Cannot stage data in {}", parent.display()))?
                 .close()?;
             directories.insert(parent.to_owned(), directory);
@@ -514,15 +529,14 @@ impl Encoder<'_> {
             },
             _ => 0,
         };
-        let stats = rustix::fs::fstatvfs(directory)?;
-        let capacity = stats.f_bavail.saturating_mul(stats.f_frsize);
+        let (capacity, _) = xx_core::fs::free_space(parent)?;
         ensure!(
             capacity > 0 && capacity >= estimate.saturating_mul(6) / 5,
             "Not enough free space in {}",
             parent.display()
         );
 
-        let stable_parent = descriptor_path(directory);
+        let stable_parent = descriptor_path(directory)?;
         let stage = tempfile::Builder::new()
             .prefix(".xxpart-")
             .tempdir_in(&stable_parent)?;
@@ -679,9 +693,9 @@ impl Encoder<'_> {
             file.set_times(fs::FileTimes::new().set_modified(metadata.modified()?))?;
         }
         if matches!(job, Job::Image(image) if image.metadata().xmp) {
-            let tags = xx_core::tags::read(&item.source);
+            let tags = xx_core::tags::of(&item.source);
             if !tags.is_empty() {
-                xx_core::tags::write(&stage.path().join(&encoded), &tags)
+                xx_core::tags::set(&stage.path().join(&encoded), &tags)
                     .context("Could not keep file tags on the destination filesystem")?;
             }
         }
@@ -741,7 +755,7 @@ impl Publisher<'_> {
                     .replace(&staging, OsStr::new(&encoded), directory, old)
                     .with_context(|| format!("Overwriting {}", item.target.display()))?;
             } else {
-                xx_ops::publish_noreplace(&staging, &encoded, directory, Path::new(first))
+                xx_ops::publish_complete(&staging, OsStr::new(&encoded), directory, first)
                     .with_context(|| {
                         format!(
                             "Destination changed or could not be published: {}",
@@ -762,7 +776,7 @@ impl Publisher<'_> {
             if number > 1 && self.protected.contains(&path) {
                 continue;
             }
-            match xx_ops::publish_noreplace(&staging, &encoded, directory, Path::new(&name)) {
+            match xx_ops::publish_complete(&staging, OsStr::new(&encoded), directory, &name) {
                 Ok(()) => {
                     directory.sync_all().with_context(|| {
                         format!(
@@ -1164,13 +1178,35 @@ pub(crate) fn image_command(
     }
 }
 
-fn descriptor_path(file: &File) -> PathBuf {
+#[cfg(target_os = "linux")]
+fn descriptor_path(file: &File) -> io::Result<PathBuf> {
     use std::os::fd::AsRawFd;
-    PathBuf::from(format!(
+    Ok(PathBuf::from(format!(
         "/proc/{}/fd/{}",
         std::process::id(),
         file.as_raw_fd()
-    ))
+    )))
+}
+
+#[cfg(target_os = "macos")]
+fn descriptor_path(file: &File) -> io::Result<PathBuf> {
+    use std::ffi::{CStr, OsStr};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut path = [0; libc::MAXPATHLEN as usize];
+    // SAFETY: F_GETPATH writes a NUL-terminated pathname to MAXPATHLEN bytes.
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, path.as_mut_ptr()) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let bytes = CStr::from_bytes_until_nul(&path).map_err(io::Error::other)?;
+    let path = PathBuf::from(OsStr::from_bytes(bytes.to_bytes()));
+    let held = file.metadata()?;
+    let live = fs::symlink_metadata(&path)?;
+    if (live.dev(), live.ino()) != (held.dev(), held.ino()) {
+        return Err(io::Error::other("Destination folder changed"));
+    }
+    Ok(path)
 }
 
 fn plan(
@@ -1309,6 +1345,17 @@ mod tests {
     use super::*;
     use crate::Output;
 
+    fn process_state(pid: &str) -> Option<String> {
+        let output = std::process::Command::new("ps")
+            .args(["-o", "state=", "-p", pid])
+            .output()
+            .unwrap();
+        output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    }
+
     #[test]
     fn image_batch_bounds_workers_pauses_both_and_keeps_committed_outputs_on_cancel() {
         use std::os::unix::fs::PermissionsExt;
@@ -1350,9 +1397,13 @@ exit 99
         let wait = |condition: &dyn Fn() -> bool| {
             let deadline = Instant::now() + Duration::from_secs(4);
             while !condition() {
-                assert!(Instant::now() < deadline, "encoder handshake timed out");
+                if Instant::now() >= deadline {
+                    control.cancel();
+                    return false;
+                }
                 thread::sleep(Duration::from_millis(20));
             }
+            true
         };
         thread::scope(|scope| {
             let work = scope.spawn(|| {
@@ -1371,20 +1422,24 @@ exit 99
                 })
             });
             let pids = ["slow", "quick"].map(|stem| dir.path().join(format!("{stem}.png.pid")));
-            wait(&|| {
-                pids.iter().all(|path| {
-                    fs::read_to_string(path).is_ok_and(|pid| pid.parse::<u32>().is_ok())
-                })
-            });
+            assert!(
+                wait(&|| {
+                    pids.iter().all(|path| {
+                        fs::read_to_string(path).is_ok_and(|pid| pid.parse::<u32>().is_ok())
+                    })
+                }),
+                "encoder handshake timed out"
+            );
             assert!(!dir.path().join("waiting.png.pid").exists());
-            let status =
-                pids.map(|path| format!("/proc/{}/status", fs::read_to_string(path).unwrap()));
+            let pids = pids.map(|path| fs::read_to_string(path).unwrap());
             control.pause();
-            wait(&|| {
-                status.iter().all(|path| {
-                    fs::read_to_string(path).is_ok_and(|text| text.contains("T (stopped)"))
-                })
-            });
+            assert!(
+                wait(&|| {
+                    pids.iter()
+                        .all(|pid| process_state(pid).is_some_and(|state| state.starts_with('T')))
+                }),
+                "encoder group did not pause"
+            );
             fs::write(dir.path().join("finish-quick"), b"").unwrap();
             // SIGSTOP is observed on both single-process leads, and the ready
             // marker does not unblock the quick child until we resume the group.
@@ -1392,7 +1447,7 @@ exit 99
             control.resume();
             let error = work.join().unwrap().unwrap_err();
             assert!(format!("{error:#}").contains("cancelled"));
-            assert!(status.iter().all(|path| !Path::new(path).exists()));
+            assert!(pids.iter().all(|pid| process_state(pid).is_none()));
         });
         assert_eq!(fs::read(&quick).unwrap(), b"complete");
         assert!(!dir.path().join("slow.webp").exists());
@@ -1461,7 +1516,7 @@ esac
         assert!(!control.is_cancelled());
         assert!(started.elapsed() < Duration::from_secs(10));
         let pid = fs::read_to_string(dir.path().join("slow.pid")).unwrap();
-        assert!(!Path::new(&format!("/proc/{pid}")).exists());
+        assert!(process_state(&pid).is_none());
         assert!(!dir.path().join("unexpected").exists());
         assert!(!fs::read_dir(dir.path()).unwrap().flatten().any(|entry| {
             let name = entry.file_name();

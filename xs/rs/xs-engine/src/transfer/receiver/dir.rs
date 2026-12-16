@@ -11,11 +11,12 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use xs_wire::algorithms::{ChecksumSuite, FileDigest};
 use xs_wire::resume::ResumePrefix;
 use xs_wire::{Decoder, Encoder, Frame};
 
@@ -24,20 +25,79 @@ use crate::delta;
 use crate::ffi;
 use crate::idmap;
 use crate::protocol::{
-    self, bad, decode_err, feature, frame_type, Attrs, EntryMeta, Options, T_BLK, T_CHR, T_DIR, T_FIFO, T_LNK, T_REG, T_SOCK,
+    self, bad, decode_err, feature, frame_type, Attrs, EntryMeta, Options, T_BLK, T_CHR, T_DIR, T_FIFO, T_LNK, T_NONE, T_REG, T_SOCK,
 };
 use crate::resume;
 use crate::scan;
 use crate::xattr;
 
 use crate::transfer::file::{
-    destination_listing, make_dir, remove_any, set_dir_working_mode_with, DestDir, MetadataDiffers, Stat,
+    destination_listing, make_dir, remove_any, set_dir_working_mode_with, write_error, DestDir, MetadataDiffers, Stat,
 };
 use crate::transfer::hardlink::{hardlink_member, HardLinks};
 use crate::transfer::event::{
     atime_differs, directory_event, link_code, metadata_code, taken_event, transferred_code, wanted_perms,
 };
 use super::Receiving;
+
+pub(super) const CHANGE_DIR_FAILED: &str = "change_dir ";
+
+const DIRECTORY_METADATA_LIMIT: usize = 256 << 20;
+
+pub(in crate::transfer) struct DirectoryBudget {
+    bytes: AtomicUsize,
+    limit: usize,
+}
+
+impl Default for DirectoryBudget {
+    fn default() -> Self {
+        Self { bytes: AtomicUsize::new(0), limit: DIRECTORY_METADATA_LIMIT }
+    }
+}
+
+impl DirectoryBudget {
+    pub(in crate::transfer) fn reserve(self: &Arc<Self>, bytes: usize) -> io::Result<DirectoryCharge> {
+        let mut charge = DirectoryCharge { budget: Arc::clone(self), bytes: 0 };
+        charge.add(bytes)?;
+        Ok(charge)
+    }
+}
+
+pub(in crate::transfer) struct DirectoryCharge {
+    budget: Arc<DirectoryBudget>,
+    bytes: usize,
+}
+
+impl DirectoryCharge {
+    fn add(&mut self, bytes: usize) -> io::Result<()> {
+        let mut used = self.budget.bytes.load(Ordering::Relaxed);
+        loop {
+            if bytes > self.budget.limit - used {
+                return bad("protocol error: directory metadata exceeds its transfer memory limit");
+            }
+            match self.budget.bytes.compare_exchange_weak(used, used + bytes, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => break,
+                Err(current) => used = current,
+            }
+        }
+        self.bytes += bytes;
+        Ok(())
+    }
+}
+
+impl Drop for DirectoryCharge {
+    fn drop(&mut self) {
+        self.budget.bytes.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
+}
+
+pub(in crate::transfer) fn attrs_bytes(attrs: &Attrs) -> usize {
+    let xattrs = attrs.xattrs.values.iter().map(|(name, value)| {
+        // The map stores the vectors themselves as well as their separate allocations.
+        std::mem::size_of::<(Vec<u8>, Vec<u8>)>() * 2 + name.capacity() + value.capacity()
+    }).sum::<usize>();
+    xattrs + attrs.acls.access.capacity() + attrs.acls.defaults.capacity()
+}
 
 /// A DIR frame as the reader decodes it, in wire order, so xattr values and id maps apply
 /// as they arrived; a worker does the rest (`Receiver::gen`).
@@ -50,6 +110,55 @@ pub(in crate::transfer) struct ParsedDir {
     pub(in crate::transfer) attrs: Attrs,
     pub(in crate::transfer) attr_source: Vec<u8>,
     pub(in crate::transfer) entries: Vec<EntryMeta>,
+    /// How many of its subdirectories' DIR frames the sender will send, when it says.
+    pub(in crate::transfer) children: Option<u64>,
+    /// Parallel to entries for a staged `-m` listing. NEED indices always use the original order.
+    pub(super) pruned: Vec<bool>,
+    pub(in crate::transfer) charge: DirectoryCharge,
+}
+
+/// A directory survives if it has a retained child or the receiver's rules protect it.
+/// Each parent arrived before its children, so one reverse pass settles all ancestors.
+pub(super) fn prune_dirs(r: &Receiving, dirs: &mut [ParsedDir]) -> io::Result<()> {
+    let opts = r.opts;
+    let _indexes = r.directory_budget.reserve(dirs.len() * 4 * std::mem::size_of::<(u32, usize)>())?;
+    let mut by_id = HashMap::with_capacity(dirs.len());
+    let mut children = HashSet::with_capacity(dirs.len());
+    for (index, dir) in dirs.iter().enumerate() {
+        if dir.parent_plus1 != 0 {
+            let parent_id = dir.parent_plus1 - 1;
+            let Some(&parent) = by_id.get(&parent_id) else { return bad("protocol error: DIR frame before its parent") };
+            let parent: &ParsedDir = &dirs[parent];
+            let valid = parent.entries.get(dir.pidx as usize).is_some_and(|entry| {
+                entry.kind == T_DIR && scan::join_rel(&parent.rel, &entry.name) == dir.rel
+            });
+            if !valid || !children.insert((parent_id, dir.pidx)) {
+                return bad("protocol error: bad parent in DIR frame");
+            }
+        } else if !dir.rel.is_empty() {
+            return bad("protocol error: nonempty root path");
+        }
+        by_id.insert(dir.id, index);
+    }
+    for dir in dirs.iter_mut() {
+        dir.charge.add(dir.entries.len())?;
+        dir.pruned = dir.entries.iter().map(|entry| {
+            entry.kind == T_DIR && !opts.filters.protected(&scan::join_rel(&dir.rel, &entry.name), true, opts.delete_excluded, false)
+        }).collect();
+    }
+    for index in (0..dirs.len()).rev() {
+        let dir = &dirs[index];
+        if dir.parent_plus1 != 0 && dir.entries.iter().zip(&dir.pruned).any(|(entry, pruned)| {
+            !pruned && entry.kind != T_NONE && !skips_type(opts, entry.kind)
+        }) {
+            let parent = by_id[&(dir.parent_plus1 - 1)];
+            let child = dir.pidx as usize;
+            dirs[parent].pruned[child] = false;
+        }
+    }
+    let count = dirs.iter().flat_map(|dir| &dir.pruned).filter(|&&pruned| pruned).count();
+    crate::progress::stats().dirs_seen.fetch_sub(count as u64, Ordering::Relaxed);
+    Ok(())
 }
 
 /// Directories whose generator has run, and directories waiting for their parent's.
@@ -92,28 +201,34 @@ pub(super) struct ChildRow {
     mode: u32,
     /// Not made (--existing, --ignore-existing): its listing is ignored.
     skipped: bool,
+    _charge: DirectoryCharge,
 }
 
 /// Rows for every subdirectory in a listing, so its parent's state need not outlive it.
-fn save_child_rows(table: &mut DirTable, id: u32, rel: &[u8], dest: &Path, entries: &[EntryMeta], rows: impl Fn(usize) -> (bool, bool, Option<Stat>, bool)) {
+fn save_child_rows(r: &Receiving, table: &mut DirTable, id: u32, rel: &[u8], dest: &Path, entries: &[EntryMeta], rows: impl Fn(usize) -> (bool, bool, Option<Stat>, bool)) -> io::Result<()> {
     for (index, entry) in entries.iter().enumerate() {
         if entry.kind != T_DIR {
             continue;
         }
         let (created, deferred, before, skipped) = rows(index);
+        let path = dest.join(OsStr::from_bytes(&entry.name));
+        let child_rel = scan::join_rel(rel, &entry.name);
+        let charge = r.directory_budget.reserve(std::mem::size_of::<ChildRow>() * 2 + path.capacity() + child_rel.capacity())?;
         table.children.insert(
             (id, index as u32),
             ChildRow {
-                path: dest.join(OsStr::from_bytes(&entry.name)),
-                rel: scan::join_rel(rel, &entry.name),
+                path,
+                rel: child_rel,
                 created,
                 deferred,
                 before,
                 mode: entry.attrs.mode,
                 skipped,
+                _charge: charge,
             },
         );
     }
+    Ok(())
 }
 
 pub(super) struct FinalDir {
@@ -123,7 +238,158 @@ pub(super) struct FinalDir {
     /// What already matches and needs no syscall in the final pass (`mode_ok`, `time_ok`, fs.cpp).
     pub(super) mode_ok: bool,
     pub(super) time_ok: bool,
+    /// An alias in this directory may be linked after directory generation.
+    pub(super) recheck_mtime: bool,
     pub(super) owner_ok: bool,
+}
+
+fn charge_final(r: &Receiving, dir: FinalDir) -> io::Result<(FinalDir, DirectoryCharge)> {
+    let charge = r.directory_budget.reserve(std::mem::size_of::<FinalDir>() * 2 + dir.path.capacity() + attrs_bytes(&dir.attrs))?;
+    Ok((dir, charge))
+}
+
+/// Directories whose subtree is still being written, so their finals wait (R3). A directory
+/// is finished once its own needed files are in place and every subdirectory the sender
+/// listed has finished; a worker then applies its finals and tells its parent. What changes
+/// a directory after every file is in place makes it, and so its ancestors, wait for the
+/// end pass: --delete's extras and hard-link members. So does a sender that does not count
+/// a directory's subdirectories.
+#[derive(Default)]
+pub(super) struct Finals {
+    open: HashMap<u32, OpenDir>,
+    /// Finished, with finals not yet applied.
+    ready: Vec<OpenDir>,
+}
+
+struct OpenDir {
+    parent: Option<u32>,
+    /// Subdirectories' DIR frames to come, when the sender says.
+    children: Option<u64>,
+    started: u64,
+    finished: u64,
+    /// Files it needs are still being written.
+    files: bool,
+    /// Changed again at the end: --delete's extras or hard-link members.
+    held: bool,
+    /// Its own finals last, after those of subdirectories no DIR frame describes.
+    finals: Vec<(FinalDir, DirectoryCharge)>,
+    _charge: DirectoryCharge,
+}
+
+impl Finals {
+    /// Take `id` out if it has finished, for its finals to be applied.
+    fn finish(&mut self, id: u32) {
+        let done = self.open.get(&id).is_some_and(|dir| !dir.files && !dir.held && dir.children == Some(dir.finished));
+        if done {
+            self.ready.extend(self.open.remove(&id));
+        }
+    }
+
+    /// A subdirectory's DIR frame is being generated: one more than its parent counted
+    /// would let the parent's finals go before that subdirectory is made.
+    fn child_started(&mut self, parent: u32) -> io::Result<()> {
+        match self.open.get_mut(&parent) {
+            Some(dir) if dir.children.is_none_or(|count| dir.started < count) => {
+                dir.started += 1;
+                Ok(())
+            }
+            _ => bad("protocol error: directory child count exceeded"),
+        }
+    }
+}
+
+/// Track a generated directory until its subtree is finished. Called before its
+/// subdirectories can be generated; `files` says whether files it needs are to come, in
+/// which case its `DestDir` runs [`files_done`] once they are in place.
+#[allow(clippy::too_many_arguments)]
+fn track_dir(
+    r: &Receiving,
+    id: u32,
+    parent_plus1: u32,
+    children: Option<u64>,
+    files: bool,
+    held: bool,
+    finals: Vec<(FinalDir, DirectoryCharge)>,
+) -> io::Result<()> {
+    let charge = r.directory_budget.reserve(std::mem::size_of::<OpenDir>() * 2)?;
+    let parent = parent_plus1.checked_sub(1);
+    let dir = OpenDir { parent, children, started: 0, finished: 0, files, held, finals, _charge: charge };
+    let mut table = r.finals.lock().unwrap();
+    table.open.insert(id, dir);
+    table.finish(id);
+    Ok(())
+}
+
+/// What a directory's `DestDir` runs when its last file is in place.
+fn files_done(r: &Receiving, id: u32) -> impl FnOnce() + Send + Sync + 'static {
+    let finals = Arc::clone(&r.finals);
+    move || {
+        let mut table = finals.lock().unwrap();
+        if let Some(dir) = table.open.get_mut(&id) {
+            dir.files = false;
+        }
+        table.finish(id);
+    }
+}
+
+/// Apply the finals of every finished directory, then count it done for its parent.
+/// No lock is held while they are applied: a parent's finals, and its mode above all,
+/// come only after its subdirectories' are applied.
+pub(super) fn settle_finals(r: &Receiving) {
+    loop {
+        let Some(dir) = r.finals.lock().unwrap().ready.pop() else {
+            return;
+        };
+        for (final_dir, _charge) in &dir.finals {
+            apply_final(r.opts, final_dir);
+        }
+        if let Some(parent) = dir.parent {
+            let mut table = r.finals.lock().unwrap();
+            if let Some(parent_dir) = table.open.get_mut(&parent) {
+                parent_dir.finished += 1;
+            }
+            table.finish(parent);
+        }
+    }
+}
+
+/// Every final not applied yet, for the end pass.
+pub(super) fn remaining_finals(r: &Receiving) -> Vec<(FinalDir, DirectoryCharge)> {
+    let mut table = r.finals.lock().unwrap();
+    let Finals { open, ready } = &mut *table;
+    ready.drain(..).chain(open.drain().map(|(_, dir)| dir)).flat_map(|dir| dir.finals).collect()
+}
+
+/// Set a directory's mode, times, owner, xattrs and ACLs: only what differs, so a directory
+/// already right costs no syscall, as in fs.cpp's final pass.
+pub(super) fn apply_final(opts: &Options, final_dir: &FinalDir) {
+    if !final_dir.apply {
+        return;
+    }
+    if !final_dir.owner_ok {
+        idmap::chown_path(&final_dir.path, opts, &final_dir.attrs, false);
+    }
+    let mode = final_dir.attrs.mode & 0o7777;
+    // `attrs.mode` is the directory's final mode, with or without -p.
+    if !final_dir.mode_ok || (!final_dir.owner_ok && mode & 0o6000 != 0) {
+        let _ = fs::set_permissions(&final_dir.path, fs::Permissions::from_mode(mode));
+    }
+    if opts.preserve_mtime(T_DIR) {
+        let time_ok = final_dir.time_ok
+            && (!final_dir.recheck_mtime
+                || fs::metadata(&final_dir.path).is_ok_and(|metadata| {
+                    metadata.mtime() == final_dir.attrs.mtime && metadata.mtime_nsec() == final_dir.attrs.mtime_ns as i64
+                }));
+        if !time_ok {
+            let _ = ffi::set_mtime(&final_dir.path, final_dir.attrs.mtime, final_dir.attrs.mtime_ns as i64, false);
+        }
+    }
+    if opts.xattrs != 0 {
+        let _ = xattr::apply(&final_dir.attrs.xattrs, &final_dir.path, T_DIR, &opts.filters, opts);
+    }
+    if opts.acls {
+        let _ = acls::apply(&final_dir.attrs.acls, &final_dir.path, T_DIR, final_dir.attrs.mode, opts);
+    }
 }
 
 /// Clear `target`, which holds `existing`, for a new entry of another type (`what`, as
@@ -183,6 +449,24 @@ fn skips_type(opts: &Options, kind: u8) -> bool {
     }
 }
 
+/// Match rsync's lexical check and the native xs receiver in `destination.cpp`.
+/// `parent` is the entry's parent relative to the transfer root.
+pub(crate) fn unsafe_link(target: &[u8], parent: &[u8]) -> bool {
+    if target.is_empty() || target.starts_with(b"/") || target.contains(&0) {
+        return true;
+    }
+    let mut depth = parent.split(|&b| b == b'/').filter(|component| !component.is_empty()).count();
+    for component in target.split(|&b| b == b'/') {
+        match component {
+            b"" | b"." => {}
+            b".." if depth == 0 => return true,
+            b".." => depth -= 1,
+            _ => depth += 1,
+        }
+    }
+    false
+}
+
 fn same_secs(opts: &Options, a: i64, b: i64) -> bool {
     if opts.modify_window == 0 {
         a == b
@@ -201,14 +485,13 @@ fn same_time(opts: &Options, before: &Stat, entry: &EntryMeta) -> bool {
     }
 }
 
-/// rsync's quick check, or the comparison an option asks for instead: -c compares an
-/// XXH3-128 of the contents, -I never matches, --size-only compares sizes alone.
-fn up_to_date(opts: &Options, before: &Stat, entry: &EntryMeta, target: &Path) -> bool {
+/// Compare sizes and timestamps, or check the file digest with `-c`.
+fn up_to_date(opts: &Options, digest: FileDigest, before: &Stat, entry: &EntryMeta, target: &Path) -> bool {
     if before.len() as i64 != entry.size {
         return false;
     }
     if opts.checksum {
-        return scan::file_sum(target).is_ok_and(|sum| sum == entry.sum);
+        return scan::file_sum(target, digest).is_ok_and(|sum| sum == entry.sum);
     }
     if opts.ignore_times {
         return false;
@@ -236,32 +519,48 @@ fn leaf_final(opts: &Options, path: &Path, attrs: &Attrs, before: Option<&Stat>)
         // Made just now, by make_dir with a working mode.
         None => (false, false, uid.is_none() && gid.is_none()),
     };
-    FinalDir { path: path.to_path_buf(), attrs, apply: true, mode_ok, time_ok, owner_ok }
+    FinalDir { path: path.to_path_buf(), attrs, apply: true, mode_ok, time_ok, recheck_mtime: false, owner_ok }
 }
 
 /// The listing of a directory that was not made: nothing in it is compared, made or
 /// requested, and its subdirectories' listings are skipped in turn.
-fn skip_listing(r: &Receiving, id: u32, rel: Vec<u8>, dest: PathBuf, entries: Vec<EntryMeta>) -> io::Result<()> {
+#[allow(clippy::too_many_arguments)]
+fn skip_listing(
+    r: &Receiving,
+    id: u32,
+    parent_plus1: u32,
+    rel: Vec<u8>,
+    dest: PathBuf,
+    entries: Vec<EntryMeta>,
+    child_count: Option<u64>,
+    pruned: usize,
+) -> io::Result<()> {
     let children = {
         let mut table = r.table.lock().unwrap();
         // Its subdirectories are skipped in turn; nothing in it is needed, so no state is kept.
-        save_child_rows(&mut table, id, &rel, &dest, &entries, |_| (false, false, None, true));
+        save_child_rows(r, &mut table, id, &rel, &dest, &entries, |_| (false, false, None, true))?;
+        track_dir(r, id, parent_plus1, child_count, false, false, Vec::new())?;
         table.mark_generated(id);
         table.waiting.remove(&id).unwrap_or_default()
     };
     let mut f = Encoder::new();
-    f.var(id as u64).var(0);
+    f.var(id as u64);
+    if r.features & feature::PRUNE_EMPTY != 0 {
+        f.var(pruned as u64);
+    }
+    f.var(0);
     r.tx.send(frame_type::NEED, f.bytes)?;
     for child in children {
         r.queue_dir(child);
     }
+    settle_finals(r);
     Ok(())
 }
 
 /// A directory's metadata only needs writing back when one of the attributes
 /// the transfer preserves differs. An unchanged directory costs no syscalls.
 fn dir_attrs_differ(opts: &Options, before: &Stat, attrs: &Attrs) -> bool {
-    (opts.times && before.mtime() != attrs.mtime)
+    (opts.preserve_mtime(T_DIR) && before.mtime() != attrs.mtime)
         || (opts.perms && before.mode() & 0o7777 != attrs.mode & 0o7777)
         || (opts.owner && before.uid() != attrs.uid)
         || (opts.group && before.gid() != attrs.gid)
@@ -304,6 +603,7 @@ pub(super) struct RecvDir {
     pub(super) bases: HashMap<u32, Arc<delta::DeltaBasis>>,
     /// The directory, open while files it needs are still to come.
     pub(super) out: Option<Arc<DestDir>>,
+    _charge: DirectoryCharge,
 }
 
 impl RecvDir {
@@ -328,6 +628,8 @@ pub(super) fn release_finished(dirs: &mut [Option<Box<RecvDir>>], id: u32, held:
 }
 
 /// Decode a DIR frame on the reader: its xattr values and id maps apply in wire order.
+/// `requests`, from [`file_requests`], checks a `--files-from` pull's names.
+#[allow(clippy::too_many_arguments)]
 pub(in crate::transfer) fn parse_dir(
     opts: &Options,
     features: u64,
@@ -335,6 +637,8 @@ pub(in crate::transfer) fn parse_dir(
     streams: &mut xattr::Incoming,
     ids: &idmap::Receiver,
     seen: &mut Vec<bool>,
+    budget: &Arc<DirectoryBudget>,
+    requests: Option<&scan::FileRequests>,
 ) -> io::Result<ParsedDir> {
     let mut header = Decoder::new(&frame.payload);
     let id =
@@ -344,7 +648,8 @@ pub(in crate::transfer) fn parse_dir(
     let pidx = u32::try_from(header.var().map_err(decode_err)?)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad DIR index"))?;
     let flags = header.byte().map_err(decode_err)?;
-    if id > (1 << 28) || ((parent_plus1 == 0) != (id == 0)) {
+    // Inbox uses one sender worker, so its directory IDs arrive in order without gaps.
+    if id as usize > protocol::MAX_DIR_ID || ((parent_plus1 == 0) != (id == 0)) || (opts.inbox_name.is_some() && id as usize != seen.len()) {
         return bad("protocol error: bad DIR header");
     }
     if seen.len() <= id as usize {
@@ -357,14 +662,25 @@ pub(in crate::transfer) fn parse_dir(
         return bad("protocol error: DIR frame before its parent");
     }
     seen[id as usize] = true;
-    let body = protocol::unpack_body(header.rest(), flags & protocol::DF_ZSTD != 0, features)?;
+    let input = header.rest();
+    let compressed = flags & protocol::DF_ZSTD != 0;
+    let mut scratch = frame.payload.capacity();
+    if compressed {
+        let raw = Decoder::new(input).var().map_err(decode_err)?;
+        if raw > protocol::MAX_DIR_BODY as u64 {
+            return bad("protocol error: oversized decompressed frame body");
+        }
+        scratch += raw as usize;
+    }
+    let _scratch = budget.reserve(scratch)?;
+    let body = protocol::unpack_body(input, compressed, features, protocol::MAX_DIR_BODY)?;
     let mut d = Decoder::new(&body);
-    let rel = d.str().map_err(decode_err)?.to_vec();
+    let rel = protocol::path_field(&mut d, protocol::MAX_PATH_BYTES)?.to_vec();
     let mut attrs = protocol::get_dir_attrs(&mut d, features)?;
     let mut attr_source = Vec::new();
     if features & feature::DIR_OUTPUT != 0 {
         attrs.size = i64::try_from(d.var().map_err(decode_err)?).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "protocol error: negative directory size"))?;
-        attr_source = d.str().map_err(decode_err)?.to_vec();
+        attr_source = protocol::path_field(&mut d, protocol::MAX_PATH_BYTES)?.to_vec();
     }
     if features & feature::XATTRS != 0 {
         attrs.xattrs = xattr::get_xattrs(&mut d, features, streams)?;
@@ -372,30 +688,53 @@ pub(in crate::transfer) fn parse_dir(
     if features & acls::NATIVE_ACL != 0 {
         attrs.acls = acls::get_acls(&mut d, T_DIR, opts)?;
     }
-    if features & feature::DIR_CHILDREN != 0 {
-        let _children = d.var().map_err(decode_err)?;
-    }
+    let children = if features & feature::DIR_CHILDREN != 0 { d.var().map_err(decode_err)? } else { 0 };
     let count = usize::try_from(d.var().map_err(decode_err)?)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad DIR entry count"))?;
-    if count > 1 << 28 {
-        return bad("protocol error: bad DIR frame");
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "protocol error: bad DIR entry count"))?;
+    // Name length, name, kind, mode and both mtime fields take at least six bytes per entry.
+    if count > protocol::MAX_DIR_ENTRIES || count > d.remaining_len() / 6 || children > count as u64 {
+        return bad("protocol error: bad DIR entry count");
     }
-    let mut entries = Vec::with_capacity(count);
+    // Charge entry slots and the comparison/NEED bookkeeping before allocating the listing.
+    let per_entry = std::mem::size_of::<EntryMeta>() + std::mem::size_of::<Option<Stat>>() + 64;
+    let mut charge = budget.reserve(std::mem::size_of::<RecvDir>() + count * per_entry)?;
+    let mut entries = Vec::new();
+    entries.try_reserve_exact(count).map_err(|error| io::Error::new(io::ErrorKind::OutOfMemory, error))?;
+    charge.add(rel.capacity() + attr_source.capacity() + attrs_bytes(&attrs))?;
+    let mut heap_bytes = 0;
+    let mut names = HashSet::new();
     for _ in 0..count {
         let mut entry = protocol::get_entry(&mut d, opts, features)?;
+        if opts.inbox_name.is_some() {
+            if !matches!(entry.kind, T_DIR | T_REG) || !names.insert(entry.name.clone()) {
+                return bad("inbox accepts only unique regular file and directory entries");
+            }
+            entry.attrs.mode = if entry.kind == T_DIR { 0o700 } else { 0o600 };
+        }
         if features & feature::XATTRS != 0 {
             entry.attrs.xattrs = xattr::get_xattrs(&mut d, features, streams)?;
         }
         if features & acls::NATIVE_ACL != 0 {
             entry.attrs.acls = acls::get_acls(&mut d, entry.kind, opts)?;
         }
+        heap_bytes += entry.name.capacity() + entry.link.capacity() + entry.output_source.capacity() + attrs_bytes(&entry.attrs);
+        if heap_bytes >= 256 << 10 {
+            charge.add(heap_bytes)?;
+            heap_bytes = 0;
+        }
         entries.push(entry);
     }
+    charge.add(heap_bytes)?;
     if !d.is_empty() {
         return bad("protocol error: trailing DIR payload");
     }
-    if opts.files_from_set && !opts.am_server {
-        let requests = scan::FileRequests::new(opts);
+    if let Some(name) = &opts.inbox_name {
+        attrs.mode = 0o700;
+        if id == 0 && (entries.len() != 1 || entries[0].name != *name) {
+            return bad("inbox root did not match the offered name");
+        }
+    }
+    if let Some(requests) = requests {
         for entry in &entries {
             let path = scan::join_rel(&rel, &entry.name);
             if !requests.permits(&path, entry.kind == T_DIR) {
@@ -421,7 +760,91 @@ pub(in crate::transfer) fn parse_dir(
     if id == 0 && flags & protocol::DF_ATTRS != 0 {
         crate::progress::seen(protocol::T_DIR, 0);
     }
-    Ok(ParsedDir { id, parent_plus1, pidx, flags, rel, attrs, attr_source, entries })
+    let children = (features & feature::DIR_CHILDREN != 0).then_some(children);
+    Ok(ParsedDir { id, parent_plus1, pidx, flags, rel, attrs, attr_source, entries, children, pruned: Vec::new(), charge })
+}
+
+/// What a receiving client accepts from a `--files-from` list, built once for the whole
+/// read: one DIR frame per directory, and the list can hold hundreds of thousands of names.
+pub(in crate::transfer) fn file_requests(opts: &Options) -> Option<scan::FileRequests> {
+    (opts.files_from_set && !opts.am_server).then(|| scan::FileRequests::new(opts))
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+
+    #[test]
+    fn dir_count_is_checked_against_the_entries_present() {
+        fn directory(count: u64, entries: &[u8]) -> Frame {
+            let mut encoded = Encoder::new();
+            encoded.var(0).var(0).var(0).byte(0).str(b"");
+            protocol::put_dir_attrs(&mut encoded, &Attrs::default(), 0);
+            encoded.var(count).raw(entries);
+            Frame::new(frame_type::DIR, encoded.into_bytes())
+        }
+        let options = Options::default();
+        let mut streams = xattr::Incoming::new();
+        let ids = idmap::Receiver::default();
+        let budget = Arc::default();
+        let empty = parse_dir(&options, 0, &directory(0, &[]), &mut streams, &ids, &mut Vec::new(), &budget, None).unwrap();
+        assert!(empty.entries.is_empty());
+        let entry = [1, b'a', T_DIR, 0, 0, 0, 0];
+        let one = parse_dir(&options, 0, &directory(1, &entry), &mut streams, &ids, &mut Vec::new(), &budget, None).unwrap();
+        assert_eq!(one.entries[0].name, b"a");
+        let result = parse_dir(&options, 0, &directory(1, &[]), &mut streams, &ids, &mut Vec::new(), &budget, None);
+        assert_eq!(result.err().unwrap().to_string(), "protocol error: bad DIR entry count");
+    }
+
+    #[test]
+    fn two_live_directories_share_the_limit_and_release_it_on_drop() {
+        let budget = Arc::new(DirectoryBudget { bytes: AtomicUsize::new(0), limit: 32 });
+        let first = budget.reserve(16).unwrap();
+        let mut second = budget.reserve(8).unwrap();
+        assert_eq!(second.add(9).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        second.add(8).unwrap();
+        assert!(budget.reserve(1).is_err());
+        drop(first);
+        assert!(budget.reserve(16).is_ok());
+        drop(second);
+        assert_eq!(budget.bytes.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn a_directory_finishes_after_its_files_and_every_child_it_counted() {
+        let budget = Arc::<DirectoryBudget>::default();
+        let open = |parent, children, files, held| OpenDir {
+            parent,
+            children,
+            started: 0,
+            finished: 0,
+            files,
+            held,
+            finals: Vec::new(),
+            _charge: budget.reserve(0).unwrap(),
+        };
+        let mut table = Finals::default();
+        table.open.insert(0, open(None, Some(2), true, false));
+        table.child_started(0).unwrap();
+        table.child_started(0).unwrap();
+        // A third child would be made after the parent's finals.
+        assert_eq!(table.child_started(0).unwrap_err().to_string(), "protocol error: directory child count exceeded");
+        table.open.get_mut(&0).unwrap().finished = 2;
+        table.finish(0);
+        assert!(table.ready.is_empty(), "its own files are still being written");
+        table.open.get_mut(&0).unwrap().files = false;
+        table.finish(0);
+        assert_eq!(table.ready.len(), 1);
+        assert!(table.child_started(0).is_err(), "a finished directory takes no more children");
+
+        // Without a count from the sender, or with --delete's extras, it waits for the end.
+        table.open.insert(1, open(None, None, false, false));
+        table.open.insert(2, open(None, Some(0), false, true));
+        table.finish(1);
+        table.finish(2);
+        assert_eq!(table.ready.len(), 1);
+        table.child_started(1).unwrap();
+    }
 }
 
 /// Compare `-A`/`-X` metadata with an existing entry of the same type before anything is
@@ -450,7 +873,11 @@ fn set_perms(opts: &Options, target: &Path, kind: u8, before: &Stat, source_mode
 /// Its parent's generator has run.
 pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
     let (opts, features, dest_arg) = (r.opts, r.features, r.dest);
-    let ParsedDir { id, parent_plus1, pidx, flags, rel, attrs, attr_source, entries } = dir;
+    let digest = ChecksumSuite::from_features(features).whole_file;
+    let ParsedDir { id, parent_plus1, pidx, flags, rel, attrs, attr_source, entries, children: child_count, pruned, mut charge } =
+        dir;
+    let is_pruned = |index: usize| pruned.get(index).copied().unwrap_or(false);
+    let pruned_count = pruned.iter().filter(|&&pruned| pruned).count();
     let mut working_changed = false;
     let (dir_path, rename_to, apply_attrs, before, created, metadata) = if parent_plus1 == 0 {
         if !rel.is_empty() || id != 0 {
@@ -465,6 +892,18 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
             if name.is_empty() {
                 return bad("protocol error: bad single-file destination");
             }
+            if opts.mkpath {
+                if !opts.dry_run {
+                    fs::create_dir_all(parent).map_err(|error| write_error(parent, error))?;
+                }
+            } else {
+                let found = fs::metadata(parent).and_then(|entry| {
+                    if entry.is_dir() { Ok(()) } else { Err(io::ErrorKind::NotADirectory.into()) }
+                });
+                found.map_err(|error| io::Error::new(error.kind(), format!(
+                    "{CHANGE_DIR_FAILED}\"{}\" failed: {}", parent.display(), crate::errors::describe(&error),
+                )))?;
+            }
             (parent.to_path_buf(), Some(name), false, None, false, None)
         } else {
             let created = if let Some(metadata) = &exists {
@@ -474,7 +913,12 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                 false
             } else {
                 if !opts.dry_run {
-                    fs::create_dir_all(dest_arg)?;
+                    let made = if opts.mkpath { fs::create_dir_all(dest_arg) } else { fs::create_dir(dest_arg) };
+                    if let Err(error) = made {
+                        if error.kind() != io::ErrorKind::AlreadyExists || !dest_arg.is_dir() {
+                            return Err(write_error(dest_arg, error));
+                        }
+                    }
                 }
                 r.created_dirs.fetch_add(1, Ordering::Relaxed);
                 if opts.announce_created {
@@ -489,11 +933,12 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
             (dest_arg.to_path_buf(), None, flags & protocol::DF_ATTRS != 0, before, created, exists)
         }
     } else {
-        let ChildRow { path, rel: expected, created, deferred, before, mode, skipped } = {
+        let ChildRow { path, rel: expected, created, deferred, before, mode, skipped, .. } = {
             let mut table = r.table.lock().unwrap();
             if !table.generated(parent_plus1 - 1) {
                 return bad("protocol error: DIR frame before its parent");
             }
+            r.finals.lock().unwrap().child_started(parent_plus1 - 1)?;
             // The parent's destination listing already carried this entry's metadata; it is
             // not stat'ed again just to decide whether it needs work.
             table
@@ -505,7 +950,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
             return bad("protocol error: inconsistent directory path");
         }
         if skipped {
-            return skip_listing(r, id, rel, path, entries);
+            return skip_listing(r, id, parent_plus1, rel, path, entries, child_count, pruned_count);
         }
         // --dest-index: the parent's listing may be the index's, from before this
         // directory's own contents last changed. Its identity decides whether its index holds.
@@ -587,7 +1032,17 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
             })
             .collect()
     };
+    let mut recheck_mtime = false;
+    // Hard-link members: their other names may be linked in at the end.
+    let mut links = false;
+    // Finals of subdirectories no DIR frame describes, then this directory's own.
+    let mut finals = Vec::new();
     for (index, entry) in entries.iter().enumerate() {
+        if is_pruned(index) {
+            skipped[index] = true;
+            existing_entries.push(None);
+            continue;
+        }
         let name = rename_to.clone().unwrap_or_else(|| entry.name.clone());
         let target = dir_path.join(OsStr::from_bytes(&name));
         let mut before = listing.get(&name).cloned();
@@ -600,6 +1055,8 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
         let existing = before.as_ref();
         let event_path = scan::join_rel(&rel, &entry.name);
         let link_key = HardLinks::key(entry, features);
+        recheck_mtime |= opts.preserve_mtime(T_DIR) && link_key.is_some();
+        links |= link_key.is_some();
         if (opts.xattrs != 0 || opts.acls) && (!entry.attrs.xattrs.complete || !entry.attrs.acls.complete) {
             r.partial_failure.store(true, Ordering::Relaxed);
             existing_entries.push(before);
@@ -608,7 +1065,8 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
         // What this side's options leave out is reported, not made, and its name still
         // keeps --delete from the destination's.
         if skips_type(opts, entry.kind) {
-            r.skipped.lock().unwrap().push(event_path.clone());
+            let charge = r.directory_budget.reserve(std::mem::size_of::<Vec<u8>>() * 2 + event_path.capacity())?;
+            r.skipped.lock().unwrap().push((event_path, charge));
             existing_entries.push(before);
             continue;
         }
@@ -655,10 +1113,14 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                 };
                 dir_created[index] = made;
                 if leaf && !opts.dry_run {
-                    r.finals.lock().unwrap().push(leaf_final(opts, &target, &entry.attrs, existing.filter(|_| keep)));
+                    finals.push(charge_final(r, leaf_final(opts, &target, &entry.attrs, existing.filter(|_| keep)))?);
                 }
             }
             T_REG => {
+                if opts.skips_file_size(entry.size) {
+                    existing_entries.push(before);
+                    continue;
+                }
                 let skip = match existing {
                     None => opts.existing,
                     Some(m) => {
@@ -672,7 +1134,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                     existing_entries.push(before);
                     continue;
                 }
-                let same = existing.filter(|m| m.is_file()).is_some_and(|m| up_to_date(opts, m, entry, &target));
+                let same = existing.filter(|m| m.is_file()).is_some_and(|m| up_to_date(opts, digest, m, entry, &target));
                 if same {
                     if let (Some(metadata), false) = (existing, opts.dry_run) {
                         set_perms(opts, &target, T_REG, metadata, entry.attrs.mode);
@@ -691,7 +1153,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                         acls::apply(&entry.attrs.acls, &target, T_REG, entry.attrs.mode, opts)?;
                     }
                     if let Some(key) = link_key.clone() {
-                        r.hardlinks.lock().unwrap().register_ready(key, hardlink_member(entry, &event_path, &target, existing));
+                        r.hardlinks.lock().unwrap().register_ready(key, hardlink_member(entry, &event_path, &target, existing))?;
                     }
                     if let Some(before) = existing {
                         if let Some(code) = metadata_code(opts, T_REG, before, entry) {
@@ -714,7 +1176,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                         Some(key) => {
                             let member = hardlink_member(entry, &event_path, &target, existing);
                             // A dry run follows nothing: each new name counts as a transfer.
-                            r.hardlinks.lock().unwrap().register_transfer(key, member, existing.is_none() && !opts.dry_run)
+                            r.hardlinks.lock().unwrap().register_transfer(key, member, existing.is_none() && !opts.dry_run)?
                         }
                         None => false,
                     };
@@ -724,6 +1186,11 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                 }
             }
             T_LNK => {
+                // Leave the name in `entries` so the delete pass keeps its destination counterpart.
+                if opts.safe_links && unsafe_link(&entry.link, &rel) {
+                    existing_entries.push(before);
+                    continue;
+                }
                 if existing.is_some_and(|_| opts.ignore_existing) {
                     existing_entries.push(before);
                     continue;
@@ -743,7 +1210,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                     }
                 }
                 if let Some(key) = link_key.clone() {
-                    r.hardlinks.lock().unwrap().register_ready(key, hardlink_member(entry, &event_path, &target, existing));
+                    r.hardlinks.lock().unwrap().register_ready(key, hardlink_member(entry, &event_path, &target, existing))?;
                 }
                 if !same {
                     dir_modified = true;
@@ -766,7 +1233,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                     existing_entries.push(before);
                     continue;
                 }
-                if opts.times {
+                if opts.preserve_mtime(T_LNK) {
                     let need = match (same, existing) {
                         (true, Some(metadata)) => metadata.mtime() != entry.attrs.mtime,
                         _ => true,
@@ -796,7 +1263,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                     }
                 }
                 if let Some(key) = link_key.clone() {
-                    r.hardlinks.lock().unwrap().register_ready(key, hardlink_member(entry, &event_path, &target, existing));
+                    r.hardlinks.lock().unwrap().register_ready(key, hardlink_member(entry, &event_path, &target, existing))?;
                 }
                 if !same {
                     dir_modified = true;
@@ -856,12 +1323,15 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
     }
     // --delete: what the destination has here and the source does not, unless this
     // directory is only partly listed or is a single file's.
+    let mut extras = false;
     if opts.del && flags & protocol::DF_NODELETE == 0 && rename_to.is_none() && !listing.is_empty() {
-        let names: HashSet<&[u8]> = entries.iter().map(|entry| entry.name.as_slice()).collect();
+        let names: HashSet<&[u8]> = entries.iter().enumerate().filter(|(index, _)| !is_pruned(*index))
+            .map(|(_, entry)| entry.name.as_slice()).collect();
         let filters = if opts.filters.has_merges() { opts.filters.in_directory(&dir_path, true) } else { opts.filters.clone() };
         let listed = listing.iter().map(|(name, stat)| (name, stat.is_dir()));
-        if super::delete::note_extras(r, &dir_path, &rel, &names, listed, &filters) {
+        if super::delete::note_extras(r, &dir_path, &rel, &names, listed, &filters)? {
             dir_modified = true;
+            extras = true;
         }
     }
     // --dest-index: a directory this pass wrote nothing in still has the listing it had.
@@ -880,6 +1350,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
             || opts.acls
             || dir_modified
             || working_changed
+            || recheck_mtime
             || match &before {
                 Some(metadata) => dir_attrs_differ(opts, metadata, &attrs),
                 None => true,
@@ -909,14 +1380,15 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                 uid.is_none() && gid.is_none(),
             ),
         };
-        r.finals.lock().unwrap().push(FinalDir {
+        finals.push(charge_final(r, FinalDir {
             path: dir_path.clone(),
             attrs: attrs.clone(),
             apply: true,
             mode_ok,
             time_ok,
+            recheck_mtime,
             owner_ok,
-        });
+        })?);
     }
     for &index in &need {
         let entry = &entries[index as usize];
@@ -940,11 +1412,16 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
         need.clear();
     }
     let resume_enabled = opts.partial && features & feature::RESUME != 0;
+    let resume_digest = ChecksumSuite::from_features(features).resume_prefix;
     let delta_enabled = features & feature::DELTA != 0;
     let mut prefixes = HashMap::new();
     let mut delta_candidates = HashSet::new();
     let mut f = Encoder::new();
-    f.var(id as u64).var(need.len() as u64);
+    f.var(id as u64);
+    if features & feature::PRUNE_EMPTY != 0 {
+        f.var(pruned_count as u64);
+    }
+    f.var(need.len() as u64);
     let mut previous = 0u32;
     for &index in &need {
         f.var((index - previous) as u64);
@@ -954,7 +1431,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
             // A kept partial file is resumed; a device written into is not.
             let prefix = if entry.size > protocol::SMALL_MAX as i64 && existing_entries[index as usize].as_ref().is_none_or(|m| m.is_file()) {
                 let name = rename_to.as_deref().unwrap_or(&entry.name);
-                resume::destination_prefix(&dir_path.join(OsStr::from_bytes(name)), entry.size)
+                resume::destination_prefix(&dir_path.join(OsStr::from_bytes(name)), entry.size, resume_digest)
             } else {
                 ResumePrefix::default()
             };
@@ -974,18 +1451,21 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
     // Known before its NEED goes out, since data for it may follow at once; then its
     // children may run.
     let need_set: HashSet<u32> = need.iter().copied().collect();
-    let out = (!need_set.is_empty()).then(|| Arc::new(DestDir::open(&dir_path)));
+    let out = (!need_set.is_empty()).then(|| Arc::new(DestDir::open(&dir_path).when_done(files_done(r, id))));
+    let files = out.is_some();
     let children = {
         let mut table = r.table.lock().unwrap();
-        save_child_rows(&mut table, id, &rel, &dir_path, &entries, |index| {
+        save_child_rows(r, &mut table, id, &rel, &dir_path, &entries, |index| {
             let created = dir_created[index];
             let before = if created { None } else { existing_entries[index].filter(|m| m.is_dir()) };
             (created, dir_deferred[index], before, skipped[index])
-        });
+        })?;
+        track_dir(r, id, parent_plus1, child_count, files, extras || links, finals)?;
         table.mark_generated(id);
         // Kept only while files are still to come: DATA, delta requests and range writes
         // look it up, and the last of them lets it go (`release_finished`).
         if !need_set.is_empty() {
+            charge.add(dir_path.capacity() + rename_to.as_ref().map_or(0, Vec::capacity))?;
             if table.dirs.len() <= id as usize {
                 table.dirs.resize_with(id as usize + 1, || None);
             }
@@ -1002,6 +1482,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                 delta_candidates,
                 delta_requested: HashSet::new(),
                 bases: HashMap::new(),
+                _charge: charge,
             }));
         }
         table.waiting.remove(&id).unwrap_or_default()
@@ -1010,5 +1491,6 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
     for child in children {
         r.queue_dir(child);
     }
+    settle_finals(r);
     Ok(())
 }

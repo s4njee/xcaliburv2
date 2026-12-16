@@ -8,8 +8,9 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, point, prelude::*, uniform_list,
 };
 
-use super::Shell;
-use super::views::{GRID_GAP, GRID_PAD, GlyphSize, Grid};
+use super::gestures::up_and_down;
+use super::views::{GRID_GAP, GRID_PAD, GlyphSize, Grid, Line, Lines};
+use super::{Shell, ViewMode};
 use crate::theme::Palette;
 
 impl Shell {
@@ -21,10 +22,15 @@ impl Shell {
     ) -> AnyElement {
         let g = self.grid();
         let rows = self.listing.len().div_ceil(g.cols);
+        let lines = self.lines();
         let list = uniform_list(
             "tiles",
-            rows,
+            lines.as_ref().map_or(rows, Lines::len),
             cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                if let Some(lines) = &lines {
+                    return this.render_tile_lines(lines, range, g, p, cx);
+                }
+                this.cloud.on_screen = range.start * g.cols..range.end * g.cols;
                 // One screen of lookahead below what's visible (plan §6.3 scheduling).
                 let ahead = range.end..(range.end + range.len()).min(rows);
                 let start = ahead.start * g.cols;
@@ -33,11 +39,17 @@ impl Shell {
                     crate::thumbnails::prefetch(e, g.icon, cx);
                 }
                 range
-                    .map(|row| this.render_tile_row(row, g, p, cx))
+                    .map(|row| {
+                        let start = row * g.cols;
+                        let end = (start + g.cols).min(this.listing.len());
+                        this.render_tile_row(start..end, g, p, cx)
+                            .into_any_element()
+                    })
                     .collect::<Vec<_>>()
             }),
         )
         .track_scroll(&self.scroll)
+        .map(up_and_down)
         .size_full()
         .px(px(GRID_PAD))
         .py(px(GRID_PAD));
@@ -58,25 +70,65 @@ impl Shell {
             .into_any_element()
     }
 
-    fn render_tile_row(
+    pub(super) fn render_tile_row(
         &self,
-        row: usize,
+        items: std::ops::Range<usize>,
         g: Grid,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let start = row * g.cols;
-        let end = (start + g.cols).min(self.listing.len());
         let mut r = div()
             .w_full()
             .h(px(g.row_h))
             .flex()
             .items_start()
             .gap(px(GRID_GAP));
-        for ix in start..end {
+        for ix in items {
             r = r.child(self.render_tile(ix, g, p, cx));
         }
         r
+    }
+
+    /// The lines of a grouped view. A row of tiles spans several: the first of them that is on
+    /// screen draws it.
+    fn render_tile_lines(
+        &mut self,
+        lines: &Lines,
+        range: std::ops::Range<usize>,
+        g: Grid,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let shown = lines.place_range(&range);
+        let ahead = shown.end..(shown.end + shown.len()).min(self.listing.len());
+        for e in &self.listing.entries()[ahead] {
+            crate::thumbnails::prefetch(e, g.icon, cx);
+        }
+        self.cloud.on_screen = shown;
+        let first = range.start;
+        range
+            .map(|line| match lines.at(line) {
+                Line::Heading(number) => self
+                    .group_heading(&lines.sections[number], p)
+                    .h(px(lines.height))
+                    .into_any_element(),
+                Line::Items(row, above) => div()
+                    .relative()
+                    .w_full()
+                    .h(px(lines.height))
+                    .when(above == 0 || line == first, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .top(px(-(above as f32) * lines.height))
+                                .child(self.render_tile_row(row, g, p, cx)),
+                        )
+                    })
+                    .into_any_element(),
+            })
+            .collect()
     }
 
     fn render_tile(&self, ix: usize, g: Grid, p: Palette, cx: &mut Context<Self>) -> AnyElement {
@@ -90,9 +142,14 @@ impl Shell {
             inset: true,
         };
         // Single-click mode: a click opens, with the pointing hand and a selection toggle (B14).
-        let single = crate::settings::single_click(cx);
+        let gallery = self.settings.mode == ViewMode::Gallery;
+        let single = !gallery && crate::settings::single_click(cx);
         let glyph = self.big_glyph(e, GlyphSize::Tile(g.icon), p, cx);
-        let glyph = self.selectable(ix, glyph, g.icon, p, cx);
+        let glyph = if gallery {
+            glyph
+        } else {
+            self.selectable(ix, glyph, g.icon, p, cx)
+        };
         let e = &self.listing.entries()[ix];
         let tile = div()
             .id(ElementId::Path(e.path.as_path().into()))
@@ -108,15 +165,27 @@ impl Shell {
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(4.))
+            .gap(px(if gallery { 2. } else { 4. }))
             .px(px(6.))
-            .py(px(10.))
-            .rounded(px(6.))
+            .py(px(if gallery {
+                super::gallery_view::TILE_PAD
+            } else {
+                10.
+            }))
+            .when(gallery, |d| {
+                d.relative().text_size(px(11.)).line_height(px(16.))
+            })
+            .rounded(p.corner(6.))
             .group(super::views::ITEM_GROUP)
             .when(single, |d| d.cursor_pointer())
             .when(!single, |d| d.cursor_default())
+            .text_color(if selected { p.text } else { p.name })
             .when(selected, |d| d.bg(p.muted).shadow(vec![ring]))
-            .when(!selected, |d| d.hover(|s| s.bg(p.muted.opacity(0.5))))
+            .when(!selected, |d| d.hover(|s| s.bg(p.row_hover)))
+            // UI-25: just appeared or changed; under the tile's contents.
+            .when_some(self.fresh_glow(&e.path, p.corner(6.), p, cx), |d, glow| {
+                d.relative().child(glow)
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseDownEvent, _, _| this.item_pressed = true),
@@ -162,28 +231,42 @@ impl Shell {
                         .max_w(px(g.tile_w))
                         .flex_none()
                         .px(px(6.))
-                        .rounded(px(4.))
+                        .rounded(p.corner(4.))
                         .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
                         .when(selected, |d| {
                             d.bg(p.text)
                                 .text_color(p.surface)
                                 .font_weight(FontWeight::MEDIUM)
                         })
-                        .child(super::shown_name(e, cx)),
+                        .child(super::centered_name_line(e, cx)),
                 )
             })
-            .child(
+            // The strip has no room for the size, which is under the preview.
+            .child(if gallery {
                 div()
+                    .absolute()
+                    .top(px(2.))
+                    .right(px(2.))
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .children(crate::tags::dots(&e.tags, 9., p.background))
+                    .children(super::cloud::badge(e, p, cx))
+            } else {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
                     .text_size(px(12.))
                     .line_height(px(16.))
                     .text_color(p.text_muted)
                     .whitespace_nowrap()
-                    .child(e.meta()),
-            );
+                    .children(super::cloud::badge(e, p, cx))
+                    .children(crate::tags::dots(&e.tags, 10., p.background))
+                    .child(e.meta())
+            });
         let tile = self.entry_drag(tile, &e.path, e.is_dir, cx);
-        if e.is_dir {
+        if super::browsable_folder(e) {
             Self::folder_drop(
                 Self::spring_target(tile, e.path.clone(), cx),
                 e.path.clone(),

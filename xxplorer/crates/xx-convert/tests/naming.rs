@@ -172,7 +172,9 @@ fn video_names_use_the_metadata_date_and_encoded_dimensions() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let source = dir.path().join("clip.mp4");
+    // Planned names have symlinks resolved, and macOS's temporary folder is behind one.
+    let root = dir.path().canonicalize().unwrap();
+    let source = root.join("clip.mp4");
     run(Command::new("ffmpeg")
         .args([
             "-v",
@@ -205,7 +207,7 @@ fn video_names_use_the_metadata_date_and_encoded_dimensions() {
     });
     let paths = [source];
     let control = JobControl::default();
-    let expected = dir.path().join("clip-2023-06-22-378x202.mp4");
+    let expected = root.join("clip-2023-06-22-378x202.mp4");
     let request = job.name_plan_request().unwrap();
     assert_eq!(
         preview_names(tools, &request, &paths, &control).unwrap(),

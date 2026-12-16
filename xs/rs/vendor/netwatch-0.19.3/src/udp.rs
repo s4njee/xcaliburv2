@@ -1,4 +1,5 @@
 use std::{
+    cell::RefCell,
     future::Future,
     io,
     net::SocketAddr,
@@ -19,16 +20,42 @@ use super::IpFamily;
 #[derive(Debug)]
 pub struct UdpSocket {
     socket: RwLock<SocketState>,
+    /// Keep an activation socket available when the reactor needs a fresh registration.
+    inherited: Option<std::net::UdpSocket>,
     recv_waker: AtomicWaker,
     send_waker: AtomicWaker,
     /// Set to true, when an error occurred, that means we need to rebind the socket.
     is_broken: AtomicBool,
 }
 
+tokio::task_local! {
+    static BOUND_SOCKET: RefCell<Option<(SocketAddr, std::net::UdpSocket)>>;
+}
+
 /// UDP socket read/write buffer size (7MB). The value of 7MB is chosen as it
 /// is the max supported by a default configuration of macOS. Some platforms will silently clamp the value.
 const SOCKET_BUFFER_SIZE: usize = 7 << 20;
 impl UdpSocket {
+    /// Provide an already-bound socket to a transport constructor that calls `bind_full`.
+    /// The address must match exactly. Only the supplied future may consume the socket, once.
+    pub async fn use_bound_socket<T, E: From<io::Error>>(
+        socket: std::net::UdpSocket,
+        bind: impl Future<Output = Result<T, E>>,
+    ) -> Result<T, E> {
+        let address = socket.local_addr()?;
+        BOUND_SOCKET
+            .scope(RefCell::new(Some((address, socket))), async move {
+                let result = bind.await?;
+                if BOUND_SOCKET.with(|slot| slot.borrow().is_some()) {
+                    return Err(
+                        io::Error::other("transport did not adopt the bound UDP socket").into(),
+                    );
+                }
+                Ok(result)
+            })
+            .await
+    }
+
     /// Bind only Ipv4 on any interface.
     pub fn bind_v4(port: u16) -> io::Result<Self> {
         Self::bind(IpFamily::V4, port)
@@ -63,6 +90,22 @@ impl UdpSocket {
 
     /// Bind to any provided [`SocketAddr`].
     pub fn bind_full(addr: impl Into<SocketAddr>) -> io::Result<Self> {
+        let addr = addr.into();
+        let inherited = BOUND_SOCKET
+            .try_with(|slot| {
+                let mut slot = slot.borrow_mut();
+                if slot.as_ref().is_some_and(|(address, _)| *address == addr) {
+                    slot.take().map(|(_, socket)| socket)
+                } else {
+                    None
+                }
+            })
+            .ok()
+            .flatten();
+        if let Some(socket) = inherited {
+            let state = SocketState::from_bound(socket.try_clone()?)?;
+            return Ok(Self::from_state(state, Some(socket)));
+        }
         Self::bind_raw(addr)
     }
 
@@ -81,7 +124,7 @@ impl UdpSocket {
     pub fn rebind(&self) -> io::Result<()> {
         {
             let mut guard = self.socket.write().unwrap();
-            guard.rebind()?;
+            self.rebind_socket(&mut guard)?;
 
             // Clear errors
             self.is_broken
@@ -97,14 +140,25 @@ impl UdpSocket {
     }
 
     fn bind_raw(addr: impl Into<SocketAddr>) -> io::Result<Self> {
-        let socket = SocketState::bind(addr.into())?;
+        Ok(Self::from_state(SocketState::bind(addr.into())?, None))
+    }
 
-        Ok(UdpSocket {
+    fn from_state(socket: SocketState, inherited: Option<std::net::UdpSocket>) -> Self {
+        Self {
             socket: RwLock::new(socket),
+            inherited,
             recv_waker: AtomicWaker::default(),
             send_waker: AtomicWaker::default(),
             is_broken: AtomicBool::new(false),
-        })
+        }
+    }
+
+    fn rebind_socket(&self, state: &mut SocketState) -> io::Result<()> {
+        if let Some(socket) = &self.inherited {
+            *state = SocketState::from_bound(socket.try_clone()?)?;
+            return Ok(());
+        }
+        state.rebind()
     }
 
     /// Receives a single datagram message on the socket from the remote address
@@ -294,7 +348,7 @@ impl UdpSocket {
             return Ok(());
         }
 
-        guard.rebind()?;
+        self.rebind_socket(&mut guard)?;
         self.is_broken
             .store(false, std::sync::atomic::Ordering::Release);
         drop(guard);
@@ -769,33 +823,39 @@ impl SocketState {
             Some(socket2::Protocol::UDP),
         )?;
 
-        if let Err(err) = socket.set_recv_buffer_size(SOCKET_BUFFER_SIZE) {
+        if network == IpFamily::V6 {
+            // Avoid dualstack.
+            socket.set_only_v6(true)?;
+        }
+        socket.bind(&addr.into())?;
+        let state = Self::from_bound(socket.into())?;
+        let local_addr = state.try_get_connected()?.0.local_addr()?;
+        if addr.port() != 0 && local_addr.port() != addr.port() {
+            return Err(io::Error::other(format!(
+                "wrong port bound: {:?}: wanted: {} got {}",
+                network,
+                addr.port(),
+                local_addr.port(),
+            )));
+        }
+        Ok(state)
+    }
+
+    fn from_bound(socket: std::net::UdpSocket) -> io::Result<Self> {
+        let socket_ref = socket2::SockRef::from(&socket);
+        if let Err(err) = socket_ref.set_recv_buffer_size(SOCKET_BUFFER_SIZE) {
             debug!(
                 "failed to set recv_buffer_size to {}: {:?}",
                 SOCKET_BUFFER_SIZE, err
             );
         }
-        if let Err(err) = socket.set_send_buffer_size(SOCKET_BUFFER_SIZE) {
+        if let Err(err) = socket_ref.set_send_buffer_size(SOCKET_BUFFER_SIZE) {
             debug!(
                 "failed to set send_buffer_size to {}: {:?}",
                 SOCKET_BUFFER_SIZE, err
             );
         }
-        if network == IpFamily::V6 {
-            // Avoid dualstack
-            socket.set_only_v6(true)?;
-        }
-
-        // Binding must happen before calling noq, otherwise `local_addr`
-        // is not yet available on all OSes.
-        socket.bind(&addr.into())?;
-
-        // Ensure nonblocking
         socket.set_nonblocking(true)?;
-
-        let socket: std::net::UdpSocket = socket.into();
-
-        // Convert into tokio UdpSocket
         let socket = tokio::net::UdpSocket::from_std(socket)?;
         let socket_ref = noq_udp::UdpSockRef::from(&socket);
         let socket_state = noq_udp::UdpSocketState::new(socket_ref)?;
@@ -809,15 +869,6 @@ impl SocketState {
         }
 
         let local_addr = socket.local_addr()?;
-        if addr.port() != 0 && local_addr.port() != addr.port() {
-            return Err(io::Error::other(format!(
-                "wrong port bound: {:?}: wanted: {} got {}",
-                network,
-                addr.port(),
-                local_addr.port(),
-            )));
-        }
-
         Ok(Self::Connected {
             socket,
             state: socket_state,

@@ -63,7 +63,8 @@ out=$(mkdir -p "$1" && cd "$1" && pwd)
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
 H="$W/home"
-mkdir -p "$H/Documents" "$H/Projects" "$W/config" "$W/runtime" "$W/xdg/"{cache,state,data,config}
+mkdir -p "$H/Documents" "$H/Projects" "$W/config" "$W/runtime" "$W/xdg/"{cache,state,data,config/xxplorer}
+printf '[appearance]\naccent = "theme"\n' > "$W/xdg/config/xxplorer/config.toml"
 chmod 700 "$W/runtime"
 echo notes > "$H/notes.txt"
 magick -size 640x480 gradient:steelblue-orange "$H/photo.png"

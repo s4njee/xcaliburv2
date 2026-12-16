@@ -23,7 +23,41 @@ pub(crate) fn read(path: &Path) -> Option<Media> {
     }) {
         apply_exif(&mut media, &exif, heif(path));
     }
+    #[cfg(target_os = "macos")]
+    if media.dimensions.is_none() || raw(path) {
+        ask_system(&mut media, path);
+    }
     Some(media)
+}
+
+/// Camera raw files start with a small preview, whose size isn't the picture's.
+#[cfg(target_os = "macos")]
+fn raw(path: &Path) -> bool {
+    path.extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .is_some_and(|e| {
+            [
+                "dng", "cr2", "cr3", "nef", "nrw", "arw", "orf", "rw2", "pef", "raf", "srw", "erf",
+            ]
+            .contains(&&*e)
+        })
+}
+
+#[cfg(target_os = "macos")]
+fn ask_system(media: &mut Media, path: &Path) {
+    let Some(photo) = xx_sys::media::photo(path) else {
+        return;
+    };
+    let turned = matches!(photo.orientation, Some(5..=8));
+    if let Some((w, h)) = photo.size {
+        media.dimensions = Some(if turned { (h, w) } else { (w, h) });
+        media.image_orientation = photo.orientation;
+    }
+    media.camera = media.camera.take().or(camera(photo.make, photo.model));
+    media.taken = media.taken.or_else(|| {
+        let taken = photo.taken?;
+        xx_gallery::parse_exif_time(&taken, None, local_zone())
+    });
 }
 
 /// HEIF and AVIF rotate with their own `irot` box; their EXIF orientation is informational.

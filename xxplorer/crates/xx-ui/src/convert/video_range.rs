@@ -401,7 +401,7 @@ impl Convert {
                                     .h(px(34.))
                                     .flex()
                                     .items_center()
-                                    .font_family(crate::assets::MONO)
+                                    .font_family(crate::theme::mono())
                                     .child(
                                         duration.map_or("Until end".into(), |us| {
                                             time(us.div_ceil(1000))

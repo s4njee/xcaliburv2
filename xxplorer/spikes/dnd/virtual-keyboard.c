@@ -131,6 +131,7 @@ int main(int argc, char **argv) {
         if (!strcmp(command, "equal")) code = KEY_EQUAL;
         if (!strcmp(command, "minus")) code = KEY_MINUS;
         if (!strcmp(command, "f3")) code = KEY_F3;
+        if (!strcmp(command, "f4")) code = KEY_F4;
         if (!strcmp(command, "f5")) code = KEY_F5;
         if (!strcmp(command, "semicolon")) code = KEY_SEMICOLON;
         if (!strcmp(command, "grave")) code = KEY_GRAVE;

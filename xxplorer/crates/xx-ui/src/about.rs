@@ -11,6 +11,7 @@ use mkit::key_hint::{KeyChord, KeyHint};
 
 use crate::scale::px;
 use crate::theme::palette;
+use crate::words::pick;
 
 /// The commit the app was built from (`build.rs`), or "unknown" outside a git checkout.
 pub const COMMIT: &str = env!("XXPLORER_COMMIT");
@@ -41,6 +42,20 @@ impl Section {
             Section::Other => "Other",
         }
     }
+
+    /// The icon its commands show in the command palette (UI-8).
+    pub(crate) fn icon(self) -> &'static str {
+        match self {
+            Section::Navigation => "icons/folder-tree.svg",
+            Section::Selection => "icons/check.svg",
+            Section::Files => "icons/file.svg",
+            Section::View => "icons/columns.svg",
+            Section::Tabs => "icons/maximize.svg",
+            Section::QuickLook => "icons/image.svg",
+            Section::DiskUsage => "icons/treemap.svg",
+            Section::Other => "icons/more.svg",
+        }
+    }
 }
 
 use Section::*;
@@ -52,6 +67,9 @@ const ACTIONS: &[(&str, Option<(Section, &str)>)] = &[
     ("GoForward", Some((Navigation, "Forward"))),
     ("GoUp", Some((Navigation, "Up to the parent folder"))),
     ("GoHome", Some((Navigation, "Home folder"))),
+    ("MakeAlias", Some((Files, crate::shell::alias::MAKE))),
+    ("ShowOriginal", Some((Files, crate::shell::alias::SHOW))),
+    ("GoCloudDrive", Some((Navigation, "iCloud Drive"))),
     ("OpenSelected", Some((Navigation, "Open"))),
     ("OpenInTab", Some((Navigation, "Open in a new tab"))),
     ("EditLocation", Some((Navigation, "Type a location"))),
@@ -121,20 +139,48 @@ const ACTIONS: &[(&str, Option<(Section, &str)>)] = &[
     ("CopyFiles", Some((Files, "Copy"))),
     ("CutFiles", Some((Files, "Cut"))),
     ("PasteFiles", Some((Files, "Paste"))),
+    (
+        "MoveClipboardFiles",
+        Some((Files, "Move copied files here")),
+    ),
     ("CopyPath", Some((Files, "Copy the path"))),
     (
         "UndoFileOperation",
         Some((Files, "Undo the last file operation")),
     ),
+    (
+        "RedoFileOperation",
+        Some((Files, "Redo the last undone file operation")),
+    ),
     ("NewFolder", Some((Files, "New folder"))),
     ("RenameFiles", Some((Files, "Rename"))),
     ("TrashFiles", Some((Files, "Move to Trash"))),
     ("DeleteFiles", Some((Files, "Delete permanently"))),
-    ("ShowProperties", Some((Files, "Properties"))),
+    ("DuplicateFiles", Some((Files, "Duplicate here"))),
+    (
+        "NewFolderWithSelection",
+        Some((Files, "New folder with the selection")),
+    ),
+    ("EmptyTrash", Some((Files, "Empty Trash"))),
+    ("GoComputer", Some((Navigation, "My Computer"))),
+    ("GoRecents", Some((Navigation, "Recent files"))),
+    ("GoDesktop", Some((Navigation, "Desktop"))),
+    ("GoDocuments", Some((Navigation, "Documents"))),
+    ("GoDownloads", Some((Navigation, "Downloads"))),
+    ("GoApplications", Some((Navigation, "Applications"))),
+    ("GoUtilities", Some((Navigation, "Utilities"))),
+    (
+        "OpenParentInWindow",
+        Some((Navigation, "Parent folder in a new window")),
+    ),
+    ("CloseWindow", Some((Tabs, "Close window"))),
+    ("CloseAllWindows", Some((Tabs, "Close all windows"))),
+    ("ShowProperties", Some((Files, crate::words::PROPERTIES))),
     ("ShowItemMenu", Some((Files, "Item menu"))),
     ("ShowList", Some((View, "List view"))),
     ("ShowIcons", Some((View, "Icon view"))),
     ("ShowColumns", Some((View, "Column view"))),
+    ("ShowGalleryView", Some((View, "Gallery view"))),
     ("ZoomIn", Some((View, "Zoom in"))),
     ("ZoomOut", Some((View, "Zoom out"))),
     ("ZoomReset", Some((View, "Reset zoom"))),
@@ -147,10 +193,12 @@ const ACTIONS: &[(&str, Option<(Section, &str)>)] = &[
         Some((View, "Switch the sidebar between Places and Folders")),
     ),
     ("ShowMoreOptions", Some((View, "More options"))),
+    ("ShowViewOptions", Some((View, "View options"))),
     ("OpenSettings", Some((View, "Settings"))),
     ("ShowShortcuts", Some((View, "Keyboard shortcuts"))),
     ("NewTab", Some((Tabs, "New tab"))),
     ("CloseTab", Some((Tabs, "Close tab"))),
+    ("ReopenClosedTab", Some((Tabs, "Reopen closed tab"))),
     ("NextTab", Some((Tabs, "Next tab"))),
     ("PreviousTab", Some((Tabs, "Previous tab"))),
     ("MoveTabLeft", Some((Tabs, "Move the tab left"))),
@@ -161,6 +209,7 @@ const ACTIONS: &[(&str, Option<(Section, &str)>)] = &[
     ("FocusOtherPane", Some((Tabs, "Switch to the other pane"))),
     ("CopyToOtherPane", Some((Tabs, "Copy to the other pane"))),
     ("MoveToOtherPane", Some((Tabs, "Move to the other pane"))),
+    ("SyncPanes", Some((Tabs, "Keep the panes in step"))),
     ("CloseQuickLook", Some((QuickLook, "Close"))),
     ("QuickLookZoomIn", Some((QuickLook, "Zoom in"))),
     ("QuickLookZoomOut", Some((QuickLook, "Zoom out"))),
@@ -188,16 +237,45 @@ const ACTIONS: &[(&str, Option<(Section, &str)>)] = &[
     ("OpenPalette", Some((Other, "Command palette"))),
 ];
 
+/// Commands of Finder's that the Linux app hasn't. The palette and the shortcut editor leave
+/// them out elsewhere (UI-1). Show Original isn't one: on Linux it follows symbolic links.
+const ONLY_ON_MAC: &[&str] = &[
+    "MakeAlias",
+    "GoCloudDrive",
+    "NewFolderWithSelection",
+    "EmptyTrash",
+    "GoComputer",
+    "GoRecents",
+    "GoDesktop",
+    "GoDocuments",
+    "GoDownloads",
+    "GoApplications",
+    "GoUtilities",
+    "ShowViewOptions",
+    "OpenParentInWindow",
+    "CloseWindow",
+    "CloseAllWindows",
+];
+
 /// Every labelled action, for the shortcut editor: name and label, in the sheet's order.
 pub(crate) fn labelled_actions() -> Vec<(&'static str, &'static str)> {
     ACTIONS
         .iter()
+        .filter(|(name, _)| crate::words::MAC || !ONLY_ON_MAC.contains(name))
         .filter_map(|(name, labelled)| labelled.as_ref().map(|(_, label)| (*name, *label)))
         .collect()
 }
 
+/// Every labelled action and its section.
+#[cfg(test)]
+pub(crate) fn sections() -> impl Iterator<Item = (&'static str, Section)> {
+    (ACTIONS.iter()).filter_map(|(name, labelled)| Some((*name, labelled.as_ref()?.0)))
+}
+
 /// Every labelled action with its first shortcut (keystroke text), for the command palette.
-pub(crate) fn palette_actions(cx: &App) -> Vec<(&'static str, &'static str, Option<String>)> {
+pub(crate) fn palette_actions(
+    cx: &App,
+) -> Vec<(&'static str, &'static str, Option<String>, Section)> {
     let keymap = cx.key_bindings();
     let keymap = keymap.borrow();
     let first_keys = |name: &str| {
@@ -216,9 +294,10 @@ pub(crate) fn palette_actions(cx: &App) -> Vec<(&'static str, &'static str, Opti
     ACTIONS
         .iter()
         .filter_map(|(name, labelled)| {
-            let (_, label) = labelled.as_ref()?;
+            let (section, label) = labelled.as_ref()?;
             // The palette opening itself is no use inside it.
-            (*name != "OpenPalette").then(|| (*name, *label, first_keys(name)))
+            (*name != "OpenPalette" && (crate::words::MAC || !ONLY_ON_MAC.contains(name)))
+                .then(|| (*name, *label, first_keys(name), *section))
         })
         .collect()
 }
@@ -319,7 +398,13 @@ pub(crate) fn about_content(cx: &App) -> AnyElement {
                 .child("xxplorer"),
         )
         .child(line(format!("Version {VERSION} · commit {COMMIT}")))
-        .child(line("A file manager for KDE Plasma".into()))
+        .child(line(
+            pick(
+                "A file manager for KDE Plasma",
+                "A file manager for the Mac",
+            )
+            .into(),
+        ))
         .child(line("Licensed under the Apache License 2.0".into()))
         .child(
             div()
@@ -417,6 +502,28 @@ pub(crate) fn shortcuts_content(cx: &App) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mac_only_commands_are_left_out_elsewhere() {
+        let names: Vec<_> = labelled_actions()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        for name in ["MakeAlias", "GoCloudDrive"] {
+            assert_eq!(names.contains(&name), crate::words::MAC, "{name}");
+        }
+        // Links have originals everywhere.
+        assert!(names.contains(&"ShowOriginal"));
+        // Every listed name is a labelled action, so a typo can't hide nothing.
+        for name in ONLY_ON_MAC {
+            assert!(
+                ACTIONS
+                    .iter()
+                    .any(|(n, labelled)| n == name && labelled.is_some()),
+                "{name}"
+            );
+        }
+    }
 
     #[test]
     fn groups_merges_and_hides() {

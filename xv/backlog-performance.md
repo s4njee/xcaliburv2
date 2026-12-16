@@ -55,6 +55,14 @@ decode, upload and present.
   show p50, p95 and p99 per stage over the last 10 s; the stages add up to capture-to-present within
   1 ms.
 
+- **Status (2026-12-11) · Viewer stages verified.** The stats shortcut and `--stats-json`
+  report ten-second percentiles for receive-to-decode, decode, the render queue, upload and
+  presentation submission. In a four-second KDE loopback window on freya, 239 frames
+  had a receive-to-submit p50 / p95 / p99 of 4.82 / 7.70 / 9.59 ms. The viewer tests verify
+  that local intervals sum to each frame's total and that old samples expire. Host capture,
+  encode and send timestamps still need a compatible Streetlight transport, and the renderer
+  measures submission to the surface. Compositor presentation and scanout remain open.
+
 ### PF-002 · Repeatable scenarios and a bench command
 As a developer, I can run the same workload twice and compare.
 - **Why:** a still desktop sends 6 fps and a moving one 50, so numbers mean nothing without a fixed
@@ -64,6 +72,16 @@ As a developer, I can run the same workload twice and compare.
   the PF-001 percentiles, fps, frame gaps, bitrate, CPU and GPU use for both ends; a small script
   compares two runs and flags any measure that got more than 10% worse.
 
+- **Status (2026-12-11) · Synthetic workloads verified.** `xv bench` now runs `still`,
+  `scroll`, `video`, `drag` and `typing` over loopback. On freya, the three-second runs
+  decoded 18 frames for still and 180 each for the four moving workloads with zero errors.
+  Moving workloads used 0.066–2.702 Mbit/s of H.264 payload and 10.83–33.00% of one CPU core
+  across the combined process. The comparison script flagged a controlled 20% regression,
+  rejected mismatched scenarios and detected timing variation in a repeated scroll run.
+  The fixture measures capture-to-encode and decode, and runs both peers in software in
+  one process. Separate host and viewer CPU/GPU figures and the remaining PF-001 stages
+  need a real desktop workload run.
+
 ### PF-003 · Clocks the two machines agree on
 As a developer, one-way latency figures are trustworthy.
 - **Why:** the Mac-to-KDE run reported 31.5 ms one-way against a 20 ms round trip, which cannot both
@@ -72,6 +90,14 @@ As a developer, one-way latency figures are trustworthy.
   loopback run where both clocks are the same; its error is reported with the stats; one-way figures
   are hidden when the error is larger than 2 ms.
 
+- **Status (2026-12-11) · Loopback verified with the local Streetlight checkout.** The
+  client now uses the host's monotonic clock source on Linux and keeps a recent low-uncertainty
+  ping estimate. `--stats-json` reports the offset, its age and the uncertainty bound. The
+  one-way field is omitted above 2 ms or without a recent sample. The software input bench
+  measured a 3 µs reference error with a 193 µs bound. In a separate-process KDE loopback,
+  the 183 µs offset was within the 227 µs bound. Streetlight's clock tests passed. The
+  checked-in Streetlight revision still needs the clock change.
+
 ### PF-004 · Explain every frame gap
 As a developer, every gap over 50 ms between shown frames has a named cause.
 - **Why:** the longest gap was 427 ms; on a still screen that is expected, during motion it is a stall.
@@ -79,12 +105,27 @@ As a developer, every gap over 50 ms between shown frames has a named cause.
   keyframes; the viewer logs gaps over 50 ms with the cause: no change on the server, server stall
   (capture, encode), network loss, waiting for a keyframe, decode or present stall.
 
+- **Status (2026-12-11) · Refresh tagging and viewer diagnostics verified.** The local
+  Streetlight checkout carries capture and refresh flags alongside the existing keyframe flag.
+  The viewer logs gaps over 50 ms and keeps the last ten seconds in `--stats-json`.
+  Loopback correctly identified all 18 still frames as refreshes and all 180 moving frames
+  as fresh captures. Viewer tests cover observed still-screen, loss, keyframe recovery,
+  decode and present causes. Gaps with insufficient evidence remain unattributed.
+  Separating capture and encode stalls still needs host timing, and the macOS tagging
+  path has yet to run on a Mac.
+
 ### PF-005 · Glass-to-glass latency
 As a developer, I can measure from a key press on the viewer to the change appearing in the window.
 - **Why:** this is the number a user feels, and it includes input, which PF-001 does not.
 - **Done when:** a test mode sends an input event, the server flips a small marker on screen on
   receipt, and the viewer detects it in the decoded frame; a camera-free figure in ms is printed;
   optionally checked once against a phone slow-motion recording.
+
+- **Status (2026-12-11) · Decoded-marker test verified.** `xv bench input --seconds 10`
+  sent 158 inputs that changed the server's test picture, and the viewer detected all 158
+  markers. On freya, the key probe measured 6.71 ms p50 and 14.30 ms p95 across 40 samples.
+  The viewer decoded 1,180 frames without errors in the measured interval. This is the
+  camera-free endpoint described above. Presentation and scanout are outside the result.
 
 ### PF-006 · Performance tracked in CI
 As a developer, a change that makes xv slower fails a check.

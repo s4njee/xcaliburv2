@@ -1,15 +1,16 @@
-//! Drawing decoded pictures with wgpu (XV-801): the planes are uploaded as textures and one shader
-//! converts BT.709 limited-range YUV to RGB, fitted to the window with black bars.
+//! Drawing decoded pictures with wgpu, fitted to the window with black bars.
 
+use std::str::FromStr;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use streetlight_proto::control::ColorSpace;
 use winit::window::Window;
 
-use crate::decode::{Layout, Picture};
+use crate::decode::{HdrLuminance, Layout, Picture};
 
 const SHADER: &str = r#"
-struct Params { planar: u32, linearize: u32, pad0: u32, pad1: u32 };
+struct Params { planar: u32, linearize: u32, p010: u32, dither: u32, crop: vec4<f32>, output: vec4<u32> };
 @group(0) @binding(0) var y_tex: texture_2d<f32>;
 @group(0) @binding(1) var u_tex: texture_2d<f32>;
 @group(0) @binding(2) var v_tex: texture_2d<f32>;
@@ -34,28 +35,136 @@ fn to_linear(c: vec3<f32>) -> vec3<f32> {
     return select(hi, lo, c <= vec3<f32>(0.04045));
 }
 
-@fragment
-fn fs(in: Out) -> @location(0) vec4<f32> {
-    let y = textureSample(y_tex, samp, in.uv).r;
-    var cb: f32;
-    var cr: f32;
-    if (params.planar == 0u) {
-        let uv = textureSample(u_tex, samp, in.uv).rg;
-        cb = uv.r;
-        cr = uv.g;
-    } else {
-        cb = textureSample(u_tex, samp, in.uv).r;
-        cr = textureSample(v_tex, samp, in.uv).r;
+// The bytes of each P010 word occupy two ordinary UNORM channels. Decode
+// their linear combination after sampling, so filtering preserves all 10 bits.
+fn p010_code(bytes: vec2<f32>) -> f32 {
+    return dot(bytes, vec2<f32>(255.0, 65280.0)) / 64.0;
+}
+
+fn bayer2(p: vec2<u32>) -> u32 {
+    return 2u * (p.x ^ p.y) + p.y;
+}
+
+// ST 2084 decoded to linear light with 1.0 at 10,000 cd/m².
+fn pq_to_linear(pq: vec3<f32>) -> vec3<f32> {
+    let m1 = 2610.0 / 16384.0;
+    let m2 = 2523.0 / 32.0;
+    let c1 = 3424.0 / 4096.0;
+    let p = pow(pq, vec3<f32>(1.0 / m2));
+    return pow(max(p - c1, vec3<f32>(0.0)) / (2413.0 / 128.0 - (2392.0 / 128.0) * p), vec3<f32>(1.0 / m1));
+}
+
+fn linear_to_pq(value: f32) -> f32 {
+    let p = pow(value, 2610.0 / 16384.0);
+    return pow((3424.0 / 4096.0 + (2413.0 / 128.0) * p) / (1.0 + (2392.0 / 128.0) * p), 2523.0 / 32.0);
+}
+
+fn rec2020_to_rec709(rgb: vec3<f32>) -> vec3<f32> {
+    return mat3x3<f32>(vec3<f32>(1.660491, -0.124550, -0.018151),
+                       vec3<f32>(-0.587641, 1.132900, -0.100579),
+                       vec3<f32>(-0.072850, -0.008349, 1.118730)) * rgb;
+}
+
+// BT.2390 display-to-display EETF on luminance, with a 100 cd/m² SDR
+// reference white. Preserve chromaticity through the highlight roll-off.
+fn tone_map(linear2020: vec3<f32>) -> vec3<f32> {
+    let source_black = bitcast<f32>(params.output.y);
+    let source_range = bitcast<f32>(params.output.z);
+    let max_lum = bitcast<f32>(params.output.w);
+    let y = dot(linear2020, vec3<f32>(0.2627, 0.6780, 0.0593));
+    let e1 = clamp((linear_to_pq(y) - source_black) / source_range, 0.0, 1.0);
+    let knee = 1.5 * max_lum - 0.5;
+    var e2 = e1;
+    if (e1 > knee && max_lum < 1.0) {
+        let t = (e1 - knee) / (1.0 - knee);
+        let t2 = t * t;
+        let t3 = t2 * t;
+        e2 = (2.0 * t3 - 3.0 * t2 + 1.0) * knee
+           + (t3 - 2.0 * t2 + t) * (1.0 - knee)
+           + (-2.0 * t3 + 3.0 * t2) * max_lum;
     }
-    // BT.709, limited range.
-    let yy = (y - 16.0 / 255.0) * (255.0 / 219.0);
-    let pb = (cb - 128.0 / 255.0) * (255.0 / 224.0);
-    let pr = (cr - 128.0 / 255.0) * (255.0 / 224.0);
-    var rgb = clamp(vec3<f32>(yy + 1.5748 * pr, yy - 0.1873 * pb - 0.4681 * pr, yy + 1.8556 * pb), vec3<f32>(0.0), vec3<f32>(1.0));
+    let inv = 1.0 - e2;
+    let target_black = -source_black / source_range;
+    let e3 = e2 + target_black * inv * inv * inv * inv;
+    let mapped = clamp(pq_to_linear(vec3<f32>(max(e3 * source_range + source_black, 0.0))).r * 100.0, 0.0, 1.0);
+    let rgb = rec2020_to_rec709(linear2020) * (mapped / max(y, 1e-8));
+    // Compress out-of-gamut Rec.709 colors toward their mapped luminance.
+    let rgb_min = min(min(rgb.r, rgb.g), rgb.b);
+    let rgb_max = max(max(rgb.r, rgb.g), rgb.b);
+    let saturation = min(1.0, min(mapped / max(mapped - rgb_min, 1e-6),
+                                  (1.0 - mapped) / max(rgb_max - mapped, 1e-6)));
+    return clamp(mix(vec3<f32>(mapped), rgb, saturation), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn to_srgb(rgb: vec3<f32>) -> vec3<f32> {
+    return select(1.055 * pow(rgb, vec3<f32>(1.0 / 2.4)) - 0.055, 12.92 * rgb, rgb <= vec3<f32>(0.0031308));
+}
+
+fn sdr_output(encoded: vec3<f32>, position: vec2<f32>) -> vec4<f32> {
+    var rgb = encoded;
+    if (params.dither == 1u) {
+        let pixel = vec2<u32>(position);
+        let low = pixel & vec2<u32>(1u);
+        let high = (pixel >> vec2<u32>(1u)) & vec2<u32>(1u);
+        let threshold = f32(4u * bayer2(low) + bayer2(high));
+        rgb += vec3<f32>((threshold - 7.5) / (16.0 * 255.0));
+    }
+    rgb = clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0));
     if (params.linearize == 1u) {
         rgb = to_linear(rgb);
     }
     return vec4<f32>(rgb, 1.0);
+}
+
+@fragment
+fn fs(in: Out) -> @location(0) vec4<f32> {
+    let sample_at = params.crop.xy + in.uv * params.crop.zw;
+    let y = textureSample(y_tex, samp, sample_at).rg;
+    if (params.planar == 2u) {
+        let rgb = vec3<f32>(y.r);
+        if (params.output.x == 1u) {
+            return vec4<f32>(vec3<f32>(linear_to_pq(to_linear(rgb).r / 100.0)), 1.0);
+        }
+        if (params.output.x == 2u) {
+            return vec4<f32>(to_linear(rgb) * 1.25, 1.0);
+        }
+        return sdr_output(rgb, in.pos.xy);
+    }
+    let uv = textureSample(u_tex, samp, sample_at);
+    var yy: f32;
+    var pb: f32;
+    var pr: f32;
+    // Limited-range video code values, shared by BT.709 SDR and BT.2020 HDR.
+    if (params.p010 == 1u) {
+        yy = (p010_code(y) - 64.0) / 876.0;
+        pb = (p010_code(uv.rg) - 512.0) / 896.0;
+        pr = (p010_code(uv.ba) - 512.0) / 896.0;
+    } else {
+        var cr = uv.g;
+        if (params.planar == 1u) {
+            cr = textureSample(v_tex, samp, sample_at).r;
+        }
+        yy = (y.r * 255.0 - 16.0) / 219.0;
+        pb = (uv.r * 255.0 - 128.0) / 224.0;
+        pr = (cr * 255.0 - 128.0) / 224.0;
+    }
+    if (params.output.x != 0u) {
+        let pq = clamp(vec3<f32>(yy + 1.4746 * pr, yy - 0.164553 * pb - 0.571353 * pr,
+                                 yy + 1.8814 * pb), vec3<f32>(0.0), vec3<f32>(1.0));
+        if (params.output.x == 1u) {
+            return vec4<f32>(pq, 1.0);
+        }
+        let linear2020 = pq_to_linear(pq);
+        if (params.output.x == 3u) {
+            return sdr_output(to_srgb(tone_map(linear2020)), in.pos.xy);
+        }
+        // scRGB is linear Rec.709 with a value of 1.0 at 80 cd/m². Signed
+        // components outside the Rec.709 gamut must survive the conversion.
+        let scrgb = rec2020_to_rec709(linear2020) * (10000.0 / 80.0);
+        return vec4<f32>(scrgb, 1.0);
+    }
+    let rgb = vec3<f32>(yy + 1.5748 * pr, yy - 0.1873 * pb - 0.4681 * pr, yy + 1.8556 * pb);
+    return sdr_output(rgb, in.pos.xy);
 }
 "#;
 
@@ -75,26 +184,465 @@ pub struct Renderer {
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     params: wgpu::Buffer,
-    linearize: bool,
+    crop: Option<[f32; 4]>,
     planes: Option<Planes>,
+    menu: Option<Planes>,
+    menu_visible: bool,
+    present_modes: Vec<wgpu::PresentMode>,
+    vsync: Option<Vsync>,
+    output: OutputEncoding,
     pub description: String,
 }
 
-impl Renderer {
-    pub fn new(window: Arc<Window>) -> Result<Self> {
-        let instance = wgpu::Instance::new(
-            wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(window.clone())),
+const PARAMS_SIZE: u64 = 48;
+
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OutputEncoding {
+    Sdr,
+    Pq,
+    ScRgb,
+    ToneMapped,
+}
+
+fn hdr_target(
+    caps: &wgpu::SurfaceCapabilities,
+    display: &wgpu::DisplayHdrInfo,
+) -> Result<(wgpu::TextureFormat, wgpu::SurfaceColorSpace, OutputEncoding)> {
+    use wgpu::{SurfaceColorSpace as Color, SurfaceColorSpaces as Colors, TextureFormat as Format};
+    // Metal reports both live and potential headroom. The live value can stay
+    // at 1 until an EDR layer is active on the screen.
+    let supports_hdr = if cfg!(target_os = "macos") {
+        display
+            .headroom
+            .and_then(|headroom| headroom.potential)
+            .map(|value| value > 1.0)
+    } else {
+        display.coarse.and_then(|coarse| coarse.high_dynamic_range)
+    };
+    anyhow::ensure!(
+        supports_hdr != Some(false),
+        "the viewer's display has no active HDR output"
+    );
+    let pq_formats = if cfg!(target_os = "macos") {
+        [Format::Rgba16Float, Format::Rgb10a2Unorm]
+    } else {
+        [Format::Rgb10a2Unorm, Format::Rgba16Float]
+    };
+    for format in pq_formats {
+        if caps.color_spaces(format).contains(Colors::BT2100_PQ) {
+            return Ok((format, Color::Bt2100Pq, OutputEncoding::Pq));
+        }
+    }
+    if !cfg!(target_os = "macos")
+        && caps
+            .color_spaces(Format::Rgba16Float)
+            .contains(Colors::EXTENDED_SRGB_LINEAR)
+    {
+        return Ok((
+            Format::Rgba16Float,
+            Color::ExtendedSrgbLinear,
+            OutputEncoding::ScRgb,
+        ));
+    }
+    anyhow::bail!("the window system offers no compatible HDR surface")
+}
+
+fn open_gpu(window: Arc<Window>, hdr: bool) -> Result<(wgpu::Surface<'static>, wgpu::Adapter)> {
+    let mut desc =
+        wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(window.clone()));
+    if hdr {
+        #[cfg(target_os = "linux")]
+        {
+            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            anyhow::ensure!(
+                matches!(
+                    window.window_handle()?.as_raw(),
+                    RawWindowHandle::Wayland(_)
+                ),
+                "HDR playback on Linux requires a Wayland session"
+            );
+            desc.backends &= wgpu::Backends::VULKAN;
+        }
+        #[cfg(windows)]
+        {
+            desc.backends &= wgpu::Backends::DX12;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            desc.backends &= wgpu::Backends::METAL;
+        }
+    }
+    anyhow::ensure!(
+        !desc.backends.is_empty(),
+        "no requested graphics backend can draw this window"
+    );
+    let instance = wgpu::Instance::new(desc);
+    let surface = instance
+        .create_surface(window)
+        .context("cannot draw into the window")?;
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        compatible_surface: Some(&surface),
+        force_fallback_adapter: false,
+        apply_limit_buckets: false,
+    }))
+    .context("no GPU adapter can draw this window")?;
+    Ok((surface, adapter))
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Vsync {
+    On,
+    Off,
+    Vrr,
+}
+
+impl FromStr for Vsync {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "on" => Ok(Self::On),
+            "off" => Ok(Self::Off),
+            "vrr" => Ok(Self::Vrr),
+            _ => Err("expected on, off or vrr"),
+        }
+    }
+}
+
+fn select_present_mode(
+    supported: &[wgpu::PresentMode],
+    immediate: bool,
+    vsync: Option<Vsync>,
+) -> wgpu::PresentMode {
+    use wgpu::PresentMode::{Fifo, Immediate, Mailbox};
+    let preferences: &[_] = match vsync {
+        Some(Vsync::On | Vsync::Vrr) => &[Fifo],
+        Some(Vsync::Off) => &[Immediate, Mailbox, Fifo],
+        None if immediate => &[Immediate, Mailbox, Fifo],
+        None => &[Mailbox, Fifo],
+    };
+    preferences
+        .iter()
+        .copied()
+        .find(|mode| supported.contains(mode))
+        .unwrap_or(supported[0])
+}
+
+fn choose_format(formats: &[wgpu::TextureFormat], ten_bit: bool) -> wgpu::TextureFormat {
+    if ten_bit && formats.contains(&wgpu::TextureFormat::Rgb10a2Unorm) {
+        return wgpu::TextureFormat::Rgb10a2Unorm;
+    }
+    formats
+        .iter()
+        .copied()
+        .find(|f| !f.has_srgb_suffix())
+        .unwrap_or(formats[0])
+}
+
+fn plane_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    let texture_entry = |binding| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    };
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("planes"),
+        entries: &[
+            texture_entry(0),
+            texture_entry(1),
+            texture_entry(2),
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 4,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+        ],
+    })
+}
+fn yuv_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("yuv"),
+        source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("yuv"),
+        bind_group_layouts: &[Some(layout)],
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("yuv"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs"),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs"),
+            targets: &[Some(format.into())],
+            compilation_options: Default::default(),
+        }),
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+fn make_planes(
+    device: &wgpu::Device,
+    plane_layout: &wgpu::BindGroupLayout,
+    sampler: &wgpu::Sampler,
+    params: &wgpu::Buffer,
+    size: (u32, u32),
+    layout: Layout,
+) -> Planes {
+    let (cw, ch) = layout.chroma_size(size);
+    let texture = |label, w, h, format| {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        })
+    };
+    let textures = match layout {
+        Layout::Nv12 => vec![
+            texture("y", size.0, size.1, wgpu::TextureFormat::R8Unorm),
+            texture("uv", cw, ch, wgpu::TextureFormat::Rg8Unorm),
+            texture("unused", 1, 1, wgpu::TextureFormat::R8Unorm),
+        ],
+        Layout::P010 => vec![
+            texture("y words", size.0, size.1, wgpu::TextureFormat::Rg8Unorm),
+            texture("uv words", cw, ch, wgpu::TextureFormat::Rgba8Unorm),
+            texture("unused", 1, 1, wgpu::TextureFormat::R8Unorm),
+        ],
+        Layout::I420 | Layout::I444 => vec![
+            texture("y", size.0, size.1, wgpu::TextureFormat::R8Unorm),
+            texture("u", cw, ch, wgpu::TextureFormat::R8Unorm),
+            texture("v", cw, ch, wgpu::TextureFormat::R8Unorm),
+        ],
+    };
+    let views: Vec<_> = textures
+        .iter()
+        .map(|t| t.create_view(&Default::default()))
+        .collect();
+    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("planes"),
+        layout: plane_layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&views[0]),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&views[1]),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(&views[2]),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: params.as_entire_binding(),
+            },
+        ],
+    });
+    // Interleaved layouts use the third texture only to complete the bind group.
+    Planes {
+        size,
+        layout,
+        textures: textures
+            .into_iter()
+            .take(if layout.interleaved() { 2 } else { 3 })
+            .collect(),
+        bind,
+    }
+}
+
+fn upload_planes(queue: &wgpu::Queue, planes: &Planes, picture: &Picture) {
+    for (texture, data) in planes.textures.iter().zip(&picture.planes) {
+        let bpp = texture.format().block_copy_size(None).unwrap();
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            data,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(texture.width() * bpp),
+                rows_per_image: Some(texture.height()),
+            },
+            texture.size(),
         );
-        let surface = instance
-            .create_surface(window.clone())
-            .context("cannot draw into the window")?;
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: Some(&surface),
-            force_fallback_adapter: false,
-            apply_limit_buckets: false,
-        }))
-        .context("no GPU adapter can draw this window")?;
+    }
+}
+
+fn set_params(
+    queue: &wgpu::Queue,
+    buffer: &wgpu::Buffer,
+    layout: Layout,
+    format: wgpu::TextureFormat,
+    crop: [f32; 4],
+    output: OutputEncoding,
+    luminance: HdrLuminance,
+) {
+    use wgpu::TextureFormat::*;
+    let eight_bit_output = matches!(
+        format,
+        Rgba8Unorm | Rgba8UnormSrgb | Bgra8Unorm | Bgra8UnormSrgb
+    );
+    let p010 = layout == Layout::P010;
+    let [x, y, w, h] = crop;
+    let [hdr_min, hdr_range, sdr_peak] = if output == OutputEncoding::ToneMapped {
+        tone_map_params(luminance)
+    } else {
+        [0.0; 3]
+    };
+    let params = [
+        (!layout.interleaved()) as u32,
+        format.has_srgb_suffix() as u32,
+        p010 as u32,
+        (p010 && eight_bit_output) as u32,
+        x.to_bits(),
+        y.to_bits(),
+        w.to_bits(),
+        h.to_bits(),
+        output as u32,
+        hdr_min.to_bits(),
+        hdr_range.to_bits(),
+        sdr_peak.to_bits(),
+    ];
+    queue.write_buffer(buffer, 0, bytemuck::cast_slice(&params));
+}
+
+fn tone_map_params(luminance: HdrLuminance) -> [f32; 3] {
+    let encode = |nits: f32| {
+        let p = (nits / 10_000.0).powf(2610.0 / 16384.0);
+        ((3424.0 / 4096.0 + (2413.0 / 128.0) * p) / (1.0 + (2392.0 / 128.0) * p))
+            .powf(2523.0 / 32.0)
+    };
+    let peak = luminance
+        .content_peak
+        .or(luminance.mastering_peak)
+        .unwrap_or(1000.0)
+        .max(100.0);
+    let black = luminance
+        .mastering_black
+        .filter(|&nits| nits < 100.0)
+        .unwrap_or(0.0);
+    let minimum = encode(black);
+    let range = (encode(peak) - minimum).max(f32::EPSILON);
+    [minimum, range, (encode(100.0) - minimum) / range]
+}
+
+impl Renderer {
+    pub fn new(
+        window: Arc<Window>,
+        immediate: bool,
+        vsync: Option<Vsync>,
+        color: ColorSpace,
+        tone_map: bool,
+    ) -> Result<Self> {
+        let hdr = color == ColorSpace::Hdr10;
+        let prefer_native = hdr && !tone_map;
+        #[cfg(target_os = "linux")]
+        let prefer_native = prefer_native
+            && crate::wayland_color::prefers_hdr(&window)
+                .inspect_err(|error| tracing::debug!(%error, "Wayland display range unavailable"))
+                .ok()
+                .flatten()
+                != Some(false);
+        let native = prefer_native
+            .then(|| open_gpu(window.clone(), true))
+            .transpose();
+        let (surface, adapter, try_native_hdr) = match native {
+            Ok(Some((surface, adapter))) => (surface, adapter, true),
+            _ => {
+                if let Err(error) = native {
+                    tracing::debug!(%error, "native HDR graphics backend unavailable");
+                }
+                let (surface, adapter) = open_gpu(window.clone(), false)?;
+                (surface, adapter, false)
+            }
+        };
+        let caps = surface.get_capabilities(&adapter);
+        let native_target = try_native_hdr
+            .then(|| {
+                hdr_target(&caps, &surface.display_hdr_info(&adapter))
+                    .inspect_err(|error| {
+                        tracing::debug!(%error, "HDR display unavailable");
+                    })
+                    .ok()
+            })
+            .flatten();
+        let (format, color_space, output) = if let Some(target) = native_target {
+            target
+        } else if hdr {
+            let srgb = wgpu::SurfaceColorSpaces::SRGB;
+            let formats = caps
+                .format_capabilities
+                .iter()
+                .filter(|cap| cap.color_spaces.contains(srgb))
+                .map(|cap| cap.format)
+                .collect::<Vec<_>>();
+            anyhow::ensure!(
+                !formats.is_empty(),
+                "the window system offers no SDR surface for tone mapping"
+            );
+            (
+                choose_format(&formats, true),
+                wgpu::SurfaceColorSpace::Srgb,
+                OutputEncoding::ToneMapped,
+            )
+        } else {
+            (
+                choose_format(&caps.formats, color.bit_depth() == 10),
+                wgpu::SurfaceColorSpace::Auto,
+                OutputEncoding::Sdr,
+            )
+        };
         let info = adapter.get_info();
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("xv"),
@@ -103,22 +651,17 @@ impl Renderer {
             ..Default::default()
         }))
         .context("cannot open the GPU")?;
-        let caps = surface.get_capabilities(&adapter);
-        let format = caps
-            .formats
-            .iter()
-            .copied()
-            .find(|f| !f.has_srgb_suffix())
-            .unwrap_or(caps.formats[0]);
-        let present_mode = [wgpu::PresentMode::Mailbox, wgpu::PresentMode::Fifo]
-            .into_iter()
-            .find(|m| caps.present_modes.contains(m))
-            .unwrap_or(caps.present_modes[0]);
+        let present_mode = select_present_mode(&caps.present_modes, immediate, vsync);
+        if matches!(vsync, Some(Vsync::Vrr)) {
+            tracing::info!(
+                "VRR presentation uses the display and compositor adaptive sync settings"
+            );
+        }
         let size = window.inner_size();
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
-            color_space: wgpu::SurfaceColorSpace::Auto,
+            color_space,
             width: size.width.max(1),
             height: size.height.max(1),
             present_mode,
@@ -128,70 +671,8 @@ impl Renderer {
         };
         surface.configure(&device, &config);
 
-        let texture_entry = |binding| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled: false,
-            },
-            count: None,
-        };
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("planes"),
-            entries: &[
-                texture_entry(0),
-                texture_entry(1),
-                texture_entry(2),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 4,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-            ],
-        });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("yuv"),
-            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("yuv"),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
-        });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("yuv"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs"),
-                targets: &[Some(format.into())],
-                compilation_options: Default::default(),
-            }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let layout = plane_layout(&device);
+        let pipeline = yuv_pipeline(&device, &layout, format);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
@@ -199,14 +680,19 @@ impl Renderer {
         });
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("params"),
-            size: 16,
+            size: PARAMS_SIZE,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let description = format!(
+        let mut description = format!(
             "{} ({:?}), {:?}, {format:?}",
             info.name, info.backend, present_mode
         );
+        if output == OutputEncoding::ToneMapped {
+            description.push_str(", HDR10 to SDR (BT.2390)");
+        } else if hdr {
+            description.push_str(&format!(", {color_space:?} HDR"));
+        }
         Ok(Self {
             surface,
             device,
@@ -216,10 +702,24 @@ impl Renderer {
             layout,
             sampler,
             params,
-            linearize: format.has_srgb_suffix(),
+            crop: None,
             planes: None,
+            menu: None,
+            menu_visible: false,
+            present_modes: caps.present_modes,
+            vsync,
+            output,
             description,
         })
+    }
+
+    pub(crate) fn set_immediate(&mut self, immediate: bool) {
+        let present_mode = select_present_mode(&self.present_modes, immediate, self.vsync);
+        if present_mode != self.config.present_mode {
+            self.config.present_mode = present_mode;
+            self.surface.configure(&self.device, &self.config);
+            tracing::debug!(?present_mode, "presentation mode changed");
+        }
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -234,7 +734,68 @@ impl Renderer {
     /// The rectangle the picture fills, in window pixels: `(x, y, w, h)`.
     pub fn video_rect(&self) -> Option<(f32, f32, f32, f32)> {
         let planes = self.planes.as_ref()?;
-        Some(fit(planes.size, (self.config.width, self.config.height)))
+        if self.crop.is_some() {
+            Some((
+                0.0,
+                0.0,
+                self.config.width as f32,
+                self.config.height as f32,
+            ))
+        } else {
+            Some(fit(planes.size, (self.config.width, self.config.height)))
+        }
+    }
+
+    pub(crate) fn set_crop(&mut self, crop: [f32; 4]) {
+        self.crop = Some(crop);
+    }
+
+    pub(crate) fn set_menu(&mut self, image: Option<&[u8]>) {
+        self.menu_visible = image.is_some();
+        let Some(image) = image else { return };
+        let planes = self.menu.get_or_insert_with(|| {
+            let params = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("menu params"),
+                size: PARAMS_SIZE,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let values = [
+                2,
+                self.config.format.has_srgb_suffix() as u32,
+                0,
+                0,
+                0,
+                0,
+                1.0f32.to_bits(),
+                1.0f32.to_bits(),
+                self.output as u32,
+                0,
+                0,
+                0,
+            ];
+            self.queue
+                .write_buffer(&params, 0, bytemuck::cast_slice(&values));
+            make_planes(
+                &self.device,
+                &self.layout,
+                &self.sampler,
+                &params,
+                crate::menu::SIZE,
+                Layout::Nv12,
+            )
+        });
+        let texture = &planes.textures[0];
+        self.queue.write_texture(
+            texture.as_image_copy(),
+            image,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(texture.width()),
+                rows_per_image: Some(texture.height()),
+            },
+            texture.size(),
+        );
     }
 
     /// Uploads `picture` as the one to draw.
@@ -245,117 +806,26 @@ impl Renderer {
             .as_ref()
             .is_none_or(|p| p.size != size || p.layout != picture.layout)
         {
-            self.planes = Some(self.make_planes(size, picture.layout));
+            self.planes = Some(make_planes(
+                &self.device,
+                &self.layout,
+                &self.sampler,
+                &self.params,
+                size,
+                picture.layout,
+            ));
         }
         let planes = self.planes.as_ref().unwrap();
-        let (cw, ch) = (size.0.div_ceil(2), size.1.div_ceil(2));
-        for (i, (texture, data)) in planes.textures.iter().zip(&picture.planes).enumerate() {
-            let (w, h, bpp) = match (i, picture.layout) {
-                (0, _) => (size.0, size.1, 1),
-                (_, Layout::Nv12) => (cw, ch, 2),
-                (_, Layout::I420) => (cw, ch, 1),
-            };
-            self.queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                data,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(w * bpp),
-                    rows_per_image: Some(h),
-                },
-                wgpu::Extent3d {
-                    width: w,
-                    height: h,
-                    depth_or_array_layers: 1,
-                },
-            );
-        }
-        let params: [u32; 4] = [
-            if picture.layout == Layout::Nv12 { 0 } else { 1 },
-            self.linearize as u32,
-            0,
-            0,
-        ];
-        self.queue
-            .write_buffer(&self.params, 0, bytemuck::cast_slice(&params));
-    }
-
-    fn make_planes(&self, size: (u32, u32), layout: Layout) -> Planes {
-        let (cw, ch) = (size.0.div_ceil(2), size.1.div_ceil(2));
-        let texture = |label, w, h, format| {
-            self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size: wgpu::Extent3d {
-                    width: w,
-                    height: h,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            })
-        };
-        let textures = match layout {
-            Layout::Nv12 => vec![
-                texture("y", size.0, size.1, wgpu::TextureFormat::R8Unorm),
-                texture("uv", cw, ch, wgpu::TextureFormat::Rg8Unorm),
-                texture("unused", 1, 1, wgpu::TextureFormat::R8Unorm),
-            ],
-            Layout::I420 => vec![
-                texture("y", size.0, size.1, wgpu::TextureFormat::R8Unorm),
-                texture("u", cw, ch, wgpu::TextureFormat::R8Unorm),
-                texture("v", cw, ch, wgpu::TextureFormat::R8Unorm),
-            ],
-        };
-        let views: Vec<_> = textures
-            .iter()
-            .map(|t| t.create_view(&Default::default()))
-            .collect();
-        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("planes"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&views[0]),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&views[1]),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&views[2]),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: self.params.as_entire_binding(),
-                },
-            ],
-        });
-        // Only the planes in use are written; layout Nv12 never reads the third.
-        Planes {
-            size,
-            layout,
-            textures: textures
-                .into_iter()
-                .take(if layout == Layout::Nv12 { 2 } else { 3 })
-                .collect(),
-            bind,
-        }
+        upload_planes(&self.queue, planes, picture);
+        set_params(
+            &self.queue,
+            &self.params,
+            picture.layout,
+            self.config.format,
+            self.crop.unwrap_or([0.0, 0.0, 1.0, 1.0]),
+            self.output,
+            picture.hdr_luminance,
+        );
     }
 
     /// Draws the current picture (or black). False when the surface needs another try.
@@ -388,7 +858,17 @@ impl Renderer {
                 })],
                 ..Default::default()
             });
-            if let (Some(planes), Some((x, y, w, h))) = (&self.planes, self.video_rect()) {
+            let picture = if self.menu_visible {
+                self.menu.as_ref().map(|menu| {
+                    (
+                        menu,
+                        fit(menu.size, (self.config.width, self.config.height)),
+                    )
+                })
+            } else {
+                self.planes.as_ref().zip(self.video_rect())
+            };
+            if let Some((planes, (x, y, w, h))) = picture {
                 pass.set_pipeline(&self.pipeline);
                 pass.set_bind_group(0, &planes.bind, &[]);
                 pass.set_viewport(x, y, w, h, 0.0, 1.0);
@@ -412,7 +892,26 @@ pub fn fit(video: (u32, u32), window: (u32, u32)) -> (f32, f32, f32, f32) {
 
 #[cfg(test)]
 mod tests {
-    use super::fit;
+    use super::{Vsync, fit, select_present_mode};
+
+    #[test]
+    fn explicit_sync_overrides_the_profile_and_respects_surface_support() {
+        use wgpu::PresentMode::{Fifo, Immediate, Mailbox};
+        let available = [Fifo, Immediate, Mailbox];
+        assert_eq!(select_present_mode(&available, true, Some(Vsync::On)), Fifo);
+        assert_eq!(
+            select_present_mode(&available, true, Some(Vsync::Vrr)),
+            Fifo
+        );
+        assert_eq!(
+            select_present_mode(&available, false, Some(Vsync::Off)),
+            Immediate
+        );
+        assert_eq!(
+            select_present_mode(&[Fifo, Mailbox], true, Some(Vsync::Off)),
+            Mailbox
+        );
+    }
 
     #[test]
     fn shader_parses_and_validates() {
@@ -431,5 +930,241 @@ mod tests {
         assert_eq!(fit((1920, 1080), (1920, 1200)), (0.0, 60.0, 1920.0, 1080.0));
         assert_eq!(fit((1920, 1080), (1000, 1080)), (0.0, 258.0, 1000.0, 563.0));
         assert_eq!(fit((1280, 720), (2560, 1440)), (0.0, 0.0, 2560.0, 1440.0));
+    }
+
+    #[test]
+    fn hdr_requires_a_matching_surface_format_and_color_space() {
+        use super::*;
+        use wgpu::{SurfaceColorSpaces as Colors, TextureFormat as Format};
+
+        let mut caps = wgpu::SurfaceCapabilities {
+            formats: vec![Format::Bgra8UnormSrgb],
+            format_capabilities: vec![wgpu::SurfaceFormatCapabilities {
+                format: Format::Bgra8UnormSrgb,
+                color_spaces: Colors::SRGB,
+            }],
+            ..Default::default()
+        };
+        assert!(hdr_target(&caps, &Default::default()).is_err());
+        // Explicit HDR pairs are reported separately from the `Auto` formats.
+        caps.format_capabilities
+            .push(wgpu::SurfaceFormatCapabilities {
+                format: Format::Rgb10a2Unorm,
+                color_spaces: Colors::BT2100_PQ,
+            });
+        let target = hdr_target(&caps, &Default::default()).unwrap();
+        assert_eq!(
+            target,
+            (
+                Format::Rgb10a2Unorm,
+                wgpu::SurfaceColorSpace::Bt2100Pq,
+                OutputEncoding::Pq
+            )
+        );
+    }
+
+    #[test]
+    #[ignore = "requires a native wgpu adapter"]
+    fn p010_gradient_preserves_each_luma_step_and_dithers_eight_bit_output() -> anyhow::Result<()> {
+        use super::*;
+        use wgpu::TextureFormat;
+
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+        let mut decoder = crate::decode::Decoder::new(streetlight_client_core::Codec::Hevc, false)?;
+        let picture = decoder
+            .decode(include_bytes!("../tests/fixtures/gradient-10bit.hevc"))?
+            .context("the Main10 fixture did not decode")?;
+        assert_eq!(picture.layout, Layout::P010);
+        let (width, height) = (picture.width, picture.height);
+        let pitch = ((width * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT))
+            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let layout = plane_layout(&device);
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let params = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: PARAMS_SIZE,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let render =
+            |picture: &Picture, format: TextureFormat, output| -> anyhow::Result<Vec<u8>> {
+                let (width, height) = (picture.width, picture.height);
+                let size = wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                };
+                let planes = make_planes(
+                    &device,
+                    &layout,
+                    &sampler,
+                    &params,
+                    (width, height),
+                    picture.layout,
+                );
+                upload_planes(&queue, &planes, picture);
+                set_params(
+                    &queue,
+                    &params,
+                    picture.layout,
+                    format,
+                    [0.0, 0.0, 1.0, 1.0],
+                    output,
+                    picture.hdr_luminance,
+                );
+                let row_bytes = width * format.block_copy_size(None).unwrap();
+                let pitch = row_bytes.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+                    * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+                let target = device.create_texture(&wgpu::TextureDescriptor {
+                    label: None,
+                    size,
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[],
+                    texture_binding_view_dimension: None,
+                });
+                let view = target.create_view(&Default::default());
+                let readback = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: None,
+                    size: u64::from(pitch * height),
+                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let pipeline = yuv_pipeline(&device, &layout, format);
+                let mut commands = device.create_command_encoder(&Default::default());
+                {
+                    let mut pass = commands.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        ..Default::default()
+                    });
+                    pass.set_pipeline(&pipeline);
+                    pass.set_bind_group(0, &planes.bind, &[]);
+                    pass.draw(0..3, 0..1);
+                }
+                commands.copy_texture_to_buffer(
+                    target.as_image_copy(),
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: &readback,
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(pitch),
+                            rows_per_image: Some(height),
+                        },
+                    },
+                    size,
+                );
+                queue.submit([commands.finish()]);
+                let (send, recv) = std::sync::mpsc::channel();
+                let slice = readback.slice(..);
+                slice.map_async(wgpu::MapMode::Read, move |result| {
+                    let _ = send.send(result);
+                });
+                device.poll(wgpu::PollType::wait_indefinitely())?;
+                recv.recv()??;
+                Ok(slice.get_mapped_range()?.to_vec())
+            };
+        let rgb10 = render(&picture, TextureFormat::Rgb10a2Unorm, OutputEncoding::Sdr)?;
+        let mut previous = None;
+        for (step, rgba) in rgb10[..(width * 4) as usize].chunks_exact(4).enumerate() {
+            let packed = u32::from_le_bytes(rgba.try_into().unwrap());
+            let red = packed & 1023;
+            let expected = step.min(876) as f32 * 1023.0 / 876.0;
+            for channel in [red, (packed >> 10) & 1023, (packed >> 20) & 1023] {
+                // Allow one output code of sampler and render-target rounding error.
+                assert!(
+                    (channel as f32 - expected).abs() <= 1.0,
+                    "luma step {step}: expected {expected}, read {channel}"
+                );
+            }
+            if step <= 876 {
+                assert!(
+                    previous.is_none_or(|previous| red > previous),
+                    "luma step {step} was lost: previous {previous:?}, read {red}"
+                );
+            }
+            previous = Some(red);
+        }
+        let rgb8 = render(&picture, TextureFormat::Rgba8Unorm, OutputEncoding::Sdr)?;
+        assert!(
+            (0..width as usize).any(|x| rgb8[x * 4] != rgb8[pitch as usize + x * 4]),
+            "8-bit output should dither P010 gradients"
+        );
+        // Replace the neutral gradient with a saturated BT.2020 red. The
+        // SDR matrix would incorrectly leave a visible green component.
+        let y = (294u16 << 6).to_le_bytes();
+        let cb = (387u16 << 6).to_le_bytes();
+        let cr = (960u16 << 6).to_le_bytes();
+        let mut red = Picture {
+            width,
+            height,
+            layout: Layout::P010,
+            planes: vec![
+                y.repeat((width * height) as usize),
+                [cb, cr].concat().repeat((width / 2 * height / 2) as usize),
+            ],
+            hdr_luminance: HdrLuminance::default(),
+            decoded_us: 0,
+            capture_us: 0,
+        };
+        let pq = render(&red, TextureFormat::Rgb10a2Unorm, OutputEncoding::Pq)?;
+        let pixel = u32::from_le_bytes(pq[..4].try_into().unwrap());
+        assert!(pixel & 1023 >= 1021 && (pixel >> 10) & 1023 <= 2 && (pixel >> 20) & 1023 <= 2);
+
+        // 723 is the legal-range PQ code for roughly 1,000 cd/m². In an
+        // RGBA16F scRGB target that's roughly 12.5, which encodes as 0x4a40.
+        let neutral = (512u16 << 6).to_le_bytes();
+        red.planes[0] = (723u16 << 6)
+            .to_le_bytes()
+            .repeat((width * height) as usize);
+        red.planes[1] = neutral.repeat((width * height / 2) as usize);
+        let linear = render(&red, TextureFormat::Rgba16Float, OutputEncoding::ScRgb)?;
+        for channel in linear[..6].chunks_exact(2) {
+            let value = u16::from_le_bytes(channel.try_into().unwrap());
+            assert!(
+                value.abs_diff(0x4a40) <= 12,
+                "unexpected scRGB highlight {value:#06x}"
+            );
+        }
+        let mut decoder = crate::decode::Decoder::new(streetlight_client_core::Codec::Hevc, false)?;
+        let pattern = decoder
+            .decode(include_bytes!("../tests/fixtures/hdr10-pattern.hevc"))?
+            .context("the HDR10 test pattern did not decode")?;
+        assert_eq!(pattern.hdr_luminance.content_peak, Some(1000.0));
+        assert_eq!(pattern.hdr_luminance.mastering_peak, Some(1000.0));
+        assert_eq!(pattern.hdr_luminance.mastering_black, Some(0.005));
+        let width = pattern.width as usize;
+        let pitch = (pattern.width * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        for format in [TextureFormat::Rgba8Unorm, TextureFormat::Rgba8UnormSrgb] {
+            let sdr = render(&pattern, format, OutputEncoding::ToneMapped)?;
+            for (i, expected) in [0, 217, 252, 255].into_iter().enumerate() {
+                let x = (2 * i + 1) * width / 8;
+                let offset = (pattern.height as usize / 2) * pitch as usize + 4 * x;
+                let rgb = &sdr[offset..offset + 3];
+                assert!(
+                    rgb.iter().all(|&channel| channel.abs_diff(expected) <= 2),
+                    "BT.2390 bar {i}: {format:?} {rgb:?}, expected {expected}"
+                );
+            }
+        }
+        Ok(())
     }
 }

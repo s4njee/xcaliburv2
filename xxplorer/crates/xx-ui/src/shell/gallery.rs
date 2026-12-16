@@ -254,6 +254,7 @@ fn counted(n: usize, one: &str, many: &str) -> String {
 fn media_entry(item: &Item, cx: &App) -> xx_core::Entry {
     let modified = UNIX_EPOCH + Duration::from_secs(item.mtime.max(0) as u64);
     let mut entry = xx_core::Entry::new(item.path.clone(), false, item.size, Some(modified));
+    entry.online_only = item.online_only;
     entry.mode = 0o100_644; // a regular file: thumbnails are only made for those
     if let Some(desktop) = cx.try_global::<crate::Desktop>() {
         desktop.mime.annotate(&mut entry);
@@ -281,6 +282,12 @@ fn thumb(item: &Item, size: f32, p: Palette, cx: &App) -> AnyElement {
 impl Shell {
     pub(super) fn is_gallery(&self) -> bool {
         self.gallery.is_some()
+    }
+
+    pub(super) fn can_go_up_in_gallery(&self) -> bool {
+        self.gallery
+            .as_ref()
+            .is_some_and(|view| view.scope.is_some())
     }
 
     /// Show the Gallery: the pane goes to `~` (so Back returns to where it was), then the
@@ -593,7 +600,10 @@ impl Shell {
                     .when(on, |d| {
                         d.text_color(p.text)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .shadow(vec![crate::widgets::inset_bar(p.accent)])
+                            .rounded(px(p.row_radius))
+                            .when(!p.panels, |d| {
+                                d.shadow(vec![blackbird::widgets::inset_bar(p.accent)])
+                            })
                     })
                     .when(!on, |d| {
                         d.text_color(p.text_muted).hover(|s| s.text_color(p.text))
@@ -701,7 +711,7 @@ impl Shell {
                 .h(px(22.))
                 .flex()
                 .items_center()
-                .rounded(px(4.))
+                .rounded(p.corner(4.))
                 .bg(p.muted)
                 .text_size(px(11.5))
                 .text_color(p.text)
@@ -717,11 +727,11 @@ impl Shell {
                 .h(px(22.))
                 .flex()
                 .items_center()
-                .rounded(px(4.))
+                .rounded(p.corner(4.))
                 .text_size(px(12.))
                 .cursor_pointer()
                 .when(on, |d| d.bg(p.selected).text_color(p.text))
-                .when(!on, |d| d.text_color(p.text_muted).hover(|s| s.bg(p.muted)))
+                .when(!on, |d| d.text_color(p.text_muted).hover(|s| s.bg(p.hover)))
                 .child(label)
         };
         let mut left = div()
@@ -840,7 +850,7 @@ impl Shell {
             .px(px(14.))
             .py(px(6.))
             .min_h(px(36.))
-            .bg(p.surface)
+            .bg(p.pane)
             .border_b_1()
             .border_color(p.border)
             .child(left)
@@ -880,7 +890,7 @@ fn album_row(
                 div()
                     .h(px(98.))
                     .w_full()
-                    .rounded(px(4.))
+                    .rounded(p.corner(4.))
                     .border_1()
                     .border_color(p.border)
                     .bg(p.surface)
@@ -1014,7 +1024,7 @@ fn tile_row(
             .relative()
             .size(px(tile_w))
             .flex_none()
-            .rounded(px(2.))
+            .rounded(p.corner(2.))
             .overflow_hidden()
             .bg(p.surface)
             .flex()
@@ -1029,11 +1039,26 @@ fn tile_row(
                         .right(px(4.))
                         .bottom(px(4.))
                         .px(px(5.))
-                        .rounded(px(2.))
+                        .rounded(p.corner(2.))
                         .bg(gpui::rgba(0x0b0c0dc8))
                         .text_size(px(10.5))
                         .text_color(gpui::white())
                         .child("▶ video"),
+                )
+            })
+            .when(item.online_only, |d| {
+                d.child(
+                    div()
+                        .id("cloud-badge")
+                        .role(Role::Image)
+                        .aria_label(xx_core::cloud::CloudState::OnlineOnly.label())
+                        .absolute()
+                        .left(px(4.))
+                        .bottom(px(4.))
+                        .p(px(3.))
+                        .rounded(p.corner(2.))
+                        .bg(gpui::rgba(0x0b0c0dc8))
+                        .child(crate::widgets::badge_icon("cloud", 18., 14., true, cx)),
                 )
             })
             .when(on, |d| {
@@ -1041,7 +1066,7 @@ fn tile_row(
                     div()
                         .absolute()
                         .inset_0()
-                        .rounded(px(2.))
+                        .rounded(p.corner(2.))
                         .border_2()
                         .border_color(p.accent),
                 )

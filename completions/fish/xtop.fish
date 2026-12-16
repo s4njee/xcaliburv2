@@ -1,5 +1,8 @@
 complete -c xtop -l interval -d 'Sampling interval: 0.5, 1, 2, or 5 (default: 1)' -r
 complete -c xtop -l interface -d 'Network interface (default: automatic selection)' -r
+complete -c xtop -l host -d 'Watch another machine, over ssh or xsh' -r
+complete -c xtop -l hosts -d 'Show a panel for each machine: all, or names and @groups from hosts.toml, as in apollo,@gpu' -r
+complete -c xtop -l sample -d 'Write samples for another xtop to stdout until stdin ends: full, or host for the machine\'s totals' -r
 complete -c xtop -l btop-theme -d 'Import a btop .theme file' -r
 complete -c xtop -l theme -d 'Initial theme (default: xtop, or YAML preference)' -r
 complete -c xtop -l config -d 'Settings/theme YAML (default: ~/.config/xcalibur/xtop.yaml, or ~/.config/xtop/config.yaml while only that exists)' -r

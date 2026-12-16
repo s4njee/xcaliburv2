@@ -206,7 +206,7 @@ impl Convert {
                 .text_size(px(11.))
                 .text_color(p.text_muted)
                 .bg(p.surface)
-                .rounded(px(4.))
+                .rounded(p.corner(4.))
                 .px(px(7.))
                 .py(px(3.))
                 .child(label.to_owned())

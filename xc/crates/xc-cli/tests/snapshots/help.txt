@@ -5,7 +5,10 @@ Usage: xc [OPTIONS] <COMMAND>
 
 Commands:
   create      Create an archive from one or more files or directories [alias: c]
-  verify      Check an archive against its SHA-256 sidecar
+  verify      Check an archive or restored directory against a manifest
+  sign        Sign an archive manifest with Ed25519 and ML-DSA-65
+  key         Manage named signing keys
+  manifest    Generate an archive and member manifest on stdout
   convert     Convert an archive to another writable format
   recompress  Compress an archive again, keeping the original
   append      Append members to an xc seekable tar.zst archive
@@ -46,7 +49,10 @@ Usage: xc [OPTIONS] <COMMAND>
 
 Commands:
   create      Create an archive from one or more files or directories [alias: c]
-  verify      Check an archive against its SHA-256 sidecar
+  verify      Check an archive or restored directory against a manifest
+  sign        Sign an archive manifest with Ed25519 and ML-DSA-65
+  key         Manage named signing keys
+  manifest    Generate an archive and member manifest on stdout
   convert     Convert an archive to another writable format
   recompress  Compress an archive again, keeping the original
   append      Append members to an xc seekable tar.zst archive
@@ -137,17 +143,22 @@ Options:
       --no-verify             Don't verify, even when create.verify is set
       --checksum              Write a SHA-256 checksum to ARCHIVE.sha256
       --no-config             Ignore the configuration file. XC_* variables still apply
+      --manifest              Write archive and member digests to ARCHIVE.manifest. Defaults to BLAKE3
+      --no-manifest           Skip manifest creation, even when create.manifest is set
+      --sign <KEY>            Sign the manifest with a managed key name or key file prefix. Implies --manifest
+      --hash <ALGORITHM>      Select manifest hashes. Repeat this option or separate values with commas [possible values: blake3, sha256, sha3-256, sha512]
+      --outboard              Record BLAKE3 range proofs for members larger than 64 MiB
       --for <PLATFORM>        Use desktop-compatible ZIP names and metadata [possible values: windows, mac, portable]
       --keep-mac-metadata     Include .DS_Store when creating a ZIP
       --print-size-hint       Print the exact encoded byte count for the receiver of a pipe
-      --reproducible          Sort entries and normalize release metadata using SOURCE_DATE_EPOCH
+      --reproducible          Normalize release metadata using SOURCE_DATE_EPOCH. With --sign, also write SHA256SUMS
       --prefix <PATH>         Prepend this relative path to member names
       --git                   Archive tracked working-tree files, ignoring untracked files
       --split-size <SIZE>     Write independent tar shards of at most this size (for example 1G)
       --encrypt <ENCRYPT>     Encrypt a ZIP with AES or the legacy ZipCrypto method [possible values: aes, zipcrypto]
       --password-file <FILE>  Read one password from a file. A final newline is optional
       --password-fd <FD>      Read the password from an already-open descriptor
-  -T, --threads <N>           Use at most N compression threads (default: one per processor)
+  -T, --threads <N>           Use at most N compression and hashing workers (default: one per processor)
       --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
       --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help                  Print help (see more with '--help')
@@ -229,6 +240,23 @@ Options:
       --no-config
           Ignore the configuration file. XC_* variables still apply
 
+      --manifest
+          Write archive and member digests to ARCHIVE.manifest. Defaults to BLAKE3
+
+      --no-manifest
+          Skip manifest creation, even when create.manifest is set
+
+      --sign <KEY>
+          Sign the manifest with a managed key name or key file prefix. Implies --manifest
+
+      --hash <ALGORITHM>
+          Select manifest hashes. Repeat this option or separate values with commas
+
+          [possible values: blake3, sha256, sha3-256, sha512]
+
+      --outboard
+          Record BLAKE3 range proofs for members larger than 64 MiB
+
       --for <PLATFORM>
           Use desktop-compatible ZIP names and metadata
 
@@ -241,7 +269,7 @@ Options:
           Print the exact encoded byte count for the receiver of a pipe
 
       --reproducible
-          Sort entries and normalize release metadata using SOURCE_DATE_EPOCH
+          Normalize release metadata using SOURCE_DATE_EPOCH. With --sign, also write SHA256SUMS
 
       --prefix <PATH>
           Prepend this relative path to member names
@@ -264,7 +292,7 @@ Options:
           Read the password from an already-open descriptor
 
   -T, --threads <N>
-          Use at most N compression threads (default: one per processor)
+          Use at most N compression and hashing workers (default: one per processor)
 
       --memory-limit <SIZE>
           Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
@@ -283,42 +311,83 @@ Options:
           Print help (see a summary with '-h')
 
 Examples:
-  xc create daily.tar.zst project/
+  xc create daily.tar.zst project/ --manifest
+  xc create release.tar.zst project/ --reproducible --sign release
   xc create release.tar.gz --level 9 project/ notes.txt
   xc create - --format tar.gz project/ | xc list -
 
 See also: man xc.
 
 [xc verify -h]
-Check an archive against its SHA-256 sidecar
+Check an archive or restored directory against a manifest
 
 Usage: xc verify [OPTIONS] <ARCHIVE>
 
 Arguments:
-  <ARCHIVE>  Archive with a matching ARCHIVE.sha256 file
+  <ARCHIVE>  Archive to verify, or the manifest file when using --tree
 
 Options:
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
+      --members               Also read and compare every archived member against the manifest
   -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
+      --tree <DIRECTORY>      Compare a restored directory with the supplied manifest
   -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
+      --content-only          Compare paths and contents while ignoring ownership, modes, times, and hardlink identity
       --strict                Fail if the operation encounters any warnings
+      --json                  Write one versioned verification report on stdout
       --warnings-file <FILE>  Write every warning to a new file
       --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
+      --key <KEY>             Require both signatures using a trusted key name, public key file, or key prefix
       --no-config             Ignore the configuration file. XC_* variables still apply
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help                  Print help (see more with '--help')
 
 See also: man xc.
 
 [xc verify --help]
-Check an archive against its SHA-256 sidecar
+Check an archive or restored directory against a manifest
 
 Usage: xc verify [OPTIONS] <ARCHIVE>
 
 Arguments:
   <ARCHIVE>
-          Archive with a matching ARCHIVE.sha256 file
+          Archive to verify, or the manifest file when using --tree
 
 Options:
+      --members
+          Also read and compare every archived member against the manifest
+
+  -q, --quiet
+          Hide progress and routine messages. Errors and warning summaries still print
+
+      --tree <DIRECTORY>
+          Compare a restored directory with the supplied manifest
+
+  -v, --verbose...
+          Print processed entries to stderr. Repeat to explain decisions
+
+      --content-only
+          Compare paths and contents while ignoring ownership, modes, times, and hardlink identity
+
+      --strict
+          Fail if the operation encounters any warnings
+
+      --json
+          Write one versioned verification report on stdout
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
+
+      --key <KEY>
+          Require both signatures using a trusted key name, public key file, or key prefix
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
       --progress <MODE>
           Control progress on stderr (default: auto)
 
@@ -329,6 +398,136 @@ Options:
           - never:  Do not show progress
           - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
 
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  xc verify backup.tar.zst
+  xc verify backup.tar.gz
+
+See also: man xc.
+
+[xc sign -h]
+Sign an archive manifest with Ed25519 and ML-DSA-65
+
+Usage: xc sign [OPTIONS] --key <KEY> <ARCHIVE>
+
+Arguments:
+  <ARCHIVE>  Archive whose manifest to sign
+
+Options:
+      --key <KEY>             Managed signing key name or prefix of the signing key files
+  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
+      --password-file <FILE>  Read one password from a file. A final newline is optional
+  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
+      --password-fd <FD>      Read the password from an already-open descriptor
+      --strict                Fail if the operation encounters any warnings
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
+      --warnings-file <FILE>  Write every warning to a new file
+      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
+      --no-config             Ignore the configuration file. XC_* variables still apply
+  -h, --help                  Print help (see more with '--help')
+
+See also: man xc.
+
+[xc sign --help]
+Sign an archive manifest with Ed25519 and ML-DSA-65
+
+Usage: xc sign [OPTIONS] --key <KEY> <ARCHIVE>
+
+Arguments:
+  <ARCHIVE>
+          Archive whose manifest to sign
+
+Options:
+      --key <KEY>
+          Managed signing key name or prefix of the signing key files
+
+  -q, --quiet
+          Hide progress and routine messages. Errors and warning summaries still print
+
+      --password-file <FILE>
+          Read one password from a file. A final newline is optional
+
+  -v, --verbose...
+          Print processed entries to stderr. Repeat to explain decisions
+
+      --password-fd <FD>
+          Read the password from an already-open descriptor
+
+      --strict
+          Fail if the operation encounters any warnings
+
+      --progress <MODE>
+          Control progress on stderr (default: auto)
+
+          Possible values:
+          - auto:   Show a live display when stderr is a terminal
+          - always: Also log progress when stderr is redirected
+          - plain:  Print periodic, screen-reader-friendly sentences without redraws
+          - never:  Do not show progress
+          - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  xc sign backup.tar.zst --key release
+  xc verify backup.tar.zst --key release
+
+See also: man xc.
+
+[xc key -h]
+Manage named signing keys
+
+Usage: xc key [OPTIONS] <COMMAND>
+
+Commands:
+  new      Generate a named key pair
+  list     List named keys and fingerprints
+  show     Print a named key's public half
+  trust    Trust a published signing key under a local name
+  protect  Encrypt a private key or save its passphrase in the system wallet
+  export   Print a private key for offline recovery
+  import   Recover a private key from a printable backup
+
+Options:
+  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
+  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
+      --strict                Fail if the operation encounters any warnings
+      --warnings-file <FILE>  Write every warning to a new file
+      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
+      --no-config             Ignore the configuration file. XC_* variables still apply
+  -h, --help                  Print help (see more with '--help')
+
+See also: man xc.
+
+[xc key --help]
+Manage named signing keys
+
+Usage: xc key [OPTIONS] <COMMAND>
+
+Commands:
+  new      Generate a named key pair
+  list     List named keys and fingerprints
+  show     Print a named key's public half
+  trust    Trust a published signing key under a local name
+  protect  Encrypt a private key or save its passphrase in the system wallet
+  export   Print a private key for offline recovery
+  import   Recover a private key from a printable backup
+
+Options:
   -q, --quiet
           Hide progress and routine messages. Errors and warning summaries still print
 
@@ -353,8 +552,103 @@ Options:
           Print help (see a summary with '-h')
 
 Examples:
-  xc verify backup.tar.zst
-  xc verify backup.tar.gz
+  xc key new --sign release
+  xc key show --sign release > release.xc-sign.pub
+  xc key trust release release.xc-sign.pub --for 'release-*.tar.zst'
+
+See also: man xc.
+
+[xc manifest -h]
+Generate an archive and member manifest on stdout
+
+Usage: xc manifest [OPTIONS] <ARCHIVE>
+
+Arguments:
+  <ARCHIVE>  Archive to read, or a .manifest file with --export. Use - for an archive on stdin
+
+Options:
+      --export <FORMAT>       Export a verification file for a restored directory [possible values: b3sum, sha256sum, mtree]
+  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
+      --hash <ALGORITHM>      Select manifest hashes. Repeat this option or separate values with commas [possible values: blake3, sha256, sha3-256, sha512]
+  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
+      --outboard              Record BLAKE3 range proofs for members larger than 64 MiB
+      --strict                Fail if the operation encounters any warnings
+  -T, --threads <N>           Use at most N compression and hashing workers (default: one per processor)
+      --warnings-file <FILE>  Write every warning to a new file
+      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
+      --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+      --no-config             Ignore the configuration file. XC_* variables still apply
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
+  -h, --help                  Print help (see more with '--help')
+
+See also: man xc.
+
+[xc manifest --help]
+Generate an archive and member manifest on stdout
+
+Usage: xc manifest [OPTIONS] <ARCHIVE>
+
+Arguments:
+  <ARCHIVE>
+          Archive to read, or a .manifest file with --export. Use - for an archive on stdin
+
+Options:
+      --export <FORMAT>
+          Export a verification file for a restored directory
+
+          [possible values: b3sum, sha256sum, mtree]
+
+  -q, --quiet
+          Hide progress and routine messages. Errors and warning summaries still print
+
+      --hash <ALGORITHM>
+          Select manifest hashes. Repeat this option or separate values with commas
+
+          [possible values: blake3, sha256, sha3-256, sha512]
+
+  -v, --verbose...
+          Print processed entries to stderr. Repeat to explain decisions
+
+      --outboard
+          Record BLAKE3 range proofs for members larger than 64 MiB
+
+      --strict
+          Fail if the operation encounters any warnings
+
+  -T, --threads <N>
+          Use at most N compression and hashing workers (default: one per processor)
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
+
+      --memory-limit <SIZE>
+          Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+      --progress <MODE>
+          Control progress on stderr (default: auto)
+
+          Possible values:
+          - auto:   Show a live display when stderr is a terminal
+          - always: Also log progress when stderr is redirected
+          - plain:  Print periodic, screen-reader-friendly sentences without redraws
+          - never:  Do not show progress
+          - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  xc manifest backup.tar.gz --hash blake3,sha256 > backup.tar.gz.manifest
+  xc manifest backup.tar.zst --export sha256sum > restored.sha256
+  xc manifest - < backup.tar.zst
 
 See also: man xc.
 
@@ -374,7 +668,7 @@ Options:
   -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
       --overwrite             Replace an existing output after verification
       --strict                Fail if the operation encounters any warnings
-  -T, --threads <N>           Use at most N compression threads (default: one per processor)
+  -T, --threads <N>           Use at most N compression and hashing workers (default: one per processor)
       --warnings-file <FILE>  Write every warning to a new file
       --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
       --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
@@ -427,7 +721,7 @@ Options:
           Fail if the operation encounters any warnings
 
   -T, --threads <N>
-          Use at most N compression threads (default: one per processor)
+          Use at most N compression and hashing workers (default: one per processor)
 
       --warnings-file <FILE>
           Write every warning to a new file
@@ -480,7 +774,7 @@ Options:
       --overwrite             Replace an existing output after verification
       --warnings-file <FILE>  Write every warning to a new file
       --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
-  -T, --threads <N>           Use at most N compression threads (default: one per processor)
+  -T, --threads <N>           Use at most N compression and hashing workers (default: one per processor)
       --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
       --no-config             Ignore the configuration file. XC_* variables still apply
       --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
@@ -539,7 +833,7 @@ Options:
           [possible values: auto, always, never]
 
   -T, --threads <N>
-          Use at most N compression threads (default: one per processor)
+          Use at most N compression and hashing workers (default: one per processor)
 
       --memory-limit <SIZE>
           Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
@@ -578,7 +872,7 @@ Arguments:
 Options:
       --level <LEVEL>         Zstandard level for the new frames
   -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
-  -T, --threads <N>           Use at most N compression threads (default: one per processor)
+  -T, --threads <N>           Use at most N compression and hashing workers (default: one per processor)
   -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
       --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
       --strict                Fail if the operation encounters any warnings
@@ -610,7 +904,7 @@ Options:
           Hide progress and routine messages. Errors and warning summaries still print
 
   -T, --threads <N>
-          Use at most N compression threads (default: one per processor)
+          Use at most N compression and hashing workers (default: one per processor)
 
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions
@@ -670,7 +964,7 @@ Options:
       --exclude-from <FILE>   Read excludes from a newline-delimited file
       --warnings-file <FILE>  Write every warning to a new file
       --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
-  -T, --threads <N>           Use at most N compression threads (default: one per processor)
+  -T, --threads <N>           Use at most N compression and hashing workers (default: one per processor)
       --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
       --no-config             Ignore the configuration file. XC_* variables still apply
       --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
@@ -721,7 +1015,7 @@ Options:
           [possible values: auto, always, never]
 
   -T, --threads <N>
-          Use at most N compression threads (default: one per processor)
+          Use at most N compression and hashing workers (default: one per processor)
 
       --memory-limit <SIZE>
           Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
@@ -767,7 +1061,7 @@ Options:
       --exclude-from <FILE>   Read excludes from a newline-delimited file
       --warnings-file <FILE>  Write every warning to a new file
       --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
-  -T, --threads <N>           Use at most N compression threads (default: one per processor)
+  -T, --threads <N>           Use at most N compression and hashing workers (default: one per processor)
       --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
       --no-config             Ignore the configuration file. XC_* variables still apply
       --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
@@ -818,7 +1112,7 @@ Options:
           [possible values: auto, always, never]
 
   -T, --threads <N>
-          Use at most N compression threads (default: one per processor)
+          Use at most N compression and hashing workers (default: one per processor)
 
       --memory-limit <SIZE>
           Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
@@ -865,7 +1159,7 @@ Options:
       --exclude-from <FILE>   Read excludes from a newline-delimited file
       --warnings-file <FILE>  Write every warning to a new file
       --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
-  -T, --threads <N>           Use at most N compression threads (default: one per processor)
+  -T, --threads <N>           Use at most N compression and hashing workers (default: one per processor)
       --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
       --no-config             Ignore the configuration file. XC_* variables still apply
       --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
@@ -919,7 +1213,7 @@ Options:
           [possible values: auto, always, never]
 
   -T, --threads <N>
-          Use at most N compression threads (default: one per processor)
+          Use at most N compression and hashing workers (default: one per processor)
 
       --memory-limit <SIZE>
           Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
@@ -1220,8 +1514,9 @@ Options:
       --range <A-B>           Write an inclusive zero-based byte range A-B for each member
       --warnings-file <FILE>  Write every warning to a new file
       --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
-      --password-file <FILE>  Read one password from a file. A final newline is optional
+      --verify                Verify the selected bytes against the archive manifest
       --no-config             Ignore the configuration file. XC_* variables still apply
+      --password-file <FILE>  Read one password from a file. A final newline is optional
       --password-fd <FD>      Read the password from an already-open descriptor
       --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help                  Print help (see more with '--help')
@@ -1272,11 +1567,14 @@ Options:
 
           [possible values: auto, always, never]
 
-      --password-file <FILE>
-          Read one password from a file. A final newline is optional
+      --verify
+          Verify the selected bytes against the archive manifest
 
       --no-config
           Ignore the configuration file. XC_* variables still apply
+
+      --password-file <FILE>
+          Read one password from a file. A final newline is optional
 
       --password-fd <FD>
           Read the password from an already-open descriptor
@@ -1463,10 +1761,11 @@ See also: man xc.
 [xc extract -h]
 Extract an archive or unpack one compressed file
 
-Usage: xc extract [OPTIONS] <ARCHIVE>
+Usage: xc extract [OPTIONS] <ARCHIVE> [MEMBER]...
 
 Arguments:
-  <ARCHIVE>  Archive to extract. Use - to read a tar stream from stdin
+  <ARCHIVE>    Archive to extract. Use - to read a tar stream from stdin
+  [MEMBER]...  Extract only these archive members or directory subtrees
 
 Options:
   -C, --directory <DIR>
@@ -1499,6 +1798,8 @@ Options:
           Choose the conflict policy by name, overriding extract.on-conflict [possible values: ask, overwrite, skip, keep-newer, rename, backup]
       --skip-identical
           Leave byte-for-byte identical files untouched, regardless of policy
+      --no-verify
+          Skip digest checks against a detached or embedded manifest
       --keep-mac-metadata
           Keep AppleDouble and Finder metadata when unpacking ZIPs
       --size-hint <BYTES>
@@ -1507,6 +1808,10 @@ Options:
           Never prompt for a conflict, even on a terminal
       --strip-components <STRIP_COMPONENTS>
           Drop this many leading path components from each member name [default: 0]
+      --glob <PATTERN>
+          Match a glob against archive paths. May be repeated
+      --re-root
+          Drop the parent of each selected member or subtree
       --password-file <FILE>
           Read one password from a file. A final newline is optional
       --password-fd <FD>
@@ -1523,11 +1828,14 @@ Extract an archive or unpack one compressed file.
 
 A lone top-level folder is kept as is. Other archives get a new folder named after the archive. A raw compressed file unpacks next to itself.
 
-Usage: xc extract [OPTIONS] <ARCHIVE>
+Usage: xc extract [OPTIONS] <ARCHIVE> [MEMBER]...
 
 Arguments:
   <ARCHIVE>
           Archive to extract. Use - to read a tar stream from stdin
+
+  [MEMBER]...
+          Extract only these archive members or directory subtrees
 
 Options:
   -C, --directory <DIR>
@@ -1585,6 +1893,9 @@ Options:
       --skip-identical
           Leave byte-for-byte identical files untouched, regardless of policy
 
+      --no-verify
+          Skip digest checks against a detached or embedded manifest
+
       --keep-mac-metadata
           Keep AppleDouble and Finder metadata when unpacking ZIPs
 
@@ -1598,6 +1909,12 @@ Options:
           Drop this many leading path components from each member name
 
           [default: 0]
+
+      --glob <PATTERN>
+          Match a glob against archive paths. May be repeated
+
+      --re-root
+          Drop the parent of each selected member or subtree
 
       --password-file <FILE>
           Read one password from a file. A final newline is optional
@@ -1647,7 +1964,7 @@ Options:
   -f, --format <FORMAT>       Choose a codec instead of using the output suffix or the zstd default [possible values: gz, bz2, bz3, xz, zst]
       --no-config             Ignore the configuration file. XC_* variables still apply
       --level <LEVEL>         Override the codec's default compression level. See xc help levels
-  -T, --threads <N>           Use at most N compression threads (default: one per processor)
+  -T, --threads <N>           Use at most N compression and hashing workers (default: one per processor)
       --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
       --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help                  Print help (see more with '--help')
@@ -1723,7 +2040,7 @@ Options:
           See xc help levels for measured trade-offs.
 
   -T, --threads <N>
-          Use at most N compression threads (default: one per processor)
+          Use at most N compression and hashing workers (default: one per processor)
 
       --memory-limit <SIZE>
           Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
@@ -2046,7 +2363,7 @@ Show help for a command or a topic such as formats, levels, or presets
 Usage: xc help [OPTIONS] [TOPIC]
 
 Arguments:
-  [TOPIC]  Command or topic to explain. Omit to show top-level help [possible values: create, verify, convert, recompress, append, add, rm, mv, grep, list, info, cat, view, browse, extract, compress, decompress, test, worker, config, help, formats, levels, presets]
+  [TOPIC]  Command or topic to explain. Omit to show top-level help [possible values: create, verify, sign, key, manifest, convert, recompress, append, add, rm, mv, grep, list, info, cat, view, browse, extract, compress, decompress, test, worker, config, help, formats, levels, presets]
 
 Options:
   -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
@@ -2068,7 +2385,7 @@ Arguments:
   [TOPIC]
           Command or topic to explain. Omit to show top-level help
 
-          [possible values: create, verify, convert, recompress, append, add, rm, mv, grep, list, info, cat, view, browse, extract, compress, decompress, test, worker, config, help, formats, levels, presets]
+          [possible values: create, verify, sign, key, manifest, convert, recompress, append, add, rm, mv, grep, list, info, cat, view, browse, extract, compress, decompress, test, worker, config, help, formats, levels, presets]
 
 Options:
   -q, --quiet

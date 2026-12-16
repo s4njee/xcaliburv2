@@ -77,6 +77,15 @@ helper = false
 # medium: "wired" and "wireless" must match the interface each host uses.
 # "mesh" means a wireless hop somewhere on the path, whatever the hosts' own
 # interfaces are, so it is not checked against them.
+[links.freya-orion]
+hosts = ["freya", "orion"]
+medium = "mesh"
+initiator = "freya"
+driver = "freya"
+results = "freya-orion"
+address = { freya = "192.168.50.4", orion = "192.168.50.241" }
+interface = { freya = "wlan0", orion = "eth0" }
+
 # neo and freya again, with copies landing in RAM (/dev/shm, tmpfs): the receiver as a
 # destination with no disk or journal, to separate what the filesystem costs small files from what
 # the protocol and the CPUs do (K2, 2026-10-16). Each root is a folder of symlinks: bin, lib,

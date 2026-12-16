@@ -7,6 +7,8 @@
 //! - Video: dimensions, length, bit rate and creation time from `ffprobe`, when installed.
 //! - PDF: pages, authors and title from the Info dictionary: `lopdf`'s metadata loader for
 //!   files up to 32 MB, Poppler's `pdfinfo` (when installed) for bigger ones.
+//! - On a Mac the system reads videos, PDFs, camera raw files and, through Spotlight, other
+//!   documents (MAC-Q4). `ffprobe` is only asked about videos the system can't play.
 //! - OpenDocument and Office Open XML: pages, authors and title from their metadata parts.
 //!
 //! Every reader is best effort: a file it can't read gives an empty [`Media`]. [`Cache`]
@@ -22,6 +24,8 @@ use std::collections::HashMap;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
+
+use xx_core::cloud;
 
 pub use xx_core::Media;
 
@@ -54,6 +58,10 @@ pub fn format(name: &str, mime: Option<&str>) -> Option<Format> {
         | "m2ts" | "3gp" | "ogv" => Format::Video,
         "pdf" => Format::Pdf,
         "odt" | "ods" | "odp" | "odg" | "docx" | "xlsx" | "pptx" => Format::Office,
+        #[cfg(target_os = "macos")]
+        "pages" | "numbers" | "key" | "doc" | "xls" | "ppt" | "rtf" | "epub" => Format::Office,
+        #[cfg(target_os = "macos")]
+        "cr3" | "raf" | "srw" | "erf" | "nrw" | "heics" => Format::Image,
         _ => return None,
     })
 }
@@ -76,13 +84,26 @@ fn from_mime(mime: &str) -> Option<Format> {
     })
 }
 
-/// Read what `path` says about itself. Blocking; call off the UI thread.
+/// Read what `path` says about itself: nothing if it is online only, as that would download it.
+/// Blocking; call off the UI thread.
 pub fn read(path: &Path, format: Format) -> Media {
+    let _local = cloud::no_downloads();
+    if cloud::online_only(path) {
+        return Media::default();
+    }
     match format {
         Format::Image => image::read(path),
         Format::Audio => sound::read(path),
         Format::Video => video::read(path),
+        #[cfg(target_os = "macos")]
+        Format::Pdf => xx_sys::media::pdf(path).or_else(|| pdf(path)),
+        #[cfg(target_os = "macos")]
+        Format::Office => office::read(path)
+            .filter(|media| !media.is_empty())
+            .or_else(|| xx_sys::media::indexed(path)),
+        #[cfg(target_os = "linux")]
         Format::Pdf => pdf(path),
+        #[cfg(target_os = "linux")]
         Format::Office => office::read(path),
     }
     .unwrap_or_default()
@@ -182,6 +203,10 @@ impl Cache {
             return Some(hit.clone());
         }
         let media = Arc::new(read(path, format));
+        // Downloading it changes neither its size nor its date, so don't remember "nothing".
+        if cloud::is_online_only(path, &m) {
+            return Some(media);
+        }
         let mut map = self.lock();
         if map.len() >= CACHE_LIMIT {
             map.clear();

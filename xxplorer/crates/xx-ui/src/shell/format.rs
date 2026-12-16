@@ -75,8 +75,13 @@ struct Loaded {
 }
 
 fn load() -> Result<Loaded, String> {
+    #[cfg(target_os = "linux")]
     let udisks = xx_sys::udisks::UDisks::system().map_err(|e| e.to_string())?;
+    #[cfg(target_os = "linux")]
     let snapshot = udisks.format_snapshot().map_err(|e| e.to_string())?;
+    // MAC-D5: what diskutil says, judged by the same rules.
+    #[cfg(target_os = "macos")]
+    let snapshot = xx_sys::diskutil::read_snapshot()?;
     let allow = format::allowed_loop_folder();
     let mut choices = Vec::new();
     for whole in snapshot.blocks.iter().filter(|b| b.partition_of.is_none()) {
@@ -109,14 +114,25 @@ fn load() -> Result<Loaded, String> {
             }
         }
     }
+    #[cfg(target_os = "linux")]
     let available = Filesystem::for_platform(Platform::current())
         .iter()
         .map(|fs| (*fs, udisks.can_format(*fs)))
         .collect();
+    // diskutil makes every one the Mac offers.
+    #[cfg(target_os = "macos")]
+    let available = Filesystem::for_platform(Platform::current())
+        .iter()
+        .map(|fs| (*fs, Ok(())))
+        .collect();
     Ok(Loaded {
         choices,
         available,
-        pools: format::zfs_pools(),
+        pools: if cfg!(target_os = "linux") {
+            format::zfs_pools()
+        } else {
+            Vec::new()
+        },
     })
 }
 
@@ -169,7 +185,10 @@ impl FormatView {
         let loaded = match loaded {
             Ok(l) => l,
             Err(e) => {
-                self.state = State::Nothing(format!("Couldn't ask udisks2 about drives: {e}"));
+                self.state = State::Nothing(format!(
+                    "Couldn't ask {} about drives: {e}",
+                    crate::words::pick("udisks2", "Disk Utility")
+                ));
                 cx.notify();
                 return;
             }
@@ -192,6 +211,18 @@ impl FormatView {
                     .choices
                     .iter()
                     .find(|c| c.id == format!("volume:{b}"))
+                    // An APFS volume (MAC-D5): the partition that holds its container.
+                    .or_else(|| {
+                        loaded.choices.iter().find(|c| {
+                            c.scope == Scope::Volume
+                                && c.target.volume.as_ref().is_some_and(|v| {
+                                    c.target.parts.iter().any(|p| {
+                                        p.object == *b
+                                            && p.crypto_backing.as_deref() == Some(&v.object)
+                                    })
+                                })
+                        })
+                    })
                     .or_else(|| {
                         loaded.choices.iter().find(|c| {
                             c.scope == Scope::WholeDrive
@@ -368,8 +399,12 @@ impl FormatView {
 
 /// Off the UI thread: check the drive again, then carry out the plan.
 fn run(choice: &Choice, request: &Request) -> Result<Option<std::path::PathBuf>, String> {
+    #[cfg(target_os = "linux")]
     let udisks = xx_sys::udisks::UDisks::system().map_err(|e| e.to_string())?;
+    #[cfg(target_os = "linux")]
     let fresh = udisks.format_snapshot().map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    let fresh = xx_sys::diskutil::read_snapshot()?;
     let target = format::recheck(
         &choice.target.identity(),
         &fresh,
@@ -382,7 +417,10 @@ fn run(choice: &Choice, request: &Request) -> Result<Option<std::path::PathBuf>,
         Platform::current(),
         &format::current_user(),
     )?;
+    #[cfg(target_os = "linux")]
     let result = udisks.run_format(&steps).map_err(|e| e.to_string());
+    #[cfg(target_os = "macos")]
+    let result = xx_sys::diskutil::run(&steps);
     tracing::info!(ok = result.is_ok(), "format: finished");
     result
 }

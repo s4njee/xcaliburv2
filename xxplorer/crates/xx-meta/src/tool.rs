@@ -29,13 +29,13 @@ pub(crate) fn run(prog: &'static str, args: &[&OsStr]) -> Option<String> {
     if !installed(prog) {
         return None;
     }
-    let mut child = Command::new(prog)
+    let mut command = Command::new(prog);
+    command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    let mut child = xx_core::cloud::pass_on(&mut command).spawn().ok()?;
     let started = Instant::now();
     loop {
         match child.try_wait() {

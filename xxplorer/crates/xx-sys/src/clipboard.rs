@@ -17,6 +17,59 @@ const GNOME: &str = "x-special/gnome-copied-files";
 const KDE_URIS: &str = "application/x-kde4-urilist";
 const KDE_CUT: &str = "application/x-kde-cutselection";
 const MAX_BYTES: usize = 16 * 1024 * 1024;
+/// A pasted picture can be big (a screenshot of a 5K screen is ~30 MB as PNG).
+const MAX_CONTENTS: usize = 256 * 1024 * 1024;
+/// Text first, as on the Mac: a table or paragraph often comes with a picture of itself.
+const TEXT: [&str; 3] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
+const PICTURES: [(&str, &str); 7] = [
+    ("image/png", "png"),
+    ("image/jpeg", "jpg"),
+    ("image/webp", "webp"),
+    ("image/avif", "avif"),
+    ("image/gif", "gif"),
+    ("image/bmp", "bmp"),
+    ("image/tiff", "tiff"),
+];
+
+/// The picture or the text on the clipboard (UI-30), to paste as a new file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Contents {
+    pub bytes: Vec<u8>,
+    pub extension: &'static str,
+}
+
+impl Contents {
+    pub fn is_text(&self) -> bool {
+        self.extension == "txt"
+    }
+}
+
+/// The picture or the text on the clipboard, when it holds no file list. Blocks for up to a
+/// few seconds; not for the main thread.
+pub fn read_contents() -> Option<Contents> {
+    let offered = paste::get_mime_types(ClipboardType::Regular, Seat::Unspecified).ok()?;
+    let (format, extension) = contents_type(&offered)?;
+    let bytes = read_bytes(format, MAX_CONTENTS).ok()?;
+    if extension == "txt" && std::str::from_utf8(&bytes).is_err() {
+        return None;
+    }
+    (!bytes.is_empty()).then_some(Contents { bytes, extension })
+}
+
+/// Which of the `offered` types to paste as a file, and its extension. None for a file list,
+/// which pastes as files (or fails to, with its own error).
+fn contents_type(offered: &HashSet<String>) -> Option<(&'static str, &'static str)> {
+    if [GNOME, URI_LIST, KDE_URIS]
+        .iter()
+        .any(|t| offered.contains(*t))
+    {
+        return None;
+    }
+    TEXT.into_iter()
+        .find(|t| offered.contains(*t))
+        .map(|t| (t, "txt"))
+        .or_else(|| PICTURES.into_iter().find(|(t, _)| offered.contains(*t)))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileClipboard {
@@ -109,6 +162,10 @@ pub fn read() -> anyhow::Result<FileClipboard> {
 }
 
 fn read_type(format: &str) -> anyhow::Result<String> {
+    String::from_utf8(read_bytes(format, MAX_BYTES)?).context("Invalid clipboard URI text")
+}
+
+fn read_bytes(format: &str, max: usize) -> anyhow::Result<Vec<u8>> {
     let (mut pipe, _) = paste::get_contents(
         ClipboardType::Regular,
         Seat::Unspecified,
@@ -136,17 +193,14 @@ fn read_type(format: &str) -> anyhow::Result<String> {
         match pipe.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => {
-                ensure!(
-                    payload.len() + n <= MAX_BYTES,
-                    "Clipboard file list is too large"
-                );
+                ensure!(payload.len() + n <= max, "Clipboard is too large");
                 payload.extend_from_slice(&chunk[..n]);
             }
             Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
             Err(err) => return Err(err.into()),
         }
     }
-    String::from_utf8(payload).context("Invalid clipboard URI text")
+    Ok(payload)
 }
 
 fn parse_paths(contents: &str, cut: bool) -> anyhow::Result<FileClipboard> {
@@ -174,6 +228,24 @@ fn parse_paths(contents: &str, cut: bool) -> anyhow::Result<FileClipboard> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn text_or_a_picture_pastes_as_a_file_but_a_file_list_does_not() {
+        let offer = |types: &[&str]| types.iter().map(|t| t.to_string()).collect();
+        assert_eq!(
+            super::contents_type(&offer(&["image/png", "text/html"])),
+            Some(("image/png", "png"))
+        );
+        assert_eq!(
+            super::contents_type(&offer(&["image/png", "UTF8_STRING", "text/plain"])),
+            Some(("UTF8_STRING", "txt"))
+        );
+        assert_eq!(
+            super::contents_type(&offer(&["text/uri-list", "text/plain"])),
+            None
+        );
+        assert_eq!(super::contents_type(&offer(&["text/html"])), None);
+    }
+
     use std::ffi::OsStr;
 
     use super::*;

@@ -2,6 +2,7 @@
 //! terminal (the live display is exercised by hand in a pty; its parts have unit tests).
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -48,6 +49,65 @@ fn run(root: &Path, args: &[&str], remote: Option<&Path>) -> Output {
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
+}
+
+#[test]
+fn reports_ssh_negotiation_in_progress_and_the_library() {
+    let root = tempfile::tempdir().unwrap();
+    let ssh = root.path().join("ssh");
+    let source = root.path().join("source");
+    let destination = root.path().join("destination");
+    fs::write(&source, b"file to copy").unwrap();
+    fs::write(
+        &ssh,
+        format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = -G ]; then printf 'loglevel INFO\\n'; exit; fi\n\
+             while [ $# -gt 0 ]; do\n\
+                 case $1 in\n\
+                     -E) printf '%s\\n' 'debug1: kex: algorithm: mlkem768x25519-sha256' \\\n+                        'debug1: kex: client->server cipher: aes128-gcm@openssh.com MAC: <implicit> compression: none' > \"$2\"; shift 2;;\n\
+                     -o) shift 2;;\n\
+                     *) break;;\n\
+                 esac\n\
+             done\n\
+             exec \"{}\" \"$@\"\n",
+            fakessh().display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
+    let remote = format!("transport-report-test:{}", destination.display());
+    let output = Command::new(xs_rs())
+        .args(["-av", "--progress=json", "--no-fallback", "-e"])
+        .arg(&ssh)
+        .arg(format!("--rsync-path={}", xs_rs().display()))
+        .arg(&source)
+        .arg(&remote)
+        .env("XDG_CACHE_HOME", root.path())
+        .env("XSYNC_CONFIG", "")
+        .env_remove("XSYNC_REQUIRE_PQ")
+        .output()
+        .unwrap();
+    let stderr = text(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let details = "\"transport\":{\"kind\":\"ssh\",\"kex\":\"mlkem768x25519-sha256\",\"cipher\":\"aes128-gcm@openssh.com\",\"post_quantum\":true,\"shared\":false}";
+    for kind in ["connection", "done"] {
+        assert!(stderr.lines().any(|line| line.starts_with(&format!("{{\"type\":\"{kind}\"")) && line.contains(details)), "{stderr}");
+    }
+    assert!(text(&output.stdout).contains("transport is ssh mlkem768x25519-sha256 (post-quantum), cipher aes128-gcm"));
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let report = xs_engine::Transfer::new(source, remote)
+        .arg("--no-require-pq")
+        .rsh(ssh.into_os_string())
+        .rsync_path(xs_rs().into_os_string())
+        .run_with_connection(&xs_engine::Cancel::new(), |_| {}, move |info| tx.send(info.clone()).unwrap());
+    assert!(report.success(), "{}", report.describe());
+    let info = rx.try_recv().unwrap();
+    assert_eq!(info.kind, xs_engine::TransportKind::Ssh);
+    assert_eq!(info.kex.as_deref(), Some("mlkem768x25519-sha256"));
+    assert_eq!(info.post_quantum, Some(true));
+    assert_eq!(report.transport, Some(info));
 }
 
 /// Local, pulling from xs-rs, and pulling from the C++ xs when XS_BIN is set.

@@ -93,6 +93,8 @@ struct DirWork {
   std::vector<std::unique_ptr<DirWork>> prepared_children;  // Full source walk for -m.
   std::shared_ptr<SelectedSource> selection;
   bool scan_failed = false, file_ranges = true;
+  /// Shared remote-receiver budget for directory state retained across tasks.
+  std::atomic<size_t>* directory_metadata = nullptr;
   XattrSet attrs_xattrs;
   std::vector<XattrSet> src_xattrs;  // Parallel to the filtered source entries.
   bool xattrs_loaded = false, attrs_xattrs_loaded = false;
@@ -121,6 +123,8 @@ struct DirWork {
     return rename_to.empty() ? src.name(src.e[i]) : rename_to.c_str();
   }
 };
+
+void reserve_directory_metadata(std::atomic<size_t>& used, size_t bytes);
 
 // Compare `w.src` against the destination directory: create directories, symlinks and
 // specials, fix attributes of up-to-date files, delete extraneous entries, and collect the

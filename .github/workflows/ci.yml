@@ -54,6 +54,7 @@ jobs:
       - name: System packages
         env:
           SET: ${{ matrix.apt }}
+          PROJECT: ${{ matrix.project }}
           LIBARCHIVE_DEPS: zlib1g-dev libbz2-dev liblzma-dev libzstd-dev liblz4-dev libxml2-dev libacl1-dev libb2-dev
         run: |
           pkgs="pkg-config libssl-dev libsqlite3-dev"
@@ -67,6 +68,12 @@ jobs:
             # xx-sys uses GIO (glib) for the desktop integration.
             gui) pkgs="$pkgs libglib2.0-dev $LIBARCHIVE_DEPS libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev" ;;
           esac
+          if [ "$PROJECT" = xsh ]; then
+            pkgs="$pkgs acl ethtool git iproute2 ncurses-term nftables openssh-client openssh-sftp-server openssl python3 rsync"
+          fi
+          if [ "$PROJECT" = xc ]; then
+            pkgs="$pkgs b3sum dbus gnome-keyring minisign mtree-netbsd"
+          fi
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends $pkgs
       # Ubuntu 24.04 ships libarchive 3.7.2. xc's ar and xxplorer's RAR tests fail on it and pass on
@@ -152,6 +159,38 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.project }}
+      - name: Check xc manifest exports with stock tools
+        if: matrix.project == 'xc'
+        env:
+          XC_REQUIRE_MANIFEST_EXPORT_TOOLS: '1'
+        run: env -u CI -u GITHUB_ACTIONS cargo test --locked -p xc-cli --test manifest_export
+      - name: Check xc hybrid signatures with stock Minisign and NIST vectors
+        if: matrix.project == 'xc'
+        env:
+          XC_REQUIRE_MINISIGN: '1'
+        run: env -u CI -u GITHUB_ACTIONS cargo test --locked -p xc-cli --test manifest_signatures
+      - name: Check xc signing key unlock through Secret Service
+        if: matrix.project == 'xc'
+        env:
+          XC_TEST_KEYRING: '1'
+        run: |
+          XC_KEYRING_FIXTURE=$(mktemp -d "$RUNNER_TEMP/xc-keyring.XXXXXX")
+          export XC_KEYRING_FIXTURE
+          export XDG_RUNTIME_DIR="$XC_KEYRING_FIXTURE/runtime"
+          export XDG_DATA_HOME="$XC_KEYRING_FIXTURE/data"
+          export XDG_CONFIG_HOME="$XC_KEYRING_FIXTURE/config"
+          install -d -m 700 "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XC_KEYRING_FIXTURE/control"
+          env -u GNOME_KEYRING_CONTROL dbus-run-session --config-file=xxplorer/scripts/e2e/session.conf -- bash -ec '
+            printf xc-keyring-fixture |
+              gnome-keyring-daemon --foreground --unlock --components=secrets --control-directory="$XC_KEYRING_FIXTURE/control" >"$XC_KEYRING_FIXTURE/daemon.log" 2>&1 &
+            daemon=$!
+            trap "kill -- $daemon 2>/dev/null || true" EXIT
+            for _ in {1..50}; do
+              if busctl --user list 2>/dev/null | grep -q org.freedesktop.secrets; then break; fi
+              sleep .1
+            done
+            cargo test --locked -p xc-cli --test signing_keys secret_service_unlocks_the_key_in_the_next_process -- --exact
+          '
       - name: Format
         if: matrix.fmt
         run: cargo fmt ${{ matrix.packages }} --check
@@ -171,6 +210,73 @@ jobs:
       - name: Smoke test
         if: matrix.run
         run: cargo run --locked ${{ matrix.run }} -- --version
+      - name: xsh transfer without SSH
+        if: matrix.project == 'xsh'
+        run: |
+          cargo build --locked -p xsh -p xs-rs -p xsum -p xq --bins
+          cargo build --locked -p xdis-cli --bin xdis2
+          test_suites=(attributes dry_run everyday layout listing type_change)
+          test_flags=()
+          for suite in "${test_suites[@]}"; do
+            test_flags+=(--test "$suite")
+          done
+          test_paths=$(cargo test --locked -p xs-rs "${test_flags[@]}" --no-run --message-format=json | python3 -c '
+          import json, sys
+          for line in sys.stdin:
+              message = json.loads(line)
+              if message.get("target", {}).get("kind") == ["test"] and message.get("executable"):
+                  print(message["executable"])
+          ')
+          mapfile -t integration_tests <<< "$test_paths"
+          test "${#integration_tests[@]}" -eq "${#test_suites[@]}"
+          test_args=()
+          for integration_test in "${integration_tests[@]}"; do
+            test -x "$integration_test"
+            test_args+=(--integration-test "$integration_test")
+          done
+          python3 xsh/tests/install.py "${CARGO_TARGET_DIR:-target}/debug/xsh"
+          sudo unshare --net -- sh -ec '
+            user=$1
+            binaries=$2
+            shift 2
+            ip link set lo up
+            runuser -u "$user" -- python3 xsh/tests/phase1.py "$binaries" --inherited-sockets --difftest rsync "$@"
+            runuser -u "$user" -- python3 xsh/tests/peers.py "$binaries"
+            runuser -u "$user" -- python3 xsh/tests/stats.py "$binaries"
+            runuser -u "$user" -- python3 xsh/tests/stdio.py "$binaries"
+            runuser -u "$user" -- python3 xsh/tests/xdis2.py "$binaries"
+            runuser -u "$user" -- python3 xsh/tests/xq.py "$binaries"
+            nft add table inet xsh_fixture
+            nft "add chain inet xsh_fixture output { type filter hook output priority 0; policy accept; }"
+            nft add rule inet xsh_fixture output meta l4proto tcp reject with tcp reset
+            exec runuser -u "$user" -- python3 xsh/tests/phase1.py "$binaries" --lane-mode QUIC
+          ' xsh-test "$USER" "${CARGO_TARGET_DIR:-target}/debug" "${test_args[@]}"
+          sudo unshare --net -- python3 xsh/tests/lan.py "${CARGO_TARGET_DIR:-target}/debug" --separate-users "${test_args[@]}"
+          sudo unshare --net -- python3 xsh/tests/adaptive.py "${CARGO_TARGET_DIR:-target}/debug"
+          sudo unshare --net -- python3 xsh/tests/migration.py "${CARGO_TARGET_DIR:-target}/debug" --lanes 3
+          sudo unshare --net -- python3 xsh/tests/migration.py "${CARGO_TARGET_DIR:-target}/debug" --adaptive --pull
+          sudo unshare --net --mount -- python3 xsh/tests/failures.py "${CARGO_TARGET_DIR:-target}/debug"
+          sudo unshare --net -- sh -ec 'ip link set lo up; exec python3 xsh/tests/shell.py "$1"' xsh-shell "${CARGO_TARGET_DIR:-target}/debug"
+          sudo unshare --net -- sh -ec 'ip link set lo up; exec python3 xsh/tests/shell.py "$1" --shared' xsh-shell "${CARGO_TARGET_DIR:-target}/debug"
+          sudo unshare --net -- python3 xsh/tests/shell_migration.py "${CARGO_TARGET_DIR:-target}/debug"
+          sudo unshare --net --mount -- python3 xsh/tests/mtu.py "${CARGO_TARGET_DIR:-target}/debug"
+          sudo unshare --net --mount -- python3 xsh/tests/paths.py "${CARGO_TARGET_DIR:-target}/debug"
+          sudo unshare --net -- sh -ec 'ip link set lo up; exec python3 xsh/tests/hangup.py "$1"' xsh-hangup "${CARGO_TARGET_DIR:-target}/debug"
+          sudo unshare --net -- python3 xsh/tests/retries.py "${CARGO_TARGET_DIR:-target}/debug" \
+            --scratch "$RUNNER_TEMP" --mib 96 --repeats 1 --jobs 3 --seed 221
+          sudo unshare --net -- python3 xsh/tests/relay.py "${CARGO_TARGET_DIR:-target}/debug"
+
+  xt-macos:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.matrix).*.project, 'xt')
+    name: xt (macOS)
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - run: cargo test --locked -p xt
+      - name: Verify launchd scheduling and catch-up
+        run: 'cargo test --locked -p xt --test cli launch_agent:: -- --ignored'
 
   # Every crate's license and every dependency's source, for the whole workspace (was xxplorer's).
   deny:

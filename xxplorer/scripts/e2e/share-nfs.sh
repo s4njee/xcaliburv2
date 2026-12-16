@@ -179,7 +179,7 @@ sed "s|<listen>.*</listen>|<listen>unix:path=$W/runtime/bus</listen>|" \
 export XDG_RUNTIME_DIR="$W/runtime" XDG_CACHE_HOME="$W/xdg/cache" XDG_STATE_HOME="$W/xdg/state" \
     XDG_DATA_HOME="$W/xdg/data" XDG_CONFIG_HOME="$W/xdg/config" HOME="$h" W nfsd root out \
     WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER=pixman XDG_CURRENT_DESKTOP=labwc \
-    XXPLORER_THEME=shadcn-dark XXPLORER_SCALE=100
+    XXPLORER_THEME=light XXPLORER_SCALE=100
 unset WAYLAND_DISPLAY DISPLAY XXPLORER_FILEMANAGER1 XXPLORER_MULTI_INSTANCE DBUS_SESSION_BUS_ADDRESS
 printf -v startup '%q --nested %q' "$0" "$out"
 export startup

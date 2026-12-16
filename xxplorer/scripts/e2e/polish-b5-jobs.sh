@@ -135,8 +135,8 @@ XML
 export XDG_RUNTIME_DIR="$W/runtime" XDG_CACHE_HOME="$W/xdg/cache" XDG_STATE_HOME="$D/state" \
     XDG_DATA_HOME="$W/xdg/data" XDG_CONFIG_HOME="$W/xdg/config" W D files \
     WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER=pixman XDG_CURRENT_DESKTOP=labwc \
-    XXPLORER_THEME=shadcn-dark XXPLORER_MULTI_INSTANCE=1
-# The design's own sizes (the default is 90 %, B13), which the coordinates below assume.
+    XXPLORER_THEME=light XXPLORER_MULTI_INSTANCE=1
+# The design's own sizes (the default is 85 %, B13), which the coordinates below assume.
 export XXPLORER_SCALE=100
 unset WAYLAND_DISPLAY DISPLAY XXPLORER_FILEMANAGER1
 printf -v startup '%q --nested %q' "$0" "$out"

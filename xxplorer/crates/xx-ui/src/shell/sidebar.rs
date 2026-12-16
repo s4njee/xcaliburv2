@@ -18,7 +18,9 @@ use xx_sys::mounts::{Volume, VolumeKind};
 
 use super::{DragFiles, PaneEvent, Shell};
 use crate::theme::Palette;
-use crate::widgets::{icon_button, place_icon, section_label, sidebar_row, tip};
+use crate::widgets::{
+    icon, icon_button, place_icon, section_label, sidebar_row, sidebar_row_with, tip,
+};
 
 /// How dim a hidden entry is while Show All Entries lists it.
 const HIDDEN_OPACITY: f32 = 0.45;
@@ -33,8 +35,20 @@ pub(super) enum Section {
 impl Section {
     fn label(self) -> &'static str {
         match self {
-            Section::Places => "Places",
-            Section::Devices => "Devices",
+            Section::Places => {
+                if cfg!(target_os = "macos") {
+                    "Favorites"
+                } else {
+                    "Places"
+                }
+            }
+            Section::Devices => {
+                if cfg!(target_os = "macos") {
+                    "Locations"
+                } else {
+                    "Devices"
+                }
+            }
             Section::Network => "Network",
         }
     }
@@ -79,6 +93,14 @@ pub(super) enum SidebarItem {
     Search(xx_core::searches::SavedSearch),
     /// A tag (M7).
     Tag(String),
+    /// iCloud Drive or another provider's folder (MAC-C4).
+    Cloud(PathBuf),
+    CloudSection,
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    AirDrop,
+    /// A computer nearby, found through Bonjour (MAC-N2, MAC-N6).
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    Nearby(xx_sys::nearby::Computer),
     /// A folder in the Folders tree (F7).
     Folder(PathBuf),
     /// The sidebar's empty space.
@@ -157,7 +179,176 @@ fn place_path(place: &Place) -> Option<PathBuf> {
     }
 }
 
+/// A place on its way to another spot in the list (MAC-S5).
+#[derive(Clone)]
+struct DragPlace(Place);
+
 impl Shell {
+    /// Drag a place to reorder the list: it goes before the one it is dropped on.
+    fn reorder_target(
+        &self,
+        row: Stateful<Div>,
+        place: &Place,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        if !cfg!(target_os = "macos") || !self.attached {
+            return row;
+        }
+        let next = place.target.clone();
+        row.on_drag(DragPlace(place.clone()), |drag, _, _, cx| {
+            let label = crate::places::label(&drag.0);
+            super::file_ops::DragPreview::start(label, cx)
+        })
+        .drag_over::<DragPlace>(move |style, _, _, _| style.border_t_2().border_color(p.text))
+        .on_drop(cx.listener(move |this, drag: &DragPlace, _, cx| {
+            cx.stop_propagation();
+            this.reorder_place(drag.0.target.clone(), Some(next.clone()), cx);
+        }))
+    }
+
+    fn reorder_place(
+        &mut self,
+        target: PlaceTarget,
+        before: Option<PlaceTarget>,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_places(
+            move |file| xx_desktop::places::move_place(file, &target, before.as_ref()),
+            cx,
+        );
+    }
+
+    /// One up or down among the places that are listed.
+    fn nudge_place(&mut self, place: &Place, down: bool, cx: &mut Context<Self>) {
+        let places = crate::places::get(cx);
+        let show_all = crate::places::show_all(cx);
+        let listed: Vec<&PlaceTarget> = (places.places.iter())
+            .filter(|place| Section::of_place(place) == Section::Places)
+            .filter(|place| place_visibility(place, &places, show_all).shown)
+            .map(|place| &place.target)
+            .collect();
+        let Some(at) = listed.iter().position(|target| **target == place.target) else {
+            return;
+        };
+        let before = match down {
+            false if at == 0 => return,
+            false => Some(listed[at - 1].clone()),
+            true if at + 1 == listed.len() => return,
+            true => listed.get(at + 2).map(|target| (*target).clone()),
+        };
+        self.reorder_place(place.target.clone(), before, cx);
+    }
+
+    /// AirDrop, as in Finder's sidebar: a click shows who is near, files dropped on it are sent.
+    #[cfg(target_os = "macos")]
+    fn airdrop_row(&self, p: Palette, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        if !crate::settings::general(cx).airdrop {
+            return None;
+        }
+        let muted = p.muted;
+        let row = sidebar_row("airdrop", "airdrop", "AirDrop", false, false, p)
+            .on_click(cx.listener(|this, _, _, cx| {
+                if !xx_sys::share_sheet::open_airdrop() {
+                    this.status_notice("Couldn't open AirDrop".into(), cx);
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.open_sidebar_menu(SidebarItem::AirDrop, e.position, window, cx);
+                }),
+            )
+            .drag_over::<DragFiles>(move |style, _, _, _| style.bg(muted))
+            .drag_over::<gpui::ExternalPaths>(move |style, _, _, _| style.bg(muted))
+            .on_drop(cx.listener(|this, drag: &DragFiles, _, cx| {
+                cx.stop_propagation();
+                crate::spring::mark_dropped(cx);
+                this.airdrop(drag.paths(), cx);
+            }))
+            .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
+                cx.stop_propagation();
+                crate::spring::mark_dropped(cx);
+                this.airdrop(paths.0.iter().cloned().collect(), cx);
+            }));
+        Some(row)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn airdrop_row(&self, _: Palette, _: &mut Context<Self>) -> Option<Stateful<Div>> {
+        None
+    }
+
+    /// The computers nearby, as Finder lists them under Network (MAC-N2): a click connects as
+    /// Connect to Server does, which lists the server's shares, or for a Mac that shares only
+    /// its screen opens Screen Sharing (MAC-N6); the menu offers both.
+    #[cfg(target_os = "macos")]
+    pub(super) fn nearby_rows(&self, p: Palette, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+        use xx_sys::nearby::Kind;
+        let Some(nearby) = cx.try_global::<super::network::Nearby>() else {
+            return Vec::new();
+        };
+        nearby
+            .0
+            .iter()
+            .map(|computer| {
+                let icon = match computer.kind {
+                    Kind::Laptop => "laptop",
+                    Kind::Desktop => "monitor",
+                    Kind::Server => "server",
+                };
+                let clicked = computer.clone();
+                let menu = computer.clone();
+                sidebar_row(
+                    gpui::SharedString::from(format!("nearby-{}", computer.name)),
+                    icon,
+                    computer.name.clone(),
+                    false,
+                    false,
+                    p,
+                )
+                .on_click(
+                    cx.listener(move |this, _, window, cx| match &clicked.address {
+                        Some(address) => this.connect_address(address, window, cx),
+                        None => this.share_screen_of(clicked.name.clone(), cx),
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        let item = SidebarItem::Nearby(menu.clone());
+                        this.open_sidebar_menu(item, e.position, window, cx);
+                    }),
+                )
+            })
+            .collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn nearby_rows(&self, _: Palette, _: &mut Context<Self>) -> Vec<Stateful<Div>> {
+        Vec::new()
+    }
+
+    /// Connect at Login (MAC-N7), for a saved server or a mounted share that can: ticked when
+    /// it will. Linux has no login step for it yet (share backlog N15).
+    fn login_item(&self, item: &SidebarItem) -> Option<MenuItem> {
+        #[cfg(target_os = "macos")]
+        {
+            let server = super::network::login_server(item)?;
+            Some(
+                MenuItem::new("sb-login", "Connect at Login")
+                    .checked(super::network::connects_at_login(&server)),
+            )
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let _ = item;
+            None
+        }
+    }
+
     /// The sidebar: Places, or the Folders tree when F7 switched to it.
     pub(crate) fn render_sidebar(
         &mut self,
@@ -174,19 +365,9 @@ impl Shell {
 
     /// The sidebar's column and its top bar, for either mode.
     pub(super) fn sidebar_frame(&self, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        div()
+        crate::widgets::sidebar_column(crate::theme::sidebar_width(), p)
             .id("sidebar")
             .role(Role::Navigation)
-            .w(px(220.))
-            .flex_none()
-            .h_full()
-            .bg(p.surface)
-            .border_r_1()
-            .border_color(p.border)
-            .px(px(8.))
-            .pb(px(12.))
-            .flex()
-            .flex_col()
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, e: &MouseDownEvent, window, cx| {
@@ -199,15 +380,31 @@ impl Shell {
     fn render_places(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let places = crate::places::get(cx);
         let show_all = crate::places::show_all(cx);
-        let mut nav = self
-            .sidebar_frame(p, cx)
+        // On the Mac the window's buttons are over the top bar, so that stays put while the
+        // rows scroll.
+        let (frame, nav) = if crate::mac_frame::active() {
+            let rows = div()
+                .id("sidebar-places")
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col();
+            (Some(self.sidebar_frame(p, cx)), rows)
+        } else {
+            (None, self.sidebar_frame(p, cx))
+        };
+        let mut nav = nav
             .aria_label("Places")
+            .when(p.panels, |nav| nav.gap(px(2.)))
             .overflow_y_scroll()
             .on_drop(cx.listener(|this, drag: &DragFiles, _, cx| {
                 this.add_dragged_places(drag.paths(), cx);
             }))
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
                 this.add_dragged_places(paths.0.iter().cloned().collect(), cx);
+            }))
+            .on_drop(cx.listener(|this, drag: &DragPlace, _, cx| {
+                this.reorder_place(drag.0.target.clone(), None, cx);
             }));
 
         let mut network = Vec::new();
@@ -225,24 +422,57 @@ impl Shell {
         }
         let places_seen = Visibility::new(Section::Places.hidden(&places), show_all);
         if places_seen.shown {
-            // My Computer (2026-12-03): the start page, first in Places.
-            let computer = sidebar_row(
-                "my-computer",
-                "monitor",
-                "My Computer",
-                self.is_computer(),
-                false,
-                p,
-            )
-            .on_click(cx.listener(|this, _, _, cx| this.show_computer(cx)));
+            // My Computer (2026-12-03): the start page, first in Places. On a Mac it is under
+            // Locations by the computer's name, as in Finder (MAC-D3).
+            let computer = (!crate::words::MAC).then(|| {
+                sidebar_row(
+                    "my-computer",
+                    "monitor",
+                    "My Computer",
+                    self.is_computer(),
+                    false,
+                    p,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.show_computer(cx)))
+            });
             // The Gallery (2026-12-03): every photo and video by date taken.
             let gallery = sidebar_row("gallery", "image", "Gallery", self.is_gallery(), false, p)
                 .on_click(cx.listener(|this, _, _, cx| this.show_gallery(cx)));
             nav = nav
                 .child(self.section_header(Section::Places, &places_seen, false, p, cx))
-                .child(computer)
+                .children(computer)
                 .child(gallery)
+                .children(self.airdrop_row(p, cx))
                 .children(rows);
+        }
+
+        // iCloud Drive and the other providers' folders (MAC-C4), only where there are any.
+        let prefs = crate::settings::general(cx);
+        let cloud = crate::volumes::cloud_places(cx);
+        if !cloud.is_empty() && prefs.cloud_section {
+            let label = div()
+                .id("cloud-section")
+                .child(section_label("Cloud", true, p))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.open_sidebar_menu(SidebarItem::CloudSection, e.position, window, cx);
+                    }),
+                );
+            nav = nav.child(label);
+            let mut i = 0;
+            for place in cloud {
+                let apps = (place.name == xx_sys::cloud::ICLOUD_DRIVE).then_some(prefs.cloud_apps);
+                nav = nav.child(self.cloud_row(i, place, apps, false, p, cx));
+                i += 1;
+                if apps == Some(true) {
+                    for app in crate::volumes::cloud_apps(cx) {
+                        nav = nav.child(self.cloud_row(i, app, None, true, p, cx));
+                        i += 1;
+                    }
+                }
+            }
         }
 
         // Recent (plan §5 "Recents", M7), as Dolphin's group: files and locations desktop apps
@@ -274,6 +504,8 @@ impl Shell {
         // Saved searches (M7, plan §6.8), after Places like Dolphin's "Search For": click
         // reruns one in its folder.
         let searches = crate::searches::list(cx);
+        #[cfg(target_os = "macos")]
+        let have_searches = !searches.is_empty();
         if !searches.is_empty() {
             nav = nav.child(section_label("Searches", true, p));
             for (i, search) in searches.into_iter().enumerate() {
@@ -305,6 +537,28 @@ impl Shell {
                 );
             }
         }
+        // Finder's Smart Folders (MAC-X3), after ours.
+        #[cfg(target_os = "macos")]
+        {
+            let finder = crate::searches::finder_folders(cx);
+            if !finder.is_empty() && !have_searches {
+                nav = nav.child(section_label("Searches", true, p));
+            }
+            for (i, folder) in finder.into_iter().enumerate() {
+                let active = self
+                    .searching
+                    .as_ref()
+                    .and_then(|run| run.smart.as_ref())
+                    .is_some_and(|smart| smart.name == folder.name);
+                let file = folder.file.clone();
+                nav = nav.child(
+                    sidebar_row(("smart-folder", i), "search", folder.name, active, false, p)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_smart_folder(&file, cx);
+                        })),
+                );
+            }
+        }
         // Tags (M7, plan §6.9): a dot in each tag's colour; click shows its files.
         let tags = crate::tags::list(cx);
         if !tags.is_empty() {
@@ -323,17 +577,15 @@ impl Shell {
                         .items_center()
                         .gap(px(8.))
                         .px(px(8.))
-                        .rounded(px(4.))
+                        .rounded(p.corner(if p.panels { p.row_radius } else { 4. }))
+                        .text_color(if active { p.text } else { p.name })
                         .cursor_pointer()
                         .when(active, |row| row.bg(p.muted))
-                        .when(!active, |row| row.hover(|row| row.bg(p.muted.opacity(0.5))))
+                        .when(!active, |row| row.hover(|row| row.bg(p.row_hover)))
                         .child(
-                            div()
-                                .size(px(10.))
+                            crate::tags::dot(slot, 10., p.text_muted)
                                 .ml(px(3.))
-                                .mr(px(3.))
-                                .rounded_full()
-                                .bg(crate::tags::colour(slot)),
+                                .mr(px(3.)),
                         )
                         .child(div().flex_1().min_w_0().truncate().child(name.clone()))
                         .on_click(cx.listener(move |this, _, _, cx| this.show_tag(&name, cx)))
@@ -352,8 +604,22 @@ impl Shell {
         let (devices, mounts) = self.device_rows(&places, show_all, p, cx);
         let devices_seen = Visibility::new(Section::Devices.hidden(&places), show_all);
         if devices_seen.shown {
+            // MAC-D3: the computer first, by its name, as in Finder.
+            let computer = (crate::words::MAC && crate::settings::general(cx).locations_computer)
+                .then(|| {
+                    sidebar_row(
+                        "my-computer",
+                        "monitor",
+                        crate::volumes::computer_label(),
+                        self.is_computer(),
+                        false,
+                        p,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.show_computer(cx)))
+                });
             nav = nav
                 .child(self.section_header(Section::Devices, &devices_seen, true, p, cx))
+                .children(computer)
                 .children(devices);
         }
         let network_seen = Visibility::new(Section::Network.hidden(&places), show_all);
@@ -379,14 +645,31 @@ impl Shell {
             for (i, place, seen) in network {
                 nav = nav.child(self.network_place_row(i, place, &seen, p, cx));
             }
+            for row in self.nearby_rows(p, cx) {
+                nav = nav.child(network_seen.style(row));
+            }
         }
-        nav.into_any_element()
+        match frame {
+            Some(frame) => frame.child(nav).into_any_element(),
+            None => nav.into_any_element(),
+        }
     }
 
     fn render_sidebar_top(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let folders = crate::sidebar_mode::get(cx) == SidebarMode::Folders;
+        let mac = crate::mac_frame::active();
+        let (top, height) = if mac {
+            crate::mac_frame::sidebar_bar(p.panels)
+        } else {
+            (0., 48.)
+        };
         div()
-            .h(px(48.))
+            .id("sidebar-top")
+            .mt(px(top))
+            .h(px(height))
+            // The window's buttons are at its left (MAC-A2), and it moves the window.
+            .when(mac, |d| Self::moves_window(d, cx))
+            .when(mac && !p.panels, |d| d.pb(px(9.)))
             .flex()
             .flex_none()
             .items_center()
@@ -404,8 +687,10 @@ impl Shell {
             .child(
                 div()
                     .pl(px(4.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(if folders { "Folders" } else { "Files" }),
+                    .font_weight(p.title_weight())
+                    // No room beside the Mac's window buttons, and no need: the section
+                    // titles below say which it is.
+                    .when(!mac, |d| d.child(if folders { "Folders" } else { "Files" })),
             )
             .child(
                 div()
@@ -413,9 +698,9 @@ impl Shell {
                     .gap(px(4.))
                     .child(tip(
                         if folders {
-                            "Show Places (F7)"
+                            crate::keymap::hint("Show Places", "ToggleFolders", "F7", cx)
                         } else {
-                            "Show the folder tree (F7)"
+                            crate::keymap::hint("Show the folder tree", "ToggleFolders", "F7", cx)
                         },
                         icon_button(
                             "sidebar-mode",
@@ -432,7 +717,12 @@ impl Shell {
                         .on_click(cx.listener(|_, _, _, cx| Self::toggle_sidebar_mode(cx))),
                     ))
                     .child(tip(
-                        "New tab (Ctrl+T)",
+                        crate::keymap::hint(
+                            "New tab",
+                            "NewTab",
+                            crate::words::pick("Ctrl+T", ""),
+                            cx,
+                        ),
                         icon_button("new-tab", "plus", 28., p.text_muted, p)
                             .aria_label("New tab")
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -443,7 +733,7 @@ impl Shell {
                             })),
                     ))
                     .child(tip(
-                        "Hide sidebar (F9)",
+                        crate::keymap::hint("Hide sidebar", "ToggleSidebar", "F9", cx),
                         icon_button("hide-sidebar", "sidebar", 28., p.text_muted, p)
                             .aria_label("Hide sidebar")
                             .on_click(|_, window, cx| {
@@ -499,7 +789,7 @@ impl Shell {
         let row = sidebar_row(
             ("place", i),
             place_icon(&place.icon),
-            place.title.clone(),
+            crate::places::label(place),
             active,
             path.is_none(),
             p,
@@ -537,7 +827,7 @@ impl Shell {
                 this.navigate(t, cx);
             }
         }));
-        let row = seen.style(row);
+        let row = self.reorder_target(seen.style(row), place, p, cx);
         let row = match spring_path {
             Some(path) => Self::spring_target(row, path, cx),
             None => row,
@@ -565,6 +855,110 @@ impl Shell {
         .into_any_element()
     }
 
+    /// `apps`: iCloud Drive, and whether the folders of apps are listed under it. `inside`: one
+    /// of those.
+    fn cloud_row(
+        &self,
+        i: usize,
+        place: xx_sys::cloud::CloudPlace,
+        apps: Option<bool>,
+        inside: bool,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let path = place.path;
+        let active = path == self.location && !self.covered();
+        let (menu_path, middle_path) = (path.clone(), path.clone());
+        let target = path.clone();
+        let color = crate::widgets::sidebar_icon_color(active, false, p);
+        let picture = match crate::volumes::cloud_icon(&path, cx) {
+            Some(file) => gpui::img(file).size(px(16.)).flex_none().into_any_element(),
+            None => {
+                let name = if inside { "folder" } else { "cloud-line" };
+                icon(name, crate::theme::sidebar_icons().0, color).into_any_element()
+            }
+        };
+        let row = sidebar_row_with(("cloud", i), picture, place.name, active, false, p)
+            .when(inside, |row| row.pl(px(28.)))
+            .when_some(apps, |row, open| {
+                row.child(div().flex_1()).child(
+                    div()
+                        .id("cloud-apps")
+                        .debug_selector(|| "cloud-apps".into())
+                        .role(Role::Button)
+                        .aria_label(if open {
+                            "Hide the folders of apps"
+                        } else {
+                            "Show the folders of apps"
+                        })
+                        .size(px(20.))
+                        .flex_none()
+                        .rounded(p.corner(4.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .hover(|s| s.bg(p.border))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.list_cloud_apps(!open, cx);
+                        }))
+                        .child(icon(
+                            if open {
+                                "chevron-down"
+                            } else {
+                                "chevron-right"
+                            },
+                            14.,
+                            p.text_muted,
+                        )),
+                )
+            })
+            .debug_selector(move || format!("cloud-place-{i}"))
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(move |this, _, _, cx| {
+                    if this.attached {
+                        cx.emit(PaneEvent::MiddleOpen(middle_path.clone()));
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    let item = SidebarItem::Cloud(menu_path.clone());
+                    this.open_sidebar_menu(item, e.position, window, cx);
+                }),
+            )
+            .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
+                if e.modifiers().control && this.attached {
+                    cx.emit(PaneEvent::MiddleOpen(target.clone()));
+                } else {
+                    this.navigate(target.clone(), cx);
+                }
+            }));
+        Self::folder_drop(Self::spring_target(row, path.clone(), cx), path, cx).into_any_element()
+    }
+
+    /// Show or hide the folders that apps keep in iCloud Drive (MAC-C4).
+    fn list_cloud_apps(&mut self, on: bool, cx: &mut Context<Self>) {
+        let mut prefs = crate::settings::general(cx);
+        prefs.cloud_apps = on;
+        crate::settings::set_general(prefs, cx).detach();
+        cx.refresh_windows();
+        let read = crate::volumes::read_cloud_apps(cx);
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = read.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.list_cloud_apps(false, cx);
+                    this.status_notice(format!("Couldn't list the folders of apps · {error}"), cx);
+                });
+            }
+        })
+        .detach();
+    }
+
     fn network_place_row(
         &self,
         i: usize,
@@ -584,7 +978,7 @@ impl Shell {
             sidebar_row(
                 ("net", i),
                 place_icon(&place.icon),
-                place.title.clone(),
+                crate::places::label(place),
                 false,
                 address.is_none(),
                 p,
@@ -648,7 +1042,12 @@ impl Shell {
                             .destructive(true),
                     );
                 }
+                if cfg!(target_os = "macos") && self.attached {
+                    top.push(MenuItem::new("sb-up", "Move Up").icon("icons/chevron-up.svg"));
+                    top.push(MenuItem::new("sb-down", "Move Down").icon("icons/chevron-down.svg"));
+                }
                 top.push(MenuItem::new("sb-edit", "Edit…").icon("icons/pencil.svg"));
+                top.extend(self.login_item(item));
                 hide.push(MenuItem::new("sb-hide", "Hide").checked(place.hidden));
                 bottom.push(MenuItem::new("sb-remove", "Remove").icon("icons/close.svg"));
                 Some(Section::of_place(place))
@@ -662,12 +1061,22 @@ impl Shell {
                 if self.attached && volume.mount_point.is_some() {
                     top.push(MenuItem::new("sb-analyze", "Analyze").icon("icons/treemap.svg"));
                 }
+                top.extend(self.login_item(item));
+                // MAC-E4: a camera's card.
+                if self.attached && super::photo_import::has_photos(volume) {
+                    top.push(
+                        MenuItem::new("sb-import-photos", "Import Photos…").icon("icons/image.svg"),
+                    );
+                }
                 if let Some(label) = self.removal_label(volume, cx) {
                     top.push(MenuItem::new("sb-eject", label).icon("icons/eject.svg"));
                 }
                 // Drive tools live in Properties' Drive tab (research.md "Drive tools").
                 if volume.mount_point.is_some() && volume.kind != VolumeKind::Network {
-                    bottom.push(MenuItem::new("sb-volume-properties", "Properties"));
+                    bottom.push(MenuItem::new(
+                        "sb-volume-properties",
+                        crate::words::PROPERTIES,
+                    ));
                 }
                 if volume.block.is_some()
                     && !volume.locked
@@ -676,13 +1085,19 @@ impl Shell {
                 {
                     bottom.push(MenuItem::new("sb-rename", "Rename…").icon("icons/pencil.svg"));
                 }
-                // Format… (2026-12-03): removable drives udisks2 knows; the dialog says why
-                // when one can't be formatted after all.
-                if self.attached && volume.block.is_some() && (volume.removable || volume.can_eject)
+                // Format… (2026-12-03): removable drives udisks2 knows (diskutil on a Mac,
+                // MAC-D5); the dialog says why when one can't be formatted after all.
+                if self.attached
+                    && volume.block.is_some()
+                    && (volume.removable || volume.can_eject)
+                    && !volume.image
                 {
                     bottom.push(MenuItem::new("sb-format", "Format…").icon("icons/drive.svg"));
                 }
-                if let Some(udi) = &volume.block {
+                // The Mac gives a hidden drive's name to the next one that is plugged in.
+                if cfg!(target_os = "linux")
+                    && let Some(udi) = &volume.block
+                {
                     hide.push(
                         MenuItem::new("sb-hide", "Hide")
                             .checked(places.hidden_devices.contains(udi)),
@@ -690,7 +1105,27 @@ impl Shell {
                 }
                 Some(Section::of_volume(volume))
             }
-            SidebarItem::Section(section) => Some(*section),
+            SidebarItem::Section(section) => {
+                if cfg!(target_os = "macos") && *section == Section::Places {
+                    top.push(MenuItem::new("sb-finder", "Add Finder's Favorites"));
+                }
+                Some(*section)
+            }
+            SidebarItem::AirDrop => {
+                bottom.push(MenuItem::new("sb-hide-airdrop", "Hide"));
+                return group_items([top, bottom]);
+            }
+            SidebarItem::Nearby(computer) => {
+                if computer.address.is_some() {
+                    top.push(MenuItem::new("sb-connect", "Connect").icon("icons/globe.svg"));
+                }
+                if computer.screen {
+                    top.push(
+                        MenuItem::new("sb-share-screen", "Share Screen…").icon("icons/monitor.svg"),
+                    );
+                }
+                return group_items([top, bottom]);
+            }
             SidebarItem::Tag(_) => {
                 top.push(MenuItem::new("sb-show-tag", "Show tagged files").icon("icons/tag.svg"));
                 bottom.push(
@@ -702,6 +1137,19 @@ impl Shell {
                 top.push(MenuItem::new("sb-run-search", "Run").icon("icons/search.svg"));
                 bottom.push(MenuItem::new("sb-remove-search", "Remove").icon("icons/close.svg"));
                 None
+            }
+            SidebarItem::CloudSection => {
+                bottom.push(MenuItem::new("sb-hide-cloud", "Hide Section"));
+                return group_items([top, bottom]);
+            }
+            SidebarItem::Cloud(_) => {
+                if self.attached {
+                    top.push(
+                        MenuItem::new("sb-open-tab", "Open in New Tab").icon("icons/plus.svg"),
+                    );
+                }
+                bottom.push(MenuItem::new("sb-properties", crate::words::PROPERTIES));
+                return group_items([top, bottom]);
             }
             SidebarItem::Folder(path) => {
                 if self.attached {
@@ -718,7 +1166,7 @@ impl Shell {
                         MenuItem::new("sb-add-place", "Add to Places").icon("icons/folder.svg"),
                     );
                 }
-                top.push(MenuItem::new("sb-properties", "Properties"));
+                top.push(MenuItem::new("sb-properties", crate::words::PROPERTIES));
                 bottom.push(
                     MenuItem::new("sb-show-places", "Show Places").icon("icons/folder-tree.svg"),
                 );
@@ -795,7 +1243,7 @@ impl Shell {
                     cx.emit(PaneEvent::AnalyzeDiskUsage(path));
                 }
             }
-            ("sb-open-tab", SidebarItem::Folder(path)) => {
+            ("sb-open-tab", SidebarItem::Folder(path) | SidebarItem::Cloud(path)) => {
                 cx.emit(PaneEvent::OpenTab {
                     path,
                     foreground: false,
@@ -808,7 +1256,7 @@ impl Shell {
                     cx,
                 );
             }
-            ("sb-properties", SidebarItem::Folder(path)) => {
+            ("sb-properties", SidebarItem::Folder(path) | SidebarItem::Cloud(path)) => {
                 self.show_properties_for(vec![path], window, cx)
             }
             ("sb-volume-properties", SidebarItem::Volume(volume)) => {
@@ -816,6 +1264,43 @@ impl Shell {
                     self.show_drive_properties(mount, window, cx)
                 }
             }
+            ("sb-hide-cloud", _) => {
+                let mut prefs = crate::settings::general(cx);
+                prefs.cloud_section = false;
+                crate::settings::set_general(prefs, cx).detach();
+                cx.refresh_windows();
+                let text = "Settings → View shows the cloud folders again";
+                self.status_notice(text.into(), cx);
+            }
+            #[cfg(target_os = "macos")]
+            ("sb-login", item) => {
+                if let Some(server) = super::network::login_server(&item) {
+                    self.toggle_login_server(server, cx);
+                }
+            }
+            ("sb-connect", SidebarItem::Nearby(computer)) => {
+                if let Some(address) = computer.address {
+                    self.connect_address(&address, window, cx);
+                }
+            }
+            #[cfg(target_os = "macos")]
+            ("sb-share-screen", SidebarItem::Nearby(computer)) => {
+                self.share_screen_of(computer.name, cx)
+            }
+            ("sb-hide-airdrop", _) => {
+                let mut prefs = crate::settings::general(cx);
+                prefs.airdrop = false;
+                crate::settings::set_general(prefs, cx).detach();
+                cx.refresh_windows();
+                let text = "Settings → View shows AirDrop again";
+                self.status_notice(text.into(), cx);
+            }
+            #[cfg(target_os = "macos")]
+            ("sb-finder", _) => {
+                self.change_places(|file| Ok(crate::places::import_finder(file)? > 0), cx)
+            }
+            ("sb-up", SidebarItem::Place(place)) => self.nudge_place(&place, false, cx),
+            ("sb-down", SidebarItem::Place(place)) => self.nudge_place(&place, true, cx),
             ("sb-show-places" | "sb-show-folders", _) => Self::toggle_sidebar_mode(cx),
             ("sb-empty-trash", _) => self.confirm_empty_trash(window, cx),
             ("sb-edit", SidebarItem::Place(place)) => self.prompt_edit_place(place, window, cx),
@@ -847,6 +1332,9 @@ impl Shell {
             }
             ("sb-format", SidebarItem::Volume(volume)) => {
                 self.prompt_format(volume.block, window, cx)
+            }
+            ("sb-import-photos", SidebarItem::Volume(volume)) => {
+                self.prompt_photo_import(volume, window, cx)
             }
             _ => {}
         }
@@ -901,8 +1389,16 @@ impl Shell {
             );
             return;
         }
-        if self.location != search.folder {
-            self.navigate(search.folder.clone(), cx);
+        // A search of `/` on a Mac is one of This Mac (MAC-X2).
+        let folder = if crate::words::MAC && search.folder == Path::new("/") {
+            self.search_scope = super::search::SearchScope::Mac;
+            xx_desktop::xdg::home()
+        } else {
+            self.search_scope = super::search::SearchScope::Folder;
+            search.folder.clone()
+        };
+        if self.location != folder {
+            self.navigate(folder, cx);
         }
         // The field shows the query, so Escape (clear) ends it as for a typed search.
         self.search
@@ -967,6 +1463,10 @@ mod tests {
             can_unmount: false,
             can_eject: removable,
             locked: false,
+            drive: None,
+            image: false,
+            media: xx_sys::mounts::Media::Disk,
+            read_only: false,
             pool: None,
         };
         let stick = volume("/org/freedesktop/UDisks2/block_devices/sdb1", true);

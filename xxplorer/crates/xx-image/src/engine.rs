@@ -191,13 +191,33 @@ pub fn write(
     cancel: &AtomicBool,
     progress: &(dyn Fn(Progress) + Sync),
 ) -> Result<Report, Error> {
+    let path = image.path.clone();
+    let format = image.format;
+    let entry = image.entry;
+    write_from(
+        move || open_decoded(&path, format, entry),
+        image.size,
+        device,
+        options,
+        cancel,
+        progress,
+    )
+}
+
+/// Use the same write, sync and readback pipeline with a caller-supplied decoder.
+/// The reader is created on the decoder thread, so it need not implement Send.
+pub fn write_from<R: Read>(
+    open: impl FnOnce() -> io::Result<R> + Send + 'static,
+    total: Option<u64>,
+    device: &mut dyn Device,
+    options: &Options,
+    cancel: &AtomicBool,
+    progress: &(dyn Fn(Progress) + Sync),
+) -> Result<Report, Error> {
     let block = round_up(
         options.block.max(options.align.max(1)),
         options.align.max(1),
     );
-    let total = image.size;
-    let mut reader = open_decoded(&image.path, image.format, image.entry)
-        .map_err(|error| Error::Image { offset: 0, error })?;
     let (free_tx, free_rx) = mpsc::channel::<Aligned>();
     let (full_tx, full_rx) = mpsc::sync_channel::<Msg>(POOL);
     for _ in 0..POOL {
@@ -206,6 +226,13 @@ pub fn write(
     let decoder = std::thread::Builder::new()
         .name("xx-image-decode".into())
         .spawn(move || {
+            let mut reader = match open() {
+                Ok(reader) => reader,
+                Err(error) => {
+                    let _ = full_tx.send(Msg::Failed(0, error));
+                    return;
+                }
+            };
             let mut offset = 0u64;
             while let Ok(mut buf) = free_rx.recv() {
                 match read_full(&mut reader, &mut buf.bytes_mut()[..block]) {
@@ -232,8 +259,12 @@ pub fn write(
     // Stop the decoder whatever happened: it sees its channels close.
     drop(full_rx);
     drop(free_tx);
-    let _ = decoder.join();
+    let decoded = decoder.join();
     let (written, sha256, crcs) = result?;
+    decoded.map_err(|_| Error::Image {
+        offset: written,
+        error: io::Error::other("image decoder panicked"),
+    })?;
 
     progress(Progress {
         phase: Phase::Syncing,

@@ -50,8 +50,14 @@ fn every_tool_runs_by_its_link_and_by_name() {
         ("xc", &["--version"][..], "xc "),
         ("xct", &["--version"][..], "xct "),
         ("xs-rs", &["--version"][..], "xs-rs "),
+        ("xsend", &["--version"][..], "xsend "),
+        ("xrecv", &["--version"][..], "xrecv "),
         ("xdis", &["--version"][..], "xdis "),
+        ("xdu", &["--version"][..], "xdu "),
+        ("xon", &["--version"][..], "xon "),
         ("xq", &["--version"][..], "xq "),
+        ("xsum", &["--version"][..], "xsum "),
+        ("xt", &["--version"][..], "xt "),
         ("xtop", &["--version"][..], "xtop "),
         ("xd", &["--xd-help"][..], "xd:"),
     ] {
@@ -84,4 +90,45 @@ fn xs_rs_copies_locally_through_the_one_binary() {
         std::fs::read(dir.path().join("dst/sub/b")).unwrap(),
         b"hi\n"
     );
+}
+
+#[test]
+fn xon_stages_with_the_multicall_xs_peer_and_cleans_remote_scratch() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let dir = fixture.path();
+    let bin = dir.join("bin");
+    stdout(&run(
+        Path::new(EXE),
+        &["--install-links", bin.to_str().unwrap()],
+        dir,
+    ));
+    let hosts = dir.join("hosts.toml");
+    std::fs::write(&hosts, "[[host]]\nname = \"worker\"\nssh = \"worker\"\n").unwrap();
+    let ssh = dir.join("ssh stand-in");
+    std::fs::write(&ssh, "#!/bin/sh\n[ \"$1\" = '-F' ] && shift 2\n[ \"$1\" = '-T' ] && shift\n[ \"$1\" = '--' ] && shift\n[ \"$1\" = worker ] || exit 99\nshift\nexec /bin/sh -c \"$*\"\n").unwrap();
+    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let job = dir.join("task");
+    std::fs::write(&job, "#!/bin/sh\npwd > \"$1\"; cat input; exit 7\n").unwrap();
+    std::fs::set_permissions(&job, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(dir.join("input"), "bytes from xs-engine\n").unwrap();
+    let marker = dir.join("remote-directory");
+    let result = Command::new(EXE)
+        .current_dir(dir)
+        .env_remove("XCALIBUR_TOOL")
+        .env("XCAL_SSH", &ssh)
+        .env("XCAL_HOSTS", &hosts)
+        .env("XDG_RUNTIME_DIR", dir)
+        .env("XCAL_XON_REMOTE_XS_RS", bin.join("xs-rs"))
+        .args([
+            "xon", "worker", "--put", "task", "--put", "input", "--", "./task",
+        ])
+        .arg(&marker)
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(7), "{result:?}");
+    assert_eq!(result.stdout, b"== worker ==\nbytes from xs-engine\n");
+    let remote_dir = std::fs::read_to_string(marker).unwrap();
+    assert!(!Path::new(remote_dir.trim_end()).exists(), "{remote_dir}");
 }

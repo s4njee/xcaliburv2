@@ -70,7 +70,7 @@ impl Browser {
             || self.info_dialog.is_some()
             || self.create_dialog.is_some()
             || self.extract_dialog.is_some()
-            || self.preparing_extract
+            || self.extract_preparation.is_some()
             || self.jobs.shown.is_some()
         {
             return;

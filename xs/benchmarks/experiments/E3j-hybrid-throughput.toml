@@ -1,0 +1,31 @@
+id = "E3j-hybrid-throughput"
+kind = "screening"
+hypothesis = "The default hybrid SSH exchange and X25519 give equivalent wall times within 3% for fresh copies."
+primary = "wall_s"
+delta = 0.03
+blocks = 8
+control = "classical"
+verify = "first-last"
+cleanup = "eager"
+
+[arms.classical]
+tool = "xs-rs"
+rev = "7ef014aff7df"
+flags = ["-a", "--no-require-pq"]
+ssh_options = ["-c", "chacha20-poly1305@openssh.com", "-o", "KexAlgorithms=curve25519-sha256"]
+expected_kex = "curve25519-sha256"
+
+[arms.hybrid]
+tool = "xs-rs"
+rev = "7ef014aff7df"
+flags = ["-a", "--no-require-pq"]
+ssh_options = ["-c", "chacha20-poly1305@openssh.com"]
+expected_kex = "mlkem768x25519-sha256"
+
+[matrix]
+link = "lan"
+corpus = ["mixed-bimodal", "large-text"]
+scenario = ["fresh"]
+direction = ["freya>neo", "neo>freya"]
+client = ["sender"]
+cache = ["warm"]

@@ -31,6 +31,8 @@ flags or commands that apply to the current operation.
 | `UnsupportedMethod { method }` | `unsupported_method` | A member uses a method xc does not support, such as encryption. | Name the method. |
 | `PasswordRequired` | `password_required` | Reserved for encrypted archives (API-6). | Ask for the password. |
 | `WrongPassword` | `wrong_password` | Reserved for encrypted archives (API-6). | Ask again. |
+| `UnknownSigner { fingerprint }` | `unknown_signer` | The signature has no matching trusted key. | Show the fingerprint and offer to check the public key. |
+| `SignerOutOfScope { fingerprint }` | `signer_out_of_scope` | A registered signing key's rule does not cover the archive name. | Show the fingerprint and the rule failure. |
 | `Corrupt { entry, offset }` | `corrupt` | The archive's structure or data is damaged: a bad checksum, an undecodable stream, an inconsistent header. | Offer to extract what can be read. |
 | `Truncated` | `truncated` | The archive or stream ends early. | As for `Corrupt`. |
 | `LimitExceeded { limit }` | `limit_exceeded` | A safety limit was reached; `limit` names it. | Name the limit. |
@@ -49,6 +51,25 @@ flags or commands that apply to the current operation.
 | `Other` | `other` | Not classified yet. Seeing it is a bug: please report it. | Show the message. |
 
 `ErrorKind` is `#[non_exhaustive]`: match it with a fallback arm.
+
+## xc verify exit status
+
+| Status | Meaning |
+| ---: | --- |
+| 0 | All requested checks passed |
+| 1 | General failure, such as a read or permission error |
+| 2 | Usage error |
+| 3 | Archive or checksum file was missing |
+| 4 | Archive or manifest format is unsupported |
+| 5 | Corruption, truncation, or a signature, manifest, or checksum mismatch |
+| 6 | Conflict or refused entry |
+| 7 | Completed with warnings under `--strict` |
+| 8 | The signer is unknown |
+| 9 | The signer is outside its configured archive-name scope |
+| 130 | Interrupted |
+
+With `--progress=json`, the `unknown_signer` and `signer_out_of_scope`
+error events also carry a `fingerprint` field.
 
 ## How the kind is chosen
 

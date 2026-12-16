@@ -69,7 +69,7 @@ pub struct Probed {
     pub cached: bool,
 }
 
-fn stamp(path: &Path) -> anyhow::Result<FileStamp> {
+pub(crate) fn stamp(path: &Path) -> anyhow::Result<FileStamp> {
     Ok(FileStamp::from_metadata(
         &std::fs::metadata(path).with_context(|| format!("cannot read {}", path.display()))?,
     ))
@@ -182,7 +182,7 @@ fn probe_sorted(ledger: &mut Ledger, req: &ProbeRequest) -> anyhow::Result<Vec<P
 }
 
 /// The newest scene list the ledger has for `path`, as `(detector, frames)`.
-fn stored_scenes(ledger: &Ledger, path: &Path) -> anyhow::Result<Option<(String, Vec<u64>)>> {
+pub(crate) fn stored_scenes(ledger: &Ledger, path: &Path) -> anyhow::Result<Option<(String, Vec<u64>)>> {
     let Ok(stamp) = stamp(path) else { return Ok(None) };
     Ok(ledger
         .scenes(path, stamp, SCENES_VERSION)?

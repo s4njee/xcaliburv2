@@ -73,10 +73,7 @@ impl PasswordFlow {
     }
 
     pub(crate) fn clear_before_cancel(&mut self, cx: &mut Context<Browser>) {
-        if let Some(prompt) = &mut self.prompt {
-            prompt.field.update(cx, |field, cx| drop(field.take(cx)));
-            prompt.answered = true;
-        }
+        self.clear_prompt(cx);
         self.batch = None;
         self.inherited_archive = None;
         self.store.clear();
@@ -84,12 +81,27 @@ impl PasswordFlow {
 }
 
 impl Browser {
+    pub(crate) fn clear_keyring_choices(&mut self) {
+        for card in &mut self.jobs.cards {
+            let flow = &mut card.passwords;
+            flow.store.clear();
+            if let Some(prompt) = &mut flow.prompt {
+                prompt.key = None;
+                prompt.save = false;
+                prompt.managing = None;
+            }
+        }
+    }
+
     /// Called after each drain, before moving on to the next poll or closing
     /// the window. Lookups and writes stay off the UI thread.
     pub(crate) fn sync_password_flows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut lookups = Vec::new();
         let mut stores = Vec::new();
         for card in &mut self.jobs.cards {
+            if card.is_cancelling() {
+                continue;
+            }
             let flow = &mut card.passwords;
             if let Some(status) = card.view.status() {
                 if std::mem::replace(&mut flow.terminal_synced, true) {
@@ -114,7 +126,7 @@ impl Browser {
                 }
                 flow.inherited_archive = None;
                 let store = std::mem::take(&mut flow.store);
-                if success && !store.is_empty() {
+                if self.use_keyring && success && !store.is_empty() {
                     flow.writing = true;
                     stores.push((card.id, store));
                 }
@@ -190,7 +202,9 @@ impl Browser {
                 managing: None,
                 _subscriptions: [change, submit],
             });
-            lookups.push((job, id, archive.clone(), *attempt == 1));
+            if self.use_keyring {
+                lookups.push((job, id, archive.clone(), *attempt == 1));
+            }
         }
         for (job, id, archive, try_saved) in lookups {
             cx.spawn(async move |this, cx| {
@@ -240,6 +254,9 @@ impl Browser {
         found: Option<keyring::Lookup>,
         cx: &mut Context<Self>,
     ) {
+        if !self.use_keyring {
+            return;
+        }
         let Some(card) = self.jobs.cards.iter_mut().find(|card| card.id == job) else {
             return;
         };
@@ -391,6 +408,9 @@ impl Browser {
     }
 
     fn manage_passwords(&mut self, remove: bool, cx: &mut Context<Self>) {
+        if !self.use_keyring {
+            return;
+        }
         let Some(card) = self.jobs.shown_mut() else {
             return;
         };

@@ -1,6 +1,8 @@
 //! `UDisks` against a fake udisks2 on a private peer-to-peer D-Bus connection: the calls and
 //! their order are checked without touching any real device.
 
+#![cfg(target_os = "linux")]
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 

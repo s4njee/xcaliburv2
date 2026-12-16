@@ -1,5 +1,6 @@
 //! xdis: distributed, fault-tolerant batch runs. See `plan.md` at the repository root.
 
+mod av1;
 pub mod cli;
 pub mod comics;
 pub mod config;
@@ -18,6 +19,7 @@ pub mod paths;
 pub mod remote;
 pub mod session;
 pub mod tui;
+mod video;
 pub mod view;
 pub mod worker;
 pub mod xd;

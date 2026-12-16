@@ -18,7 +18,7 @@ use super::{
 };
 use crate::control::{JobControl, Reservation};
 use crate::tree::{Bytes, Dir, Inode, Kind, PinnedDir, Stamp, component};
-use crate::undo::{EntryRef, StampAliases};
+use crate::undo::{EntryRef, LastOperation, OperationKind, StampAliases};
 
 const VERSION: u8 = 1;
 const PREFIX: &str = "archive-";
@@ -486,6 +486,18 @@ impl ArchiveJob {
         Ok(false)
     }
 
+    /// What undoing this job would take back: its one output.
+    pub(crate) fn last_operation(&self) -> LastOperation {
+        LastOperation {
+            kind: match self.plan.recipe {
+                Recipe::Compress { .. } => OperationKind::Compress,
+                Recipe::Extract { .. } => OperationKind::Extract,
+            },
+            count: 1,
+            name: self.output_name().as_os_str().to_owned(),
+        }
+    }
+
     pub(crate) fn undo_candidate(&self) -> Option<SystemTime> {
         if self.status.undone {
             None
@@ -498,6 +510,7 @@ impl ArchiveJob {
         &mut self,
         trash: &crate::Trash,
         aliases: &StampAliases,
+        redo: &mut crate::redo::Collector,
     ) -> anyhow::Result<usize> {
         let (stamp, _) = self
             .status
@@ -511,7 +524,9 @@ impl ArchiveJob {
             component(self.output_name())?,
             aliases.resolve(stamp),
         );
-        if !self.status.undo_started {
+        if self.status.undo_started {
+            redo.resumed();
+        } else {
             entry.require_current()?;
             self.record(Record::UndoStarted)?;
         }
@@ -524,7 +539,8 @@ impl ArchiveJob {
             .iter()
             .map(|(path, stamp)| (path.0.as_path(), *stamp))
             .collect();
-        entry.trash_if_present(trash, |path| children.get(path).copied(), aliases)?;
+        let trashed = entry.trash_if_present(trash, |path| children.get(path).copied(), aliases)?;
+        redo.trashed(trashed, &entry.parent, component(&entry.name.0)?);
         self.record(Record::Undone)?;
         Ok(1)
     }
@@ -593,7 +609,7 @@ mod tests {
     use super::*;
 
     fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf, ArchiveJob) {
-        let fixture = tempfile::tempdir().unwrap();
+        let fixture = crate::test_tempdir();
         let source = fixture.path().join(OsStr::new("payload.txt"));
         let output = fixture.path().join("bundle.tar");
         let jobs = fixture.path().join("jobs");

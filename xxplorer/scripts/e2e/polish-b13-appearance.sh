@@ -30,7 +30,7 @@ if [[ "${1:-}" == --nested ]]; then
     }
     capture() { grim "$W/now.png"; }
     # The active sidebar row (Home) has a 2 px bar on its left edge.
-    bar() { magick "$W/now.png" -format '%[fx:int(255*p{9,96}.r)],%[fx:int(255*p{9,96}.g)],%[fx:int(255*p{9,96}.b)]' info:; }
+    bar() { magick "$W/now.png" -format '%[fx:int(255*p{9,160}.r)],%[fx:int(255*p{9,160}.g)],%[fx:int(255*p{9,160}.b)]' info:; }
     shade() { magick "$W/now.png" -crop 40x40+700+500 +repage -colorspace gray -format '%[fx:mean]' info:; }
     # Wait for the bar to be near R,G,B (each channel within 24).
     expect_bar() { # R,G,B WHAT
@@ -64,12 +64,12 @@ if [[ "${1:-}" == --nested ]]; then
     sleep 3
     grim "$out/b13-start.png"
     expect_shade "<" 0.15 "the portal's dark preference applies at startup"
-    expect_bar 200,40,40 "the colour scheme's selection colour is the accent"
-    pass "B13 Plasma's selection colour is the accent at startup"
+    # Dark marks its selections in grey, so the accent's bar is looked for in Light.
 
     echo light >&3
     expect_shade ">" 0.85 "switching the portal to light repaints the window"
-    expect_bar 200,40,40 "the accent stays across the switch"
+    expect_bar 200,40,40 "the colour scheme's selection colour is the accent"
+    pass "B13 Plasma's selection colour is the accent"
     grim "$out/b13-light.png"
     pass "B13 a light/dark switch applies without a restart"
 
@@ -86,10 +86,10 @@ if [[ "${1:-}" == --nested ]]; then
         echo 0 > "$W/result"
         exit
     fi
-    ptr move "${B13_ACCENT_X:-795}" "${B13_ACCENT_Y:-382}" click
+    ptr move "${B13_ACCENT_X:-811}" "${B13_ACCENT_Y:-431}" click
     sleep 0.4
     grim "$out/b13-accent-open.png"
-    ptr move "${B13_ACCENT_X:-795}" "${B13_THEME_Y:-461}" click
+    ptr move "${B13_ACCENT_X:-811}" "${B13_THEME_Y:-510}" click
     sleep 0.5
     keys escape
     # The theme's own bar: metal light (System's light theme) selects in its own blue.
@@ -129,8 +129,11 @@ export XDG_RUNTIME_DIR="$W/runtime" XDG_CACHE_HOME="$W/xdg/cache" XDG_STATE_HOME
     XDG_DATA_HOME="$W/xdg/data" XDG_CONFIG_HOME="$W/xdg/config" XDG_CONFIG_DIRS="$W/xdg/sysconfig" \
     HOME="$H" W WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER=pixman \
     XDG_CURRENT_DESKTOP=labwc
-# The design's own sizes (the default is 90 %, B13), which the coordinates below assume.
+# The design's own sizes (the default is 85 %, B13), which the coordinates below assume.
 export XXPLORER_SCALE=100
+# Follow the desktop; Blackbird with a red accent is the default.
+mkdir -p "$W/xdg/config/xxplorer"
+printf '[appearance]\ntheme = "system"\naccent = "plasma"\n' > "$W/xdg/config/xxplorer/config.toml"
 unset WAYLAND_DISPLAY DISPLAY XXPLORER_FILEMANAGER1 XXPLORER_MULTI_INSTANCE XXPLORER_THEME
 printf -v startup '%q --nested %q' "$0" "$out"
 timeout 90s dbus-run-session --config-file="$root/scripts/e2e/session.conf" -- \

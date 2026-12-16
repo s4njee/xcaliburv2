@@ -196,7 +196,7 @@ impl Shell {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .rounded(px(8.))
+            .rounded(p.corner(8.))
             .border_1()
             .border_color(p.border)
             .bg(p.elevated_surface)
@@ -226,6 +226,7 @@ impl Shell {
                     .child(format!("{kind} · {}", e.meta())),
             )
             .child(row("Modified", format_modified(e.modified)))
+            .children(super::cloud::detail(&e).map(|(label, value)| row(label, value)))
             .children(details.into_iter().map(|(label, value)| row(label, value)));
         // Below and right of the pointer, kept inside the window; it takes no pointer input,
         // so it never steals the hover from the item beneath.

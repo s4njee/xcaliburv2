@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh the catalog of completed xdis video encodes
+ConditionPathIsMountPoint=/mnt/raid6
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/.local/bin/xdis-catalog
+Nice=10
+IOSchedulingClass=idle

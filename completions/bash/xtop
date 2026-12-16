@@ -23,7 +23,7 @@ _xtop() {
 
     case "${cmd}" in
         xtop)
-            opts="-h -V --interval --interface --fixture --btop-theme --theme --config --list-themes --layout --color --ascii --no-mouse --help --version"
+            opts="-h -V --interval --interface --host --hosts --sample --fixture --btop-theme --theme --config --list-themes --layout --color --ascii --no-mouse --help --version"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -34,6 +34,18 @@ _xtop() {
                     return 0
                     ;;
                 --interface)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --host)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --hosts)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --sample)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;

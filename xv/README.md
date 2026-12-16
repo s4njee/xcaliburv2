@@ -11,7 +11,7 @@ Hardware video both ways, peer to peer, no accounts, no cloud.
 [![Rust](https://img.shields.io/badge/rust-2024%20edition-b7410e?style=flat-square&logo=rust)](https://www.rust-lang.org)
 [![Linux](https://img.shields.io/badge/Linux-server%20%2B%20viewer-2ea44f?style=flat-square&logo=linux&logoColor=white)](#platforms)
 [![macOS](https://img.shields.io/badge/macOS-server%20%2B%20viewer-2ea44f?style=flat-square&logo=apple&logoColor=white)](#platforms)
-[![Windows](https://img.shields.io/badge/Windows-planned-lightgrey?style=flat-square&logo=windows&logoColor=white)](#platforms)
+[![Windows](https://img.shields.io/badge/Windows-experimental-lightgrey?style=flat-square&logo=windows&logoColor=white)](#platforms)
 [![Built on Streetlight](https://img.shields.io/badge/built%20on-Streetlight-6f42c1?style=flat-square)](https://github.com/s4njee/streetlight)
 [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue?style=flat-square)](#license)
 
@@ -38,6 +38,7 @@ VA-API decodes the Mac's VideoToolbox stream: 1,348 frames, 0 decode errors.
 - [Usage](#usage)
 - [Security model](#security-model)
 - [Roadmap](#roadmap)
+- [A desktop app: GPUI or Qt 6](#a-desktop-app-gpui-or-qt-6)
 - [License](#license)
 
 ## Quick start
@@ -73,14 +74,16 @@ for all three, from a single binary you can script.
 - **Game-streaming latency for everyday work.** The GPU captures and encodes the screen as H.264.
   It goes out over UDP with forward error correction, and the GPU on the other side decodes it.
   There is no TCP connection to stall when a packet is lost.
-- **Peer to peer, with no account.** There is no ID broker, relay or sign-in. Viewer and server talk
-  directly over your LAN or your VPN (WireGuard, Tailscale), and nothing about your sessions leaves
-  your network.
+- **Peer to peer, with no account.** Viewer and server talk directly on the LAN or a VPN by default.
+  From outside, xv can use an iroh relay you run to establish a direct path or carry the session.
 - **Trust like SSH.** Each side has a key pair. You pair once with a PIN, then each side pins the
   other's certificate fingerprint. If a machine later shows a different key, the connection is
-  refused and both fingerprints are shown.
+  refused and both full certificate fingerprints are shown for out-of-band comparison. Normal
+  displays use the suite's `xsh:7f3a-91c2` format. `xv server status --json` includes the full
+  local public key as hexadecimal DER SubjectPublicKeyInfo alongside the certificate pin.
+  Saved host and device listings include their pinned certificate fingerprints in JSON.
 - **Every desktop, both directions.** A Mac can view a Linux desktop and a Linux desktop can view a
-  Mac, each using its native capture and video APIs. Windows is next.
+  Mac, each using its native capture and video APIs. The Windows host and viewer are experimental.
 - **Built for the terminal.** One command to share, one to view. Saved hosts, mDNS discovery,
   `--json` output, documented exit codes and shell completions make it easy to script.
 - **Least privilege by default.** Each paired device has its own permissions: view, control, audio,
@@ -98,7 +101,7 @@ usual setup.
 | Hardware video encoding | ✅ | ❌ | Windows hosts | Optional | ✅ | ✅ | Proprietary |
 | Linux host (Wayland) | ✅ KDE | Varies | Varies | ✅ | ❌ | ✅ | ✅ |
 | macOS host | ✅ | Built in | ❌ | ✅ | ✅ | Limited | ✅ |
-| Windows host | Planned | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Windows host | Experimental | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Driven from the terminal | ✅ | Viewer only | Viewer only | ❌ | ❌ | ❌ | ❌ |
 
 In short:
@@ -110,17 +113,14 @@ In short:
   servers, while xv is a terminal tool that connects directly.
 - **Parsec, Sunshine and Moonlight** set the bar for latency, and xv's transport takes the same
   approach. They are built for games and controllers. xv is built for desktops: pairing, per-device
-  permissions, keyboards that work across operating systems, with clipboard and file transfer to
-  come.
+  permissions, keyboards that work across operating systems, and clipboard sync.
 - **TeamViewer and AnyDesk** work anywhere, but every session goes through their brokers and needs
   their accounts.
 
 **Where xv is behind today:**
 - It is in early development.
-- Windows is not supported yet.
-- Clipboard and file transfer are not done.
-- There is no NAT traversal or relay, so the viewer must be able to reach the server: on the same
-  LAN, through a VPN, or through a forwarded port.
+- Windows builds have been cross-checked. Live Windows testing is tracked in the [verification matrix](docs/MATRIX.md).
+- Connecting from outside without a VPN requires [configuring a relay](#connect-from-outside-your-network).
 
 ## How it works
 
@@ -129,7 +129,7 @@ flowchart LR
     subgraph S["xv server"]
         direction TB
         C["Capture<br/>KWin (KDE) · ScreenCaptureKit"] --> E["Encode<br/>VA-API · VideoToolbox"]
-        A["System audio<br/>PipeWire · ScreenCaptureKit"] --> O["Opus"]
+        A["System audio<br/>PipeWire · WASAPI · ScreenCaptureKit"] --> O["Opus"]
         E --> H["Streetlight host-core<br/>QUIC control · FEC media<br/>adaptive bitrate"]
         O --> H
         H --> I["Input<br/>uinput · CGEvent"]
@@ -163,8 +163,8 @@ flowchart LR
 | Discovery | mDNS / DNS-SD (`_xv._udp`) with [mdns-sd](https://github.com/keepsimple1/mdns-sd) |
 | Linux capture | KWin screencast on KDE Plasma (Wayland) over [PipeWire](https://pipewire.org), with DMA-BUF buffers |
 | macOS capture | ScreenCaptureKit for video and system audio, through [objc2](https://github.com/madsmtm/objc2) |
-| Encode | VA-API (Linux), VideoToolbox (macOS); an x264 fallback is planned |
-| Decode | FFmpeg `libavcodec` with VA-API or VideoToolbox, falling back to software |
+| Encode | VA-API (Linux), VideoToolbox (macOS), FFmpeg with NVENC, AMF, Quick Sync or Media Foundation (Windows) |
+| Decode | FFmpeg `libavcodec` with VA-API, VideoToolbox or D3D11VA, with software available for explicit codec choices |
 | Render | [wgpu](https://wgpu.rs): Vulkan on Linux, Metal on macOS; YUV → RGB in a WGSL shader |
 | Window and input | [winit](https://github.com/rust-windowing/winit); uinput on Linux, CGEvent on macOS |
 | Audio | Opus, played with [cpal](https://github.com/RustAudio/cpal) |
@@ -177,16 +177,16 @@ The workspace:
 | [`crates/xv`](crates/xv) | The `xv` binary: command line, config, pairing, routes, exit codes |
 | [`crates/xv-server`](crates/xv-server) | One capture, encode and input backend per OS, on Streetlight's host-core |
 | [`crates/xv-viewer`](crates/xv-viewer) | Window, decode, render, input capture and audio out, on client-core |
-| [`crates/xv-keymap`](crates/xv-keymap) | Key code tables between evdev, winit and macOS |
+| [`crates/xv-keymap`](crates/xv-keymap) | Key code tables for evdev, winit, macOS and Win32 scan codes |
 | [`crates/xv-ctl`](crates/xv-ctl) | The local control socket behind `xv server pair`, `devices` and `stop` |
 
 ## Platforms
 
 | | Server (share) | Viewer |
 |---|---|---|
-| **Linux** | ✅ KDE Plasma 6 on Wayland: KWin capture, VA-API H.264, uinput input, PipeWire audio. GNOME and wlroots, through the XDG portals, are planned | ✅ Vulkan; VA-API or software decode |
-| **macOS** | ✅ ScreenCaptureKit, VideoToolbox H.264, CGEvent input, system audio. Tested on macOS 26 (Apple silicon) | ✅ Metal; VideoToolbox decode |
-| **Windows** | Planned | Planned |
+| **Linux** | ✅ KDE Plasma 6 on Wayland: KWin capture, VA-API H.264, HEVC and AV1 where supported, uinput input, PipeWire audio. GNOME and wlroots are planned | ✅ Vulkan; VA-API or software decode |
+| **macOS** | ✅ ScreenCaptureKit, VideoToolbox H.264, CGEvent input, system audio. HEVC encode is implemented and awaiting a native check | ✅ Metal; VideoToolbox decode |
+| **Windows** | Experimental. DXGI Desktop Duplication with Windows Graphics Capture fallback, hardware H.264, HEVC and AV1 where supported, SendInput and WASAPI loopback | Experimental. D3D11VA or software decode |
 
 Checked so far: KDE and macOS in both directions, with keyboard, mouse and audio, and KDE viewing
 itself.
@@ -246,6 +246,37 @@ macOS ties the permissions to that signature, so they survive rebuilds. Ad hoc s
 but then every rebuild asks for the permissions again.
 </details>
 
+<details>
+<summary><b>Windows</b></summary>
+
+Install the Visual Studio C++ Build Tools and Windows SDK, Rust, CMake, and an FFmpeg shared
+development build with matching DLLs. Point `FFMPEG_DIR` at the FFmpeg directory and add its
+`bin` directory to `PATH`.
+
+```powershell
+$env:FFMPEG_DIR = 'C:\ffmpeg'
+$env:PATH = "$env:FFMPEG_DIR\bin;$env:PATH"
+cargo build --release -p xv
+.\target\release\xv.exe doctor
+.\target\release\xv.exe server
+```
+
+Run the server from a signed-in desktop. Choose private networks if Windows prompts for
+firewall access. To add the inbound rules explicitly, run `xv server firewall add` and approve
+the Windows elevation prompt. For a custom port use `xv server --port PORT firewall add`.
+
+Windows probes NVENC, AMF, Quick Sync, and Media Foundation at startup. It chooses the working
+hardware encoder with the lowest measured median encode latency. All Windows sessions use low-latency
+tuning, including play mode. Run `xv doctor` to see the selected encoder or repeat the probe with the
+server stopped. Use `xv server --encoder NAME` with `nvenc`, `amf`, `qsv`, `mf`, `mf-software`, or
+`x264` to choose a specific backend. A forced backend must pass the probe.
+
+Use `xv server --elevated` when viewers need to control administrator windows. Approve the Windows
+prompt locally. While the server runs as administrator, viewers with the control grant can operate
+elevated apps on the signed-in desktop. `xv doctor` identifies a higher-integrity foreground window
+or reports the last window where the running server recorded a blocked input attempt.
+</details>
+
 ```bash
 cargo build --release
 target/release/xv doctor     # what will and won't work on this machine
@@ -257,9 +288,17 @@ To work on xv and Streetlight together, see [docs/DEVELOPMENT.md](docs/DEVELOPME
 
 ```text
 xv HOST                   view and control HOST: an address, host:port, saved name or mDNS name
+  --mode work|play        choose a stream profile
+  --hdr                   request HDR10 playback, with SDR tone mapping when needed
+  --tone-map              force SDR output for an HDR10 stream
+  --vsync on|off|vrr      override presentation sync for this session
+  --fps FPS               request a fixed stream frame rate
+  --size WIDTHxHEIGHT     request a maximum size in pixels
+  --resize-remote         request a virtual display sized to the viewer
   --view-only             send no keyboard or mouse input
   --fullscreen            start fullscreen
   --display N|all         which of the server's displays to show
+  --displays match        recreate the viewer's monitors on a KDE server
   --no-audio              do not request audio
   --via ADDR|IFACE        connect only through this address or local interface
   --audio-device NAME     play sound on this output device; `list` shows them
@@ -269,11 +308,21 @@ xv server                 share this desktop until Ctrl+C
   --name NAME  --port N  --view-only  --no-audio  --no-advertise  --once
 xv server pair 4821       approve the viewer showing 4821
 xv server devices         paired viewers and what each may do
-xv server allow|deny DEVICE view|control|audio|clipboard|files|all
+xv server allow|deny DEVICE view|control|gamepad|audio|clipboard|files|apps|wake|curtain|all
 xv server revoke|kick|status|stop
 
+xv send HOST PATH...     offer files or folders for the host to approve
+xv recv HOST [DIR]       receive the host's offer (defaults to Downloads)
+xv server files status   show file offers and transfer IDs
+xv server files approve ID DIR [--rename NAME]
+xv server files offer PATH
+
 xv list [--json]          servers on this network
-xv hosts [--json]         saved hosts; also rename, set-address, forget
+xv apps HOST [--json]     app IDs and names announced by a server
+xv play HOST APP          launch an announced app by ID or name and connect
+xv wake HOST              wake a saved host and wait for its pinned identity
+xv hosts [--json]         saved hosts; also show, rename, set-address, forget
+xv hosts show HOST        effective work profile and the source for each setting
 xv ssh me@studio          view a machine you can ssh to, with no PIN
 xv doctor [HOST]          check this machine, its permissions, and the network path to HOST
   --fix                   open System Settings at each missing macOS permission
@@ -281,16 +330,226 @@ xv doctor [HOST]          check this machine, its permissions, and the network p
 xv completions zsh        shell completions (bash, zsh, fish, powershell)
 ```
 
+`xv hosts --json` and `xv server devices --json` report the saved certificate
+fingerprint and short fingerprint. Pairing and trusted reconnects save the
+peer's certificate. The JSON then includes its complete public key in `key`,
+with `key_format` set to `spki-der-hex`.
+
+Work requests 60 fps and starts with a 20 ms adaptive audio buffer. Play requests the
+viewer's current display rate, falling back to 60 fps when it is unavailable. Play prefers
+immediate presentation when the surface supports it and starts with a 10 ms audio buffer.
+The server can negotiate a lower frame rate.
+
+`--resize-remote` requests a virtual display with the viewer's initial window pixel
+size and display scale. It requires a server that advertises virtual displays.
+
+`xv desk --displays match` opens a fullscreen window on each viewer monitor. On a
+KDE Wayland server with `kscreen-doctor`, it creates session-owned virtual monitors
+with the viewer's sizes, scales and positions. The server removes them when the
+session ends. The combined capture is limited to 8192 pixels per edge and by the
+server's encoder.
+
+`xv server --window "Editor"` shares one existing application window by title
+or native ID. Connect to that server with the usual viewer command. Window
+shares are view-only and use the selected window's image, so other
+applications' notifications and desktop overlays stay out of the video.
+Closing the window ends the share.
+
+For a private session on a KDE Wayland host, find the viewer in
+`xv server devices` and grant it access with `xv server allow DEVICE curtain`.
+Then run `xv desk --curtain`. The server disables the local displays and streams
+from a session-owned virtual display or its independent game capture. The local
+keyboard and mouse are ignored unless the viewer also passes
+`--curtain-local-input`. By default the server needs access to the seat's input
+devices. Ending the stream or revoking the grant restores the local display
+layout. Curtain mode is currently available on the KDE Wayland backend.
+
+xv locks the host when a viewer ends a session reached from outside the host's
+LAN. A kick or dropped connection leaves 30 seconds for a new stream to take
+over before xv requests the lock. To apply the policy to every connection or
+disable it, set `lock_on_leave` to `true` or `false` in the host's
+`[server]` configuration. Omit the setting for the outside-LAN default. On
+macOS, the server needs Accessibility permission to send the Lock Screen
+shortcut.
+
+File commands open a new desktop session without a viewer window. Close an existing
+viewer session first to free the server. Grant a paired
+viewer access with `xv server allow DEVICE files`. For an upload, run
+`xv send HOST PATH` on the viewer, then use `xv server files status` and
+`xv server files approve ID DIR` on the host. Add `--rename NAME` to save under
+a different name if the destination already exists. To download, run
+`xv recv HOST [DIR]` on the viewer and `xv server files offer PATH` on the host.
+Press Ctrl+C in the viewer terminal to cancel a transfer.
+
+On a windowed macOS-to-macOS session, the experimental drag-out path lets you
+drag a single remote Finder item onto a local destination that accepts file
+promises. The server administrator grants it with `xv server allow DEVICE file-send`.
+The viewer prints progress for transfers of at least 8 MiB.
+
+`xv play` defaults to the play profile. The server controls what it can launch and
+whether a launched app stops when the session ends.
+
+On Linux and Windows, grant discovery and launch of installed Steam games with
+`xv server allow DEVICE apps`. `xv apps HOST --json` includes each game's ID,
+name, Steam launch URI, and artwork URL. `xv play HOST APP` launches the
+selected app and connects to the host.
+
+On Linux, games use a headless gamescope display at the requested size and
+refresh rate with 8-bit SDR capture. Native games can use Streetlight's
+`apps` entries with `"compositor": "gamescope"` in
+`~/.config/streetlight/settings.json`. For a Steam game, close Steam on the
+host or set the game's Steam launch options to `xv steam-run %command%` before
+streaming. Use the absolute path to `xv` if Steam cannot find it on `PATH`.
+`xv server status` shows whether the host or Steam started gamescope.
+
+On Raspberry Pi 5, run `xv play HOST APP --kms` from the active Linux console
+to present the stream directly on the TV. This path uses Raspberry Pi's V4L2
+Request FFmpeg decoder and a connected DRM/KMS display. It requests the display's
+size and up to 60 Hz by default. For a compatible desktop host, use
+`xv HOST --kms --resize-remote` to request a virtual display at the TV's size.
+`XV_KMS_CARD=/dev/dri/cardN` selects a specific display card.
+
+`--stats-every 5 --stats-json FILE` records decode and KMS presentation
+statistics for a soak. The controller menu's Disconnect action and Ctrl+C both
+end the console session and restore the previous KMS state.
+
+Run bare `xv` in a terminal to pick a saved or discovered host. The picker
+also shows games saved by `xv apps HOST` or a previous play session. Use the
+D-pad to move, A to open a selection, and B to leave the launcher. The keyboard
+equivalents are the arrow keys, Enter, and Escape. To make the host row
+launch a specific game, set `launch_app` to its name or ID in that host's
+`[hosts.NAME]` profile.
+
+A remembered pairing saves the host's Wake-on-LAN address. If the saved
+server does not answer, opening it or one of its games sends a wake packet on
+the matching IPv4 network and waits up to 30 seconds for its pinned identity.
+xv can send from the viewer's local link or through an authorized server on
+the host's LAN. The target needs Wake-on-LAN enabled in its firmware and NIC
+settings, and `xv server` needs to start once the target wakes.
+
+Work and Play choose a shared hardware profile in the order AV1, HEVC, then H.264.
+`xv doctor` lists the local hardware profiles and their bit depths. The default is 8-bit SDR.
+Use `--bit-depth 10`, or set `bit_depth = 10` in `[modes.work]`, to request 10-bit SDR from a
+server with a compatible encoder and capture source. Use `--codec h264`, `--codec hevc`, or
+`--codec av1` to request a specific codec and allow software where available. Use an explicit
+codec with older servers that lack hardware profile exchange. On macOS, select `--codec hevc` explicitly
+to use HEVC. Set `codec = "h264-444"` in a viewer profile, or pass `--codec h264-444`,
+for sharper colored text on KDE hosts with libx264.
+
+On a server with HDR capture and a 10-bit hardware encoder, add `[server.hdr_metadata]`
+to `config.toml` to enable HDR10 requests. Set `primaries` to the red, green, and blue
+CIE xy pairs and `white_point` to the white CIE xy pair. Use units of 1/50000 for
+coordinates and 1/10000 cd/m² for `min_luminance` and `max_luminance`. Set `max_cll`
+and `max_fall` in cd/m². These values describe the content's mastering and light levels.
+On Windows, turn on Windows HDR for the display you want to share. `xv doctor` reports
+whether HDR is active for each display. Windows Graphics Capture uses FP16 scRGB and xv
+encodes it as HEVC Main 10. On KDE, the server needs a 10-bit BT.2020/PQ screencast source.
+KWin 6.8.3's screencast source does not offer 10-bit RGB. Use `xv HOST --hdr` to request
+HDR10. The viewer uses a PQ surface on Metal and on Wayland with Vulkan, or a PQ or scRGB
+swapchain through DX12 on Windows. On an SDR surface it maps HDR to 100 cd/m² SDR with
+BT.2390. `xv HOST --hdr --tone-map` selects that output explicitly. With neither flag, xv
+requests SDR from the server. To check HDR10 transport by counting received frames, use
+`xv HOST --hdr --headless --codec hevc --duration 5`.
+
+`--vsync on` selects FIFO presentation. `--vsync off` prefers Immediate and falls back
+to Mailbox or FIFO. `--vsync vrr` uses FIFO for displays and compositors configured for
+adaptive sync. The sync override applies across work and play switches.
+
+xv streams 5.1 or 7.1 Opus multistream when the PipeWire or WASAPI host output uses
+that layout. Use `--audio-device NAME` to choose the viewer's output device. The viewer
+plays surround on a matching speaker layout and downmixes to stereo when it cannot
+verify a match. On Linux, `pw-dump` lets xv check the physical sink behind the PipeWire
+ALSA bridge. macOS servers capture in stereo.
+
+Override individual settings in `[modes.work]` or `[modes.play]` in `config.toml`.
+The host's settings take priority, followed by the named mode, `[viewer]`, then built-in
+defaults. Run `xv hosts show HOST --mode play` to see the resolved play profile.
+
+On a Mac that controls a Linux host, `keymap = "mac-to-linux"` swaps Command
+and Control on both sides of the keyboard. Put it under the host's section to
+apply it only there.
+
+```toml
+[hosts.freya]
+keymap = "mac-to-linux"
+```
+
+An inline table such as `keymap = { CapsLock = "Escape" }` maps individual
+physical keys. Keyboard capture ends when the viewer loses focus. macOS requires
+Accessibility access for the viewer or its terminal to capture system shortcuts.
+
+On KDE Wayland and macOS, xv syncs plain text, PNG and HTML once the host gives the
+paired viewer the clipboard grant. Run `xv server allow DEVICE clipboard` on the host
+and reconnect the viewer. Text is limited to 64 KiB, HTML to 256 KiB plus optional
+plain text, and PNG to 4 MiB and 8 megapixels. Both sides start with their current
+clipboard as a baseline. By default, returning to a viewer after switching away
+also starts a fresh baseline.
+
+Set `clipboard = false` under a host in `config.toml`, or pass `--no-clipboard` to
+the viewer or server. Set `clipboard_background = true` under a host to sync
+while its viewer is unfocused.
+
+### Use a second desktop as a software KVM
+
+Pair the two computers first and grant the controlling computer `control` on the target
+with `xv server allow DEVICE control`. From the Linux computer on the left, run
+`xv kvm mac --right-of freya`, where `mac` is the saved target and `freya` is the local
+computer name. On Wayland, allow keyboard and pointer capture in the desktop prompt.
+X11 uses XInput 2.1 and XFixes. The receiving desktop can run xv on KDE Linux, macOS,
+or Windows. On macOS, the server needs Accessibility permission.
+
+Push past the right edge to use the target's own display with the local keyboard and
+pointer. Press **Ctrl+Alt+Shift+Esc** to return, or **Ctrl+C** in the launching terminal
+to quit. The paired connection carries input without a video or audio stream. On KDE
+Wayland, a `clipboard` grant enables clipboard handoff in either permitted direction.
+Use `--no-clipboard` or the target's `clipboard = false` setting to disable handoff.
+
 Viewer shortcuts use **Ctrl+Alt+Shift** (Ctrl+Option+Shift on macOS), so they never collide with the
 remote desktop's own shortcuts:
 
 | Keys | Action |
 |---|---|
 | Ctrl+Alt+Shift+Q | Quit |
+| Ctrl+Alt+Shift+O | Open the session menu |
 | Ctrl+Alt+Shift+F | Toggle fullscreen |
 | Ctrl+Alt+Shift+V | Toggle view only |
 | Ctrl+Alt+Shift+M | Mute |
 | Ctrl+Alt+Shift+S | Print stream statistics |
+| Ctrl+Alt+Shift+P | Switch the viewer's presentation and audio buffer between work and play |
+| Ctrl+Alt+Shift+G | Grab keyboard shortcuts or release the active grabs |
+| Ctrl+Alt+Shift+R | Toggle pointer capture independently |
+
+Play captures the pointer while the viewer has focus and control permission. Hold Escape
+for one second to release it.
+
+Play forwards physical key positions. On a French AZERTY keyboard, ZQSD reaches the
+positions that many games bind to WASD. The server's keyboard layout still controls text.
+
+Play reads controllers through the local SDL3 library. On Linux and Windows servers, grant
+the viewer `control` and `gamepad` with `xv server allow DEVICE control gamepad`.
+
+In the window or on the KMS console, hold Guide, press Start, and keep both
+buttons down for half a second to open the session menu. Use the D-pad to
+highlight Resume or Disconnect, A to select, and B to resume. The window also
+accepts the arrow keys, Enter, and Escape while the menu is open.
+
+Set the shortcut in `config.toml`. The first button is reserved for the menu.
+You can set these keys in `[viewer]`, the launch mode, or a host profile.
+
+```toml
+[viewer]
+menu_buttons = ["guide", "start"]
+menu_hold_ms = 500
+```
+
+Button names are `a`, `b`, `x`, `y`, `lb`, `rb`, `back`, `start`,
+`guide`, `ls`, `rs`, `up`, `down`, `left`, and `right`. Choose two
+different buttons and a positive hold time in milliseconds.
+
+On Windows, `xv doctor` checks whether ViGEmBus is available. Run
+`xv server --install-gamepad-driver` in a desktop terminal to install the signed ViGEmBus
+release after confirmation, then start or restart the server. Remote pads appear as Xbox 360
+controllers. [ViGEmBus release](https://github.com/nefarius/ViGEmBus/releases/tag/v1.22.0)
 
 <details>
 <summary><b>Ports and exit codes</b></summary>
@@ -317,6 +576,64 @@ one machine.
 | 10 | The server could not capture or encode |
 </details>
 
+## Connect from outside your network
+
+Run `iroh-relay` on a machine both endpoints can reach. Use a TLS certificate
+trusted by both endpoints, and enable QUIC address discovery on UDP 7842 so that peers can learn their
+public addresses and try a direct path. xv uses only the relay URL you
+configure. [iroh-relay deployment instructions](https://github.com/n0-computer/iroh/blob/v1.4.2/iroh-relay/README.md)
+
+On the desktop you want to reach, add this section to xv's `config.toml`
+and start `xv server`.
+
+```toml
+[server.remote]
+relay = "https://relay.example.net"
+```
+
+Copy the public iroh endpoint from the server's startup output. On the viewer,
+add a section under the name you want to type. For an already paired desktop,
+use the name listed by `xv hosts`.
+
+```toml
+[hosts.freya.remote]
+endpoint = "PASTE_THE_IROH_ENDPOINT_HERE"
+relay = "https://relay.example.net"
+```
+
+Run `xv freya`. xv tries the saved native routes first. Over iroh, the relay
+introduces the peers and iroh tries to establish a direct UDP path. The
+connect line shows the selected path. xv uses the relay if a direct path
+cannot be established and reports later path changes. Pairing, certificate
+pinning, and device grants also apply over iroh.
+
+Off-LAN video starts with a ceiling of 6 Mbit/s or the profile's lower bitrate.
+Automatic codec selection continues to prefer shared hardware AV1. If congestion
+persists after the bitrate has come down, Work can use 30 fps. Play asks before
+lowering the requested rate below 60 fps. Choose **Keep FPS** or **Use 30 FPS**
+with the keyboard or controller. A headless Play session keeps its frame rate
+when approval is unavailable. When the link clears, xv restores the original
+frame rate and raises the bitrate toward the requested ceiling within the host's
+limits.
+
+For a directly reachable iroh endpoint, set `port` in `[server.remote]` and
+set `addresses = ["203.0.113.10:PORT"]` in the viewer's remote section,
+using the real address and numeric port. Both sections can omit `relay`
+when that address is reachable.
+
+### Wake a sleeping host from outside
+
+Pair the viewer with the target while it is awake, and pair with an xv server
+that stays awake on the target's IPv4 LAN. Configure reachability from the viewer
+to both servers, for example with an iroh profile for each. On the awake server,
+use `xv server devices` to find the viewer's device ID, then grant access with
+`xv server allow DEVICE wake`. The wake grant is off by default.
+
+Run `xv apollo` to wake Apollo and open the stream, or `xv wake apollo` to wake
+it and wait for it to answer with its saved identity. xv tries available paired
+servers until one can send the packet on Apollo's LAN. To withdraw access, run
+`xv server deny DEVICE wake` on the awake server.
+
 ## Security model
 
 - **Identity:** each viewer and server creates its own key pair and self-signed certificate on
@@ -328,7 +645,8 @@ one machine.
   negotiated for each session.
 - **Permissions:** each device can do only what it was allowed. `xv server devices` lists the
   devices, and `revoke` forgets one and ends its session.
-- **No third parties:** there are no accounts, telemetry, brokers or relays.
+- **No third parties by default:** there are no accounts, telemetry or public
+  rendezvous services. An explicitly configured relay carries encrypted packets.
 
 ## Roadmap
 
@@ -337,13 +655,54 @@ one machine.
 | M0 | Foundation: workspace, CI, Streetlight pinned | ✅ |
 | M1 | Linux → Linux | Built and checked on one machine; the run on a second machine is open |
 | M2 | Linux ⇄ macOS | ✅ Video, input and audio both ways |
-| M3 | Windows server and viewer | Next |
+| M3 | Windows server and viewer | Cross-checked. Live Windows runs are pending |
 | M4 | Daily use: clipboard, files, reconnect, multiple monitors, packages | Planned |
 | M5 | v1: all nine OS pairs pass one checklist | Planned |
 
 - [plan.md](plan.md): epics, user stories and acceptance checks for v1.
 - [backlog.md](backlog.md): what comes after v1 to make xv a daily driver.
 - [backlog-performance.md](backlog-performance.md): latency and performance tuning.
+- [backlog-xv.md](backlog-xv.md): the epics that make xv the one tool for work and for games.
+
+## A desktop app: GPUI or Qt 6
+
+xv will get a desktop app: a home for your machines, pairing, sharing and a session window with
+its controls ([../backlog-xv.md](../backlog-xv.md)). It is meant to look like the suite's other
+desktop apps, so the first choice was **GPUI**, the toolkit
+[xxplorer](../xxplorer) and xxtract are built on, with the shared
+[Blackbird](../crates/gui/blackbird) widgets and themes.
+
+**GPUI was considered, and set aside for the session window, because it cannot show the video.**
+Checked on 2026-12-15 against the suite's GPUI (`gpui-pre` 0.3.5) and the newer 0.3.14 and 0.3.15:
+
+- Its only video element, `surface()`, takes a macOS `CVPixelBuffer`. On Linux its wgpu renderer
+  skips video surfaces ("macOS-only for video playback"), and Windows was not checked.
+- It uses wgpu 29, while xv's viewer uses wgpu 31, so frames cannot pass between them directly.
+- It has no pointer lock, no way to send the desktop's shortcuts (Alt+Tab, Super) to the window,
+  and reports the character of a key rather than its physical code.
+- The way around it without patching GPUI, drawing each frame as an image, copies every frame
+  through main memory twice: fine at 1080p, not at 4K or 120 Hz.
+
+**So Qt 6 was researched instead.** Qt Quick lets an app draw its own GPU textures inside the
+scene (`QQuickRhiItem`), so QML chrome can sit around and over the video in one window. A spike,
+[spikes/qt6-video](spikes/qt6-video/RESULTS.md), built the session window in xxplorer's Dark
+theme and measured it on KDE Wayland:
+
+![The Qt 6 spike: the session window in xxplorer's Dark theme, with the stats panel over the
+video](spikes/qt6-video/screenshot-dark.png)
+
+- **Video in the window:** 1080p60 and 4K60 played with 2 to 8 frames dropped in 15 s. Qt's own
+  work was 0.07 ms a frame on the zero-copy path.
+- **Zero-copy from the decoder:** VA-API frames stay on the GPU and Qt draws them directly. At
+  4K this halved the decode time (6.2 ms against 11.4 ms) compared with copying each frame to
+  main memory, as `xv-viewer` does today.
+- **Input:** KWin confirmed the pointer lock and the shortcut capture. All relative motion
+  arrived, Alt+Tab and Super reached the window, and keys came with their evdev codes. Qt has
+  none of this built in, but exposes enough of its Wayland connection to add it without a patch.
+
+Not tried yet: the real 144 Hz monitor, zero-copy on Vulkan (OpenGL's swap added about 8 ms),
+macOS, Windows, and how the Rust session code would sit under a Qt app. Qt also means C++ or QML
+beside Rust, and Blackbird's widgets written again in QML; only its colours and fonts carry over.
 
 ## License
 

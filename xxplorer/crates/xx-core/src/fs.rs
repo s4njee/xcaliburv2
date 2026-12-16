@@ -61,7 +61,7 @@ pub fn list_dir_streaming(
         let Ok(item) = item else { continue };
         let name = item.file_name();
         let name_lossy = name.to_string_lossy();
-        let hidden = opts.hidden(&name_lossy, &hidden_file);
+        let mut hidden = opts.hidden(&name_lossy, &hidden_file);
         // Hidden items that won't show skip the stat; only dot-folders under "always hide"
         // need their kind first.
         if hidden && !opts.show_hidden {
@@ -70,6 +70,7 @@ pub fn list_dir_streaming(
         let Some(mut entry) = stat_entry_in(&item.path(), dir_dev) else {
             continue;
         };
+        hidden |= entry.hidden;
         if !opts.shown(&name_lossy, entry.is_dir, hidden) {
             continue;
         }
@@ -106,8 +107,17 @@ pub fn stat_entry(path: &Path) -> Option<Entry> {
 fn stat_entry_in(path: &Path, parent_dev: Option<u64>) -> Option<Entry> {
     use std::os::unix::fs::MetadataExt;
     let lmeta = std::fs::symlink_metadata(path).ok()?;
+    let hidden = platform_hidden(path, &lmeta);
+    // One question about its attributes spares most files the rest.
+    #[cfg(target_os = "macos")]
+    let (noted, tagged) = crate::tags::finder::kept(path);
+    #[cfg(target_os = "linux")]
+    let noted = true;
+    let is_alias = noted && crate::alias::is_alias(path, &lmeta);
     let is_symlink = lmeta.file_type().is_symlink();
     let meta = if is_symlink {
+        // What it leads to may be inside a folder that isn't on this computer.
+        let _local = crate::cloud::no_downloads();
         std::fs::metadata(path).unwrap_or(lmeta)
     } else {
         lmeta
@@ -124,15 +134,81 @@ fn stat_entry_in(path: &Path, parent_dev: Option<u64>) -> Option<Entry> {
     e.owner = Some(meta.uid());
     e.group = Some(meta.gid());
     e.is_symlink = is_symlink;
-    e.hidden = e.display_name.starts_with('.');
+    e.is_alias = is_alias;
+    #[cfg(target_os = "macos")]
+    {
+        if tagged {
+            e.tags = crate::tags::of(path);
+        }
+        const HIDDEN_EXTENSION: u8 = 0x10;
+        e.hides_extension = noted
+            && (crate::alias::finder_info(path))
+                .is_some_and(|info| info[9] & HIDDEN_EXTENSION != 0);
+    }
+    if is_alias {
+        let _local = crate::cloud::no_downloads();
+        if let Ok(original) = crate::alias::resolve(path, false) {
+            let name = original.file_name().unwrap_or_default().to_string_lossy();
+            e.kind = crate::EntryKind::from_name(&name, original.is_dir());
+        }
+    }
+    e.online_only = crate::cloud::is_online_only(path, &meta);
+    e.hidden = hidden || e.display_name.starts_with('.');
+    if e.is_dir
+        && !is_symlink
+        && !e.online_only
+        && let Some(name) = crate::localized::folder_name(path)
+    {
+        e.display_name = name;
+    }
     e.mount_point = e.is_dir && !is_symlink && parent_dev.is_some_and(|dev| dev != meta.dev());
     Some(e)
+}
+
+#[cfg(target_os = "linux")]
+fn platform_hidden(_: &Path, _: &std::fs::Metadata) -> bool {
+    false
+}
+
+#[cfg(target_os = "macos")]
+fn platform_hidden(path: &Path, meta: &std::fs::Metadata) -> bool {
+    use std::os::macos::fs::MetadataExt;
+    meta.st_flags() & libc::UF_HIDDEN != 0
+        || (path.parent() == Some(Path::new("/"))
+            && path.file_name().is_some_and(|name| {
+                matches!(
+                    name.to_str(),
+                    Some(
+                        "bin"
+                            | "cores"
+                            | "dev"
+                            | "etc"
+                            | "opt"
+                            | "private"
+                            | "sbin"
+                            | "tmp"
+                            | "usr"
+                            | "var"
+                            | "Volumes"
+                    )
+                )
+            }))
 }
 
 /// Whether `name` in `dir` is a hidden item under `opts`' rules, and whether it is listed
 /// (watch events use the same rules as listings).
 pub fn hidden_state(dir: &Path, name: &str, is_dir: bool, opts: &ListOptions) -> (bool, bool) {
-    let hidden = opts.hidden(name, &read_hidden_file_for(dir, opts));
+    hidden_entry_state(dir, name, is_dir, false, opts)
+}
+
+pub fn hidden_entry_state(
+    dir: &Path,
+    name: &str,
+    is_dir: bool,
+    native_hidden: bool,
+    opts: &ListOptions,
+) -> (bool, bool) {
+    let hidden = native_hidden || opts.hidden(name, &read_hidden_file_for(dir, opts));
     (hidden, opts.shown(name, is_dir, hidden))
 }
 
@@ -184,8 +260,11 @@ pub fn merge_sorted_by(
     *entries = out;
 }
 
-/// Items a folder would show under `opts` (the icon view's "14 items"). `None` if unreadable.
+/// Items a folder would show under `opts` (the icon view's "14 items"). `None` if unreadable,
+/// or if its list would have to be downloaded.
 pub fn count_visible(dir: &Path, opts: &ListOptions) -> Option<u32> {
+    let _local = crate::cloud::no_downloads();
+    crate::cloud::local(dir).ok()?;
     let rd = std::fs::read_dir(dir).ok()?;
     let listed = read_hidden_file_for(dir, opts);
     Some(
@@ -194,6 +273,10 @@ pub fn count_visible(dir: &Path, opts: &ListOptions) -> Option<u32> {
                 let n = e.file_name();
                 let n = n.to_string_lossy();
                 let hidden = opts.hidden(&n, &listed);
+                #[cfg(target_os = "macos")]
+                let hidden = hidden
+                    || std::fs::symlink_metadata(e.path())
+                        .is_ok_and(|meta| platform_hidden(&e.path(), &meta));
                 if !hidden {
                     return true;
                 }
@@ -216,6 +299,7 @@ pub fn hidden_names(dir: &Path, opts: &ListOptions) -> HashSet<String> {
 
 /// Whether `path` is on a network filesystem (NFS, SMB, FUSE such as sshfs, Coda, AFS), where
 /// reading ahead is slow and can hang on a dead server.
+#[cfg(target_os = "linux")]
 pub fn on_network_mount(path: &Path) -> bool {
     const NFS: i64 = 0x6969;
     const SMB: i64 = 0x517b;
@@ -230,6 +314,63 @@ pub fn on_network_mount(path: &Path) -> bool {
     [NFS, SMB, CIFS, SMB2, FUSE, CODA, AFS].contains(&kind)
 }
 
+#[cfg(target_os = "macos")]
+pub fn on_network_mount(path: &Path) -> bool {
+    rustix::fs::statfs(path).is_ok_and(|stat| stat.f_flags & libc::MNT_LOCAL as u32 == 0)
+}
+
+#[cfg(target_os = "macos")]
+pub struct SystemMount {
+    pub path: std::path::PathBuf,
+    pub kind: String,
+    pub source: String,
+    pub local: bool,
+    pub browsable: bool,
+    /// Mounted read-only: NTFS on a Mac, a card with its lock switch on.
+    pub read_only: bool,
+}
+
+#[cfg(target_os = "macos")]
+pub fn system_mounts() -> io::Result<Vec<SystemMount>> {
+    use std::ffi::{CStr, OsStr};
+    use std::os::unix::ffi::OsStrExt;
+    use std::ptr::null_mut;
+
+    // SAFETY: a null buffer asks getfsstat for the mount count.
+    let count = unsafe { libc::getfsstat(null_mut(), 0, libc::MNT_NOWAIT) };
+    if count < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut mounts = Vec::<libc::statfs>::with_capacity(count as usize + 16);
+    let bytes = (mounts.capacity() * std::mem::size_of::<libc::statfs>())
+        .try_into()
+        .map_err(io::Error::other)?;
+    // SAFETY: the buffer has the advertised capacity and getfsstat reports initialized records.
+    let count = unsafe { libc::getfsstat(mounts.as_mut_ptr(), bytes, libc::MNT_NOWAIT) };
+    if count < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: getfsstat initialized the number of entries it copied into the buffer.
+    unsafe { mounts.set_len((count as usize).min(mounts.capacity())) };
+    Ok(mounts
+        .iter()
+        .map(|stat| {
+            // SAFETY: the statfs name arrays contain NUL-terminated strings.
+            let path = unsafe { CStr::from_ptr(stat.f_mntonname.as_ptr()) };
+            let kind = unsafe { CStr::from_ptr(stat.f_fstypename.as_ptr()) };
+            let source = unsafe { CStr::from_ptr(stat.f_mntfromname.as_ptr()) };
+            SystemMount {
+                path: OsStr::from_bytes(path.to_bytes()).into(),
+                kind: kind.to_string_lossy().into_owned(),
+                source: source.to_string_lossy().into_owned(),
+                local: stat.f_flags & libc::MNT_LOCAL as u32 != 0,
+                browsable: stat.f_flags & libc::MNT_DONTBROWSE as u32 == 0,
+                read_only: stat.f_flags & libc::MNT_RDONLY as u32 != 0,
+            }
+        })
+        .collect())
+}
+
 /// The folder's `.hidden` names, unless the rules ignore `.hidden` files.
 fn read_hidden_file_for(dir: &Path, opts: &ListOptions) -> HashSet<String> {
     if opts.rules.reads_hidden_file() {
@@ -241,6 +382,7 @@ fn read_hidden_file_for(dir: &Path, opts: &ListOptions) -> HashSet<String> {
 
 /// Names listed in the folder's `.hidden` file (freedesktop/GNOME convention Dolphin honours).
 fn read_hidden_file(dir: &Path) -> HashSet<String> {
+    let _local = crate::cloud::no_downloads();
     std::fs::read_to_string(dir.join(".hidden"))
         .map(|s| {
             s.lines()
@@ -252,10 +394,85 @@ fn read_hidden_file(dir: &Path) -> HashSet<String> {
         .unwrap_or_default()
 }
 
-/// (available, total) bytes on the filesystem holding `path`.
+/// (available, total) bytes on the filesystem holding `path`. On a Mac what is available
+/// includes the space macOS would free for something the user asks for, as Finder's does.
 pub fn free_space(path: &Path) -> io::Result<(u64, u64)> {
-    let st = rustix::fs::statvfs(path)?;
-    Ok((st.f_bavail * st.f_frsize, st.f_blocks * st.f_frsize))
+    #[cfg(target_os = "linux")]
+    {
+        let st = rustix::fs::statvfs(path)?;
+        Ok((st.f_bavail * st.f_frsize, st.f_blocks * st.f_frsize))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // Not `statvfs`, which counts blocks in 32 bits here and wraps at 16 TB.
+        let st = rustix::fs::statfs(path)?;
+        let size = u64::from(st.f_bsize);
+        let (free, total) = (st.f_bavail * size, st.f_blocks * size);
+        let free = free.saturating_add(purgeable::on(path, &st, free));
+        Ok((free.min(total), total))
+    }
+}
+
+/// Space taken by what macOS can do without: caches, old snapshots, files that are in iCloud.
+#[cfg(target_os = "macos")]
+mod purgeable {
+    use std::collections::HashMap;
+    use std::path::Path;
+    use std::sync::{Mutex, PoisonError};
+    use std::time::{Duration, Instant};
+
+    use objc2::rc::autoreleasepool;
+    use objc2_foundation::{NSNumber, NSURL, NSURLVolumeAvailableCapacityForImportantUsageKey};
+
+    /// **Measured:** asking takes 14 ms, against almost nothing for the free space itself. This
+    /// part changes slowly, so it is remembered for a while.
+    const FRESH: Duration = Duration::from_secs(10);
+
+    /// When each volume was asked about, by where it is mounted, and its answer.
+    type Known = HashMap<Vec<u8>, (Instant, u64)>;
+
+    pub(super) fn on(path: &Path, volume: &rustix::fs::StatFs, free: u64) -> u64 {
+        // Only the Mac's own disks have any, and asking about a share could hang.
+        let local = volume.f_flags & libc::MNT_LOCAL as u32 != 0;
+        let name = volume.f_fstypename.iter().map(|c| *c as u8);
+        if !local || !name.take(5).eq(*b"apfs\0") {
+            return 0;
+        }
+        static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
+        let key: Vec<u8> = (volume.f_mntonname.iter())
+            .map(|c| *c as u8)
+            .take_while(|c| *c != 0)
+            .collect();
+        let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+        let known = known.get_or_insert_default();
+        if let Some((when, bytes)) = known.get(&key)
+            && when.elapsed() < FRESH
+        {
+            return *bytes;
+        }
+        // 0 where macOS has nothing to say.
+        let bytes = for_important_use(path).unwrap_or(0).saturating_sub(free);
+        known.insert(key, (Instant::now(), bytes));
+        bytes
+    }
+
+    fn for_important_use(path: &Path) -> Option<u64> {
+        autoreleasepool(|_| {
+            let url = NSURL::from_file_path(path)?;
+            let mut value = None;
+            // SAFETY: the key is a constant, and its value is documented to be an NSNumber,
+            // which is checked below.
+            unsafe {
+                url.getResourceValue_forKey_error(
+                    &mut value,
+                    NSURLVolumeAvailableCapacityForImportantUsageKey,
+                )
+                .ok()?;
+            }
+            let number = value?.downcast::<NSNumber>().ok()?;
+            u64::try_from(number.as_i64()).ok()
+        })
+    }
 }
 
 /// The full date and time in the local time zone and the session's locale ("Nov 20, 2026,
@@ -359,6 +576,7 @@ mod tests {
         assert!(hidden(".dot") && hidden("listed") && !hidden("plain"));
         assert!(all.iter().all(|e| !e.mount_point));
         // procfs is its own filesystem under / on every Linux system.
+        #[cfg(target_os = "linux")]
         assert!(stat_entry(Path::new("/proc")).unwrap().mount_point);
     }
 
@@ -445,5 +663,19 @@ mod tests {
     fn free_space_of_tmp() {
         let (avail, total) = free_space(Path::new("/tmp")).unwrap();
         assert!(total > 0 && avail <= total);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn free_space_counts_what_macos_would_free() {
+        let path = Path::new("/System/Volumes/Data");
+        let plain = rustix::fs::statfs(path).unwrap();
+        let plain = plain.f_bavail * u64::from(plain.f_bsize);
+        let (free, total) = free_space(path).unwrap();
+        eprintln!("free {plain}, with purgeable {free} of {total}");
+        // The two are asked one after the other, on a disk in use.
+        assert!(free + (1 << 30) >= plain);
+        // The second answer remembers one part and is as good.
+        assert!(free_space(path).unwrap().0.abs_diff(free) < 1 << 30);
     }
 }

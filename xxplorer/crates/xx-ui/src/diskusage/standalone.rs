@@ -44,7 +44,11 @@ pub fn open_window(source: Source, overrides: Overrides, cx: &mut App) -> anyhow
             title: Some("Disk Usage".into()),
             ..Default::default()
         }),
-        window_decorations: Some(WindowDecorations::Client),
+        window_decorations: Some(if cfg!(target_os = "macos") {
+            WindowDecorations::Server
+        } else {
+            WindowDecorations::Client
+        }),
         app_id: Some(APP_ID.into()),
         ..Default::default()
     };
@@ -169,9 +173,9 @@ impl Render for DiskUsageWindow {
             .bg(p.background)
             .text_color(p.text)
             .font_family(p.font)
-            .text_size(px(14.))
-            .line_height(px(20.))
-            .child(header)
+            .text_size(px(p.text_size.0))
+            .line_height(px(p.text_size.1))
+            .when(!cfg!(target_os = "macos"), |root| root.child(header))
             .child(div().flex_1().min_h_0().child(self.view.clone()))
             .into_any_element();
         crate::csd::decorate(content, crate::theme::frame(p.chrome_edge), window, cx)

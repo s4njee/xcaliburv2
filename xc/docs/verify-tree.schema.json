@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "xc verify restored tree report, version 1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "path", "manifest", "content_only", "ok", "checked", "problems"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "path": { "type": "string", "minLength": 1 },
+    "manifest": { "type": "string", "minLength": 1 },
+    "content_only": { "type": "boolean" },
+    "ok": { "type": "boolean" },
+    "signer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fingerprint"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "fingerprint": { "type": "string", "pattern": "^xc:[0-9a-f]{64}$" },
+        "slh_dsa": { "const": "slh-dsa-sha2-192f" }
+      }
+    },
+    "checked": { "type": "integer", "minimum": 0 },
+    "problems": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "code", "message"],
+        "properties": {
+          "path": { "type": "string", "minLength": 1 },
+          "code": {
+            "enum": [
+              "missing", "extra", "type_mismatch", "size_mismatch", "digest_mismatch",
+              "mode_mismatch", "uid_mismatch", "gid_mismatch", "mtime_mismatch",
+              "symlink_mismatch", "hardlink_mismatch", "unreadable"
+            ]
+          },
+          "message": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  }
+}

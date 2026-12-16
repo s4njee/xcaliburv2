@@ -37,7 +37,7 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let src = root.path().join("src");
     let dst = root.path().join("dst");
     let jobs = root.path().join("jobs");

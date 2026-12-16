@@ -18,12 +18,7 @@ xc: hint: Give xc a tar, ZIP, 7z, or RAR archive. For a raw compressed stream, u
 
 [decompress without output] exit 0
 
-[extract one member] exit 2
-error: unexpected argument 'p/a.txt' found
-
-Usage: xc extract [OPTIONS] <ARCHIVE>
-
-For more information, try '--help'.
+[extract one member] exit 0
 
 [cat by basename] exit 1
 xc: p.tar.gz: no member named a.txt

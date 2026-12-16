@@ -61,7 +61,8 @@ if [[ "${1:-}" == --nested ]]; then
     ptr move 300 164 click
     keys shift-f10
     grim "$out/b4-menu.png"
-    ptr move 430 387 wait 200 click
+    # Rename… is the 10th row since the seldom-used items went under Tools (UI-6).
+    ptr move 430 410 wait 200 click
     keys m e n u enter
     exists menu.md || fail "Rename… from the item menu"
     pass "Rename… in the context menu edits in place (menu.md)"
@@ -125,8 +126,8 @@ XML
 export XDG_RUNTIME_DIR="$W/runtime" XDG_CACHE_HOME="$W/xdg/cache" XDG_STATE_HOME="$W/xdg/state" \
     XDG_DATA_HOME="$W/xdg/data" XDG_CONFIG_HOME="$W/xdg/config" W \
     WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER=pixman XDG_CURRENT_DESKTOP=labwc \
-    XXPLORER_THEME=shadcn-dark XXPLORER_MULTI_INSTANCE=1
-# The design's own sizes (the default is 90 %, B13), which the coordinates below assume.
+    XXPLORER_THEME=dark XXPLORER_MULTI_INSTANCE=1
+# The design's own sizes (the default is 85 %, B13), which the coordinates below assume.
 export XXPLORER_SCALE=100
 unset WAYLAND_DISPLAY DISPLAY XXPLORER_FILEMANAGER1
 printf -v startup '%q --nested %q' "$0" "$out"

@@ -11,7 +11,7 @@ mkdir -p "$work/files"
 printf 'local selection\n' > "$work/files/local.txt"
 unset XXPLORER_FILEMANAGER1 XXPLORER_MULTI_INSTANCE
 export XDG_STATE_HOME="$work/state" XDG_DATA_HOME="$work/data" XDG_CONFIG_HOME="$work/config"
-export XDG_CACHE_HOME="$work/cache" XXPLORER_THEME=shadcn-dark
+export XDG_CACHE_HOME="$work/cache" XXPLORER_THEME=light
 
 drive() {
     env DBUS_SESSION_BUS_ADDRESS="$XXPLORER_KWIN_BUS" python3 "$root/spikes/dnd/drive.py" "$@"

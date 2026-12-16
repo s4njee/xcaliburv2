@@ -90,7 +90,7 @@ mkdir -p "$h/Pictures/Edits" "$h/Pictures/Screenshots" "$W/config" "$W/runtime" 
     "$W/xdg/"{cache,state,data,config/xxplorer}
 chmod 700 "$W/runtime"
 for f in IMG_2041.jpg IMG_2042.jpg panorama.tif notes.txt; do printf 'x\n' > "$h/Pictures/$f"; done
-printf '[appearance]\ntheme = "blackbird"\n' > "$W/xdg/config/xxplorer/config.toml"
+printf '[appearance]\ntheme = "blackbird"\naccent = "theme"\n' > "$W/xdg/config/xxplorer/config.toml"
 cat > "$W/config/rc.xml" <<'XML'
 <?xml version="1.0"?>
 <labwc_config>

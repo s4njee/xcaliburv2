@@ -20,8 +20,11 @@ use mkit::{
 use xt_core::{
     browse::{ArchiveSession, NodeId, View},
     destinations::{self, DestinationRoot, Space},
-    engine::questions::OnConflict,
-    extraction::{ExtractOptions, Members},
+    engine::{
+        cancel::{self, CancelToken},
+        questions::OnConflict,
+    },
+    extraction::{DestinationReservation, ExtractOptions, Members},
     fmt,
     state::{ExtractPreferences, SavedTab},
     stream::{CompressedStream, OpenedSource},
@@ -48,11 +51,18 @@ pub(crate) fn bind_keys(cx: &mut App) {
     cx.bind_keys(mkit::select::default_key_bindings());
 }
 
-const TRASH_CHOICES: [(TrashPolicy, &str, &str); 3] = [
+pub(crate) const TRASH_CHOICES: [(TrashPolicy, &str, &str); 3] = [
     (TrashPolicy::Never, "never", "Never"),
     (TrashPolicy::Ask, "ask", "Ask"),
     (TrashPolicy::Always, "always", "Always (to Trash)"),
 ];
+
+pub(crate) struct ExtractPreparation {
+    token: CancelToken,
+    close_when_stopped: bool,
+}
+
+pub(crate) type Prepared<T> = (T, Option<DestinationReservation>);
 
 pub(crate) struct ExtractDialog {
     pub(crate) source: OpenedSource,
@@ -112,6 +122,96 @@ impl ExtractDialog {
 }
 
 impl Browser {
+    /// A cancelled worker can never hand off a new job. Keep its slot until
+    /// the worker stops and releases any unused destination on a worker.
+    pub(crate) fn prepare_extraction<T: Send + 'static>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        work: impl FnOnce() -> Result<Prepared<T>, String> + Send + 'static,
+        apply: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>, Result<T, String>) + 'static,
+    ) {
+        debug_assert!(self.extract_preparation.is_none());
+        let token = CancelToken::new();
+        self.extract_preparation = Some(ExtractPreparation {
+            token: token.clone(),
+            close_when_stopped: false,
+        });
+        self.capture_modal_focus(window, cx);
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let worker = token.clone();
+            let mut result = Some(
+                cx.background_spawn(async move { cancel::scope(&worker, work) })
+                    .await,
+            );
+            let _ = this.update_in(cx, |this, window, cx| {
+                if token.is_cancelled() {
+                    return;
+                }
+                this.extract_preparation = None;
+                let result = result
+                    .take()
+                    .expect("one preparation result")
+                    .map(|(value, _)| value);
+                apply(this, window, cx, result);
+                if this.extract_dialog.is_none()
+                    && this.jobs.shown.is_none()
+                    && this.desktop_flow.is_none()
+                {
+                    this.restore_modal_focus(window, cx);
+                }
+                cx.notify();
+            });
+            if let Some(Ok((_, Some(reservation)))) = result {
+                cx.background_spawn(async move {
+                    if let Err(error) = reservation.release() {
+                        tracing::warn!(%error, "could not release an unused extraction folder");
+                    }
+                })
+                .await;
+            }
+            if token.is_cancelled() {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    let Some(preparation) = this.extract_preparation.take() else {
+                        return;
+                    };
+                    this.extract_dialog = None;
+                    this.notice = Some("Extraction preparation cancelled.".into());
+                    if !this.cancel_desktop_preparation() {
+                        this.restore_modal_focus(window, cx);
+                    }
+                    cx.notify();
+                    if preparation.close_when_stopped && this.can_close(window, cx) {
+                        this.desktop_flow = None;
+                        window.remove_window();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn cancel_extraction_preparation(
+        &mut self,
+        close: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(preparation) = self.extract_preparation.as_mut() else {
+            return false;
+        };
+        preparation.close_when_stopped |= close;
+        preparation.token.cancel();
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn stopping_extraction_preparation(&self) -> bool {
+        self.extract_preparation
+            .as_ref()
+            .is_some_and(|work| work.token.is_cancelled())
+    }
+
     pub(crate) fn capture_modal_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal_return.is_none() {
             self.modal_return = window.focused(cx).map(|handle| handle.downgrade());
@@ -162,7 +262,7 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.preparing_extract
+        if self.extract_preparation.is_some()
             || self.extract_dialog.is_some()
             || self.cannot_extract().is_some()
         {
@@ -608,7 +708,7 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.preparing_extract {
+        if self.extract_preparation.is_some() {
             return;
         }
         if here
@@ -618,49 +718,37 @@ impl Browser {
             let name = tab.name();
             let stream = stream.clone();
             let destination = archive_parent(&stream.path).to_owned();
-            self.preparing_extract = true;
-            cx.spawn_in(window, async move |this, cx| {
-                let work_stream = stream.clone();
-                let work_destination = destination.clone();
-                let work_name = name.clone();
-                let result = cx
-                    .background_spawn(async move {
-                        let output = work_stream.output_in(&work_destination);
-                        if work_stream
-                            .output_exists(&output)
-                            .map_err(|e| e.to_string())?
-                        {
-                            Ok(None)
-                        } else {
-                            prepare_stream_job(
-                                work_stream,
-                                work_name,
-                                work_destination,
-                                false,
-                                None,
-                            )
-                            .map(Some)
-                        }
-                    })
-                    .await;
-                let _ = this.update_in(cx, |this, window, cx| {
-                    this.preparing_extract = false;
-                    match result {
-                        Ok(Some(launch)) => this.launch_extraction(launch, window, cx),
-                        Ok(None) => this.open_unselected_extract_options(
-                            OpenedSource::Stream(stream),
-                            name,
-                            Some(destination),
-                            window,
-                            cx,
-                        ),
-                        Err(error) => this.extract_error(error, cx),
+            let work_stream = stream.clone();
+            let work_destination = destination.clone();
+            let work_name = name.clone();
+            self.prepare_extraction(
+                window,
+                cx,
+                move || {
+                    cancel::check().map_err(|e| e.to_string())?;
+                    let output = work_stream.output_in(&work_destination);
+                    if work_stream
+                        .output_exists(&output)
+                        .map_err(|e| e.to_string())?
+                    {
+                        Ok((None, None))
+                    } else {
+                        prepare_stream_job(work_stream, work_name, work_destination, false, None)
+                            .map(|job| (Some(job), None))
                     }
-                    cx.notify();
-                });
-            })
-            .detach();
-            cx.notify();
+                },
+                move |this, window, cx, result| match result {
+                    Ok(Some(launch)) => this.launch_extraction(launch, window, cx),
+                    Ok(None) => this.open_unselected_extract_options(
+                        OpenedSource::Stream(stream),
+                        name,
+                        Some(destination),
+                        window,
+                        cx,
+                    ),
+                    Err(error) => this.extract_error(error, cx),
+                },
+            );
             return;
         }
         if !here
@@ -672,24 +760,19 @@ impl Browser {
             let destination = dialog.destination.clone();
             let overwrite = dialog.replace_stream_output;
             let preferences = dialog.preferences.clone();
-            self.preparing_extract = true;
-            cx.spawn_in(window, async move |this, cx| {
-                let result = cx
-                    .background_spawn(async move {
-                        prepare_stream_job(stream, name, destination, overwrite, Some(preferences))
-                    })
-                    .await;
-                let _ = this.update_in(cx, |this, window, cx| {
-                    this.preparing_extract = false;
-                    match result {
-                        Ok(launch) => this.launch_extraction(launch, window, cx),
-                        Err(error) => this.extract_error(error, cx),
-                    }
-                    cx.notify();
-                });
-            })
-            .detach();
-            cx.notify();
+            self.prepare_extraction(
+                window,
+                cx,
+                move || {
+                    cancel::check().map_err(|e| e.to_string())?;
+                    prepare_stream_job(stream, name, destination, overwrite, Some(preferences))
+                        .map(|job| (job, None))
+                },
+                |this, window, cx, result| match result {
+                    Ok(launch) => this.launch_extraction(launch, window, cx),
+                    Err(error) => this.extract_error(error, cx),
+                },
+            );
             return;
         }
         let (session, name, options, scope, preferences, estimated_bytes) = if here {
@@ -702,7 +785,8 @@ impl Browser {
             let Some(session) = tab.session().cloned() else {
                 return;
             };
-            let options = ExtractOptions::here(&session);
+            let mut options = ExtractOptions::here(&session);
+            options.conflicts = self.extract_preferences.conflicts;
             let needed = session.info.unpacked_size;
             (session, tab.name(), options, None, None, needed)
         } else {
@@ -734,30 +818,33 @@ impl Browser {
                 })
                 .flatten()
         });
-        self.preparing_extract = true;
-        cx.notify();
-        cx.spawn_in(window, async move |this, cx| {
-            let result = cx
-                .background_spawn(async move {
-                    let mut options = options;
-                    let mut estimated_entries = session.info.entries;
-                    if let Some((view, selection, single)) = scope {
-                        let ids = view
-                            .rows
-                            .iter()
-                            .filter(|row| selection.contains(row.id) || single == Some(row.id))
-                            .map(|row| row.id)
-                            .collect();
-                        let members = session.extraction_members(&ids);
-                        estimated_entries = members.len() as u64;
-                        options.members = Members::Selected(members);
+        self.prepare_extraction(
+            window,
+            cx,
+            move || {
+                let mut options = options;
+                let mut estimated_entries = session.info.entries;
+                if let Some((view, selection, single)) = scope {
+                    let mut ids = HashSet::new();
+                    for row in view.rows.iter() {
+                        cancel::check().map_err(|e| e.to_string())?;
+                        if selection.contains(row.id) || single == Some(row.id) {
+                            ids.insert(row.id);
+                        }
                     }
-                    let request = options
-                        .plan(&session)
-                        .map_err(|e| e.to_string())?
-                        .prepare()
+                    let members = session
+                        .extraction_members(&ids)
                         .map_err(|e| e.to_string())?;
-                    Ok::<_, String>(JobLaunch {
+                    estimated_entries = members.len() as u64;
+                    options.members = Members::Selected(members);
+                }
+                let (request, reservation) = options
+                    .plan(&session)
+                    .map_err(|e| e.to_string())?
+                    .prepare_reserved()
+                    .map_err(|e| e.to_string())?;
+                Ok((
+                    JobLaunch {
                         request,
                         name,
                         open_when_done,
@@ -765,19 +852,15 @@ impl Browser {
                         preferences,
                         trash,
                         create_step: CreateStep::None,
-                    })
-                })
-                .await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.preparing_extract = false;
-                match result {
-                    Ok(launch) => this.launch_extraction(launch, window, cx),
-                    Err(error) => this.extract_error(error, cx),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+                    },
+                    reservation,
+                ))
+            },
+            |this, window, cx, result| match result {
+                Ok(launch) => this.launch_extraction(launch, window, cx),
+                Err(error) => this.extract_error(error, cx),
+            },
+        );
     }
 
     pub(crate) fn extract_error(&mut self, error: String, cx: &mut Context<Self>) {

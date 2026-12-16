@@ -14,6 +14,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use crate::entry::Entry;
+use crate::group::GroupBy;
 use crate::sort::natural_cmp;
 
 /// Which icons stand for an item's kind (plan §6.2): the design's line glyphs, one of the four
@@ -63,6 +64,7 @@ impl IconStyle {
             IconStyle::Soft3d => "Soft 3D",
             IconStyle::Sonoma => "Sonoma",
             IconStyle::Graphite => "Graphite",
+            IconStyle::System if cfg!(target_os = "macos") => "macOS",
             IconStyle::System => "System theme",
         }
     }
@@ -84,6 +86,7 @@ pub enum ViewMode {
     List,
     Icons,
     Columns,
+    Gallery,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -100,6 +103,11 @@ impl SortKey {
             Self::Column(column) => column.label(),
         }
     }
+
+    /// Size and Kind define their own placement for folders.
+    pub fn allows_folders_first(self) -> bool {
+        !matches!(self, Self::Column(Column::Size | Column::Kind))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -110,6 +118,17 @@ pub struct SortSpec {
     /// Sorting rules from settings (S3), not a folder's view property: never saved with it.
     pub natural: bool,
     pub case_sensitive: bool,
+    /// What folders show in the Size column, which is what they sort by (S4). A setting too.
+    pub folder_size: crate::config::FolderSize,
+}
+
+/// A row's Size cell, for sorting: bytes (files, and measured folders) come first in both
+/// directions, then item counts, then rows with nothing shown.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Shown {
+    Bytes(u64),
+    Items(u32),
+    Nothing,
 }
 
 impl Default for SortSpec {
@@ -120,21 +139,22 @@ impl Default for SortSpec {
             folders_first: true,
             natural: true,
             case_sensitive: false,
+            folder_size: crate::config::FolderSize::Items,
         }
     }
 }
 
 impl SortSpec {
-    /// Total order for the listing. Folders stay on top in both directions (as in Dolphin);
-    /// equal keys fall back to ascending natural name, then the raw path.
+    /// Total order for the listing. Size and Kind override the folders-first preference;
+    /// equal keys fall back to ascending name, then the raw path.
     pub fn cmp(&self, a: &Entry, b: &Entry) -> Ordering {
         self.cmp_hidden(a, b, false)
     }
 
     /// [`SortSpec::cmp`], with hidden items after the others when `hidden_last` (settings
-    /// backlog S1). Folders first still comes first, so hidden folders end the folders.
+    /// backlog S1). When applied, folders first takes precedence over hidden items last.
     pub fn cmp_hidden(&self, a: &Entry, b: &Entry, hidden_last: bool) -> Ordering {
-        if self.folders_first && a.is_dir != b.is_dir {
+        if self.folders_first && self.key.allows_folders_first() && a.is_dir != b.is_dir {
             return b.is_dir.cmp(&a.is_dir);
         }
         if hidden_last && a.hidden != b.hidden {
@@ -143,6 +163,19 @@ impl SortSpec {
         let names =
             |x: &str, y: &str| crate::sort::name_cmp(x, y, self.natural, self.case_sensitive);
         let name = || names(&a.display_name, &b.display_name);
+        // Sizes sort as they are shown (S4): an item count is never compared with bytes, and
+        // rows with nothing shown stay last when the direction changes.
+        if self.key == SortKey::Column(Column::Size) {
+            let rank = |shown: &Shown| match shown {
+                Shown::Bytes(_) => 0,
+                Shown::Items(_) => 1,
+                Shown::Nothing => 2,
+            };
+            let (x, y) = (self.shown(a), self.shown(b));
+            if rank(&x) != rank(&y) {
+                return rank(&x).cmp(&rank(&y));
+            }
+        }
         // Media columns: items with a value come first in both directions, so reversing a
         // column of song lengths doesn't bury the songs under every folder-less text file.
         if let SortKey::Column(c) = self.key
@@ -154,16 +187,29 @@ impl SortSpec {
                 _ => {}
             }
         }
+        // Items outside the cloud stay below those in it, in both directions.
+        if self.key == SortKey::Column(Column::CloudStatus)
+            && a.cloud_state().is_some() != b.cloud_state().is_some()
+        {
+            return b.cloud_state().is_some().cmp(&a.cloud_state().is_some());
+        }
         let key = match self.key {
             SortKey::Name => name(),
             SortKey::Column(Column::Modified) => a.modified.cmp(&b.modified),
-            SortKey::Column(Column::Size) => size_key(a).cmp(&size_key(b)),
+            SortKey::Column(Column::Size) => self.shown(a).cmp(&self.shown(b)),
             SortKey::Column(Column::Kind) => {
-                let (ta, tb) = (a.type_name.as_deref(), b.type_name.as_deref());
-                match (ta, tb) {
-                    (Some(x), Some(y)) => natural_cmp(x, y),
-                    _ => ta.is_some().cmp(&tb.is_some()).reverse(),
-                }
+                // Folder is one kind group. Reverse its placement with the other kinds
+                // instead of pinning it above them even when the user reverses the column.
+                b.is_dir.cmp(&a.is_dir).then_with(|| {
+                    if a.is_dir {
+                        Ordering::Equal
+                    } else {
+                        names(
+                            a.type_name.as_deref().unwrap_or("File"),
+                            b.type_name.as_deref().unwrap_or("File"),
+                        )
+                    }
+                })
             }
             SortKey::Column(Column::Created) => a.created.cmp(&b.created),
             SortKey::Column(Column::Accessed) => a.accessed.cmp(&b.accessed),
@@ -179,6 +225,7 @@ impl SortSpec {
                 let at = |e: &Entry| e.trash.as_ref().and_then(|t| t.deleted);
                 at(a).cmp(&at(b))
             }
+            SortKey::Column(Column::CloudStatus) => a.cloud_state().cmp(&b.cloud_state()),
             SortKey::Column(Column::Extension) => match (a.path.extension(), b.path.extension()) {
                 (Some(a), Some(b)) => natural_cmp(&a.to_string_lossy(), &b.to_string_lossy()),
                 (a, b) => a.cmp(&b),
@@ -200,6 +247,17 @@ impl SortSpec {
             }
         })
         .then_with(|| a.path.cmp(&b.path))
+    }
+
+    /// What the Size column shows for `e`.
+    fn shown(&self, e: &Entry) -> Shown {
+        use crate::config::FolderSize;
+        match (e.is_dir, self.folder_size) {
+            (false, _) => Shown::Bytes(e.size),
+            (true, FolderSize::Size) => e.dir_size.map_or(Shown::Nothing, Shown::Bytes),
+            (true, FolderSize::Items) => e.child_count.map_or(Shown::Nothing, Shown::Items),
+            (true, FolderSize::None) => Shown::Nothing,
+        }
     }
 
     /// Clicking a column header: same key flips the direction, a new key starts ascending
@@ -263,14 +321,6 @@ fn text(s: &Option<Box<str>>) -> Option<MediaValue<'_>> {
     s.as_deref().map(MediaValue::Text)
 }
 
-fn size_key(e: &Entry) -> u64 {
-    if e.is_dir {
-        e.child_count.unwrap_or(0) as u64
-    } else {
-        e.size
-    }
-}
-
 /// Optional list-view columns besides Name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Column {
@@ -299,10 +349,12 @@ pub enum Column {
     Title,
     Pages,
     Authors,
+    /// macOS only: whether an item in a cloud folder is here, in the cloud or on its way.
+    CloudStatus,
 }
 
 impl Column {
-    pub const ALL: [Column; 22] = [
+    pub const ALL: [Column; 23] = [
         Column::Modified,
         Column::Size,
         Column::Kind,
@@ -325,6 +377,7 @@ impl Column {
         Column::Title,
         Column::Pages,
         Column::Authors,
+        Column::CloudStatus,
     ];
 
     /// Media and document columns, read from the files themselves (`xx-meta`).
@@ -352,6 +405,11 @@ impl Column {
     /// Columns that only mean something in Trash.
     pub fn trash_only(self) -> bool {
         matches!(self, Column::OriginalLocation | Column::Deleted)
+    }
+
+    /// Columns this system has values for.
+    pub fn is_available(self) -> bool {
+        self != Column::CloudStatus || cfg!(target_os = "macos")
     }
 
     /// Columns whose values come from inside the files (`Column::MEDIA`).
@@ -383,6 +441,7 @@ impl Column {
             Column::Title => "Title",
             Column::Pages => "Pages",
             Column::Authors => "Authors",
+            Column::CloudStatus => "Cloud status",
         }
     }
 
@@ -406,6 +465,7 @@ impl Column {
             Column::Artist | Column::Album | Column::Authors => 160,
             Column::Title => 200,
             Column::Pages => 70,
+            Column::CloudStatus => 150,
         }
     }
 
@@ -433,6 +493,7 @@ impl Column {
             Column::Title => "title",
             Column::Pages => "pages",
             Column::Authors => "authors",
+            Column::CloudStatus => "cloud",
         }
     }
 
@@ -442,19 +503,66 @@ impl Column {
 }
 
 /// Icon-view zoom: icon area in px per level; the design's 64 px is the default.
-pub const ICON_SIZES: [f32; 7] = [32., 48., 64., 96., 128., 192., 256.];
+pub const ICON_SIZES: [f32; 9] = [32., 48., 64., 96., 128., 192., 256., 384., 512.];
 pub const DEFAULT_ICON_ZOOM: u8 = 2;
+pub const DEFAULT_STRIP_ZOOM: u8 = 1;
 /// List/column-view zoom: (row height, icon size); the design's 32/16 is the default.
-pub const ROW_SIZES: [(f32, f32); 3] = [(32., 16.), (40., 22.), (48., 32.)];
+pub const ROW_SIZES: [(f32, f32); 6] = [
+    (32., 16.),
+    (40., 22.),
+    (48., 32.),
+    (64., 48.),
+    (80., 64.),
+    (112., 96.),
+];
 /// Row heights in a dense theme (Blackbird's 26px compact rows), same icon sizes.
-pub const ROW_SIZES_DENSE: [(f32, f32); 3] = [(26., 16.), (32., 22.), (40., 32.)];
+pub const ROW_SIZES_DENSE: [(f32, f32); 6] = [
+    (26., 16.),
+    (32., 22.),
+    (40., 32.),
+    (56., 48.),
+    (72., 64.),
+    (104., 96.),
+];
+/// Row heights in Dark: OpenCode's 28 px rows and the 2 px between them.
+pub const ROW_SIZES_PANELS: [(f32, f32); 6] = [
+    (30., 16.),
+    (38., 22.),
+    (46., 32.),
+    (62., 48.),
+    (78., 64.),
+    (110., 96.),
+];
+
+/// The macOS themes': Finder's 24 px rows for 16 px icons, then Dense's steps.
+pub const ROW_SIZES_MAC: [(f32, f32); 6] = [
+    (24., 16.),
+    (30., 22.),
+    (40., 32.),
+    (56., 48.),
+    (72., 64.),
+    (104., 96.),
+];
+
+/// Which of the row heights a theme uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rows {
+    Normal,
+    Dense,
+    Panels,
+    Mac,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ViewSettings {
     pub mode: ViewMode,
     pub sort: SortSpec,
+    /// The list and icon views show groups with headings (MAC-A14).
+    pub group: Option<GroupBy>,
     pub icon_zoom: u8,
     pub list_zoom: u8,
+    /// The thumbnails of the gallery's strip, among [`ICON_SIZES`].
+    pub strip_zoom: u8,
     pub columns: Vec<Column>,
     column_widths: BTreeMap<Column, u16>,
     pane_widths: [u16; 2],
@@ -465,8 +573,10 @@ impl Default for ViewSettings {
         Self {
             mode: ViewMode::List,
             sort: SortSpec::default(),
+            group: None,
             icon_zoom: DEFAULT_ICON_ZOOM,
             list_zoom: 0,
+            strip_zoom: DEFAULT_STRIP_ZOOM,
             columns: vec![Column::Modified, Column::Size, Column::Kind],
             column_widths: BTreeMap::new(),
             // Content widths of 210/240 px plus 4 px padding per side and a 1 px border.
@@ -480,13 +590,22 @@ impl ViewSettings {
         ICON_SIZES[(self.icon_zoom as usize).min(ICON_SIZES.len() - 1)]
     }
 
-    pub fn row_size(&self) -> (f32, f32) {
-        self.row_size_for(false)
+    pub fn strip_size(&self) -> f32 {
+        ICON_SIZES[(self.strip_zoom as usize).min(ICON_SIZES.len() - 1)]
     }
 
-    /// Row height and icon size at this zoom, in a dense theme or not.
-    pub fn row_size_for(&self, dense: bool) -> (f32, f32) {
-        let sizes = if dense { ROW_SIZES_DENSE } else { ROW_SIZES };
+    pub fn row_size(&self) -> (f32, f32) {
+        self.row_size_for(Rows::Normal)
+    }
+
+    /// Row height and icon size at this zoom, in a theme's kind of rows.
+    pub fn row_size_for(&self, rows: Rows) -> (f32, f32) {
+        let sizes = match rows {
+            Rows::Normal => ROW_SIZES,
+            Rows::Dense => ROW_SIZES_DENSE,
+            Rows::Panels => ROW_SIZES_PANELS,
+            Rows::Mac => ROW_SIZES_MAC,
+        };
         sizes[(self.list_zoom as usize).min(sizes.len() - 1)]
     }
 
@@ -494,6 +613,7 @@ impl ViewSettings {
     pub fn zoom(&mut self, delta: i32) -> bool {
         let (level, max) = match self.mode {
             ViewMode::Icons => (&mut self.icon_zoom, ICON_SIZES.len() - 1),
+            ViewMode::Gallery => (&mut self.strip_zoom, ICON_SIZES.len() - 1),
             ViewMode::List | ViewMode::Columns => (&mut self.list_zoom, ROW_SIZES.len() - 1),
         };
         let next = (*level as i32 + delta).clamp(0, max as i32) as u8;
@@ -506,7 +626,18 @@ impl ViewSettings {
     pub fn zoom_level(&self) -> (u8, u8) {
         match self.mode {
             ViewMode::Icons => (self.icon_zoom, (ICON_SIZES.len() - 1) as u8),
+            ViewMode::Gallery => (self.strip_zoom, (ICON_SIZES.len() - 1) as u8),
             ViewMode::List | ViewMode::Columns => (self.list_zoom, (ROW_SIZES.len() - 1) as u8),
+        }
+    }
+
+    /// The icon size the current view's zoom gives, in design units: what the status bar's
+    /// zoom slider is labelled with (UI-7).
+    pub fn zoom_icon_size(&self) -> f32 {
+        match self.mode {
+            ViewMode::Icons => self.icon_size(),
+            ViewMode::Gallery => self.strip_size(),
+            ViewMode::List | ViewMode::Columns => self.row_size().1,
         }
     }
 
@@ -519,6 +650,7 @@ impl ViewSettings {
     pub fn reset_zoom(&mut self) {
         match self.mode {
             ViewMode::Icons => self.icon_zoom = DEFAULT_ICON_ZOOM,
+            ViewMode::Gallery => self.strip_zoom = DEFAULT_STRIP_ZOOM,
             ViewMode::List | ViewMode::Columns => self.list_zoom = 0,
         }
     }
@@ -549,6 +681,11 @@ impl ViewSettings {
             .unwrap_or_else(|| column.default_width())
     }
 
+    /// The width the user dragged `column` to, if they did.
+    pub fn chosen_column_width(&self, column: Column) -> Option<u16> {
+        self.column_widths.get(&column).copied()
+    }
+
     pub fn set_column_width(&mut self, column: Column, width: u16) {
         let width = width.clamp(56, 640);
         if width == column.default_width() {
@@ -571,6 +708,7 @@ impl ViewSettings {
             ViewMode::List => "list",
             ViewMode::Icons => "icons",
             ViewMode::Columns => "columns",
+            ViewMode::Gallery => "gallery",
         };
         let key = match self.sort.key {
             SortKey::Name => "name",
@@ -582,8 +720,9 @@ impl ViewSettings {
             .iter()
             .map(|(c, w)| format!("{}:{w}", c.token()))
             .collect::<Vec<_>>();
+        let group = (self.group).map_or_else(String::new, |by| format!(" group={}", by.token()));
         format!(
-            "{mode} {key} {} {} z{} l{} cols={} widths={} panes={},{}",
+            "{mode} {key} {} {} z{} l{} g{} cols={} widths={} panes={},{}{group}",
             if self.sort.descending { "desc" } else { "asc" },
             if self.sort.folders_first {
                 "folders-first"
@@ -592,6 +731,7 @@ impl ViewSettings {
             },
             self.icon_zoom,
             self.list_zoom,
+            self.strip_zoom,
             cols.join(","),
             widths.join(","),
             self.pane_width(true),
@@ -607,13 +747,16 @@ impl ViewSettings {
                 "list" => v.mode = ViewMode::List,
                 "icons" => v.mode = ViewMode::Icons,
                 "columns" => v.mode = ViewMode::Columns,
+                "gallery" => v.mode = ViewMode::Gallery,
                 "name" => v.sort.key = SortKey::Name,
                 "asc" => v.sort.descending = false,
                 "desc" => v.sort.descending = true,
                 "folders-first" => v.sort.folders_first = true,
                 "mixed" => v.sort.folders_first = false,
                 t => {
-                    if let Some(column) = Column::from_token(t) {
+                    if let Some(by) = t.strip_prefix("group=") {
+                        v.group = GroupBy::from_token(by);
+                    } else if let Some(column) = Column::from_token(t) {
                         v.sort.key = SortKey::Column(column);
                     } else if let Some(cols) = t.strip_prefix("cols=") {
                         v.columns.clear();
@@ -639,6 +782,8 @@ impl ViewSettings {
                         v.icon_zoom = z;
                     } else if let Some(z) = t.strip_prefix('l').and_then(|z| z.parse().ok()) {
                         v.list_zoom = z;
+                    } else if let Some(z) = t.strip_prefix('g').and_then(|z| z.parse().ok()) {
+                        v.strip_zoom = z;
                     }
                 }
             }
@@ -840,6 +985,38 @@ mod tests {
     }
 
     #[test]
+    fn cloud_status_sorts_what_needs_attention_first() {
+        use crate::cloud::CloudState;
+        let with = |name: &str, state: Option<CloudState>| {
+            let mut x = e(name, false, 1, 1);
+            x.cloud = state.map(Into::into);
+            x
+        };
+        let items = || {
+            let mut unread = with("d-flag-only", None);
+            unread.online_only = true;
+            vec![
+                with("a-local", None),
+                with("b-here", Some(CloudState::Downloaded)),
+                with("c-broken", Some(CloudState::Problem)),
+                unread,
+                with("e-going", Some(CloudState::Uploading)),
+            ]
+        };
+        let by = SortSpec::default().clicked(SortKey::Column(Column::CloudStatus));
+        assert_eq!(
+            sorted(by, items()),
+            ["c-broken", "e-going", "d-flag-only", "b-here", "a-local"]
+        );
+        let back = by.clicked(SortKey::Column(Column::CloudStatus));
+        assert_eq!(
+            sorted(back, items()),
+            ["b-here", "d-flag-only", "e-going", "c-broken", "a-local"]
+        );
+        assert_eq!(Column::from_token("cloud"), Some(Column::CloudStatus));
+    }
+
+    #[test]
     fn media_columns_sort_with_missing_values_last() {
         use crate::media::Media;
         use std::sync::Arc;
@@ -931,7 +1108,11 @@ mod tests {
         assert_eq!(sorted(desc, items()), ["dir", "c.txt", "b.txt", "a.txt"]);
         let size = spec.clicked(SortKey::Column(Column::Size));
         assert!(size.descending);
-        assert_eq!(sorted(size, items()), ["dir", "a.txt", "c.txt", "b.txt"]);
+        assert_eq!(sorted(size, items()), ["a.txt", "c.txt", "b.txt", "dir"]);
+        assert_eq!(
+            sorted(size.clicked(SortKey::Column(Column::Size)), items()),
+            ["b.txt", "c.txt", "a.txt", "dir"]
+        );
         let newest = spec.clicked(SortKey::Column(Column::Modified));
         assert_eq!(sorted(newest, items()), ["dir", "b.txt", "c.txt", "a.txt"]);
         let mixed = SortSpec {
@@ -949,8 +1130,22 @@ mod tests {
         b.type_name = Some("TOML document".into());
         let mut c = e("b.md", false, 1, 1);
         c.type_name = Some("Markdown document".into());
-        let spec = SortSpec::default().clicked(SortKey::Column(Column::Kind));
-        assert_eq!(sorted(spec, vec![a, b, c]), ["b.md", "z.md", "a.toml"]);
+        let mut archive = e("backup.zip", false, 1, 1);
+        archive.type_name = Some("Archive".into());
+        let folder = e("docs", true, 4096, 1);
+        let unknown = e("binary", false, 1, 1);
+        let files = vec![a, b, c, archive, folder, unknown];
+        let key = SortKey::Column(Column::Kind);
+        let spec = SortSpec::default().clicked(key);
+        assert!(spec.folders_first, "the Name preference is unchanged");
+        assert_eq!(
+            sorted(spec, files.clone()),
+            ["docs", "backup.zip", "binary", "b.md", "z.md", "a.toml"]
+        );
+        assert_eq!(
+            sorted(spec.clicked(key), files),
+            ["a.toml", "b.md", "z.md", "binary", "backup.zip", "docs"]
+        );
     }
 
     #[test]
@@ -1009,6 +1204,26 @@ mod tests {
     }
 
     #[test]
+    fn gallery_mode_persists_per_folder_with_a_strip_size_of_its_own() {
+        let mut store = ViewStore::default();
+        let folder = Path::new("/photos");
+        let mut view = ViewSettings {
+            mode: ViewMode::Gallery,
+            ..ViewSettings::default()
+        };
+        assert_eq!(view.strip_size(), 48.);
+        assert!(view.zoom(-1));
+        assert_eq!(view.strip_size(), 32.);
+        assert_eq!(view.icon_size(), ViewSettings::default().icon_size());
+        assert_eq!(view.row_size(), ViewSettings::default().row_size());
+        store.set(folder, view.clone());
+        store.set(Path::new("/notes"), ViewSettings::default());
+        let restored = ViewStore::parse(&store.serialize());
+        assert_eq!(restored.get(folder), view);
+        assert_eq!(restored.get(Path::new("/notes")).mode, ViewMode::List);
+    }
+
+    #[test]
     fn global_overrides_existing_folders_until_disabled() {
         let a = Path::new("/a");
         let b = Path::new("/b");
@@ -1047,30 +1262,33 @@ mod tests {
         std::fs::write(&f, b"garbage\nicons bogus z99\t/y\n").unwrap();
         let junk = ViewStore::load(f);
         assert_eq!(junk.get(Path::new("/y")).mode, ViewMode::Icons);
-        assert_eq!(junk.get(Path::new("/y")).icon_size(), 256.);
+        assert_eq!(junk.get(Path::new("/y")).icon_size(), 512.);
     }
 
     #[test]
     fn zoom_levels_for_the_slider() {
         let mut v = ViewSettings::default();
-        assert_eq!(v.zoom_level(), (0, 2));
+        assert_eq!(v.zoom_level(), (0, 5));
         assert!(v.set_zoom_level(2));
         assert_eq!(v.row_size(), (48., 32.));
         assert_eq!(
-            v.row_size_for(true),
+            v.row_size_for(Rows::Dense),
             (40., 32.),
             "dense rows keep their icon size"
         );
+        assert!(v.set_zoom_level(5));
+        assert_eq!(v.row_size(), (112., 96.));
         assert!(
             !v.set_zoom_level(9),
             "clamped to the top level, already there"
         );
         v.mode = ViewMode::Icons;
-        assert_eq!(v.zoom_level(), (DEFAULT_ICON_ZOOM, 6));
+        assert_eq!(v.zoom_level(), (DEFAULT_ICON_ZOOM, 8));
+        assert_eq!(v.zoom_icon_size(), ICON_SIZES[DEFAULT_ICON_ZOOM as usize]);
         assert!(v.set_zoom_level(0));
         assert_eq!(v.icon_size(), 32.);
         v.mode = ViewMode::List;
-        assert_eq!(v.zoom_level(), (2, 2), "each view keeps its own level");
+        assert_eq!(v.zoom_level(), (5, 5), "each view keeps its own level");
     }
 
     #[test]

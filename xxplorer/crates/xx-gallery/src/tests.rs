@@ -204,6 +204,7 @@ fn item(path: &str, taken: i64) -> Item {
         mtime: taken,
         video: false,
         dated: true,
+        online_only: false,
     }
 }
 

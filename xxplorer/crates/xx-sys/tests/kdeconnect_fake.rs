@@ -1,6 +1,8 @@
 //! Send to ▸ KDE Connect against a fake kdeconnectd on a private peer-to-peer D-Bus
 //! connection: which devices are offered, and what reaches the share plugin.
 
+#![cfg(target_os = "linux")]
+
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 

@@ -55,6 +55,85 @@ pub struct Snapshot {
     pub eta: Option<Duration>,
     /// The machine keys act on, when keys are read (the full-screen view).
     pub selected: Option<usize>,
+    /// Present for a chunked AV1 job, rather than the archive view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video: Option<VideoRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VideoRow {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_files: Vec<VideoFile>,
+    pub frames_total: u64,
+    /// Frames at the encoder or later, including verified cache hits.
+    pub frames_encoded: u64,
+    pub frames_verified: u64,
+    pub fps: f64,
+    pub hosts: Vec<VideoHost>,
+    pub chunks: Vec<VideoChunk>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VideoFile {
+    pub name: String,
+    pub host: String,
+    pub state: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VideoHost {
+    pub name: String,
+    pub active: usize,
+    pub tasks: usize,
+    pub reserved: usize,
+    pub slots: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VideoChunk {
+    pub index: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rendition: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rendition_chunk: Option<u32>,
+    pub phase: ChunkPhase,
+    pub host: Option<String>,
+    pub frames: u64,
+    pub total: u64,
+    pub fps: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChunkPhase {
+    Planned,
+    Pushing,
+    Pushed,
+    Prefetching,
+    Buffered,
+    Encoding,
+    Pulling,
+    Pulled,
+    Verified,
+    Failed,
+}
+
+impl ChunkPhase {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Planned => "planned",
+            Self::Pushing => "pushing",
+            Self::Pushed => "pushed",
+            Self::Prefetching => "prefetching",
+            Self::Buffered => "buffered",
+            Self::Encoding => "encoding",
+            Self::Pulling => "pulling",
+            Self::Pulled => "pulled",
+            Self::Verified => "verified",
+            Self::Failed => "failed",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -147,6 +226,32 @@ impl Snapshot {
     /// The fields of a `progress` event.
     pub fn progress_fields(&self) -> Vec<(&'static str, x_term::event::Value)> {
         let ms = |d: Duration| u64::try_from(d.as_millis()).unwrap_or(u64::MAX);
+        if let Some(v) = &self.video {
+            use x_term::event::Value;
+            let mut fields = vec![
+                ("state", self.state.into()),
+                ("file", v.name.as_str().into()),
+                ("frames_total", v.frames_total.into()),
+                ("frames_encoded", v.frames_encoded.into()),
+                ("frames_verified", v.frames_verified.into()),
+                ("fps", Value::Float(v.fps)),
+                ("eta_ms", self.eta.map(ms).into()),
+                ("elapsed_ms", ms(self.elapsed).into()),
+                (
+                    "chunks",
+                    Value::Raw(serde_json::to_string(&v.chunks).unwrap_or_else(|_| "[]".into())),
+                ),
+                (
+                    "hosts",
+                    Value::Raw(serde_json::to_string(&v.hosts).unwrap_or_else(|_| "[]".into())),
+                ),
+            ];
+            if !v.active_files.is_empty() {
+                fields.push(("active_files",
+                    Value::Raw(serde_json::to_string(&v.active_files).unwrap_or_else(|_| "[]".into()))));
+            }
+            return fields;
+        }
         vec![
             ("state", self.state.into()),
             ("units_total", self.units_total.into()),
@@ -170,6 +275,20 @@ impl Snapshot {
 
     /// One line, for logs and pipes.
     pub fn summary_line(&self) -> String {
+        if let Some(v) = &self.video {
+            return format!(
+                "{}: {} {}/{} frames encoded, {} verified, {:.1} fps{}",
+                self.state,
+                v.name,
+                v.frames_encoded,
+                v.frames_total,
+                v.frames_verified,
+                v.fps,
+                self.eta
+                    .map(|d| format!(", encode ETA {}", crate::view::hms(d)))
+                    .unwrap_or_default()
+            );
+        }
         let workers: Vec<String> = self
             .workers
             .iter()
@@ -499,11 +618,23 @@ impl<W: Write> Display<W> {
 
     /// Shows `snapshot`: redraws the live block, or prints a summary line when one is due.
     pub fn status(&mut self, snapshot: &Snapshot) {
+        self.status_inner(snapshot, false);
+    }
+
+    /// Emit a final snapshot even for a file too short for a periodic update.
+    pub(crate) fn status_now(&mut self, snapshot: &Snapshot) {
+        self.status_inner(snapshot, true);
+    }
+
+    fn status_inner(&mut self, snapshot: &Snapshot, force: bool) {
         let now = Instant::now();
-        if !self.due(now) {
+        if snapshot.video.is_some() {
+            self.publish(snapshot, now);
+        }
+        if !force && !self.due(now) {
             return;
         }
-        if matches!(self.mode, Mode::Tui | Mode::Live) {
+        if snapshot.video.is_none() && matches!(self.mode, Mode::Tui | Mode::Live) {
             self.publish(snapshot, now);
         }
         match self.mode {
@@ -740,6 +871,7 @@ mod tests {
             elapsed: Duration::from_secs(75),
             eta: None,
             selected: None,
+            video: None,
         }
     }
 

@@ -3,6 +3,8 @@
 //! `.desktop` and systemd files explained in words. Headless: the UI only draws what these
 //! return. Every reader has a size or count limit, and none of them writes to the file.
 
+use xx_core::cloud;
+
 pub mod csv;
 pub mod explain;
 pub mod hex;
@@ -72,9 +74,12 @@ pub fn detect(name: &[u8], mime: Option<&str>) -> Option<Kind> {
     })
 }
 
-/// Read at most [`READ_LIMIT`] bytes of `path`; `None` if it's longer.
+/// Read at most [`READ_LIMIT`] bytes of `path`; `None` if it's longer. An online-only file is
+/// refused, not downloaded, as by every reader in this crate.
 pub fn read_limited(path: &std::path::Path) -> std::io::Result<Option<Vec<u8>>> {
     use std::io::Read;
+    let _local = cloud::no_downloads();
+    cloud::local(path)?;
     let file = std::fs::File::open(path)?;
     if !file.metadata()?.is_file() {
         return Err(std::io::Error::other("not a regular file"));

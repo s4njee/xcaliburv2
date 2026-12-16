@@ -2,8 +2,8 @@
 # Polish backlog B17 (status bar finish) on a private headless labwc and private bus; the status
 # bar is read back with tesseract (light theme, enlarged):
 #   1. the selection summary: "1 selected · a.txt · 2.0 KB", then for everything
-#      "3 selected · 1 folder, 2 files · 3.0 KB",
-#   2. the zoom slider at its right end zooms the list to its largest rows (saved as l2),
+#      "All 4 items selected · 2 folders, 2 files · 3.0 KB" (UI-5),
+#   2. the zoom slider at its right end zooms the list to its largest rows (saved as l5, the last of six),
 #   3. "Copied 1 item to clipboard" shows, then clears itself,
 #   4. a move (cut, paste into a folder) leaves a "Moved 1 item" card with Undo; Undo puts
 #      the file back, and the card goes away by itself.
@@ -38,7 +38,8 @@ if [[ "${1:-}" == --nested ]]; then
     # The right half of the status bar (the bottom 28 px row) as text.
     status() { # NAME
         grim "$out/b17-$1.png"
-        magick "$out/b17-$1.png" -crop "${B17_STATUS_W:-680}x26+${B17_STATUS_X:-600}+773" +repage \
+        # Up to the zoom slider's size label ("16 px", UI-7), which would throw the read off.
+        magick "$out/b17-$1.png" -crop "${B17_STATUS_W:-520}x26+${B17_STATUS_X:-600}+773" +repage \
             -resize 400% -colorspace gray "$W/ocr.png"
         tesseract "$W/ocr.png" - --psm 7 2>/dev/null | tee "$W/ocr.txt"
     }
@@ -62,7 +63,7 @@ if [[ "${1:-}" == --nested ]]; then
     ptr move 300 165 click
     expect_status one "1 selected · a.txt · 2.0 KB" "one file selected"
     keys ctrl-a
-    expect_status all "4 selected · 2 folders, 2 files · 3.0 KB" "everything selected"
+    expect_status all "All 4 items selected · 2 folders, 2 files · 3.0 KB" "everything selected"
     pass "B17 the status bar sums up the selection"
     if "${B17_PROBE:-false}"; then
         echo 0 > "$W/result"
@@ -73,8 +74,8 @@ if [[ "${1:-}" == --nested ]]; then
     ptr move "${B17_ZOOM_RIGHT_X:-1262}" 786 click
     sleep 0.5
     grim "$out/b17-zoomed.png"
-    for _ in {1..30}; do grep -qP "^list \S+ .* l2 " "$W/xdg/state/xxplorer/views" 2>/dev/null && break; sleep 0.1; done
-    grep -qP "^list \S+ .* l2 " "$W/xdg/state/xxplorer/views" ||
+    for _ in {1..30}; do grep -qP "^list \S+ .* l5 " "$W/xdg/state/xxplorer/views" 2>/dev/null && break; sleep 0.1; done
+    grep -qP "^list \S+ .* l5 " "$W/xdg/state/xxplorer/views" ||
         fail "the slider's right end zooms the list to its largest rows ($(cat "$W/xdg/state/xxplorer/views" 2>/dev/null))"
     ptr move "${B17_ZOOM_LEFT_X:-1172}" 786 click
     sleep 0.5
@@ -148,7 +149,7 @@ export XDG_RUNTIME_DIR="$W/runtime" XDG_CACHE_HOME="$W/xdg/cache" XDG_STATE_HOME
     XDG_DATA_HOME="$W/xdg/data" XDG_CONFIG_HOME="$W/xdg/config" HOME="$H" W \
     WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER=pixman XDG_CURRENT_DESKTOP=labwc \
     XXPLORER_THEME=shadcn-light LC_ALL=C
-# The design's own sizes (the default is 90 %, B13), which the coordinates below assume.
+# The design's own sizes (the default is 85 %, B13), which the coordinates below assume.
 export XXPLORER_SCALE=100
 unset WAYLAND_DISPLAY DISPLAY XXPLORER_FILEMANAGER1 XXPLORER_MULTI_INSTANCE
 printf -v startup '%q --nested %q' "$0" "$out"

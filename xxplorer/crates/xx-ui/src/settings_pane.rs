@@ -1,6 +1,6 @@
 //! The settings pane (backlog B27): "Settings…" in the More menu or Ctrl+Shift+, opens it in
-//! a dialog. Sections sit in a vertical tab list on the left and each one is a form on the
-//! right, so later sections (single-click, dates, view defaults, confirmations) are one more
+//! a dialog. Sections sit in a sidebar like the main window's, the dialog's full height, and
+//! each one is a form on the right, so later sections (single-click, dates, view defaults, confirmations) are one more
 //! tab and one more `render_*` function. Changes apply at once; there is no Apply button.
 
 use std::cell::RefCell;
@@ -8,23 +8,37 @@ use std::rc::Rc;
 
 use crate::scale::px;
 use gpui::{
-    Context, Entity, FontWeight, IntoElement, ParentElement, Render, Styled, Subscription, Window,
-    div, prelude::*,
+    ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, IntoElement, KeyDownEvent,
+    ParentElement, Render, Role, Stateful, Styled, Subscription, Window, div, prelude::*,
 };
 use mkit::form_layout::{FormLayout, FormRow};
 use mkit::select::{OptionItem, Select, ValueChanged as SelectChanged};
 use mkit::slider::Slider;
 use mkit::switch::Switch;
-use mkit::tabs::{Item, Orientation, Tabs, ValueChanged as TabChanged};
 use xx_core::config::{
-    Accent, ArchivePrefs, Click, ConsoleDetail, DiskUsagePrefs, DuColours, DuHidden, DuSize,
-    ExternalTools, ExtractHere, GeneralPrefs, OpenArchives, PreviewPrefs, PreviewType, Scale,
-    SearchIndex, Startup, Theme, Typing,
+    Accent, ArchivePrefs, BadgeStyle, Click, ConsoleDetail, Corners, DiskUsagePrefs, DuColours,
+    DuHidden, DuSize, ExternalTools, ExtractHere, GeneralPrefs, OpenArchives, PreviewPrefs,
+    PreviewType, Scale, SearchIndex, Startup, Theme, Typing,
 };
 use xx_core::dates::DateStyle;
 use xx_core::hidden::{HiddenFolders, HiddenPrefs, Remember};
+use xx_core::terminal::TerminalApp;
 
-use crate::theme::palette;
+use crate::theme::{Palette, palette};
+use crate::widgets::{content_panel, icon_button, sidebar_column, sidebar_row, tip};
+use crate::words::pick;
+
+/// On a Mac only the terminals that are there, and the one chosen (MAC-S14).
+fn offered(app: TerminalApp, cx: &gpui::App) -> bool {
+    #[cfg(target_os = "macos")]
+    return app == crate::settings::terminal(cx)
+        || app.bundle_id().is_none_or(xx_sys::openers::installed);
+    #[cfg(target_os = "linux")]
+    {
+        let _ = (app, cx);
+        true
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Section {
@@ -53,6 +67,22 @@ impl Section {
         Section::DiskUsage,
         Section::Keyboard,
     ];
+
+    /// Its icon in the sidebar.
+    fn icon(self) -> &'static str {
+        match self {
+            Section::Appearance => "palette",
+            Section::General => "sliders",
+            Section::Previews => "image",
+            Section::Confirmations => "circle-check",
+            Section::Behaviour => "pointer",
+            Section::Files => "folder",
+            Section::View => "columns",
+            Section::Archives => "archive",
+            Section::DiskUsage => "treemap",
+            Section::Keyboard => "keyboard",
+        }
+    }
 
     fn token(self) -> &'static str {
         match self {
@@ -91,6 +121,7 @@ struct HiddenControls {
     remember: Entity<Select>,
     folders: Entity<Select>,
     honour: Entity<Switch>,
+    system_files: Entity<Switch>,
     last: Entity<Switch>,
     /// Globs separated by commas; applied a moment after typing stops.
     patterns: Entity<mkit::text_field::TextField>,
@@ -278,13 +309,26 @@ struct GeneralControls {
     natural: Entity<Switch>,
     case_sensitive: Entity<Switch>,
     folders_first: Entity<Switch>,
+    zfs_datasets: Entity<Switch>,
+    cloud_section: Entity<Switch>,
+    airdrop: Entity<Switch>,
+    locations_computer: Entity<Switch>,
+    locations_disks: Entity<Switch>,
+    locations_external: Entity<Switch>,
+    locations_images: Entity<Switch>,
+    locations_servers: Entity<Switch>,
+    companion_files: Entity<Switch>,
+    system_quick_look: Entity<Switch>,
+    keep_pairs: Entity<Switch>,
     external_open: Entity<Select>,
     tab_bar: Entity<Select>,
     middle_click: Entity<Select>,
     split_close: Entity<Select>,
     run_executables: Entity<Select>,
     extensions: Entity<Select>,
+    folder_size: Entity<Select>,
     confirm_trash: Entity<Switch>,
+    confirm_cloud_trash: Entity<Switch>,
     confirm_delete: Entity<Switch>,
     confirm_empty_trash: Entity<Switch>,
     confirm_close_tabs: Entity<Switch>,
@@ -346,12 +390,20 @@ impl GeneralControls {
             ),
             search_index: select(
                 "Search with",
-                &[
-                    ("auto", "Automatic"),
-                    ("baloo", "Baloo"),
-                    ("plocate", "plocate"),
-                    ("walk", "A live search"),
-                ],
+                if cfg!(target_os = "macos") {
+                    &[
+                        ("auto", "Automatic"),
+                        ("spotlight", "Spotlight"),
+                        ("walk", "A live search"),
+                    ]
+                } else {
+                    &[
+                        ("auto", "Automatic"),
+                        ("baloo", "Baloo"),
+                        ("plocate", "plocate"),
+                        ("walk", "A live search"),
+                    ]
+                },
                 prefs.search_index.token(),
                 cx,
             ),
@@ -361,6 +413,23 @@ impl GeneralControls {
                 Switch::controlled("Capitals first (case-sensitive)", prefs.case_sensitive)
             }),
             folders_first: cx.new(|_| Switch::controlled("Folders first", prefs.folders_first)),
+            airdrop: cx.new(|_| Switch::controlled("Show AirDrop", prefs.airdrop)),
+            locations_computer: cx
+                .new(|_| Switch::controlled("Computer", prefs.locations_computer)),
+            locations_disks: cx.new(|_| Switch::controlled("Hard disks", prefs.locations_disks)),
+            locations_external: cx
+                .new(|_| Switch::controlled("External disks", prefs.locations_external)),
+            locations_images: cx.new(|_| Switch::controlled("Disk images", prefs.locations_images)),
+            locations_servers: cx
+                .new(|_| Switch::controlled("Connected servers", prefs.locations_servers)),
+            cloud_section: cx
+                .new(|_| Switch::controlled("Show cloud folders", prefs.cloud_section)),
+            zfs_datasets: cx.new(|_| Switch::controlled("Show ZFS datasets", prefs.zfs_datasets)),
+            companion_files: cx
+                .new(|_| Switch::controlled("Keep tags in “._” files", prefs.companion_files)),
+            system_quick_look: cx
+                .new(|_| Switch::controlled("Use Apple’s Quick Look", prefs.system_quick_look)),
+            keep_pairs: cx.new(|_| Switch::controlled("Keep pairs together", prefs.keep_pairs)),
             external_open: select(
                 "From other apps",
                 &[
@@ -419,8 +488,21 @@ impl GeneralControls {
                 prefs.extensions.token(),
                 cx,
             ),
+            folder_size: select(
+                "Folder size",
+                &[
+                    ("items", "Number of items"),
+                    ("size", "Size of contents"),
+                    ("none", "Nothing"),
+                ],
+                prefs.folder_size.token(),
+                cx,
+            ),
             confirm_trash: cx
                 .new(|_| Switch::controlled("Moving to the Trash", prefs.confirm_trash)),
+            confirm_cloud_trash: cx.new(|_| {
+                Switch::controlled("Moving cloud items to the Trash", prefs.confirm_cloud_trash)
+            }),
             confirm_delete: cx
                 .new(|_| Switch::controlled("Deleting permanently", prefs.confirm_delete)),
             confirm_empty_trash: cx
@@ -467,7 +549,29 @@ impl GeneralControls {
             switch(&self.natural, cx, |p, on| p.natural_sort = on),
             switch(&self.case_sensitive, cx, |p, on| p.case_sensitive = on),
             switch(&self.folders_first, cx, |p, on| p.folders_first = on),
+            switch(&self.cloud_section, cx, |p, on| p.cloud_section = on),
+            switch(&self.airdrop, cx, |p, on| p.airdrop = on),
+            switch(&self.locations_computer, cx, |p, on| {
+                p.locations_computer = on
+            }),
+            switch(&self.locations_disks, cx, |p, on| p.locations_disks = on),
+            switch(&self.locations_external, cx, |p, on| {
+                p.locations_external = on
+            }),
+            switch(&self.locations_images, cx, |p, on| p.locations_images = on),
+            switch(&self.locations_servers, cx, |p, on| {
+                p.locations_servers = on
+            }),
+            switch(&self.zfs_datasets, cx, |p, on| p.zfs_datasets = on),
+            switch(&self.companion_files, cx, |p, on| p.companion_files = on),
+            switch(&self.system_quick_look, cx, |p, on| {
+                p.system_quick_look = on
+            }),
+            switch(&self.keep_pairs, cx, |p, on| p.keep_pairs = on),
             switch(&self.confirm_trash, cx, |p, on| p.confirm_trash = on),
+            switch(&self.confirm_cloud_trash, cx, |p, on| {
+                p.confirm_cloud_trash = on
+            }),
             switch(&self.confirm_delete, cx, |p, on| p.confirm_delete = on),
             switch(&self.confirm_empty_trash, cx, |p, on| {
                 p.confirm_empty_trash = on
@@ -494,6 +598,12 @@ impl GeneralControls {
                 word(
                     &mut p.extensions,
                     xx_core::config::Extensions::from_token(v),
+                )
+            }),
+            select(&self.folder_size, cx, |p, v| {
+                word(
+                    &mut p.folder_size,
+                    xx_core::config::FolderSize::from_token(v),
                 )
             }),
             cx.subscribe(&self.search_index, |this, _, ev: &SelectChanged, cx| {
@@ -553,6 +663,7 @@ impl GeneralControls {
             (&self.split_close, prefs.split_close.token()),
             (&self.run_executables, prefs.run_executables.token()),
             (&self.extensions, prefs.extensions.token()),
+            (&self.folder_size, prefs.folder_size.token()),
         ] {
             select.update(cx, |select, cx| {
                 if select.value() != Some(token) {
@@ -565,7 +676,19 @@ impl GeneralControls {
             (&self.natural, prefs.natural_sort),
             (&self.case_sensitive, prefs.case_sensitive),
             (&self.folders_first, prefs.folders_first),
+            (&self.cloud_section, prefs.cloud_section),
+            (&self.airdrop, prefs.airdrop),
+            (&self.locations_computer, prefs.locations_computer),
+            (&self.locations_disks, prefs.locations_disks),
+            (&self.locations_external, prefs.locations_external),
+            (&self.locations_images, prefs.locations_images),
+            (&self.locations_servers, prefs.locations_servers),
+            (&self.zfs_datasets, prefs.zfs_datasets),
+            (&self.companion_files, prefs.companion_files),
+            (&self.system_quick_look, prefs.system_quick_look),
+            (&self.keep_pairs, prefs.keep_pairs),
             (&self.confirm_trash, prefs.confirm_trash),
+            (&self.confirm_cloud_trash, prefs.confirm_cloud_trash),
             (&self.confirm_delete, prefs.confirm_delete),
             (&self.confirm_empty_trash, prefs.confirm_empty_trash),
             (&self.confirm_close_tabs, prefs.confirm_close_tabs),
@@ -916,11 +1039,18 @@ fn split_patterns(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// The pane's close button.
+pub struct Close;
+impl EventEmitter<Close> for SettingsPane {}
+
 pub struct SettingsPane {
     section: Section,
-    sections: Entity<Tabs>,
+    /// The sidebar, which the arrow keys move through.
+    nav_focus: FocusHandle,
     theme: Entity<Select>,
     icons: Entity<Select>,
+    badges: Entity<Select>,
+    corners: Entity<Select>,
     accent: Entity<Select>,
     /// A custom accent as `#rrggbb`; applied once it reads as a colour.
     accent_hex: Entity<mkit::text_field::TextField>,
@@ -932,11 +1062,14 @@ pub struct SettingsPane {
     follow_plasma: Entity<Switch>,
     click: Entity<Select>,
     tooltips: Entity<Switch>,
+    /// A tip line in empty folders (UI-41).
+    tips: Entity<Switch>,
     dates: Entity<Select>,
     hidden: HiddenControls,
     archives: ArchiveControls,
     disk_usage: DiskUsageControls,
     general: GeneralControls,
+    terminal: Entity<Select>,
     previews: PreviewControls,
     keyboard: Entity<crate::keymap_editor::KeymapEditor>,
     /// Saving `config.toml` failed; shown under the control.
@@ -947,17 +1080,6 @@ pub struct SettingsPane {
 impl SettingsPane {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let section = Section::Appearance;
-        let sections = cx.new(|_| {
-            Tabs::new(
-                "Settings sections",
-                Section::ALL
-                    .iter()
-                    .map(|s| Item::new(s.token(), s.label()))
-                    .collect(),
-                Some(section.token().into()),
-            )
-            .orientation(Orientation::Vertical)
-        });
         let current = crate::settings::get(cx).config.theme;
         let theme = cx.new(|_| {
             Select::new(
@@ -983,7 +1105,29 @@ impl SettingsPane {
                 Some(style.token().into()),
             )
         });
-        let current = crate::settings::get(cx).config.accent;
+        let current = crate::settings::get(cx).config.badges;
+        let badges = cx.new(|_| {
+            Select::new(
+                "Badges",
+                BadgeStyle::ALL
+                    .iter()
+                    .map(|b| OptionItem::new(b.token(), b.label()))
+                    .collect(),
+                Some(current.token().into()),
+            )
+        });
+        let current = crate::settings::corners(cx);
+        let corners = cx.new(|_| {
+            Select::new(
+                "Corners",
+                Corners::ALL
+                    .iter()
+                    .map(|c| OptionItem::new(c.token(), c.label()))
+                    .collect(),
+                Some(current.token().into()),
+            )
+        });
+        let current = crate::settings::accent_setting(cx);
         let accent = cx.new(|_| {
             Select::new(
                 "Accent colour",
@@ -994,7 +1138,7 @@ impl SettingsPane {
                 Some(accent_id(current).into()),
             )
         });
-        let last_custom = match current {
+        let last_custom = match crate::settings::get(cx).config.accent {
             Accent::Custom(colour) => colour,
             _ => PRESETS[0].1,
         };
@@ -1018,7 +1162,12 @@ impl SettingsPane {
             )
         });
         let follows = crate::settings::get(cx).config.scale == Scale::Plasma;
-        let follow_plasma = cx.new(|_| Switch::controlled("Follow Plasma's font size", follows));
+        let follow_plasma = cx.new(|_| {
+            Switch::controlled(
+                pick("Follow Plasma's font size", "Use the usual size"),
+                follows,
+            )
+        });
         let current = crate::settings::get(cx).config.click;
         let click = cx.new(|_| {
             Select::new(
@@ -1043,12 +1192,14 @@ impl SettingsPane {
         });
         let on = crate::settings::get(cx).config.tooltips;
         let tooltips = cx.new(|_| Switch::controlled("Show item tooltips", on));
+        let on = crate::settings::get(cx).config.tips;
+        let tips = cx.new(|_| Switch::controlled("Show tips in empty folders", on));
         let prefs = crate::settings::get(cx).config.hidden.clone();
         let hidden = HiddenControls {
             show: cx.new(|_| Switch::controlled("Show hidden items", prefs.show)),
             remember: cx.new(|_| {
                 Select::new(
-                    "Remember Ctrl+H",
+                    pick("Remember Ctrl+H", "Remember Show Hidden Files"),
                     Remember::ALL
                         .iter()
                         .map(|r| OptionItem::new(r.token(), r.label()))
@@ -1069,6 +1220,8 @@ impl SettingsPane {
             honour: cx.new(|_| {
                 Switch::controlled("Hide names listed in .hidden", prefs.honour_hidden_file)
             }),
+            system_files: cx
+                .new(|_| Switch::controlled("Show macOS’s own files too", prefs.system_files)),
             last: cx.new(|_| Switch::controlled("Sort hidden items last", prefs.last)),
             patterns: cx.new(|cx| {
                 let mut field = mkit::text_field::TextField::new(cx)
@@ -1084,6 +1237,17 @@ impl SettingsPane {
         subs.extend(archives.subscriptions(cx));
         let disk_usage = DiskUsageControls::new(&crate::settings::disk_usage(cx), cx);
         subs.extend(disk_usage.subscriptions(cx));
+        let terminal = cx.new(|cx| {
+            Select::new(
+                "Terminal application",
+                TerminalApp::OPTIONS
+                    .iter()
+                    .filter(|app| offered(**app, cx))
+                    .map(|app| OptionItem::new(app.token(), app.label()))
+                    .collect(),
+                Some(crate::settings::terminal(cx).token().into()),
+            )
+        });
         let general = GeneralControls::new(&crate::settings::general(cx), cx);
         subs.extend(general.subscriptions(cx));
         let previews = PreviewControls::new(&crate::settings::previews(cx), cx);
@@ -1099,6 +1263,14 @@ impl SettingsPane {
                     let task = crate::settings::set_date_style(style, cx);
                     this.saved(task, cx);
                 }
+            }),
+            cx.subscribe(&tips, |this, _, ev: &mkit::switch::ChangeRequested, cx| {
+                let task = crate::settings::set_tips(ev.0, cx);
+                this.saved(task, cx);
+                this.tips.update(cx, |switch, cx| {
+                    switch.set_checked(ev.0);
+                    cx.notify();
+                });
             }),
             cx.subscribe(
                 &tooltips,
@@ -1119,15 +1291,6 @@ impl SettingsPane {
                     this.saved(task, cx);
                 }
             }),
-            cx.subscribe(&sections, |this, _, ev: &TabChanged, cx| {
-                if let Some(s) = Section::ALL
-                    .into_iter()
-                    .find(|s| ev.0.as_deref() == Some(s.token()))
-                {
-                    this.section = s;
-                    cx.notify();
-                }
-            }),
             cx.subscribe(&theme, |this, _, ev: &SelectChanged, cx| {
                 if let Some(theme) = ev.0.as_deref().and_then(Theme::from_token)
                     && (crate::settings::get(cx).config.theme != theme || this.save_error.is_some())
@@ -1139,6 +1302,23 @@ impl SettingsPane {
             cx.subscribe(&icons, |_, _, ev: &SelectChanged, cx| {
                 if let Some(style) = ev.0.as_deref().and_then(xx_core::IconStyle::from_token) {
                     crate::choose_icon_style(style, cx);
+                }
+            }),
+            cx.subscribe(&badges, |this, _, ev: &SelectChanged, cx| {
+                if let Some(badges) = ev.0.as_deref().and_then(BadgeStyle::from_token)
+                    && (crate::settings::get(cx).config.badges != badges
+                        || this.save_error.is_some())
+                {
+                    let task = crate::settings::set_badges(badges, cx);
+                    this.saved(task, cx);
+                }
+            }),
+            cx.subscribe(&corners, |this, _, ev: &SelectChanged, cx| {
+                if let Some(corners) = ev.0.as_deref().and_then(Corners::from_token)
+                    && (crate::settings::corners(cx) != corners || this.save_error.is_some())
+                {
+                    let task = crate::settings::set_corners(corners, cx);
+                    this.saved(task, cx);
                 }
             }),
             cx.subscribe(
@@ -1156,8 +1336,7 @@ impl SettingsPane {
                     None => None,
                 };
                 if let Some(accent) = accent
-                    && (crate::settings::get(cx).config.accent != accent
-                        || this.save_error.is_some())
+                    && (crate::settings::accent_setting(cx) != accent || this.save_error.is_some())
                 {
                     let task = crate::settings::set_accent(accent, cx);
                     this.saved(task, cx);
@@ -1198,6 +1377,16 @@ impl SettingsPane {
             ),
             // Plasma's accent or font changed: what is in effect is shown.
             cx.observe_global::<crate::plasma::Plasma>(|this, cx| this.show_scale(cx)),
+            cx.subscribe(&terminal, |this, _, event: &SelectChanged, cx| {
+                if let Some(app) = event
+                    .0
+                    .as_deref()
+                    .and_then(TerminalApp::from_platform_token)
+                {
+                    let save = crate::settings::set_terminal(app, cx);
+                    this.saved(save, cx);
+                }
+            }),
             // A hand edit of config.toml while the pane is open.
             cx.observe_global::<crate::settings::Settings>(|this, cx| {
                 let config = crate::settings::get(cx).config.clone();
@@ -1207,9 +1396,12 @@ impl SettingsPane {
                 }
                 for (select, token) in [
                     (&this.theme, config.theme.token()),
-                    (&this.accent, accent_id(config.accent)),
+                    (&this.accent, accent_id(crate::settings::accent_setting(cx))),
+                    (&this.badges, config.badges.token()),
+                    (&this.corners, config.corners.token()),
                     (&this.click, config.click.token()),
                     (&this.dates, date_token(config.dates)),
+                    (&this.terminal, config.terminal.token()),
                 ] {
                     select.update(cx, |select, cx| {
                         if select.value() != Some(token) {
@@ -1219,6 +1411,13 @@ impl SettingsPane {
                 }
                 let on = config.tooltips;
                 this.tooltips.update(cx, |switch, cx| {
+                    if switch.is_checked() != on {
+                        switch.set_checked(on);
+                        cx.notify();
+                    }
+                });
+                let on = config.tips;
+                this.tips.update(cx, |switch, cx| {
                     if switch.is_checked() != on {
                         switch.set_checked(on);
                         cx.notify();
@@ -1234,9 +1433,11 @@ impl SettingsPane {
         ]);
         Self {
             section,
-            sections,
+            nav_focus: cx.focus_handle().tab_stop(true),
             theme,
             icons,
+            badges,
+            corners,
             accent,
             accent_hex,
             last_custom,
@@ -1245,11 +1446,13 @@ impl SettingsPane {
             follow_plasma,
             click,
             tooltips,
+            tips,
             dates,
             hidden,
             archives,
             disk_usage,
             general,
+            terminal,
             previews,
             keyboard: cx.new(crate::keymap_editor::KeymapEditor::new),
             save_error: None,
@@ -1385,6 +1588,7 @@ impl SettingsPane {
         vec![
             switch(&h.show, cx, |p, on| p.show = on),
             switch(&h.honour, cx, |p, on| p.honour_hidden_file = on),
+            switch(&h.system_files, cx, |p, on| p.system_files = on),
             switch(&h.last, cx, |p, on| p.last = on),
             cx.subscribe(&h.remember, |this, _, ev: &SelectChanged, cx| {
                 if let Some(r) = ev.0.as_deref().and_then(Remember::from_token) {
@@ -1423,6 +1627,7 @@ impl SettingsPane {
         for (switch, on) in [
             (&self.hidden.show, prefs.show),
             (&self.hidden.honour, prefs.honour_hidden_file),
+            (&self.hidden.system_files, prefs.system_files),
             (&self.hidden.last, prefs.last),
         ] {
             switch.update(cx, |switch, cx| {
@@ -1485,7 +1690,7 @@ impl SettingsPane {
         if let Accent::Custom(colour) = accent {
             self.last_custom = colour;
         }
-        if crate::settings::get(cx).config.accent == accent && self.save_error.is_none() {
+        if crate::settings::accent_setting(cx) == accent && self.save_error.is_none() {
             return;
         }
         let task = crate::settings::set_accent(accent, cx);
@@ -1501,7 +1706,7 @@ impl SettingsPane {
     /// The preset colours and the colour-code field, under the accent select.
     fn render_swatches(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
-        let current = crate::settings::get(cx).config.accent;
+        let current = crate::settings::accent_setting(cx);
         div()
             .flex()
             .items_center()
@@ -1562,14 +1767,23 @@ impl SettingsPane {
 
     fn render_appearance(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let accent = match (
-            crate::settings::get(cx).config.accent,
+            crate::settings::accent_setting(cx),
             crate::plasma::accent(cx),
         ) {
             // Short: FormLayout's helper text doesn't wrap, and a long line widens the form.
-            (Accent::Plasma, Some(_)) => "Follows the accent colour set in Plasma.",
-            (Accent::Plasma, None) => "No Plasma accent found; using the theme's.",
+            (Accent::Plasma, Some(_)) => pick(
+                "Follows the accent colour set in Plasma.",
+                "Follows the accent colour in System Settings.",
+            ),
+            (Accent::Plasma, None) => pick(
+                "No Plasma accent found; using the theme's.",
+                "Multicolour in System Settings; using the theme's.",
+            ),
             (Accent::Theme, _) => "The theme's own accent colour.",
-            (Accent::Custom(_), _) => "Your own colour; Plasma's is ignored.",
+            (Accent::Custom(_), _) => pick(
+                "Your own colour; Plasma's is ignored.",
+                "Your own colour; the system's is ignored.",
+            ),
         };
         let shown = self
             .dragging
@@ -1578,9 +1792,17 @@ impl SettingsPane {
             crate::settings::get(cx).config.scale,
             crate::plasma::font_points(cx),
         ) {
-            (Scale::Plasma, Some(points)) => format!("From Plasma's {points} pt font."),
-            (Scale::Plasma, None) => "90 % at Plasma's default font size.".to_owned(),
-            (Scale::Percent(_), _) => "Set here; Plasma's font size is ignored.".to_owned(),
+            (Scale::Plasma, Some(points)) => format!(
+                "From {} {points} pt font.",
+                pick("Plasma's", "the system's")
+            ),
+            (Scale::Plasma, None) => {
+                let at = pick(" at Plasma's default font size", ", the usual size");
+                format!("{shown:.0} %{at}.")
+            }
+            (Scale::Percent(_), _) => {
+                pick("Set here; Plasma's font size is ignored.", "Set here.").to_owned()
+            }
         };
         // A fixed id: FormLayout's default takes a new one per construction, i.e. per frame,
         // which loses a click on the controls inside when a frame lands between press and
@@ -1610,11 +1832,32 @@ impl SettingsPane {
                         Some(style) if style.bundled_set().is_some() => {
                             "Colour icons for 86 kinds of file and folder."
                         }
-                        Some(xx_core::IconStyle::System) => {
-                            "Your desktop's icon theme, like Dolphin."
-                        }
+                        Some(xx_core::IconStyle::System) => pick(
+                            "Your desktop's icon theme, like Dolphin.",
+                            "The Mac's own icons, like Finder.",
+                        ),
                         _ => "The design's monochrome line icons.",
                     },
+                ),
+            )
+            .row(
+                FormRow::new(
+                    "Badges",
+                    div()
+                        .debug_selector(|| "settings-badges".into())
+                        .child(self.badges.clone()),
+                )
+                .description("The marks for cloud files and items you can't open."),
+            )
+            .row(
+                FormRow::new(
+                    "Corners",
+                    div()
+                        .debug_selector(|| "settings-corners".into())
+                        .child(self.corners.clone()),
+                )
+                .description(
+                    "Rounded, or sharp: square panels, rows, buttons and menus everywhere.",
                 ),
             )
             .row(
@@ -1676,7 +1919,7 @@ impl SettingsPane {
             "double"
         };
         let open = match crate::settings::get(cx).config.click {
-            Click::Plasma => format!("Plasma's choice: a {plasma} click."),
+            Click::Plasma => format!("{} choice: a {plasma} click.", pick("Plasma's", "Finder's")),
             Click::Single => "Hover an icon for its select toggle.".to_owned(),
             Click::Double => "A click selects; a double click opens.".to_owned(),
         };
@@ -1705,6 +1948,15 @@ impl SettingsPane {
             )
             .row(
                 FormRow::new(
+                    "Tips",
+                    div()
+                        .debug_selector(|| "settings-tips".into())
+                        .child(self.tips.clone()),
+                )
+                .description("A shortcut or feature worth knowing, under an empty folder."),
+            )
+            .row(
+                FormRow::new(
                     "Typing",
                     div()
                         .debug_selector(|| "settings-typing".into())
@@ -1724,8 +1976,14 @@ impl SettingsPane {
                         .child(self.general.search_index.clone()),
                 )
                 .description(match general.search_index {
+                    SearchIndex::Auto if cfg!(target_os = "macos") => {
+                        "Spotlight where it indexes the folder; else a live search."
+                    }
                     SearchIndex::Auto => {
                         "Baloo where it indexes the folder; plocate for searches of home or above."
+                    }
+                    SearchIndex::Spotlight => {
+                        "Spotlight's index wherever it can answer; else a live search."
                     }
                     SearchIndex::Baloo => {
                         "Baloo's index wherever it can answer; else a live search."
@@ -1807,13 +2065,26 @@ impl SettingsPane {
             ))
             .row(
                 FormRow::new(
+                    "Terminal application",
+                    row(
+                        "settings-terminal",
+                        self.terminal.clone().into_any_element(),
+                    ),
+                )
+                .description("Used by Open Terminal Here."),
+            )
+            .row(
+                FormRow::new(
                     "Middle click",
                     row(
                         "settings-middle-click",
                         g.middle_click.clone().into_any_element(),
                     ),
                 )
-                .description("On a folder, or Ctrl+click on a place."),
+                .description(pick(
+                    "On a folder, or Ctrl+click on a place.",
+                    "On a folder, or ⌘-click on a place.",
+                )),
             )
             .row(FormRow::new(
                 "Split view",
@@ -1841,6 +2112,10 @@ impl SettingsPane {
                         .flex_col()
                         .gap(px(8.))
                         .child(row("settings-confirm-trash", g.confirm_trash.clone().into_any_element()))
+                        .when(cfg!(target_os = "macos"), |d| {
+                            let cloud = g.confirm_cloud_trash.clone();
+                            d.child(row("settings-confirm-cloud-trash", cloud.into_any_element()))
+                        })
                         .child(row("settings-confirm-delete", g.confirm_delete.clone().into_any_element()))
                         .child(row(
                             "settings-confirm-empty-trash",
@@ -1884,6 +2159,17 @@ impl SettingsPane {
                         c.folders.clone().into_any_element(),
                     )),
             ))
+            .when(cfg!(target_os = "macos"), |form| {
+                form.row(
+                    FormRow::new(
+                        "Quick Look",
+                        div().child(self.general.system_quick_look.clone()),
+                    )
+                    .description(
+                        "Space opens Apple’s panel. Ours zooms further and shows code and tables.",
+                    ),
+                )
+            })
             .row(FormRow::new(
                 "Up to",
                 row(
@@ -1982,6 +2268,80 @@ impl SettingsPane {
                 )
                 .description("Renaming shows the whole name; the Kind column keeps the type."),
             )
+            .row(
+                FormRow::new(
+                    "Folder sizes",
+                    div()
+                        .debug_selector(|| "settings-folder-size".into())
+                        .child(self.general.folder_size.clone()),
+                )
+                .description("In the Size column and under icons, worked out in the background."),
+            )
+            // The Mac lists what is in /Volumes, where a pool's datasets never are.
+            .when(cfg!(target_os = "linux"), |form| {
+                form.row(
+                    FormRow::new(
+                        "Sidebar",
+                        div()
+                            .debug_selector(|| "settings-zfs-datasets".into())
+                            .child(self.general.zfs_datasets.clone()),
+                    )
+                    .description("Off lists a ZFS pool without the datasets inside it."),
+                )
+            })
+            .when(cfg!(target_os = "macos"), |form| {
+                form.row(
+                    FormRow::new(
+                        "Sidebar",
+                        div()
+                            .debug_selector(|| "settings-cloud-section".into())
+                            .child(self.general.cloud_section.clone()),
+                    )
+                    .description("iCloud Drive and other providers' folders."),
+                )
+                .row(
+                    FormRow::new("AirDrop", div().child(self.general.airdrop.clone()))
+                        .description("Drop files on it in the sidebar to send them."),
+                )
+                .row(
+                    FormRow::new(
+                        "Locations",
+                        div()
+                            .debug_selector(|| "settings-locations".into())
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(self.general.locations_computer.clone())
+                            .child(self.general.locations_disks.clone())
+                            .child(self.general.locations_external.clone())
+                            .child(self.general.locations_images.clone())
+                            .child(self.general.locations_servers.clone())
+                    )
+                    .description("What the sidebar lists under Locations, as in Finder."),
+                )
+                .row(
+                    FormRow::new(
+                        "USB drives and shares",
+                        div()
+                            .debug_selector(|| "settings-companion-files".into())
+                            .child(self.general.companion_files.clone()),
+                    )
+                    .description(
+                        "Some can’t store tags, comments or download warnings. Off leaves those out \
+                         of copies instead of adding a hidden “._” file for each.",
+                    ),
+                )
+                .row(
+                    FormRow::new(
+                        "Photo pairs",
+                        div().child(self.general.keep_pairs.clone()),
+                    )
+                    .description(
+                        "Moving or trashing half of a Live Photo, or of a RAW and its JPEG, asks \
+                         about the other half.",
+                    ),
+                )
+            })
     }
 
     fn render_files(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -2006,11 +2366,14 @@ impl SettingsPane {
                         self.hidden.show.clone().into_any_element(),
                     ),
                 )
-                .description("For folders without a Ctrl+H choice of their own."),
+                .description(pick(
+                    "For folders without a Ctrl+H choice of their own.",
+                    "For folders without a choice of their own.",
+                )),
             )
             .row(
                 FormRow::new(
-                    "Ctrl+H",
+                    pick("Ctrl+H", "Show Hidden Files"),
                     row(
                         "settings-hidden-remember",
                         self.hidden.remember.clone().into_any_element(),
@@ -2030,8 +2393,14 @@ impl SettingsPane {
                     ),
                 )
                 .description(match prefs.folders {
-                    HiddenFolders::WithFiles => "Shown with hidden files under Ctrl+H.",
-                    HiddenFolders::Hide => "Ctrl+H shows .bashrc but not .cache or .config.",
+                    HiddenFolders::WithFiles => pick(
+                        "Shown with hidden files under Ctrl+H.",
+                        "Shown with hidden files.",
+                    ),
+                    HiddenFolders::Hide => pick(
+                        "Ctrl+H shows .bashrc but not .cache or .config.",
+                        "Show Hidden Files shows .zshrc but not .cache or .config.",
+                    ),
                 }),
             )
             .row(FormRow::new(
@@ -2041,6 +2410,18 @@ impl SettingsPane {
                     self.hidden.honour.clone().into_any_element(),
                 ),
             ))
+            .when(cfg!(target_os = "macos"), |form| {
+                form.row(
+                    FormRow::new(
+                        "System files",
+                        row(
+                            "settings-hidden-system",
+                            self.hidden.system_files.clone().into_any_element(),
+                        ),
+                    )
+                    .description("Such as .DS_Store, and the “._” files on USB drives."),
+                )
+            })
             .row(FormRow::new(
                 "Sort",
                 row(
@@ -2137,6 +2518,132 @@ impl SettingsPane {
             ))
     }
 
+    /// The sections as the command palette offers them (UI-8): token, label and icon.
+    pub(crate) fn sections() -> Vec<(&'static str, &'static str, String)> {
+        (Section::ALL.into_iter())
+            .map(|s| (s.token(), s.label(), format!("icons/{}.svg", s.icon())))
+            .collect()
+    }
+
+    /// Open on the section `token` names, from the command palette.
+    pub(crate) fn show(&mut self, token: &str, cx: &mut Context<Self>) {
+        if let Some(section) = Section::ALL.into_iter().find(|s| s.token() == token) {
+            self.go(section, cx);
+        }
+    }
+
+    /// Show `section`, from the sidebar or the arrow keys.
+    fn go(&mut self, section: Section, cx: &mut Context<Self>) {
+        self.section = section;
+        cx.notify();
+    }
+
+    /// The sections, in a sidebar like the main window's.
+    fn render_nav(
+        &self,
+        p: Palette,
+        width: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let focused = self.nav_focus.is_focused(window) && window.last_input_was_keyboard();
+        let rows = Section::ALL.into_iter().enumerate().map(|(i, section)| {
+            let on = section == self.section;
+            sidebar_row(
+                ("settings-section", i),
+                section.icon(),
+                section.label(),
+                on,
+                false,
+                p,
+            )
+            .debug_selector(move || format!("settings-section-{}", section.token()))
+            .role(Role::Tab)
+            .aria_label(section.label())
+            .aria_selected(on)
+            // Reserved so that the focus outline doesn't shift the row.
+            .border_1()
+            .border_color(if on && focused {
+                p.focus
+            } else {
+                gpui::transparent_black()
+            })
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                window.focus(&this.nav_focus, cx);
+                this.go(section, cx);
+            }))
+        });
+        sidebar_column(width, p)
+            .id("settings-sidebar")
+            .child(
+                div()
+                    .h(px(48.))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .px(px(8.))
+                    .font_weight(p.title_weight())
+                    .child("Settings"),
+            )
+            .child(
+                div()
+                    .id("settings-sections")
+                    .role(Role::TabList)
+                    .aria_label("Settings sections")
+                    .track_focus(&self.nav_focus)
+                    .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                        let last = Section::ALL.len() - 1;
+                        let at = Section::ALL
+                            .iter()
+                            .position(|s| *s == this.section)
+                            .unwrap_or(0);
+                        let to = match e.keystroke.key.as_str() {
+                            "up" => at.checked_sub(1).unwrap_or(last),
+                            "down" if at == last => 0,
+                            "down" => at + 1,
+                            "home" => 0,
+                            "end" => last,
+                            _ => return,
+                        };
+                        cx.stop_propagation();
+                        this.go(Section::ALL[to], cx);
+                    }))
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .when(p.panels, |nav| nav.gap(px(2.)))
+                    .children(rows),
+            )
+    }
+
+    /// The bar over the section: its name and the close button.
+    fn render_header(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+        div()
+            .h(px(48.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .pl(px(20.))
+            .pr(px(10.))
+            .bg(p.toolbar_fill())
+            .border_b_1()
+            .border_color(p.chrome_edge)
+            .font_weight(p.title_weight())
+            .text_color(p.text)
+            .child(self.section.label())
+            .child(tip(
+                "Close (Esc)",
+                icon_button("settings-close", "close", 28., p.text_muted, p)
+                    .debug_selector(|| "settings-close".into())
+                    .role(Role::Button)
+                    .aria_label("Close settings")
+                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(Close))),
+            ))
+    }
+
     /// Why a change wasn't saved and what is wrong with `config.toml`, wrapped to the pane's
     /// width (FormLayout's helper text doesn't wrap and would widen the form).
     fn render_problems(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -2162,11 +2669,12 @@ impl SettingsPane {
 impl Render for SettingsPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
-        // Tall enough for the tallest section; in a short window (or at a large scale) the
-        // dialog stays on screen and the section scrolls. 190 units: the dialog's title,
-        // buttons and margins.
-        let fits = crate::scale::units(window.viewport_size().height) - 190.;
-        let height = PANE_HEIGHT.min(fits).max(200.);
+        // As large as the sections need, or as the window has room for; the section scrolls in a
+        // short one.
+        let viewport = window.viewport_size();
+        let room = |side: gpui::Pixels| crate::scale::units(side) - 2. * MARGIN;
+        let width = WIDTH.min(room(viewport.width));
+        let height = HEIGHT.min(room(viewport.height)).max(240.);
         let body = match self.section {
             Section::Appearance => self.render_appearance(cx).into_any_element(),
             Section::Behaviour => self.render_behaviour(cx).into_any_element(),
@@ -2179,41 +2687,55 @@ impl Render for SettingsPane {
             Section::DiskUsage => self.render_disk_usage().into_any_element(),
             Section::Keyboard => self.keyboard.clone().into_any_element(),
         };
+        // mkit's dialog pads its content and puts the title above it. The sidebar runs the
+        // dialog's full height, so the pane takes that room over: it is laid out at the size
+        // left inside, and paints over the whole surface.
+        let t = cx.global::<mkit::core::theme::Theme>();
+        let (pad, gap, edge) = (t.spacing.xlarge, t.spacing.large, t.borders.regular);
+        let radius = t.radii.large - edge;
+        let above = pad + gap + f32::from(px(p.text_size.1));
+        let (w, h) = (f32::from(px(width)), f32::from(px(height)));
+        let corner = gpui::px(radius);
+        let nav = self.render_nav(p, if width < WIDTH { 168. } else { 208. }, window, cx);
         div()
-            .w(px(620.))
-            .max_w_full()
-            .h(px(height))
-            .flex()
-            .gap(px(24.))
-            .child(div().w(px(150.)).flex_none().child(self.sections.clone()))
+            .relative()
+            .w(gpui::px(w - 2. * (pad + edge)))
+            .h(gpui::px(h - above - pad - 2. * edge))
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
+                    .absolute()
+                    .left(gpui::px(-pad))
+                    .top(gpui::px(-above))
+                    .w(gpui::px(w - 2. * edge))
+                    .h(gpui::px(h - 2. * edge))
+                    .rounded(gpui::px(radius))
+                    .overflow_hidden()
+                    .bg(p.window)
+                    .text_size(px(p.text_size.0))
                     .flex()
-                    .flex_col()
-                    .gap(px(16.))
+                    // These paint the dialog's corners, where they reach them.
+                    .child(nav.when(!p.panels && !crate::mac_frame::active(), |nav| {
+                        nav.rounded_tl(corner).rounded_bl(corner)
+                    }))
                     .child(
-                        div()
-                            .text_size(px(16.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text)
-                            .child(self.section.label()),
-                    )
-                    .child(if height < PANE_HEIGHT {
-                        // Too short a window for the tallest section: scroll. Only then, as
-                        // the scroll area also clips mkit controls wider than the column.
-                        div()
-                            .id("settings-body")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .child(body)
-                            .into_any_element()
-                    } else {
-                        body
-                    })
-                    .child(self.render_problems(cx)),
+                        content_panel(p)
+                            .child(self.render_header(p, cx).rounded_tr(corner))
+                            .child(
+                                div()
+                                    .id("settings-body")
+                                    .flex_1()
+                                    .min_h_0()
+                                    .p(px(20.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(16.))
+                                    // Only in too short a window, as a scroll area also clips
+                                    // mkit controls wider than it.
+                                    .when(height < HEIGHT, |d| d.overflow_y_scroll())
+                                    .child(body)
+                                    .child(self.render_problems(cx)),
+                            ),
+                    ),
             )
     }
 }
@@ -2229,8 +2751,11 @@ fn external_tools_note(prefs: &ArchivePrefs) -> &'static str {
     }
 }
 
-/// The pane's height when the window has room: Appearance and Files & folders fit unscrolled.
-const PANE_HEIGHT: f32 = 480.;
+/// The dialog's size when the window has room: the tallest section fits unscrolled.
+const WIDTH: f32 = 840.;
+const HEIGHT: f32 = 640.;
+/// The least room left around it.
+const MARGIN: f32 = 16.;
 
 /// Accent colours to pick from (macOS's set, tuned to read on light and dark backgrounds).
 const PRESETS: [(&str, [u8; 3]); 8] = [
@@ -2284,7 +2809,13 @@ mod tests {
     #[gpui::test]
     fn picking_a_theme_in_the_pane_applies_it(cx: &mut TestAppContext) {
         cx.update(|cx| {
-            crate::settings::install(xx_core::config::Config::default(), cx);
+            crate::settings::install(
+                xx_core::config::Config {
+                    theme: Theme::Dark,
+                    ..Default::default()
+                },
+                cx,
+            );
             crate::theme::apply(
                 crate::theme::ThemeChoice::Dark,
                 gpui::WindowAppearance::Dark,
@@ -2299,6 +2830,19 @@ mod tests {
                 crate::theme::palette(cx).dense,
                 "every window repaints in Blackbird"
             );
+        });
+        pick_second(visual, "settings-badges");
+        visual.read(|cx| assert_eq!(crate::settings::badges(cx), BadgeStyle::Metal));
+        pick_second(visual, "settings-corners");
+        visual.read(|cx| {
+            assert_eq!(crate::settings::corners(cx), Corners::Sharp);
+            let p = crate::theme::palette(cx);
+            assert!(
+                p.sharp && p.row_radius == 0.,
+                "every window repaints square"
+            );
+            let radii = cx.global::<mkit::core::theme::Theme>().radii;
+            assert_eq!(radii.large, 0.);
         });
         pick_second(visual, "settings-accent");
         visual.read(|cx| {
@@ -2342,6 +2886,53 @@ mod tests {
 
     /// S20, S10, S12, S26, S8: picks in Behaviour, General, Previews and Confirmations reach
     /// the settings.
+    /// The pane with room round it: it paints over the padding and title of the dialog it is in.
+    struct Surround(Entity<SettingsPane>);
+    impl Render for Surround {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().p(px(100.)).child(self.0.clone())
+        }
+    }
+
+    /// The sidebar picks the section by click and by arrow key, and the close button says so.
+    #[gpui::test]
+    fn the_sidebar_moves_between_sections(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::settings::install(xx_core::config::Config::default(), cx);
+            crate::theme::apply(
+                crate::theme::ThemeChoice::Dark,
+                gpui::WindowAppearance::Dark,
+                cx,
+            );
+        });
+        let (surround, visual) = cx.add_window_view(|_, cx| Surround(cx.new(SettingsPane::new)));
+        let pane = visual.update(|_, cx| surround.read(cx).0.clone());
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        let click = |selector: &'static str, visual: &mut gpui::VisualTestContext| {
+            let bounds = visual.debug_bounds(selector).expect("the control's bounds");
+            visual.simulate_click(bounds.center(), Modifiers::none());
+            visual.run_until_parked();
+        };
+        let section =
+            |visual: &mut gpui::VisualTestContext| visual.update(|_, cx| pane.read(cx).section);
+        click("settings-section-keyboard", visual);
+        assert_eq!(section(visual), Section::Keyboard);
+        visual.simulate_keystrokes("down");
+        assert_eq!(section(visual), Section::Appearance, "round the end");
+        visual.simulate_keystrokes("down up up");
+        assert_eq!(section(visual), Section::Keyboard);
+        visual.simulate_keystrokes("home");
+        assert_eq!(section(visual), Section::Appearance);
+        let closed = Rc::new(std::cell::Cell::new(false));
+        let seen = closed.clone();
+        visual.update(|_, cx| {
+            cx.subscribe(&pane, move |_, _: &Close, _| seen.set(true))
+                .detach()
+        });
+        click("settings-close", visual);
+        assert!(closed.get());
+    }
+
     #[gpui::test]
     fn picking_typing_and_startup_applies_them(cx: &mut TestAppContext) {
         cx.update(|cx| {

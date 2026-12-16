@@ -46,10 +46,14 @@ mod event;
 mod file;
 mod hardlink;
 pub mod objstore;
-mod outbox;
+pub(crate) mod outbox;
 mod receiver;
 mod sender;
+#[cfg(test)]
+mod lane_tests;
 
 pub use receiver::{run_receiver, DataIn};
-pub use sender::{run_sender, DataOut};
+pub(crate) use receiver::ReceivedData;
+pub use sender::{run_sender, DataLaneLimit, DataOut};
+pub(crate) use sender::DataOutputs;
 pub(crate) use file::abandon_temps;

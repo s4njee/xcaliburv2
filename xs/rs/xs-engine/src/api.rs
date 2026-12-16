@@ -29,6 +29,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex, Weak};
 
 use crate::context::{self, Context};
+use crate::TransportInfo;
 
 /// Which of the program's streams a message would have gone to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,6 +61,13 @@ struct CancelState {
     runs: Vec<Weak<Context>>,
 }
 
+/// Logical bytes completed and requested by the receiver across active transfers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TransferProgress {
+    pub bytes: u64,
+    pub total_bytes: u64,
+}
+
 impl Cancel {
     pub fn new() -> Cancel {
         Cancel::default()
@@ -80,6 +88,25 @@ impl Cancel {
 
     pub fn is_cancelled(&self) -> bool {
         self.0.lock().unwrap().cancelled
+    }
+
+    /// Sample live transfers without waiting for a busy cancellation lock. Before a transfer
+    /// has a plan, or after its run ends, there may be no progress to report.
+    pub fn progress(&self) -> Option<TransferProgress> {
+        let state = self.0.try_lock().ok()?;
+        let mut progress = TransferProgress::default();
+        for active in state.runs.iter().filter_map(Weak::upgrade) {
+            let stats = &active.stats;
+            let total = stats.planned_bytes.load(Relaxed);
+            let done = if stats.acknowledged.load(Relaxed) {
+                stats.acked_bytes.load(Relaxed)
+            } else {
+                stats.done_bytes.load(Relaxed)
+            };
+            progress.total_bytes = progress.total_bytes.saturating_add(total);
+            progress.bytes = progress.bytes.saturating_add(done.min(total));
+        }
+        (progress.total_bytes > 0).then_some(progress)
     }
 
     /// Takes `run` on, unless the token is already cancelled.
@@ -110,6 +137,8 @@ pub struct Report {
     pub wire_received: u64,
     /// The diagnostics (stderr) it printed, oldest first; at most [`Report::KEPT`], the latest.
     pub errors: Vec<Message>,
+    /// The negotiated transport, when it was observed by the local engine.
+    pub transport: Option<TransportInfo>,
 }
 
 impl Report {
@@ -200,6 +229,25 @@ impl Transfer {
     /// Runs the transfer on this thread, giving each line it prints to `on_message` (on any of
     /// its threads) as it goes.
     pub fn run(&self, cancel: &Cancel, on_message: impl Fn(&Message) + Send + Sync + 'static) -> Report {
+        self.run_inner(cancel, on_message, None)
+    }
+
+    /// Runs a transfer and calls `on_connection` after a remote HELLO when handshake details are available.
+    pub fn run_with_connection(
+        &self,
+        cancel: &Cancel,
+        on_message: impl Fn(&Message) + Send + Sync + 'static,
+        on_connection: impl Fn(&TransportInfo) + Send + Sync + 'static,
+    ) -> Report {
+        self.run_inner(cancel, on_message, Some(Arc::new(on_connection)))
+    }
+
+    fn run_inner(
+        &self,
+        cancel: &Cancel,
+        on_message: impl Fn(&Message) + Send + Sync + 'static,
+        connection_sink: Option<context::ConnectionSink>,
+    ) -> Report {
         let kept: Arc<Mutex<Vec<Message>>> = Arc::default();
         let sink: context::Sink = {
             let kept = kept.clone();
@@ -216,16 +264,17 @@ impl Transfer {
         };
         let mut run = Context::new(Some(sink), true);
         run.program = self.program.clone();
+        run.connection_sink = connection_sink;
         let run = Arc::new(run);
         if !cancel.add(&run) {
             return Report { exit_code: crate::signals::EXIT_SIGNAL, cancelled: true, ..Report::default() };
         }
-        let exit_code = {
+        let (exit_code, transport) = {
             let _entered = context::enter(run.clone());
             let code = self.run_here();
             // ssh's last words, and its log's FIFO gone.
             crate::transport::finish();
-            code
+            (code, crate::transport::info())
         };
         let stats = &run.stats;
         let errors = std::mem::take(&mut *kept.lock().unwrap());
@@ -237,6 +286,7 @@ impl Transfer {
             wire_sent: stats.wire_sent.load(Relaxed),
             wire_received: stats.wire_recv.load(Relaxed),
             errors,
+            transport,
         }
     }
 
@@ -273,5 +323,26 @@ impl Transfer {
                 if error.kind() == std::io::ErrorKind::InvalidData { 2 } else { 12 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::*;
+
+    #[test]
+    fn samples_only_live_transfers_and_prefers_receiver_acknowledgements() {
+        let cancel = Cancel::new();
+        assert_eq!(cancel.progress(), None);
+        let active = Arc::new(Context::new(None, true));
+        assert!(cancel.add(&active));
+        active.stats.planned_bytes.store(100, Relaxed);
+        active.stats.done_bytes.store(75, Relaxed);
+        active.stats.acked_bytes.store(50, Relaxed);
+        assert_eq!(cancel.progress(), Some(TransferProgress { bytes: 75, total_bytes: 100 }));
+        active.stats.acknowledged.store(true, Relaxed);
+        assert_eq!(cancel.progress(), Some(TransferProgress { bytes: 50, total_bytes: 100 }));
+        drop(active);
+        assert_eq!(cancel.progress(), None);
     }
 }

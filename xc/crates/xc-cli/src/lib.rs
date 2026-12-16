@@ -7,19 +7,24 @@ use xc_core::codec::Filter;
 use xc_core::job::{self, Request};
 use xc_core::questions::OnConflict;
 
+mod age_args;
 mod backup;
 mod browser;
 mod cat;
 mod config;
 mod config_view;
 mod diagnostics;
+mod dupes;
 mod edit;
 mod events;
 mod extract;
 mod help;
 mod info;
+mod keys;
+mod limits_args;
 mod listing;
 mod logs;
+mod manifest_args;
 mod pager;
 mod passwd;
 mod progress;
@@ -28,10 +33,13 @@ mod release;
 mod remote;
 mod rewrite;
 mod shards;
+mod signing;
 mod stdout;
 mod streams;
 mod tar_habit;
 mod theme;
+mod trust;
+mod verify;
 mod warnings;
 mod zip_portable;
 
@@ -72,10 +80,10 @@ struct Cli {
     command: Action,
 }
 
-/// Threads and memory for the commands that compress (CFG-3).
+/// Threads and memory for compression and parallel manifest hashing (CFG-3).
 #[derive(Args, Clone, Copy, Default)]
 struct Limits {
-    /// Use at most N compression threads (default: one per processor).
+    /// Use at most N compression and hashing workers (default: one per processor).
     #[arg(short = 'T', long, value_name = "N", value_parser = clap::value_parser!(u16).range(1..=1024))]
     threads: Option<u16>,
     /// Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G).
@@ -210,11 +218,67 @@ enum Action {
         #[command(flatten)]
         progress: ProgressOptions,
     },
-    /// Check an archive against its SHA-256 sidecar.
+    /// Check an archive or restored directory against a manifest.
     #[command(after_help = help::SEE_ALSO, after_long_help = help::VERIFY_EXAMPLES)]
     Verify {
-        /// Archive with a matching ARCHIVE.sha256 file.
+        /// Archive to verify, or the manifest file when using --tree.
         archive: PathBuf,
+        /// Also read and compare every archived member against the manifest.
+        #[arg(long, conflicts_with = "tree")]
+        members: bool,
+        /// Compare a restored directory with the supplied manifest.
+        #[arg(long, value_name = "DIRECTORY")]
+        tree: Option<PathBuf>,
+        /// Compare paths and contents while ignoring ownership, modes, times, and hardlink identity.
+        #[arg(long, requires = "tree")]
+        content_only: bool,
+        /// Write one versioned verification report on stdout.
+        #[arg(long)]
+        json: bool,
+        /// Require the manifest signatures using a trusted key name, public key file, or key prefix.
+        #[arg(long, value_name = "KEY")]
+        key: Option<PathBuf>,
+        #[command(flatten)]
+        progress: ProgressOptions,
+    },
+    /// Sign an archive manifest with Ed25519 and ML-DSA-65.
+    #[command(after_help = help::SEE_ALSO, after_long_help = help::SIGN_EXAMPLES)]
+    Sign {
+        /// Archive whose manifest to sign.
+        archive: PathBuf,
+        /// Managed signing key name or prefix of the signing key files.
+        #[arg(long, value_name = "KEY")]
+        key: PathBuf,
+        /// Also sign with the selected algorithm.
+        #[arg(long, value_enum, value_name = "ALGORITHM")]
+        sign_also: Option<signing::AdditionalSignature>,
+        #[command(flatten)]
+        password: passwd::Input,
+        #[command(flatten)]
+        progress: ProgressOptions,
+    },
+    /// Manage named signing keys.
+    #[command(after_help = help::SEE_ALSO, after_long_help = help::KEY_EXAMPLES)]
+    Key {
+        #[command(subcommand)]
+        command: keys::Command,
+    },
+    /// Generate an archive and member manifest on stdout.
+    #[command(after_help = help::SEE_ALSO, after_long_help = help::MANIFEST_EXAMPLES)]
+    Manifest {
+        /// Archive to read, or a .manifest file with --export. Use - for an archive on stdin.
+        archive: PathBuf,
+        /// Export a verification file for a restored directory.
+        #[arg(long, value_enum, value_name = "FORMAT", conflicts_with_all = ["algorithms", "outboard"])]
+        export: Option<manifest_args::ManifestExport>,
+        /// List members with the same contents and the space they waste. Reads the archive's
+        /// manifest when it has one (a .manifest file, a sidecar or the embedded copy).
+        #[arg(long, conflicts_with_all = ["export", "algorithms", "outboard"])]
+        dupes: bool,
+        #[command(flatten)]
+        hashes: manifest_args::HashOptions,
+        #[command(flatten)]
+        limits: Limits,
         #[command(flatten)]
         progress: ProgressOptions,
     },
@@ -353,6 +417,10 @@ enum Action {
         /// Do not page long terminal output.
         #[arg(long)]
         no_pager: bool,
+        #[command(flatten)]
+        password: passwd::Input,
+        #[command(flatten)]
+        age: age_args::Open,
         /// Print help.
         #[arg(long, action = clap::ArgAction::Help)]
         help: Option<bool>,
@@ -370,6 +438,10 @@ enum Action {
         /// Do not page long terminal output.
         #[arg(long)]
         no_pager: bool,
+        #[command(flatten)]
+        password: passwd::Input,
+        #[command(flatten)]
+        age: age_args::Open,
         #[command(flatten)]
         progress: ProgressOptions,
     },
@@ -397,8 +469,13 @@ enum Action {
         /// Write an inclusive zero-based byte range A-B for each member.
         #[arg(long,value_parser=cat::Slice::parse_range,conflicts_with="pager",value_name="A-B")]
         range: Option<cat::Slice>,
+        /// Verify the selected bytes against the archive manifest.
+        #[arg(long)]
+        verify: bool,
         #[command(flatten)]
         password: passwd::Input,
+        #[command(flatten)]
+        age: age_args::Open,
         #[command(flatten)]
         progress: ProgressOptions,
     },
@@ -414,6 +491,8 @@ enum Action {
         force: bool,
         #[command(flatten)]
         password: passwd::Input,
+        #[command(flatten)]
+        age: age_args::Open,
         #[command(flatten)]
         progress: ProgressOptions,
     },
@@ -447,6 +526,9 @@ enum Action {
         /// Leave byte-for-byte identical files untouched, regardless of policy.
         #[arg(long)]
         skip_identical: bool,
+        /// Skip digest checks against a detached or embedded manifest.
+        #[arg(long)]
+        no_verify: bool,
         /// Keep AppleDouble and Finder metadata when unpacking ZIPs.
         #[arg(long)]
         keep_mac_metadata: bool,
@@ -469,7 +551,11 @@ enum Action {
         #[arg(long)]
         re_root: bool,
         #[command(flatten)]
+        bomb_limits: limits_args::ExtractLimits,
+        #[command(flatten)]
         password: passwd::Input,
+        #[command(flatten)]
+        age: age_args::Open,
         #[command(flatten)]
         progress: ProgressOptions,
     },
@@ -516,6 +602,8 @@ enum Action {
         #[command(flatten)]
         password: passwd::Input,
         #[command(flatten)]
+        age: age_args::Open,
+        #[command(flatten)]
         progress: ProgressOptions,
     },
     /// Run one job for a GUI using the JSON worker protocol.
@@ -556,6 +644,7 @@ impl Action {
     fn limits(&self) -> Limits {
         match self {
             Self::Create { limits, .. }
+            | Self::Manifest { limits, .. }
             | Self::Convert { limits, .. }
             | Self::Recompress { limits, .. }
             | Self::Append { limits, .. }
@@ -689,6 +778,7 @@ pub fn main() {
     if wants_events(&cli) {
         events::start(subcommand().as_deref());
     }
+    let checking_archive = matches!(&cli.command, Action::Verify { .. });
     let job = CancelToken::new();
     let result = stdout::install_interrupt_handler(&job)
         .map_err(diagnostics::Diagnostic::from)
@@ -703,7 +793,7 @@ pub fn main() {
         if error.error.is_cancelled() || job.is_cancelled() {
             if events::on() {
                 let (code, message, _) = error.parts();
-                events::error(code, &message, None);
+                events::error(code, &message, None, None);
             } else {
                 error.report_interruption();
             }
@@ -724,7 +814,11 @@ pub fn main() {
             exit(128 + libc::SIGPIPE);
         }
         error.report();
-        exit(1);
+        exit(if checking_archive {
+            verify::exit_status(&error.error)
+        } else {
+            1
+        });
     }
     exit(0);
 }
@@ -854,19 +948,98 @@ fn run(cli: Cli) -> Result<()> {
                 progress.mode(root),
             );
         }
-        Action::Verify { archive, progress } => {
+        Action::Verify {
+            archive,
+            members,
+            tree,
+            content_only,
+            json,
+            key,
+            progress,
+        } => {
+            let mode = progress.mode(root);
+            return match tree {
+                Some(tree) => {
+                    verify::run_tree(&archive, &tree, content_only, json, key.as_deref(), mode)
+                }
+                None => verify::run(&archive, members, json, key.as_deref(), mode),
+            };
+        }
+        Action::Sign {
+            archive,
+            key,
+            sign_also,
+            password,
+            progress,
+        } => {
+            return signing::run(&archive, &key, &password, sign_also, progress.mode(root));
+        }
+        Action::Key { command } => {
+            return keys::run(command);
+        }
+        Action::Manifest {
+            archive,
+            export,
+            dupes,
+            hashes,
+            progress,
+            ..
+        } => {
             let display = progress::terminal(
                 progress.mode(root),
                 Job {
-                    doing: "Verifying",
-                    done: "Verified",
+                    doing: "Reading",
+                    done: "Read",
                     target: input_name(&archive),
                     context: None,
                     kind: Kind::Inspection,
                 },
             );
-            backup::verify(&archive, display.progress())?;
-            display.finish_named(&format!("Verified {} (SHA-256)", input_name(&archive)));
+            let mut output = stdout::stdout();
+            let selection = hashes.selection();
+            if dupes {
+                let (source, groups) = xc_core::manifest::duplicates(&archive, display.progress())
+                    .map_err(|error| diagnostics::archive_error(&archive, error))?;
+                display.finish(None);
+                dupes::report(&mut output, source, &groups).map_err(xc_core::Error::from)?;
+                std::io::Write::flush(&mut output).map_err(xc_core::Error::from)?;
+                return Ok(());
+            }
+            if let Some(export) = export {
+                if archive
+                    .extension()
+                    .is_some_and(|extension| extension == "manifest")
+                {
+                    use xc_core::error::Context;
+                    let file = std::fs::File::open(&archive)
+                        .with_context(|| format!("opening manifest {}", archive.display()))?;
+                    xc_core::manifest::export_manifest(
+                        io::BufReader::new(file),
+                        &mut output,
+                        export.into(),
+                    )?;
+                } else {
+                    xc_core::manifest::export_archive(
+                        &archive,
+                        &mut output,
+                        export.into(),
+                        display.progress(),
+                    )
+                    .map_err(|error| diagnostics::archive_error(&archive, error))?;
+                }
+            } else {
+                xc_core::manifest::generate_with_options(
+                    &archive,
+                    &mut output,
+                    display.progress(),
+                    hashes
+                        .is_explicit()
+                        .then(|| hashes.member_options(selection.as_deref())),
+                )
+                .map_err(|error| diagnostics::archive_error(&archive, error))?;
+            }
+            std::io::Write::flush(&mut output).map_err(xc_core::Error::from)?;
+            display.finish(None);
             return Ok(());
         }
         Action::Add {
@@ -1005,8 +1178,19 @@ fn run(cli: Cli) -> Result<()> {
             archive,
             json,
             no_pager,
+            password,
+            age,
             progress,
         } => {
+            let sealed = age_args::header(&archive)?;
+            if let Some(header) = sealed
+                .as_ref()
+                .filter(|header| !age.has_key(&password, header))
+            {
+                // PQ1.2: without a key, info still says how the archive is encrypted.
+                return Ok(info::sealed(&archive, header, json)?);
+            }
+            let _keys = age.install(&password, &archive, true)?;
             let display = progress::terminal(
                 progress.mode(root),
                 Job {
@@ -1029,7 +1213,9 @@ fn run(cli: Cli) -> Result<()> {
             force,
             tail,
             range,
+            verify,
             password,
+            age,
             progress,
         } => {
             let mode = if shares_terminal() {
@@ -1047,6 +1233,7 @@ fn run(cli: Cli) -> Result<()> {
                     kind: Kind::Members,
                 },
             );
+            let _keys = age.install(&password, &archive, true)?;
             password.access(&archive, true, || {
                 cat::run(
                     &archive,
@@ -1054,6 +1241,7 @@ fn run(cli: Cli) -> Result<()> {
                     display.progress(),
                     pager.then_some(force),
                     range.or_else(|| tail.map(cat::Slice::Tail)),
+                    verify,
                 )
             })?;
             display.finish(None);
@@ -1064,6 +1252,7 @@ fn run(cli: Cli) -> Result<()> {
             member,
             force,
             password,
+            age,
             progress,
         } => {
             let mode = if io::stdout().is_terminal() {
@@ -1081,8 +1270,16 @@ fn run(cli: Cli) -> Result<()> {
                     kind: Kind::Members,
                 },
             );
+            let _keys = age.install(&password, &archive, true)?;
             password.access(&archive, true, || {
-                cat::run(&archive, &[member], display.progress(), Some(force), None)
+                cat::run(
+                    &archive,
+                    &[member],
+                    display.progress(),
+                    Some(force),
+                    None,
+                    false,
+                )
             })?;
             display.finish(None);
             return Ok(());
@@ -1099,9 +1296,13 @@ fn run(cli: Cli) -> Result<()> {
             json,
             view,
             no_pager,
+            password,
+            age,
             progress,
             ..
         } => {
+            let first = archives.first().cloned().unwrap_or_default();
+            let _keys = age.install(&password, &first, true)?;
             if json {
                 let mode = progress.mode(root);
                 let job = Job {
@@ -1205,6 +1406,7 @@ fn run(cli: Cli) -> Result<()> {
         Action::Test {
             archive,
             password,
+            age,
             progress,
         } => {
             let job = Job {
@@ -1214,11 +1416,12 @@ fn run(cli: Cli) -> Result<()> {
                 context: None,
                 kind: Kind::Archive,
             };
+            let keys = age.install(&password, &archive, true)?;
             (
                 Request::Test(job::Test { archive }),
                 progress.mode(root),
                 job,
-                password,
+                (password, keys),
             )
         }
         Action::Extract {
@@ -1227,6 +1430,7 @@ fn run(cli: Cli) -> Result<()> {
             here,
             conflict,
             skip_identical,
+            no_verify,
             keep_mac_metadata,
             size_hint,
             no_input,
@@ -1234,7 +1438,9 @@ fn run(cli: Cli) -> Result<()> {
             members,
             member_globs,
             re_root,
+            bomb_limits,
             password,
+            age,
             progress,
         } => {
             let directory = if here {
@@ -1244,7 +1450,14 @@ fn run(cli: Cli) -> Result<()> {
             };
             let automatic = directory.is_none();
             let input = archive.clone();
+            let _keys = age.install(&password, &input, !no_input)?;
             return password.access(&input, !no_input, || {
+                let options = job::ExtractOptions {
+                    skip_identical,
+                    size_hint,
+                    verify_manifest: !no_verify,
+                    ..Default::default()
+                };
                 let request = job::Extract {
                     archive,
                     destination: directory.unwrap_or_else(|| PathBuf::from(".")),
@@ -1252,6 +1465,7 @@ fn run(cli: Cli) -> Result<()> {
                     strip_components,
                     members,
                     keep_going: false,
+                    limits: bomb_limits.limits(),
                 };
                 if !request.members.is_empty() || !member_globs.is_empty() || re_root {
                     return extract::run_selection(
@@ -1265,19 +1479,18 @@ fn run(cli: Cli) -> Result<()> {
                         },
                         automatic,
                         progress.mode(root),
-                        skip_identical,
                         no_input,
                         keep_mac_metadata,
+                        options,
                     );
                 }
                 extract::run(
                     request,
                     automatic,
                     progress.mode(root),
-                    skip_identical,
                     no_input,
                     keep_mac_metadata,
-                    size_hint,
+                    options,
                 )
             });
         }
@@ -1308,6 +1521,7 @@ fn run(cli: Cli) -> Result<()> {
     let Request::Test(test) = &request else {
         unreachable!("all other commands return from their arm");
     };
+    let (password, _keys) = password;
     let outcome = password.access(&test.archive, true, || {
         stdout::with_stdout(|stdout| job::run(&request, Some(stdout), display.progress()))
             .map_err(|error| diagnostics::job_error(&request, error))

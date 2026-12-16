@@ -114,7 +114,7 @@ XML
 export XDG_RUNTIME_DIR="$work/runtime" XDG_CACHE_HOME="$work/xdg/cache" XDG_STATE_HOME="$work/xdg/state" \
     XDG_DATA_HOME="$work/xdg/data" XDG_CONFIG_HOME="$work/xdg/config" TOUR_WORK="$work" \
     WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER=pixman XDG_CURRENT_DESKTOP=labwc \
-    XXPLORER_THEME=shadcn-dark XXPLORER_MULTI_INSTANCE=1
+    XXPLORER_THEME=light XXPLORER_MULTI_INSTANCE=1
 unset WAYLAND_DISPLAY DISPLAY XXPLORER_FILEMANAGER1
 printf -v startup '%q --nested %q' "$root/scripts/e2e/m5-preview-tour.sh" "$out"
 timeout 90s dbus-run-session --config-file="$root/scripts/e2e/session.conf" -- \

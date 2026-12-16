@@ -1,0 +1,31 @@
+[package]
+name = "xsum"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+description = "Hash, verify, sign and compare file trees"
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+aws-lc-rs.workspace = true
+blake3 = { workspace = true, features = ["rayon"] }
+cap-std.workspace = true
+clap = { workspace = true, features = ["derive"] }
+hex.workspace = true
+libc.workspace = true
+rand.workspace = true
+rayon.workspace = true
+rustix = { workspace = true, features = ["fs"] }
+shake.workspace = true
+slh-dsa = { workspace = true, features = ["zeroize"] }
+tempfile.workspace = true
+x-hosts.workspace = true
+x-term.workspace = true
+xs-wire = { path = "../xs/rs/xs-wire" }
+xxhash-rust = { workspace = true, features = ["xxh3"] }
+zeroize.workspace = true
+
+[dev-dependencies]
+x-docs.workspace = true

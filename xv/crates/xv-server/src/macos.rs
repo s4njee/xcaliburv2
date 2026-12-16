@@ -5,8 +5,8 @@
 //! - ScreenCaptureKit captures the main display as NV12 (BT.709, video range), scaled by the
 //!   window server to the stream's size, with the cursor drawn in, plus 48 kHz stereo audio of
 //!   everything but xv itself (XV-601, XV-604).
-//! - VideoToolbox encodes H.264 in real time without B-frames; output is turned from AVCC into
-//!   Annex B with the parameter sets on keyframes, as host-core expects.
+//! - VideoToolbox encodes H.264 and HEVC in real time without B-frames. Output is converted to
+//!   Annex B with parameter sets on keyframes, as host-core expects.
 //! - ScreenCaptureKit only delivers frames when the screen changes. Once the screen has been still
 //!   for 500 ms, the last picture is encoded again a few times, each P-frame refining the one before,
 //!   and then nothing is sent until the screen changes or a keyframe is requested (BL-109).
@@ -19,11 +19,12 @@
 
 pub const NAME: &str = "macos (screencapturekit, videotoolbox)";
 
-pub use mac::{Grant, Mac, grants, input_allowed};
+pub use mac::{Grant, Mac, grants, hardware_encode_profiles, input_allowed};
 
 mod mac {
     use std::collections::BTreeSet;
     use std::ffi::c_void;
+    use std::path::PathBuf;
     use std::ptr::{self, NonNull};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
@@ -36,6 +37,7 @@ mod mac {
     use objc2::rc::Retained;
     use objc2::runtime::ProtocolObject;
     use objc2::{AnyThread, DefinedClass, define_class, msg_send};
+    use objc2_app_kit::{NSPasteboard, NSPasteboardNameDrag, NSPasteboardTypeFileURL};
     use objc2_core_audio_types::{AudioBuffer, AudioBufferList};
     use objc2_core_foundation::{
         CFBoolean, CFNumber, CFRetained, CFString, CFType, CGPoint, CGRect,
@@ -50,17 +52,18 @@ mod mac {
     use objc2_core_media::{
         CMBlockBuffer, CMClock, CMFormatDescription, CMSampleBuffer, CMTime,
         CMVideoFormatDescriptionGetH264ParameterSetAtIndex,
+        CMVideoFormatDescriptionGetHEVCParameterSetAtIndex,
         kCMFormatDescriptionColorPrimaries_ITU_R_709_2,
         kCMFormatDescriptionTransferFunction_ITU_R_709_2,
         kCMFormatDescriptionYCbCrMatrix_ITU_R_709_2, kCMSampleAttachmentKey_NotSync,
         kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment, kCMTimeInvalid,
-        kCMVideoCodecType_H264,
+        kCMVideoCodecType_H264 as H264_FOURCC, kCMVideoCodecType_HEVC as HEVC_FOURCC,
     };
     use objc2_core_video::CVImageBuffer;
-    use objc2_foundation::{NSArray, NSError, NSObject, NSObjectProtocol};
+    use objc2_foundation::{NSArray, NSError, NSObject, NSObjectProtocol, NSURL};
     use objc2_screen_capture_kit::{
         SCContentFilter, SCDisplay, SCShareableContent, SCStream, SCStreamConfiguration,
-        SCStreamDelegate, SCStreamFrameInfoStatus, SCStreamOutput, SCStreamOutputType,
+        SCStreamDelegate, SCStreamFrameInfoStatus, SCStreamOutput, SCStreamOutputType, SCWindow,
     };
     use objc2_video_toolbox::{
         VTCompressionSession, VTEncodeInfoFlags, VTSessionSetProperty,
@@ -72,10 +75,46 @@ mod mac {
         kVTCompressionPropertyKey_ProfileLevel, kVTCompressionPropertyKey_RealTime,
         kVTCompressionPropertyKey_TransferFunction, kVTCompressionPropertyKey_YCbCrMatrix,
         kVTEncodeFrameOptionKey_ForceKeyFrame, kVTProfileLevel_H264_Main_AutoLevel,
+        kVTProfileLevel_HEVC_Main_AutoLevel,
         kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder,
+        kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder,
     };
     use streetlight_host_core::desktop::{DesktopPlatform, Service, StreamFormat};
-    use streetlight_proto::control::{InputEvent, MouseButton};
+    use streetlight_proto::control::{Codec, InputEvent, MouseButton};
+    use streetlight_proto::video_caps::VideoProfile;
+
+    pub fn hardware_encode_profiles() -> Vec<VideoProfile> {
+        [VideoProfile::H264Main, VideoProfile::HevcMain]
+            .into_iter()
+            .filter(|profile| {
+                let format = StreamFormat {
+                    width: 1920,
+                    height: 1080,
+                    fps: 60,
+                    codec: profile.codec(),
+                    color: streetlight_proto::control::ColorSpace::Sdr709,
+                    hdr_metadata: None,
+            hardware_required: true,
+                    audio: false,
+                    audio_channels: 0,
+                    displays: Vec::new(),
+                    layout: None,
+                    curtain: None,
+                };
+                match Encoder::create(&format, ptr::null_mut()) {
+                    Ok(session) => {
+                        // The probe submits no frames or callback context.
+                        unsafe { session.invalidate() };
+                        true
+                    }
+                    Err(error) => {
+                        tracing::debug!(codec = profile.name(), %error, "VideoToolbox hardware encode probe failed");
+                        false
+                    }
+                }
+            })
+            .collect()
+    }
 
     /// '420v': NV12, video range.
     const NV12_VIDEO_RANGE: u32 = 0x3432_3076;
@@ -143,9 +182,52 @@ mod mac {
         bounds: CGRect,
         /// The display's size in pixels.
         pub size: (u32, u32),
+        window: Option<Window>,
         service: OnceLock<Weak<Service>>,
         session: Mutex<Option<Session>>,
         input: Mutex<Input>,
+    }
+
+    struct Window {
+        id: u32,
+        pid: i32,
+        title: String,
+    }
+
+    impl Window {
+        fn from(window: &SCWindow) -> Option<Self> {
+            if unsafe { !window.isOnScreen() || window.windowLayer() != 0 } {
+                return None;
+            }
+            let owner = unsafe { window.owningApplication() }?;
+            let bundle = unsafe { owner.bundleIdentifier() }
+                .to_string()
+                .to_ascii_lowercase();
+            if bundle.is_empty()
+                || matches!(
+                    bundle.as_str(),
+                    "com.apple.dock"
+                        | "com.apple.systemuiserver"
+                        | "com.apple.controlcenter"
+                        | "com.apple.notificationcenterui"
+                        | "com.apple.windowmanager"
+                        | "com.apple.loginwindow"
+                        | "com.apple.screensaver.engine"
+                )
+            {
+                return None;
+            }
+            let app = unsafe { owner.applicationName() }.to_string();
+            let title = unsafe { window.title() }
+                .map(|title| title.to_string())
+                .filter(|title| !title.is_empty())
+                .unwrap_or(app);
+            Some(Self {
+                id: unsafe { window.windowID() },
+                pid: unsafe { owner.processID() },
+                title,
+            })
+        }
     }
 
     impl Mac {
@@ -176,6 +258,7 @@ mod mac {
                 display,
                 bounds,
                 size: ((w as u32) & !1, (h as u32) & !1),
+                window: None,
                 service: OnceLock::new(),
                 session: Mutex::new(None),
                 input: Mutex::new(Input::default()),
@@ -184,6 +267,39 @@ mod mac {
 
         pub fn display_id(&self) -> u32 {
             self.display
+        }
+
+        pub fn window_title(&self) -> Option<&str> {
+            self.window.as_ref().map(|window| window.title.as_str())
+        }
+
+        pub fn with_window(mut self, query: &str) -> Result<Self> {
+            let content = shareable_content()?;
+            let candidates: Vec<_> = unsafe { content.0.windows() }
+                .iter()
+                .filter_map(|window| {
+                    let selected = Window::from(&window)?;
+                    let size = unsafe { window.frame() }.size;
+                    (size.width >= 32.0 && size.height >= 32.0).then(|| {
+                        (
+                            selected.id.to_string(),
+                            selected,
+                            (size.width as u32 & !1, size.height as u32 & !1),
+                        )
+                    })
+                })
+                .collect();
+            let index = crate::window::select(
+                candidates
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (id, window, _))| (id.as_str(), window.title.as_str(), index)),
+                query,
+            )?;
+            let (_, selected, size) = candidates.into_iter().nth(index).unwrap();
+            self.size = size;
+            self.window = Some(selected);
+            Ok(self)
         }
 
         /// Whether xv may post input; asks for Accessibility when not (view only until then).
@@ -213,6 +329,8 @@ mod mac {
             let service = self.service().context("server is shutting down")?;
             let shared = Arc::new(Shared {
                 epoch,
+                window_capture: self.window.is_some(),
+                native_fps: format.fps,
                 service: Arc::downgrade(&service),
                 running: AtomicBool::new(true),
                 enc: Mutex::new(Encoder::default()),
@@ -221,16 +339,34 @@ mod mac {
             shared.enc.lock().unwrap().session = Some(vt);
 
             let content = shareable_content()?;
-            let display: Retained<SCDisplay> = unsafe { content.0.displays() }
-                .iter()
-                .find(|d| unsafe { d.displayID() } == self.display)
-                .context("the main display is not offered for capture (is the screen locked?)")?;
-            let filter = unsafe {
-                SCContentFilter::initWithDisplay_excludingWindows(
-                    SCContentFilter::alloc(),
-                    &display,
-                    &NSArray::new(),
-                )
+            let filter = if let Some(selected) = &self.window {
+                let window = unsafe { content.0.windows() }
+                    .iter()
+                    .find(|window| {
+                        Window::from(window)
+                            .is_some_and(|item| (item.id, item.pid) == (selected.id, selected.pid))
+                    })
+                    .context("the shared application window is unavailable")?;
+                unsafe {
+                    SCContentFilter::initWithDesktopIndependentWindow(
+                        SCContentFilter::alloc(),
+                        &window,
+                    )
+                }
+            } else {
+                let display: Retained<SCDisplay> = unsafe { content.0.displays() }
+                    .iter()
+                    .find(|d| unsafe { d.displayID() } == self.display)
+                    .context(
+                        "the main display is not offered for capture (is the screen locked?)",
+                    )?;
+                unsafe {
+                    SCContentFilter::initWithDisplay_excludingWindows(
+                        SCContentFilter::alloc(),
+                        &display,
+                        &NSArray::new(),
+                    )
+                }
             };
             let config = unsafe { SCStreamConfiguration::new() };
             unsafe {
@@ -241,7 +377,12 @@ mod mac {
                 config.setColorSpaceName(kCGColorSpaceITUR_709);
                 config.setMinimumFrameInterval(CMTime::new(1, format.fps.max(1) as i32));
                 config.setQueueDepth(3);
-                config.setShowsCursor(true);
+                config.setShowsCursor(self.window.is_none());
+                if self.window.is_some()
+                    && config.respondsToSelector(objc2::sel!(setIncludeChildWindows:))
+                {
+                    config.setIncludeChildWindows(false);
+                }
                 config.setCapturesAudio(format.audio);
                 config.setSampleRate(48_000);
                 config.setChannelCount(2);
@@ -303,9 +444,42 @@ mod mac {
     }
 
     impl DesktopPlatform for Mac {
+        fn supports_input_only(&self) -> bool {
+            self.window.is_none()
+        }
+
+        fn start_input_only(&self, epoch: u64, _fingerprint: &str) -> Result<(), String> {
+            if !CGPreflightPostEventAccess() {
+                return Err("Accessibility permission is required to control this Mac".into());
+            }
+            let mut input = self.input.lock().unwrap();
+            input.release_all();
+            input.input_only = Some(epoch);
+            Ok(())
+        }
+
+        fn input_only(&self, epoch: u64, event: InputEvent) {
+            let mut input = self.input.lock().unwrap();
+            if input.input_only == Some(epoch) {
+                if CGPreflightPostEventAccess() {
+                    input.deliver(event, self.bounds);
+                } else {
+                    input.forget();
+                }
+            }
+        }
+
+        fn stop_input_only(&self, epoch: u64) {
+            let mut input = self.input.lock().unwrap();
+            if input.input_only == Some(epoch) {
+                input.input_only = None;
+                input.release_all();
+            }
+        }
+
         fn start(&self, epoch: u64, format: &StreamFormat) -> Result<(), String> {
-            self.input.lock().unwrap().release_all();
             let previous = self.session.lock().unwrap().take();
+            self.input.lock().unwrap().release_all();
             drop(previous);
             if !CGPreflightScreenCaptureAccess() {
                 return Err("macOS no longer allows xv to record the screen".into());
@@ -335,10 +509,8 @@ mod mac {
         }
 
         fn input(&self, epoch: u64, event: InputEvent) {
-            if !self
-                .session
-                .lock()
-                .unwrap()
+            let session = self.session.lock().unwrap();
+            if !session
                 .as_ref()
                 .is_some_and(|s| s.epoch == epoch && s.shared.running.load(Ordering::Relaxed))
             {
@@ -350,6 +522,21 @@ mod mac {
                 return;
             }
             input.deliver(event, self.bounds);
+        }
+
+        fn supports_dragged_file(&self) -> bool {
+            true
+        }
+
+        fn take_dragged_file(&self, epoch: u64) -> Option<PathBuf> {
+            let session = self.session.lock().unwrap();
+            let _active = session
+                .as_ref()
+                .filter(|s| s.epoch == epoch && s.shared.running.load(Ordering::Relaxed))?;
+            if !CGPreflightPostEventAccess() {
+                return None;
+            }
+            self.input.lock().unwrap().take_dragged_file()
         }
     }
 
@@ -437,6 +624,8 @@ mod mac {
     /// What capture callbacks, the encoder callback and the refresh thread share.
     struct Shared {
         epoch: u64,
+        window_capture: bool,
+        native_fps: u32,
         service: Weak<Service>,
         running: AtomicBool,
         enc: Mutex<Encoder>,
@@ -480,6 +669,7 @@ mod mac {
         }
 
         fn encode(&self, image: Option<CFRetained<CVImageBuffer>>, force: bool) {
+            let refresh = image.is_none();
             let Some(service) = self.service.upgrade() else {
                 return;
             };
@@ -500,6 +690,10 @@ mod mac {
                 enc.last = Some(image);
                 enc.changed = Some(Instant::now());
                 enc.refined = 0;
+            }
+            if !enc.pacer.allow(Instant::now(), c.fps, self.native_fps) {
+                enc.pending_force = force;
+                return;
             }
             let Some(image) = enc.last.clone() else {
                 enc.pending_force = force;
@@ -527,6 +721,8 @@ mod mac {
                 )
             });
             let capture = streetlight_proto::now_us() as u32;
+            // Keep the low 32 bits for capture time and the next bit for a repeated source frame.
+            let frame_context = (usize::from(refresh) << 32) | capture as usize;
             let pts = unsafe { CMClock::host_time_clock().time() };
             let mut flags = VTEncodeInfoFlags(0);
             let status = unsafe {
@@ -535,7 +731,7 @@ mod mac {
                     pts,
                     kCMTimeInvalid,
                     options.as_deref().map(|d| d.as_opaque()),
-                    (capture as usize + 1) as *mut c_void,
+                    (frame_context + 1) as *mut c_void,
                     &mut flags,
                 )
             };
@@ -668,6 +864,9 @@ mod mac {
                 let shared = self.ivars();
                 if shared.running.swap(false, Ordering::Relaxed) {
                     tracing::warn!("capture stopped: {}", describe(error));
+                    if shared.window_capture && let Some(service) = shared.service.upgrade() {
+                        service.disconnect_viewer_epoch(shared.epoch, b"shared window closed");
+                    }
                 }
             }
         }
@@ -692,6 +891,7 @@ mod mac {
         refined: u32,
         rate: u32,
         pending_force: bool,
+        pacer: streetlight_host_core::adaptive::FramePacer,
     }
 
     // VideoToolbox sessions and pixel buffers are thread-safe; the mutex serialises encodes.
@@ -714,20 +914,26 @@ mod mac {
     }
 
     impl Encoder {
-        /// A real-time H.264 session; `refcon` is the `Shared` its output goes to.
+        /// A real-time compression session. Output goes to the `Shared` in `refcon`.
         fn create(
             format: &StreamFormat,
             refcon: *mut c_void,
         ) -> Result<CFRetained<VTCompressionSession>> {
-            if format.codec != streetlight_proto::control::Codec::H264 {
-                bail!(
-                    "the macOS server encodes H.264 only, not {:?}",
-                    format.codec
-                );
-            }
+            let (codec, profile) = unsafe {
+                match format.codec {
+                    Codec::H264 => (H264_FOURCC, kVTProfileLevel_H264_Main_AutoLevel),
+                    Codec::Hevc => (HEVC_FOURCC, kVTProfileLevel_HEVC_Main_AutoLevel),
+                    other => bail!("the macOS server has no {other:?} encoder"),
+                }
+            };
             let spec = {
-                let key: &CFString =
-                    unsafe { kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder };
+                let key: &CFString = unsafe {
+                    if format.hardware_required {
+                        kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder
+                    } else {
+                        kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder
+                    }
+                };
                 let value: &CFType = CFBoolean::new(true);
                 objc2_core_foundation::CFDictionary::<CFString, CFType>::from_slices(
                     &[key],
@@ -740,11 +946,15 @@ mod mac {
                     None,
                     format.width as i32,
                     format.height as i32,
-                    kCMVideoCodecType_H264,
+                    codec,
                     Some(spec.as_opaque()),
                     None,
                     None,
-                    Some(encoded),
+                    if refcon.is_null() {
+                        None
+                    } else {
+                        Some(encoded)
+                    },
                     refcon,
                     NonNull::from(&mut out),
                 )
@@ -753,7 +963,10 @@ mod mac {
                 .filter(|_| status == 0)
                 .map(|p| unsafe { CFRetained::from_raw(p) })
                 .with_context(|| {
-                    format!("VideoToolbox has no H.264 encoder here (error {status})")
+                    format!(
+                        "VideoToolbox has no {:?} encoder here (error {status})",
+                        format.codec
+                    )
                 })?;
             let yes: &CFType = CFBoolean::new(true);
             let no: &CFType = CFBoolean::new(false);
@@ -790,11 +1003,18 @@ mod mac {
                     kVTCompressionPropertyKey_TransferFunction,
                     kCMFormatDescriptionTransferFunction_ITU_R_709_2,
                 );
-                set(
+                let status = VTSessionSetProperty(
                     &vt,
                     kVTCompressionPropertyKey_ProfileLevel,
-                    kVTProfileLevel_H264_Main_AutoLevel,
+                    Some(profile),
                 );
+                if status != 0 {
+                    vt.invalidate();
+                    bail!(
+                        "VideoToolbox rejected the {:?} profile (error {status})",
+                        format.codec
+                    );
+                }
                 let ready = vt.prepare_to_encode_frames();
                 if ready != 0 {
                     vt.invalidate();
@@ -818,24 +1038,35 @@ mod mac {
         }
         let shared = unsafe { &*(refcon as *const Shared) };
         let sample = unsafe { &*sample };
-        let capture = (frame_refcon as usize).wrapping_sub(1) as u32;
+        let frame_context = (frame_refcon as usize).wrapping_sub(1);
+        let capture = frame_context as u32;
+        let origin = if frame_context >> 32 == 0 {
+            streetlight_proto::media::FrameOrigin::Capture
+        } else {
+            streetlight_proto::media::FrameOrigin::Refresh
+        };
         let Some((data, keyframe)) = annex_b(sample) else {
             return;
         };
         if let Some(service) = shared.service.upgrade() {
-            service.video(shared.epoch, data, keyframe, capture);
+            service.video_with_origin(shared.epoch, data, keyframe, capture, origin);
         }
     }
 
-    /// The encoded sample as Annex B, with SPS and PPS before a keyframe.
+    /// The encoded sample as Annex B, with codec parameter sets before a keyframe.
     fn annex_b(sample: &CMSampleBuffer) -> Option<(Vec<u8>, bool)> {
         let keyframe = !not_sync(sample);
         let format: CFRetained<CMFormatDescription> = unsafe { sample.format_description() }?;
         let block: CFRetained<CMBlockBuffer> = unsafe { sample.data_buffer() }?;
+        let parameter_set = match unsafe { format.media_sub_type() } {
+            H264_FOURCC => CMVideoFormatDescriptionGetH264ParameterSetAtIndex,
+            HEVC_FOURCC => CMVideoFormatDescriptionGetHEVCParameterSetAtIndex,
+            _ => return None,
+        };
         let (mut count, mut nal_len) = (0usize, 0i32);
         let mut params = Vec::new();
         if unsafe {
-            CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+            parameter_set(
                 &format,
                 0,
                 ptr::null_mut(),
@@ -851,7 +1082,7 @@ mod mac {
             for i in 0..count {
                 let (mut p, mut size) = (ptr::null(), 0usize);
                 if unsafe {
-                    CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+                    parameter_set(
                         &format,
                         i,
                         &mut p,
@@ -859,11 +1090,13 @@ mod mac {
                         ptr::null_mut(),
                         ptr::null_mut(),
                     )
-                } == 0
-                    && !p.is_null()
+                } != 0
+                    || p.is_null()
+                    || size == 0
                 {
-                    params.push(unsafe { std::slice::from_raw_parts(p, size) }.to_vec());
+                    return None;
                 }
+                params.push(unsafe { std::slice::from_raw_parts(p, size) });
             }
         }
         let len = unsafe { block.data_length() };
@@ -874,8 +1107,7 @@ mod mac {
         if copied != 0 {
             return None;
         }
-        let refs: Vec<&[u8]> = params.iter().map(Vec::as_slice).collect();
-        crate::platform::avcc_to_annex_b(&refs, &avcc, nal_len as usize).map(|d| (d, keyframe))
+        crate::platform::avcc_to_annex_b(&params, &avcc, nal_len as usize).map(|d| (d, keyframe))
     }
 
     fn not_sync(sample: &CMSampleBuffer) -> bool {
@@ -898,11 +1130,13 @@ mod mac {
 
     #[derive(Default)]
     struct Input {
+        input_only: Option<u64>,
         source: Option<CFRetained<CGEventSource>>,
         keys: BTreeSet<u16>,
         buttons: BTreeSet<u32>,
         point: Option<CGPoint>,
         scroll: (i32, i32),
+        drag: Option<(isize, CGPoint)>,
     }
     // CGEventSource is used under the platform's input lock only.
     unsafe impl Send for Input {}
@@ -919,9 +1153,25 @@ mod mac {
                     }
                 }
                 InputEvent::MouseAbs { x, y } => {
-                    let point = to_display(x, y, bounds);
-                    self.point = Some(point);
-                    self.moved(point);
+                    self.point = Some(to_display(x, y, bounds));
+                    self.moved(None);
+                }
+                InputEvent::MouseMove { dx, dy } => {
+                    let point = self
+                        .point
+                        .or_else(|| CGEvent::new(None).map(|event| CGEvent::location(Some(&event))))
+                        .unwrap_or_else(|| to_display(32768, 32768, bounds));
+                    self.point = Some(CGPoint::new(
+                        (point.x + f64::from(dx)).clamp(
+                            bounds.origin.x,
+                            bounds.origin.x + bounds.size.width.max(1.0) - 1.0,
+                        ),
+                        (point.y + f64::from(dy)).clamp(
+                            bounds.origin.y,
+                            bounds.origin.y + bounds.size.height.max(1.0) - 1.0,
+                        ),
+                    ));
+                    self.moved(Some((dx, dy)));
                 }
                 InputEvent::MouseButton { button, down } => {
                     let number = match button {
@@ -931,6 +1181,18 @@ mod mac {
                         MouseButton::Back => 3,
                         MouseButton::Forward => 4,
                     };
+                    if number == 0 {
+                        if !down {
+                            self.drag = None;
+                        } else if !self.buttons.contains(&0) {
+                            self.drag = self.point.map(|point| {
+                                (
+                                    objc2::rc::autoreleasepool(|_| drag_pasteboard().changeCount()),
+                                    point,
+                                )
+                            });
+                        }
+                    }
                     if self.point.is_some() || !down {
                         self.button(number, down);
                     }
@@ -957,6 +1219,36 @@ mod mac {
                 }
                 _ => {}
             }
+        }
+
+        fn take_dragged_file(&mut self) -> Option<PathBuf> {
+            let (count, start) = self.drag?;
+            let point = self.point?;
+            if !self.buttons.contains(&0) || (point.x - start.x).hypot(point.y - start.y) < 4.0 {
+                return None;
+            }
+            let path = objc2::rc::autoreleasepool(|_| {
+                let pasteboard = drag_pasteboard();
+                let current = pasteboard.changeCount();
+                if current == count {
+                    return None;
+                }
+                let items = pasteboard.pasteboardItems()?;
+                if items.count() != 1 {
+                    return None;
+                }
+                let file = items
+                    .objectAtIndex(0)
+                    .stringForType(unsafe { NSPasteboardTypeFileURL })?;
+                let url = NSURL::URLWithString(&file)?;
+                if !url.isFileURL() || pasteboard.changeCount() != current {
+                    return None;
+                }
+                let path = PathBuf::from(url.path()?.to_string());
+                path.is_absolute().then_some(path)
+            })?;
+            self.drag = None;
+            Some(path)
         }
 
         fn flags(&self) -> CGEventFlags {
@@ -1017,10 +1309,10 @@ mod mac {
                 (_, true) => CGEventType::OtherMouseDown,
                 (_, false) => CGEventType::OtherMouseUp,
             };
-            self.mouse(kind, number);
+            self.mouse(kind, number, None);
         }
 
-        fn moved(&mut self, _point: CGPoint) {
+        fn moved(&mut self, delta: Option<(i32, i32)>) {
             let kind = if self.buttons.contains(&0) {
                 (CGEventType::LeftMouseDragged, 0)
             } else if self.buttons.contains(&1) {
@@ -1030,10 +1322,10 @@ mod mac {
             } else {
                 (CGEventType::MouseMoved, 0)
             };
-            self.mouse(kind.0, kind.1);
+            self.mouse(kind.0, kind.1, delta);
         }
 
-        fn mouse(&self, kind: CGEventType, number: u32) {
+        fn mouse(&self, kind: CGEventType, number: u32, delta: Option<(i32, i32)>) {
             let Some(point) = self.point else { return };
             let button = match number {
                 0 => CGMouseButton::Left,
@@ -1051,6 +1343,18 @@ mod mac {
                 CGEventField::MouseEventClickState,
                 1,
             );
+            if let Some((dx, dy)) = delta {
+                CGEvent::set_integer_value_field(
+                    event.as_deref(),
+                    CGEventField::MouseEventDeltaX,
+                    i64::from(dx),
+                );
+                CGEvent::set_integer_value_field(
+                    event.as_deref(),
+                    CGEventField::MouseEventDeltaY,
+                    i64::from(dy),
+                );
+            }
             self.post(event);
         }
 
@@ -1072,7 +1376,12 @@ mod mac {
             self.buttons.clear();
             self.scroll = (0, 0);
             self.point = None;
+            self.drag = None;
         }
+    }
+
+    fn drag_pasteboard() -> Retained<NSPasteboard> {
+        NSPasteboard::pasteboardWithName(unsafe { NSPasteboardNameDrag })
     }
 
     /// 0..=65535 across the display → global points.

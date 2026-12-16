@@ -18,7 +18,6 @@ use xx_core::format_size;
 use xx_preview::{Kind, csv, explain, hex, model, sqlite, tree};
 
 use super::Shell;
-use crate::assets::MONO;
 use crate::theme::Palette;
 use crate::widgets::icon;
 
@@ -417,7 +416,7 @@ fn card(p: Palette) -> gpui::Div {
         .bg(p.background)
         .border_1()
         .border_color(p.border)
-        .rounded(px(8.))
+        .rounded(p.corner(8.))
         .shadow_sm()
         .overflow_hidden()
         .text_size(px(12.))
@@ -698,7 +697,7 @@ impl Shell {
                                     .overflow_hidden()
                                     .text_ellipsis()
                                     .whitespace_nowrap()
-                                    .font_family(MONO)
+                                    .font_family(crate::theme::mono())
                                     .child(t.name.clone()),
                             )
                             .child(div().flex_none().text_color(p.text_muted).child(
@@ -723,7 +722,7 @@ impl Shell {
                 let rows = t.visible(open);
                 let more = rows.len().saturating_sub(PANE_ROWS);
                 card(p)
-                    .font_family(MONO)
+                    .font_family(crate::theme::mono())
                     .children(rows.into_iter().take(PANE_ROWS).map(|i| {
                         let container = t.nodes[i as usize].kind.is_container();
                         tree_row(t, i, open.contains(&i), p)
@@ -771,7 +770,7 @@ impl Shell {
                     .into_any_element()
             }
             Special::Hex { bytes, file_len } => card(p)
-                .font_family(MONO)
+                .font_family(crate::theme::mono())
                 .text_size(px(11.))
                 .line_height(px(16.))
                 .children(
@@ -907,7 +906,7 @@ impl Shell {
                                 .when(i == selected, |d| {
                                     d.bg(p.selected).font_weight(FontWeight::MEDIUM)
                                 })
-                                .when(i != selected, |d| d.hover(|s| s.bg(p.muted)))
+                                .when(i != selected, |d| d.hover(|s| s.bg(p.hover)))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.preview.rich.db_table = i;
                                     cx.notify();
@@ -992,7 +991,7 @@ impl Shell {
                                             .px(px(16.))
                                             .when(container, |d| {
                                                 d.cursor_pointer()
-                                                    .hover(|s| s.bg(p.muted))
+                                                    .hover(|s| s.bg(p.hover))
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         this.toggle_tree(i, cx)
                                                     }))
@@ -1001,7 +1000,7 @@ impl Shell {
                                     .collect()
                             }),
                         )
-                        .font_family(MONO)
+                        .font_family(crate::theme::mono())
                         .text_size(px(13.))
                         .py(px(10.))
                         .flex_1(),
@@ -1066,7 +1065,7 @@ impl Shell {
                                 })
                                 .collect()
                         })
-                        .font_family(MONO)
+                        .font_family(crate::theme::mono())
                         .text_size(px(13.))
                         .py(px(12.))
                         .flex_1(),

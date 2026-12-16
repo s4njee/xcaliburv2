@@ -11,6 +11,7 @@ macro_rules! eprintln {
 }
 
 pub mod api;
+pub mod inbox;
 mod context;
 mod acls;
 mod buffers;
@@ -20,7 +21,11 @@ mod compression;
 mod config;
 mod delta;
 mod device;
+mod disk_image;
+mod download;
+mod job_display;
 mod direct;
+mod direct_secret;
 mod errors;
 mod fallback;
 mod ffi;
@@ -36,10 +41,14 @@ mod progress;
 mod protocol;
 mod registry;
 mod relay;
+mod release;
+mod receiver_sandbox;
+mod remote_glob;
 mod resume;
 mod s3;
 mod scan;
 mod remote;
+mod source_guard;
 mod signals;
 mod sparse;
 mod transfer;
@@ -49,9 +58,12 @@ mod xattr;
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::net::UnixDatagram;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
+use x_hosts::Transport as HostTransport;
 
 use xs_wire::config::Config;
 use xs_wire::io_control::{ActivityReader, IoControl, Watchdog};
@@ -59,7 +71,9 @@ use xs_wire::{Decoder, Encoder, Frame};
 
 use crate::config::read_configuration;
 use crate::protocol::{feature, frame_type, msg_kind, Options};
-use crate::transfer::{run_receiver, run_sender, DataIn, DataOut};
+use crate::transfer::{run_receiver, run_sender, DataIn, DataOut, DataOutputs};
+
+pub use crate::transfer::DataLaneLimit;
 
 /// Data streams (`feature::DATA_STREAMS`) beside the protocol stream, for a transport that carries
 /// several (xs-helper over iroh). A server gets them from the transport that started it:
@@ -70,9 +84,11 @@ use crate::transfer::{run_receiver, run_sender, DataIn, DataOut};
 pub(crate) struct DataStreams {
     out: Vec<std::fs::File>,
     input: Vec<std::fs::File>,
+    limit: Option<DataLaneLimit>,
     /// A client's far ends, for its remote shell; closed here once the shell has them.
     peer_send: Vec<std::fs::File>,
     peer_recv: Vec<std::fs::File>,
+    peer_limit: Option<std::fs::File>,
 }
 
 /// This run's data streams (`context::Context::data_streams`).
@@ -116,8 +132,15 @@ impl DataStreams {
         let Some(count) = std::env::var("XS_DATA_STREAMS").ok().and_then(|n| n.parse::<usize>().ok()).filter(|&n| n > 0) else {
             return Ok(());
         };
+        Self::make_client(count.min(64))
+    }
+
+    fn make_client(count: usize) -> io::Result<()> {
+        if count == 0 {
+            return Ok(());
+        }
         let mut streams = DataStreams::default();
-        for _ in 0..count.min(64) {
+        for _ in 0..count {
             let (read, write) = ffi::make_pipe()?;
             streams.out.push(write);
             streams.peer_send.push(read);
@@ -129,23 +152,67 @@ impl DataStreams {
         Ok(())
     }
 
+    fn for_xsh(cli: &cli::Cli, list_only: bool) -> io::Result<()> {
+        if list_only {
+            return Ok(());
+        }
+        let count = cli.xsh_lanes.unwrap_or_else(|| {
+            if cli.options.dry_run { 0 } else { parallel::sender_jobs(cli.options.jobs).min(16) }
+        });
+        Self::make_client(count)?;
+        if cli.xsh_lanes.is_some() || count < 2 || !cli.options.pushing {
+            return Ok(());
+        }
+
+        let (mut updates, writer) = ffi::make_pipe()?;
+        let limit = DataLaneLimit::default();
+        let engine_limit = limit.clone();
+        std::thread::Builder::new().name("xsh-lane-limit".into()).spawn(move || {
+            let mut counts = [0; 16];
+            loop {
+                let n = match updates.read(&mut counts) {
+                    Ok(0) => break,
+                    Ok(n) => n,
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                };
+                for &active in &counts[..n] {
+                    if let Some(active) = std::num::NonZeroUsize::new(usize::from(active))
+                        .filter(|active| active.get() <= count)
+                    {
+                        limit.set(active);
+                    }
+                }
+            }
+        })?;
+        run_data_streams(|streams| {
+            let streams = streams.as_mut().expect("xsh data pipes already created");
+            streams.limit = Some(engine_limit);
+            streams.peer_limit = Some(writer);
+        });
+        Ok(())
+    }
+
     /// The remote shell's environment and inherited descriptors, set on its command before spawn.
     fn hand_to(command: &mut Command) -> io::Result<()> {
         use std::os::unix::io::AsRawFd;
+        use std::os::unix::process::CommandExt;
         run_data_streams(|streams| {
             let Some(streams) = streams.as_ref() else {
                 return Ok(());
             };
-            let join = |files: &[std::fs::File]| -> io::Result<String> {
-                let mut fds = Vec::new();
-                for file in files {
-                    ffi::inheritable(file.as_raw_fd(), true)?;
-                    fds.push(file.as_raw_fd().to_string());
-                }
-                Ok(fds.join(","))
+            let join = |files: &[std::fs::File]| -> String {
+                files.iter().map(|f| f.as_raw_fd().to_string()).collect::<Vec<_>>().join(",")
             };
-            command.env("XS_HELPER_SEND_FDS", join(&streams.peer_send)?);
-            command.env("XS_HELPER_RECV_FDS", join(&streams.peer_recv)?);
+            command.env("XS_HELPER_SEND_FDS", join(&streams.peer_send));
+            command.env("XS_HELPER_RECV_FDS", join(&streams.peer_recv));
+            if let Some(limit) = &streams.peer_limit {
+                command.env("XS_XSH_LANE_LIMIT_FD", limit.as_raw_fd().to_string());
+            }
+            let fds: Vec<_> = streams.peer_send.iter().chain(&streams.peer_recv)
+                .chain(streams.peer_limit.iter()).map(AsRawFd::as_raw_fd).collect();
+            // SAFETY: the child only calls fcntl on descriptors the parent keeps open until spawn returns.
+            unsafe { command.pre_exec(move || fds.iter().try_for_each(|&fd| ffi::inheritable(fd, true))); }
             Ok(())
         })
     }
@@ -156,6 +223,7 @@ impl DataStreams {
             if let Some(streams) = streams.as_mut() {
                 streams.peer_send.clear();
                 streams.peer_recv.clear();
+                streams.peer_limit = None;
             }
         });
     }
@@ -166,8 +234,10 @@ const MAGIC: &[u8; 6] = b"XSYNC\x01";
 const SUPPORTED: u64 = feature::CORE
     | feature::ZSTD
     | feature::IDMAP
+    | feature::SAFE_LINKS
     | feature::IO_CONTROL
     | feature::DIR_CHILDREN
+    | feature::PRUNE_EMPTY
     | feature::COMPRESS_POLICY
     | feature::CHOWN
     | feature::OUTPUT
@@ -175,6 +245,7 @@ const SUPPORTED: u64 = feature::CORE
     | feature::HLINK
     | feature::RESUME
     | feature::DELTA
+    | feature::DELTA_SEED
     | feature::FILTERS
     | feature::MERGE_FILTERS
     | feature::CVS_FILTERS
@@ -211,7 +282,7 @@ fn client_advertised(options: &Options, verbose: i64, role: u8) -> u64 {
         features |= feature::DATA_STREAMS;
     }
     if options.direct {
-        features |= feature::DIRECT_TCP;
+        features |= feature::DIRECT_TCP | feature::DIRECT_KEYS_V2;
     }
     // Asked only by a client copying between two hosts (relay.rs), of the receiving one.
     features &= !(feature::DIRECT_RELAY | feature::TOTALS);
@@ -222,13 +293,19 @@ fn client_advertised(options: &Options, verbose: i64, role: u8) -> u64 {
         features &= !feature::CHOWN;
     }
     if !options.output_enabled(verbose) {
-        features &= !(feature::OUTPUT | feature::DIR_OUTPUT);
+        features &= !feature::OUTPUT;
+        if !options.mkpath || role != b'R' {
+            features &= !feature::DIR_OUTPUT;
+        }
+    }
+    if !options.prune_empty {
+        features &= !feature::PRUNE_EMPTY;
     }
     if !options.hard_links {
         features &= !feature::HLINK;
     }
     if options.whole_file {
-        features &= !(feature::RESUME | feature::DELTA);
+        features &= !(feature::RESUME | feature::DELTA | feature::DELTA_SEED);
     }
     if !options.filters.needs_extended() {
         features &= !feature::FILTERS;
@@ -317,6 +394,9 @@ fn object_store_usage(cli: &cli::Cli, specs: &[cli::RemoteSpec]) -> Result<(), S
         return Err("an s3:// address can be copied to or from local paths only".into());
     }
     if objects[last] {
+        if cli.options.inplace {
+            return Err("--inplace needs a filesystem destination".into());
+        }
         if objects[..last].iter().any(|&object| object) {
             return Err("copying from one s3:// address to another is not supported".into());
         }
@@ -385,6 +465,10 @@ fn missing_attribute_feature(options: &Options, features: u64, role: u8) -> Opti
         Some("--copy-devices")
     } else if options.write_devices && role == b'R' && features & feature::WRITE_DEVICES == 0 {
         Some("--write-devices")
+    } else if options.safe_links && features & feature::SAFE_LINKS == 0 {
+        Some("--safe-links")
+    } else if options.mkpath && role == b'R' && features & feature::DIR_OUTPUT == 0 {
+        Some("--mkpath")
     } else {
         None
     }
@@ -395,24 +479,6 @@ struct Hello {
     features: u64,
     options: Options,
     paths: Vec<Vec<u8>>,
-    /// Options the client asked for that this server does not implement.
-    unsupported: Vec<&'static str>,
-}
-
-/// HELLO's boolean options this server does not implement, by slot. Each changes what a
-/// transfer does, so a server that ignored one would copy, overwrite or keep the wrong
-/// files: the client is refused instead (`clone`, `direct_new` and `dirs` are harmless
-/// here, and `max_delete` means nothing without `del`).
-const UNSUPPORTED_FLAGS: [(usize, &str); 4] =
-    [(22, "--inplace"), (23, "--omit-dir-times"), (24, "--omit-link-times"), (31, "--safe-links")];
-
-/// HELLO's integer options this server does not implement, by slot, when not zero.
-const UNSUPPORTED_INTS: [(usize, &str); 2] = [(2, "--max-size"), (3, "--min-size")];
-
-fn unsupported_options(flags: &[bool; 32], ints: &[i64; 7]) -> Vec<&'static str> {
-    let flags = UNSUPPORTED_FLAGS.iter().filter(|(slot, _)| flags[*slot]).map(|(_, name)| *name);
-    let ints = UNSUPPORTED_INTS.iter().filter(|(slot, _)| ints[*slot] != 0).map(|(_, name)| *name);
-    flags.chain(ints).collect()
 }
 
 fn options_from_flags(flags: &[bool; 32], ints: &[i64; 7]) -> Options {
@@ -421,6 +487,7 @@ fn options_from_flags(flags: &[bool; 32], ints: &[i64; 7]) -> Options {
         dir_requested: flags[1],
         links: flags[2],
         copy_links: flags[3],
+        safe_links: flags[31],
         perms: flags[4],
         times: flags[5],
         group: flags[6],
@@ -439,7 +506,12 @@ fn options_from_flags(flags: &[bool; 32], ints: &[i64; 7]) -> Options {
         ignore_existing: flags[19],
         existing: flags[20],
         one_fs: u8::from(flags[21]),
+        inplace: flags[22],
+        omit_dir_times: flags[23],
+        omit_link_times: flags[24],
         ignore_errors: flags[30],
+        max_size: ints[2],
+        min_size: ints[3],
         modify_window: ints[4],
         max_delete: ints[6],
         numeric_ids: flags[25],
@@ -462,7 +534,7 @@ fn read_hello(payload: &[u8]) -> io::Result<(u64, Hello)> {
     if version != VERSION {
         return Ok((
             version,
-            Hello { role, features: 0, options: Options::default(), paths: Vec::new(), unsupported: Vec::new() },
+            Hello { role, features: 0, options: Options::default(), paths: Vec::new() },
         ));
     }
     let features = d.var().map_err(protocol::decode_err)?;
@@ -489,20 +561,51 @@ fn read_hello(payload: &[u8]) -> io::Result<(u64, Hello)> {
     }
     let mut paths = Vec::with_capacity(count as usize);
     for _ in 0..count {
-        paths.push(d.str().map_err(protocol::decode_err)?.to_vec());
+        paths.push(protocol::path_field(&mut d, protocol::MAX_PATH_BYTES)?.to_vec());
     }
     if !d.is_empty() {
         return protocol::bad("protocol error: trailing hello");
     }
     let mut options = options_from_flags(&flags, &ints);
     options.filters = filters;
-    let unsupported = unsupported_options(&flags, &ints);
-    Ok((version, Hello { role, features, options, paths, unsupported }))
+    Ok((version, Hello { role, features, options, paths }))
 }
 
 fn write_message(output: &mut impl Write, kind: u8, code: u64, text: &str) -> io::Result<()> {
     let message = xs_wire::Message { kind, code, text: text.to_string() };
     xs_wire::write_frame(output, frame_type::MSG, &message.encode())
+}
+
+fn remote_sources(writer: &mut impl Write, paths: &[Vec<u8>], expand_globs: bool) -> io::Result<Vec<OsString>> {
+    let mut sources = Vec::with_capacity(paths.len());
+    let mut remaining = remote_glob::MATCH_BUDGET;
+    for original in paths {
+        let path = OsString::from_vec(cli::expand_home(original));
+        if !expand_globs || !remote_glob::has_pattern(original) {
+            remaining = remaining.saturating_sub(remote_glob::charge(&path));
+            sources.push(path);
+            continue;
+        }
+        // Keep metacharacters in the user's home directory literal, even when the requested suffix is a pattern.
+        let (root, pattern) = if original.starts_with(b"~/") && path.as_bytes() != original {
+            (&path.as_bytes()[..path.as_bytes().len() - original.len() + 1], &original[1..])
+        } else {
+            (&b""[..], original.as_slice())
+        };
+        let error = match remote_glob::expand(root, pattern, remaining) {
+            Ok(matched) if !matched.is_empty() => {
+                remaining -= matched.iter().map(|item| remote_glob::charge(item)).sum::<usize>();
+                sources.extend(matched);
+                continue;
+            }
+            Ok(_) => "No such file or directory (no matches)".into(),
+            Err(error) => errors::describe(&error),
+        };
+        let text = format!("remote source pattern \"{}\": {error}", path.to_string_lossy());
+        write_message(writer, msg_kind::ERROR, errors::PARTIAL as u64, &text)?;
+        errors::record(errors::PARTIAL);
+    }
+    Ok(sources)
 }
 
 /// The server's protocol streams: stdin, and a duplicate of stdout, with fd 1 itself
@@ -538,16 +641,50 @@ impl<F: Read + std::os::unix::io::AsRawFd> Read for StoppableInput<F> {
     }
 }
 
+/// Direct offers are read straight into protected storage. Enable read-ahead only
+/// after setup so the buffered reader never makes a second copy of the offer key.
+struct WireInput<R> {
+    reader: BufReader<R>,
+    setup: bool,
+}
+
+impl<R: Read> WireInput<R> {
+    fn new(reader: R, capacity: usize, setup: bool) -> Self {
+        Self { reader: BufReader::with_capacity(capacity, reader), setup }
+    }
+
+    fn finish_setup(&mut self) {
+        self.setup = false;
+    }
+
+    fn buffer(&self) -> &[u8] {
+        self.reader.buffer()
+    }
+}
+
+impl<R: Read> Read for WireInput<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.setup {
+            self.reader.get_mut().read(buffer)
+        } else {
+            self.reader.read(buffer)
+        }
+    }
+}
+
 fn server<R: Read, W: Write + Send + 'static>(
-    reader: &mut R,
-    mut writer: W,
+    reader: &mut WireInput<R>,
+    mut writer: BufWriter<W>,
     server_options: &Options,
     control: Arc<IoControl>,
+    allow_ssh_direct: bool,
+    sandbox_root: Option<&std::path::Path>,
 ) -> io::Result<i32> {
-    let _watchdog = Watchdog::spawn(control.clone());
+    // Joining a new user namespace requires a single-threaded receiver.
+    let _watchdog = sandbox_root.is_none().then(|| Watchdog::spawn(control.clone()));
     let mut input = ActivityReader::new(reader, control.clone());
-    let Some(frame) =
-        xs_wire::read_frame(&mut input).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?
+    let Some(frame) = xs_wire::frame::read_frame_with_limit(&mut input, protocol::frame_limit(frame_type::HELLO, 0))
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?
     else {
         return Ok(2);
     };
@@ -572,15 +709,14 @@ fn server<R: Read, W: Write + Send + 'static>(
         writer.flush()?;
         return Ok(2);
     }
-    if !hello.unsupported.is_empty() {
-        let text = format!("the xs-rs server does not support {} yet; nothing was changed", hello.unsupported.join(", "));
-        write_message(&mut writer, msg_kind::FATAL, 4, &text)?;
+    if sandbox_root.is_some() && (hello.role != b'R' || hello.paths.len() != 1) {
+        write_message(&mut writer, msg_kind::FATAL, 4, "receiver sandbox requires exactly one destination and a receiving peer")?;
         writer.flush()?;
         return Ok(4);
     }
     let mut supported = if DataStreams::available() { SUPPORTED | feature::DATA_STREAMS } else { SUPPORTED };
-    supported |= ciphers::feature_bit();
-    if direct::server_address().is_some() {
+    supported |= ciphers::feature_bit() | feature::DIRECT_KEYS_V2;
+    if allow_ssh_direct && direct::server_address().is_some() {
         // `--direct` (F9) needs the address the client reached this server at.
         supported |= feature::DIRECT_TCP;
     }
@@ -588,7 +724,14 @@ fn server<R: Read, W: Write + Send + 'static>(
         // F12: what a bucket can keep, and nothing else.
         supported = transfer::objstore::FEATURES;
     }
-    let features = hello.features & supported;
+    if sandbox_root.is_some() {
+        // The host-side destination registry is outside the confined tree.
+        supported &= !(feature::JOURNAL | feature::DEST_INDEX | feature::WRITE_DEVICES);
+    }
+    let mut features = hello.features & supported;
+    if features & feature::DELTA == 0 {
+        features &= !feature::DELTA_SEED;
+    }
     if features & feature::XATTR_STREAM != 0 && features & feature::XATTRS == 0 {
         write_message(&mut writer, msg_kind::FATAL, 2, "protocol error: xattr streaming requires xattr metadata")?;
         writer.flush()?;
@@ -676,12 +819,28 @@ fn server<R: Read, W: Write + Send + 'static>(
             return Ok(1);
         }
     }
+    let dest = (hello.role == b'R').then(|| {
+        cli::expand_home(hello.paths.first().map_or(b".".as_slice(), Vec::as_slice))
+    });
+    let sandbox = if let Some(root) = sandbox_root {
+        match receiver_sandbox::prepare(root, dest.as_deref().expect("validated sandbox receiver")) {
+            Ok(prepared) => Some(prepared),
+            Err(error) => {
+                write_message(&mut writer, msg_kind::FATAL, 4, &format!("cannot enter receiver sandbox: {error}"))?;
+                writer.flush()?;
+                return Ok(4);
+            }
+        }
+    } else {
+        None
+    };
     let mut direct_streams = direct::Streams::default();
     if !list_only && features & feature::DIRECT_TCP != 0 {
         direct_streams = serve_direct(&mut input, &mut writer, features, control.keepalive_enabled(), hello.role == b'S')?;
     } else if !list_only && features & feature::DIRECT_RELAY != 0 {
         direct_streams = connect_for_relay(&mut input, &mut writer, features, control.keepalive_enabled(), hello.role == b'S')?;
     }
+    input.get_mut().finish_setup();
 
     if server_options.object_store {
         let Some(url) = hello.paths.first().filter(|_| hello.paths.len() == 1) else {
@@ -689,6 +848,11 @@ fn server<R: Read, W: Write + Send + 'static>(
             writer.flush()?;
             return Ok(1);
         };
+        if hello.role == b'R' && hello.options.inplace {
+            write_message(&mut writer, msg_kind::FATAL, 4, "--inplace needs a filesystem destination")?;
+            writer.flush()?;
+            return Ok(4);
+        }
         return if hello.role == b'R' {
             transfer::objstore::receive(&mut input, writer, &hello.options, features, url, control)
         } else {
@@ -696,14 +860,32 @@ fn server<R: Read, W: Write + Send + 'static>(
         };
     }
     if list_only {
-        let sources: Vec<OsString> = hello.paths.iter().map(|path| OsString::from_vec(cli::expand_home(path))).collect();
-        listing::serve(&mut writer, &sources, &hello.options, features)
-    } else if hello.role == b'R' {
-        let dest = hello.paths.first().cloned().unwrap_or_else(|| b".".to_vec());
-        let dest = cli::expand_home(&dest);
+        let sources = remote_sources(&mut writer, &hello.paths, !server_options.local_peer)?;
+        listing::serve(writer, &sources, &hello.options, features, control)
+    } else if let Some(dest) = dest {
+        let dest = if let Some(sandbox) = sandbox {
+            match sandbox.enter() {
+                Ok((inside, namespace)) => {
+                    hello.options.receiver_namespace = Some(namespace);
+                    hello.options.numeric_ids = true;
+                    inside
+                }
+                Err(error) => {
+                    write_message(&mut writer, msg_kind::FATAL, 4, &format!("cannot enter receiver sandbox: {error}"))?;
+                    writer.flush()?;
+                    return Ok(4);
+                }
+            }
+        } else {
+            dest
+        };
+        let _sandbox_watchdog = sandbox_root.is_some().then(|| {
+            signals::install(true);
+            Watchdog::spawn(control.clone())
+        });
         run_receiver(&mut input, writer, &hello.options, features, &dest, control, None, data_streams(direct_streams, features).1)
     } else {
-        let sources: Vec<OsString> = hello.paths.iter().map(|path| OsString::from_vec(cli::expand_home(path))).collect();
+        let sources = remote_sources(&mut writer, &hello.paths, !server_options.local_peer)?;
         run_sender(
             &mut input,
             writer,
@@ -719,17 +901,22 @@ fn server<R: Read, W: Write + Send + 'static>(
 
 /// What this end's transfer carries file data on besides the control stream: `--direct`'s
 /// connections when they came up, else a transport's pipes (`DATA_STREAMS`), else nothing.
-fn data_streams(direct: direct::Streams, features: u64) -> (Vec<DataOut>, Vec<DataIn>) {
+fn data_streams(direct: direct::Streams, features: u64) -> (DataOutputs, Vec<DataIn>) {
     if !direct.writers.is_empty() || !direct.readers.is_empty() {
         // Counted as the ssh pipe is, so --stats and the rate cover the file data too.
         let out = direct.writers.into_iter().map(|writer| Box::new(progress::Counted(writer)) as DataOut).collect();
-        return (out, direct.readers.into_iter().map(|reader| DataIn::Sealed(progress::Counted(reader))).collect());
+        return (
+            DataOutputs { writers: out, limit: None },
+            direct.readers.into_iter().map(|reader| DataIn::Sealed(progress::Counted(reader))).collect(),
+        );
     }
     if features & feature::DATA_STREAMS == 0 {
-        return (Vec::new(), Vec::new());
+        return (DataOutputs::default(), Vec::new());
     }
     let pipes = DataStreams::take();
-    (pipes.out.into_iter().map(|file| Box::new(file) as DataOut).collect(), pipes.input.into_iter().map(DataIn::Pipe).collect())
+    let out = pipes.out.into_iter().map(|file| Box::new(progress::Counted(file)) as DataOut).collect();
+    let input = pipes.input.into_iter().map(|file| DataIn::Pipe(progress::Counted(file))).collect();
+    (DataOutputs { writers: out, limit: pipes.limit }, input)
 }
 
 /// `--direct` (F9) on the server, after the configuration frames: listen where the client
@@ -738,20 +925,21 @@ fn data_streams(direct: direct::Streams, features: u64) -> (Vec<DataOut>, Vec<Da
 /// with port 0; either way the transfer goes on.
 fn serve_direct<R: Read, W: Write>(
     input: &mut R,
-    writer: &mut W,
+    writer: &mut BufWriter<W>,
     features: u64,
     keepalive: bool,
     sending: bool,
 ) -> io::Result<direct::Streams> {
-    let Some(frame) = protocol::read_checked(input, keepalive, features)? else {
+    let Some((kind, payload)) = direct::read_handshake(input, keepalive, features)? else {
         return protocol::bad("connection closed before the direct request");
     };
-    if frame.kind != frame_type::DIRECT_REQUEST {
+    if kind != frame_type::DIRECT_REQUEST {
         return protocol::bad("protocol error: expected a direct request");
     }
-    let (streams, port) = direct::decode_request(&frame.payload)?;
+    let (streams, port) = direct::decode_request(payload.as_ref())?;
+    let suite = direct::Suite::from_features(features);
     let listening = match direct::server_address() {
-        Some(address) => match direct::listen(address, port, streams) {
+        Some(address) => match direct::listen(address, port, streams, suite) {
             Ok(listening) => Some(listening),
             Err(error) => {
                 eprintln!(
@@ -764,16 +952,24 @@ fn serve_direct<R: Read, W: Write>(
         },
         None => None,
     };
-    let offer = listening.as_ref().map_or_else(|| direct::Offer::declined().encode(), |listening| listening.offer.encode());
-    xs_wire::write_frame(writer, frame_type::DIRECT_OFFER, &offer)?;
-    writer.flush()?;
-    let Some(frame) = protocol::read_checked(input, keepalive, features)? else {
+    let listening = match listening {
+        Some((listening, offer)) => {
+            offer.write(writer, None)?;
+            Some(listening)
+        }
+        None => {
+            direct::Offer::declined().write(writer, None)?;
+            None
+        }
+    };
+    let Some((kind, payload)) = direct::read_handshake(input, keepalive, features)? else {
         return protocol::bad("connection closed before the direct connections were settled");
     };
-    if frame.kind != frame_type::DIRECT_DONE || frame.payload.len() != 1 || frame.payload[0] > 1 {
+    let payload = payload.as_ref();
+    if kind != frame_type::DIRECT_DONE || payload.len() != 1 || payload[0] > 1 {
         return protocol::bad("protocol error: malformed direct result");
     }
-    let client_ok = frame.payload[0] == 1;
+    let client_ok = payload[0] == 1;
     match listening {
         Some(listening) => listening.finish(client_ok, sending),
         None if client_ok => protocol::bad("protocol error: the client accepted a declined direct offer"),
@@ -791,20 +987,23 @@ fn connect_for_relay<R: Read, W: Write>(
     keepalive: bool,
     sending: bool,
 ) -> io::Result<direct::Streams> {
-    let Some(frame) = protocol::read_checked(input, keepalive, features)? else {
+    let Some((kind, payload)) = direct::read_handshake(input, keepalive, features)? else {
         return protocol::bad("connection closed before the direct offer");
     };
-    if frame.kind != frame_type::DIRECT_CONNECT || frame.payload.len() < 4 {
+    if kind != frame_type::DIRECT_CONNECT || payload.as_ref().len() < 4 {
         return protocol::bad("protocol error: expected the sending host's direct offer");
     }
-    let streams = u32::from_be_bytes(frame.payload[..4].try_into().unwrap());
+    let streams = u32::from_be_bytes(payload.as_ref()[..4].try_into().unwrap());
     if streams == 0 || streams > direct::MAX_STREAMS {
         return protocol::bad("protocol error: bad direct stream count");
     }
-    let offer = direct::Offer::decode(&frame.payload[4..])?;
+    let offer = direct::Offer::decode(&payload.as_ref()[4..])?;
+    drop(payload);
+    let suite = direct::Suite::from_features(features);
+    let port = offer.port;
     let result = match offer.address {
-        Some(address) if offer.port != 0 => direct::connect(&offer, streams, sending).map_err(|error| {
-            format!("no connection to {}: {}", std::net::SocketAddr::new(address, offer.port), errors::describe(&error))
+        Some(address) if port != 0 => direct::connect(offer, streams, sending, suite).map_err(|error| {
+            format!("no connection to {}: {}", std::net::SocketAddr::new(address, port), errors::describe(&error))
         }),
         _ => Err("the sending host cannot listen for it".to_string()),
     };
@@ -828,22 +1027,26 @@ fn request_direct<R: Read, W: Write>(
     keepalive: bool,
     sending: bool,
 ) -> io::Result<Result<direct::Streams, xs_wire::Message>> {
-    let streams = (parallel::sender_jobs(cli.options.jobs) as u32).min(direct::MAX_STREAMS);
+    let streams = direct::streams(cli.options.jobs);
     xs_wire::write_frame(output, frame_type::DIRECT_REQUEST, &direct::encode_request(streams, cli.options.direct_port))?;
     output.flush()?;
-    let Some(frame) = protocol::read_checked(input, keepalive, features)? else {
+    let Some((kind, payload)) = direct::read_handshake(input, keepalive, features)? else {
         return protocol::bad("connection closed before the direct offer");
     };
-    if frame.kind == frame_type::MSG {
-        return Ok(Err(xs_wire::Message::decode(&frame.payload).map_err(protocol::decode_err)?));
+    if kind == frame_type::MSG {
+        return Ok(Err(xs_wire::Message::decode(payload.as_ref()).map_err(protocol::decode_err)?));
     }
-    if frame.kind != frame_type::DIRECT_OFFER {
+    if kind != frame_type::DIRECT_OFFER {
         return protocol::bad("protocol error: expected a direct offer");
     }
-    let offer = direct::Offer::decode(&frame.payload)?;
-    let result = match offer.address {
-        Some(address) if offer.port != 0 => direct::connect(&offer, streams, sending).map_err(|error| {
-            format!("no connection to {}: {}", std::net::SocketAddr::new(address, offer.port), errors::describe(&error))
+    let offer = direct::Offer::decode(payload.as_ref())?;
+    drop(payload);
+    let address = offer.address;
+    let port = offer.port;
+    let suite = direct::Suite::from_features(features);
+    let result = match address {
+        Some(address) if port != 0 => direct::connect(offer, streams, sending, suite).map_err(|error| {
+            format!("no connection to {}: {}", std::net::SocketAddr::new(address, port), errors::describe(&error))
         }),
         _ => Err("the server cannot listen for it".to_string()),
     };
@@ -853,8 +1056,9 @@ fn request_direct<R: Read, W: Write>(
         Ok(direct_streams) => {
             if cli.verbose > 1 {
                 eprintln!(
-                    "xs-rs: --direct: file data on {streams} TCP connections to {}",
-                    offer.address.map_or_else(String::new, |a| a.to_string())
+                    "xs-rs: --direct: file data on {streams} TCP connections to {} ({})",
+                    address.map_or_else(String::new, |a| a.to_string()),
+                    suite.name(),
                 );
             }
             Ok(Ok(direct_streams))
@@ -895,16 +1099,16 @@ fn client_hello(cli: &cli::Cli, role: u8, paths: &[OsString], features: u64) -> 
         o.ignore_existing,
         o.existing,
         o.one_fs > 0,
-        false,
-        false,
-        false,
+        o.inplace,
+        o.omit_dir_times,
+        o.omit_link_times,
         o.numeric_ids,
         o.itemize_level > 0 || o.out_format_set || o.log_format.is_some(),
         o.partial,
         false,
         false,
         o.ignore_errors,
-        false,
+        o.safe_links,
     ];
     for flag in flags {
         e.byte(flag as u8);
@@ -912,7 +1116,7 @@ fn client_hello(cli: &cli::Cli, role: u8, paths: &[OsString], features: u64) -> 
     // The level the server sees: -i counts as -v for the "created directory" line, which
     // -q keeps out of the log too unless this side writes the directory itself.
     let verbose = if o.announce_created && cli.verbose >= 0 { cli.verbose.max(1) } else { cli.verbose };
-    for value in [verbose, o.compress_level, 0, 0, o.modify_window, o.jobs, o.max_delete] {
+    for value in [verbose, o.compress_level, o.max_size, o.min_size, o.modify_window, o.jobs, o.max_delete] {
         e.svar(value);
     }
     let rules = if o.filters.needs_extended() { Vec::new() } else { o.filters.to_strings() };
@@ -942,27 +1146,117 @@ fn helper_command(host: &[u8]) -> Command {
     command
 }
 
-/// `--require-pq` for `iroh:` addresses: xs-helper refuses a connection whose TLS handshake
-/// agreed on a classical key exchange.
-fn require_pq_of_helper(command: &mut Command, cli: &cli::Cli) {
-    if transport::require_pq(cli) {
-        command.env("XS_HELPER_REQUIRE_PQ", "1");
+fn xsh_command(host: &[u8], cli: &cli::Cli, automatic: bool) -> Command {
+    let beside = std::env::current_exe().ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("xsh")))
+        .filter(|path| path.is_file());
+    let program = std::env::var_os("XS_XSH_BIN")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+        .or(beside)
+        .unwrap_or_else(|| "xsh".into());
+    let mut command = Command::new(program);
+    command.arg("__xs_connect").env("XS_XSH_REPORT_VERSION", "2").env("XS_XSH_PATH_UPDATES", "1");
+    command.env_remove("XS_XSH_ADAPTIVE").env_remove("XS_XSH_LANE_LIMIT_FD");
+    let direction = if cli.options.pushing { "push" } else { "pull" };
+    command.env("XS_XSH_DIRECTION", direction);
+    if cli.xsh_lanes.is_none() {
+        command.env("XS_XSH_ADAPTIVE", direction);
     }
+    if automatic {
+        command.arg("--auto");
+    }
+    if cli.progress_mode == progress::Mode::Json {
+        command.arg("--json");
+    } else if cli.verbose > 0 {
+        command.arg("--verbose");
+    }
+    command.arg("--").arg(OsStr::from_bytes(host));
+    command
 }
 
 pub use api::{Cancel, Message, Report, Stream, Transfer};
+pub use transport::{TransportInfo, TransportKind, XshInfo};
+
+/// Snapshot process settings used by the server before the caller starts threads.
+pub fn prepare_server() {
+    buffers::limit_arenas();
+    ffi::current_umask();
+}
+
+/// Serve one authenticated peer on a full-duplex stream supplied by the caller.
+/// Each session has its own engine state. Dropping the other end unblocks I/O.
+pub fn serve_stream(
+    socket: std::os::unix::net::UnixStream,
+    on_message: impl Fn(Message) + Send + Sync + 'static,
+) -> io::Result<i32> {
+    serve_stream_with_lanes(socket, Vec::new(), on_message)
+}
+
+/// Serve one peer with transport-provided lanes. Each pair is the output and input
+/// for one lane. These carry DATA only when both sides advertise DATA_STREAMS.
+pub fn serve_stream_with_lanes(
+    socket: std::os::unix::net::UnixStream,
+    lanes: Vec<(std::fs::File, std::fs::File)>,
+    on_message: impl Fn(Message) + Send + Sync + 'static,
+) -> io::Result<i32> {
+    serve_stream_with_data(socket, lanes, None, on_message)
+}
+
+/// Serve a peer whose transport opens lanes during the transfer.
+/// `limit` makes only the first lane selectable until the transport enables more.
+/// The transport owns the lifetime of all supplied pipes, including EOF on unused inputs.
+pub fn serve_stream_with_lane_limit(
+    socket: std::os::unix::net::UnixStream,
+    lanes: Vec<(std::fs::File, std::fs::File)>,
+    limit: DataLaneLimit,
+    on_message: impl Fn(Message) + Send + Sync + 'static,
+) -> io::Result<i32> {
+    serve_stream_with_data(socket, lanes, Some(limit), on_message)
+}
+
+fn serve_stream_with_data(
+    socket: std::os::unix::net::UnixStream,
+    lanes: Vec<(std::fs::File, std::fs::File)>,
+    limit: Option<DataLaneLimit>,
+    on_message: impl Fn(Message) + Send + Sync + 'static,
+) -> io::Result<i32> {
+    let mut state = context::Context::new(Some(Arc::new(on_message)), true);
+    state.peer_diagnostics = Some(Default::default());
+    if !lanes.is_empty() {
+        let (out, input) = lanes.into_iter().unzip();
+        *state.data_streams.get_mut().unwrap() = Some(DataStreams { out, input, limit, ..Default::default() });
+    }
+    let _entered = context::enter(Arc::new(state));
+    let control = Arc::new(IoControl::new());
+    let input = StoppableInput { inner: socket.try_clone()?, control: control.clone() };
+    let mut reader = WireInput::new(input, 8 << 10, true);
+    server(&mut reader, BufWriter::new(socket), &Options::default(), control, false, None)
+}
 
 /// Starts a peer: its remote shell, or the local `xs-rs --server`. In a library run it gets a
 /// process group of its own (the caller's terminal's Ctrl-C is the caller's to handle), its
 /// stderr goes to the run's messages, and the run's cancel stops it.
-fn start_peer(command: &mut Command) -> io::Result<Child> {
+fn start_peer(command: &mut Command, probing: bool) -> io::Result<Child> {
+    use std::os::unix::process::CommandExt;
+
     let context = context::current();
     command.stdin(Stdio::piped()).stdout(Stdio::piped());
-    if !context.library {
-        return command.stderr(Stdio::inherit()).spawn();
+    if context.library {
+        command.process_group(0);
     }
-    use std::os::unix::process::CommandExt;
-    let mut child = command.process_group(0).stderr(Stdio::piped()).spawn()?;
+    let stderr = if probing || context.library { Stdio::piped() } else { Stdio::inherit() };
+    let mut child = command.stderr(stderr).spawn()?;
+    if !probing {
+        forward_peer_stderr(&mut child);
+    }
+    if context.library {
+        context.started(child.id());
+    }
+    Ok(child)
+}
+
+fn forward_peer_stderr(child: &mut Child) {
     if let Some(stderr) = child.stderr.take() {
         let _ = context::spawn_named("peer-stderr", move || {
             for line in io::BufRead::split(BufReader::new(stderr), b'\n') {
@@ -971,39 +1265,103 @@ fn start_peer(command: &mut Command) -> io::Result<Child> {
             }
         });
     }
-    context.started(child.id());
-    Ok(child)
 }
 
-fn spawn_peer(cli: &cli::Cli, host: &[u8], local: bool, iroh: bool) -> io::Result<Child> {
-    if local {
-        let program = match context::with(|context| context.library.then(|| context.program.clone())) {
-            Some(Some(program)) => program,
-            Some(None) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "a local copy needs the xs-rs program as its peer: name it with Transfer::program",
-                ))
-            }
-            None => std::env::current_exe()?,
-        };
-        let mut command = Command::new(program);
-        // An object store (F12) pushes and pulls as a remote server does: no --local-peer.
-        command.arg("--server").arg(if cli.options.object_store { "--object-store" } else { "--local-peer" });
-        if cli.options.ownership.requested() {
-            let mut value = cli.options.ownership.user.clone();
-            if cli.options.ownership.group_set {
-                value.push(b':');
-                value.extend_from_slice(&cli.options.ownership.group);
-            }
-            let mut argument = b"--chown=".to_vec();
-            argument.extend_from_slice(&value);
-            command.arg(OsString::from_vec(argument));
-        }
-        return start_peer(&mut command);
+type StartedPeer = (Child, Option<UnixDatagram>);
+
+enum PeerTransport {
+    Local,
+    Ssh,
+    Iroh,
+    Xsh,
+    ConnectedXsh(StartedPeer),
+}
+
+fn start_xsh(cli: &cli::Cli, host: &[u8], automatic: bool) -> io::Result<StartedPeer> {
+    let mut command = xsh_command(host, cli, automatic);
+    command.env_remove("XS_HELPER_SEND_FDS").env_remove("XS_HELPER_RECV_FDS");
+    DataStreams::hand_to(&mut command)?;
+    let (reader, _writer) = transport::helper_report_socket(&mut command)?;
+    let child = start_peer(&mut command, automatic);
+    DataStreams::close_peer_ends();
+    match child {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Err(io::Error::new(
+            error.kind(),
+            "xsh transfers need xsh beside xs-rs or on PATH, or named in XS_XSH_BIN",
+        )),
+        result => result.map(|child| (child, Some(reader))),
     }
+}
+
+fn try_xsh(cli: &cli::Cli, host: &[u8]) -> io::Result<Option<StartedPeer>> {
+    let (mut child, report) = match start_xsh(cli, host, true) {
+        Ok(peer) => peer,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let stdout = child.stdout.as_mut().unwrap();
+    // The probe reads only the local connector's readiness byte. Until that
+    // arrives the child has not received any paths or xs transfer requests.
+    let mut signal = [0];
+    let ready = ffi::readable_within(stdout.as_raw_fd(), 300).and_then(|readable| {
+        if readable {
+            stdout.read(&mut signal).map(|count| count == 1 && signal == [0])
+        } else {
+            Ok(false)
+        }
+    });
+    if matches!(ready, Ok(true)) {
+        forward_peer_stderr(&mut child);
+        return Ok(Some((child, report)));
+    }
+    let _ = child.kill();
+    child.wait()?;
+    context::with(|context| context.reaped(child.id()));
+    ready.map(|_| None)
+}
+
+fn spawn_peer(cli: &cli::Cli, host: &[u8], selected: PeerTransport) -> io::Result<StartedPeer> {
+    let iroh = match selected {
+        PeerTransport::Local => {
+            let program = match context::with(|context| context.library.then(|| context.program.clone())) {
+                Some(Some(program)) => program,
+                Some(None) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotFound,
+                        "a local copy needs the xs-rs program as its peer: name it with Transfer::program",
+                    ))
+                }
+                None => std::env::current_exe()?,
+            };
+            let mut command = Command::new(program);
+            // An object store (F12) pushes and pulls as a remote server does: no --local-peer.
+            command.arg("--server").arg(if cli.options.object_store { "--object-store" } else { "--local-peer" });
+            if cli.options.ownership.requested() {
+                let mut value = cli.options.ownership.user.clone();
+                if cli.options.ownership.group_set {
+                    value.push(b':');
+                    value.extend_from_slice(&cli.options.ownership.group);
+                }
+                let mut argument = b"--chown=".to_vec();
+                argument.extend_from_slice(&value);
+                command.arg(OsString::from_vec(argument));
+            }
+            return start_peer(&mut command, false).map(|child| (child, None));
+        }
+        PeerTransport::Xsh => return start_xsh(cli, host, false),
+        PeerTransport::ConnectedXsh(peer) => return Ok(peer),
+        PeerTransport::Iroh => true,
+        PeerTransport::Ssh => false,
+    };
     let (mut command, watch) = if iroh { (helper_command(host), None) } else { remote::transfer_command(cli, host)? };
-    require_pq_of_helper(&mut command, cli);
+    let program = std::path::Path::new(command.get_program()).file_name();
+    let helper = iroh || program == Some(OsStr::new("xs-helper"));
+    if !iroh && program == Some(OsStr::new("ssh")) {
+        transport::select_ssh();
+    }
+    if iroh && transport::require_pq(cli, host) {
+        transport::require_pq_of_helper(&mut command)?;
+    }
     match &cli.rsync_path {
         Some(program) => {
             command.arg(program);
@@ -1015,7 +1373,8 @@ fn spawn_peer(cli: &cli::Cli, host: &[u8], local: bool, iroh: bool) -> io::Resul
     }
     command.arg("--server");
     DataStreams::hand_to(&mut command)?;
-    let child = start_peer(&mut command);
+    let report = if helper { transport::helper_report_socket(&mut command).ok() } else { None };
+    let child = start_peer(&mut command, false);
     DataStreams::close_peer_ends();
     // ssh's log (transport.rs), once ssh is running; dropped unread, its FIFO goes.
     if let (Ok(_), Some(watch)) = (&child, watch) {
@@ -1026,7 +1385,7 @@ fn spawn_peer(cli: &cli::Cli, host: &[u8], local: bool, iroh: bool) -> io::Resul
             error.kind(),
             "iroh: addresses need xs-helper: build it (cargo build --release -p xs-helper) and put it beside xs-rs or on PATH, or name it in XS_HELPER",
         )),
-        child => child,
+        child => child.map(|child| (child, report.map(|(reader, _writer)| reader))),
     }
 }
 
@@ -1079,7 +1438,7 @@ struct Peer {
     child: Child,
     control: Arc<IoControl>,
     watchdog: Watchdog,
-    input: ActivityReader<BufReader<StoppableInput<progress::Counted<std::process::ChildStdout>>>>,
+    input: ActivityReader<WireInput<StoppableInput<progress::Counted<std::process::ChildStdout>>>>,
     output: BufWriter<progress::Counted<std::process::ChildStdin>>,
     features: u64,
 }
@@ -1098,17 +1457,19 @@ impl Peer {
 fn open_peer(
     cli: &cli::Cli,
     host: &[u8],
-    local: bool,
-    iroh: bool,
+    selected: PeerTransport,
     role: u8,
     paths: &[OsString],
     advertised: u64,
     files_content: &[u8],
 ) -> io::Result<Result<Peer, i32>> {
+    let xsh = matches!(selected, PeerTransport::Xsh | PeerTransport::ConnectedXsh(_));
+    let ssh = matches!(selected, PeerTransport::Ssh);
     let push = role == b'R';
     let hello = client_hello(cli, role, paths, advertised);
     let list_only = cli.options.list_only;
-    let mut child = match spawn_peer(cli, host, local, iroh) {
+    transport::begin_peer();
+    let (mut child, transport_report) = match spawn_peer(cli, host, selected) {
         Ok(child) => child,
         // What --require-pq cannot enforce: refused before connecting.
         Err(error) if error.kind() == io::ErrorKind::Unsupported => {
@@ -1121,25 +1482,39 @@ fn open_peer(
     control.configure(0, cli.options.timeout, false);
     let _watchdog = Watchdog::spawn(control.clone());
     let stdout = StoppableInput { inner: progress::Counted(child.stdout.take().unwrap()), control: control.clone() };
-    let mut input = ActivityReader::new(BufReader::with_capacity(256 << 10, stdout), control.clone());
+    let direct_setup = advertised & (feature::DIRECT_TCP | feature::DIRECT_RELAY) != 0;
+    let mut input = ActivityReader::new(WireInput::new(stdout, 256 << 10, direct_setup), control.clone());
     let mut output = BufWriter::new(progress::Counted(child.stdin.take().unwrap()));
     if let Err(error) = xs_wire::write_frame(&mut output, frame_type::HELLO, &hello).and_then(|()| output.flush()) {
         let status = child.wait()?;
-        if !local && status.code() == Some(remote::NOT_FOUND) {
+        if ssh && status.code() == Some(remote::NOT_FOUND) {
             return Ok(Err(remote_missing(cli, host, files_content)));
+        }
+        if xsh && status.code() == Some(30) {
+            return Ok(Err(peer_timeout()));
         }
         return Err(error);
     }
     control.note_write(true);
 
     let reply: Frame = loop {
-        let Some(frame) = protocol::read_checked(&mut input, false, 0)? else {
+        let received = match protocol::read_checked(&mut input, false, 0) {
+            Err(error) if xsh && error.kind() == io::ErrorKind::UnexpectedEof => {
+                drop(output);
+                return if child.wait()?.code() == Some(30) { Ok(Err(peer_timeout())) } else { Err(error) };
+            }
+            received => received?,
+        };
+        let Some(frame) = received else {
             let status = child.wait()?;
             // Nothing answered: a remote shell's 127 means there was no program to run.
-            if !local && status.code() == Some(remote::NOT_FOUND) {
+            if ssh && status.code() == Some(remote::NOT_FOUND) {
                 return Ok(Err(remote_missing(cli, host, files_content)));
             }
-            if !local && !iroh && transport::require_pq(cli) {
+            if xsh && status.code() == Some(30) {
+                return Ok(Err(peer_timeout()));
+            }
+            if ssh && transport::require_pq(cli, host) {
                 transport::finish();
                 if let Some(reason) = transport::refusal(&String::from_utf8_lossy(host)) {
                     eprintln!("xs-rs: {reason}");
@@ -1186,11 +1561,17 @@ fn open_peer(
     if !d.is_empty() {
         return protocol::bad("protocol error: malformed server hello");
     }
-    if !local && !iroh && ciphers::is_ssh(&remote::shell_words(cli)) {
-        // K1: what this host pair has, for the next run's cipher; K3/K4: what ssh agreed.
-        ciphers::remember(host, features & feature::AES_HARDWARE != 0);
+    if let Some(report) = transport_report {
+        transport::read_endpoint_report(report, if xsh { TransportKind::Xsh } else { TransportKind::Iroh });
+    }
+    if ssh && ciphers::is_ssh(&remote::shell_words(cli)) {
+        // A relay can omit the AES capability when its other data endpoint lacks it.
+        // Only learn about this SSH peer's hardware when it was asked to report it.
+        if advertised & feature::AES_HARDWARE != 0 {
+            ciphers::remember(host, features & feature::AES_HARDWARE != 0);
+        }
         let name = String::from_utf8_lossy(host);
-        if transport::require_pq(cli) {
+        if transport::require_pq(cli, host) {
             if let Some(reason) = transport::confirm_pq(&name) {
                 eprintln!("xs-rs: {reason}");
                 let _ = child.kill();
@@ -1201,6 +1582,11 @@ fn open_peer(
             if let Some(warning) = transport::classical_warning(&name) {
                 progress::eprint(&format!("xs-rs: {warning}"));
             }
+        }
+    }
+    if let Some(sink) = context::with(|context| context.connection_sink.clone()) {
+        if let Some(transport) = transport::info() {
+            sink(&transport);
         }
     }
     if cli.options.dry_run && push && features & feature::DRY_RUN == 0 {
@@ -1287,6 +1673,12 @@ fn open_peer(
         let _ = child.wait();
         return Ok(Err(4));
     }
+    if cli.options.prune_empty && features & feature::PRUNE_EMPTY == 0 {
+        eprintln!("xs-rs: peer does not support --prune-empty-dirs");
+        let _ = child.kill();
+        let _ = child.wait();
+        return Ok(Err(4));
+    }
     if cli.options.filters.needs_extended() && features & feature::FILTERS == 0 {
         eprintln!("xs-rs: peer does not support extended filters");
         let _ = child.kill();
@@ -1326,6 +1718,14 @@ fn configure_peer(peer: &mut Peer, cli: &cli::Cli, role: u8, files_content: &[u8
     let push = role == b'R';
     let Peer { child, control, input, output, features, .. } = peer;
     let features = *features;
+    if features & feature::DELTA_SEED != 0 {
+        let seed = std::num::NonZeroU64::new(cli.options.delta_seed)
+            .ok_or_else(|| io::Error::other("missing negotiated delta checksum seed"))?;
+        let config = Config::DeltaSeed(seed).encode();
+        xs_wire::write_frame(output, config.kind, &config.payload)?;
+        output.flush()?;
+        control.note_write(true);
+    }
     if features & feature::IO_CONTROL != 0 {
         let config = Config::Io { bwlimit: cli.options.bwlimit, timeout: u64::from(cli.options.timeout) }.encode();
         control.configure(cli.options.bwlimit, cli.options.timeout, true);
@@ -1428,6 +1828,12 @@ fn configure_peer(peer: &mut Peer, cli: &cli::Cli, role: u8, files_content: &[u8
         output.flush()?;
         control.note_write(true);
     }
+    if features & feature::PRUNE_EMPTY != 0 {
+        let config = Config::Prune.encode();
+        xs_wire::write_frame(output, config.kind, &config.payload)?;
+        output.flush()?;
+        control.note_write(true);
+    }
     if features & feature::DIR_OUTPUT != 0 {
         let config = Config::Output {
             attrs: cli.options.output_attrs,
@@ -1443,6 +1849,61 @@ fn configure_peer(peer: &mut Peer, cli: &cli::Cli, role: u8, files_content: &[u8
     Ok(Ok(()))
 }
 
+/// `direct` in a host's `[host.xs]` table (hosts.toml): whether its copies use `--direct` unasked.
+fn host_direct(host: &x_hosts::Host) -> io::Result<bool> {
+    let invalid = |text: String| io::Error::other(format!("hosts.toml: host {:?}: {text}", host.name));
+    let mut direct = false;
+    for (key, value) in host.tool("xs").into_iter().flatten() {
+        match (key.as_str(), value.as_bool()) {
+            ("direct", Some(on)) => direct = on,
+            ("direct", None) => return Err(invalid("xs.direct must be true or false".into())),
+            _ => return Err(invalid(format!("xs.{key}: unknown key (only direct is read)"))),
+        }
+    }
+    if direct && host.transport == HostTransport::Xsh {
+        return Err(invalid("xs.direct needs ssh, and transport is \"xsh\": leave one of them out".into()));
+    }
+    Ok(direct)
+}
+
+/// How to reach the host, and `--direct` where hosts.toml asks for it.
+fn host_transport(cli: &mut cli::Cli, specs: &[cli::RemoteSpec], remote: &[usize]) -> io::Result<HostTransport> {
+    // A specified shell or remote program keeps its existing behavior. An SSH user,
+    // IP literal with colons, or rsync daemon address is not an xsh peer alias.
+    if cli.rsh.is_some() || cli.rsync_path.is_some()
+        || std::env::var_os("XSYNC_RSH").is_some() || std::env::var_os("RSYNC_RSH").is_some()
+    {
+        return Ok(HostTransport::Ssh);
+    }
+    let host = specs[remote[0]].host.as_slice();
+    if host.is_empty() || host.starts_with(b"-")
+        || !host.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        || remote.iter().any(|&i| {
+            specs[i].host != host || !cli.paths[i].as_bytes().strip_prefix(host)
+                .and_then(|suffix| suffix.strip_prefix(b":"))
+                .is_some_and(|path| !path.starts_with(b":"))
+        })
+    {
+        return Ok(HostTransport::Ssh);
+    }
+    let hosts = x_hosts::Hosts::load().map_err(io::Error::other)?;
+    let name = std::str::from_utf8(host).expect("host alias is ASCII");
+    let host = hosts.as_ref().and_then(|hosts| hosts.get(name));
+    let transport = host.map_or(HostTransport::Auto, |host| host.transport);
+    let by_default = host.map_or(Ok(false), host_direct)?;
+    if transport == HostTransport::Xsh || cli.xsh_lanes.is_some() || cli.options.list_only {
+        return Ok(transport);
+    }
+    cli.options.direct = cli.direct.unwrap_or(by_default);
+    // An xsh daemon that answers would otherwise be used, where --direct means nothing.
+    Ok(if cli.options.direct { HostTransport::Ssh } else { transport })
+}
+
+fn peer_timeout() -> i32 {
+    progress::eprint_code(30, "xs-rs: remote peer timed out in data send/receive");
+    30
+}
+
 pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
     if cli.watch && !cli.watch_child {
         return watch::run(cli);
@@ -1452,13 +1913,10 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
         // fails instead, and its first run says how to install xs-rs on the peer.
         cli.fallback = Some(false);
     }
-    if transport::require_pq(cli) {
-        // rsync would open an ssh connection of its own, without the requirement.
-        cli.fallback = Some(false);
-    }
     let list_only = cli.options.list_only;
     if cli.paths.len() < 2 && !(list_only && !cli.paths.is_empty()) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "usage: xs-rs [options] SRC... DEST"));
+        crate::progress::stderr_line("xs-rs: usage: xs-rs [options] SRC... DEST");
+        return Ok(1);
     }
     // Progress is on for a terminal unless asked otherwise; -q turns it off, as in C++ xs.
     let progress_on = !list_only && cli.verbose >= 0 && progress::wanted(cli.progress);
@@ -1483,6 +1941,30 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
     let specs: Vec<cli::RemoteSpec> = cli.paths.iter().map(|path| cli::parse_remote(path)).collect();
     let remote_indices: Vec<usize> = specs.iter().enumerate().filter(|(_, spec)| spec.remote).map(|(i, _)| i).collect();
     let local = remote_indices.is_empty();
+    let xsh = remote_indices.iter().any(|&i| specs[i].xsh);
+    if xsh {
+        let host = &specs[remote_indices[0]].host;
+        if host.is_empty() || remote_indices.iter().any(|&i| !specs[i].xsh || &specs[i].host != host) {
+            eprintln!("xs-rs: xsh: addresses need one paired peer (xsh:PEER/PATH)");
+            return Ok(1);
+        }
+        if cli.rsh.is_some() || cli.rsync_path.is_some() {
+            eprintln!("xs-rs: xsh: addresses use the xsh service; leave out -e and --rsync-path");
+            return Ok(1);
+        }
+        if !list_only && remote_indices.len() > 1 && specs.last().is_some_and(|spec| spec.remote) {
+            eprintln!("xs-rs: xsh: transfers need a local source or destination");
+            return Ok(1);
+        }
+        cli.fallback = Some(false);
+    }
+    if !local && !xsh {
+        transport::load_pq_defaults(cli)?;
+    }
+    if remote_indices.iter().any(|&i| transport::require_pq(cli, &specs[i].host)) {
+        // rsync would open an SSH connection of its own without the requirement.
+        cli.fallback = Some(false);
+    }
     if list_only {
         // Every path is a source: listed here, or all of them listed by one remote server.
         if local {
@@ -1498,6 +1980,10 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
     // F12: an s3:// end is served by `xs-rs --server --object-store`, started here.
     let object_store = cli.paths.iter().any(|path| cli::object_url(path));
     if object_store {
+        if transport::require_pq(cli, &[]) {
+            eprintln!("xs-rs: --require-pq is supported for SSH and iroh transfers; the S3 transport cannot enforce it");
+            return Ok(4);
+        }
         if let Err(text) = object_store_usage(cli, &specs) {
             eprintln!("xs-rs: {text}");
             return Ok(1);
@@ -1531,6 +2017,10 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
         cli.fallback = Some(false);
     }
     if between_hosts {
+        if cli.xsh_lanes.is_some() {
+            eprintln!("xs-rs: --lanes needs one local endpoint and one xsh peer");
+            return Ok(1);
+        }
         if cli.options.journal || cli.watch_batch.is_some() {
             eprintln!("xs-rs: --journal and --watch run on the source's host: run them there, as a push");
             return Ok(1);
@@ -1546,13 +2036,6 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
             cli.options.direct = false;
         }
         return relay::run(cli, &specs, &files_content, progress_on);
-    }
-    if cli.options.direct && (local || iroh || list_only) {
-        if !list_only && cli.verbose >= 0 {
-            let reason = if local { "a local copy" } else { "an iroh: address, which has its own connections" };
-            eprintln!("xs-rs: --direct is for a remote host over ssh; ignored for {reason}");
-        }
-        cli.options.direct = false;
     }
     logfile::line(if push { "building file list" } else { "receiving file list" });
     let (host, remote_paths, local_sources, local_dest): (Vec<u8>, Vec<Vec<u8>>, Vec<OsString>, Vec<u8>) = if local {
@@ -1595,16 +2078,62 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
     }
     let role = if push { b'R' } else { b'S' };
     cli.options.pushing = push;
-    if !local && !object_store {
+    let policy = if xsh {
+        HostTransport::Xsh
+    } else if local || object_store || iroh {
+        HostTransport::Ssh
+    } else {
+        host_transport(cli, &specs, &remote_indices)?
+    };
+    if cli.xsh_lanes.is_some() && policy == HostTransport::Ssh {
+        eprintln!("xs-rs: --lanes needs an xsh peer");
+        return Ok(1);
+    }
+    let selected = if local || object_store {
+        PeerTransport::Local
+    } else if iroh {
+        PeerTransport::Iroh
+    } else {
+        match policy {
+            HostTransport::Xsh => PeerTransport::Xsh,
+            HostTransport::Ssh => PeerTransport::Ssh,
+            HostTransport::Auto => {
+                DataStreams::for_xsh(cli, list_only)?;
+                match try_xsh(cli, &host)? {
+                    Some(peer) => PeerTransport::ConnectedXsh(peer),
+                    None => {
+                        DataStreams::take();
+                        PeerTransport::Ssh
+                    }
+                }
+            }
+        }
+    };
+    let xsh = matches!(selected, PeerTransport::Xsh | PeerTransport::ConnectedXsh(_));
+    if cli.options.direct && (local || iroh || xsh || list_only) {
+        if !list_only && cli.verbose >= 0 {
+            let reason = match (local, xsh) {
+                (true, _) => "a local copy",
+                (_, true) => "an xsh transfer",
+                _ => "an iroh: address, which has its own connections",
+            };
+            eprintln!("xs-rs: --direct is for a remote host over ssh; ignored for {reason}");
+        }
+        cli.options.direct = false;
+    }
+    if matches!(selected, PeerTransport::Xsh) {
+        DataStreams::for_xsh(cli, list_only)?;
+    } else if !matches!(selected, PeerTransport::Local | PeerTransport::Xsh | PeerTransport::ConnectedXsh(_)) {
         DataStreams::for_client()?;
     }
     let hello_paths: Vec<OsString> = remote_paths.iter().map(|p| OsString::from_vec(p.clone())).collect();
 
     let advertised = client_advertised(&cli.options, cli.verbose, role);
-    let mut peer = match open_peer(cli, &host, local || object_store, iroh, role, &hello_paths, advertised, &files_content)? {
+    let mut peer = match open_peer(cli, &host, selected, role, &hello_paths, advertised, &files_content)? {
         Ok(peer) => peer,
         Err(code) => return Ok(code),
     };
+    cli.options.delta_seed = delta::session_seed(peer.features).inspect_err(|_| peer.stop())?;
     if let Err(code) = configure_peer(&mut peer, cli, role, &files_content)? {
         return Ok(code);
     }
@@ -1624,6 +2153,7 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
         }
         control.note_write(true);
     }
+    input.get_mut().finish_setup();
     if list_only {
         let code = listing::receive(&mut input, &cli.options, features, &listing_printer(cli));
         drop(output);
@@ -1637,6 +2167,9 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
             return Ok(2);
         }
         let status = child.wait()?;
+        if xsh && status.code() == Some(30) {
+            return Ok(peer_timeout());
+        }
         let mut code = code?;
         if code == 0 && status.code() != Some(0) {
             code = status.code().unwrap_or(12);
@@ -1674,13 +2207,23 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
     }
     cli.options.all_types = features & feature::ALL_TYPES != 0;
     let (data_out, data_in) = data_streams(direct_streams, features);
-    let result = if push {
+    let mut result = if push {
+        drop(data_in);
         run_sender(&mut input, output, &cli.options, features, &local_sources, control, Some(&mut events), data_out)
     } else {
+        drop(data_out);
         run_receiver(&mut input, output, &cli.options, features, &local_dest, control, Some(&mut events), data_in)
     };
     events.flush();
     drop(input);
+    // DONE settles a successful transfer without another round trip. On failure,
+    // the connector's timeout status is more specific than a broken engine pipe.
+    if !matches!(result, Ok(0)) {
+        let status = child.wait()?;
+        if status.code() == Some(30) && (matches!(result, Ok(12)) || xsh && matches!(result, Ok(2) | Err(_))) {
+            result = Ok(peer_timeout());
+        }
+    }
     let finished = matches!(result, Ok(0 | 23 | 24 | 25));
     if progress_on {
         progress::stop(finished, *result.as_ref().unwrap_or(&12));
@@ -1690,34 +2233,46 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
         progress::ui_write(false, text.as_bytes());
         logfile::totals(&progress::summary(cli.stats, cli.verbose_given, cli.options.dry_run, cli.human > 0));
     }
-    if matches!(result, Ok(0)) {
-        // DONE settled it: the receiver has published everything, and its code carries the
-        // sender's. ssh delivers what is left and closes its channel on its own; waiting for
-        // that costs a round trip. A failure still waits for the remote's status below.
-        return Ok(0);
-    }
-    let status = child.wait()?;
-    let code = result?;
-    if code == 12 && status.code() == Some(30) {
-        eprintln!("xs-rs: remote peer timed out in data send/receive");
-        return Ok(30);
-    }
-    if code != 0 {
-        Ok(code)
-    } else {
-        Ok(status.code().unwrap_or(0))
-    }
+    result
 }
 
 /// `xs-rs`: the whole program, as the `xs-rs` binary and the `xcalibur` multicall binary run it.
 pub fn main() {
     buffers::limit_arenas();
-    // Before any thread starts, so that every thread inherits the blocked signals.
-    signals::install(std::env::args_os().any(|arg| arg == "--server"));
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    // A browse session (xxplorer's remote view) has its own protocol and nothing else to parse.
+    if args.len() == 1 && args[0] == xs_browse::OPTION {
+        std::process::exit(xs_browse::server::serve_stdio());
+    }
+    let flags = || args.iter().take_while(|arg| *arg != "--");
+    let sandbox_requested = flags().any(|arg| {
+        arg == "--receiver-sandbox" || arg.as_bytes().starts_with(b"--receiver-sandbox=")
+    });
+    let server_mode = args.iter().any(|arg| arg == "--server");
+    // The sandbox receiver installs its signal thread after joining its namespace.
+    // Other modes keep signal handling even while options read from a pipe.
+    if !sandbox_requested {
+        signals::install(server_mode);
+    }
     // Reading the umask sets it for a moment: done here, no other thread can create a file
     // under the wrong mask meanwhile.
     ffi::current_umask();
-    let mut cli = match cli::parse(std::env::args_os().skip(1).collect()) {
+    let parsed = cli::parse(args.clone());
+    if sandbox_requested && parsed.as_ref().is_ok_and(|cli| cli.receiver_sandbox.is_none()) {
+        signals::install(server_mode);
+    }
+    let http = flags().any(|arg| arg == "--download") || match &parsed {
+        Ok(cli) => !cli.server && download::has_url(&cli.paths),
+        Err(_) => download::has_url(&args),
+    };
+    if http && flags().any(|arg| arg == "--help") {
+        println!("{HELP}");
+        return;
+    }
+    if http && !flags().any(|arg| arg == "--version") {
+        std::process::exit(download::run(args));
+    }
+    let mut cli = match parsed {
         Ok(cli) => cli,
         Err(message) => {
             eprintln!("xs-rs: {message}");
@@ -1732,21 +2287,40 @@ pub fn main() {
         println!("xs-rs {} (protocol {}, git {})", env!("CARGO_PKG_VERSION"), VERSION, env!("XS_RS_GIT"));
         return;
     }
-    if let Some(host) = cli.install.clone() {
-        let code = remote::install(&cli, &host, cli.options.force).unwrap_or_else(|error| {
+    if cli.upgrade {
+        let code = remote::upgrade(&cli).unwrap_or_else(|error| {
             eprintln!("xs-rs: {error}");
             11
         });
         std::process::exit(code);
     }
+    if let Some(host) = cli.install.clone() {
+        let code = transport::load_pq_defaults(&mut cli)
+            .and_then(|()| remote::install(&cli, &host, cli.options.force))
+            .unwrap_or_else(|error| {
+                eprintln!("xs-rs: {error}");
+                11
+            });
+        std::process::exit(code);
+    }
+    if !cli.server {
+        if let Some(code) = disk_image::run(&cli) {
+            std::process::exit(code);
+        }
+    }
     let result = if cli.server {
-        DataStreams::inherited();
-        match protocol_stdio() {
+        let setup = if cli.receiver_sandbox.is_some() {
+            receiver_sandbox::close_inherited()
+        } else {
+            DataStreams::inherited();
+            Ok(())
+        };
+        match setup.and_then(|()| protocol_stdio()) {
             Ok((input, output)) => {
                 let control = Arc::new(IoControl::new());
                 let input = StoppableInput { inner: input, control: control.clone() };
-                let mut reader = BufReader::with_capacity(256 << 10, input);
-                server(&mut reader, BufWriter::new(output), &cli.options, control)
+                let mut reader = WireInput::new(input, 256 << 10, true);
+                server(&mut reader, BufWriter::new(output), &cli.options, control, true, cli.receiver_sandbox.as_deref())
             }
             Err(error) => Err(error),
         }
@@ -1771,25 +2345,66 @@ pub fn main() {
 const HELP: &str = "xs-rs: a Rust xs speaking the version 4 stream
 
 usage: xs-rs [options] SRC... DEST
+       xs-rs [download options] HTTP_URL... [DEST]
+       xs-rs --download --input-file=LIST [DEST]
+       xs-rs --write-devices IMAGE /dev/DISK
+       xs-rs /dev/DISK BACKUP.img.zst
        xs-rs --server
+       xs-rs --browse
 
   -a, --archive             archive mode
   -n, --dry-run             show what would change and write nothing
-  -j, --jobs=N              worker threads (default 4; -jN splits one large file)
+      --safe-links          skip symlinks whose targets leave the transfer root
+      --inplace             update existing regular files in place, preserving hardlinks
+  -j, --jobs=N              worker threads or connections per download (default 4)
   -z, --compress            zstd frames
       --no-auto-compress    pushing without -z, never compress (by default a pushing
                             client compresses while the link is slower than compression)
+      --direct              over ssh, send file data on sealed TCP connections of its
+                            own; hosts.toml can ask for it (direct = true under
+                            [host.xs]), and --no-direct turns it off
   -e COMMAND                remote shell (or $XSYNC_RSH, $RSYNC_RSH)
       --rsync-path=P        remote program (default: xs-rs, ~/.local/bin/xs-rs,
                             $XSYNC_REMOTE_PATH, then the C++ xs)
       --progress[=WHEN]     the live display; =json writes the suite's NDJSON events
                             to stderr (docs/events.md); =never turns it off
-      --install HOST        install this version at HOST:~/.local/bin/xs-rs
-      --force               with --install, replace a newer or unknown version
+      --install HOST        install or upgrade HOST:~/.local/bin/xs-rs
+      --upgrade             install the latest signed release over this executable
+      --force               with --install or --upgrade, permit a downgrade
+      --insecure-mirror     with --install or --upgrade, allow a signed HTTP or file mirror
+      --receiver-sandbox=ROOT
+                            confine a Linux filesystem --server receiver to ROOT
       --no-fallback         fail, rather than run rsync, when the remote has no xs-rs
       --require-pq          refuse a connection without a post-quantum key exchange
                             (or $XSYNC_REQUIRE_PQ=1)
-      --server              speak the server side on stdin/stdout";
+      --lanes=N             fix the xsh data lane count (0 to use QUIC control only, default adaptive)
+      --server              speak the server side on stdin/stdout
+      --browse              serve a read-only browse session on stdin/stdout (file managers)
+
+HTTP(S) downloads:
+  -s, --split=N             connections per download (also -jN)
+  -x, --max-connection-per-server=N   cap a download's connections to its server
+      --max-concurrent-downloads=N   simultaneous files (default 4)
+  -k, --min-split-size=SIZE  minimum range size in bytes (optional K, M or G)
+  -c, --continue[=BOOL]     resume using verified partial data (default true)
+  -d, --dir=DIR             download into DIR
+  -o, --out=NAME            filename for a single download
+  -i, --input-file=LIST      one HTTP(S) URL per line; - reads stdin
+      --download            select HTTP(S) mode explicitly for an input list
+      --checksum=TYPE:HEX   verify SHA-256, SHA-512 or BLAKE3 before publishing
+      --allow-overwrite    replace an existing regular file after verification
+      --max-tries=N        attempts per request (default 3)
+      --retry-wait=SEC     delay between attempts (default 1 second)
+      --timeout=SEC        HTTP read/write timeout (default 30 seconds)
+      --connect-timeout=SEC    HTTP connection timeout (default 15 seconds)
+      --header='K: V'      add an HTTP request header (repeatable)
+      --user-agent=TEXT    HTTP User-Agent
+      --referer=URL        HTTP Referer
+
+Device images (Linux):
+      --write-devices      stream a raw or compressed image to a block device
+      --force-device       allow a mounted, busy or non-removable target
+      --no-verify          skip reading the written device back";
 
 /// The options `--help` lists, for the man page and completions (plan.md CONTRACT-2); a test
 /// checks that the parser takes each one and that `--help` lists it. xs-rs takes rsync's other
@@ -1798,12 +2413,19 @@ usage: xs-rs [options] SRC... DEST
 const OPTIONS: &[x_docs::Opt] = &[
     x_docs::Opt::flag(Some('a'), "archive", "archive mode"),
     x_docs::Opt::flag(Some('n'), "dry-run", "show what would change and write nothing"),
-    x_docs::Opt::value(Some('j'), "jobs", "N", "worker threads (default 4; -jN splits one large file)"),
+    x_docs::Opt::flag(None, "safe-links", "skip symlinks whose targets leave the transfer root"),
+    x_docs::Opt::flag(None, "inplace", "update existing regular files in place, preserving hardlinks"),
+    x_docs::Opt::value(Some('j'), "jobs", "N", "worker threads or connections per download (default 4)"),
     x_docs::Opt::flag(Some('z'), "compress", "zstd frames"),
     x_docs::Opt::flag(
         None,
         "no-auto-compress",
         "pushing without -z, never compress (by default a pushing client compresses while the link is slower than compression)",
+    ),
+    x_docs::Opt::flag(
+        None,
+        "direct",
+        "over ssh, send file data on sealed TCP connections of its own; hosts.toml can ask for it (direct = true under [host.xs]), and --no-direct turns it off",
     ),
     x_docs::Opt::value(Some('e'), "rsh", "COMMAND", "remote shell (or $XSYNC_RSH, $RSYNC_RSH)"),
     x_docs::Opt::value(None, "rsync-path", "P", "remote program (default: xs-rs, ~/.local/bin/xs-rs, $XSYNC_REMOTE_PATH, then the C++ xs)"),
@@ -1815,16 +2437,47 @@ const OPTIONS: &[x_docs::Opt] = &[
         help: "the live display; =json writes the suite's NDJSON events to stderr (docs/events.md); =never turns it off",
         aliases: &[],
     },
-    x_docs::Opt::value(None, "install", "HOST", "install this version at HOST:~/.local/bin/xs-rs"),
-    x_docs::Opt::flag(None, "force", "with --install, replace a newer or unknown version"),
+    x_docs::Opt::value(None, "install", "HOST", "install or upgrade HOST:~/.local/bin/xs-rs"),
+    x_docs::Opt::flag(None, "upgrade", "install the latest signed release over this executable"),
+    x_docs::Opt::flag(None, "force", "with --install or --upgrade, permit a downgrade"),
+    x_docs::Opt::flag(None, "insecure-mirror", "with --install or --upgrade, allow a signed HTTP or file mirror"),
+    x_docs::Opt::value(None, "receiver-sandbox", "ROOT", "confine a Linux filesystem --server receiver to ROOT"),
     x_docs::Opt::flag(None, "no-fallback", "fail, rather than run rsync, when the remote has no xs-rs"),
     x_docs::Opt::flag(None, "require-pq", "refuse a connection without a post-quantum key exchange (or $XSYNC_REQUIRE_PQ=1)"),
+    x_docs::Opt::value(None, "lanes", "N", "fix the xsh data lane count from 0 to 16 (default adaptive)"),
+    x_docs::Opt::flag(None, "write-devices", "stream a raw or compressed image to a block device (Linux)"),
+    x_docs::Opt::flag(None, "force-device", "allow a mounted, busy or non-removable target (Linux)"),
+    x_docs::Opt::flag(None, "no-verify", "skip reading the written device back (Linux)"),
     x_docs::Opt::flag(None, "server", "speak the server side on stdin/stdout"),
+    x_docs::Opt::flag(None, "browse", "serve a read-only browse session on stdin/stdout (file managers)"),
+];
+
+// These are mode-specific: for example, rsync's -x still means one filesystem.
+#[cfg(test)]
+const DOWNLOAD_OPTIONS: &[x_docs::Opt] = &[
+    x_docs::Opt::flag(None, "download", "select HTTP(S) mode explicitly for an input list"),
+    x_docs::Opt::value(Some('s'), "split", "N", "connections per HTTP(S) download (default 4)"),
+    x_docs::Opt::value(Some('x'), "max-connection-per-server", "N", "cap the simultaneous connections to a server per download"),
+    x_docs::Opt::value(None, "max-concurrent-downloads", "N", "simultaneous HTTP(S) files (default 4)"),
+    x_docs::Opt::value(Some('k'), "min-split-size", "SIZE", "minimum HTTP range size in bytes (optional K, M or G)"),
+    x_docs::Opt::flag(Some('c'), "continue", "resume HTTP(S) downloads from verified partial data (default on)"),
+    x_docs::Opt::flag(None, "allow-overwrite", "allow HTTP(S) downloads to replace an existing regular file"),
+    x_docs::Opt::value(Some('d'), "dir", "DIR", "download directory"),
+    x_docs::Opt::value(Some('o'), "out", "NAME", "filename for a single download"),
+    x_docs::Opt::value(Some('i'), "input-file", "LIST", "read one URL per line from LIST, or stdin with -"),
+    x_docs::Opt::value(None, "checksum", "TYPE:HEX", "verify SHA-256, SHA-512 or BLAKE3 before publishing a download"),
+    x_docs::Opt::value(None, "max-tries", "N", "attempts per HTTP request (default 3)"),
+    x_docs::Opt::value(None, "retry-wait", "SEC", "delay between HTTP attempts (default 1 second)"),
+    x_docs::Opt::value(None, "timeout", "SEC", "HTTP read and write timeout (default 30 seconds)"),
+    x_docs::Opt::value(None, "connect-timeout", "SEC", "HTTP connection timeout (default 15 seconds)"),
+    x_docs::Opt::value(None, "header", "K: V", "add an HTTP request header (repeatable)"),
+    x_docs::Opt::value(None, "user-agent", "TEXT", "HTTP User-Agent"),
+    x_docs::Opt::value(None, "referer", "URL", "HTTP Referer"),
 ];
 
 #[cfg(test)]
 mod docs_tests {
-    use super::{HELP, OPTIONS};
+    use super::{DOWNLOAD_OPTIONS, HELP, OPTIONS};
 
     /// The man page and completions follow [`OPTIONS`], and the parser and `--help` agree with it.
     #[test]
@@ -1840,11 +2493,15 @@ mod docs_tests {
             let long = format!("--{}", opt.long.unwrap());
             assert!(HELP.contains(&long) || opt.short.is_some_and(|s| HELP.contains(&format!("-{s} "))), "{long} is not in --help");
         }
+        let all = [OPTIONS, DOWNLOAD_OPTIONS].concat();
+        for opt in DOWNLOAD_OPTIONS {
+            assert!(HELP.contains(&format!("--{}", opt.long.unwrap())));
+        }
         let cmd = x_docs::command(
             "xs-rs",
             "copy files like rsync, faster, over ssh",
-            "xs-rs [options] SRC... DEST\n       xs-rs --server",
-            OPTIONS,
+            "xs-rs [options] SRC... DEST\n       xs-rs [download options] HTTP_URL... [DEST]\n       xs-rs --download --input-file=LIST [DEST]\n       xs-rs --write-devices IMAGE /dev/DISK\n       xs-rs /dev/DISK BACKUP.img.zst\n       xs-rs --server",
+            &all,
             Some("SRC... DEST"),
         );
         x_docs::check(cmd, include_str!("../../xs-rs/man/xs-rs.roff"));
@@ -1865,33 +2522,16 @@ mod worker_tests {
     }
 
     #[test]
-    fn a_server_names_every_hello_option_it_would_otherwise_ignore() {
-        let mut flags = [false; 32];
-        let mut ints = [0i64; 7];
-        // What a plain C++ `xs -a` sends: accepted.
-        for slot in [0, 2, 4, 5, 6, 7, 8, 9, 28] {
-            flags[slot] = true;
-        }
-        ints[6] = -1;
-        assert!(unsupported_options(&flags, &ints).is_empty());
-        // Implemented: --delete, -u, -c, --modify-window.
-        flags[12] = true;
-        flags[15] = true;
-        flags[16] = true;
-        ints[4] = 2;
-        assert!(unsupported_options(&flags, &ints).is_empty());
-        flags[22] = true;
-        ints[2] = 1 << 20;
-        assert_eq!(unsupported_options(&flags, &ints), vec!["--inplace", "--max-size"]);
-        // Each slot is the wire option its message names.
-        let wire = ["inplace", "omit_dir_times", "omit_link_times", "safe_links"];
-        for ((slot, _), name) in UNSUPPORTED_FLAGS.iter().zip(wire) {
-            assert_eq!(xs_wire::BOOL_OPTIONS[*slot], name);
-        }
-        assert_eq!(UNSUPPORTED_INTS.map(|(slot, _)| xs_wire::INT_OPTIONS[slot]), ["max_size", "min_size"]);
-        // And the implemented ones map to the options they name.
-        let options = options_from_flags(&flags, &ints);
-        assert!(options.del && options.update && options.checksum && options.modify_window == 2);
+    fn file_size_limits_and_timestamp_options_round_trip_in_the_cpp_slots() {
+        let args = ["-aOJ", "--inplace", "--max-size=1.5MiB", "--min-size=100", "src/", "host:dst"];
+        let cli = cli::parse(args.into_iter().map(OsString::from).collect()).unwrap();
+        let payload = client_hello(&cli, b'R', &["dst".into()], feature::CORE);
+        let (version, hello) = read_hello(&payload).unwrap();
+        assert_eq!(version, VERSION);
+        assert_eq!(xs_wire::BOOL_OPTIONS[22..25], ["inplace", "omit_dir_times", "omit_link_times"]);
+        assert_eq!(xs_wire::INT_OPTIONS[2..4], ["max_size", "min_size"]);
+        assert!(hello.options.times && hello.options.omit_dir_times && hello.options.omit_link_times && hello.options.inplace);
+        assert_eq!((hello.options.max_size, hello.options.min_size), (1_572_864, 100));
     }
 
     #[test]

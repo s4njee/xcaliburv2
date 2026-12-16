@@ -36,6 +36,7 @@ mod zip;
 
 pub use cache::IndexCache;
 pub use encoding::{Encoding, NameEncoding};
+pub(crate) use framed::VerificationReader;
 pub use probe::{FormatInfo, PROBE_BLOCK, ProbeKind, probe};
 pub use read::MemberReader;
 pub(crate) use source::Source;
@@ -54,11 +55,23 @@ use crate::progress::{self, Phase, Progress};
 use crate::questions::Timestamp;
 use serde::{Deserialize, Serialize};
 use source::{FileSource, Identity};
+use std::convert::Infallible;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::thread;
 use store::{Record, Store, Time, flag, kind};
+
+pub(crate) fn embedded_manifest_range(file: &File) -> Result<Option<std::ops::Range<u64>>> {
+    let source = FileSource {
+        file: file.try_clone()?,
+        identity: Identity::of(file)?,
+    };
+    match framed::SeekTable::read(&source)? {
+        Some(table) => table.manifest_range(&source),
+        None => Ok(None),
+    }
+}
 
 /// Facts about a whole archive, for a Properties dialog or a status bar,
 /// from [`ArchiveIndex::info`].
@@ -509,16 +522,28 @@ impl ArchiveIndex {
         }
         let progress = &options.progress;
         progress.begin(Some(identity.len), Phase::Scanning);
+        // PQ1.2: an age file is browsed through its plaintext. PQ1.6, PQ5.3: its index, which
+        // holds names and sizes, is never cached.
+        let mut magic = [0u8; 8];
+        let encrypted = {
+            use std::os::unix::fs::FileExt;
+            let n = file.read_at(&mut magic, 0)?;
+            crate::envelope::is_age(&magic[..n])
+        };
         let canonical = options
             .cache
             .as_ref()
+            .filter(|_| !encrypted)
             .and_then(|_| std::fs::canonicalize(path).ok());
         let cached = options
             .cache
             .as_ref()
             .zip(canonical.as_deref())
             .and_then(|(cache, canonical)| cache.load(canonical, &identity));
-        let source: Arc<dyn Source> = Arc::new(FileSource { file, identity });
+        let mut source: Arc<dyn Source> = Arc::new(FileSource { file, identity });
+        if encrypted {
+            source = Arc::new(crate::envelope::AgeSource::open(source)?);
+        }
         let was_cached = cached.is_some();
         let (format, store, facts) = match cached {
             Some(index) => index,
@@ -705,6 +730,20 @@ impl ArchiveIndex {
             .map(|(at, record)| self.entry_info(EntryId(at as u32), record))
     }
 
+    /// Decoded member names in archive order, using the same spelling and
+    /// encoding as [`EntryInfo::name`]. Names already stored as UTF-8 can
+    /// borrow directly from the index.
+    pub fn entry_names(
+        &self,
+    ) -> impl ExactSizeIterator<Item = (EntryId, std::borrow::Cow<'_, str>)> + '_ {
+        self.store.records.iter().enumerate().map(|(at, record)| {
+            (
+                EntryId(at as u32),
+                self.text_cow(self.store.name(record), Some(record)),
+            )
+        })
+    }
+
     /// Facts about the whole archive. Counting walks the index once.
     pub fn info(&self) -> ArchiveInfo {
         let mut info = ArchiveInfo {
@@ -823,19 +862,41 @@ impl ArchiveIndex {
     /// flagged. The first call builds it, walking every entry once; after
     /// that, listing a directory costs time in that directory's size.
     pub fn tree(&self) -> TreeView<'_> {
-        let tree = self.tree.get_or_init(|| {
-            let names: Vec<_> = self
-                .store
-                .records
-                .iter()
-                .map(|record| self.text_cow(self.store.name(record), Some(record)))
-                .collect();
-            tree::Tree::build(&self.store, &names)
-        });
+        let tree = self
+            .tree
+            .get_or_init(|| self.build_tree(|| Ok::<_, Infallible>(())).unwrap());
         TreeView {
             tree,
             store: &self.store,
         }
+    }
+
+    /// Build the directory tree before sharing the index with other readers.
+    /// An interrupted build leaves the tree uninitialized and can be retried.
+    pub fn prepare_tree(&mut self) -> Result<()> {
+        cancel::check()?;
+        if self.tree.get().is_none() {
+            let tree = self.build_tree(cancel::check)?;
+            cancel::check()?;
+            let _ = self.tree.set(tree);
+        }
+        Ok(())
+    }
+
+    fn build_tree<E>(
+        &self,
+        check: impl Fn() -> std::result::Result<(), E>,
+    ) -> std::result::Result<tree::Tree, E> {
+        let mut names = Vec::with_capacity(self.store.records.len());
+        for records in self.store.records.chunks(256) {
+            check()?;
+            names.extend(
+                records
+                    .iter()
+                    .map(|record| self.text_cow(self.store.name(record), Some(record))),
+            );
+        }
+        tree::Tree::build(&self.store, &names, check)
     }
 
     /// Read the contents of entry `id`.
@@ -948,6 +1009,12 @@ impl ArchiveIndex {
     /// removed when the next process starts using the same area.
     pub fn extract_to_temp(&self, id: EntryId, area: &TempArea) -> Result<TempMember> {
         self.copy_to_temp(id, area, None).map(|(member, _)| member)
+    }
+
+    /// The logical payload size used when reading a member. For a hard
+    /// link, this is the size of its target's contents.
+    pub fn member_size(&self, id: EntryId) -> Result<u64> {
+        self.contents_of(id).map(|(_, record)| record.size)
     }
 
     /// Copy entry `id` into `area`, counting what it writes against

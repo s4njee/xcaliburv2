@@ -715,7 +715,8 @@ fn legacy_zip_names_follow_the_chosen_encoding() {
     );
     archive::extract_with(&de, &f.path().join("de"), &with("CP437"), &control, quiet).unwrap();
     assert_eq!(fs::read(f.path().join("de/Äpfel.txt")).unwrap(), b"apfel");
-    // Automatic: the stored bytes are kept as the name (Linux names are bytes), nothing lost.
+    // Automatic preserves the stored names. APFS rejects bytes that are invalid UTF-8.
+    #[cfg(target_os = "linux")]
     for (zip, name, data) in [(&jp, sjis, &b"nihongo"[..]), (&de, cp437, &b"apfel"[..])] {
         let out = f.path().join(format!(
             "auto-{}",
@@ -724,6 +725,12 @@ fn legacy_zip_names_follow_the_chosen_encoding() {
         archive::extract(zip, &out, &control, quiet).unwrap();
         let file = out.join(std::ffi::OsStr::from_bytes(name));
         assert_eq!(fs::read(&file).unwrap(), data, "{}", file.display());
+    }
+    #[cfg(target_os = "macos")]
+    for zip in [&jp, &de] {
+        let out = f.path().join("auto");
+        assert!(archive::extract(zip, &out, &control, quiet).is_err());
+        assert!(!out.exists());
     }
     // An encoding iconv doesn't know is an error up front, not garbled names.
     assert!(
@@ -1442,7 +1449,7 @@ fn a_damaged_zip_member_is_left_out_when_asked() {
 
 #[test]
 fn extract_here_lifts_a_single_item_and_folders_many() {
-    let f = tempfile::tempdir().unwrap();
+    let f = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let control = JobControl::default();
     // One top-level folder: published as that folder, not "one/tree".
     let one = f.path().join("one.tar");

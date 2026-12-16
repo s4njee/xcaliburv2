@@ -119,13 +119,7 @@ impl Pinned {
 
 /// The default file: `$XDG_DATA_HOME/xxplorer/pinned.toml`.
 pub fn default_file() -> PathBuf {
-    std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share")
-        })
-        .join("xxplorer/pinned.toml")
+    crate::paths::data_home().join("xxplorer/pinned.toml")
 }
 
 #[cfg(test)]

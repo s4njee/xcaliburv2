@@ -91,6 +91,457 @@ fn present(exe: &str) -> bool {
 }
 
 #[test]
+fn create_manifest_hashes_stored_tar_members_and_archive_bytes() {
+    use std::io::Seek;
+    use xc_core::manifest::{Algorithm, Kind, Reader, embedded_tar_zstd};
+
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("src")).unwrap();
+    let raw = std::ffi::OsStr::from_bytes(b"src/data-\xff");
+    let name = root.join(raw);
+    let mut file = fs::File::create(&name).unwrap();
+    file.seek(io::SeekFrom::Start(4096)).unwrap();
+    file.write_all(b"payload").unwrap();
+    file.set_len(16 * 1024).unwrap();
+    fs::write(root.join("src/empty"), []).unwrap();
+    fs::hard_link(&name, root.join("src/hard")).unwrap();
+    symlink(
+        std::ffi::OsStr::from_bytes(b"data-\xff"),
+        root.join("src/sym"),
+    )
+    .unwrap();
+    let create = |name, manifest| {
+        let mut command = Command::new(XC);
+        command.current_dir(root).env("SOURCE_DATE_EPOCH", "100");
+        command.args(["create", name, "src", "--reproducible"]);
+        if manifest {
+            command.args(["--manifest", "--checksum", "--verify"]);
+        }
+        let output = run_command(command, None);
+        assert!(output.status.success(), "{:?}", output.stderr);
+    };
+    create("observed.tar.zst", true);
+    create("plain.tar.zst", false);
+    let archive = fs::read(root.join("observed.tar.zst")).unwrap();
+    assert!(root.join("observed.tar.zst.sha256").is_file());
+    ok(root, XC, &["verify", "observed.tar.zst"], None);
+    let sidecar = fs::read(root.join("observed.tar.zst.manifest")).unwrap();
+    assert_eq!(
+        ok(root, XC, &["manifest", "observed.tar.zst"], None).stdout,
+        sidecar
+    );
+    let mut manifest = Reader::new(sidecar.as_slice()).unwrap();
+    let mut archived_file = fs::File::open(root.join("observed.tar.zst")).unwrap();
+    let mut embedded = embedded_tar_zstd(&mut archived_file).unwrap().unwrap();
+    let mut plain_file = fs::File::open(root.join("plain.tar.zst")).unwrap();
+    assert!(embedded_tar_zstd(&mut plain_file).unwrap().is_none());
+    let header = manifest.header();
+    assert_eq!(header, embedded.header());
+    assert_eq!(header.format, "tar.zst");
+    assert_eq!(header.settings["source_date_epoch"], 100);
+    let (prefix, extension) = archive.split_at(header.archive.bytes as usize);
+    assert_eq!(prefix, fs::read(root.join("plain.tar.zst")).unwrap());
+    assert_eq!(
+        header.archive.digests[&Algorithm::Blake3],
+        blake3::hash(prefix).to_hex().as_str()
+    );
+    let (frame, seek_table) = extension.split_at(8 + b"XCMANIFEST\0".len() + sidecar.len());
+    assert_eq!(
+        u32::from_le_bytes(frame[..4].try_into().unwrap()),
+        0x184d2a5d
+    );
+    assert_eq!(
+        u32::from_le_bytes(frame[4..8].try_into().unwrap()) as usize,
+        frame.len() - 8
+    );
+    assert_eq!(
+        frame[8..].strip_prefix(b"XCMANIFEST\0"),
+        Some(sidecar.as_slice())
+    );
+    assert!(seek_table.ends_with(&0x8f92eab1u32.to_le_bytes()));
+    let plain_list = ok(root, XC, &["list", "plain.tar.zst"], None).stdout;
+    assert_eq!(
+        ok(root, XC, &["list", "observed.tar.zst"], None).stdout,
+        plain_list
+    );
+    let info = ok(root, XC, &["info", "--json", "observed.tar.zst"], None);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&info.stdout).unwrap()["frames"],
+        3
+    );
+
+    let mut members = Vec::new();
+    while let Some(member) = manifest.next_member().unwrap() {
+        assert_eq!(embedded.next_member().unwrap().as_ref(), Some(&member));
+        members.push(member);
+    }
+    assert!(embedded.next_member().unwrap().is_none());
+    let names: Vec<_> = members
+        .iter()
+        .map(|member| member.decoded_path().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "src/".as_ref(),
+            raw,
+            "src/empty".as_ref(),
+            "src/hard".as_ref(),
+            "src/sym".as_ref()
+        ]
+        .map(std::path::PathBuf::from)
+    );
+    assert_eq!(members[0].kind, Kind::Directory);
+    assert_eq!(members[1].kind, Kind::File);
+    assert_eq!(members[1].size, 16 * 1024);
+    assert_eq!(
+        members[1].digests[&Algorithm::Blake3],
+        blake3::hash(&fs::read(name).unwrap()).to_hex().as_str()
+    );
+    assert_eq!(
+        members[2].digests[&Algorithm::Blake3],
+        blake3::hash(b"").to_hex().as_str()
+    );
+    assert_eq!(members[3].kind, Kind::Hardlink);
+    assert_eq!(members[3].link, Some(xc_core::manifest::encode_path(raw)));
+    assert_eq!(members[4].kind, Kind::Symlink);
+    assert_eq!(
+        members[4].link,
+        Some(xc_core::manifest::encode_path(std::ffi::OsStr::from_bytes(
+            b"data-\xff"
+        )))
+    );
+    assert!(members[3].digests.is_empty() && members[4].digests.is_empty());
+    assert!(
+        members
+            .iter()
+            .all(|member| member.uid == Some(0) && member.mtime.unwrap().seconds == 100)
+    );
+}
+
+#[test]
+fn create_manifest_protects_and_excludes_its_sidecar() {
+    use std::io::BufReader;
+    use xc_core::manifest::Reader;
+
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("src/archive.tar.manifest"), b"original").unwrap();
+    let args = ["create", "src/archive.tar", "src", "--manifest"];
+    assert!(!cmd(root, XC, &args, None).status.success());
+    assert!(!root.join("src/archive.tar").exists());
+    assert_eq!(
+        fs::read(root.join("src/archive.tar.manifest")).unwrap(),
+        b"original"
+    );
+    ok(root, XC, &[&args[..], &["--overwrite"]].concat(), None);
+    let sidecar = fs::File::open(root.join("src/archive.tar.manifest")).unwrap();
+    let mut manifest = Reader::new(BufReader::new(sidecar)).unwrap();
+    assert_eq!(
+        manifest.header().archive.bytes,
+        fs::metadata(root.join("src/archive.tar")).unwrap().len()
+    );
+    assert_eq!(manifest.next_member().unwrap().unwrap().path, "src/");
+    assert!(manifest.next_member().unwrap().is_none());
+    assert!(
+        !cmd(root, XC, &["create", "-", "src", "--manifest"], None)
+            .status
+            .success()
+    );
+}
+
+#[cfg(feature = "libarchive")]
+#[test]
+fn create_manifest_writes_sidecars_for_native_archive_formats() {
+    use xc_core::manifest::{Algorithm, Kind, Reader};
+
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let payload = b"stored member contents";
+    fs::write(root.join("input"), payload).unwrap();
+    let mut cases = vec![
+        ("archive.zip", "zip", &[][..]),
+        ("portable.zip", "zip", &["--for", "windows"][..]),
+        ("archive.7z", "7z", &[][..]),
+    ];
+    if cfg!(feature = "rar-create") && present("rar") {
+        cases.push(("archive.rar", "rar", &[]));
+    }
+    for (path, format, flags) in cases {
+        let mut args = vec!["create", path, "input", "--manifest", "--checksum"];
+        args.extend(flags);
+        ok(root, XC, &args, None);
+        ok(root, XC, &["verify", path], None);
+        let archive = fs::read(root.join(path)).unwrap();
+        let sidecar = fs::read(root.join(format!("{path}.manifest"))).unwrap();
+        assert_eq!(
+            ok(root, XC, &["manifest", path], None).stdout,
+            sidecar,
+            "{path}"
+        );
+        let mut manifest = Reader::new(sidecar.as_slice()).unwrap();
+        assert_eq!(manifest.header().format, format);
+        assert_eq!(manifest.header().archive.bytes, archive.len() as u64);
+        assert_eq!(
+            manifest.header().archive.digests[&Algorithm::Blake3],
+            blake3::hash(&archive).to_hex().as_str()
+        );
+        let member = manifest.next_member().unwrap().unwrap();
+        assert_eq!(member.kind, Kind::File);
+        assert_eq!(member.path, "input");
+        assert_eq!(
+            member.digests[&Algorithm::Blake3],
+            blake3::hash(payload).to_hex().as_str()
+        );
+        assert!(manifest.next_member().unwrap().is_none());
+    }
+}
+
+#[test]
+fn create_manifest_writes_an_independent_sidecar_for_each_shard() {
+    use xc_core::manifest::Reader;
+
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("src/one"), vec![1; 5000]).unwrap();
+    fs::write(root.join("src/two"), vec![2; 5000]).unwrap();
+    let args = [
+        "create",
+        "src/set.tar.zst",
+        "src",
+        "--split-size=6K",
+        "--manifest",
+        "--overwrite",
+    ];
+    for _ in 0..2 {
+        ok(root, XC, &args, None);
+        let mut paths = Vec::new();
+        let mut shards = 0;
+        for file in fs::read_dir(root.join("src")).unwrap() {
+            let path = file.unwrap().path();
+            if !path.to_string_lossy().ends_with(".tar.zst.manifest") {
+                continue;
+            }
+            shards += 1;
+            let sidecar = fs::read(&path).unwrap();
+            let mut manifest = Reader::new(sidecar.as_slice()).unwrap();
+            let archive = fs::read(path.with_extension("")).unwrap();
+            assert!(archive.len() <= 6 * 1024);
+            let extension = &archive[manifest.header().archive.bytes as usize..];
+            assert!(extension[8..].starts_with(b"XCMANIFEST\0"));
+            while let Some(member) = manifest.next_member().unwrap() {
+                paths.push(member.path);
+            }
+        }
+        assert!(shards > 1);
+        paths.sort();
+        assert_eq!(paths, ["src/", "src/one", "src/two"]);
+    }
+}
+
+#[test]
+fn manifest_reads_tar_streams_and_agrees_with_sidecars() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("input")).unwrap();
+    fs::write(root.join("input/file"), b"test data").unwrap();
+    symlink("file", root.join("input/link")).unwrap();
+    let mut names = vec!["a.tar", "a.tar.gz", "a.tar.bz2", "a.tar.xz", "a.tar.zst"];
+    if cfg!(feature = "experimental-bzip3") {
+        names.push("a.tar.bz3");
+    }
+    for archive in names {
+        ok(root, XC, &["create", archive, "input", "--manifest"], None);
+        let sidecar = fs::read(root.join(format!("{archive}.manifest"))).unwrap();
+        let output = ok(root, XC, &["manifest", archive], None);
+        assert_eq!(output.stdout, sidecar, "{archive}");
+        let bytes = fs::read(root.join(archive)).unwrap();
+        assert_eq!(
+            ok(root, XC, &["manifest", "-"], Some(&bytes)).stdout,
+            sidecar,
+            "{archive} via stdin"
+        );
+    }
+    let mut incomplete = fs::read(root.join("a.tar")).unwrap();
+    incomplete.truncate(1028);
+    let result = cmd(root, XC, &["manifest", "-"], Some(&incomplete));
+    assert!(!result.status.success());
+    assert!(result.stdout.is_empty());
+}
+
+#[cfg(feature = "libarchive")]
+#[test]
+fn manifest_reads_a_foreign_read_only_container() {
+    use xc_core::manifest::{Algorithm, Reader};
+
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let payload = b"foreign archive member";
+    let mut fixture = format!(
+        "!<arch>\n{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n",
+        "member.txt/",
+        0,
+        0,
+        0,
+        "100644",
+        payload.len()
+    )
+    .into_bytes();
+    fixture.extend_from_slice(payload);
+    if payload.len() % 2 != 0 {
+        fixture.push(b'\n');
+    }
+    fs::write(root.join("no-extension"), &fixture).unwrap();
+    let output = ok(root, XC, &["manifest", "no-extension"], None);
+    let mut manifest = Reader::new(output.stdout.as_slice()).unwrap();
+    assert_eq!(manifest.header().archive.bytes, fixture.len() as u64);
+    assert_eq!(
+        manifest.header().archive.digests[&Algorithm::Blake3],
+        blake3::hash(&fixture).to_hex().as_str()
+    );
+    let member = manifest.next_member().unwrap().unwrap();
+    assert_eq!(member.path, "member.txt");
+    assert_eq!(
+        member.digests[&Algorithm::Blake3],
+        blake3::hash(payload).to_hex().as_str()
+    );
+    assert!(manifest.next_member().unwrap().is_none());
+    assert_eq!(
+        ok(root, XC, &["manifest", "-"], Some(&fixture)).stdout,
+        output.stdout
+    );
+}
+
+#[cfg(feature = "libarchive")]
+#[test]
+fn manifest_reads_a_foreign_self_extracting_zip_without_decoding_names() {
+    use xc_core::manifest::{Algorithm, Reader};
+
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let name = b"Caf\x82.txt";
+    let payload = b"contents after the stub";
+    let mut bytes = b"MZ sample executable stub".repeat(19);
+    bytes.extend(raw_zip(&[(name, 0, payload)]));
+    fs::write(root.join("foreign.exe"), &bytes).unwrap();
+    let info = ok(root, XC, &["info", "--json", "foreign.exe"], None);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&info.stdout).unwrap()["format_name"],
+        "ZIP (self-extracting)"
+    );
+    let manifest = ok(root, XC, &["manifest", "foreign.exe"], None).stdout;
+    let mut reader = Reader::new(manifest.as_slice()).unwrap();
+    assert_eq!(reader.header().format, "zip");
+    assert_eq!(
+        reader.header().archive.digests[&Algorithm::Blake3],
+        blake3::hash(&bytes).to_hex().as_str()
+    );
+    let member = reader.next_member().unwrap().unwrap();
+    assert_eq!(member.decoded_path().unwrap().as_os_str().as_bytes(), name);
+    assert_eq!(
+        member.digests[&Algorithm::Blake3],
+        blake3::hash(payload).to_hex().as_str()
+    );
+    assert!(reader.next_member().unwrap().is_none());
+    assert_eq!(
+        ok(root, XC, &["manifest", "-"], Some(&bytes)).stdout,
+        manifest
+    );
+}
+
+#[test]
+fn manifest_hashes_logical_bytes_in_foreign_sparse_tars() {
+    use std::io::Seek;
+    use xc_core::manifest::{Algorithm, Reader};
+
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let path = root.join("sparse");
+    let mut file = fs::File::create(&path).unwrap();
+    file.seek(io::SeekFrom::Start(1 << 19)).unwrap();
+    file.write_all(b"extent").unwrap();
+    file.set_len(1 << 20).unwrap();
+    let payload = fs::read(&path).unwrap();
+    for format in ["gnu", "posix"] {
+        ok(
+            root,
+            XCT,
+            &["-cSf", "foreign.tar", "--format", format, "sparse"],
+            None,
+        );
+        assert!(fs::metadata(root.join("foreign.tar")).unwrap().len() < payload.len() as u64);
+        let output = ok(root, XC, &["manifest", "foreign.tar"], None);
+        let mut manifest = Reader::new(output.stdout.as_slice()).unwrap();
+        let member = manifest.next_member().unwrap().unwrap();
+        assert_eq!(member.size, payload.len() as u64);
+        assert_eq!(
+            member.digests[&Algorithm::Blake3],
+            blake3::hash(&payload).to_hex().as_str()
+        );
+    }
+}
+
+/// A file that macOS has compressed looks like one big hole to `SEEK_DATA`, though it reads
+/// normally. `-S` once archived it as zeros.
+#[cfg(target_os = "macos")]
+#[test]
+fn xct_sparse_archives_keep_files_that_macos_compressed() {
+    use std::io::Seek;
+    use std::os::macos::fs::MetadataExt as _;
+
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let payload = b"not a hole\n".repeat(40_000);
+    fs::write(root.join("plain"), &payload).unwrap();
+    ok(
+        root,
+        "/usr/bin/ditto",
+        &["--hfsCompression", "plain", "compressed"],
+        None,
+    );
+    let flags = fs::metadata(root.join("compressed")).unwrap().st_flags();
+    assert_ne!(flags & libc::UF_COMPRESSED, 0, "ditto did not compress");
+    // APFS stores small files in full, whatever was skipped.
+    let mut file = fs::File::create(root.join("sparse")).unwrap();
+    file.seek(io::SeekFrom::Start(32 << 20)).unwrap();
+    file.write_all(b"data").unwrap();
+    file.set_len(64 << 20).unwrap();
+    drop(file);
+    let sparse = fs::read(root.join("sparse")).unwrap();
+
+    for format in ["gnu", "posix"] {
+        for detection in ["seek", "raw"] {
+            let name = format!("{format}-{detection}");
+            let detection = format!("--hole-detection={detection}");
+            ok(
+                root,
+                XCT,
+                &[
+                    "-cSf",
+                    &name,
+                    "-H",
+                    format,
+                    &detection,
+                    "compressed",
+                    "sparse",
+                ],
+                None,
+            );
+            // The real holes are still left out.
+            assert!(fs::metadata(root.join(&name)).unwrap().len() < 1 << 20);
+            for reader in [XCT, "/usr/bin/tar"] {
+                let read = |member| ok(root, reader, &["-xOf", &name, member], None).stdout;
+                assert!(read("compressed") == payload, "{reader} {name}");
+                assert!(read("sparse") == sparse, "{reader} {name}");
+            }
+        }
+    }
+}
+
+#[test]
 fn containers_roundtrip_unicode_links_and_empty_directories() {
     let tmp = tempdir().unwrap();
     let root = tmp.path();
@@ -15318,6 +15769,17 @@ fn legacy_zip_names_list_and_extract_correctly_in_the_c_locale() {
             .map(|&(raw, _)| (raw, flags, label.as_bytes()))
             .collect();
         fs::write(root.join(&archive), raw_zip(&members)).unwrap();
+
+        #[cfg(feature = "libarchive")]
+        {
+            let mut stored = Vec::new();
+            xc_core::archive::visit_stored(&root.join(&archive), |entry, _| {
+                stored.push(entry.path.as_os_str().as_bytes().to_vec());
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(stored, names.map(|(raw, _)| raw), "{label}");
+        }
 
         let listed = ok(root, XC, &["list", &archive], None).stdout;
         let listed = String::from_utf8(listed).unwrap_or_else(|error| panic!("{label}: {error}"));

@@ -564,8 +564,13 @@ pub fn list_subfolders(dir: &Path, opts: &ListOptions) -> io::Result<Vec<Subfold
 const PROBE_LIMIT: usize = 5_000;
 
 /// Whether `dir` has a subfolder the tree would show under `opts` (for its chevron). An
-/// unreadable folder has none; a huge one is assumed to have some after [`PROBE_LIMIT`].
+/// unreadable folder has none; a huge one is assumed to have some after [`PROBE_LIMIT`], and so
+/// is one that is online only, which opening downloads.
 pub fn has_subfolders(dir: &Path, opts: &ListOptions) -> bool {
+    let _local = crate::cloud::no_downloads();
+    if crate::cloud::online_only(dir) {
+        return true;
+    }
     let Ok(items) = std::fs::read_dir(dir) else {
         return false;
     };

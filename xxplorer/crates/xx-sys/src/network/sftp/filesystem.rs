@@ -26,15 +26,23 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 use super::VerifyHost;
 
-const TTL: Duration = Duration::from_secs(1);
-const UNKNOWN_INODE: INodeNo = INodeNo(u32::MAX as u64);
+pub(crate) const TTL: Duration = Duration::from_secs(1);
+pub(crate) const UNKNOWN_INODE: INodeNo = INodeNo(u32::MAX as u64);
 
 pub struct Mount {
     session: BackgroundSession,
     directory: tempfile::TempDir,
+    /// Kept as long as the mount: dropped after it is gone.
+    _held: Option<Box<dyn std::any::Any + Send>>,
 }
 
 impl Mount {
+    /// Keeps `value` until the mount goes.
+    pub(crate) fn hold(mut self, value: Box<dyn std::any::Any + Send>) -> Self {
+        self._held = Some(value);
+        self
+    }
+
     pub fn path(&self) -> &Path {
         self.directory.path()
     }
@@ -44,27 +52,7 @@ impl Mount {
     }
 }
 
-/// `SSH_FXP_SYMLINK` argument order. The draft says link path first; OpenSSH's sftp-server
-/// shipped the reverse long ago and everything built on it (Dropbear included) followed.
-/// Guessing wrong creates a link named after the target, relative to the session's working
-/// directory: outside the share. Unknown servers therefore get no symlink creation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum SymlinkOrder {
-    OpenSsh,
-    Unknown,
-}
-
-impl SymlinkOrder {
-    pub(super) fn for_server(id: &[u8]) -> Self {
-        let id = String::from_utf8_lossy(id).to_ascii_lowercase();
-        let software = id.splitn(3, '-').nth(2).unwrap_or_default();
-        if software.starts_with("openssh") || software.starts_with("dropbear") {
-            Self::OpenSsh
-        } else {
-            Self::Unknown
-        }
-    }
-}
+pub(super) use super::SymlinkOrder;
 
 pub(super) fn mount(
     runtime: tokio::runtime::Runtime,
@@ -80,37 +68,52 @@ pub(super) fn mount(
         .prefix("host-")
         .tempdir_in(mount_root)?;
     let fs = RemoteFs {
-        nodes: Mutex::new(Nodes {
-            next: INodeNo::ROOT.0 + 1,
-            root,
-            paths: HashMap::new(),
-            inodes: HashMap::new(),
-        }),
+        nodes: Mutex::new(Nodes::new(root)),
         handles: Mutex::new(Handles::default()),
         sftp,
         _ssh: ssh,
         runtime,
         symlinks,
     };
+    spawn(fs, directory, label, "SFTP", false)
+}
+
+/// Mount `fs` on `directory` (a fresh folder that goes away with the mount). `what` names the
+/// protocol in an error; a `read_only` mount refuses every change in the kernel (EROFS).
+pub(crate) fn spawn(
+    fs: impl Filesystem + 'static,
+    directory: tempfile::TempDir,
+    label: &str,
+    what: &str,
+    read_only: bool,
+) -> anyhow::Result<Mount> {
     let mut config = fuser::Config::default();
     config.n_threads = Some(4);
     config.mount_options = vec![
         MountOption::FSName(label.replace([',', '\\'], "_")),
-        MountOption::Subtype("xxplorer-sftp".into()),
+        MountOption::Subtype(format!("xxplorer-{}", what.to_ascii_lowercase())),
         MountOption::NoDev,
         MountOption::NoSuid,
         MountOption::NoExec,
     ];
+    if read_only {
+        config.mount_options.push(MountOption::RO);
+    }
     let session = fuser::spawn_mount(fs, directory.path(), &config).map_err(|error| {
         io::Error::new(
             error.kind(),
-            format!("Could not mount SFTP via FUSE: {error}"),
+            format!("Could not mount {what} via FUSE: {error}"),
         )
     })?;
-    Ok(Mount { session, directory })
+    Ok(Mount {
+        session,
+        directory,
+        _held: None,
+    })
 }
 
-struct Nodes {
+/// Inode numbers for remote paths, stable for the whole session.
+pub(crate) struct Nodes {
     root: PathBuf,
     next: u64,
     paths: HashMap<PathBuf, INodeNo>,
@@ -118,7 +121,20 @@ struct Nodes {
 }
 
 impl Nodes {
-    fn insert(&mut self, path: PathBuf) -> INodeNo {
+    pub(crate) fn new(root: PathBuf) -> Self {
+        Nodes {
+            next: INodeNo::ROOT.0 + 1,
+            root,
+            paths: HashMap::new(),
+            inodes: HashMap::new(),
+        }
+    }
+
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub(crate) fn insert(&mut self, path: PathBuf) -> INodeNo {
         match self.paths.entry(path) {
             Entry::Occupied(entry) => {
                 let ino = *entry.get();
@@ -135,7 +151,7 @@ impl Nodes {
         }
     }
 
-    fn path(&self, inode: INodeNo) -> Result<PathBuf, Errno> {
+    pub(crate) fn path(&self, inode: INodeNo) -> Result<PathBuf, Errno> {
         if inode == INodeNo::ROOT {
             return Ok(self.root.clone());
         }
@@ -149,7 +165,7 @@ impl Nodes {
     /// The kernel forgot the inode. The path keeps its number for the rest of the session:
     /// the job engine identifies entries by inode, and a fresh number for the same file
     /// would look like a concurrent replacement.
-    fn forget(&mut self, inode: INodeNo, nlookup: u64) {
+    pub(crate) fn forget(&mut self, inode: INodeNo, nlookup: u64) {
         if let Some((_, count)) = self.inodes.get_mut(&inode) {
             *count = count.saturating_sub(nlookup);
         }
@@ -227,7 +243,7 @@ fn bytes(path: &Path) -> Vec<u8> {
     path.as_os_str().as_bytes().to_vec()
 }
 
-fn filename(name: &OsStr) -> bool {
+pub(crate) fn filename(name: &OsStr) -> bool {
     let mut components = Path::new(name).components();
     matches!(components.next(), Some(Component::Normal(part)) if part == name)
         && components.next().is_none()
@@ -282,7 +298,7 @@ fn attrs(ino: INodeNo, meta: FileAttributes) -> FileAttr {
     }
 }
 
-fn local_link(root: &Path, link: &Path, remote_target: &Path) -> Result<PathBuf, Errno> {
+pub(crate) fn local_link(root: &Path, link: &Path, remote_target: &Path) -> Result<PathBuf, Errno> {
     let parent = link.parent().ok_or(Errno::EACCES)?;
     let depth = parent
         .strip_prefix(root)

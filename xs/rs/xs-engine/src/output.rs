@@ -333,14 +333,16 @@ impl Output {
                     .unwrap_or_default(),
                 b'U' => metadata().map(|m| m.uid().to_string().into_bytes()).unwrap_or_default(),
                 b'G' => metadata().map(|m| m.gid().to_string().into_bytes()).unwrap_or_default(),
-                // The checksum rsync's transfer used: XXH3-128, of a regular file that moved.
-                b'C' => match self.own_copy(event).filter(|_| transferred && !self.dry_run).and_then(|path| crate::scan::file_sum(&path).ok()) {
-                    Some(sum) => sum_hex(sum).into_bytes(),
-                    None => vec![b' '; 32],
-                },
-                // What rsync's sender received for the file: its 16-byte checksum. A delta's
-                // block sums are not counted.
-                b'c' => if self.pushing && transferred { b"16".to_vec() } else { b"0".to_vec() },
+                // Preserve the default whole-file checksum in the output format.
+                b'C' => {
+                    let digest = xs_wire::algorithms::ChecksumSuite::LEGACY.whole_file;
+                    let sum = self.own_copy(event).filter(|_| transferred && !self.dry_run)
+                        .and_then(|path| crate::scan::file_sum(&path, digest).ok());
+                    sum.map_or_else(|| vec![b' '; 2 * digest.bytes()], |sum| sum_hex(sum).into_bytes())
+                }
+                // The file digest size, excluding delta block sums.
+                b'c' if self.pushing && transferred => xs_wire::algorithms::ChecksumSuite::LEGACY.whole_file.bytes().to_string().into_bytes(),
+                b'c' => b"0".to_vec(),
                 // Daemon-only (`%a %h %P %u %g`) and unknown escapes stay as written, as rsync's.
                 _ => {
                     result.extend_from_slice(&format[start..index]);
@@ -477,7 +479,8 @@ mod tests {
         let path = std::env::temp_dir().join(format!("xs-rs-sum-{}", std::process::id()));
         std::fs::write(&path, b"hello").unwrap();
         // `printf hello | xxh128sum`
-        assert_eq!(sum_hex(crate::scan::file_sum(&path).unwrap()), "b5e9c1ad071b3e7fc779cfaa5e523818");
+        let digest = xs_wire::algorithms::ChecksumSuite::LEGACY.whole_file;
+        assert_eq!(sum_hex(crate::scan::file_sum(&path, digest).unwrap()), "b5e9c1ad071b3e7fc779cfaa5e523818");
         let _ = std::fs::remove_file(&path);
     }
 

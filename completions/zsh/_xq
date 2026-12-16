@@ -15,6 +15,7 @@ _xq() {
 
     local context curcontext="$curcontext" state line
     _arguments "${_arguments_options[@]}" : \
+'--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
 '-j+[Jobs at once\: N for the default group, GROUP=N for another]:[GROUP=]N:_default' \
 '--parallel=[Jobs at once\: N for the default group, GROUP=N for another]:[GROUP=]N:_default' \
 '*--state=[Only jobs in these states (queued, running, paused, succeeded, failed, timed_out, killed, blocked, interrupted)]:STATES:_default' \
@@ -66,6 +67,7 @@ _arguments "${_arguments_options[@]}" : \
 '--on-finish=[Run this shell line when it ends, however it ends]:CMD:_default' \
 '*-e+[Set a variable for the job (also passed to a remote host, and kept even if excluded)]:NAME=VALUE:_default' \
 '*--env=[Set a variable for the job (also passed to a remote host, and kept even if excluded)]:NAME=VALUE:_default' \
+'--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
 '--color=[Colour\: auto, always or never]:WHEN:_default' \
 '(--at)--now[Start at once, past its group'\''s slots and pause]' \
 '--backoff[Double the delay after each failure (from 1s, up to an hour)]' \
@@ -95,6 +97,7 @@ _arguments "${_arguments_options[@]}" : \
 '--watch=[Redraw the table every SECONDS (2), like watch]::SECONDS:_default' \
 '*-g+[Only these groups]:GROUP:_default' \
 '*--group=[Only these groups]:GROUP:_default' \
+'--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
 '--color=[Colour\: auto, always or never]:WHEN:_default' \
 '--json[Print the queue as JSON]' \
 '-a[Every job, however long ago it ended]' \
@@ -109,6 +112,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (show)
 _arguments "${_arguments_options[@]}" : \
+'--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
 '--color=[Colour\: auto, always or never]:WHEN:_default' \
 '--env[Its saved environment (values of secret-looking names masked)]' \
 '(--env)--env-diff[Only what differs from this shell'\''s environment]' \
@@ -128,6 +132,7 @@ _arguments "${_arguments_options[@]}" : \
 '-n+[Only the last N lines]:N:_default' \
 '--lines=[Only the last N lines]:N:_default' \
 '--progress=[\`json\`\: the suite'\''s events on stderr (docs/events.md)]:WHEN:_default' \
+'--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
 '--color=[Colour\: auto, always or never]:WHEN:_default' \
 '-f[Keep printing what it writes until it ends; exit as it did]' \
 '--follow[Keep printing what it writes until it ends; exit as it did]' \
@@ -144,6 +149,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '()-g+[Only this group]:GROUP:_default' \
 '()--group=[Only this group]:GROUP:_default' \
+'--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
 '--color=[Colour\: auto, always or never]:WHEN:_default' \
 '-q[Print less\: errors only]' \
 '--quiet[Print less\: errors only]' \
@@ -158,6 +164,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '()-g+[Only this group]:GROUP:_default' \
 '()--group=[Only this group]:GROUP:_default' \
+'--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
 '--color=[Colour\: auto, always or never]:WHEN:_default' \
 '-q[Print less\: errors only]' \
 '--quiet[Print less\: errors only]' \
@@ -170,6 +177,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (kill)
 _arguments "${_arguments_options[@]}" : \
+'--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
 '--color=[Colour\: auto, always or never]:WHEN:_default' \
 '--all[Every running job]' \
 '-q[Print less\: errors only]' \
@@ -183,6 +191,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (restart)
 _arguments "${_arguments_options[@]}" : \
+'--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
 '--color=[Colour\: auto, always or never]:WHEN:_default' \
 '-q[Print less\: errors only]' \
 '--quiet[Print less\: errors only]' \
@@ -195,6 +204,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (remove)
 _arguments "${_arguments_options[@]}" : \
+'--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
 '--color=[Colour\: auto, always or never]:WHEN:_default' \
 '-q[Print less\: errors only]' \
 '--quiet[Print less\: errors only]' \
@@ -207,6 +217,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (clean)
 _arguments "${_arguments_options[@]}" : \
+'--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
 '--color=[Colour\: auto, always or never]:WHEN:_default' \
 '--all[Failed, killed, blocked and interrupted ones too]' \
 '-q[Print less\: errors only]' \
@@ -220,6 +231,7 @@ _arguments "${_arguments_options[@]}" : \
 (wait)
 _arguments "${_arguments_options[@]}" : \
 '--progress=[\`json\`\: the suite'\''s events on stderr (docs/events.md)]:WHEN:_default' \
+'--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
 '--color=[Colour\: auto, always or never]:WHEN:_default' \
 '-q[Print less\: errors only]' \
 '--quiet[Print less\: errors only]' \
@@ -232,6 +244,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (first)
 _arguments "${_arguments_options[@]}" : \
+'--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
 '--color=[Colour\: auto, always or never]:WHEN:_default' \
 '-q[Print less\: errors only]' \
 '--quiet[Print less\: errors only]' \
@@ -246,6 +259,9 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '--before=[Just before this job]:JOB:_default' \
 '--after=[Just after this job]:JOB:_default' \
+'-g+[Put the job at the end of this group'\''s jobs of the same priority]:GROUP:_default' \
+'--group=[Put the job at the end of this group'\''s jobs of the same priority]:GROUP:_default' \
+'--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
 '--color=[Colour\: auto, always or never]:WHEN:_default' \
 '-q[Print less\: errors only]' \
 '--quiet[Print less\: errors only]' \
@@ -258,6 +274,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (bump)
 _arguments "${_arguments_options[@]}" : \
+'--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
 '--color=[Colour\: auto, always or never]:WHEN:_default' \
 '-q[Print less\: errors only]' \
 '--quiet[Print less\: errors only]' \
@@ -270,6 +287,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (priority)
 _arguments "${_arguments_options[@]}" : \
+'--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
 '--color=[Colour\: auto, always or never]:WHEN:_default' \
 '-q[Print less\: errors only]' \
 '--quiet[Print less\: errors only]' \
@@ -283,6 +301,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (events)
 _arguments "${_arguments_options[@]}" : \
+'--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
 '--color=[Colour\: auto, always or never]:WHEN:_default' \
 '--json[A JSON object a line]' \
 '-q[Print less\: errors only]' \
@@ -295,6 +314,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (daemon)
 _arguments "${_arguments_options[@]}" : \
+'--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
 '--color=[Colour\: auto, always or never]:WHEN:_default' \
 '-q[Print less\: errors only]' \
 '--quiet[Print less\: errors only]' \
@@ -306,6 +326,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (shutdown)
 _arguments "${_arguments_options[@]}" : \
+'--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
 '--color=[Colour\: auto, always or never]:WHEN:_default' \
 '--force[Even with jobs running\: they end, and are interrupted]' \
 '-q[Print less\: errors only]' \
@@ -318,6 +339,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (service)
 _arguments "${_arguments_options[@]}" : \
+'--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
 '--color=[Colour\: auto, always or never]:WHEN:_default' \
 '-q[Print less\: errors only]' \
 '--quiet[Print less\: errors only]' \
@@ -337,6 +359,7 @@ _arguments "${_arguments_options[@]}" : \
         case $line[1] in
             (install)
 _arguments "${_arguments_options[@]}" : \
+'--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
 '--color=[Colour\: auto, always or never]:WHEN:_default' \
 '-n[Only print the units]' \
 '--dry-run[Only print the units]' \
@@ -350,6 +373,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (uninstall)
 _arguments "${_arguments_options[@]}" : \
+'--queue-host=[Address the queue on a paired xsh peer]:PEER:_default' \
 '--color=[Colour\: auto, always or never]:WHEN:_default' \
 '-q[Print less\: errors only]' \
 '--quiet[Print less\: errors only]' \
@@ -383,7 +407,7 @@ _xq_commands() {
 'clean:Remove succeeded jobs (with --all, every finished one)' \
 'wait:Wait for jobs to finish (all queued and running ones, without JOBS); exit as they did' \
 'first:Start a queued job next\: ahead of the rest of the queue' \
-'move:Move a queued job just before or after another' \
+'move:Move a queued job next to another job or into another group' \
 'bump:Move a queued job one place up' \
 'priority:Set a job'\''s priority\: N, or +N / -N to change it' \
 'events:Print every change in the queue as it happens' \

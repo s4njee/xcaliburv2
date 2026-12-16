@@ -455,14 +455,16 @@ mod tests {
     fn upgrading_to_v3_carries_failed_units_over() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("xdis.db");
-        let mut ledger = Ledger::open(&path).unwrap();
+        let mut ledger = Ledger {
+            conn: crate::open_database(&path, &crate::schema::MIGRATIONS[..2]).unwrap(),
+            path: path.clone(),
+        };
         let run = ledger.open_run(&spec(json!({})), false).unwrap().run;
         // A ledger from before V3: its failed units are all it knows of failures.
         ledger
             .conn()
             .execute_batch(&format!(
-                "DROP TABLE failures; DROP TABLE probes; DROP TABLE scenes; PRAGMA user_version = 2;
-                 INSERT INTO units (run_id, path, ordinal, size, mtime_ns, dev, ino, ctime_ns, state, error, updated_at) VALUES
+                "INSERT INTO units (run_id, path, ordinal, size, mtime_ns, dev, ino, ctime_ns, state, error, updated_at) VALUES
                    ('{0}', x'61', 0, 7, 9, 0, 0, 0, 'failed', 'bad page', 5),
                    ('{0}', x'62', 1, 0, 0, 0, 0, 0, 'failed', 'the source archive is gone', 6),
                    ('{0}', x'63', 2, 0, 0, 0, 0, 0, 'committed', NULL, 7)",

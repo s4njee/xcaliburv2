@@ -146,7 +146,9 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &mut App) {
                 clock()
             ));
         }
-        let hints = if left_width >= label.len() + 40 {
+        let hints = if app.nested && left_width >= label.len() + 29 {
+            "   ? help  esc back  q quit"
+        } else if left_width >= label.len() + 40 {
             "   / filter  ? help  enter inspect  q quit"
         } else if left_width >= label.len() + 26 {
             "   / filter  ? help  q quit"
@@ -195,8 +197,12 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &mut App) {
                 clock()
             }
         ));
-        if left.len() + 15 <= left_width {
-            left.push_str("  ? help q quit");
+        if left.len() + 17 <= left_width {
+            left.push_str(if app.nested {
+                "  esc back q quit"
+            } else {
+                "  ? help q quit"
+            });
         }
     }
     frame.render_widget(
@@ -330,8 +336,12 @@ fn draw_cpu(frame: &mut Frame, area: Rect, app: &App, mode: Mode) {
     }
     let block = panel("1 cpu".into(), theme.cpu, app.focus == Focus::Cpu, theme).title_top(
         Line::from(if app.snapshot.system.uptime > 0 {
+            let wall = match app.snapshot.wall {
+                Some(wall) if area.width >= 60 => format!(" wall {:.0} W /", wall.watts),
+                _ => String::new(),
+            };
             format!(
-                " load {:.1}/{:.1}/{:.1} / up {} ",
+                "{wall} load {:.1}/{:.1}/{:.1} / up {} ",
                 app.snapshot.system.load[0],
                 app.snapshot.system.load[1],
                 app.snapshot.system.load[2],
@@ -778,7 +788,7 @@ fn used_ratio(used: Option<u64>, total: Option<u64>) -> Option<f64> {
         .map(|(used, total)| used as f64 / total as f64)
 }
 
-fn temperature_ratio(celsius: f64) -> f64 {
+pub(crate) fn temperature_ratio(celsius: f64) -> f64 {
     // Ramp from green at 40°C or cooler to red at 85°C.
     (celsius - 40.0) / (85.0 - 40.0) * 0.85
 }
@@ -831,11 +841,11 @@ fn memory_summary(app: &App, spaced: bool) -> String {
     }
 }
 
-fn bytes(value: Option<u64>, ascii: bool) -> String {
+pub(crate) fn bytes(value: Option<u64>, ascii: bool) -> String {
     memory(value.map(|v| v / 1048576), ascii)
 }
 
-fn rate(value: Option<f64>) -> String {
+pub(crate) fn rate(value: Option<f64>) -> String {
     match value {
         Some(v) if v >= 1048576.0 => format!("{:.1} MiB/s", v / 1048576.0),
         Some(v) if v >= 1024.0 => format!("{:.1} KiB/s", v / 1024.0),
@@ -1626,7 +1636,7 @@ fn draw_help(frame: &mut Frame, area: Rect, app: &App) {
         "pgup pgdn home end navigate list",
         "/                filter name, PID, owner",
         "enter            inspect selected process",
-        "esc              close overlay / clear filter",
+        "esc              close overlay / clear filter / back to --hosts",
         "tab / shift-tab  cycle panel focus",
         "1 2 3 4 5        toggle CPU / memory / disk / net / GPU",
         "tab / z          focus panel / expand resource detail",
@@ -2058,7 +2068,7 @@ fn draw_action(frame: &mut Frame, area: Rect, app: &App) {
     );
 }
 
-fn duration(seconds: u64) -> String {
+pub(crate) fn duration(seconds: u64) -> String {
     if seconds >= 86400 {
         format!("{}d {:02}h", seconds / 86400, seconds / 3600 % 24)
     } else {

@@ -1,0 +1,15 @@
+mod client;
+pub mod daemon;
+pub mod deploy;
+pub mod doctor;
+mod host;
+pub mod publish;
+pub mod queue;
+pub mod socket;
+pub mod tasks;
+pub mod totals;
+
+pub fn serve_xs() {
+    xs_engine::main();
+}
+mod transfer;

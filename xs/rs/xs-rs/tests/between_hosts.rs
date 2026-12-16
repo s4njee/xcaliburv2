@@ -179,6 +179,30 @@ fn a_tree_copies_between_two_hosts_and_updates() {
 }
 
 #[test]
+fn the_relay_shares_one_delta_seed_across_both_servers() {
+    let lab = Lab::new("delta-seed");
+    let run = lab.run(&["-a"], None);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    let source = fs::read(lab.src.join("d/big")).unwrap();
+    let mut changed = source.clone();
+    changed[1_500_000..1_600_000].fill(0xaa);
+    for direct in [false, true] {
+        fs::write(lab.dst.join("d/big"), &changed).unwrap();
+        let mut args = vec!["-aI", "--stats"];
+        if direct {
+            args.extend(["--direct", "-vv"]);
+        }
+        let run = lab.run(&args, Some("127.0.0.1 40000 127.0.0.1 22"));
+        assert_eq!(run.code, Some(0), "{}", run.stderr);
+        if direct {
+            assert!(run.stderr.contains("file data on"), "{}", run.stderr);
+        }
+        assert!(stat(&run.stdout, "Matched data:") > source.len() as u64 / 2, "{}", run.stdout);
+        lab.assert_same();
+    }
+}
+
+#[test]
 fn direct_data_goes_from_host_to_host() {
     let lab = Lab::new("direct");
     let run = lab.run(&["-a", "-vv", "--stats", "--direct"], Some("127.0.0.1 40000 127.0.0.1 22"));

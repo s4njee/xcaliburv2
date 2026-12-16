@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE dictionary SYSTEM "file://localhost/System/Library/DTDs/sdef.dtd">
+<dictionary title="xxplorer Terminology">
+  <suite name="xxplorer Suite" code="Xxpl" description="The files xxplorer shows.">
+    <command name="selected files" code="XxplSelF" description="The items selected in the window in front.">
+      <cocoa class="XxplorerSelectedFilesCommand"/>
+      <result description="The items.">
+        <type type="file" list="yes"/>
+      </result>
+    </command>
+    <command name="current folder" code="XxplCurF" description="The folder in the window in front.">
+      <cocoa class="XxplorerCurrentFolderCommand"/>
+      <result type="file" description="The folder."/>
+    </command>
+    <command name="reveal" code="XxplRevl" description="Show an item in its folder, or a folder's contents.">
+      <cocoa class="XxplorerRevealCommand"/>
+      <direct-parameter type="file" description="The item to show."/>
+    </command>
+  </suite>
+</dictionary>

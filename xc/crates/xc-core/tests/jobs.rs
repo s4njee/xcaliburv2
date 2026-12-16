@@ -40,6 +40,7 @@ fn every_request(dir: &Path) -> Vec<Request> {
             strip_components: 1,
             members: vec![PathBuf::from("docs")],
             keep_going: true,
+            limits: Default::default(),
         }),
         Request::Create(Create {
             archive: p("a.tar.zst"),
@@ -97,6 +98,7 @@ fn requests_round_trip_through_json() {
             strip_components: 0,
             members: vec![],
             keep_going: false,
+            limits: Default::default(),
         })
     );
 }
@@ -296,6 +298,7 @@ fn jobs_run_on_their_own_threads_and_report_events() {
             strip_components: 0,
             members: vec![],
             keep_going: false,
+            limits: Default::default(),
         }))
         .into_outcome()
         .unwrap();

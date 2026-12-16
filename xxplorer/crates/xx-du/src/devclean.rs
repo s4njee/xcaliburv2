@@ -11,6 +11,12 @@
 //! "Touched" is the newest file time in the project outside its build output, `.git` and the
 //! like, so a build doesn't make an abandoned project look fresh. Each item can say which of the
 //! project's own clean commands would empty it ([`CleanCommand`]).
+//!
+//! On a Mac (MAC-D9) it also finds Xcode's device support files and simulator caches, the
+//! simulators themselves, iOS device backups, Homebrew's download cache, other apps' caches in
+//! `~/Library/Caches` (not Apple's own, which macOS protects), and disk images left in
+//! Downloads for more than [`OLD_DOWNLOAD_DAYS`] days. Only [`What::rebuilt`] kinds come back
+//! by themselves; the list says which don't.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -38,7 +44,24 @@ pub enum What {
     MavenRepository,
     GradleCaches,
     XcodeDerivedData,
+    /// `~/Library/Developer/Xcode/iOS DeviceSupport` and its watchOS and tvOS siblings.
+    XcodeDeviceSupport,
+    /// `~/Library/Developer/CoreSimulator/Caches`.
+    SimulatorCaches,
+    /// `~/Library/Developer/CoreSimulator/Devices`: every simulator and the apps in it.
+    SimulatorDevices,
+    /// `~/Library/Application Support/MobileSync/Backup`.
+    IosBackups,
+    /// `~/Library/Caches/Homebrew`.
+    HomebrewCache,
+    /// The rest of `~/Library/Caches`, Apple's own left out.
+    AppCaches,
+    /// Disk images in Downloads, untouched for [`OLD_DOWNLOAD_DAYS`] days.
+    OldDiskImages,
 }
+
+/// Downloaded disk images older than this are offered (MAC-D9).
+pub const OLD_DOWNLOAD_DAYS: u64 = 30;
 
 impl What {
     /// What it is, for the list.
@@ -59,7 +82,24 @@ impl What {
             What::MavenRepository => "Maven repository",
             What::GradleCaches => "Gradle caches",
             What::XcodeDerivedData => "Xcode DerivedData",
+            What::XcodeDeviceSupport => "Xcode device support",
+            What::SimulatorCaches => "Simulator caches",
+            What::SimulatorDevices => "Simulators",
+            What::IosBackups => "iPhone and iPad backups",
+            What::HomebrewCache => "Homebrew downloads",
+            What::AppCaches => "App caches",
+            What::OldDiskImages => "Old disk images in Downloads",
         }
+    }
+
+    /// Whether it comes back by itself when needed (a build, a download, the next device
+    /// connection). Simulators lose the apps and data in them; backups and old downloads are
+    /// gone for good.
+    pub fn rebuilt(self) -> bool {
+        !matches!(
+            self,
+            What::SimulatorDevices | What::IosBackups | What::OldDiskImages
+        )
     }
 
     /// A cache every project shares, rather than one project's output.
@@ -71,6 +111,13 @@ impl What {
                 | What::MavenRepository
                 | What::GradleCaches
                 | What::XcodeDerivedData
+                | What::XcodeDeviceSupport
+                | What::SimulatorCaches
+                | What::SimulatorDevices
+                | What::IosBackups
+                | What::HomebrewCache
+                | What::AppCaches
+                | What::OldDiskImages
         )
     }
 }
@@ -135,9 +182,12 @@ struct Open {
 }
 
 /// What `dir` is, from its name, its own entries and its parents'.
-fn classify(tree: &Tree, dir: NodeId, own: u16, up: &[Open]) -> Option<What> {
+fn classify(tree: &Tree, dir: NodeId, own: u16, up: &[Open], mac: bool) -> Option<What> {
     if own & SOURCES != 0 {
         return None;
+    }
+    if mac && let Some(what) = classify_mac(tree, dir, up) {
+        return Some(what);
     }
     if own & PYVENV != 0 {
         return Some(What::PythonVenv);
@@ -171,6 +221,51 @@ fn classify(tree: &Tree, dir: NodeId, own: u16, up: &[Open]) -> Option<What> {
     })
 }
 
+/// The Mac's own places (MAC-D9), by the names of the folders above.
+fn classify_mac(tree: &Tree, dir: NodeId, up: &[Open]) -> Option<What> {
+    let name_at = |back: usize| {
+        up.len()
+            .checked_sub(back + 1)
+            .map(|i| tree.name(up[i].id))
+            .unwrap_or_default()
+    };
+    let name = tree.name(dir);
+    Some(match (name_at(1), name_at(0), name) {
+        (_, b"Xcode", n) if n.ends_with(b" DeviceSupport") => What::XcodeDeviceSupport,
+        (b"Developer", b"CoreSimulator", b"Caches") => What::SimulatorCaches,
+        (b"Developer", b"CoreSimulator", b"Devices") => What::SimulatorDevices,
+        (b"Application Support", b"MobileSync", b"Backup") => What::IosBackups,
+        (b"Library", b"Caches", b"Homebrew") => What::HomebrewCache,
+        // Apple's caches are protected and remade at once; ours would empty itself mid-run.
+        (b"Library", b"Caches", n)
+            if !n.starts_with(b"com.apple.")
+                && !n.starts_with(b".")
+                && n != b"CloudKit"
+                && n != b"FamilyCircle"
+                && !n.starts_with(b"xxplorer")
+                && !n.starts_with(b"io.xxplorer") =>
+        {
+            What::AppCaches
+        }
+        _ => return None,
+    })
+}
+
+/// A disk image left in Downloads (MAC-D9): `.dmg`, `.iso` or `.pkg`, older than
+/// [`OLD_DOWNLOAD_DAYS`] by its own time.
+fn old_download(tree: &Tree, file: NodeId, up: &[Open], now: SystemTime) -> bool {
+    let name = tree.name(file).to_ascii_lowercase();
+    let image = [&b".dmg"[..], b".iso", b".pkg"]
+        .iter()
+        .any(|ext| name.ends_with(ext));
+    image
+        && up.last().is_some_and(|p| tree.name(p.id) == b"Downloads")
+        && tree.mtime(file).is_some_and(|t| {
+            now.duration_since(t)
+                .is_ok_and(|age| age > Duration::from_secs(OLD_DOWNLOAD_DAYS * 86_400))
+        })
+}
+
 /// Folders not looked into: nothing to clean there, and their times don't count as touching a
 /// project (the Trash, installed Python packages, git's own store).
 fn skipped(tree: &Tree, dir: NodeId, up: &[Open]) -> bool {
@@ -194,6 +289,23 @@ fn time(secs: i64) -> Option<SystemTime> {
 /// Build output and caches below `root` (not `root` itself), largest first. One pass over the
 /// tree; nothing below a found folder is looked at.
 pub fn find(tree: &Tree, root: NodeId, mode: SizeMode) -> Vec<Item> {
+    find_with(
+        tree,
+        root,
+        mode,
+        cfg!(target_os = "macos"),
+        SystemTime::now(),
+    )
+}
+
+/// [`find`], with the Mac's places (`mac`) and the time downloads are judged by.
+pub fn find_with(
+    tree: &Tree,
+    root: NodeId,
+    mode: SizeMode,
+    mac: bool,
+    now: SystemTime,
+) -> Vec<Item> {
     enum Step {
         Enter(NodeId),
         Exit,
@@ -218,6 +330,10 @@ pub fn find(tree: &Tree, root: NodeId, mode: SizeMode) -> Vec<Item> {
             }
         };
         if !tree.is_dir(id) {
+            if mac && old_download(tree, id, &up, now) {
+                found.push((What::OldDiskImages, None, id));
+                continue;
+            }
             if let Some(parent) = up.last_mut() {
                 parent.newest = parent.newest.max(seconds(tree.mtime(id)));
             }
@@ -225,7 +341,7 @@ pub fn find(tree: &Tree, root: NodeId, mode: SizeMode) -> Vec<Item> {
         }
         let own = markers(tree, id);
         if id != root {
-            if let Some(what) = classify(tree, id, own, &up) {
+            if let Some(what) = classify(tree, id, own, &up, mac) {
                 let project = if what.shared() {
                     None
                 } else if what == What::PythonBytecode {
@@ -369,6 +485,21 @@ impl CleanCommand {
                 cwd: PathBuf::from("/"),
                 label: "go clean -modcache",
             },
+            // Only the simulators of runtimes no longer installed: the "old" ones (MAC-D9).
+            What::SimulatorDevices => CleanCommand {
+                program: "xcrun",
+                args: vec![os("simctl"), os("delete"), os("unavailable")],
+                env: Vec::new(),
+                cwd: PathBuf::from("/"),
+                label: "xcrun simctl delete unavailable",
+            },
+            What::HomebrewCache => CleanCommand {
+                program: "brew",
+                args: vec![os("cleanup"), os("--prune=all")],
+                env: vec![("HOMEBREW_CACHE", folder.into())],
+                cwd: PathBuf::from("/"),
+                label: "brew cleanup",
+            },
             _ => return None,
         })
     }
@@ -386,7 +517,15 @@ impl CleanCommand {
                 home.join("go/bin"),
             ]);
         }
-        dirs.extend(["/usr/local/go/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from));
+        dirs.extend(
+            [
+                "/usr/local/go/bin",
+                "/opt/homebrew/bin",
+                "/usr/local/bin",
+                "/usr/bin",
+            ]
+            .map(PathBuf::from),
+        );
         self.resolve_in(&dirs)
     }
 
@@ -472,6 +611,133 @@ mod tests {
             .unwrap()
             .display()
             .to_string()
+    }
+
+    /// The Mac's places (MAC-D9): found only with `mac`, Apple's caches left alone, and only
+    /// old images in Downloads.
+    #[test]
+    fn finds_the_macs_caches_and_old_downloads() {
+        let d = tempfile::tempdir().unwrap();
+        let r = &d.path().canonicalize().unwrap();
+        let lib = "home/Library";
+        write(
+            r,
+            &format!("{lib}/Developer/Xcode/DerivedData/App-x/Build/a"),
+            900,
+        );
+        write(
+            r,
+            &format!("{lib}/Developer/Xcode/iOS DeviceSupport/18.0/x"),
+            800,
+        );
+        write(
+            r,
+            &format!("{lib}/Developer/CoreSimulator/Caches/dyld/x"),
+            700,
+        );
+        write(
+            r,
+            &format!("{lib}/Developer/CoreSimulator/Devices/ABC/data/x"),
+            600,
+        );
+        write(
+            r,
+            &format!("{lib}/Application Support/MobileSync/Backup/00008/x"),
+            500,
+        );
+        write(r, &format!("{lib}/Caches/Homebrew/downloads/x.tar.gz"), 400);
+        write(r, &format!("{lib}/Caches/com.spotify.client/x"), 300);
+        write(r, &format!("{lib}/Caches/org.mozilla.firefox/x"), 200);
+        write(r, &format!("{lib}/Caches/com.apple.Safari/x"), 5_000);
+        write(r, "home/Downloads/Old.dmg", 100);
+        write(r, "home/Downloads/old.ISO", 90);
+        write(r, "home/Downloads/New.dmg", 80);
+        write(r, "home/Downloads/notes.txt", 70);
+        write(r, "home/Documents/Kept.dmg", 60);
+        // Times are kept from 2000 on: 2025-01-01 and days after it.
+        let day = |n: u64| 1_735_689_600 + n * 86_400;
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(day(100));
+        for old in [
+            "home/Downloads/Old.dmg",
+            "home/Downloads/old.ISO",
+            "home/Documents/Kept.dmg",
+        ] {
+            set_time(r, old, day(10));
+        }
+        set_time(r, "home/Downloads/New.dmg", day(90));
+        let tree = scan(r);
+        let found = find_with(&tree, crate::ROOT, SizeMode::Apparent, true, now);
+        let mut got: Vec<(What, Vec<String>)> = found
+            .iter()
+            .map(|i| {
+                let mut folders: Vec<String> = i.folders.iter().map(|&f| rel(&tree, f)).collect();
+                folders.sort();
+                (i.what, folders)
+            })
+            .collect();
+        got.sort();
+        let lib = |p: &str| format!("home/Library/{p}");
+        assert_eq!(
+            got,
+            vec![
+                (
+                    What::XcodeDerivedData,
+                    vec![lib("Developer/Xcode/DerivedData")]
+                ),
+                (
+                    What::XcodeDeviceSupport,
+                    vec![lib("Developer/Xcode/iOS DeviceSupport")]
+                ),
+                (
+                    What::SimulatorCaches,
+                    vec![lib("Developer/CoreSimulator/Caches")]
+                ),
+                (
+                    What::SimulatorDevices,
+                    vec![lib("Developer/CoreSimulator/Devices")]
+                ),
+                (
+                    What::IosBackups,
+                    vec![lib("Application Support/MobileSync/Backup")]
+                ),
+                (What::HomebrewCache, vec![lib("Caches/Homebrew")]),
+                (
+                    What::AppCaches,
+                    vec![
+                        lib("Caches/com.spotify.client"),
+                        lib("Caches/org.mozilla.firefox")
+                    ]
+                ),
+                (
+                    What::OldDiskImages,
+                    vec![
+                        "home/Downloads/Old.dmg".into(),
+                        "home/Downloads/old.ISO".into()
+                    ]
+                ),
+            ]
+        );
+        let images = found
+            .iter()
+            .find(|i| i.what == What::OldDiskImages)
+            .unwrap();
+        assert_eq!((images.size, images.items), (190, 2));
+        assert!(!What::IosBackups.rebuilt() && What::HomebrewCache.rebuilt());
+        let simulators = found
+            .iter()
+            .find(|i| i.what == What::SimulatorDevices)
+            .unwrap();
+        assert_eq!(
+            CleanCommand::for_item(&tree, simulators).unwrap().label,
+            "xcrun simctl delete unavailable"
+        );
+
+        // Elsewhere only the cross-platform rules apply.
+        let linux = find_with(&tree, crate::ROOT, SizeMode::Apparent, false, now);
+        assert_eq!(
+            linux.iter().map(|i| i.what).collect::<Vec<_>>(),
+            [What::XcodeDerivedData]
+        );
     }
 
     /// Each kind is found where its project marks it, and only there.

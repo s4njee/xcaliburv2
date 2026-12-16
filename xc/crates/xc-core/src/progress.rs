@@ -164,6 +164,8 @@ pub enum Phase {
     FinalizingArchive,
     /// Writing a sparse member's data after its map.
     WritingSparseMember,
+    /// Extracting input members to a temporary directory before encoding them.
+    StagingConversion,
     /// Copying inputs to a staging directory for RARLAB's `rar`.
     StagingForRar,
     /// RARLAB's `rar` is compressing the staged inputs.
@@ -174,6 +176,8 @@ pub enum Phase {
     Reading,
     /// Extracting an archive's members.
     Extracting,
+    /// Resolving deferred hard links and restoring directory metadata.
+    FinishingExtraction,
     /// Decompressing a stream.
     Decompressing,
 }
@@ -187,11 +191,13 @@ impl Phase {
             Self::FinishingCompression => "Finishing compression",
             Self::FinalizingArchive => "Finalizing archive",
             Self::WritingSparseMember => "Writing sparse member",
+            Self::StagingConversion => "Extracting files for conversion",
             Self::StagingForRar => "Staging inputs for rar",
             Self::CompressingWithRar => "Compressing with rar",
             Self::VerifyingRar => "Verifying RAR archive",
             Self::Reading => "Reading",
             Self::Extracting => "Extracting",
+            Self::FinishingExtraction => "Finishing extraction",
             Self::Decompressing => "Decompressing",
         }
     }

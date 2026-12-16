@@ -50,6 +50,7 @@
 //!     strip_components: dir.path().components().count() - 1,
 //!     members: vec![],
 //!     keep_going: false,
+//!     limits: Default::default(),
 //! }));
 //! assert!(matches!(result.into_outcome()?, Outcome::Extracted { entries: 1 }));
 //! assert_eq!(std::fs::read_to_string(out.join("notes.txt"))?, "hello");
@@ -78,9 +79,14 @@ use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 mod conflicts;
+mod integrity;
+mod limits;
 pub(crate) mod selection;
 #[doc(hidden)]
 pub use conflicts::Comparison;
+pub use limits::{
+    DECODER_MEMORY, Limits, RATIO_FLOOR, Totals as LimitTotals, free_bytes, name as limit_name,
+};
 #[doc(hidden)]
 pub use selection::Selected;
 pub use selection::{ExtractSelected, MemberSelector};
@@ -93,6 +99,11 @@ pub type ConflictPrompt<'a> =
 #[doc(hidden)]
 pub type RestoreDecision<'a> = dyn FnMut(&Path, &str) + 'a;
 
+/// Asks the user whether to go past a limit (EXT-4, TRUST-2): the member or file, and what passing
+/// it means. Yes lifts that limit for the rest of the extraction.
+#[doc(hidden)]
+pub type LimitPrompt<'a> = dyn FnMut(&Path, &str) -> Result<bool> + 'a;
+
 #[doc(hidden)]
 #[derive(Default)]
 pub struct ExtractOptions<'a> {
@@ -100,7 +111,10 @@ pub struct ExtractOptions<'a> {
     pub skip_identical: bool,
     pub skip_mac_metadata: bool,
     pub size_hint: Option<u64>,
+    pub verify_manifest: bool,
     pub decision: Option<&'a mut RestoreDecision<'a>>,
+    /// Used instead of a question when the request's limits ask.
+    pub limit_prompt: Option<&'a mut LimitPrompt<'a>>,
 }
 
 #[doc(hidden)]
@@ -185,6 +199,9 @@ pub struct Extract {
     /// rather than failed. Damage to the archive itself still ends the job.
     #[serde(default)]
     pub keep_going: bool,
+    /// Limits against archive bombs (EXT-4). Left out of a request, the defaults apply.
+    #[serde(default)]
+    pub limits: Limits,
 }
 
 /// Create an archive from files and directories.
@@ -548,6 +565,43 @@ pub fn prepare_selection(request: &ExtractSelected, progress: &Progress) -> Resu
     Selected::open(request, progress)
 }
 
+/// Stage members from the supplied index, preserving their archive paths.
+/// Limits count archive entries and the logical size of each regular file
+/// written, including copies of targets outside the selection. The caller
+/// owns the destination and cleans it up if staging fails or is cancelled.
+pub fn stage_selection(
+    index: Arc<crate::browse::ArchiveIndex>,
+    members: Vec<crate::browse::EntryId>,
+    destination: &Path,
+    max_entries: u64,
+    max_bytes: u64,
+) -> Result<u64> {
+    let request = ExtractSelected {
+        extract: Extract {
+            archive: index.path().to_owned(),
+            destination: destination.to_owned(),
+            members: Vec::new(),
+            strip_components: 0,
+            keep_going: false,
+            conflicts: OnConflict::Fail,
+            limits: Default::default(),
+        },
+        selection: members.into_iter().map(MemberSelector::Id).collect(),
+        re_root: false,
+    };
+    let selected = Selected::for_members(index, &request)?;
+    selected.check_limits(max_entries, max_bytes)?;
+    restore_selection(
+        &request.extract,
+        &selected,
+        &Progress::default(),
+        None,
+        None,
+        true,
+        &mut Ledger::default(),
+    )
+}
+
 /// Restore an indexed selection with the CLI's synchronous conflict prompts.
 #[doc(hidden)]
 pub fn extract_selected_frontend(
@@ -566,6 +620,7 @@ pub fn extract_selected_frontend(
         progress,
         None,
         Some(options),
+        false,
         &mut ledger,
     )?;
     if ledger.failed.is_empty() {
@@ -581,11 +636,15 @@ fn restore_selection(
     progress: &Progress,
     asker: Option<&Asker>,
     mut frontend: Option<ExtractOptions<'_>>,
+    bounded: bool,
     ledger: &mut Ledger,
 ) -> Result<u64> {
     let skip_mac_metadata = frontend
         .as_ref()
         .is_some_and(|options| options.skip_mac_metadata);
+    let verify_manifest = frontend
+        .as_ref()
+        .is_some_and(|options| options.verify_manifest);
     if let Some(options) = &mut frontend {
         // The indexed visitor sees original names before they are re-rooted.
         options.skip_mac_metadata = false;
@@ -594,6 +653,7 @@ fn restore_selection(
         conflicts: request.conflicts,
         keep_going: request.keep_going,
         report_restored: true,
+        limits: request.limits,
         ..Selection::default()
     };
     restore_entries(
@@ -602,8 +662,28 @@ fn restore_selection(
         progress,
         asker,
         frontend,
+        archive_size(&request.archive, None),
         ledger,
-        |visit| selected.read(progress, skip_mac_metadata, visit),
+        |visit| {
+            selected.read(
+                progress,
+                skip_mac_metadata,
+                verify_manifest,
+                &mut |entry, data| {
+                    if bounded && matches!(entry.kind, Kind::File) {
+                        visit(
+                            entry,
+                            &mut selection::BoundedContent {
+                                input: data,
+                                size: entry.size,
+                            },
+                        )
+                    } else {
+                        visit(entry, data)
+                    }
+                },
+            )
+        },
     )
 }
 
@@ -615,23 +695,42 @@ pub fn extract_raw_frontend(
     output: &Path,
     file: File,
     progress: &Progress,
-    options: ExtractOptions<'_>,
+    mut options: ExtractOptions<'_>,
 ) -> Result<ExtractSummary> {
     if request.conflicts == OnConflict::Ask && options.prompt.is_none() {
         return Err(Error::invalid_request(NO_ANSWERS));
     }
     let mut stage = tempfile::tempfile().context("staging a compressed file for extraction")?;
+    // EXT-4: the decoded size is known only once it is staged, so cap the staging itself.
+    let compressed = file.metadata().ok().map(|m| m.len());
+    let allowance = limits::Budget::stream_allowance(request.limits, compressed);
     let decode = Decompress {
         input: request.archive.clone(),
         output: "-".into(),
         overwrite: false,
     };
     {
+        let mut prompt = options
+            .limit_prompt
+            .as_deref_mut()
+            .filter(|_| request.limits.ask);
+        let mut ask = |message: &str| match prompt.as_deref_mut() {
+            Some(prompt) => prompt(&request.archive, message),
+            None => Ok(false),
+        };
+        let mut capped = limits::Capped::new(&mut stage, allowance, Some(&mut ask));
         let mut stdout = Stdout {
-            writer: &mut stage,
+            writer: &mut capped,
             file: None,
         };
-        decompress_stream(&decode, Some(file), &mut Some(&mut stdout), progress)?;
+        decompress_stream(
+            &decode,
+            Some(file),
+            &mut Some(&mut stdout),
+            progress,
+            (None, None),
+        )
+        .map_err(|error| limits::capped_error(error, request.limits, compressed))?;
     }
     let entry = entry::Entry {
         path: PathBuf::from(
@@ -645,13 +744,20 @@ pub fn extract_raw_frontend(
         mtime: None,
     };
     stage.rewind()?;
+    let mut selection = Selection::from(request);
+    if allowance.is_some_and(|allowance| entry.size > allowance) {
+        // The user let the decode go past the stream's limits: don't ask about them again.
+        let limits = &mut selection.limits;
+        (limits.ratio, limits.total_bytes, limits.member_bytes) = (None, None, None);
+    }
     let mut ledger = Ledger::default();
     let entries = restore_entries(
         crate::parent_of(output),
-        request.into(),
+        selection,
         progress,
         None,
         Some(options),
+        compressed,
         &mut ledger,
         |visit| {
             let mut reader: &mut dyn Read = &mut stage;
@@ -665,7 +771,64 @@ pub fn extract_raw_frontend(
 /// atomic publication rules as the decompress job.
 #[doc(hidden)]
 pub fn decompress_opened(request: &Decompress, file: File, progress: &Progress) -> Result<Filter> {
-    decompress_stream(request, Some(file), &mut None, progress)
+    decompress_stream(request, Some(file), &mut None, progress, (None, None))
+}
+
+/// As [`decompress_opened`], for `xc extract` of a raw compressed file: the output may not pass
+/// `limits` (EXT-4), counting the ratio against the compressed file's size.
+#[doc(hidden)]
+pub fn decompress_opened_within(
+    request: &Decompress,
+    file: File,
+    progress: &Progress,
+    limits: Limits,
+    prompt: Option<&mut LimitPrompt<'_>>,
+) -> Result<Filter> {
+    let compressed = file.metadata().ok().map(|m| m.len());
+    let allowance = limits::Budget::stream_allowance(limits, compressed);
+    let mut prompt = prompt.filter(|_| limits.ask);
+    let mut ask = |message: &str| match prompt.as_deref_mut() {
+        Some(prompt) => prompt(&request.input, message),
+        None => Ok(false),
+    };
+    decompress_stream(
+        request,
+        Some(file),
+        &mut None,
+        progress,
+        (allowance, Some(&mut ask)),
+    )
+    .map_err(|error| limits::capped_error(error, limits, compressed))
+}
+
+/// EXT-4, TRUST-2: whether the user lets the extraction go past the limit `error` names. Only asks
+/// when the limits say to; a question nobody answers keeps the limit.
+fn allow_past_limit(
+    error: &Error,
+    member: &Path,
+    frontend: Option<&mut ExtractOptions<'_>>,
+    asker: Option<&Asker>,
+    ask: bool,
+) -> Result<bool> {
+    if !ask {
+        return Ok(false);
+    }
+    let message = error.to_string();
+    if let Some(prompt) = frontend.and_then(|options| options.limit_prompt.as_deref_mut()) {
+        return prompt(member, &message);
+    }
+    let Some(asker) = asker else {
+        return Ok(false);
+    };
+    let question = questions::QuestionKind::Confirmation {
+        action: questions::Action::ExceedLimit,
+        path: member.to_owned(),
+        message,
+    };
+    Ok(matches!(
+        asker.ask(question)?,
+        Some(Answer::Confirm { yes: true })
+    ))
 }
 
 /// What a job records about its entries and outputs as it runs.
@@ -758,8 +921,15 @@ fn run_recording(
         }
         Request::ExtractSelected(request) => {
             let selected = Selected::open(request, progress)?;
-            let entries =
-                restore_selection(&request.extract, &selected, progress, asker, None, ledger)?;
+            let entries = restore_selection(
+                &request.extract,
+                &selected,
+                progress,
+                asker,
+                None,
+                false,
+                ledger,
+            )?;
             Ok(Outcome::Extracted { entries })
         }
         Request::Test(test) => {
@@ -785,7 +955,10 @@ fn run_recording(
         Request::Convert(convert) => {
             let format = archive_format(convert.format, &convert.output)?;
             // Stage the members on disk, then create from them (CRT-5 will
-            // stream from one format to the other).
+            // stream from one format to the other). The output archive owns
+            // the progress counters and the single Finished event.
+            progress.phase(Phase::StagingConversion);
+            crate::check_interrupt()?;
             let staging = tempfile::tempdir().context("creating a staging directory")?;
             let entries = extract_into(
                 (&convert.archive, None),
@@ -796,8 +969,12 @@ fn run_recording(
                 None,
                 &mut Ledger::default(),
             )?;
+            crate::check_interrupt()?;
             let mut tops = fs::read_dir(staging.path())?
-                .map(|entry| Ok(entry?.path()))
+                .map(|entry| {
+                    crate::check_interrupt()?;
+                    Ok(entry?.path())
+                })
                 .collect::<Result<Vec<_>>>()?;
             tops.sort();
             if tops.is_empty() {
@@ -827,7 +1004,7 @@ fn run_recording(
             Ok(Outcome::Compressed { format })
         }
         Request::Decompress(decompress) => {
-            let format = decompress_stream(decompress, None, &mut stdout, progress)?;
+            let format = decompress_stream(decompress, None, &mut stdout, progress, (None, None))?;
             ledger.wrote(&decompress.output);
             Ok(Outcome::Decompressed { format })
         }
@@ -863,6 +1040,7 @@ struct Selection<'a> {
     members: &'a [PathBuf],
     keep_going: bool,
     report_restored: bool,
+    limits: Limits,
 }
 
 impl<'a> From<&'a Extract> for Selection<'a> {
@@ -873,6 +1051,7 @@ impl<'a> From<&'a Extract> for Selection<'a> {
             members: &request.members,
             keep_going: request.keep_going,
             report_restored: false,
+            limits: request.limits,
         }
     }
 }
@@ -904,6 +1083,16 @@ fn ends_the_job(error: &Error) -> bool {
     )
 }
 
+/// The archive's size for the expansion ratio (EXT-4): the open file's, or the named file's.
+/// Unknown for standard input.
+fn archive_size(archive: &Path, file: Option<&File>) -> Option<u64> {
+    match file {
+        Some(file) => file.metadata().ok().map(|m| m.len()),
+        None if archive == Path::new("-") => None,
+        None => fs::metadata(archive).ok().map(|m| m.len()),
+    }
+}
+
 /// Extract the selected members of `archive` into `destination`. Returns the
 /// number extracted.
 fn extract_into(
@@ -916,14 +1105,22 @@ fn extract_into(
     ledger: &mut Ledger,
 ) -> Result<u64> {
     let size_hint = frontend.as_ref().and_then(|options| options.size_hint);
+    let verify_manifest = frontend
+        .as_ref()
+        .is_some_and(|options| options.verify_manifest);
+    let archive_bytes = archive_size(archive, file.as_ref()).or(size_hint);
     restore_entries(
         destination,
         selection,
         progress,
         asker,
         frontend,
+        archive_bytes,
         ledger,
         |visit| {
+            if verify_manifest {
+                return integrity::read_archive(archive, file, progress, size_hint, visit);
+            }
             archive::visit_with_progress_hint(
                 archive,
                 file,
@@ -938,17 +1135,20 @@ fn extract_into(
 
 type RestoreVisitor<'a> = dyn FnMut(&entry::Entry, &mut dyn EntryContent) -> Result<()> + 'a;
 
+#[allow(clippy::too_many_arguments)]
 fn restore_entries(
     destination: &Path,
     selection: Selection<'_>,
     progress: &Progress,
     asker: Option<&Asker>,
     frontend: Option<ExtractOptions<'_>>,
+    archive_bytes: Option<u64>,
     ledger: &mut Ledger,
     read: impl FnOnce(&mut RestoreVisitor<'_>) -> Result<()>,
 ) -> Result<u64> {
     let mut frontend = frontend;
     fs::create_dir_all(destination)?;
+    let mut budget = limits::Budget::new(selection.limits, archive_bytes, destination);
     // `Fail` lets the extractor refuse existing files with its own message.
     // Every other policy replaces at the extractor, after the resolver has
     // decided which entries to write and where.
@@ -1000,6 +1200,15 @@ fn restore_entries(
                 note(&entry.path, "excluded by --strip-components");
             }
             return Ok(());
+        }
+        // EXT-4: before anything of it is written, and for every member, whatever happens to it
+        // below; a limit ends the job even when asked to keep going.
+        while let Err(error) = budget.admit(entry) {
+            let ask = budget.limits().ask;
+            if !allow_past_limit(&error, &entry.path, frontend.as_mut(), asker, ask)? {
+                return Err(error.at_member(&entry.path));
+            }
+            budget.lift(&error);
         }
         progress.file(&entry.path, None);
         let mut data = conflicts::Replay::new(data);
@@ -1077,6 +1286,9 @@ fn restore_entries(
         }
         Ok(())
     })?;
+    if extractor.has_deferred_work() {
+        progress.phase(Phase::FinishingExtraction);
+    }
     extractor.finish()?;
     if entries > 0 {
         ledger.wrote(destination);
@@ -1454,6 +1666,7 @@ fn decompress_stream(
     file: Option<File>,
     stdout: &mut Option<&mut Stdout<'_>>,
     progress: &Progress,
+    (allowance, ask): (Option<u64>, Option<&mut limits::StreamPrompt<'_>>),
 ) -> Result<Filter> {
     let metadata = match &file {
         Some(file) => file.metadata().ok(),
@@ -1490,7 +1703,8 @@ fn decompress_stream(
         sink(stdout, &request.output)?,
         request.overwrite,
         |writer| {
-            crate::copy(&mut reader, &mut progress.writer(writer))?;
+            let mut writer = limits::Capped::new(progress.writer(writer), allowance, ask);
+            crate::copy(&mut reader, &mut writer)?;
             Ok(())
         },
     )?;

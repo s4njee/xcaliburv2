@@ -1,0 +1,478 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1288 748" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace" font-size="14" role="img" aria-label="The xdis2 monitor"><rect width="100%" height="100%" rx="8" fill="#14171c"/>
+<text x="22.4" y="27.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#eeeeee" font-weight="700" xml:space="preserve">XDIS</text>
+<text x="72.8" y="27.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#ffb020" xml:space="preserve">·</text>
+<text x="98.0" y="27.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#ffb020" xml:space="preserve">REPLAY</text>
+<text x="165.2" y="27.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">·</text>
+<text x="190.4" y="27.5" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">1 queues</text>
+<text x="274.4" y="27.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">·</text>
+<text x="299.6" y="27.5" textLength="58.8" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">2 hosts</text>
+<text x="375.2" y="27.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">·</text>
+<text x="400.4" y="27.5" textLength="92.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">10/10 slots</text>
+<text x="509.6" y="27.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">·</text>
+<text x="534.8" y="27.5" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">57.4 fps</text>
+<text x="618.8" y="27.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">·</text>
+<text x="644.0" y="27.5" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">today 67</text>
+<text x="728.0" y="27.5" textLength="176.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">548.3 GiB → 248.0 GiB</text>
+<text x="14.0" y="45.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#2d8cff" xml:space="preserve">┌</text>
+<text x="30.8" y="45.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#eeeeee" font-weight="700" xml:space="preserve">QUEUES</text>
+<text x="89.6" y="45.5" textLength="1184.4" lengthAdjust="spacingAndGlyphs" fill="#2d8cff" xml:space="preserve">────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐</text>
+<text x="14.0" y="63.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#2d8cff" xml:space="preserve">│</text>
+<text x="22.4" y="63.5" textLength="117.6" lengthAdjust="spacingAndGlyphs" fill="#eeeeee" font-weight="700" xml:space="preserve">› example-show</text>
+<text x="156.8" y="63.5" textLength="58.8" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">running</text>
+<text x="232.4" y="63.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">w1</text>
+<text x="266.0" y="63.5" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">3/3 open</text>
+<text x="350.0" y="63.5" textLength="84.0" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">16 waiting</text>
+<text x="450.8" y="63.5" textLength="58.8" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">71 done</text>
+<text x="526.4" y="63.5" textLength="84.0" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">ETA 6h 21m</text>
+<text x="644.0" y="63.5" textLength="386.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">Example Show, season 6, Example Show, season 7</text>
+<text x="1265.6" y="63.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#2d8cff" xml:space="preserve">│</text>
+<text x="14.0" y="81.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#2d8cff" xml:space="preserve">│</text>
+<text x="56.0" y="81.5" textLength="210.0" lengthAdjust="spacingAndGlyphs" fill="#a44347" xml:space="preserve">━━━━━━━━━━━━━━━━━━━━━━━━━</text>
+<text x="266.0" y="81.5" textLength="58.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">╺━━━━━━</text>
+<text x="341.6" y="81.5" textLength="42.0" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">79.6%</text>
+<text x="400.4" y="81.5" textLength="218.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">5,040,515/6,331,309 frames</text>
+<text x="635.6" y="81.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">·</text>
+<text x="660.8" y="81.5" textLength="243.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">≈587.6 GiB in → 267.4 GiB out</text>
+<text x="1265.6" y="81.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#2d8cff" xml:space="preserve">│</text>
+<text x="14.0" y="99.5" textLength="1260.0" lengthAdjust="spacingAndGlyphs" fill="#2d8cff" xml:space="preserve">└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘</text>
+<text x="14.0" y="117.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">┌</text>
+<text x="30.8" y="117.5" textLength="58.8" lengthAdjust="spacingAndGlyphs" fill="#eeeeee" font-weight="700" xml:space="preserve">ENCODES</text>
+<text x="98.0" y="117.5" textLength="554.4" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">────────────────────────────────────────────────────────────────┐┌</text>
+<text x="660.8" y="117.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#eeeeee" font-weight="700" xml:space="preserve">LOG</text>
+<text x="694.4" y="117.5" textLength="579.6" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">────────────────────────────────────────────────────────────────────┐</text>
+<text x="14.0" y="135.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">│</text>
+<text x="39.2" y="135.5" textLength="100.8" lengthAdjust="spacingAndGlyphs" fill="#2d8cff" xml:space="preserve">example-show</text>
+<text x="156.8" y="135.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#2d8cff" xml:space="preserve">#202</text>
+<text x="207.2" y="135.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#2d8cff" xml:space="preserve">S06E09</text>
+<text x="274.4" y="135.5" textLength="184.8" lengthAdjust="spacingAndGlyphs" fill="#2d8cff" xml:space="preserve">Example Show, season 6</text>
+<text x="476.0" y="135.5" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">encoding</text>
+<text x="635.6" y="135.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="652.4" y="135.5" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">22:52:25</text>
+<text x="736.4" y="135.5" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">transfer</text>
+<text x="820.4" y="135.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">#202</text>
+<text x="870.8" y="135.5" textLength="168.0" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">workstation1 collect</text>
+<text x="1265.6" y="135.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">│</text>
+<text x="14.0" y="153.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">│</text>
+<text x="56.0" y="153.5" textLength="134.4" lengthAdjust="spacingAndGlyphs" fill="#7a684f" xml:space="preserve">━━━━━━━━━━━━━━━╸</text>
+<text x="190.4" y="153.5" textLength="126.0" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">━━━━━━━━━━━━━━━</text>
+<text x="333.2" y="153.5" textLength="42.0" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">51.3%</text>
+<text x="392.0" y="153.5" textLength="92.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">35202/68564</text>
+<text x="501.2" y="153.5" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">57.4 fps</text>
+<text x="585.2" y="153.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">ETA 9m</text>
+<text x="635.6" y="153.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="652.4" y="153.5" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">22:52:25</text>
+<text x="736.4" y="153.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">task</text>
+<text x="786.8" y="153.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">#202</text>
+<text x="837.2" y="153.5" textLength="176.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">workstation1 verified</text>
+<text x="1265.6" y="153.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">│</text>
+<text x="14.0" y="171.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">│</text>
+<text x="56.0" y="171.5" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#5ecb77" xml:space="preserve">━━━━━━━━</text>
+<text x="123.2" y="171.5" textLength="84.0" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━━━━━━━━━</text>
+<text x="207.2" y="171.5" textLength="92.4" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">━━━━━━━━━━━</text>
+<text x="316.4" y="171.5" textLength="92.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">8/29 chunks</text>
+<text x="425.6" y="171.5" textLength="75.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">10 active</text>
+<text x="635.6" y="171.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="652.4" y="171.5" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">22:52:25</text>
+<text x="736.4" y="171.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">task</text>
+<text x="786.8" y="171.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">#202</text>
+<text x="837.2" y="171.5" textLength="159.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">workstation1 leased</text>
+<text x="1265.6" y="171.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">│</text>
+<text x="14.0" y="189.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">│</text>
+<text x="56.0" y="189.5" textLength="151.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">main 4 at 21.5 fps</text>
+<text x="224.0" y="189.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">·</text>
+<text x="249.2" y="189.5" textLength="218.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">workstation1 6 at 35.9 fps</text>
+<text x="484.4" y="189.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">·</text>
+<text x="509.6" y="189.5" textLength="75.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">audio 1/1</text>
+<text x="635.6" y="189.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="652.4" y="189.5" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">22:52:41</text>
+<text x="736.4" y="189.5" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">transfer</text>
+<text x="820.4" y="189.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">#204</text>
+<text x="870.8" y="189.5" textLength="168.0" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">workstation1 collect</text>
+<text x="1265.6" y="189.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">│</text>
+<text x="14.0" y="207.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">│</text>
+<text x="39.2" y="207.5" textLength="100.8" lengthAdjust="spacingAndGlyphs" fill="#2d8cff" xml:space="preserve">example-show</text>
+<text x="156.8" y="207.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#2d8cff" xml:space="preserve">#203</text>
+<text x="207.2" y="207.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#2d8cff" xml:space="preserve">S06E10</text>
+<text x="274.4" y="207.5" textLength="184.8" lengthAdjust="spacingAndGlyphs" fill="#2d8cff" xml:space="preserve">Example Show, season 6</text>
+<text x="476.0" y="207.5" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">starting</text>
+<text x="635.6" y="207.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="652.4" y="207.5" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">22:52:41</text>
+<text x="736.4" y="207.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">task</text>
+<text x="786.8" y="207.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">#204</text>
+<text x="837.2" y="207.5" textLength="176.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">workstation1 verified</text>
+<text x="1265.6" y="207.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">│</text>
+<text x="14.0" y="225.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">│</text>
+<text x="56.0" y="225.5" textLength="268.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━</text>
+<text x="341.6" y="225.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">0.0%</text>
+<text x="392.0" y="225.5" textLength="58.8" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">0/68252</text>
+<text x="467.6" y="225.5" textLength="58.8" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">0.0 fps</text>
+<text x="543.2" y="225.5" textLength="42.0" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">ETA —</text>
+<text x="635.6" y="225.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="652.4" y="225.5" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">22:52:58</text>
+<text x="736.4" y="225.5" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">transfer</text>
+<text x="820.4" y="225.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">#202</text>
+<text x="870.8" y="225.5" textLength="168.0" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">workstation1 collect</text>
+<text x="1265.6" y="225.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">│</text>
+<text x="14.0" y="243.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">│</text>
+<text x="56.0" y="243.5" textLength="243.6" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">━━━━━━━━━━━━━━━━━━━━━━━━━━━━━</text>
+<text x="316.4" y="243.5" textLength="92.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">0/29 chunks</text>
+<text x="425.6" y="243.5" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">0 active</text>
+<text x="635.6" y="243.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="652.4" y="243.5" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">22:52:58</text>
+<text x="736.4" y="243.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">task</text>
+<text x="786.8" y="243.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">#202</text>
+<text x="837.2" y="243.5" textLength="176.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">workstation1 verified</text>
+<text x="1265.6" y="243.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">│</text>
+<text x="14.0" y="261.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">│</text>
+<text x="56.0" y="261.5" textLength="75.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">audio 1/1</text>
+<text x="148.4" y="261.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">·</text>
+<text x="173.6" y="261.5" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">subs 3/3</text>
+<text x="257.6" y="261.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">·</text>
+<text x="282.8" y="261.5" textLength="58.8" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">mux 0/1</text>
+<text x="635.6" y="261.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="652.4" y="261.5" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">22:52:58</text>
+<text x="736.4" y="261.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">task</text>
+<text x="786.8" y="261.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">#202</text>
+<text x="837.2" y="261.5" textLength="159.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">workstation1 leased</text>
+<text x="1265.6" y="261.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">│</text>
+<text x="14.0" y="279.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">│</text>
+<text x="39.2" y="279.5" textLength="100.8" lengthAdjust="spacingAndGlyphs" fill="#2d8cff" xml:space="preserve">example-show</text>
+<text x="156.8" y="279.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#2d8cff" xml:space="preserve">#204</text>
+<text x="207.2" y="279.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#2d8cff" xml:space="preserve">S06E11</text>
+<text x="274.4" y="279.5" textLength="184.8" lengthAdjust="spacingAndGlyphs" fill="#2d8cff" xml:space="preserve">Example Show, season 6</text>
+<text x="476.0" y="279.5" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">starting</text>
+<text x="635.6" y="279.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="652.4" y="279.5" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">22:54:30</text>
+<text x="736.4" y="279.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">task</text>
+<text x="786.8" y="279.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">#204</text>
+<text x="837.2" y="279.5" textLength="109.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">main verified</text>
+<text x="1265.6" y="279.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">│</text>
+<text x="14.0" y="297.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">│</text>
+<text x="56.0" y="297.5" textLength="268.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━</text>
+<text x="341.6" y="297.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">0.0%</text>
+<text x="392.0" y="297.5" textLength="58.8" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">0/68564</text>
+<text x="467.6" y="297.5" textLength="58.8" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">0.0 fps</text>
+<text x="543.2" y="297.5" textLength="42.0" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">ETA —</text>
+<text x="635.6" y="297.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="652.4" y="297.5" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">22:54:30</text>
+<text x="736.4" y="297.5" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">transfer</text>
+<text x="820.4" y="297.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">#204</text>
+<text x="870.8" y="297.5" textLength="151.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">workstation1 index</text>
+<text x="1265.6" y="297.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">│</text>
+<text x="14.0" y="315.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">│</text>
+<text x="56.0" y="315.5" textLength="243.6" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">━━━━━━━━━━━━━━━━━━━━━━━━━━━━━</text>
+<text x="316.4" y="315.5" textLength="92.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">0/29 chunks</text>
+<text x="425.6" y="315.5" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">0 active</text>
+<text x="635.6" y="315.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="652.4" y="315.5" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">22:54:30</text>
+<text x="736.4" y="315.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">task</text>
+<text x="786.8" y="315.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">#204</text>
+<text x="837.2" y="315.5" textLength="159.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">workstation1 leased</text>
+<text x="1265.6" y="315.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">│</text>
+<text x="14.0" y="333.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">│</text>
+<text x="56.0" y="333.5" textLength="75.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">audio 1/1</text>
+<text x="148.4" y="333.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">·</text>
+<text x="173.6" y="333.5" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">subs 3/3</text>
+<text x="257.6" y="333.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">·</text>
+<text x="282.8" y="333.5" textLength="58.8" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">mux 0/1</text>
+<text x="635.6" y="333.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="652.4" y="333.5" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">22:54:31</text>
+<text x="736.4" y="333.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">task</text>
+<text x="786.8" y="333.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">#204</text>
+<text x="837.2" y="333.5" textLength="176.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">workstation1 verified</text>
+<text x="1265.6" y="333.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">│</text>
+<text x="14.0" y="351.5" textLength="1260.0" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">└─────────────────────────────────────────────────────────────────────────┘└─────────────────────────────────────────────────────────────────────────┘</text>
+<text x="14.0" y="369.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">┌</text>
+<text x="30.8" y="369.5" textLength="42.0" lengthAdjust="spacingAndGlyphs" fill="#eeeeee" font-weight="700" xml:space="preserve">FLEET</text>
+<text x="81.2" y="369.5" textLength="1192.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐</text>
+<text x="14.0" y="387.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">│┌</text>
+<text x="47.6" y="387.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#eeeeee" font-weight="700" xml:space="preserve">main</text>
+<text x="98.0" y="387.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#eeeeee" font-weight="700" xml:space="preserve">4/4</text>
+<text x="140.0" y="387.5" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#eeeeee" font-weight="700" xml:space="preserve">21.5 fps</text>
+<text x="215.6" y="387.5" textLength="436.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">──────────────────────────────────────────────────┐┌</text>
+<text x="669.2" y="387.5" textLength="100.8" lengthAdjust="spacingAndGlyphs" fill="#eeeeee" font-weight="700" xml:space="preserve">workstation1</text>
+<text x="786.8" y="387.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#eeeeee" font-weight="700" xml:space="preserve">6/6</text>
+<text x="828.8" y="387.5" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#eeeeee" font-weight="700" xml:space="preserve">35.9 fps</text>
+<text x="904.4" y="387.5" textLength="369.6" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">──────────────────────────────────────────┐│</text>
+<text x="14.0" y="405.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="39.2" y="405.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">cpu</text>
+<text x="89.6" y="405.5" textLength="176.4" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━━━━━━━━━━━━━━━━━━━━</text>
+<text x="266.0" y="405.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">╺━━</text>
+<text x="308.0" y="405.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">89%</text>
+<text x="350.0" y="405.5" textLength="159.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">load 64.1 60.6 56.7</text>
+<text x="635.6" y="405.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="660.8" y="405.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">cpu</text>
+<text x="711.2" y="405.5" textLength="184.8" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━━━━━━━━━━━━━━━━━━━━━</text>
+<text x="896.0" y="405.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">╺━</text>
+<text x="929.6" y="405.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">93%</text>
+<text x="971.6" y="405.5" textLength="159.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">load 38.7 38.2 38.3</text>
+<text x="1257.2" y="405.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="14.0" y="423.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="39.2" y="423.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">temp</text>
+<text x="89.6" y="423.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">cpu</text>
+<text x="123.2" y="423.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#f53846" xml:space="preserve">94°C</text>
+<text x="173.6" y="423.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">ccd1</text>
+<text x="215.6" y="423.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#e3434a" xml:space="preserve">88°C</text>
+<text x="266.0" y="423.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">ccd2</text>
+<text x="308.0" y="423.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#da494b" xml:space="preserve">85°C</text>
+<text x="358.4" y="423.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">gpu</text>
+<text x="392.0" y="423.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#5b9962" xml:space="preserve">44°C</text>
+<text x="442.4" y="423.5" textLength="42.0" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">nvme0</text>
+<text x="492.8" y="423.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#897c5a" xml:space="preserve">59°C</text>
+<text x="543.2" y="423.5" textLength="42.0" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">nvme1</text>
+<text x="593.6" y="423.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#42a967" xml:space="preserve">36°C</text>
+<text x="635.6" y="423.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="660.8" y="423.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">temp</text>
+<text x="711.2" y="423.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">cpu</text>
+<text x="744.8" y="423.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#e64249" xml:space="preserve">89°C</text>
+<text x="795.2" y="423.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">ccd1</text>
+<text x="837.2" y="423.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#e84049" xml:space="preserve">90°C</text>
+<text x="887.6" y="423.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">ccd2</text>
+<text x="929.6" y="423.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#c6564f" xml:space="preserve">79°C</text>
+<text x="980.0" y="423.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">gpu</text>
+<text x="1013.6" y="423.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#36b069" xml:space="preserve">32°C</text>
+<text x="1064.0" y="423.5" textLength="42.0" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">nvme0</text>
+<text x="1114.4" y="423.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#39ae69" xml:space="preserve">33°C</text>
+<text x="1164.8" y="423.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">dimm</text>
+<text x="1206.8" y="423.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#539e64" xml:space="preserve">42°C</text>
+<text x="1257.2" y="423.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="14.0" y="441.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="39.2" y="441.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">00</text>
+<text x="64.4" y="441.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━</text>
+<text x="81.2" y="441.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">╺</text>
+<text x="106.4" y="441.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">78% 06</text>
+<text x="165.2" y="441.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="207.2" y="441.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">90% 12</text>
+<text x="266.0" y="441.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="308.0" y="441.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">89% 18</text>
+<text x="366.8" y="441.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="408.8" y="441.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">94% 24</text>
+<text x="467.6" y="441.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━━</text>
+<text x="501.2" y="441.5" textLength="58.8" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">100% 30</text>
+<text x="568.4" y="441.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="610.4" y="441.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">95%</text>
+<text x="635.6" y="441.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="660.8" y="441.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">00</text>
+<text x="686.0" y="441.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="728.0" y="441.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">95% 06</text>
+<text x="786.8" y="441.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="828.8" y="441.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">87% 12</text>
+<text x="887.6" y="441.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="929.6" y="441.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">91% 18</text>
+<text x="988.4" y="441.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="1030.4" y="441.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">98% 24</text>
+<text x="1089.2" y="441.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="1131.2" y="441.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">95% 30</text>
+<text x="1190.0" y="441.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="1232.0" y="441.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">90%</text>
+<text x="1257.2" y="441.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="14.0" y="459.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="39.2" y="459.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">01</text>
+<text x="64.4" y="459.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━</text>
+<text x="81.2" y="459.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">╺</text>
+<text x="106.4" y="459.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">83% 07</text>
+<text x="165.2" y="459.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="207.2" y="459.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">91% 13</text>
+<text x="266.0" y="459.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="308.0" y="459.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">91% 19</text>
+<text x="366.8" y="459.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="408.8" y="459.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">97% 25</text>
+<text x="467.6" y="459.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="509.6" y="459.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">95% 31</text>
+<text x="568.4" y="459.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="610.4" y="459.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">92%</text>
+<text x="635.6" y="459.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="660.8" y="459.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">01</text>
+<text x="686.0" y="459.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="728.0" y="459.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">93% 07</text>
+<text x="786.8" y="459.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="828.8" y="459.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">93% 13</text>
+<text x="887.6" y="459.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="929.6" y="459.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">89% 19</text>
+<text x="988.4" y="459.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="1030.4" y="459.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">95% 25</text>
+<text x="1089.2" y="459.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="1131.2" y="459.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">99% 31</text>
+<text x="1190.0" y="459.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="1232.0" y="459.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">97%</text>
+<text x="1257.2" y="459.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="14.0" y="477.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="39.2" y="477.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">02</text>
+<text x="64.4" y="477.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━</text>
+<text x="81.2" y="477.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">╺</text>
+<text x="106.4" y="477.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">76% 08</text>
+<text x="165.2" y="477.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━</text>
+<text x="182.0" y="477.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">╺</text>
+<text x="207.2" y="477.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">77% 14</text>
+<text x="266.0" y="477.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="308.0" y="477.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">89% 20</text>
+<text x="366.8" y="477.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="408.8" y="477.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">93% 26</text>
+<text x="467.6" y="477.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="509.6" y="477.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">93%</text>
+<text x="635.6" y="477.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="660.8" y="477.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">02</text>
+<text x="686.0" y="477.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="728.0" y="477.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">88% 08</text>
+<text x="786.8" y="477.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="828.8" y="477.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">93% 14</text>
+<text x="887.6" y="477.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="929.6" y="477.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">95% 20</text>
+<text x="988.4" y="477.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="1030.4" y="477.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">98% 26</text>
+<text x="1089.2" y="477.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="1131.2" y="477.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">92%</text>
+<text x="1257.2" y="477.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="14.0" y="495.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="39.2" y="495.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">03</text>
+<text x="64.4" y="495.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="106.4" y="495.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">85% 09</text>
+<text x="165.2" y="495.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━</text>
+<text x="182.0" y="495.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">╺</text>
+<text x="207.2" y="495.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">77% 15</text>
+<text x="266.0" y="495.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="308.0" y="495.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">89% 21</text>
+<text x="366.8" y="495.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━</text>
+<text x="383.6" y="495.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">╺</text>
+<text x="408.8" y="495.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">83% 27</text>
+<text x="467.6" y="495.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="509.6" y="495.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">93%</text>
+<text x="635.6" y="495.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="660.8" y="495.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">03</text>
+<text x="686.0" y="495.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="728.0" y="495.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">94% 09</text>
+<text x="786.8" y="495.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="828.8" y="495.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">90% 15</text>
+<text x="887.6" y="495.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="929.6" y="495.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">92% 21</text>
+<text x="988.4" y="495.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="1030.4" y="495.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">96% 27</text>
+<text x="1089.2" y="495.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="1131.2" y="495.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">93%</text>
+<text x="1257.2" y="495.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="14.0" y="513.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="39.2" y="513.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">04</text>
+<text x="64.4" y="513.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="106.4" y="513.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">93% 10</text>
+<text x="165.2" y="513.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="207.2" y="513.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">84% 16</text>
+<text x="266.0" y="513.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="308.0" y="513.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">98% 22</text>
+<text x="366.8" y="513.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="408.8" y="513.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">92% 28</text>
+<text x="467.6" y="513.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="509.6" y="513.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">90%</text>
+<text x="635.6" y="513.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="660.8" y="513.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">04</text>
+<text x="686.0" y="513.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="728.0" y="513.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">94% 10</text>
+<text x="786.8" y="513.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="828.8" y="513.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">93% 16</text>
+<text x="887.6" y="513.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="929.6" y="513.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">95% 22</text>
+<text x="988.4" y="513.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="1030.4" y="513.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">97% 28</text>
+<text x="1089.2" y="513.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="1131.2" y="513.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">95%</text>
+<text x="1257.2" y="513.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="14.0" y="531.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="39.2" y="531.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">05</text>
+<text x="64.4" y="531.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="106.4" y="531.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">95% 11</text>
+<text x="165.2" y="531.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="207.2" y="531.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">84% 17</text>
+<text x="266.0" y="531.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="308.0" y="531.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">89% 23</text>
+<text x="366.8" y="531.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="408.8" y="531.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">89% 29</text>
+<text x="467.6" y="531.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="509.6" y="531.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">91%</text>
+<text x="635.6" y="531.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="660.8" y="531.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">05</text>
+<text x="686.0" y="531.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="728.0" y="531.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">95% 11</text>
+<text x="786.8" y="531.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="828.8" y="531.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">92% 17</text>
+<text x="887.6" y="531.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="929.6" y="531.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">93% 23</text>
+<text x="988.4" y="531.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="1030.4" y="531.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">97% 29</text>
+<text x="1089.2" y="531.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="1131.2" y="531.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">97%</text>
+<text x="1257.2" y="531.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="14.0" y="549.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="39.2" y="549.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">gpu</text>
+<text x="89.6" y="549.5" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">━━━━━━━━</text>
+<text x="182.0" y="549.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">4%</text>
+<text x="215.6" y="549.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#5b9962" xml:space="preserve">44°C</text>
+<text x="266.0" y="549.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">28 W</text>
+<text x="316.4" y="549.5" textLength="117.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">2.1 / 15.9 GiB</text>
+<text x="635.6" y="549.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="660.8" y="549.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">gpu</text>
+<text x="711.2" y="549.5" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">━━━━━━━━</text>
+<text x="803.6" y="549.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">0%</text>
+<text x="837.2" y="549.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#36b069" xml:space="preserve">32°C</text>
+<text x="887.6" y="549.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">3 W</text>
+<text x="929.6" y="549.5" textLength="109.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">0.0 / 8.0 GiB</text>
+<text x="1257.2" y="549.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="14.0" y="567.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="39.2" y="567.5" textLength="134.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">power wall 516 W</text>
+<text x="635.6" y="567.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="660.8" y="567.5" textLength="58.8" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">power —</text>
+<text x="1257.2" y="567.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="14.0" y="585.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="39.2" y="585.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">mem</text>
+<text x="89.6" y="585.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━━━</text>
+<text x="123.2" y="585.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">╺━━━</text>
+<text x="173.6" y="585.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">52%</text>
+<text x="215.6" y="585.5" textLength="126.0" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">32.1 / 61.9 GiB</text>
+<text x="635.6" y="585.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="660.8" y="585.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">mem</text>
+<text x="711.2" y="585.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">━━╸</text>
+<text x="736.4" y="585.5" textLength="42.0" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">━━━━━</text>
+<text x="795.2" y="585.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">37%</text>
+<text x="837.2" y="585.5" textLength="126.0" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">11.3 / 30.4 GiB</text>
+<text x="1257.2" y="585.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="14.0" y="603.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="39.2" y="603.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">free</text>
+<text x="89.6" y="603.5" textLength="201.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">29.8 GiB / 6.8 GiB floor</text>
+<text x="635.6" y="603.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="660.8" y="603.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">free</text>
+<text x="711.2" y="603.5" textLength="201.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">19.1 GiB / 4.4 GiB floor</text>
+<text x="1257.2" y="603.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="14.0" y="621.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="39.2" y="621.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">past</text>
+<text x="89.6" y="621.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">⣿</text>
+<text x="635.6" y="621.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="660.8" y="621.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">past</text>
+<text x="711.2" y="621.5" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#c32941" xml:space="preserve">⣿</text>
+<text x="1257.2" y="621.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="14.0" y="639.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="39.2" y="639.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">net</text>
+<text x="89.6" y="639.5" textLength="193.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">↓1.2 MiB/s ↑742.8 KiB/s</text>
+<text x="635.6" y="639.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="660.8" y="639.5" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">net</text>
+<text x="711.2" y="639.5" textLength="184.8" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">↓7.0 KiB/s ↑11.2 KiB/s</text>
+<text x="1257.2" y="639.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="14.0" y="657.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="39.2" y="657.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">disk</text>
+<text x="89.6" y="657.5" textLength="184.8" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">↓8.4 MiB/s ↑36.1 MiB/s</text>
+<text x="635.6" y="657.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="660.8" y="657.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">disk</text>
+<text x="711.2" y="657.5" textLength="193.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">↓4.5 MiB/s ↑484.0 KiB/s</text>
+<text x="1257.2" y="657.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="14.0" y="675.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="39.2" y="675.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">room</text>
+<text x="89.6" y="675.5" textLength="142.8" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">530.7 GiB scratch</text>
+<text x="635.6" y="675.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="660.8" y="675.5" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">room</text>
+<text x="711.2" y="675.5" textLength="142.8" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">103.3 GiB scratch</text>
+<text x="1257.2" y="675.5" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">││</text>
+<text x="14.0" y="693.5" textLength="1260.0" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">│└────────────────────────────────────────────────────────────────────────┘└────────────────────────────────────────────────────────────────────────┘│</text>
+<text x="14.0" y="711.5" textLength="1260.0" lengthAdjust="spacingAndGlyphs" fill="#504f56" xml:space="preserve">└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘</text>
+<text x="14.0" y="729.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">q quit</text>
+<text x="89.6" y="729.5" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">Tab pane</text>
+<text x="182.0" y="729.5" textLength="75.6" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">↑↓ select</text>
+<text x="282.8" y="729.5" textLength="58.8" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">←→ host</text>
+<text x="366.8" y="729.5" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#9e9e9e" xml:space="preserve">? help</text>
+</svg>

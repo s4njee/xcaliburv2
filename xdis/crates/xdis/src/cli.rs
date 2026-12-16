@@ -99,6 +99,23 @@ enum Command {
     Plan(PlanArgs),
     /// Cut one video source into checked segments for chunked encoding, with the chunk layout
     Split(SplitArgs),
+    /// Encode an MKV in verified AV1 chunks locally and on optional SSH hosts
+    Av1(crate::av1::Options),
+    /// Run a video recipe or adjust its live worker targets
+    Video(crate::video::Video),
+    /// Add video recipes to the default xq queue
+    Queue(crate::video::Queue),
+    /// Build a verified HLS or DASH rendition ladder across local and SSH workers
+    Ladder(crate::av1::ladder::Options),
+    /// Show the per-scene quality report for a published AV1 video
+    Report {
+        /// Encoded video whose .quality.json report should be opened
+        #[arg(value_name = "FILE")]
+        video: PathBuf,
+        /// Print the full report as JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Run tasks for a coordinator over stdin and stdout (started by xdis itself)
     #[command(hide = true)]
     Worker(WorkerCmd),
@@ -322,6 +339,14 @@ pub fn env_string(name: &str) -> Option<String> {
 }
 
 fn run(cli: Cli) -> anyhow::Result<u8> {
+    let cli = match cli.command {
+        Command::Video(args) => return crate::video::video(args),
+        Command::Queue(args) => return crate::video::queue(args),
+        command => Cli { command, ..cli },
+    };
+    if let Command::Report { video, json } = &cli.command {
+        return crate::av1::report(video, *json);
+    }
     if let Command::Worker(w) = &cli.command {
         let slots = w
             .slots
@@ -334,12 +359,27 @@ fn run(cli: Cli) -> anyhow::Result<u8> {
             tools: w.tools.clone(),
         });
     }
-    let config = Config::load(cli.config.or_else(|| env_var("config").map(PathBuf::from)).as_deref())?;
     let db = match cli.db.or_else(|| env_var("db").map(PathBuf::from)) {
         Some(db) => db,
         None => Ledger::default_path()
             .context("cannot find the ledger: set XDG_STATE_HOME or HOME, or pass --db")?,
     };
+    // AV1 receives its SSH destinations explicitly and must not migrate or
+    // reinterpret unrelated workers in the suite's configuration.
+    if let Command::Av1(args) = &cli.command {
+        crate::events::choose(args.progress);
+        crate::events::start("xdis", "av1", &[]);
+        return crate::av1::run(&mut Ledger::open(&db)?, args);
+    }
+    if let Command::Ladder(args) = &cli.command {
+        crate::events::choose(args.progress);
+        crate::events::start("xdis", "ladder", &[]);
+        return crate::av1::ladder::run(&mut Ledger::open(&db)?, args);
+    }
+    if let Command::View { file } = &cli.command {
+        return view(&db, file.clone());
+    }
+    let config = Config::load(cli.config.or_else(|| env_var("config").map(PathBuf::from)).as_deref())?;
     if let Command::Run(run) = &cli.command {
         crate::events::choose(run.progress.unwrap_or_default());
         let job = match run.job {
@@ -367,7 +407,6 @@ fn run(cli: Cli) -> anyhow::Result<u8> {
         Command::Runs => runs(&db),
         Command::Failures { job, tsv } => failures(&db, job.as_deref(), tsv),
         Command::Status { run } => status(&db, run.as_deref()),
-        Command::View { file } => view(&db, file),
         Command::Doctor { workers } => doctor(&config, &db, &workers),
         Command::Clean { run, yes, abandon } => clean(&config, &db, &run, yes, abandon),
         Command::Probe(args) => {
@@ -408,7 +447,10 @@ fn run(cli: Cli) -> anyhow::Result<u8> {
             )?;
             Ok(exit::OK)
         }
-        Command::Worker(_) => unreachable!("handled above"),
+        Command::Av1(_) | Command::Ladder(_) | Command::Report { .. } | Command::View { .. } | Command::Worker(_)
+        | Command::Video(_) | Command::Queue(_) => {
+            unreachable!("handled above")
+        }
     }
 }
 

@@ -568,7 +568,7 @@ impl Convert {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(4.))
+                    .rounded(p.corner(4.))
                     .bg(p.surface)
                     .child(preview),
             )

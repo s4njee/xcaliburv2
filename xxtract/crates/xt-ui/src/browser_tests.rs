@@ -26,7 +26,7 @@ fn add_browser(
 }
 
 #[cfg(debug_assertions)]
-fn wait_for_job_state(
+pub(super) fn wait_for_job_state(
     view: &Entity<Browser>,
     cx: &mut VisualTestContext,
     condition: impl Fn(&Browser) -> bool,
@@ -137,6 +137,93 @@ fn archive_view_modes_keep_folder_cursor_keyboard_grid_and_preferences(cx: &mut 
 
 #[cfg(debug_assertions)]
 #[gpui::test]
+fn archive_page_keys_follow_visible_lines_in_all_views(cx: &mut TestAppContext) {
+    let scratch = tempfile::tempdir().unwrap();
+    let archive = scratch.path().join("Pages.tar");
+    let rows: Vec<_> = (0..240).map(|i| format!("entry{i:03}.txt")).collect();
+    fixture(
+        &archive,
+        &rows.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    cx.update(crate::init);
+    let (view, cx) = add_browser(cx, |window, cx| Browser::new(vec![archive], window, cx));
+    wait_for_job_state(&view, cx, |b| {
+        b.tab().unwrap().view.rows.len() == rows.len()
+    });
+    let list = view.read_with(cx, |b, _| b.list_focus.clone());
+    cx.update(|window, app| list.focus(window, app));
+
+    for mode in ["ctrl-1", "ctrl-2", "ctrl-3"] {
+        cx.simulate_keystrokes(mode);
+        let mut previous_step = None;
+        for height in [900., 600.] {
+            cx.simulate_resize(gpui::size(gpui::px(1360.), gpui::px(height)));
+            cx.simulate_keystrokes("home");
+            let (columns, viewport_height, first, second) = view.read_with(cx, |b, _| {
+                let tab = b.tab().unwrap();
+                let columns = tab.visual_columns;
+                let viewport = tab.scroll.0.borrow().base_handle.bounds();
+                let selector = |index: usize| {
+                    Box::leak(format!("member-{}", tab.view.rows[index].id.0).into_boxed_str())
+                };
+                (
+                    columns,
+                    viewport.size.height,
+                    selector(0),
+                    selector(columns),
+                )
+            });
+            let pitch =
+                cx.debug_bounds(second).unwrap().top() - cx.debug_bounds(first).unwrap().top();
+            let step = (viewport_height / pitch) as usize * columns;
+            assert!(step > columns, "{mode} at height {height}");
+            assert!(previous_step.is_none_or(|old| step < old), "{mode}");
+            previous_step = Some(step);
+
+            cx.simulate_modifiers_change(Modifiers {
+                shift: true,
+                ..Modifiers::default()
+            });
+            cx.simulate_keystrokes("shift-pagedown");
+            cx.simulate_modifiers_change(Modifiers::default());
+            view.read_with(cx, |b, _| {
+                let tab = b.tab().unwrap();
+                assert_eq!(tab.selection.cursor, Some(tab.view.rows[step].id), "{mode}");
+                assert_eq!(tab.selection.count, step + 1);
+            });
+            cx.simulate_keystrokes("pageup");
+            view.read_with(cx, |b, _| {
+                let tab = b.tab().unwrap();
+                assert_eq!(tab.selection.cursor, Some(tab.view.rows[0].id));
+                assert_eq!(tab.selection.count, 1);
+            });
+        }
+    }
+
+    cx.simulate_keystrokes("ctrl-1 escape");
+    let anchor = view.read_with(cx, |b, _| {
+        let tab = b.tab().unwrap();
+        assert!(tab.selection.cursor.is_none());
+        Box::leak(format!("member-{}", tab.view.rows[60].id.0).into_boxed_str())
+    });
+    change(&view, cx, |b, cx| {
+        b.tab()
+            .unwrap()
+            .scroll
+            .scroll_to_item_strict(60, gpui::ScrollStrategy::Top);
+        cx.notify();
+    });
+    assert!(cx.debug_bounds(anchor).is_some());
+    cx.simulate_keystrokes("ctrl-2");
+    let scroll_origin = cx.debug_bounds("archive-compact-list").unwrap().top();
+    let entry = cx
+        .debug_bounds(anchor)
+        .expect("scrolled entry remains visible");
+    assert!(entry.top() < scroll_origin + crate::scale::px(29.));
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
 fn thumbnail_grid_decodes_visible_members_and_skips_large_or_corrupt_inputs(
     cx: &mut TestAppContext,
 ) {
@@ -239,6 +326,305 @@ fn click_debug(cx: &mut VisualTestContext, selector: &'static str) {
     let center = cx.debug_bounds(selector).expect(selector).center();
     cx.simulate_click(center, Modifiers::default());
     cx.run_until_parked();
+}
+
+#[cfg(debug_assertions)]
+mod late_stop {
+    use super::*;
+    use xt_core::{
+        engine::{
+            Result,
+            job::{Engine, JobId, JobResult, Request, Status},
+            questions::{Answer, OnConflict, QuestionId},
+        },
+        jobs::{JobRunner, JobUpdate},
+        trash::TrashPolicy,
+    };
+
+    // Run one small real job, then withhold its result until the user clicks
+    // Cancel. This places the click after publication but before the UI poll.
+    #[derive(Default)]
+    struct HoldCompletedJob {
+        result: Option<JobResult>,
+        release: bool,
+    }
+
+    impl JobRunner for HoldCompletedJob {
+        fn start(&mut self, request: Request) -> Result<JobId> {
+            assert!(
+                self.result.is_none() && !self.release,
+                "unexpected follow-up job: {request:?}"
+            );
+            let result = Engine::new().run(request);
+            assert_eq!(result.status, Status::Succeeded, "{:?}", result.error);
+            self.result = Some(result);
+            Ok(JobId(1))
+        }
+
+        fn drain(&mut self, _: JobId) -> Vec<JobUpdate> {
+            if self.release
+                && let Some(result) = self.result.take()
+            {
+                return vec![JobUpdate::Finished(Box::new(result))];
+            }
+            Vec::new()
+        }
+
+        fn answer(&mut self, _: JobId, _: QuestionId, _: Answer) -> Result<()> {
+            panic!("the fixture does not ask questions")
+        }
+
+        fn cancel(&mut self, _: JobId) -> Result<()> {
+            assert!(
+                self.result.is_some(),
+                "the job must have completed before Cancel"
+            );
+            self.release = true;
+            Ok(())
+        }
+    }
+
+    fn stop_after_output(view: &Entity<Browser>, cx: &mut VisualTestContext) {
+        click_debug(cx, "extract-job-cancel");
+        wait_for_job_state(view, cx, |browser| {
+            browser
+                .jobs
+                .shown()
+                .is_some_and(|job| job.view.status() == Some(Status::Succeeded))
+        });
+        assert!(cx.debug_bounds("job-finished-before-stop").is_some());
+        assert!(cx.debug_bounds("extract-result-close").is_some());
+    }
+
+    #[gpui::test]
+    fn late_cancel_keeps_created_archive_without_starting_verification(cx: &mut TestAppContext) {
+        let scratch = tempfile::tempdir().unwrap();
+        let source = scratch.path().join("original.txt");
+        let archive = scratch.path().join("original.txt.zip");
+        fs::write(&source, b"original").unwrap();
+        cx.update(crate::init);
+        let (view, cx) = add_browser(cx, |window, cx| {
+            let mut browser = Browser::new(Vec::new(), window, cx);
+            browser.jobs.runner = Box::<HoldCompletedJob>::default();
+            browser.open_create_dialog(vec![source.clone()], window, cx);
+            browser
+        });
+        cx.simulate_resize(gpui::size(gpui::px(1360.), gpui::px(900.)));
+        wait_for_job_state(&view, cx, |browser| {
+            browser
+                .create_dialog
+                .as_ref()
+                .is_some_and(|dialog| dialog.can_create() && dialog.verify_after)
+        });
+        click_debug(cx, "create-trash-sources");
+        click_debug(cx, "create-submit");
+        wait_for_job_state(&view, cx, |browser| browser.jobs.shown().is_some());
+        let published = fs::read(&archive).unwrap();
+        stop_after_output(&view, cx);
+        assert!(cx.debug_bounds("trash-after-verification").is_none());
+        assert_eq!(fs::read(source).unwrap(), b"original");
+        assert_eq!(fs::read(archive).unwrap(), published);
+    }
+
+    #[gpui::test]
+    fn late_cancel_keeps_extracted_files_and_stops_trash_and_the_batch(cx: &mut TestAppContext) {
+        let scratch = tempfile::tempdir().unwrap();
+        let first = scratch.path().join("first.tar");
+        let second = scratch.path().join("second.tar");
+        let output = scratch.path().join("output");
+        fixture(&first, &["first.txt"]);
+        fixture(&second, &["second.txt"]);
+        fs::create_dir(&output).unwrap();
+        cx.update(crate::init);
+        let (view, cx) = add_browser(cx, |window, cx| {
+            let mut browser = Browser::new_without_session(window, cx);
+            browser.jobs.runner = Box::<HoldCompletedJob>::default();
+            browser.extract_preferences.trash = TrashPolicy::Ask;
+            browser.extract_preferences.archive_folder = false;
+            browser.extract_preferences.conflicts = OnConflict::Replace;
+            browser.begin_desktop(
+                crate::DesktopAction::ExtractTo,
+                vec![first.clone(), second.clone()],
+                window,
+                cx,
+            );
+            browser
+        });
+        cx.simulate_resize(gpui::size(gpui::px(920.), gpui::px(700.)));
+        wait_for_job_state(&view, cx, |browser| browser.extract_dialog.is_some());
+        change(&view, cx, |browser, cx| {
+            browser.set_destination(output.clone(), cx)
+        });
+        click_debug(cx, "extract-submit");
+        wait_for_job_state(&view, cx, |browser| browser.jobs.shown().is_some());
+        assert_eq!(fs::read(output.join("first.txt")).unwrap(), b"\0");
+        stop_after_output(&view, cx);
+        assert!(cx.debug_bounds("trash-after-extraction").is_none());
+        assert!(!view.read_with(cx, |browser, _| browser.standalone_has_next()));
+        click_debug(cx, "extract-result-close");
+        assert!(first.is_file() && second.is_file());
+        assert_eq!(fs::read(output.join("first.txt")).unwrap(), b"\0");
+        assert!(!output.join("second.txt").exists());
+    }
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn settings_apply_changes_defaults_and_escape_discards_the_draft(cx: &mut TestAppContext) {
+    use xt_core::{engine::questions::OnConflict, state::ViewMode};
+
+    let scratch = tempfile::tempdir().unwrap();
+    let archive = scratch.path().join("sample.tar");
+    fixture(&archive, &["folder/member.txt"]);
+    cx.update(crate::init);
+    let (view, cx) = add_browser(cx, |window, cx| Browser::new(vec![archive], window, cx));
+    cx.simulate_resize(gpui::size(gpui::px(1360.), gpui::px(900.)));
+    wait_for_job_state(&view, cx, |b| b.tab().unwrap().session().is_some());
+    let (send, receive) = std::sync::mpsc::channel();
+    change(&view, cx, |b, _| b.state_writer = Some(send));
+
+    let prior_focus = cx.update(|window, cx| window.focused(cx));
+    cx.simulate_keystrokes("ctrl-,");
+    for _ in 0..3 {
+        cx.simulate_keystrokes("tab");
+    }
+    cx.update(|window, cx| {
+        let keystroke = gpui::Keystroke::parse("space").unwrap();
+        window.dispatch_event(
+            gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        view.read_with(cx, |b, _| b.settings_dialog.as_ref().unwrap().default_view),
+        ViewMode::List
+    );
+    let modal = view.read_with(cx, |b, _| b.modal_focus.clone());
+    for _ in 0..35 {
+        cx.simulate_keystrokes("tab");
+        assert!(cx.update(|window, cx| modal.contains_focused(window, cx)));
+    }
+    assert_eq!(view.read_with(cx, |b, _| b.default_view), ViewMode::Details);
+    cx.simulate_keystrokes("escape");
+    assert!(cx.debug_bounds("settings-dialog").is_none());
+    assert_eq!(cx.update(|window, cx| window.focused(cx)), prior_focus);
+    assert!(receive.try_recv().is_err());
+
+    cx.simulate_keystrokes("alt-l end enter");
+    click_debug(cx, "Default archive view-List");
+    click_debug(cx, "settings-reopen");
+    click_debug(cx, "settings-column-size");
+    click_debug(cx, "If a file already exists-Skip");
+    click_debug(cx, "settings-archive-folder");
+    click_debug(cx, "settings-strip-folder");
+    click_debug(cx, "settings-show-destination");
+    click_debug(cx, "Temporary copy per opened member-128 MiB");
+    click_debug(cx, "Temporary copies per drag-64 MiB");
+    click_debug(cx, "settings-keyring");
+    click_debug(cx, "settings-apply");
+    assert!(cx.debug_bounds("settings-dialog").is_none());
+    assert!(cx.debug_bounds("archive-compact-list").is_some());
+    let saved = receive.try_recv().unwrap();
+    assert_eq!(saved.session.tabs.len(), 1);
+    assert!(saved.settings.hidden_columns[2]);
+    assert_eq!(saved.settings.extract.conflicts, OnConflict::Skip);
+    assert!(!saved.settings.extract.archive_folder);
+    assert!(saved.settings.extract.strip_top_directory);
+    assert!(!saved.settings.extract.open_when_done);
+    assert_eq!(saved.settings.temp.open_mib, 128);
+    assert_eq!(saved.settings.temp.drag_mib, 64);
+    assert!(!saved.settings.use_keyring);
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_removed_archive_cannot_open_a_stale_member_and_the_browser_recovers(cx: &mut TestAppContext) {
+    let scratch = tempfile::tempdir().unwrap();
+    let archive = scratch.path().join("removed.tar");
+    let good = scratch.path().join("valid.tar");
+    fixture(&archive, &["member.txt"]);
+    fixture(&good, &["other.txt"]);
+    cx.update(crate::init);
+    let (view, cx) = add_browser(cx, |window, cx| {
+        Browser::new(vec![archive.clone()], window, cx)
+    });
+    wait_for_job_state(&view, cx, |b| b.tab().unwrap().session().is_some());
+    let id = view.read_with(cx, |b, _| b.tab().unwrap().view.rows[0].id);
+    change(&view, cx, |b, cx| {
+        b.select_row(id, Modifiers::default(), cx)
+    });
+    fs::remove_file(&archive).unwrap();
+
+    cx.simulate_keystrokes("f3");
+    wait_for_job_state(&view, cx, |b| {
+        b.notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("no longer exists"))
+    });
+    change(&view, cx, |b, cx| b.open(good.clone(), cx));
+    wait_for_job_state(&view, cx, |b| {
+        b.tab()
+            .is_some_and(|tab| tab.session().is_some() && tab.path == good)
+    });
+    assert_eq!(
+        view.read_with(cx, |b, _| b.tab().unwrap().view.rows[0].name.clone()),
+        "other.txt"
+    );
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn cancelled_preparation_cannot_launch_and_releases_a_late_reservation(cx: &mut TestAppContext) {
+    use xt_core::{
+        browse::ArchiveSession,
+        engine::cancel::{self, CancelToken},
+        extraction::ExtractOptions,
+    };
+
+    let scratch = tempfile::tempdir().unwrap();
+    let archive = scratch.path().join("pending.tar");
+    fixture(&archive, &["member.txt"]);
+    let source = ArchiveSession::open(&archive).unwrap();
+    let destination = scratch.path().join("pending");
+    cx.update(crate::init);
+    let (view, cx) = add_browser(cx, |window, cx| Browser::new(vec![], window, cx));
+    // Cancel before the foreground callback can submit the prepared job.
+    cx.update(|window, app| {
+        view.update(app, |browser, cx| {
+            browser.prepare_extraction(
+                window,
+                cx,
+                move || {
+                    // Reproduce a reservation already past its last cancellation
+                    // check. Returning it late must not submit the job.
+                    cancel::scope(&CancelToken::new(), || {
+                        ExtractOptions::here(&source)
+                            .plan(&source)
+                            .unwrap()
+                            .prepare_reserved()
+                            .map_err(|error| error.to_string())
+                    })
+                },
+                |_, _, _, _| panic!("a cancelled preparation reached the job runner"),
+            );
+            browser.dismiss_modal(window, cx);
+            assert!(browser.stopping_extraction_preparation());
+        })
+    });
+    wait_for_job_state(&view, cx, |b| b.extract_preparation.is_none());
+    assert!(!destination.exists());
+    assert!(view.read_with(cx, |b, _| {
+        b.jobs.cards.is_empty() && b.notice.as_deref() == Some("Extraction preparation cancelled.")
+    }));
 }
 
 #[cfg(debug_assertions)]
@@ -990,7 +1376,24 @@ fn extract_to_chooses_a_destination_and_resolves_a_real_conflict(cx: &mut TestAp
     fs::create_dir_all(output.join("root")).unwrap();
     fs::write(output.join("root/one.txt"), "old").unwrap();
     fs::write(output.join("root/two.txt"), "old").unwrap();
-    fixture(&path, &["root/one.txt", "root/two.txt", "root/unused.txt"]);
+    let mut archive = tar::Builder::new(fs::File::create(&path).unwrap());
+    for (name, bytes) in [
+        ("root/one.txt", &b"\0"[..]),
+        ("root/unused.txt", &b"archive payload"[..]),
+    ] {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(bytes.len() as u64);
+        header.set_mode(0o644);
+        archive.append_data(&mut header, name, bytes).unwrap();
+    }
+    let mut link = tar::Header::new_gnu();
+    link.set_entry_type(tar::EntryType::Link);
+    link.set_mode(0o644);
+    link.set_size(0);
+    archive
+        .append_link(&mut link, "root/two.txt", "root/unused.txt")
+        .unwrap();
+    archive.into_inner().unwrap();
     cx.update(crate::init);
     let (view, cx) = add_browser(cx, |window, cx| Browser::new(vec![path], window, cx));
     cx.simulate_resize(gpui::size(gpui::px(1360.), gpui::px(900.)));
@@ -1064,7 +1467,10 @@ fn extract_to_chooses_a_destination_and_resolves_a_real_conflict(cx: &mut TestAp
     assert_eq!(fs::read(output.join("root/one.txt")).unwrap(), b"old");
     assert_eq!(fs::read(output.join("root/two.txt")).unwrap(), b"old");
     assert_eq!(fs::read(output.join("root/one (1).txt")).unwrap(), b"\0");
-    assert_eq!(fs::read(output.join("root/two (1).txt")).unwrap(), b"\0");
+    assert_eq!(
+        fs::read(output.join("root/two (1).txt")).unwrap(),
+        b"archive payload"
+    );
     assert!(!output.join("root/unused.txt").exists());
     assert!(cx.debug_bounds("extract-progress-dialog").is_some());
     click_debug(cx, "extract-result-close");
@@ -1168,15 +1574,26 @@ fn extract_to_offers_trash_only_after_a_complete_extraction(cx: &mut TestAppCont
 fn extract_here_starts_a_real_job_without_a_dialog_or_overwriting_the_wrapper(
     cx: &mut TestAppContext,
 ) {
-    use xt_core::engine::job::Status;
+    use xt_core::engine::{
+        job::{Request, Status},
+        questions::OnConflict,
+    };
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("Photos.tar");
     fs::create_dir(dir.path().join("Photos")).unwrap();
     fs::write(dir.path().join("Photos/previous.txt"), "keep").unwrap();
     fixture(&path, &["image.jpg"]);
     cx.update(crate::init);
-    let (view, cx) = add_browser(cx, |window, cx| Browser::new(vec![path], window, cx));
+    let records = dir.path().join("records");
+    let (view, cx) = add_browser(cx, |window, cx| {
+        let mut browser = Browser::new(vec![path], window, cx);
+        browser.jobs.test_records = Some(records.clone());
+        browser
+    });
     cx.run_until_parked();
+    change(&view, cx, |browser, _| {
+        browser.extract_preferences.conflicts = OnConflict::Skip
+    });
     cx.simulate_keystrokes("alt-w");
     wait_for_job_state(&view, cx, |browser| {
         browser
@@ -1186,6 +1603,17 @@ fn extract_here_starts_a_real_job_without_a_dialog_or_overwriting_the_wrapper(
             .is_some_and(|card| card.view.status().is_some())
     });
     assert!(cx.debug_bounds("extract-dialog").is_none());
+    let record_path = || {
+        fs::read_dir(&records)
+            .ok()?
+            .flatten()
+            .find_map(|entry| (entry.path().extension()?.to_str()? == "json").then(|| entry.path()))
+    };
+    wait_for_job_state(&view, cx, |_| record_path().is_some());
+    let record = xt_core::job_history::JobHistory::read(&record_path().unwrap()).unwrap();
+    assert!(
+        matches!(record.request, Request::Extract(extract) if extract.conflicts == OnConflict::Skip)
+    );
     assert_eq!(
         view.read_with(cx, |browser, _| browser.jobs.cards[0].view.status()),
         Some(Status::Succeeded)
@@ -1706,6 +2134,14 @@ fn conflict_buttons_send_each_resolution_with_the_right_scope(cx: &mut TestAppCo
             click_debug(cx, "extract-conflict-all");
         }
         click_debug(cx, button);
+        if status == Status::Cancelled {
+            assert!(view.read_with(cx, |browser, _| {
+                let card = browser.jobs.shown().unwrap();
+                card.is_cancelling() && card.view.pending_question.is_some()
+            }));
+            assert!(cx.debug_bounds("extract-conflict-dialog").is_none());
+            assert!(cx.debug_bounds("extract-progress-dialog").is_some());
+        }
         wait_for_job_state(&view, cx, |browser| {
             browser
                 .jobs
@@ -1866,6 +2302,14 @@ fn password_retry_batch_skip_cancel_and_records_do_not_leak(cx: &mut TestAppCont
     wait_for_job_state(&view, cx, waiting_for(5));
     cx.simulate_input(WRONG);
     cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    view.read_with(cx, |browser, _| {
+        let card = browser.jobs.shown().unwrap();
+        assert!(card.is_cancelling() && card.view.pending_question.is_some());
+        assert!(!card.passwords.is_prompting());
+    });
+    assert!(cx.debug_bounds("password-dialog").is_none());
+    assert!(cx.debug_bounds("extract-progress-dialog").is_some());
     wait_for_job_state(&view, cx, finished(Status::Cancelled));
     wait_for_job_state(&view, cx, |_| {
         fs::read_dir(&records).map_or(0, |entries| {
@@ -2086,7 +2530,7 @@ fn progress_renders_live_events_partial_retry_and_cancellation(cx: &mut TestAppC
     assert!(cx.debug_bounds("extract-retry").is_none());
 }
 
-fn fixture(path: &Path, rows: &[&str]) {
+pub(super) fn fixture(path: &Path, rows: &[&str]) {
     let mut writer = tar::Builder::new(fs::File::create(path).unwrap());
     for name in rows {
         let mut header = tar::Header::new_gnu();
@@ -2465,6 +2909,87 @@ fn menu_keys_dispatch_and_return_focus(cx: &mut TestAppContext) {
         view.read_with(cx, |browser, _| browser.tab().unwrap().query.clone()),
         Query::All
     );
+    assert!(cx.update(|window, _| list.is_focused(window)));
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn entry_actions_open_by_keyboard_and_return_to_the_list(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Entries.tar");
+    fixture(&path, &["alpha.txt", "beta.txt", "gamma.txt"]);
+    cx.update(crate::init);
+    let (view, cx) = add_browser(cx, |window, cx| Browser::new(vec![path], window, cx));
+    cx.simulate_resize(gpui::size(gpui::px(1360.), gpui::px(900.)));
+    wait_for_job_state(&view, cx, |browser| {
+        browser.tab().unwrap().view.rows.len() == 3
+    });
+    let list = view.read_with(cx, |browser, _| browser.list_focus.clone());
+    cx.update(|window, app| list.focus(window, app));
+
+    cx.simulate_keystrokes("escape shift-f10");
+    view.read_with(cx, |browser, _| {
+        assert_eq!(browser.menu, Some(Menu::Entry));
+        let tab = browser.tab().unwrap();
+        assert_eq!(tab.current().unwrap().path, "alpha.txt");
+        assert_eq!(tab.selection.count, 1);
+    });
+    cx.simulate_keystrokes("end up enter");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some("alpha.txt".into())
+    );
+    assert!(cx.update(|window, _| list.is_focused(window)));
+
+    cx.simulate_keystrokes("ctrl-a menu");
+    view.read_with(cx, |browser, _| {
+        assert_eq!(browser.menu, Some(Menu::Entry));
+        assert_eq!(browser.tab().unwrap().selection.count, 3);
+    });
+    cx.simulate_keystrokes("escape home");
+    cx.simulate_modifiers_change(Modifiers {
+        control: true,
+        ..Modifiers::default()
+    });
+    cx.simulate_keystrokes("ctrl-down ctrl-down");
+    cx.simulate_modifiers_change(Modifiers::default());
+    view.read_with(cx, |browser, _| {
+        let tab = browser.tab().unwrap();
+        let cursor = tab.current().unwrap();
+        assert_eq!(cursor.path, "gamma.txt");
+        assert!(!tab.selection.contains(cursor.id));
+    });
+    cx.simulate_keystrokes("shift-f10");
+    view.read_with(cx, |browser, _| {
+        assert_eq!(browser.menu, Some(Menu::Entry));
+        let tab = browser.tab().unwrap();
+        assert_eq!(tab.current().unwrap().path, "gamma.txt");
+        assert_eq!(tab.selection.count, 1);
+    });
+
+    for (keys, selector, row_height) in [
+        ("escape ctrl-2 menu", "archive-compact-list", 29.),
+        ("escape ctrl-3 shift-f10", "archive-thumbnails", 126.),
+    ] {
+        cx.simulate_keystrokes(keys);
+        let (anchor, line) = view.read_with(cx, |browser, _| {
+            assert_eq!(browser.menu, Some(Menu::Entry));
+            let tab = browser.tab().unwrap();
+            let cursor = tab.current().unwrap();
+            assert_eq!(cursor.path, "gamma.txt");
+            let line = tab.view.positions[&cursor.id] / tab.visual_columns;
+            (browser.menu_point.unwrap(), line)
+        });
+        let bounds = cx.debug_bounds(selector).unwrap();
+        assert!(
+            bounds.contains(&anchor),
+            "{selector} anchor {anchor:?} outside {bounds:?}"
+        );
+        let row_bottom = bounds.top() + crate::scale::px(row_height) * (line + 1);
+        assert!((anchor.y - row_bottom).abs() <= gpui::px(1.), "{selector}");
+    }
+    cx.simulate_keystrokes("escape");
     assert!(cx.update(|window, _| list.is_focused(window)));
 }
 

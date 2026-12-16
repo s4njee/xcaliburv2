@@ -6,6 +6,7 @@
 use std::path::Path;
 
 use base64::Engine;
+use xx_core::cloud;
 
 /// Files larger than this aren't read.
 pub const MAX_FILE: u64 = 256 * 1024 * 1024;
@@ -61,6 +62,8 @@ impl Mesh {
 
 /// Read the model at `path`.
 pub fn load(path: &Path, format: Format) -> Result<Mesh, String> {
+    let _local = cloud::no_downloads();
+    cloud::local(path).map_err(|e| e.to_string())?;
     let len = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
     if len > MAX_FILE {
         return Err("Too large to preview".into());
@@ -423,6 +426,8 @@ fn buffer(uri: &str, dir: Option<&Path>) -> Option<Vec<u8>> {
         return None;
     }
     let path = dir?.join(rel);
+    let _local = cloud::no_downloads();
+    cloud::local(&path).ok()?;
     if std::fs::metadata(&path).ok()?.len() > MAX_FILE {
         return None;
     }

@@ -267,6 +267,10 @@ mod tests {
             can_unmount: true,
             can_eject: removable,
             locked: false,
+            drive: None,
+            image: false,
+            media: crate::mounts::Media::Disk,
+            read_only: false,
             pool: None,
         }
     }

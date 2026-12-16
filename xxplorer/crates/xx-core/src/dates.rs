@@ -71,6 +71,11 @@ impl DateFormat {
     /// The patterns of the session's `LC_ALL`, `LC_TIME` or `LANG`, read once.
     pub fn system() -> &'static DateFormat {
         static SYSTEM: LazyLock<DateFormat> = LazyLock::new(|| {
+            // An app opened from the Dock has none of those variables: macOS knows the region.
+            #[cfg(target_os = "macos")]
+            if let Some(format) = region::format() {
+                return format;
+            }
             let locale = ["LC_ALL", "LC_TIME", "LANG"]
                 .iter()
                 .filter_map(|v| std::env::var(v).ok())
@@ -82,8 +87,115 @@ impl DateFormat {
     }
 }
 
+/// What separates the decimals in this region: "." or ",".
+pub fn decimal_point() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        static POINT: LazyLock<String> = LazyLock::new(region::decimal_point);
+        &POINT
+    }
+    #[cfg(not(target_os = "macos"))]
+    "."
+}
+
+/// The strftime pattern for one of Unicode's (`d MMM y`, `h:mm a`), which macOS and its users'
+/// own formats come in. The month names are English, as everything else in the app.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn from_unicode_pattern(pattern: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut chars = pattern.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\'' {
+            // Quoted text; two quotes are one.
+            let mut quoted = String::new();
+            for c in chars.by_ref() {
+                if c == '\'' {
+                    break;
+                }
+                quoted.push(c);
+            }
+            out.push_str(if quoted.is_empty() { "'" } else { &quoted });
+            continue;
+        }
+        if !c.is_ascii_alphabetic() {
+            // Some regions put a narrow space before AM.
+            out.push_str(match c {
+                '\u{202f}' | '\u{a0}' => " ",
+                '%' => "%%",
+                _ => {
+                    out.push(c);
+                    continue;
+                }
+            });
+            continue;
+        }
+        let mut count = 1;
+        while chars.next_if_eq(&c).is_some() {
+            count += 1;
+        }
+        out.push_str(match (c, count) {
+            ('y' | 'u', 2) => "%y",
+            ('y' | 'u', _) => "%Y",
+            ('M' | 'L', 1) => "%-m",
+            ('M' | 'L', 2) => "%m",
+            ('M' | 'L', 3) => "%b",
+            ('M' | 'L', _) => "%B",
+            ('d', 1) => "%-d",
+            ('d', _) => "%d",
+            ('E', 4) => "%A",
+            ('E', _) => "%a",
+            ('H', 1) => "%-H",
+            ('H', _) => "%H",
+            ('h', 1) => "%-I",
+            ('h', _) => "%I",
+            ('m', _) => "%M",
+            ('a' | 'b' | 'B', _) => "%p",
+            // An era, or an hour counted from 1: not something to guess at.
+            _ => return None,
+        });
+    }
+    Some(out.trim().to_owned())
+}
+
+#[cfg(target_os = "macos")]
+mod region {
+    use objc2::rc::autoreleasepool;
+    use objc2_foundation::{NSDateFormatter, NSDateFormatterStyle as Style, NSLocale};
+
+    use super::{DateFormat, from_unicode_pattern};
+
+    /// The medium date and short time of Language & Region, as Finder's lists have them. A
+    /// 24-hour clock chosen there is in the pattern.
+    pub fn format() -> Option<DateFormat> {
+        autoreleasepool(|_| {
+            let pattern = |date, time| {
+                let formatter = NSDateFormatter::new();
+                formatter.setLocale(Some(&NSLocale::currentLocale()));
+                formatter.setDateStyle(date);
+                formatter.setTimeStyle(time);
+                from_unicode_pattern(&formatter.dateFormat().to_string())
+            };
+            Some(DateFormat {
+                date: pattern(Style::MediumStyle, Style::NoStyle)?,
+                time: pattern(Style::NoStyle, Style::ShortStyle)?,
+            })
+        })
+    }
+
+    pub fn decimal_point() -> String {
+        autoreleasepool(|_| NSLocale::currentLocale().decimalSeparator().to_string())
+    }
+}
+
 /// `D_FMT` and `T_FMT` of `locale`, from glibc's locale data.
 fn langinfo(locale: &str) -> Option<(String, String)> {
+    #[cfg(target_os = "macos")]
+    unsafe extern "C" {
+        fn nl_langinfo_l(item: libc::nl_item, locale: libc::locale_t) -> *mut libc::c_char;
+    }
+    #[cfg(target_os = "linux")]
+    use libc::nl_langinfo_l;
+
     let name = std::ffi::CString::new(locale).ok()?;
     // SAFETY: `newlocale` reads the NUL-terminated name and returns a fresh locale object or
     // null; `nl_langinfo_l` returns a string owned by that object, valid until it is freed,
@@ -94,7 +206,7 @@ fn langinfo(locale: &str) -> Option<(String, String)> {
             return None;
         }
         let read = |item| {
-            let p = libc::nl_langinfo_l(item, loc);
+            let p = nl_langinfo_l(item, loc);
             (!p.is_null()).then(|| std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned())
         };
         let formats = read(libc::D_FMT).zip(read(libc::T_FMT));
@@ -130,6 +242,23 @@ pub fn absolute(t: Option<SystemTime>) -> String {
     }
 }
 
+/// For a name: `2026-12-14 17.05.09`, as screenshots have it.
+pub fn file_stamp(t: SystemTime) -> String {
+    named(t, "%Y-%m-%d %H.%M.%S")
+}
+
+/// `2026-12-14`.
+pub fn file_day(t: SystemTime) -> String {
+    named(t, "%Y-%m-%d")
+}
+
+fn named(t: SystemTime, format: &str) -> String {
+    let time = jiff::Timestamp::try_from(t).unwrap_or_default();
+    time.to_zoned(TimeZone::system())
+        .strftime(format)
+        .to_string()
+}
+
 /// Now, in the system time zone.
 pub fn now() -> Zoned {
     Zoned::now().with_time_zone(TimeZone::system())
@@ -156,6 +285,33 @@ pub fn day(t: SystemTime, tz: &TimeZone) -> Option<Date> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn patterns_of_macos_regions() {
+        for (unicode, ours) in [
+            ("MMM d, y", "%b %-d, %Y"),
+            ("dd.MM.y", "%d.%m.%Y"),
+            ("d 'de' MMM 'de' y", "%-d de %b de %Y"),
+            ("h:mm\u{202f}a", "%-I:%M %p"),
+            ("HH:mm", "%H:%M"),
+            ("HH 'h' mm", "%H h %M"),
+        ] {
+            assert_eq!(from_unicode_pattern(unicode).as_deref(), Some(ours));
+        }
+        // Japan's imperial calendar has eras.
+        assert_eq!(from_unicode_pattern("Gy/MM/dd"), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn this_macs_region_has_a_format() {
+        let format = region::format().unwrap();
+        let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let shown = format_date(t, &now(), &format, DateStyle::Absolute);
+        assert!(shown.contains("23"), "{shown}");
+        assert!(!shown.contains('%'), "{shown}");
+        assert!([".", ","].contains(&decimal_point()) || !decimal_point().is_empty());
+    }
 
     fn at(s: &str) -> Zoned {
         format!("{s}[UTC]").parse().unwrap()

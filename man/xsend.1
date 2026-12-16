@@ -1,0 +1,74 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XSEND 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xsend \- Send a file, directory, or clipboard to another machine
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxsend\fR [\fB\-\-lan\-only\fR] [\fB\-\-xv\-config\-dir\fR] [\fB\-r\fR|\fB\-\-recursive\fR] [\fB\-\-clip\fR] [\fB\-\-code\fR] [\fB\-\-pair\fR] [\fB\-\-name\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIFILE_OR_HOST\fR] 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Send a file, directory, or clipboard to another machine
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-\-lan\-only\fR
+Use only direct addresses on the local network
+.TP
+\fB\-\-xv\-config\-dir\fR \fI<XV_CONFIG_DIR>\fR
+xv configuration directory for existing identities and pairings
+.RS
+May also be specified with the \fBXV_CONFIG_DIR\fR environment variable. 
+.RE
+.TP
+\fB\-r\fR, \fB\-\-recursive\fR
+Send a directory and its contents
+.TP
+\fB\-\-clip\fR
+Send the local Wayland clipboard (text or image)
+.TP
+\fB\-\-code\fR \fI<CODE>\fR
+Send to the one\-time code printed by xrecv
+.TP
+\fB\-\-pair\fR \fI<HOST>\fR
+Pair with a receiver running xrecv \-\-pair (reads its PIN from stdin)
+.TP
+\fB\-\-name\fR \fI<NAME>\fR
+Name shown to the receiver when pairing
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+[\fIFILE_OR_HOST\fR]
+File and host (or only the file with \-\-code, or host with \-\-clip)
+.SH PAIRING
+Run \fBxrecv \-\-listen\fR to accept files and clipboard data from paired senders.
+An existing xv viewer to server pairing also authorizes a transfer in that direction.
+To pair for file transfer, run \fBxrecv \-\-pair\fR on the receiver and
+\fBxsend \-\-pair HOST\fR on the sender, then enter the displayed four-digit PIN.
+Restart the receiver with \fB\-\-listen\fR after pairing.
+.PP
+On the LAN, HOST is the receiver's advertised name. On other networks, set
+\fBid\fR to the receiver's displayed endpoint ID in the host's \fB[host.xsend]\fR
+section of \fBhosts.toml\fR. An optional \fBaddress\fR gives a direct HOST:PORT route.
+A host alias can use \fBxv_name\fR to identify its existing xv pin.
+.SH ONE-TIME CODES
+Run \fBxrecv\fR to display a code, then run \fBxsend \-\-code CODE FILE\fR.
+The code is valid for one transfer and expires after ten minutes if unused.
+The same sender and item may resume an interrupted guest transfer before expiry.
+Share the code privately with the intended sender.
+.SH FILES
+A transfer accepts one regular file or directory tree. The receiver stages it
+privately, checks its BLAKE3 digest, and publishes it atomically. Existing items
+are preserved. Retry the same command to resume eligible interrupted files.
+.SH EXIT STATUS
+0 on success, 1 on a failed transfer, 2 for invalid arguments, 3 for a refused
+overwrite, and 20 on interruption.

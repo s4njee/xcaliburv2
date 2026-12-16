@@ -1,8 +1,8 @@
 //! Mismatch detection and confirmation in the coordinator (plan.md E8.2–E8.6).
 //!
 //! Every session reports a fingerprint in `hello_ack`, and again in `fingerprint_changed` when the
-//! worker notices an upgrade. The first fingerprint of a run becomes its baseline. A worker is
-//! given tasks only once its fingerprint is approved:
+//! worker notices an upgrade. The first fingerprint with the required tools becomes the run's
+//! baseline. A worker is given tasks only once its fingerprint is approved:
 //! - equal to the baseline, or different only in OS, kernel or CPU (logged);
 //! - or accepted earlier in the run (the `approvals` table), or by `--accept-mismatch <id>`;
 //! - or accepted at the prompt. Without a terminal, a worker that would need the prompt is excluded
@@ -69,7 +69,8 @@ impl State {
     pub(super) fn load(ledger: &Ledger, run_id: &str) -> anyhow::Result<State> {
         let baseline = ledger
             .baseline(run_id)?
-            .and_then(|j| Fingerprint::from_str_json(&j));
+            .and_then(|j| Fingerprint::from_str_json(&j))
+            .filter(|fp| fp.missing_required_tools().is_empty());
         let interactive =
             std::io::stdin().is_terminal() || std::env::var("XDIS_TEST_ASSUME_TTY").is_ok_and(|v| v == "1");
         Ok(State {
@@ -133,6 +134,15 @@ impl<W: Write> Driver<'_, W> {
         );
         let run = self.layout.run_id.clone();
         let Some(baseline) = self.mismatch.baseline.clone() else {
+            let missing = fp.missing_required_tools();
+            if !missing.is_empty() {
+                let _ = write!(
+                    self.out,
+                    "Worker {name} cannot be used: required tools are unavailable:\n{}",
+                    table(&missing)
+                );
+                return self.exclude(wi);
+            }
             self.ledger.set_baseline(&run, &fp.to_json().to_string())?;
             self.ledger
                 .set_approval(&run, &fp.id, &name, Decision::Baseline)?;

@@ -319,6 +319,11 @@ As a viewer on a Raspberry Pi 5, I get smooth video without burning every core.
 - **Done when:** viewers report which codecs they decode in hardware; servers that encode HEVC
   (VA-API on AMD and Intel, VideoToolbox) pick it for those viewers; the Pi 5 uses its V4L2 HEVC
   decoder; `--codec` still overrides. Also unblocks the M1 soak on the Pi.
+- **Status (2026-12-11) · V4L2 Request connected to xv's Linux KMS viewer.** The viewer
+  advertises HEVC Main after detecting the Raspberry Pi request decoder and FFmpeg's DRM
+  support. `xv doctor` reports the KMS hardware profile, and `--codec hevc` explicitly
+  selects it. A live decode and negotiated HEVC session on the Pi remain unverified.
+  [Verification details](docs/MATRIX.md#direct-kms-tv-playback)
 
 ---
 
@@ -329,6 +334,10 @@ As a user, `xv` with no arguments lets me pick a host, and `xv mac` connects.
 - **Done when:** bare `xv` opens a terminal picker of saved and discovered hosts, most recent first,
   with type-to-filter; host aliases live in `config.toml`; connection to a known host on the LAN
   takes under 2 s from Enter to first picture.
+- **Status (2026-12-11) · Terminal picker implemented.** Bare `xv` lists recent saved hosts
+  and discovered hosts, filters as you type, and opens the selection with the keyboard or a
+  controller. The picker uses the existing paired host names and cached app lists. The
+  alias configuration and two-second physical LAN target remain open.
 
 ### BL-202 · Per-host profiles
 As a user, each host remembers how I like to view it.
@@ -342,6 +351,18 @@ As a programmer, code on the remote screen is as sharp as local.
 - **Done when:** where both ends support it, xv negotiates H.264 or HEVC 4:4:4, or keeps 4:2:0 for
   motion and sends 4:4:4 refinement for still regions; a side-by-side test of a syntax-highlighted
   editor shows no colour fringing.
+
+- **Status (2026-12-11) · Negotiated KDE 4:4:4 verified end to end.** Work mode
+  requests H.264 4:4:4 from servers that offer it. The KDE path captures shared
+  RGB frames and encodes them with libx264. Play retains hardware H.264 4:2:0,
+  which also serves as the Work fallback when the host lacks 4:4:4. The loopback
+  service test verifies the capability, request, fallback and legacy codec list.
+  At 800×600, the viewer displayed 25 Work frames and 20 Play frames with zero
+  decode errors. `ffprobe` confirmed limited-range BT.709 in both recordings.
+  Against a local screenshot of the same syntax-highlighted Vim buffer, mean
+  absolute Cb/Cr error on neutral pixels adjoining colored glyphs was 0.36 for
+  4:4:4 and 9.20 for 4:2:0 on an 8-bit scale. A lossless fixture also preserved
+  all 512 alternating chroma samples. macOS uses the existing 4:2:0 host path.
 
 ### BL-204 · The remote desktop fits the window
 As a viewer, the remote screen takes my window's size and scale instead of being squeezed.
@@ -361,6 +382,15 @@ As a Mac user on a Linux desktop (or the reverse), shortcuts land where my finge
   `mac-to-linux` preset, and a keyboard grab (plan.md XV-903) that captures Cmd+Tab, Alt+Tab and
   Super while the window has focus, released with Ctrl+Alt+Shift+G.
 
+- **Status (2026-12-11) · KDE shortcut capture and remapping verified.** Per-host
+  profiles accept the `mac-to-linux` preset and explicit physical-key maps. The
+  viewer tracks remapped keys so two physical keys can hold the same remote key.
+  Wayland and XWayland loopback runs forwarded Alt+Tab, Command+C as Ctrl+C and
+  Ctrl+T as Super+T. After Ctrl+Alt+Shift+G released the grab, Alt+Tab stayed local.
+  A separate Wayland run verified release on focus loss. The Apple Silicon build
+  cross-checks the macOS event tap. Live Cmd+Tab on a Mac and Windows shortcut
+  capture remain open.
+
 ### BL-207 · Type text the clipboard can't reach
 As a viewer, I can type my clipboard into a password prompt or console where paste doesn't work.
 - **Done when:** Ctrl+Alt+Shift+T types the local clipboard as keystrokes with the server's layout
@@ -371,6 +401,14 @@ As a viewer, I can type my clipboard into a password prompt or console where pas
 As a user, copy on one machine and paste on the other for text, images and links.
 - **Done when:** plan.md XV-1001 for text, then images (PNG) and HTML; size-capped; a per-host
   switch; nothing syncs while the window is unfocused unless enabled.
+- **Status (2026-12-11) · Verified on KDE Wayland.** Two isolated KDE desktops exchanged
+  multiline Unicode, HTML links with plain-text fallback, and PNGs larger than 1 MiB both
+  ways. The run verified initial and refocus baselines, suspension while unfocused,
+  background opt-in, the per-host switch, and the server's `--no-clipboard`. Loopback
+  verified text-only peer compatibility, direction grants, size limits, and rejection
+  of stale epochs. The AppKit and Win32 adapters cross-check for Apple Silicon and
+  Windows x64. Live clipboard testing on macOS and Windows and a standalone X11 adapter
+  remain open.
 
 ### BL-209 · Drop files into the window
 As a viewer, dragging files onto the window sends them to the remote desktop.
@@ -400,6 +438,11 @@ As a user, closing the laptop or locking the screen doesn't leave a broken sessi
 As a user, `xv apollo` wakes apollo if it is asleep.
 - **Done when:** xv saves each host's MAC address when it pairs; connecting to a saved host that
   doesn't answer sends Wake-on-LAN and keeps trying for 30 s; `xv wake HOST` does just that.
+- **Status (2026-12-11) · Implemented, packet and retry verified.** A remembered pairing
+  saved the host's NIC information from the authenticated connection. Both a saved-host
+  launch and `xv wake HOST` sent the matching magic packet and waited for the pinned identity.
+  A sleeping physical NIC still needs verification.
+  [Verification details](docs/MATRIX.md#wake-and-launch)
 
 ### BL-214 · Always running, approved from anywhere
 As a server owner, sharing is always on, and I can approve a new viewer without a terminal.

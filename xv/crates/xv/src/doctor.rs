@@ -72,6 +72,7 @@ pub struct Options {
     pub no_stream: bool,
     /// Open System Settings at each missing permission (macOS).
     pub fix: bool,
+    pub render_node: Option<String>,
 }
 
 pub fn run(paths: &Paths, opts: &Options) -> Result<()> {
@@ -80,8 +81,50 @@ pub fn run(paths: &Paths, opts: &Options) -> Result<()> {
         ..Default::default()
     };
     this_computer(paths, &mut report);
+    for decoder in xv_viewer::decode::hardware_decoders() {
+        list_profiles(&mut report, "decode", &decoder.name, &decoder.profiles);
+    }
+    #[cfg(target_os = "linux")]
+    let kms = xv_viewer::kms::decode_profiles();
+    #[cfg(not(target_os = "linux"))]
+    let kms = &[];
+    if !kms.is_empty() {
+        list_profiles(
+            &mut report,
+            "decode",
+            "Raspberry Pi V4L2 Request (KMS)",
+            kms,
+        );
+    }
+    if xv_viewer::decode::hardware_decoders().is_empty() && kms.is_empty() {
+        report.info("No usable hardware video decoder detected");
+    }
+    #[cfg(all(target_os = "linux", feature = "linux-server"))]
+    {
+        let node = opts.render_node.as_deref().unwrap_or("/dev/dri/renderD128");
+        match xv_server::platform::hardware_encode_profiles(node) {
+            Ok(profiles) => list_profiles(
+                &mut report,
+                "encode",
+                &format!("VA-API on {node}"),
+                &profiles,
+            ),
+            Err(error) => report.info(format!("VA-API encoder probe on {node} failed ({error:#})")),
+        }
+    }
+    #[cfg(target_os = "macos")]
+    list_profiles(
+        &mut report,
+        "encode",
+        "VideoToolbox",
+        &xv_server::platform::hardware_encode_profiles(),
+    );
+    #[cfg(target_os = "linux")]
+    linux_gamepad_access(&mut report);
     #[cfg(target_os = "macos")]
     grants(&mut report, opts.fix);
+    #[cfg(windows)]
+    windows_backend(paths, &mut report);
     let mut unreachable = false;
     if let Some(host) = &opts.host {
         report.area = format!("path to {host}");
@@ -99,6 +142,138 @@ pub fn run(paths: &Paths, opts: &Options) -> Result<()> {
         )),
         (false, true) => Err(fail(Code::Usage, "doctor found problems; see above")),
         _ => Ok(()),
+    }
+}
+
+fn list_profiles(
+    report: &mut Report,
+    direction: &str,
+    api: &str,
+    profiles: &[streetlight_proto::video_caps::VideoProfile],
+) {
+    for profile in profiles {
+        report.info(format!(
+            "Hardware {direction} with {api}: {} {}-bit",
+            profile.name(),
+            profile.bit_depth()
+        ));
+    }
+}
+
+#[cfg(windows)]
+fn windows_backend(paths: &Paths, report: &mut Report) {
+    match xv_server::platform::gamepad_driver() {
+        Ok(()) => report.ok("ViGEmBus is available for virtual Xbox 360 controllers"),
+        Err(error) => report.warn(
+            format!("Windows virtual Xbox controllers are unavailable ({error:#})"),
+            "if ViGEmBus is absent, run xv server --install-gamepad-driver in a Windows terminal, then restart xv server",
+        ),
+    }
+    match xv_server::platform::displays() {
+        Ok(displays) if displays.is_empty() => report.warn(
+            "DXGI reports no displays attached to the desktop",
+            "run xv doctor from an interactive Windows session with an active display",
+        ),
+        Ok(displays) => {
+            for display in displays {
+                report.info(format!(
+                    "DXGI output {} ({}×{}) on {}, HDR {}",
+                    display.info.name,
+                    display.info.width,
+                    display.info.height,
+                    display.adapter,
+                    if display.hdr_enabled {
+                        "enabled"
+                    } else {
+                        "off"
+                    },
+                ));
+            }
+        }
+        Err(error) => report.warn(
+            format!("DXGI output enumeration failed ({error})"),
+            "run xv doctor from the Windows desktop and check the graphics driver",
+        ),
+    }
+    let status = match xv_ctl::call(&paths.server_dir(), &xv_ctl::Request::Status) {
+        Ok(xv_ctl::Reply::Status(status)) => Some(status),
+        _ => None,
+    };
+    windows_input(report, status.as_ref());
+    if let Some(status) = status
+        && let Some(encoder) = status.encoder
+    {
+        report.ok(format!("Windows server encoder {encoder}"));
+        for profile in status.hardware_encode_profiles {
+            report.info(format!(
+                "Hardware encode with the Windows server: {profile}"
+            ));
+        }
+        return;
+    }
+    match xv_server::platform::probe_encoder() {
+        Ok((summary, profiles)) => {
+            report.ok(summary);
+            list_profiles(report, "encode", "Windows FFmpeg encoders", &profiles);
+        }
+        Err(error) => report.warn(
+            format!("Windows encoder probe failed ({error:#})"),
+            "check the graphics driver and available video encoders in the FFmpeg build",
+        ),
+    }
+}
+
+#[cfg(windows)]
+fn windows_input(report: &mut Report, status: Option<&xv_ctl::ServerStatus>) {
+    let fix = "use a window at the server's integrity level or restart with xv server --elevated to allow control of administrator windows";
+    if let Some(window) = status.and_then(|status| status.last_blocked_input_window.as_deref()) {
+        report.warn(
+            format!("Windows last blocked remote input to the elevated window {window:?}"),
+            fix,
+        );
+        return;
+    }
+    let foreground = status
+        .and_then(|status| status.input_integrity)
+        .map_or_else(xv_server::platform::current_input_integrity, Ok)
+        .and_then(xv_server::platform::blocked_foreground_window);
+    match foreground {
+        Ok(Some(window)) => report.warn(
+            format!("Windows blocks input to the elevated foreground window {window:?}"),
+            fix,
+        ),
+        Ok(None) => {}
+        Err(error) => report.info(format!(
+            "Windows input integrity check was inconclusive ({error:#})"
+        )),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_gamepad_access(report: &mut Report) {
+    for (path, purpose, module) in [
+        ("/dev/uinput", "virtual Xbox controllers", "uinput"),
+        ("/dev/uhid", "virtual HID controllers", "uhid"),
+    ] {
+        let access = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path);
+        match access {
+            Ok(_) => report.ok(format!("{path} is readable and writable for {purpose}")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                report.warn(
+                    format!("{path} is missing for {purpose}"),
+                    format!("load the {module} kernel module on the server"),
+                );
+            }
+            Err(error) => {
+                report.warn(
+                    format!("{path} cannot be opened for {purpose} ({error})"),
+                    "grant read/write access to the account running xv server through the server's device policy",
+                );
+            }
+        }
     }
 }
 
@@ -723,6 +898,36 @@ fn parse_ping(text: &str) -> Ping {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_input_report_names_the_last_blocked_window() {
+        let status = xv_ctl::ServerStatus {
+            name: "test server".into(),
+            pid: 7,
+            version: "0".into(),
+            port: 47810,
+            media_port: 47811,
+            fingerprint: String::new(),
+            pending: None,
+            viewer: Some("test viewer".into()),
+            stream: None,
+            encoder: None,
+            hardware_encode_profiles: Vec::new(),
+            input_integrity: Some(0x2000),
+            last_blocked_input_window: Some("Administrator test window".into()),
+            devices: 1,
+            input_ms_ago: None,
+            own_viewer: false,
+        };
+        let mut report = Report::default();
+        windows_input(&mut report, Some(&status));
+        let check = &report.checks[0];
+        assert_eq!(check.level, Level::Warn);
+        assert!(check.what.contains("Windows last blocked remote input"));
+        assert!(check.what.contains("Administrator test window"));
+        assert!(check.fix.as_ref().unwrap().contains("xv server --elevated"));
+    }
 
     #[test]
     fn reads_linux_and_macos_ping() {

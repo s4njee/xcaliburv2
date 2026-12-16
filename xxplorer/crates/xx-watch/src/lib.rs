@@ -1,12 +1,16 @@
-//! Directory watching (plan §4.4): non-recursive inotify watches on the visible directories,
+//! Directory watching (plan §4.4): non-recursive watches on the visible directories,
 //! events coalesced for [`COALESCE`] and delivered as batches of [`Change`]s.
 //!
 //! Changes carry paths, not event kinds: the consumer re-stats each path and upserts or removes
 //! it. That makes create/modify/rename/delete uniform and robust to reordering.
 
+#[cfg(target_os = "macos")]
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
+#[cfg(target_os = "macos")]
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -34,6 +38,11 @@ enum Request {
     Flush(mpsc::Sender<()>),
 }
 
+// FSEvents reports canonical paths even when a pane navigated through a symlink
+// or a system alias such as /var. Keep one native watch per canonical root.
+#[cfg(target_os = "macos")]
+type WatchedPaths = Arc<RwLock<BTreeMap<PathBuf, Vec<PathBuf>>>>;
+
 impl DirWatcher {
     /// `deliver` is called from a background thread with each coalesced, de-duplicated batch.
     pub fn new(deliver: impl Fn(Vec<Change>) + Send + 'static) -> notify::Result<Self> {
@@ -41,15 +50,37 @@ impl DirWatcher {
         let watcher = notify::recommended_watcher(move |ev| {
             let _ = tx.send(ev);
         })?;
+        #[cfg(target_os = "macos")]
+        let aliases = WatchedPaths::default();
+        #[cfg(target_os = "macos")]
+        let event_paths = aliases.clone();
         let spawn_error = |e: std::io::Error| notify::Error::generic(&e.to_string());
         std::thread::Builder::new()
             .name("xx-watch".into())
-            .spawn(move || coalesce_loop(rx, deliver))
+            .spawn(move || coalesce_loop(rx, |batch| match batch {
+                Ok(batch) => {
+                    #[cfg(target_os = "macos")]
+                    let batch = restore_paths(batch, &event_paths);
+                    #[cfg(target_os = "linux")]
+                    let batch: Vec<_> = batch.into_iter().filter(|change| !matches!(change, Change::Rescan(path) if path.as_os_str().is_empty())).collect();
+                    if !batch.is_empty() {
+                        deliver(batch);
+                    }
+                }
+                Err(error) => tracing::warn!("watch error: {error}"),
+            }))
             .map_err(spawn_error)?;
         let (requests, incoming) = mpsc::channel();
         std::thread::Builder::new()
             .name("xx-watch-dirs".into())
-            .spawn(move || apply_loop(watcher, incoming))
+            .spawn(move || {
+                apply_loop(
+                    watcher,
+                    incoming,
+                    #[cfg(target_os = "macos")]
+                    aliases,
+                )
+            })
             .map_err(spawn_error)?;
         Ok(Self { requests })
     }
@@ -69,7 +100,11 @@ impl DirWatcher {
 }
 
 /// Apply the newest wanted set; requests that queued meanwhile collapse into the last.
-fn apply_loop(mut watcher: RecommendedWatcher, requests: mpsc::Receiver<Request>) {
+fn apply_loop(
+    mut watcher: RecommendedWatcher,
+    requests: mpsc::Receiver<Request>,
+    #[cfg(target_os = "macos")] aliases: WatchedPaths,
+) {
     let mut watched: BTreeSet<PathBuf> = BTreeSet::new();
     let mut flushes = Vec::new();
     while let Ok(first) = requests.recv() {
@@ -81,6 +116,18 @@ fn apply_loop(mut watcher: RecommendedWatcher, requests: mpsc::Receiver<Request>
             }
         }
         if let Some(want) = want {
+            #[cfg(target_os = "macos")]
+            let want = {
+                let mut paths = BTreeMap::<PathBuf, Vec<PathBuf>>::new();
+                for path in want {
+                    if let Ok(canonical) = path.canonicalize() {
+                        paths.entry(canonical).or_default().push(path);
+                    }
+                }
+                let roots = paths.keys().cloned().collect::<BTreeSet<_>>();
+                *aliases.write().unwrap_or_else(|error| error.into_inner()) = paths;
+                roots
+            };
             for gone in watched.difference(&want).cloned().collect::<Vec<_>>() {
                 let _ = watcher.unwatch(&gone);
                 watched.remove(&gone);
@@ -102,10 +149,84 @@ fn apply_loop(mut watcher: RecommendedWatcher, requests: mpsc::Receiver<Request>
     }
 }
 
-fn coalesce_loop(rx: mpsc::Receiver<notify::Result<notify::Event>>, deliver: impl Fn(Vec<Change>)) {
+#[cfg(target_os = "macos")]
+fn restore_paths(batch: Vec<Change>, aliases: &WatchedPaths) -> Vec<Change> {
+    let aliases = aliases.read().unwrap_or_else(|error| error.into_inner());
+    let mut changes = BTreeSet::new();
+    for change in batch {
+        match change {
+            Change::Path(path) => {
+                if let Some(names) = aliases.get(&path) {
+                    changes.extend(names.iter().cloned().map(Change::Path));
+                }
+                if let Some(names) = path.parent().and_then(|parent| aliases.get(parent))
+                    && let Some(name) = path.file_name()
+                {
+                    changes.extend(names.iter().map(|dir| Change::Path(dir.join(name))));
+                }
+            }
+            Change::Rescan(path) => {
+                for (root, names) in aliases.iter() {
+                    if path.as_os_str().is_empty()
+                        || root.starts_with(&path)
+                        || path.starts_with(root)
+                    {
+                        changes.extend(names.iter().cloned().map(Change::Rescan));
+                    }
+                }
+            }
+        }
+    }
+    changes.into_iter().collect()
+}
+
+/// Watches files or directory trees and reports backend errors to the caller.
+/// Registration is synchronous, so a successful return means every watch is ready.
+pub struct PathWatcher {
+    watcher: RecommendedWatcher,
+}
+
+impl PathWatcher {
+    pub fn new(
+        paths: impl IntoIterator<Item = (PathBuf, bool)>,
+        deliver: impl Fn(notify::Result<Vec<Change>>) + Send + 'static,
+    ) -> notify::Result<Self> {
+        let (tx, rx) = mpsc::channel();
+        let mut watcher = notify::recommended_watcher(move |event| {
+            let _ = tx.send(event);
+        })?;
+        for (path, recursive) in paths {
+            let mode = if recursive {
+                RecursiveMode::Recursive
+            } else {
+                RecursiveMode::NonRecursive
+            };
+            watcher.watch(&path, mode)?;
+        }
+        std::thread::Builder::new()
+            .name("xx-watch-paths".into())
+            .spawn(move || coalesce_loop(rx, deliver))
+            .map_err(|e| notify::Error::generic(&e.to_string()))?;
+        Ok(Self { watcher })
+    }
+
+    /// Reattach a tree watch after the root directory has been recreated.
+    pub fn watch_tree(&mut self, path: &Path) -> notify::Result<()> {
+        self.watcher.watch(path, RecursiveMode::Recursive)
+    }
+}
+
+fn coalesce_loop(
+    rx: mpsc::Receiver<notify::Result<notify::Event>>,
+    deliver: impl Fn(notify::Result<Vec<Change>>),
+) {
     let mut pending: BTreeSet<Change> = BTreeSet::new();
     let mut deadline: Option<Instant> = None;
     loop {
+        if deadline.is_some_and(|d| Instant::now() >= d) {
+            deadline = None;
+            deliver(Ok(std::mem::take(&mut pending).into_iter().collect()));
+        }
         let msg = match deadline {
             Some(d) => rx.recv_timeout(d.saturating_duration_since(Instant::now())),
             None => rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
@@ -116,8 +237,14 @@ fn coalesce_loop(rx: mpsc::Receiver<notify::Result<notify::Event>>, deliver: imp
                     continue;
                 }
                 if ev.need_rescan() {
+                    if ev.paths.is_empty() {
+                        pending.insert(Change::Rescan(PathBuf::new()));
+                    }
                     for p in &ev.paths {
+                        #[cfg(target_os = "linux")]
                         let dir = p.parent().unwrap_or(p).to_path_buf();
+                        #[cfg(target_os = "macos")]
+                        let dir = p.clone();
                         pending.insert(Change::Rescan(dir));
                     }
                 } else {
@@ -125,11 +252,8 @@ fn coalesce_loop(rx: mpsc::Receiver<notify::Result<notify::Event>>, deliver: imp
                 }
                 deadline.get_or_insert_with(|| Instant::now() + COALESCE);
             }
-            Ok(Err(e)) => tracing::warn!("watch error: {e}"),
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                deadline = None;
-                deliver(std::mem::take(&mut pending).into_iter().collect());
-            }
+            Ok(Err(e)) => deliver(Err(e)),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
         }
     }
@@ -158,6 +282,15 @@ mod tests {
         let start = Instant::now();
         loop {
             let all: Vec<Change> = got.lock().unwrap().iter().flatten().cloned().collect();
+            #[cfg(target_os = "macos")]
+            if all.contains(&Change::Path(a.clone()))
+                || all.contains(&Change::Path(b.clone()))
+                || all.contains(&Change::Rescan(dir.path().to_path_buf()))
+            {
+                // FSEvents may combine the create, rename and delete of one inode.
+                break;
+            }
+            #[cfg(target_os = "linux")]
             if all.contains(&Change::Path(a.clone())) && all.contains(&Change::Path(b.clone())) {
                 // Everything happened within one coalescing window: one batch, deduplicated.
                 assert_eq!(got.lock().unwrap().len(), 1);
@@ -175,9 +308,10 @@ mod tests {
     #[test]
     fn set_dirs_never_waits() {
         let mut w = DirWatcher::new(|_| {}).unwrap();
+        let dir = tempfile::tempdir().unwrap();
         let started = Instant::now();
         for _ in 0..1000 {
-            w.set_dirs([Path::new("/proc/self")]);
+            w.set_dirs([dir.path()]);
         }
         assert!(started.elapsed() < Duration::from_millis(500));
         assert!(w.flush(Duration::from_secs(3)));

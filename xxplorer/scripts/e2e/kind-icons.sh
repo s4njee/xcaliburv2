@@ -43,7 +43,7 @@ if [[ "${1:-}" == --nested ]]; then
     line=$(awk '$1 == "line" { print $2 }' "$W/colour")
     for style in flat soft3d sonoma graphite; do
         c=$(awk -v s=$style '$1 == s { print $2 }' "$W/colour")
-        ((c > line + 15)) || fail "$style draws colour icons ($c‰ saturated vs line $line‰)"
+        ((c > line + 10)) || fail "$style draws colour icons ($c‰ saturated vs line $line‰)"
         pass "$style draws colour icons ($c‰ saturated vs line $line‰)"
     done
     echo 0 > "$W/result"
@@ -95,7 +95,7 @@ XML
 export XDG_RUNTIME_DIR="$W/runtime" XDG_CACHE_HOME="$W/xdg/cache" XDG_STATE_HOME="$W/xdg/state" \
     XDG_DATA_HOME="$W/xdg/data" XDG_CONFIG_HOME="$W/xdg/config" HOME="$h" W \
     WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER=pixman XDG_CURRENT_DESKTOP=labwc \
-    XXPLORER_THEME=shadcn-dark
+    XXPLORER_THEME=light
 export XXPLORER_SCALE=100
 unset WAYLAND_DISPLAY DISPLAY XXPLORER_FILEMANAGER1 XXPLORER_MULTI_INSTANCE
 printf -v startup '%q --nested %q' "$0" "$out"

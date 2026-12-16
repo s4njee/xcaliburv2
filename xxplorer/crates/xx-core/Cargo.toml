@@ -17,7 +17,14 @@ rusqlite.workspace = true
 tempfile.workspace = true
 toml_edit.workspace = true
 glob.workspace = true
+unicode-normalization.workspace = true
 libc.workspace = true
+# Finder's Smart Folders (MAC-X3).
+plist = "1.10"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-foundation = { workspace = true, features = ["std", "NSArray", "NSBundle", "NSByteCountFormatter", "NSData", "NSDate", "NSDateFormatter", "NSDictionary", "NSError", "NSFileVersion", "NSFormatter", "NSLocale", "NSPropertyList", "NSString", "NSURL", "NSValue"] }
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

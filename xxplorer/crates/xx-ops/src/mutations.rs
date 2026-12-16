@@ -2,16 +2,23 @@
 
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
+#[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::MetadataExt;
+#[cfg(target_os = "macos")]
+use std::os::unix::fs::OpenOptionsExt;
+#[cfg(any(target_os = "linux", test))]
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use anyhow::{Context, ensure};
 
 use crate::control::Reservation;
+use crate::coordinate::{self, Access};
 use crate::tree::{self, Kind, PinnedDir, Stamp, component};
 use crate::undo::EntryRef;
+use xx_core::names::Rules;
 
 /// Attribute snapshot of the literal directory entry. Recheck it through an O_PATH
 /// handle before editing, then perform the mutation through that same handle.
@@ -36,15 +43,7 @@ impl From<&fs::Metadata> for EntryAttributes {
 
 impl EntryAttributes {
     pub(crate) fn open_current(self, path: &Path) -> io::Result<fs::File> {
-        use rustix::fs::{CWD, Mode, OFlags, openat};
-
-        let file: fs::File = openat(
-            CWD,
-            path,
-            OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?
-        .into();
+        let file = open_attributes(path, rustix::fs::OFlags::empty())?;
         let meta = file.metadata()?;
         if meta.file_type().is_symlink() || Self::from(&meta) != self {
             return Err(io::Error::other("Item changed since Properties was opened"));
@@ -156,30 +155,52 @@ impl AttributeEdit {
     }
 
     pub(crate) fn apply(self, file: &fs::File, current: EntryAttributes) -> io::Result<()> {
-        use rustix::fs::{AtFlags, chownat};
+        use rustix::fs;
         use rustix::process::{Gid, Uid};
 
         match self {
             Self::Permissions { mask, mode } => {
                 let permissions = ((current.mode & !mask) | (mode & mask)) & 0o7777;
-                // Bind chmod to the checked inode, including on files with mode 000.
-                fs::set_permissions(
-                    Path::new(&format!("/proc/self/fd/{}", file.as_raw_fd())),
-                    fs::Permissions::from_mode(permissions),
-                )
+                #[cfg(target_os = "linux")]
+                {
+                    // The O_PATH handle can pin a file even when its mode is 000.
+                    std::fs::set_permissions(
+                        Path::new(&format!("/proc/self/fd/{}", file.as_raw_fd())),
+                        std::fs::Permissions::from_mode(permissions),
+                    )
+                }
+                #[cfg(target_os = "macos")]
+                fs::fchmod(file, fs::Mode::from_bits_truncate(permissions as u16))
+                    .map_err(Into::into)
             }
-            Self::Ownership { uid, gid } => chownat(
-                file,
-                "",
-                uid.map(Uid::from_raw),
-                gid.map(Gid::from_raw),
-                AtFlags::EMPTY_PATH,
-            )
-            .map_err(Into::into),
+            Self::Ownership { uid, gid } => {
+                let uid = uid.map(Uid::from_raw);
+                let gid = gid.map(Gid::from_raw);
+                #[cfg(target_os = "linux")]
+                return fs::chownat(file, "", uid, gid, fs::AtFlags::EMPTY_PATH)
+                    .map_err(Into::into);
+                #[cfg(target_os = "macos")]
+                fs::fchown(file, uid, gid).map_err(Into::into)
+            }
         }
     }
 }
 
+pub(crate) fn open_attributes(path: &Path, extra: rustix::fs::OFlags) -> io::Result<fs::File> {
+    use rustix::fs::{Mode, OFlags, open};
+    #[cfg(target_os = "linux")]
+    let access = OFlags::PATH;
+    #[cfg(target_os = "macos")]
+    let access = OFlags::from_bits_retain(libc::O_EVTONLY as u32);
+    Ok(open(
+        path,
+        access | OFlags::NOFOLLOW | OFlags::CLOEXEC | extra,
+        Mode::empty(),
+    )?
+    .into())
+}
+
+#[cfg(target_os = "linux")]
 pub(crate) fn open_descendant(root: &fs::File, relative: &Path) -> rustix::io::Result<fs::File> {
     use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
     openat2(
@@ -192,9 +213,49 @@ pub(crate) fn open_descendant(root: &fs::File, relative: &Path) -> rustix::io::R
     .map(Into::into)
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn open_descendant(root: &fs::File, relative: &Path) -> rustix::io::Result<fs::File> {
+    use rustix::fs::{Mode, OFlags, fstat, openat};
+    use rustix::io::Errno;
+    use std::path::Component;
+
+    let device = fstat(root)?.st_dev;
+    let mut current = rustix::io::dup(root)?;
+    let mut components = relative.components().peekable();
+    let base = OFlags::CLOEXEC;
+    while let Some(component) = components.next() {
+        let Component::Normal(name) = component else {
+            return Err(Errno::INVAL);
+        };
+        let flags = if components.peek().is_some() {
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW
+        } else {
+            OFlags::SYMLINK | OFlags::from_bits_retain(libc::O_EVTONLY as u32)
+        };
+        current = openat(&current, name, base | flags, Mode::empty())?;
+        if fstat(&current)?.st_dev != device {
+            return Err(Errno::XDEV);
+        }
+    }
+    Ok(current.into())
+}
+
 fn enqueue_children(fd: &fs::File, parent: &Path, pending: &mut Vec<PathBuf>) -> io::Result<()> {
-    for entry in fs::read_dir(format!("/proc/self/fd/{}", fd.as_raw_fd()))? {
-        pending.push(parent.join(entry?.file_name()));
+    use rustix::fs::{Dir, Mode, OFlags, openat};
+    use std::os::unix::ffi::OsStrExt;
+    // A separate directory description is needed for handles opened only for attributes.
+    let dir = openat(
+        fd,
+        ".",
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    for entry in Dir::new(dir)? {
+        let entry = entry?;
+        let name = entry.file_name().to_bytes();
+        if !matches!(name, b"." | b"..") {
+            pending.push(parent.join(OsStr::from_bytes(name)));
+        }
     }
     Ok(())
 }
@@ -327,6 +388,55 @@ pub(crate) fn create_file(
     })
 }
 
+/// `name` in `parent`, with what `contents` holds: a file or a package that macOS keeps in a store
+/// of its own, read-only and in folders that can't be listed (MAC-F12). It gets the permissions of
+/// `like`.
+#[cfg(target_os = "macos")]
+pub(crate) fn create_from_store(
+    parent: &Path,
+    name: &OsStr,
+    contents: &Path,
+    like: &Path,
+) -> anyhow::Result<EntryRef> {
+    xx_core::shares::refuse_writes(parent)?;
+    let name = component(Path::new(name))?;
+    let parent = PinnedDir::resolve(parent)?;
+    let contents = contents.canonicalize()?;
+    let mode = fs::metadata(like)?.mode() & 0o777;
+    let store = tree::Dir::open_search(contents.parent().context("Missing folder")?)?;
+    let item = component(Path::new(contents.file_name().context("Missing name")?))?.to_owned();
+    let _reservation = Reservation::acquire(HashSet::from([parent.inode.dev]), || Ok(()))?;
+    publish_created(parent, name, |stage, staged| {
+        let identity = store.stamp(&item)?.context("This version is gone")?;
+        tree::copy(&store, &item, stage, staged, identity, &mut |_| Ok(()))?;
+        make_writable(stage, staged)?;
+        if identity.kind == Kind::Regular {
+            tree::set_mode(&stage.open_file(staged)?, mode)?;
+        }
+        Ok(())
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn make_writable(parent: &tree::Dir, name: &OsStr) -> anyhow::Result<()> {
+    let stamp = parent.stamp(name)?.context("Copied item disappeared")?;
+    let mode = parent.entry_metadata(name)?.mode() & 0o777;
+    match stamp.kind {
+        Kind::Directory => {
+            let dir = parent.open(name)?;
+            tree::set_mode(dir.as_file(), mode | 0o700)?;
+            for child in dir.names()? {
+                make_writable(&dir, &child)?;
+            }
+        }
+        Kind::Regular => {
+            tree::set_mode(&parent.open_file(name)?, mode | 0o600)?;
+        }
+        Kind::Symlink => {}
+    }
+    Ok(())
+}
+
 /// A symbolic link `name` in `parent` pointing at `target` (B11's Create New ▸ Link to File or
 /// Folder…). Made in a private stage and published without replacing anything.
 pub(crate) fn create_symlink(
@@ -343,6 +453,92 @@ pub(crate) fn create_symlink(
         stage.symlink(item, target)?;
         Ok(())
     })
+}
+
+/// A Finder alias in `parent` that leads to `target` (MAC-F10), under the first free name of
+/// "x alias", "x alias 2" and so on.
+#[cfg(target_os = "macos")]
+pub(crate) fn create_alias(parent: &Path, target: &Path) -> anyhow::Result<EntryRef> {
+    xx_core::shares::refuse_writes(parent)?;
+    let original = target.file_name().unwrap_or(OsStr::new("Computer"));
+    let (data, info) = alias_to(target)?;
+    for number in 1..10_000 {
+        let mut name = original.to_owned();
+        name.push(" alias");
+        if number > 1 {
+            name.push(format!(" {number}"));
+        }
+        let parent = PinnedDir::resolve(parent)?;
+        let _reservation = Reservation::acquire(HashSet::from([parent.inode.dev]), || Ok(()))?;
+        let made = publish_created(parent, &name, |stage, item| {
+            let mut file = stage.create_file(item)?;
+            write_alias(&mut file, &data, &info)?;
+            Ok(())
+        });
+        match made {
+            Err(error)
+                if error
+                    .downcast_ref::<io::Error>()
+                    .is_some_and(|error| error.kind() == io::ErrorKind::AlreadyExists) => {}
+            made => return made,
+        }
+    }
+    anyhow::bail!("No free name for the alias")
+}
+
+/// Make the alias at `path` lead to `target`. It stays the same file, with its name and tags.
+/// An interruption leaves an alias that leads nowhere, as one in need of this did before.
+#[cfg(target_os = "macos")]
+pub fn repair_alias(path: &Path, target: &Path) -> anyhow::Result<()> {
+    xx_core::shares::refuse_writes(path)?;
+    ensure!(
+        xx_core::alias::is_alias(path, &fs::symlink_metadata(path)?),
+        "This is no longer an alias"
+    );
+    let (data, info) = alias_to(target)?;
+    let parent = PinnedDir::resolve(path.parent().context("Missing folder")?)?;
+    let _reservation = Reservation::acquire(HashSet::from([parent.inode.dev]), || Ok(()))?;
+    let dir = parent.open()?;
+    let name = component(Path::new(path.file_name().context("Missing name")?))?;
+    let before = dir.stamp(name)?.context("The alias disappeared")?;
+    ensure!(before.kind == Kind::Regular, "This is no longer an alias");
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?;
+    ensure!(
+        Stamp::of(&file.metadata()?)? == before,
+        "The alias changed while it was repaired"
+    );
+    write_alias(&mut file, &data, &info)?;
+    // Aliases from before bookmarks keep their old answer there.
+    match rustix::fs::fremovexattr(&file, c"com.apple.ResourceFork") {
+        Ok(()) | Err(rustix::io::Errno::NOATTR) => {}
+        Err(error) => return Err(io::Error::from(error).into()),
+    }
+    tree::full_sync(&file)?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn alias_to(target: &Path) -> anyhow::Result<(Vec<u8>, [u8; 32])> {
+    let scratch = tempfile::tempdir()?;
+    xx_core::alias::contents(target, &scratch.path().join("alias")).context("Reading the original")
+}
+
+#[cfg(target_os = "macos")]
+fn write_alias(file: &mut fs::File, data: &[u8], info: &[u8; 32]) -> io::Result<()> {
+    use std::io::Write;
+    file.write_all(data)?;
+    // Not emptied first: on exFAT that would make it another file.
+    file.set_len(data.len() as u64)?;
+    rustix::fs::fsetxattr(
+        &*file,
+        c"com.apple.FinderInfo",
+        info,
+        rustix::fs::XattrFlags::empty(),
+    )?;
+    tree::full_sync(file)
 }
 
 /// A freedesktop link to `url` (`Type=Link`), as Dolphin's Create New ▸ Link to Location makes:
@@ -388,6 +584,7 @@ fn publish_created(
     write: impl FnOnce(&tree::Dir, &OsStr) -> anyhow::Result<()>,
 ) -> anyhow::Result<EntryRef> {
     let dir = parent.open()?;
+    crate::locked::refuse_folder(&dir, &parent.path.0)?;
     let temp = tempfile::Builder::new()
         .prefix(".xxpart-create-")
         .tempdir_in(&parent.path.0)?;
@@ -407,11 +604,32 @@ fn publish_created(
     Ok(EntryRef::new(parent, name, stamp))
 }
 
+/// Delete `name`, or nothing at all if something in it is locked and the user hasn't agreed.
+pub(crate) fn erase(
+    dir: &tree::Dir,
+    name: &OsStr,
+    path: PathBuf,
+    unlock: bool,
+) -> anyhow::Result<()> {
+    if !unlock {
+        let itself = crate::locked::flags(dir, name)? != 0;
+        let locked = crate::locked::count(dir, name)?;
+        if locked > 0 {
+            let inside = if itself { 0 } else { locked };
+            return Err(crate::Locked { path, inside }.into());
+        }
+    }
+    dir.erase(name, unlock)
+        .map_err(|err| crate::locked::explain(dir, name, err.into()))
+}
+
 #[derive(Clone)]
 pub struct ErasePlan {
     parent: PinnedDir,
     name: OsString,
     original: Stamp,
+    locked: usize,
+    unlock: bool,
 }
 
 impl ErasePlan {
@@ -423,24 +641,41 @@ impl ErasePlan {
         ))?;
         let dir = parent.open()?;
         let original = dir.stamp(name)?.context("Item no longer exists")?;
-        tree::scan(&dir, name, original, &mut |_| Ok(()))?;
+        tree::scan(&dir, name, original, Rules::EXACT, &mut |_| Ok(()))?;
         Ok(Self {
+            locked: crate::locked::count(&dir, name)?,
+            unlock: false,
             parent,
             name: name.to_os_string(),
             original,
         })
     }
 
+    /// How many items this would delete are locked: ask before [`unlocking`](Self::unlocking).
+    pub fn locked(&self) -> usize {
+        self.locked
+    }
+
+    /// The user agreed to delete locked items too.
+    pub fn unlocking(mut self) -> Self {
+        self.unlock = true;
+        self
+    }
+
     pub fn run(&self) -> anyhow::Result<()> {
         let _reservation =
             Reservation::acquire(HashSet::from([self.original.inode.dev]), || Ok(()))?;
         let dir = self.parent.open()?;
+        let path = self.parent.path.0.join(&self.name);
+        let _claim = coordinate::claim(&path, Access::Delete, &mut coordinate::patience())?;
         if dir.stamp(&self.name)? != Some(self.original) {
             return Err(io::Error::other("Item changed since planning").into());
         }
         // Refuse new nested mounts even if the selected folder itself has the same inode.
-        tree::scan(&dir, &self.name, self.original, &mut |_| Ok(()))?;
-        dir.erase(&self.name)?;
+        tree::scan(&dir, &self.name, self.original, Rules::EXACT, &mut |_| {
+            Ok(())
+        })?;
+        erase(&dir, &self.name, path, self.unlock)?;
         dir.sync()?;
         Ok(())
     }
@@ -459,8 +694,11 @@ mod tests {
         let path = fixture.path().join("file");
         fs::write(&path, b"safe").unwrap();
         let attrs = EntryAttributes::from(&fs::symlink_metadata(&path).unwrap());
-        let changed = attrs.chmod(&path, 0o000).unwrap();
-        assert_eq!(changed.mode & 0o7777, 0o000);
+        // Linux can pin a mode-000 inode with O_PATH. Darwin requires a readable
+        // handle so permission edits can remain bound to a verified inode.
+        let mode = if cfg!(target_os = "macos") { 0o400 } else { 0 };
+        let changed = attrs.chmod(&path, mode).unwrap();
+        assert_eq!(changed.mode & 0o7777, mode);
         let changed = changed.chown(&path, None, Some(changed.gid)).unwrap();
         assert_eq!(changed.chmod(&path, 0o640).unwrap().mode & 0o7777, 0o640);
 
@@ -485,7 +723,12 @@ mod tests {
         let root = fixture.path().join("root");
         fs::create_dir(&root).unwrap();
         fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
-        let inside = root.join(OsStr::from_bytes(b"raw-\xff"));
+        let name = if cfg!(target_os = "macos") {
+            OsStr::new("raw-日本語")
+        } else {
+            OsStr::from_bytes(b"raw-\xff")
+        };
+        let inside = root.join(name);
         let outside = fixture.path().join("outside");
         fs::write(&inside, b"inside").unwrap();
         fs::write(&outside, b"outside").unwrap();

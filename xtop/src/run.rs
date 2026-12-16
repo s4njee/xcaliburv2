@@ -1,3 +1,12 @@
+use crate::{
+    app::App,
+    collectors::Sampler,
+    config::{Command, Config, HELP},
+    model::Snapshot,
+    remote::Feed,
+    terminal::Session,
+    ui,
+};
 use crossterm::event;
 use futures_core::Stream;
 use std::{
@@ -10,13 +19,6 @@ use std::{
     task::{Context, Poll, Wake, Waker},
     thread,
     time::{Duration, Instant},
-};
-use crate::{
-    app::App,
-    collectors::Sampler,
-    config::{Command, Config, HELP},
-    terminal::Session,
-    ui,
 };
 
 /// `xtop`: the whole program, as the `xtop` binary and the `xcalibur` multicall binary run it.
@@ -47,95 +49,184 @@ fn execute() -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
         Command::Run(config) => run(config).map_err(Into::into),
+        Command::Sample(config, kind) => crate::remote::sample(config, kind).map_err(Into::into),
+        Command::Remote(config, selection) => {
+            let stop = Arc::new(AtomicBool::new(false));
+            #[cfg(unix)]
+            let _signals = ShutdownSignals::register(stop.clone())?;
+            crate::remote::run(config, selection, &stop)
+        }
     }
 }
 
 fn run(config: Config) -> io::Result<()> {
-    let mut applied_interval = config.interval;
     let stop = Arc::new(AtomicBool::new(false));
     #[cfg(unix)]
     let _signals = ShutdownSignals::register(stop.clone())?;
     let mut session = Session::enter(config.mouse)?;
-    let wake = Waker::from(Arc::new(UiWake(thread::current())));
-    let mut events = event::EventStream::new();
-    let mut context = Context::from_waker(&wake);
-    let sampler = if config.fixture {
-        None
-    } else {
-        Some(Sampler::start_notifying(config.clone(), wake.clone())?)
-    };
-    let mut app = if config.fixture {
+    let fixture = config.fixture;
+    let mut app = if fixture {
         App::fixture(config)
     } else {
         App::new(config)
     };
-    let result = (|| {
-        session.terminal.draw(|frame| ui::draw(frame, &mut app))?;
-        let mut last_draw = Instant::now();
-        let mut dirty = false;
-        while !app.quit && !stop.load(Ordering::Relaxed) {
-            if let Some(result) = sampler.as_ref().and_then(Sampler::take) {
-                match result {
-                    Ok(snapshot) => app.update_snapshot(snapshot),
-                    Err(error) => app.snapshot.status = format!("sampler error: {error}"),
-                }
-                dirty = true;
-            }
-            let input = Pin::new(&mut events).poll_next(&mut context);
-            let input_ready = input.is_ready();
-            if let Poll::Ready(event) = input {
-                let event = event.ok_or_else(|| io::Error::other("terminal input closed"))??;
-                dirty |= app.handle(event);
-            }
-            if app.config.interval != applied_interval {
-                applied_interval = app.config.interval;
-                if let Some(sampler) = &sampler
-                    && let Err(error) = sampler.set_interval(applied_interval)
-                {
-                    app.notice = Some(error);
-                }
-                dirty = true;
-            }
-            if std::mem::take(&mut app.save_requested) {
-                app.notice = Some(app.config.save_preferences().unwrap_or_else(|error| error));
-                dirty = true;
-            }
-            if let Some(request) = app.pending_action.take()
-                && !app.quit
-                && !stop.load(Ordering::Relaxed)
-            {
-                app.notice = Some(crate::actions::execute(request).unwrap_or_else(|error| error));
-                dirty = true;
-            }
-            dirty |= !app.snapshot.fixture && last_draw.elapsed() >= Duration::from_secs(1);
-            if dirty && !app.quit && last_draw.elapsed() >= Duration::from_millis(33) {
-                session.terminal.draw(|frame| ui::draw(frame, &mut app))?;
-                dirty = false;
-                last_draw = Instant::now();
-            }
-            if !app.quit && !stop.load(Ordering::Relaxed) && !input_ready {
-                // Input and sampler publication unpark us immediately. The
-                // deadline handles redraw throttling and sample-age updates;
-                // it also bounds shutdown-signal latency to one second.
-                let delay = if dirty {
-                    Duration::from_millis(33)
-                } else {
-                    Duration::from_secs(1)
-                };
-                let wait = if app.snapshot.fixture && !dirty {
-                    delay
-                } else {
-                    delay.saturating_sub(last_draw.elapsed())
-                };
-                thread::park_timeout(wait);
+    let mut input = Input::new();
+    let result = watch(&mut session, &mut app, &mut input, &stop, |config, wake| {
+        if fixture {
+            Ok(Readings::Fixture)
+        } else {
+            Sampler::start_notifying(config.clone(), wake).map(Readings::Live)
+        }
+    });
+    drop(input);
+    result.map(|_| ()).and(session.finish())
+}
+
+/// The keyboard and mouse. One for the whole run: a reader that closes can take with it the news
+/// of a key meant for the next one.
+pub(crate) struct Input {
+    events: event::EventStream,
+    /// Unparks the thread that made this, for a key or whatever else it waits for.
+    wake: Waker,
+}
+
+impl Input {
+    pub(crate) fn new() -> Self {
+        Self {
+            events: event::EventStream::new(),
+            wake: Waker::from(Arc::new(UiWake(thread::current()))),
+        }
+    }
+
+    /// What was pressed, if anything. If not, pressing something unparks the thread.
+    pub(crate) fn next(&mut self) -> io::Result<Option<event::Event>> {
+        let mut context = Context::from_waker(&self.wake);
+        match Pin::new(&mut self.events).poll_next(&mut context) {
+            Poll::Ready(Some(event)) => event.map(Some),
+            Poll::Ready(None) => Err(io::Error::other("terminal input closed")),
+            Poll::Pending => Ok(None),
+        }
+    }
+}
+
+/// Where the screen's snapshots come from.
+pub(crate) enum Readings {
+    Fixture,
+    Live(Sampler),
+    Remote(Box<Feed>),
+}
+
+impl Readings {
+    fn take(&mut self) -> Option<Result<Snapshot, String>> {
+        match self {
+            Self::Fixture => None,
+            Self::Live(sampler) => sampler.take(),
+            Self::Remote(feed) => feed.take(),
+        }
+    }
+
+    fn set_interval(&mut self, interval: Duration) -> Result<(), String> {
+        match self {
+            Self::Fixture => Ok(()),
+            Self::Live(sampler) => sampler.set_interval(interval),
+            Self::Remote(feed) => {
+                feed.set_interval(interval);
+                Ok(())
             }
         }
-        Ok(())
-    })();
-    drop(events);
-    let restored = session.finish();
-    drop(sampler);
-    result.and(restored)
+    }
+}
+
+/// Why the screen closed.
+pub(crate) enum Closed {
+    Quit,
+    /// Esc, in a screen opened from the overview.
+    Back,
+    /// The other machine never sent a sample.
+    Unreachable(String),
+}
+
+/// Show one machine on the whole screen until the user leaves it.
+pub(crate) fn watch(
+    session: &mut Session,
+    app: &mut App,
+    input: &mut Input,
+    stop: &AtomicBool,
+    start: impl FnOnce(&Config, Waker) -> io::Result<Readings>,
+) -> io::Result<Closed> {
+    let mut applied_interval = app.config.interval;
+    let mut readings = start(&app.config, input.wake.clone())?;
+    session.terminal.draw(|frame| ui::draw(frame, app))?;
+    let mut last_draw = Instant::now();
+    let mut dirty = false;
+    while !app.quit && !app.back && !stop.load(Ordering::Relaxed) {
+        if let Some(result) = readings.take() {
+            match result {
+                Ok(snapshot) => {
+                    if let Readings::Remote(feed) = &readings {
+                        app.current_uid = feed.uid;
+                    }
+                    app.update_snapshot(snapshot);
+                }
+                Err(error) => match &readings {
+                    Readings::Remote(feed) if !feed.reached => {
+                        return Ok(Closed::Unreachable(error));
+                    }
+                    _ => app.snapshot.status = format!("sampler error: {error}"),
+                },
+            }
+            dirty = true;
+        }
+        let event = input.next()?;
+        let input_ready = event.is_some();
+        if let Some(event) = event {
+            dirty |= app.handle(event);
+        }
+        if app.config.interval != applied_interval {
+            applied_interval = app.config.interval;
+            if let Err(error) = readings.set_interval(applied_interval) {
+                app.notice = Some(error);
+            }
+            dirty = true;
+        }
+        if std::mem::take(&mut app.save_requested) {
+            app.notice = Some(app.config.save_preferences().unwrap_or_else(|error| error));
+            dirty = true;
+        }
+        if let Some(request) = app.pending_action.take()
+            && !app.quit
+            && !stop.load(Ordering::Relaxed)
+            // Another machine's process ids are other processes here.
+            && app.remote.is_none()
+        {
+            app.notice = Some(crate::actions::execute(request).unwrap_or_else(|error| error));
+            dirty = true;
+        }
+        dirty |= !app.snapshot.fixture && last_draw.elapsed() >= Duration::from_secs(1);
+        let leaving = app.quit || app.back;
+        if dirty && !leaving && last_draw.elapsed() >= Duration::from_millis(33) {
+            session.terminal.draw(|frame| ui::draw(frame, app))?;
+            dirty = false;
+            last_draw = Instant::now();
+        }
+        if !leaving && !stop.load(Ordering::Relaxed) && !input_ready {
+            // Input and sampler publication unpark us immediately. The
+            // deadline handles redraw throttling and sample-age updates;
+            // it also bounds shutdown-signal latency to one second.
+            let delay = if dirty {
+                Duration::from_millis(33)
+            } else {
+                Duration::from_secs(1)
+            };
+            let wait = if app.snapshot.fixture && !dirty {
+                delay
+            } else {
+                delay.saturating_sub(last_draw.elapsed())
+            };
+            thread::park_timeout(wait);
+        }
+    }
+    Ok(if app.back { Closed::Back } else { Closed::Quit })
 }
 
 struct UiWake(thread::Thread);

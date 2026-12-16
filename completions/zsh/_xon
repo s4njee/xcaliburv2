@@ -1,0 +1,47 @@
+#compdef xon
+
+autoload -U is-at-least
+
+_xon() {
+    typeset -A opt_args
+    typeset -a _arguments_options
+    local ret=1
+
+    if is-at-least 5.2; then
+        _arguments_options=(-s -S -C)
+    else
+        _arguments_options=(-s -C)
+    fi
+
+    local context curcontext="$curcontext" state line
+    _arguments "${_arguments_options[@]}" : \
+'(--check)*--put=[Copy a regular file into the run directory using its basename (repeatable)]:FILE:_files' \
+'()*--check=[Show the installed tool paths and versions]:TOOL:_default' \
+'--progress=[Choose when to report job progress]:PROGRESS:(auto always never json)' \
+'--prefix[Stream interleaved lines with a host label]' \
+'-n[Print the selected hosts and operation without running it]' \
+'--dry-run[Print the selected hosts and operation without running it]' \
+'(-v --verbose)-q[Suppress the summary when every host succeeds]' \
+'(-v --verbose)--quiet[Suppress the summary when every host succeeds]' \
+'-v[Report staging and completion as each host finishes]' \
+'--verbose[Report staging and completion as each host finishes]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+':selector -- Host selector from hosts.toml:_default' \
+'*::command -- Executable and arguments passed after --:_default' \
+&& ret=0
+}
+
+(( $+functions[_xon_commands] )) ||
+_xon_commands() {
+    local commands; commands=()
+    _describe -t commands 'xon commands' commands "$@"
+}
+
+if [ "$funcstack[1]" = "_xon" ]; then
+    _xon "$@"
+else
+    compdef _xon xon
+fi

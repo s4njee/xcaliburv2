@@ -1,0 +1,152 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XDIS-AV1 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xdis\-av1 \- Encode an MKV in verified AV1 chunks locally and on optional SSH hosts
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxdis av1\fR [\fB\-\-config\fR] <\fB\-\-output\fR> [\fB\-\-db\fR] [\fB\-\-host\fR] [\fB\-\-schedule\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-cpus\-per\-task\fR] [\fB\-\-local\-slots\fR] [\fB\-\-host\-slots\fR] [\fB\-\-host\-prefetch\fR] [\fB\-\-ffmpeg\fR] [\fB\-\-ffprobe\fR] [\fB\-\-remote\-ffmpeg\fR] [\fB\-\-crf\fR] [\fB\-\-target\fR] [\fB\-\-percentile\fR] [\fB\-\-quality\-probes\fR] [\fB\-\-zones\fR] [\fB\-\-gpu\-host\fR] [\fB\-\-preset\fR] [\fB\-\-lp\fR] [\fB\-\-chunk\fR] [\fB\-\-method\fR] [\fB\-\-audio\fR] [\fB\-\-prepare\-only\fR] [\fB\-\-dry\-run\fR] [\fB\-\-estimate\-fps\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fISOURCE\fR> 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Encode an MKV in verified AV1 chunks locally and on optional SSH hosts
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-\-config\fR \fI<FILE>\fR
+Config file (also XDIS_CONFIG) [default: ~/.config/xcalibur/xdis.toml, or ~/.config/xdis/xdis.toml while only that exists, or built\-in local\-only settings]
+.RS
+May also be specified with the \fBXCAL_XDIS_CONFIG\fR environment variable. 
+.RE
+.TP
+\fB\-\-output\fR \fI<DIR>\fR
+Where to publish the new .av1.mkv files
+.TP
+\fB\-\-db\fR \fI<FILE>\fR
+Ledger database (also XDIS_DB) [default: ~/.local/state/xcalibur/xdis/xdis.db, or ~/.local/state/xdis/xdis.db while only that exists]
+.RS
+May also be specified with the \fBXCAL_XDIS_DB\fR environment variable. 
+.RE
+.TP
+\fB\-\-host\fR \fI<DEST>\fR
+SSH destination to use alongside the coordinator; repeat for more hosts
+.TP
+\fB\-\-schedule\fR \fI<SCHEDULE>\fR [default: auto]
+Fleet scheduling [auto: files for a batch, chunks for a single input]
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+auto: Schedule files for a batch and chunks for a single input
+.IP \(bu 2
+files: Pin each file\*(Aqs video work to one worker. Run files concurrently
+.IP \(bu 2
+chunks: Work on one file at a time and share its chunks across the fleet
+.RE
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Debug detail in the run log (logs/RUN.log beside the ledger)
+.TP
+\fB\-\-cpus\-per\-task\fR \fI<N>\fR [default: 1]
+CPU slots reserved by each scheduled file or chunk. Does not change FFmpeg arguments
+.TP
+\fB\-\-local\-slots\fR \fI<N>\fR
+Coordinator\*(Aqs slot budget [default: one task\*(Aqs worth]
+.TP
+\fB\-\-host\-slots\fR \fI<DEST=N>\fR
+Slot budget for a selected SSH destination; repeat per host [default: one task\*(Aqs worth]
+.TP
+\fB\-\-host\-prefetch\fR \fI<DEST=N>\fR
+Keep up to N future chunks staged on a selected SSH worker
+.TP
+\fB\-\-ffmpeg\fR \fI<PATH>\fR [default: ffmpeg]
+FFmpeg on the coordinator
+.TP
+\fB\-\-ffprobe\fR \fI<PATH>\fR [default: ffprobe]
+FFprobe on the coordinator
+.TP
+\fB\-\-remote\-ffmpeg\fR \fI<PATH>\fR [default: ffmpeg]
+FFmpeg executable on each SSH host (must report the same version)
+.TP
+\fB\-\-crf\fR \fI<CRF>\fR [default: 30]
+AV1 constant quality
+.TP
+\fB\-\-target\fR \fI<METRIC:SCORE>\fR
+Per\-scene quality target, such as vmaf:93, xpsnr:35 or ssimulacra2:80
+.TP
+\fB\-\-percentile\fR \fI<PERCENTILE>\fR
+Frame percentile to target (5 is the low\-quality tail)
+.TP
+\fB\-\-quality\-probes\fR \fI<QUALITY_PROBES>\fR
+Maximum CRF probes per scene [default: 4]
+.TP
+\fB\-\-zones\fR \fI<TOML>\fR
+TOML job settings with per\-scene or frame range overrides
+.TP
+\fB\-\-gpu\-host\fR \fI<DEST>\fR
+Use CUDA VMAF on this selected host (or local); repeat for more hosts
+.TP
+\fB\-\-preset\fR \fI<PRESET>\fR [default: 4]
+Encoder preset (smaller is slower; HDR10+ uses libaom presets 0\[u2013]8)
+.TP
+\fB\-\-lp\fR \fI<LP>\fR [default: 2]
+SVT\-AV1 parallelism level or libaom thread count per chunk
+.TP
+\fB\-\-chunk\fR \fI<CHUNK>\fR [default: 30]
+Seconds a chunk aims for
+.TP
+\fB\-\-method\fR \fI<METHOD>\fR [default: scenes]
+scenes, keyframes, auto, or whole
+.TP
+\fB\-\-audio\fR \fI<AUDIO>\fR [default: opus]
+Encode audio to Opus or copy the original audio
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+opus
+.IP \(bu 2
+copy
+.RE
+.TP
+\fB\-\-prepare\-only\fR
+Prepare verified source segments for a later encode, without connecting to workers
+.TP
+\fB\-\-dry\-run\fR
+Plan only, without splitting, encoding, or connecting to workers
+.TP
+\fB\-\-estimate\-fps\fR \fI<FPS>\fR
+Estimate dry\-run encode time at this measured aggregate frame rate
+.TP
+\fB\-\-progress\fR \fI<PROGRESS>\fR [default: auto]
+Live terminal view, periodic lines, no terminal status, or NDJSON on stderr
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+auto: Full screen on a terminal, summary lines otherwise
+.IP \(bu 2
+always: Summary lines even when stderr is not a terminal
+.IP \(bu 2
+never: No status display
+.IP \(bu 2
+json: The suite\*(Aqs NDJSON events on stderr, in place of the display
+.RE
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+<\fISOURCE\fR>
+Input files or directories to search
+.SH "SEE ALSO"
+.BR xdis (1)

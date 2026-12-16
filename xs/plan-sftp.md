@@ -22,7 +22,7 @@ CLI as an implementation of this interface.
 
 ## Starting point and release cuts
 
-The [app protocol](docs/app-protocol.md) is the contract. The [GUI backlog](backlog-gui.md) holds the existing
+The [app protocol](docs/app-protocol.md) is the contract. The [GUI backlog](../docs/legacy/xs/backlog-gui.md) holds the existing
 G-series work and platform acceptance evidence. This plan is a product cut across that work. “Reuse” below means
 the operation is implemented in the current C++ checkout, not that it has passed the new product release gate.
 

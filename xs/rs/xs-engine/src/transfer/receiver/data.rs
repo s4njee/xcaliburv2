@@ -7,10 +7,11 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::io::AsRawFd;
+use std::os::unix::{fs::FileExt, io::AsRawFd};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 
+use xs_wire::algorithms::{ChecksumSuite, FileDigest};
 use xs_wire::resume::ResumePrefix;
 use xs_wire::{Decoder, Encoder};
 
@@ -26,7 +27,7 @@ use crate::xattr;
 use crate::parallel::{WriteDone, WritePool};
 
 use crate::transfer::file::{
-    add_range, contiguous, covered_from, create_temp, file_mode, is_device, finish_infile, reserve_chunk, write_whole, DestDir, InFile,
+    add_range, contiguous, covered_from, create_temp, file_mode, is_device, finish_infile, reserve_chunk, write_error, write_whole, DestDir, InFile,
     Stat, TempGuard,
 };
 use crate::transfer::hardlink::HardLinks;
@@ -34,7 +35,7 @@ use crate::transfer::event::{taken_event, transferred_code};
 use crate::transfer::outbox::FrameTx;
 
 use super::dir::{release_finished, RecvDir};
-use super::{Receiving, WholeJob};
+use super::{QueuedData, ReceivedData, Receiving, WholeJob};
 
 pub(super) struct DataState {
     pub(super) infiles: HashMap<(u32, u32, u32), InFile>,
@@ -46,7 +47,7 @@ pub(super) struct DataState {
 pub(super) fn data_charge(payload: &[u8]) -> usize {
     if payload.len() > 9 && payload[0] & 1 != 0 {
         if let Ok(size) = Decoder::new(&payload[9..]).var() {
-            return (size as usize).min(1 << 30) + 9;
+            return size.min(protocol::MAX_DATA_BODY as u64) as usize + 9;
         }
     }
     payload.len()
@@ -54,8 +55,9 @@ pub(super) fn data_charge(payload: &[u8]) -> usize {
 
 /// One DATA frame on a worker: decompress and check it with no lock held, then apply its
 /// records in order.
-pub(super) fn data_job(r: &Receiving, payload: Vec<u8>) -> io::Result<()> {
-    let (records, base) = decode_data(payload, r.features)?;
+pub(super) fn data_job(r: &Receiving, frame: QueuedData) -> io::Result<()> {
+    let (records, base) = decode_data(frame.payload, r.features)?;
+    let records = Arc::new(ReceivedData { records, _credit: frame.credit });
     let mut data = r.data.lock().unwrap();
     let data = &mut *data;
     let mut table = r.table.lock().unwrap();
@@ -75,18 +77,21 @@ pub(super) fn data_job(r: &Receiving, payload: Vec<u8>) -> io::Result<()> {
 
 /// A DATA frame's records, decompressed if they were and checked against their XXH3-64,
 /// and where in the buffer they start. Uncompressed records stay where they arrived.
-pub(in crate::transfer) fn decode_data(payload: Vec<u8>, features: u64) -> io::Result<(Arc<Vec<u8>>, usize)> {
+pub(in crate::transfer) fn decode_data(payload: Vec<u8>, features: u64) -> io::Result<(Vec<u8>, usize)> {
     if payload.len() < 9 {
         return bad("protocol error: short DATA frame");
     }
     let compressed = payload[0] & 1 != 0;
     let want = u64::from_le_bytes(payload[1..9].try_into().unwrap());
     let (records, base) = if compressed {
-        (Arc::new(protocol::unpack_body(&payload[9..], compressed, features)?), 0)
+        (protocol::unpack_body(&payload[9..], compressed, features, protocol::MAX_DATA_BODY)?.into_owned(), 0)
     } else {
-        (Arc::new(payload), 9)
+        if payload.len() - 9 > protocol::MAX_DATA_BODY {
+            return bad("protocol error: oversized DATA frame body");
+        }
+        (payload, 9)
     };
-    if ffi::xxh3_64(&records[base..]) != want {
+    if ffi::checksum64(ChecksumSuite::from_features(features).frame, &records[base..], 0) != want {
         return bad("data corruption detected in transfer stream");
     }
     Ok((records, base))
@@ -95,7 +100,7 @@ pub(in crate::transfer) fn decode_data(payload: Vec<u8>, features: u64) -> io::R
 /// Write one small file and report it.
 pub(super) fn write_job(r: &Receiving, job: WholeJob) -> io::Result<()> {
     let bytes = &job.records[job.bytes.clone()];
-    write_whole(&job.dir, &job.name, &job.final_path, &job.attrs, bytes, r.opts, job.fresh)?;
+    write_whole(&job.dir, &job.name, &job.final_path, &job.attrs, bytes, r.opts, job.before.as_ref())?;
     r.created_files.fetch_add(1, Ordering::Relaxed);
     crate::progress::stats().done_files.fetch_add(1, Ordering::Relaxed);
     crate::progress::small_file_done();
@@ -116,6 +121,7 @@ pub(super) fn open_infile(
     before: Option<Stat>,
     link_key: Option<crate::protocol::HardlinkKey>,
     prefix: ResumePrefix,
+    resume_digest: FileDigest,
     delta: bool,
     opts: &Options,
 ) -> io::Result<InFile> {
@@ -123,17 +129,35 @@ pub(super) fn open_infile(
     let name = dir.rename_to.clone().unwrap_or_else(|| entry.name.clone());
     let final_path = dir.dest.join(OsStr::from_bytes(&name));
     let device = opts.write_devices && is_device(&final_path);
-    let (temp, file) = if device { (final_path.clone(), fs::OpenOptions::new().write(true).open(&final_path)?) } else { create_temp(&dir.dest, &name)? };
-    if opts.preallocate && !device {
+    let existing = before.as_ref().filter(|before| opts.inplace && before.is_file());
+    let inplace = !device && existing.is_some();
+    let (temp, file) = if device {
+        (final_path.clone(), crate::disk_image::open_sync_device(&final_path, total.max(0) as u64)?)
+    } else if let Some(before) = existing {
+        let fallback;
+        let out = if let Some(out) = dir.out.as_deref() {
+            out
+        } else {
+            fallback = DestDir::by_path(&dir.dest);
+            &fallback
+        };
+        (final_path.clone(), out.open_inplace(&name, &final_path, before, delta)?)
+    } else {
+        create_temp(&dir.dest, &name)?
+    };
+    let prefix_ok = prefix.is_empty()
+        || (!device && resume::restore_prefix(&file, &final_path, &prefix, resume_digest, inplace).is_ok());
+    if opts.preallocate && !device && prefix_ok {
         crate::sparse::preallocate(&file, u64::try_from(total).unwrap_or(0));
     }
-    let prefix_ok = prefix.is_empty() || (!device && resume::restore_prefix(&file, &final_path, &prefix).is_ok());
-    let kept = (partial && prefix_ok && !device).then(|| Arc::new(AtomicI64::new(prefix.size.max(0))));
-    let guard = (!device).then(|| TempGuard::new(&temp, &final_path, kept.clone()));
+    let temporary = !device && !inplace;
+    let kept = (partial && prefix_ok && temporary).then(|| Arc::new(AtomicI64::new(prefix.size.max(0))));
+    let guard = temporary.then(|| TempGuard::new(&temp, &final_path, kept.clone()));
     Ok(InFile {
         temp,
         _guard: guard,
         device,
+        inplace,
         kept,
         file,
         final_path,
@@ -157,14 +181,8 @@ pub(super) fn open_infile(
     })
 }
 
-/// A range of an arriving file: sparsely under `--sparse`, except into a device, whose
-/// old bytes a skipped run of zeros would leave behind.
 fn write_out(infile: &InFile, bytes: &[u8], offset: u64) -> io::Result<()> {
-    if infile.device {
-        std::os::unix::fs::FileExt::write_all_at(&infile.file, bytes, offset)
-    } else {
-        crate::sparse::write_at(&infile.file, bytes, offset)
-    }
+    infile.layout().write(infile.file.as_raw_fd(), bytes, offset, |run, at| infile.file.write_all_at(run, at))
 }
 
 /// `Receiver::on_delta_request`: only a requested regular file gets a basis, and
@@ -204,7 +222,8 @@ pub(super) fn process_delta_request(
     }
     let name = dir.rename_to.clone().unwrap_or_else(|| entry.name.clone());
     let path = dir.dest.join(OsStr::from_bytes(&name));
-    let basis = delta::destination_basis(&path).ok().flatten().map(Arc::new);
+    let checksums = ChecksumSuite::from_features(features).delta;
+    let basis = delta::destination_basis(&path, checksums, opts.delta_seed, opts.inplace).ok().flatten().map(Arc::new);
     let signature = basis.as_ref().map(|basis| basis.signature.clone());
     let reply = delta::signature_reply(id, idx, signature.as_ref(), opts.compress, opts.compress_level);
     if let Some(basis) = basis {
@@ -215,7 +234,7 @@ pub(super) fn process_delta_request(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn process_data(
-    records: &Arc<Vec<u8>>,
+    records: &Arc<ReceivedData>,
     base: usize,
     opts: &Options,
     features: u64,
@@ -229,6 +248,7 @@ pub(super) fn process_data(
     let mut added_bytes = 0u64;
     let raw = &records[base..];
     let resume_enabled = opts.partial && features & feature::RESUME != 0;
+    let resume_digest = ChecksumSuite::from_features(features).resume_prefix;
     let mut d = Decoder::new(raw);
     while !d.is_empty() {
         let id =
@@ -293,7 +313,7 @@ pub(super) fn process_data(
                 let event = taken_event(&code, &event_path, &event_source, T_REG, bytes.len() as i64, bytes.len() as i64);
                 r.queue_write(WholeJob {
                     dir: target,
-                    fresh: before.is_none(),
+                    before,
                     name,
                     final_path,
                     attrs,
@@ -352,7 +372,7 @@ pub(super) fn process_data(
                             added_bytes += prefix.size as u64;
                         }
                         let restore = if prefix.size > 0 { offered.copied().unwrap_or_default() } else { ResumePrefix::default() };
-                        vacant.insert(open_infile(dir, &entry, total, before, link_key.clone(), restore, is_delta, opts)?)
+                        vacant.insert(open_infile(dir, &entry, total, before, link_key.clone(), restore, resume_digest, is_delta, opts)?)
                     }
                 };
                 if infile.total != Some(total) {
@@ -370,6 +390,12 @@ pub(super) fn process_data(
                 }
                 if !reserve_chunk(&mut infile.chunks, offset, end) {
                     return bad("protocol error: overlapping file chunks");
+                }
+                // A verified prefix was required before writing the existing inode. Drain
+                // this attempt without modifying the file if that prefix changed.
+                if infile.inplace && !infile.prefix_ok {
+                    add_range(&mut infile.ranges, offset, end);
+                    continue;
                 }
                 if is_delta {
                     let basis = basis.as_ref().unwrap();
@@ -409,7 +435,7 @@ pub(super) fn process_data(
                     let start = bytes.as_ptr() as usize - records.as_ptr() as usize;
                     // Counted when the write completes (`apply_write`), not here: on a slow
                     // destination a queued range is not yet anywhere but this process.
-                    pool.submit(infile.file.as_raw_fd(), records.clone(), start..start + bytes.len(), offset, end, key);
+                    pool.submit(infile.file.as_raw_fd(), records.clone(), start..start + bytes.len(), offset..end, key, infile.layout());
                 }
             }
             rec::END | rec::DELTA_END => {
@@ -437,9 +463,7 @@ pub(super) fn process_data(
                 ids.apply(&mut attrs, opts);
                 let mut delta_sum = [0u64; 2];
                 if is_delta {
-                    let digest = d.raw(16).map_err(decode_err)?;
-                    delta_sum[0] = u64::from_le_bytes(digest[..8].try_into().unwrap());
-                    delta_sum[1] = u64::from_le_bytes(digest[8..].try_into().unwrap());
+                    delta_sum = ChecksumSuite::from_features(features).delta.digest.get(&mut d).map_err(decode_err)?;
                 }
                 if status > 2 || total < 0 {
                     return bad("protocol error: bad file completion");
@@ -456,7 +480,7 @@ pub(super) fn process_data(
                             added_bytes += prefix.size as u64;
                         }
                         let restore = if prefix.size > 0 { offered.copied().unwrap_or_default() } else { ResumePrefix::default() };
-                        vacant.insert(open_infile(dir, &entry, total, before, link_key.clone(), restore, is_delta, opts)?)
+                        vacant.insert(open_infile(dir, &entry, total, before, link_key.clone(), restore, resume_digest, is_delta, opts)?)
                     }
                 };
                 if infile.prefix != prefix.size || infile.delta != is_delta {
@@ -513,9 +537,7 @@ pub(super) fn apply_write(
     // wait for it forever (a full disk hung the transfer instead of ending it).
     infile.pending = infile.pending.saturating_sub(1);
     if let Err(error) = done.result {
-        // rsync's wording, and its exit code (11) through `Receiving::fail`.
-        let text = format!("{}\"{}\": {}", super::WRITE_FAILED, infile.final_path.display(), crate::errors::describe(&error));
-        return Err(io::Error::new(error.kind(), text));
+        return Err(write_error(&infile.final_path, error));
     }
     count(bytes);
     infile.slot.add(bytes);
@@ -538,10 +560,10 @@ pub(super) fn cleanup_partial(infiles: &mut HashMap<(u32, u32, u32), InFile>, op
         if infile.finished {
             continue;
         }
-        if opts.partial && infile.prefix_ok && infile.status != Some(1) && !infile.device {
+        if opts.partial && infile.prefix_ok && infile.status != Some(1) && infile.is_temporary() {
             let total = infile.total.unwrap_or(0);
             let keep = contiguous(&infile.ranges, total);
-            if !infile.device && infile.file.set_len(keep as u64).is_ok() && fs::rename(&infile.temp, &infile.final_path).is_ok() {
+            if infile.file.set_len(keep as u64).is_ok() && fs::rename(&infile.temp, &infile.final_path).is_ok() {
                 continue;
             }
         }
@@ -595,26 +617,33 @@ pub(super) fn finish_ready(
         }
         return Ok(0);
     }
-    let verified = if delta && status == 0 && prefix_ok {
-        delta::verify_file(&infiles.get(&key).unwrap().file, total, delta_sum).unwrap_or(false)
+    let verified = if delta && status == 0 && prefix_ok && ok {
+        let file = &infiles.get(&key).unwrap().file;
+        // The last sparse range may have been all zeros beyond the current end.
+        if opts.sparse && file.metadata()?.len() < total as u64 {
+            file.set_len(total as u64)?;
+        }
+        let digest = ChecksumSuite::from_features(r.features).delta.digest;
+        delta::verify_file(file, total, delta_sum, digest, r.opts.delta_seed).unwrap_or(false)
     } else {
         true
     };
     if !prefix_ok || status != 0 || !ok || !verified {
         let infile = infiles.remove(&key).unwrap();
+        r.partial_failure.store(true, Ordering::Relaxed);
+        let kept = opts.partial && prefix_ok && status == 2 && infile.is_temporary() && {
+            let keep = contiguous(&infile.ranges, total);
+            infile.file.set_len(keep as u64).is_ok() && fs::rename(&infile.temp, &infile.final_path).is_ok()
+        };
+        if !kept {
+            infile.discard();
+        }
+        // Only now: the directory's finals may follow at once, and must come after this.
         if let Some(dir) = dirs.get_mut(key.0 as usize).and_then(Option::as_mut) {
             dir.received(key.1);
             dir.bases.remove(&key.1);
         }
         release_finished(dirs, key.0, &r.held);
-        r.partial_failure.store(true, Ordering::Relaxed);
-        if opts.partial && prefix_ok && status == 2 {
-            let keep = contiguous(&infile.ranges, total);
-            if !infile.device && infile.file.set_len(keep as u64).is_ok() && fs::rename(&infile.temp, &infile.final_path).is_ok() {
-                return Ok(0);
-            }
-        }
-        infile.discard();
         return Ok(0);
     }
     let infile = infiles.get_mut(&key).unwrap();

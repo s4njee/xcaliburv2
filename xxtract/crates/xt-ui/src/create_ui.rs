@@ -11,7 +11,12 @@ use xt_core::{
     archive_output::{ArchiveOutput, SourceSummary, output_exists, suggested_archive, with_format},
     caps::Caps,
     compression::CompressionPreset,
-    engine::{archive::Format, cancel::CancelToken, capabilities::Support, job::Request},
+    engine::{
+        archive::Format,
+        cancel::{self, CancelToken},
+        capabilities::Support,
+        job::Request,
+    },
     profiles::{self, Profile},
     trash::TrashBatch,
 };
@@ -192,7 +197,7 @@ impl Browser {
     ) -> bool {
         if self.create_dialog.is_some()
             || self.extract_dialog.is_some()
-            || self.preparing_extract
+            || self.extract_preparation.is_some()
             || self.jobs.shown.is_some()
         {
             return false;
@@ -717,22 +722,26 @@ impl Browser {
         let sources = options.1.then(|| d.sources.clone());
         d.checking = true;
         let field = d.field.clone();
+        let token = d.scan.clone();
         cx.spawn_in(window, async move |this, cx| {
             let preparation = cx
                 .background_spawn(async move {
-                    let exists = output_exists(&path).map_err(|e| e.to_string())?;
-                    let originals = sources
-                        .map(|paths| TrashBatch::capture(&paths, &path))
-                        .transpose()
-                        .map_err(|e| {
-                            format!("Could not prepare to move the originals to Trash. {e}")
-                        })?;
-                    let next = if options.0 {
-                        CreateStep::Verify(originals)
-                    } else {
-                        CreateStep::None
-                    };
-                    Ok::<_, String>((exists, next))
+                    cancel::scope(&token, || {
+                        cancel::check().map_err(|e| e.to_string())?;
+                        let exists = output_exists(&path).map_err(|e| e.to_string())?;
+                        let originals = sources
+                            .map(|paths| TrashBatch::capture(&paths, &path))
+                            .transpose()
+                            .map_err(|e| {
+                                format!("Could not prepare to move the originals to Trash. {e}")
+                            })?;
+                        let next = if options.0 {
+                            CreateStep::Verify(originals)
+                        } else {
+                            CreateStep::None
+                        };
+                        Ok::<_, String>((exists, next))
+                    })
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {

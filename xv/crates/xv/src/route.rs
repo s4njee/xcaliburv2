@@ -184,6 +184,25 @@ pub fn find(
     via: Option<&Via>,
     browse: bool,
 ) -> Found {
+    find_in(
+        fingerprint,
+        known,
+        viewer_dir,
+        via,
+        browse,
+        PROBE_TIMEOUT * 2,
+    )
+}
+
+pub(crate) fn find_in(
+    fingerprint: &str,
+    known: &[String],
+    viewer_dir: &Path,
+    via: Option<&Via>,
+    browse: bool,
+    budget: Duration,
+) -> Found {
+    let started = std::time::Instant::now();
     let mut candidates: Vec<String> = Vec::new();
     let add = |list: &mut Vec<String>, a: &str| {
         let a = crate::addr::with_port(a, crate::cli::CONTROL_PORT);
@@ -204,10 +223,10 @@ pub fn find(
     }
     let announced = (browse && !matches!(via, Some(Via::Address(_)))).then(|| {
         let fp = fingerprint.to_string();
-        std::thread::spawn(move || announced_for(&fp, BROWSE))
+        std::thread::spawn(move || announced_for(&fp, BROWSE.min(budget)))
     });
 
-    let mut answers = probe(&candidates, viewer_dir, PROBE_TIMEOUT);
+    let mut answers = probe(&candidates, viewer_dir, PROBE_TIMEOUT.min(budget));
     let mut routes = matching(fingerprint, &answers, via);
     // A wired route needs no search for a better one; otherwise also try what mDNS found.
     let settled = routes
@@ -227,7 +246,10 @@ pub fn find(
                 Some(best) => SECOND_ROUND.max(best.rtt * 3),
                 None => PROBE_TIMEOUT,
             };
-            answers.extend(probe(&more, viewer_dir, wait));
+            let time_left = budget.saturating_sub(started.elapsed());
+            if !time_left.is_zero() {
+                answers.extend(probe(&more, viewer_dir, wait.min(time_left)));
+            }
             candidates.extend(more);
             routes = matching(fingerprint, &answers, via);
         }

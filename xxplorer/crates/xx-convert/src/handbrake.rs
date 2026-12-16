@@ -525,8 +525,10 @@ fn geometry(f: &mut Fields) -> VideoGeometry {
 }
 
 fn filters(f: &mut Fields) -> crate::VideoFilters {
-    let mut filters = crate::VideoFilters::default();
-    filters.grayscale = f.take::<bool>("VideoGrayScale").unwrap_or_default();
+    let mut filters = crate::VideoFilters {
+        grayscale: f.take::<bool>("VideoGrayScale").unwrap_or_default(),
+        ..Default::default()
+    };
     match f.word("PictureDetelecine").as_deref() {
         Some("default") => filters.detelecine = Detelecine::Default,
         Some("off") | None => {}

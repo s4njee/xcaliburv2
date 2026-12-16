@@ -17,11 +17,14 @@ use serde::{Deserialize, Serialize};
 use crate::Transfer;
 use crate::Trash;
 use crate::control::Reservation;
+use crate::coordinate::{self, Access};
+use crate::locked::{self, Locked};
 use crate::tree::{
     self, Bytes, Checkpoint, CopyHooks, Counts, Dir, Dropped, Inode, Kind, PinnedDir, Stamp,
     component,
 };
-use crate::undo::{EntryRef, StampAliases};
+use crate::undo::{EntryRef, LastOperation, OperationKind, StampAliases};
+use xx_core::names::{self, Rules};
 
 const VERSION: u8 = 1;
 const ITEM: &str = "item";
@@ -89,6 +92,15 @@ enum Record {
         index: usize,
         expected: Stamp,
     },
+    /// The user agreed to unlock these. Written before anything is unlocked, so that an
+    /// interrupted job still knows what to lock again.
+    Unlock {
+        index: usize,
+        #[serde(default)]
+        source: Option<Lock>,
+        #[serde(default)]
+        target: Option<Lock>,
+    },
     /// A publish on a filesystem without `RENAME_NOREPLACE` claimed `name` with this empty
     /// entry and is about to rename over it (`Dir::rename_claiming`).
     Claim {
@@ -107,6 +119,9 @@ enum Record {
         index: usize,
         #[serde(default)]
         published: Option<Stamp>,
+        /// What finishing the published item had to leave out.
+        #[serde(default, skip_serializing_if = "Dropped::is_empty")]
+        dropped: Dropped,
     },
     Skipped {
         index: usize,
@@ -129,9 +144,41 @@ enum Record {
     },
 }
 
+/// A lock the user agreed to lift for the length of the job.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+struct Lock {
+    /// The item while it was locked. Unlocking changes nothing but the ctime.
+    stamp: Stamp,
+    flags: u32,
+}
+
+impl Lock {
+    fn of(dir: &Dir, name: &OsStr) -> anyhow::Result<Option<Self>> {
+        let Some(stamp) = dir.stamp(name)? else {
+            return Ok(None);
+        };
+        let flags = locked::flags(dir, name)?;
+        Ok((flags != 0).then_some(Self { stamp, flags }))
+    }
+
+    fn covers(self, now: Stamp) -> bool {
+        self.stamp.matches_after_rename(now)
+    }
+
+    /// Lock the item again if it is at `name`.
+    fn put_back(self, dir: &Dir, name: &OsStr) -> anyhow::Result<()> {
+        if dir.stamp(name)?.is_some_and(|now| self.covers(now)) {
+            locked::relock(dir, name, self.flags)?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 struct ItemState {
     renamed_to: Option<Bytes>,
+    unlock_source: Option<Lock>,
+    unlock_target: Option<Lock>,
     stage: Option<Inode>,
     ready: Option<Stamp>,
     overwrite: Option<Stamp>,
@@ -141,6 +188,7 @@ struct ItemState {
     purging: bool,
     done: bool,
     published: Option<Stamp>,
+    dropped: Dropped,
     skipped: bool,
     undo_started: bool,
     undo_move: Option<Bytes>,
@@ -157,6 +205,8 @@ impl ItemState {
 #[derive(Clone, Debug)]
 pub enum JobProgress {
     Queued,
+    /// Another app has the item open, or its cloud provider is busy with it.
+    WaitingForApps,
     Planning {
         entries: u64,
         bytes: u64,
@@ -196,8 +246,43 @@ pub struct JobError {
     pub destination: PathBuf,
     pub conflict: bool,
     pub conflict_details: Option<Conflict>,
+    /// Something is locked, and nothing was changed. [`Job::unlock`] with this, then run the
+    /// job again.
+    pub unlock: Option<UnlockPermit>,
     pub error: anyhow::Error,
 }
+
+/// The locked items the user was asked about.
+#[derive(Clone, Copy, Debug)]
+pub struct UnlockPermit {
+    index: usize,
+    source: Option<Lock>,
+    target: Option<Lock>,
+}
+
+impl UnlockPermit {
+    /// The item being moved or renamed is locked. It will be locked again afterwards.
+    pub fn source(&self) -> bool {
+        self.source.is_some()
+    }
+
+    /// The item being replaced is locked.
+    pub fn replaced(&self) -> bool {
+        self.target.is_some()
+    }
+}
+
+/// Why [`Job::run`] left an item alone: the [`Locked`] error for people, and the permit.
+#[derive(Debug)]
+struct NeedsUnlock(Locked, UnlockPermit);
+
+impl std::fmt::Display for NeedsUnlock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for NeedsUnlock {}
 
 /// Identifies the exact entry displayed when an overwrite was offered.
 #[derive(Clone, Copy, Debug)]
@@ -236,6 +321,9 @@ pub struct JobOutcome {
     /// The destination keeps no permission bits (a GVfs SMB share): the data copied, the
     /// modes didn't.
     pub permissions_dropped: bool,
+    /// macOS: other things the destination can't store, named for a message such as
+    /// "creation dates not kept".
+    pub metadata_dropped: Vec<&'static str>,
     /// The destination can't confirm the data reached its disk (a GVfs share, where `fsync`
     /// does nothing).
     pub cached_writes: bool,
@@ -290,10 +378,34 @@ fn human(bytes: u64) -> String {
     format!("{value:.1} {}", UNITS[unit])
 }
 
-/// Whether `needed` bytes fit in `available`. Same-filesystem copies on a reflink filesystem
-/// (btrfs, XFS) share extents and need no space up front, so they always pass.
-pub(crate) fn space_shortfall(needed: u64, available: u64, all_reflinkable: bool) -> bool {
-    !all_reflinkable && needed > available
+/// Space to have before copying these, given what each holds and whether its copy shares it.
+fn space_needed(copies: impl Iterator<Item = (Counts, bool)>) -> u64 {
+    copies
+        .filter(|(_, shared)| !shared)
+        .map(|(counts, _)| match counts.allocated {
+            0 => counts.bytes,
+            allocated => allocated,
+        })
+        .fold(0, u64::saturating_add)
+}
+
+/// Copies from `source` into `target` share their data, so they need no space up front. The
+/// caller has checked that the two have the same device number.
+fn shares_data(source: &Path, target: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    return crate::native::can_clone(source, target);
+    #[cfg(target_os = "linux")]
+    {
+        const BTRFS: i64 = 0x9123_683e;
+        const XFS: i64 = 0x5846_5342;
+        let _ = source;
+        // `f_type`'s integer type differs between architectures.
+        #[allow(clippy::unnecessary_cast)]
+        let kind = rustix::fs::statfs(target)
+            .map(|st| st.f_type as i64)
+            .unwrap_or(0);
+        kind == BTRFS || kind == XFS
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -313,9 +425,16 @@ pub struct Job {
     plan: Plan,
     states: Vec<ItemState>,
     completion: Option<SystemTime>,
-    /// What this run's copies left out (not journaled: a resumed run reports its own).
-    dropped: Dropped,
+    no_companions: bool,
+    /// Copied items that have only been handed to the disk, and when that was last settled.
+    #[cfg(target_os = "macos")]
+    unsettled: (Vec<Record>, std::time::Instant),
 }
+
+/// How much copying a power cut may cost on a Mac, where settling each file takes far longer
+/// than copying a small one.
+#[cfg(target_os = "macos")]
+const SETTLE_AFTER: std::time::Duration = std::time::Duration::from_millis(250);
 
 impl Job {
     /// Plan all roots and make the intent durable before touching data on either filesystem.
@@ -326,7 +445,14 @@ impl Job {
         operation: Transfer,
         report: impl FnMut(JobProgress) -> io::Result<()>,
     ) -> anyhow::Result<Self> {
-        Self::create_named(job_dir, sources, target, operation, None, report)
+        let sources = tree::without_companions(sources);
+        Self::create_named(job_dir, &sources, target, operation, None, report)
+    }
+
+    /// On a disk where macOS would put them in `._name` files (exFAT, FAT, some shares), leave
+    /// out what those would hold: tags, comments and where a file was downloaded from.
+    pub fn leave_no_companions(&mut self, on: bool) {
+        self.no_companions = on;
     }
 
     pub fn rename(
@@ -363,11 +489,15 @@ impl Job {
             }
         }
         let target = PinnedDir::resolve(target)?;
+        let rules = Rules::of(&target.path.0);
         let mut items = Vec::with_capacity(sources.len());
         let mut paths = HashSet::new();
         let mut names = HashSet::new();
         let mut totals = Counts::default();
         for (index, path) in sources.iter().enumerate() {
+            // Named as on disk, whatever case it was asked for in: the copy takes that name,
+            // and the checks below compare it.
+            let path = &names::on_disk(path);
             let source = PinnedDir::resolve(path.parent().context("Missing source folder")?)?;
             let name = path
                 .file_name()
@@ -382,7 +512,11 @@ impl Job {
                 full.display()
             );
             ensure!(
-                names.insert(output.to_os_string()),
+                names.insert(if requested.is_some() {
+                    rules.key(output)
+                } else {
+                    output.as_bytes().to_vec()
+                }),
                 "More than one item has the same destination name"
             );
             ensure!(
@@ -390,6 +524,14 @@ impl Job {
                 "Choose a different destination folder"
             );
             let dir = source.open()?;
+            if operation == Transfer::Copy
+                || operation == Transfer::Move && source.inode.dev != target.inode.dev
+            {
+                // Have apps save their changes before the item is looked at.
+                coordinate::claim(&full, Access::Read, &mut || {
+                    report(JobProgress::WaitingForApps)
+                })?;
+            }
             let original = dir.stamp(name)?.context("Source no longer exists")?;
             ensure!(
                 operation == Transfer::Link
@@ -404,7 +546,7 @@ impl Job {
                     allocated: 0,
                 }
             } else {
-                tree::scan(&dir, name, original, &mut |count| {
+                tree::scan(&dir, name, original, rules, &mut |count| {
                     totals.entries = totals.entries.saturating_add(count.entries);
                     totals.bytes = totals.bytes.saturating_add(count.bytes);
                     report(JobProgress::Planning {
@@ -438,13 +580,18 @@ impl Job {
             let mut sorted = Vec::with_capacity(items.len());
             let mut waiting = std::mem::take(&mut items);
             while !waiting.is_empty() {
-                let Some(index) = waiting.iter().position(|item| {
+                let free = |index: usize, item: &Item| {
                     item.requested_name.as_ref().is_some_and(|name| {
-                        !waiting
-                            .iter()
-                            .any(|other| other.source.inode == target.inode && other.name == *name)
+                        !waiting.iter().enumerate().any(|(at, other)| {
+                            // An item doesn't wait for itself when only its spelling changes.
+                            at != index
+                                && other.source.inode == target.inode
+                                && rules.same(other.name.0.as_os_str(), name.0.as_os_str())
+                        })
                     })
-                }) else {
+                };
+                let Some(index) = (0..waiting.len()).find(|&index| free(index, &waiting[index]))
+                else {
                     bail!("Rename would create a cycle among selected items");
                 };
                 sorted.push(waiting.remove(index));
@@ -483,7 +630,9 @@ impl Job {
             plan,
             states,
             completion: None,
-            dropped: Dropped::default(),
+            no_companions: false,
+            #[cfg(target_os = "macos")]
+            unsettled: (Vec::new(), std::time::Instant::now()),
         };
         job.save(&Record::Plan {
             plan: job.plan.clone(),
@@ -520,7 +669,11 @@ impl Job {
         let mut valid = buffer.len() as u64;
         loop {
             buffer.clear();
-            if reader.read_until(b'\n', &mut buffer)? == 0 || !buffer.ends_with(b"\n") {
+            // A power cut can leave zeros where the last write was.
+            if reader.read_until(b'\n', &mut buffer)? == 0
+                || !buffer.ends_with(b"\n")
+                || buffer.contains(&0)
+            {
                 break;
             }
             let record: Record = serde_json::from_slice(&buffer)?;
@@ -529,7 +682,7 @@ impl Job {
         }
         if valid != journal.metadata()?.len() {
             journal.set_len(valid)?;
-            journal.sync_data()?;
+            sync_journal(&journal)?;
         }
         journal.seek(io::SeekFrom::End(0))?;
         Ok(Self {
@@ -539,7 +692,9 @@ impl Job {
             plan,
             states,
             completion,
-            dropped: Dropped::default(),
+            no_companions: false,
+            #[cfg(target_os = "macos")]
+            unsettled: (Vec::new(), std::time::Instant::now()),
         })
     }
 
@@ -553,6 +708,31 @@ impl Job {
 
     pub fn operation(&self) -> Transfer {
         self.plan.operation
+    }
+
+    /// What undoing this job would take back.
+    pub(crate) fn last_operation(&self) -> Option<LastOperation> {
+        let mut left = (self.plan.items.iter().zip(&self.states))
+            .filter(|(_, state)| state.can_undo())
+            .map(|(item, _)| item);
+        let first = left.next()?;
+        let kind = match self.plan.operation {
+            Transfer::Copy => OperationKind::Copy,
+            Transfer::Link => OperationKind::Link,
+            // A rename is a move inside one folder.
+            Transfer::Move if first.source.path == self.plan.target.path => OperationKind::Rename,
+            Transfer::Move => OperationKind::Move,
+        };
+        Some(LastOperation {
+            kind,
+            count: 1 + left.count(),
+            name: first.name.0.clone().into_os_string(),
+        })
+    }
+
+    /// Where a move put its items.
+    pub(crate) fn moved_into(&self) -> Option<&Path> {
+        (self.plan.operation == Transfer::Move).then_some(&self.plan.target.path.0)
     }
 
     pub(crate) fn undo_candidate(&self) -> Option<SystemTime> {
@@ -573,13 +753,20 @@ impl Job {
         history: &Path,
         trash: &Trash,
         aliases: &mut StampAliases,
+        redo: &mut crate::redo::Collector,
     ) -> anyhow::Result<usize> {
+        if (self.states.iter())
+            .any(|state| state.undo_started || state.undo_move.is_some() || state.undone)
+        {
+            redo.resumed();
+        }
         let mut completed = 0;
         for index in (0..self.states.len()).rev() {
             let state = &self.states[index];
             if !state.can_undo() {
                 continue;
             }
+            let state_unlocked = state.unlock_source.is_some();
             let item = self.plan.items[index].clone();
             let entry = EntryRef::new(
                 self.plan.target.clone(),
@@ -618,24 +805,38 @@ impl Job {
                     })?;
                     reverse
                 };
+                // Agreeing to move it locked covers moving it back.
+                if state_unlocked && inverse.states[0].unlock_source.is_none() {
+                    inverse.unlock_source(0)?;
+                }
                 let result = inverse.run(|_| Ok(()))?;
                 if let Some(error) = result.errors.into_iter().next() {
                     return Err(error.error)
                         .with_context(|| format!("Restoring {}", error.destination.display()));
                 }
                 ensure!(result.completed == 1, "Reverse move did not finish");
-                inverse.states[0].published
+                let back = inverse.states[0].published;
+                if let Some(stamp) = back {
+                    redo.moved_back(
+                        EntryRef::new(item.source.clone(), inverse.target_name(0)?, stamp),
+                        &self.plan.target,
+                        component(&entry.name.0)?,
+                        item.counts,
+                    );
+                }
+                back
             } else {
                 if !state.undo_started {
                     entry.require_current()?;
                     self.record(Record::UndoStarted { index })?;
                 }
                 let checkpoints = &self.states[index].checkpoints;
-                entry.trash_if_present(
+                let trashed = entry.trash_if_present(
                     trash,
                     |path| checkpoints.get(path).map(|checkpoint| checkpoint.staged),
                     aliases,
                 )?;
+                redo.trashed(trashed, &entry.parent, component(&entry.name.0)?);
                 None
             };
             self.record(Record::Undone { index, restored })?;
@@ -666,6 +867,7 @@ impl Job {
             skipped: self.states.iter().filter(|state| state.skipped).count(),
             errors: Vec::new(),
             permissions_dropped: false,
+            metadata_dropped: Vec::new(),
             cached_writes: self.plan.cached_writes,
         };
         if self.completion.is_some() {
@@ -702,6 +904,9 @@ impl Job {
                     total.saturating_add(size(index, item))
                 }),
         })?;
+        // The end of this run makes everything safe. Until then one disk can keep the order.
+        #[cfg(target_os = "macos")]
+        let order = tree::order::Kept::begin(self.keeps_order());
         for index in 0..self.plan.items.len() {
             if self.states[index].done || self.states[index].skipped {
                 continue;
@@ -756,58 +961,89 @@ impl Job {
                         destination: self.plan.target.path.0.join(target_name),
                         conflict,
                         conflict_details,
+                        unlock: err.downcast_ref::<NeedsUnlock>().map(|needs| needs.1),
                         error: err,
                     });
                 }
             }
         }
+        #[cfg(target_os = "macos")]
+        if order.is_some() {
+            drop(order);
+            target.sync()?;
+            sync_journal(&self.journal)?;
+        }
         if outcome.errors.is_empty() {
             self.finish()?;
         }
-        outcome.permissions_dropped = self.dropped.modes;
+        self.report_dropped(&mut outcome);
         Ok(outcome)
+    }
+
+    /// What the journal says has been copied of the first item: its place in there, and the copy.
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn listed(&self) -> Vec<(PathBuf, Stamp)> {
+        let copied = self.states[0].checkpoints.values();
+        copied
+            .map(|entry| (entry.relative.0.clone(), entry.staged))
+            .collect()
+    }
+
+    /// The journal, the sources and the destination are on one APFS volume.
+    #[cfg(target_os = "macos")]
+    fn keeps_order(&self) -> bool {
+        let target = &self.plan.target.path.0;
+        crate::native::share_apfs(&self.path, target)
+            && self.plan.items.iter().all(|item| {
+                self.plan.operation != Transfer::Move
+                    || item.source.inode.dev == self.plan.target.inode.dev
+                        && crate::native::share_apfs(&item.source.path.0, target)
+            })
+    }
+
+    /// From the journal, so a job resumed after a restart still says what it left out earlier.
+    fn report_dropped(&self, outcome: &mut JobOutcome) {
+        let mut dropped = Dropped::default();
+        for state in &self.states {
+            dropped.add(state.dropped);
+            for checkpoint in state.checkpoints.values() {
+                dropped.add(checkpoint.dropped);
+            }
+        }
+        outcome.permissions_dropped = dropped.modes;
+        outcome.metadata_dropped = [
+            (dropped.created, "creation dates"),
+            (dropped.acl, "access lists"),
+            (dropped.flags, "locked or hidden flags"),
+            (dropped.xattrs, "extended attributes"),
+        ]
+        .into_iter()
+        .filter_map(|(missing, name)| missing.then_some(name))
+        .collect();
     }
 
     /// Refuse before the first write when the remaining copies can't fit. Items that already
     /// have a stage are left out: their partial data is on disk already.
     fn check_space(&self) -> anyhow::Result<()> {
-        let mut needed = 0_u64;
-        let mut all_reflinkable = true;
-        for (index, item) in self.plan.items.iter().enumerate() {
-            let state = &self.states[index];
-            if state.done || state.skipped || state.stage.is_some() {
-                continue;
-            }
-            if !self.requires_copy(index, item) || self.plan.operation == Transfer::Link {
-                continue;
-            }
-            let size = if item.counts.allocated > 0 {
-                item.counts.allocated
-            } else {
-                item.counts.bytes
-            };
-            needed = needed.saturating_add(size);
-            if item.original.inode.dev != self.plan.target.inode.dev {
-                all_reflinkable = false;
-            }
-        }
+        let target = &self.plan.target.path.0;
+        let copies = self.plan.items.iter().enumerate().filter(|(index, item)| {
+            let state = &self.states[*index];
+            !state.done
+                && !state.skipped
+                && state.stage.is_none()
+                && self.requires_copy(*index, item)
+                && self.plan.operation != Transfer::Link
+        });
+        let needed = space_needed(copies.map(|(_, item)| {
+            let shared = item.original.inode.dev == self.plan.target.inode.dev
+                && shares_data(&item.source.path.0, target);
+            (item.counts, shared)
+        }));
         if needed == 0 {
             return Ok(());
         }
-        let target = &self.plan.target.path.0;
-        if all_reflinkable {
-            const BTRFS: i64 = 0x9123_683e;
-            const XFS: i64 = 0x5846_5342;
-            // `f_type`'s integer type differs between architectures.
-            #[allow(clippy::unnecessary_cast)]
-            let kind = rustix::fs::statfs(target)
-                .map(|st| st.f_type as i64)
-                .unwrap_or(0);
-            all_reflinkable = kind == BTRFS || kind == XFS;
-        }
-        let st = rustix::fs::statvfs(target)?;
-        let available = st.f_bavail.saturating_mul(st.f_frsize);
-        if space_shortfall(needed, available, all_reflinkable) {
+        let (available, _) = xx_core::fs::free_space(target)?;
+        if needed > available {
             return Err(NoSpace {
                 destination: target.clone(),
                 needed,
@@ -872,9 +1108,15 @@ impl Job {
         self.can_rename_or_skip(index)?;
         let target = self.plan.target.open()?;
         self.release_claim(index, &target);
+        self.return_replaced(index, &target)?;
+        // The item that had the name is no longer replaced, so its lock isn't lifted either.
+        if let Some(lock) = self.states[index].unlock_target {
+            lock.put_back(&target, self.target_name(index)?)?;
+        }
         let item = &self.plan.items[index];
         let original = component(&item.requested_name.as_ref().unwrap_or(&item.name).0)?;
         let (stem, extension) = split_extension(original);
+        let rules = Rules::of(&self.plan.target.path.0);
         for count in 2.. {
             let mut name = stem.as_bytes().to_vec();
             name.extend_from_slice(format!(" ({count})").as_bytes());
@@ -884,7 +1126,10 @@ impl Job {
             }
             let name = OsString::from_vec(name);
             let reserved = (0..self.states.len()).any(|other| {
-                other != index && self.target_name(other).is_ok_and(|chosen| chosen == name)
+                other != index
+                    && self
+                        .target_name(other)
+                        .is_ok_and(|chosen| rules.same(chosen, &name))
             });
             if !reserved && target.stamp(&name)?.is_none() {
                 self.record(Record::Name {
@@ -910,10 +1155,148 @@ impl Job {
         })
     }
 
+    /// Go ahead with a locked item: it is unlocked, moved or replaced, and locked again where
+    /// it ends up.
+    pub fn unlock(&mut self, permit: UnlockPermit) -> anyhow::Result<()> {
+        let index = permit.index;
+        let state = self.states.get(index).context("Invalid transfer item")?;
+        ensure!(
+            self.completion.is_none() && !state.done && !state.skipped,
+            "Item is already finished"
+        );
+        let item = &self.plan.items[index];
+        let source = item.source.open()?;
+        let target = self.plan.target.open()?;
+        for (lock, dir, name) in [
+            (permit.source, &source, component(&item.name.0)?),
+            (permit.target, &target, self.target_name(index)?),
+        ] {
+            if let Some(lock) = lock {
+                ensure!(
+                    dir.stamp(name)? == Some(lock.stamp),
+                    "The locked item changed since you were asked"
+                );
+            }
+        }
+        self.record(Record::Unlock {
+            index,
+            source: permit.source,
+            target: permit.target,
+        })
+    }
+
+    /// [`unlock`](Self::unlock) for a move that takes an agreed move back.
+    fn unlock_source(&mut self, index: usize) -> anyhow::Result<()> {
+        let item = &self.plan.items[index];
+        let source = Lock::of(&item.source.open()?, component(&item.name.0)?)?;
+        if source.is_some() {
+            self.record(Record::Unlock {
+                index,
+                source,
+                target: None,
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Refuse, before anything is written, if an item has to be unlocked and nobody agreed.
+    fn require_unlocked(
+        &self,
+        index: usize,
+        source: &Dir,
+        name: &OsStr,
+        target: &Dir,
+        to: &OsStr,
+    ) -> anyhow::Result<()> {
+        let state = &self.states[index];
+        let item = &self.plan.items[index];
+        let needed = |lock: Option<Lock>, agreed: Option<Lock>| {
+            lock.filter(|lock| !agreed.is_some_and(|agreed| agreed.covers(lock.stamp)))
+        };
+        let moves = self.plan.operation == Transfer::Move && state.quarantine.is_none();
+        let from = if moves {
+            needed(Lock::of(source, name)?, state.unlock_source)
+        } else {
+            None
+        };
+        let over = match state.overwrite {
+            // Once ours is there, its lock is the one it should have.
+            Some(expected) => needed(Lock::of(target, to)?, state.unlock_target)
+                .filter(|lock| expected.matches_after_rename(lock.stamp)),
+            None => None,
+        };
+        if from.is_none() && over.is_none() {
+            return Ok(());
+        }
+        // Ask about the name first: the answer can make this question pointless.
+        if state.overwrite.is_none()
+            && state.ready.is_none()
+            && target
+                .stamp(to)?
+                .is_some_and(|present| present.inode != item.original.inode)
+        {
+            return Err(io::Error::from(io::ErrorKind::AlreadyExists).into());
+        }
+        let path = if from.is_some() {
+            item.source.path.0.join(name)
+        } else {
+            self.plan.target.path.0.join(to)
+        };
+        Err(NeedsUnlock(
+            Locked::item(path),
+            UnlockPermit {
+                index,
+                source: from,
+                target: over,
+            },
+        )
+        .into())
+    }
+
+    /// The source, if it is still the item that was planned. Unlocking it and locking it again
+    /// changes its ctime.
+    fn current_source(&self, index: usize, source: &Dir, name: &OsStr) -> anyhow::Result<Stamp> {
+        let original = self.plan.items[index].original;
+        let unlocked = self.states[index].unlock_source.is_some();
+        source
+            .stamp(name)?
+            .filter(|now| *now == original || (unlocked && original.matches_after_rename(*now)))
+            .context("Source changed since planning")
+    }
+
+    /// Take the lock off just before the source is renamed.
+    fn lift_source(&self, index: usize, source: &Dir, name: &OsStr) -> anyhow::Result<()> {
+        if self.states[index].unlock_source.is_some() {
+            let now = self.current_source(index, source, name)?;
+            locked::unlock(source, name, now)?;
+        }
+        Ok(())
+    }
+
+    /// Lock again what was unlocked: the item failed, or won't be done.
+    fn put_locks_back(&self, index: usize, source: &Dir, target: &Dir) -> anyhow::Result<()> {
+        let state = &self.states[index];
+        if let Some(lock) = state.unlock_source {
+            lock.put_back(source, component(&self.plan.items[index].name.0)?)?;
+            // A rename interrupted after it happened leaves the item under its new name.
+            lock.put_back(target, self.target_name(index)?)?;
+        }
+        if let Some(lock) = state.unlock_target {
+            lock.put_back(target, self.target_name(index)?)?;
+        }
+        Ok(())
+    }
+
     pub fn skip(&mut self, index: usize) -> anyhow::Result<()> {
         self.can_rename_or_skip(index)?;
         let target = self.plan.target.open()?;
         self.release_claim(index, &target);
+        self.return_replaced(index, &target)?;
+        if self.states[index].unlock_source.is_some() || self.states[index].unlock_target.is_some()
+        {
+            let source = self.plan.items[index].source.open()?;
+            self.put_locks_back(index, &source, &target)?;
+        }
         self.cleanup_stage(index, &target, false)?;
         self.record(Record::Skipped { index })?;
         Ok(())
@@ -951,6 +1334,13 @@ impl Job {
                 self.cleanup_stage(index, &parent, true)?;
             }
             self.release_claim(index, &target);
+            self.return_replaced(index, &target)?;
+            if self.states[index].unlock_source.is_some()
+                || self.states[index].unlock_target.is_some()
+            {
+                let source = self.plan.items[index].source.open()?;
+                self.put_locks_back(index, &source, &target)?;
+            }
             self.cleanup_stage(index, &target, false)?;
             self.record(Record::Skipped { index })?;
         }
@@ -982,11 +1372,7 @@ impl Job {
             }
         } else if self.plan.operation == Transfer::Move {
             let item = &self.plan.items[index];
-            let source = item.source.open()?;
-            ensure!(
-                source.stamp(component(&item.name.0)?)? == Some(item.original),
-                "Source changed"
-            );
+            self.current_source(index, &item.source.open()?, component(&item.name.0)?)?;
         }
         Ok(())
     }
@@ -1006,42 +1392,123 @@ impl Job {
         to: &OsStr,
         report: &mut impl FnMut(JobProgress) -> io::Result<()>,
     ) -> anyhow::Result<()> {
-        report(JobProgress::Copying { index, bytes: 0 })?;
         let source = item.source.open()?;
         let name = component(&item.name.0)?;
+        self.run_unlocked(index, item, &source, name, target, to, report)
+            .map_err(|err| {
+                let crashed = err
+                    .chain()
+                    .find_map(|cause| cause.downcast_ref::<io::Error>())
+                    .is_some_and(|err| err.kind() == io::ErrorKind::Interrupted);
+                // An interrupted job is resumed or discarded, and both see to the locks.
+                if crashed {
+                    return err;
+                }
+                let err = match self.put_locks_back(index, &source, target) {
+                    Ok(()) => err,
+                    Err(lock) => err.context(format!("It is no longer locked ({lock:#})")),
+                };
+                if self.plan.operation == Transfer::Move {
+                    locked::explain(&source, name, err)
+                } else {
+                    err
+                }
+            })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_unlocked(
+        &mut self,
+        index: usize,
+        item: &Item,
+        source: &Dir,
+        name: &OsStr,
+        target: &Dir,
+        to: &OsStr,
+        report: &mut impl FnMut(JobProgress) -> io::Result<()>,
+    ) -> anyhow::Result<()> {
+        report(JobProgress::Copying { index, bytes: 0 })?;
+        #[cfg_attr(target_os = "linux", allow(unused_mut))]
+        let mut dropped = Dropped::default();
+        locked::refuse_folder(target, &self.plan.target.path.0)?;
+        if self.plan.operation == Transfer::Move {
+            locked::refuse_folder(source, &item.source.path.0)?;
+        }
+        self.require_unlocked(index, source, name, target, to)?;
+        let full = item.source.path.0.join(name);
         if !self.requires_copy(index, item) {
-            if source.stamp(name)?.is_none()
-                && target
-                    .stamp(to)?
-                    .is_some_and(|present| item.original.matches_after_rename(present))
+            let before = source.stamp(name)?;
+            let published = target
+                .stamp(to)?
+                .is_some_and(|present| item.original.matches_after_rename(present));
+            #[cfg(target_os = "macos")]
+            let spelling_committed = if published
+                && before.is_some()
+                && name != to
+                && item.source.inode == self.plan.target.inode
             {
+                // APFS can find the renamed entry through its former spelling. Look at the
+                // actual directory entries before recognizing an interrupted case-only rename.
+                let names = source.names()?;
+                !names.iter().any(|entry| entry == name) && names.iter().any(|entry| entry == to)
+            } else {
+                false
+            };
+            #[cfg(target_os = "linux")]
+            let spelling_committed = false;
+            if published && (before.is_none() || spelling_committed) {
                 source.sync()?;
                 target.sync()?;
             } else {
-                ensure!(
-                    source.stamp(name)? == Some(item.original),
-                    "Source changed since planning"
-                );
+                let claim = coordinate::claim(&full, Access::Move, &mut || {
+                    report(JobProgress::WaitingForApps)
+                })?;
+                self.current_source(index, source, name)?;
+                self.lift_source(index, source, name)?;
                 source.rename(name, target, to)?;
                 if !target
                     .stamp(to)?
                     .is_some_and(|stamp| item.original.matches_after_rename(stamp))
                 {
                     target
-                        .rename(to, &source, name)
+                        .rename(to, source, name)
                         .context("Could not return a changed source after rename")?;
                     source.sync()?;
                     target.sync()?;
                     bail!("Source changed during rename");
                 }
+                if let Some(claim) = claim {
+                    claim.moved(&self.plan.target.path.0.join(to));
+                }
                 source.sync()?;
                 target.sync()?;
                 report(JobProgress::Published { index })?;
             }
+            if let Some(lock) = self.states[index].unlock_source {
+                lock.put_back(target, to)
+                    .context("Moved, but not locked again")?;
+            }
         } else {
-            self.copy_publish(index, item, &source, name, target, to, report)?;
+            // Refuse before copying rather than leave two copies. An access rule inside a
+            // folder goes with it.
+            #[cfg(target_os = "macos")]
+            if self.plan.operation == Transfer::Move
+                && self.states[index].ready.is_none()
+                && self.current_source(index, source, name).is_ok()
+                && !crate::native::can_move(source, name)?
+            {
+                return Err(
+                    anyhow::Error::from(io::Error::from(io::ErrorKind::PermissionDenied))
+                        .context("This item can't be removed from where it is. Copy it instead"),
+                );
+            }
+            self.copy_publish(index, item, source, name, target, to, report)?;
+            #[cfg(target_os = "macos")]
+            {
+                dropped = self.seal_published(index, target, to)?;
+            }
             if self.plan.operation == Transfer::Move {
-                self.remove_moved_source(index, item, &source, name, target, to, report)?;
+                self.remove_moved_source(index, item, source, name, target, to, report)?;
             }
             self.cleanup_stage(index, target, false)?;
         }
@@ -1051,8 +1518,39 @@ impl Job {
             .ok()
             .flatten()
             .filter(|actual| expected.matches_after_rename(*actual));
-        self.record(Record::Done { index, published })?;
+        self.record(Record::Done {
+            index,
+            published,
+            dropped,
+        })?;
         Ok(())
+    }
+
+    /// Lock the published copy and give it its full access list, if the source had them.
+    /// Runs again when a job resumes, and before a move removes its source.
+    #[cfg(target_os = "macos")]
+    fn seal_published(&self, index: usize, target: &Dir, to: &OsStr) -> anyhow::Result<Dropped> {
+        let mut dropped = Dropped::default();
+        let state = &self.states[index];
+        let seal = state
+            .checkpoints
+            .get(Path::new(""))
+            .and_then(|entry| entry.seal.as_ref());
+        let Some(seal) = seal else {
+            return Ok(dropped);
+        };
+        let file = target.open_metadata(to)?;
+        let ready = state.ready.context("Copied item is not ready")?;
+        ensure!(
+            ready.matches_after_rename(Stamp::of(&file.metadata()?)?),
+            "Copied item changed before it was finished"
+        );
+        crate::native::apply(&file, seal, &mut dropped).context("Finishing the copied item")?;
+        tree::full_sync(&file)?;
+        if crate::quirks::take(crate::quirks::CRASH_AFTER_SEAL) {
+            return Err(crate::quirks::crashed().into());
+        }
+        Ok(dropped)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1086,17 +1584,14 @@ impl Job {
                 stage.stamp(temp_name)? == Some(ready),
                 "Staged copy changed"
             );
-            self.publish_ready(index, &stage, target, to)?;
+            self.publish_ready(index, &stage, target, to, report)?;
             report(JobProgress::Published { index })?;
             return Ok(());
         }
         if self.states[index].overwrite.is_none() && target.stamp(to)?.is_some() {
             return Err(io::Error::from(io::ErrorKind::AlreadyExists).into());
         }
-        ensure!(
-            source.stamp(name)? == Some(item.original),
-            "Source changed since planning"
-        );
+        let original = self.current_source(index, source, name)?;
         let stage = self.open_stage(index, target, false)?;
         if self.plan.operation == Transfer::Link {
             stage.remove_private(temp_name)?;
@@ -1105,12 +1600,14 @@ impl Job {
             let before = self.states[index].checkpoints.clone();
             let mut bytes = 0_u64;
             let mut dropped = Dropped::default();
-            tree::copy_resume(
+            #[cfg(target_os = "macos")]
+            let plain = self.no_companions && !crate::native::stores_attributes(target);
+            let copied = tree::copy_resume(
                 source,
                 name,
                 &stage,
                 temp_name,
-                item.original,
+                original,
                 &mut CopyHooks {
                     before: &before,
                     progress: &mut |count| {
@@ -1118,20 +1615,34 @@ impl Job {
                         report(JobProgress::Copying { index, bytes })
                     },
                     save: &mut |entry| {
-                        self.record(Record::Checkpoint { index, entry })
+                        let record = entry.map(|entry| Record::Checkpoint { index, entry });
+                        self.checkpoint(record, &stage)
                             .map_err(|err| io::Error::other(err.into_boxed_dyn_error()))
                     },
                     dropped: &mut dropped,
+                    resumed: true,
+                    #[cfg(target_os = "macos")]
+                    plain,
+                    #[cfg(target_os = "macos")]
+                    outside: Some(crate::native::Outside::of(&source.open_metadata(name)?)?),
                 },
             )
-            .context("Writing staged copy")?;
-            self.dropped.modes |= dropped.modes;
+            .context("Writing staged copy");
+            #[cfg(target_os = "macos")]
+            {
+                // An interrupted copy keeps what it has.
+                let settled = self.settle(&stage);
+                copied?;
+                settled?;
+            }
+            #[cfg(target_os = "linux")]
+            copied?;
         }
         stage.sync()?;
         let stamp = stage.stamp(temp_name)?.context("Staged item is missing")?;
         self.record(Record::Ready { index, stamp })?;
         report(JobProgress::Ready { index })?;
-        self.publish_ready(index, &stage, target, to)?;
+        self.publish_ready(index, &stage, target, to, report)?;
         report(JobProgress::Published { index })?;
         Ok(())
     }
@@ -1142,11 +1653,21 @@ impl Job {
         stage: &Dir,
         target: &Dir,
         to: &OsStr,
+        report: &mut impl FnMut(JobProgress) -> io::Result<()>,
     ) -> anyhow::Result<()> {
         if let Some(expected) = self.states[index].overwrite {
+            let _claim = coordinate::claim(
+                &self.plan.target.path.0.join(to),
+                Access::Replace,
+                &mut || report(JobProgress::WaitingForApps),
+            )?;
             self.publish_over(index, expected, stage, target, to)?;
         } else {
             self.publish_new(index, stage, target, to)?;
+        }
+        #[cfg(target_os = "macos")]
+        if self.no_companions && !crate::native::stores_attributes(target) {
+            target.drop_mark(to)?;
         }
         stage.sync()?;
         target.sync()?;
@@ -1217,12 +1738,20 @@ impl Job {
             }
             return self.publish_new(index, stage, target, to);
         }
-        if target.stamp(to)? != Some(expected) {
+        let unlock = self.states[index].unlock_target;
+        let Some(present) = target.stamp(to)?.filter(|now| {
+            *now == expected
+                || unlock.is_some_and(|lock| lock.covers(*now))
+                    && expected.matches_after_rename(*now)
+        }) else {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 "Destination changed before overwrite",
             )
             .into());
+        };
+        if unlock.is_some() {
+            locked::unlock(target, to, present)?;
         }
         match stage.exchange(temp, target, to) {
             Ok(()) => {
@@ -1299,6 +1828,42 @@ impl Job {
         Ok(())
     }
 
+    /// An overwrite that moved the old item aside ([`DISPLACED`]) but never published the new
+    /// one is being given up: the old item gets its name back. If something else has the name
+    /// by now, the old item stays where it is and the error says where.
+    fn return_replaced(&self, index: usize, target: &Dir) -> anyhow::Result<()> {
+        let displaced = OsStr::new(DISPLACED);
+        let Some(stage) = self.reopen_stage(index, target, false)? else {
+            return Ok(());
+        };
+        let Some(old) = stage.stamp(displaced)? else {
+            return Ok(());
+        };
+        let to = self.target_name(index)?;
+        if let Some(present) = target.stamp(to)?
+            && (present.inode == old.inode
+                || self.states[index]
+                    .ready
+                    .is_some_and(|ready| ready.matches_after_rename(present)))
+        {
+            // It still has its name too, or the new item was published after all.
+            return Ok(());
+        }
+        stage.rename(displaced, target, to).with_context(|| {
+            let kept = self.stage_name(index, false).map(|stage| {
+                let folder = &self.plan.target.path.0;
+                folder.join(stage).join(displaced).display().to_string()
+            });
+            format!(
+                "The replaced item is kept in {}",
+                kept.unwrap_or_else(|_| "the job's folder".into())
+            )
+        })?;
+        target.sync()?;
+        stage.sync()?;
+        Ok(())
+    }
+
     /// Remove an empty claim an interrupted publish left at the item's old target name.
     fn release_claim(&self, index: usize, target: &Dir) {
         if let Some((name, claim)) = &self.states[index].claim
@@ -1321,6 +1886,7 @@ impl Job {
     ) -> anyhow::Result<()> {
         let held = OsStr::new(ITEM);
         let mut check = || report(JobProgress::Published { index });
+        let mut claim = None;
         let stage = if self.states[index].purging {
             let Some(stage) = self.reopen_stage(index, source, true)? else {
                 return Ok(());
@@ -1329,12 +1895,13 @@ impl Job {
         } else {
             let stage = self.open_stage(index, source, true)?;
             if stage.stamp(held)?.is_none() {
-                ensure!(
-                    source.stamp(name)? == Some(item.original),
-                    "Source changed since planning"
-                );
+                self.current_source(index, source, name)?;
                 tree::verify(source, name, target, to, &mut check)
                     .context("Destination differs from source. Source was kept")?;
+                claim =
+                    coordinate::claim(&item.source.path.0.join(name), Access::Move, &mut check)?;
+                self.current_source(index, source, name)?;
+                self.lift_source(index, source, name)?;
                 source.rename(name, &stage, held)?;
                 source.sync()?;
                 stage.sync()?;
@@ -1356,6 +1923,9 @@ impl Job {
                 source.sync()?;
                 stage.sync()?;
                 return Err(err).context("Destination differs from source. Source was kept");
+            }
+            if let Some(claim) = claim {
+                claim.moved(&self.plan.target.path.0.join(to));
             }
             self.record(Record::Purge { index })?;
             report(JobProgress::SourcePurgeStarted { index })?;
@@ -1403,7 +1973,7 @@ impl Job {
             // empty directory with the same owner and private mode.
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
                 let stage = parent.open(&name)?;
-                let meta = fs::symlink_metadata(parent.path(&name))?;
+                let meta = parent.entry_metadata(&name)?;
                 ensure!(
                     meta.uid() == self.journal.metadata()?.uid()
                         && meta.mode() & 0o777 == 0o700
@@ -1490,6 +2060,41 @@ impl Job {
         apply(&mut self.states, &mut self.completion, record)
     }
 
+    /// Keep a copied item. The journal mustn't list one whose data could still be lost, so on a
+    /// Mac it waits for the next time that everything is settled.
+    /// `None` settles now.
+    fn checkpoint(&mut self, record: Option<Record>, stage: &Dir) -> anyhow::Result<()> {
+        #[cfg(target_os = "linux")]
+        {
+            let _ = stage;
+            record.map_or(Ok(()), |record| self.record(record))
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let now = record.is_none();
+            if let Some(record) = record {
+                apply(&mut self.states, &mut self.completion, record.clone())?;
+                self.unsettled.0.push(record);
+            }
+            if now || self.unsettled.1.elapsed() >= SETTLE_AFTER {
+                self.settle(stage)?;
+            }
+            Ok(())
+        }
+    }
+
+    /// One flush for all the items copied since the last, and one for the journal.
+    #[cfg(target_os = "macos")]
+    fn settle(&mut self, stage: &Dir) -> anyhow::Result<()> {
+        let records = std::mem::take(&mut self.unsettled.0);
+        if !records.is_empty() {
+            stage.sync()?;
+            self.save_all(&records)?;
+        }
+        self.unsettled.1 = std::time::Instant::now();
+        Ok(())
+    }
+
     fn finish(&mut self) -> anyhow::Result<()> {
         self.record(Record::Finished {
             completed_at: Some(SystemTime::now()),
@@ -1497,21 +2102,35 @@ impl Job {
     }
 
     fn save(&mut self, record: &Record) -> anyhow::Result<()> {
-        let mut bytes = serde_json::to_vec(record)?;
-        bytes.push(b'\n');
+        self.save_all(std::slice::from_ref(record))
+    }
+
+    fn save_all(&mut self, records: &[Record]) -> anyhow::Result<()> {
+        let mut bytes = Vec::new();
+        for record in records {
+            serde_json::to_writer(&mut bytes, record)?;
+            bytes.push(b'\n');
+        }
         let start = self.journal.stream_position().map_err(JournalWrite)?;
         if let Err(err) = self
             .journal
             .write_all(&bytes)
-            .and_then(|()| self.journal.sync_data())
+            .and_then(|()| sync_journal(&self.journal))
         {
             let _ = self.journal.set_len(start);
-            let _ = self.journal.sync_data();
+            let _ = sync_journal(&self.journal);
             let _ = self.journal.seek(io::SeekFrom::Start(start));
             return Err(JournalWrite(err).into());
         }
         Ok(())
     }
+}
+
+fn sync_journal(file: &File) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    return file.sync_data();
+    #[cfg(target_os = "macos")]
+    tree::full_sync(file)
 }
 
 fn apply(
@@ -1527,6 +2146,7 @@ fn apply(
             let state = state(states, index)?;
             state.renamed_to = Some(name);
             state.overwrite = None;
+            state.unlock_target = None;
         }
         Record::Stage { index, inode } => {
             let state = state(states, index)?;
@@ -1542,13 +2162,27 @@ fn apply(
         }
         Record::Ready { index, stamp } => state(states, index)?.ready = Some(stamp),
         Record::Overwrite { index, expected } => state(states, index)?.overwrite = Some(expected),
+        Record::Unlock {
+            index,
+            source,
+            target,
+        } => {
+            let state = state(states, index)?;
+            state.unlock_source = source.or(state.unlock_source);
+            state.unlock_target = target.or(state.unlock_target);
+        }
         Record::Claim { index, name, stamp } => state(states, index)?.claim = Some((name, stamp)),
         Record::Quarantine { index, inode } => state(states, index)?.quarantine = Some(inode),
         Record::Purge { index } => state(states, index)?.purging = true,
-        Record::Done { index, published } => {
+        Record::Done {
+            index,
+            published,
+            dropped,
+        } => {
             let state = state(states, index)?;
             state.done = true;
             state.published = published;
+            state.dropped = dropped;
         }
         Record::Skipped { index } => state(states, index)?.skipped = true,
         Record::Finished { completed_at } => {
@@ -1622,6 +2256,40 @@ pub fn pending_jobs(job_dir: &Path) -> Vec<PendingJob> {
     pending
 }
 
+/// Redo of a move (V15): the items moved again, to their names in `target`, as an ordinary
+/// move job, which Undo takes back like any other.
+pub(crate) fn redo_moves(
+    history: &Path,
+    target: PinnedDir,
+    items: Vec<(EntryRef, Bytes, Counts)>,
+) -> anyhow::Result<usize> {
+    let cached_writes = tree::writes_cached(&target.path.0);
+    let mut job = Job::start_plan(
+        history,
+        Plan {
+            version: VERSION,
+            operation: Transfer::Move,
+            target,
+            items: (items.into_iter())
+                .map(|(from, name, counts)| Item {
+                    source: from.parent,
+                    name: from.name,
+                    requested_name: Some(name),
+                    original: from.stamp,
+                    counts,
+                })
+                .collect(),
+            internal: false,
+            cached_writes,
+        },
+    )?;
+    let result = job.run(|_| Ok(()))?;
+    if let Some(error) = result.errors.into_iter().next() {
+        return Err(error.error)
+            .with_context(|| format!("Moving to {}", error.destination.display()));
+    }
+    Ok(result.completed)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1644,11 +2312,17 @@ mod tests {
 
     #[test]
     fn space_rule() {
-        assert!(space_shortfall(10, 5, false));
-        assert!(
-            !space_shortfall(10, 5, true),
-            "reflink copies take no space up front"
+        let counts = |bytes, allocated| Counts {
+            entries: 1,
+            bytes,
+            allocated,
+        };
+        let needed = |copies: &[(Counts, bool)]| space_needed(copies.iter().copied());
+        assert_eq!(needed(&[(counts(10, 4), false), (counts(5, 0), false)]), 9);
+        assert_eq!(
+            needed(&[(counts(10, 10), true), (counts(5, 5), false)]),
+            5,
+            "copies that share their data take no space up front"
         );
-        assert!(!space_shortfall(5, 5, false));
     }
 }

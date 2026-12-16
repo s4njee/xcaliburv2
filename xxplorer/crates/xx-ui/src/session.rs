@@ -63,6 +63,7 @@ pub(crate) fn init(cx: &mut App) {
         restoring: false,
     });
     cx.on_app_quit(|cx| {
+        note_native(cx);
         let (done, wait) = async_channel::bounded(1);
         let pending = cx
             .try_global::<Session>()
@@ -74,6 +75,22 @@ pub(crate) fn init(cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// Which Space each window is on (MAC-A12). macOS doesn't say when one moves.
+fn note_native(cx: &mut App) {
+    for window in cx.windows() {
+        let state = window.update(cx, |_, window, _| window.native_window_state());
+        let Ok(Some(native)) = state else {
+            continue;
+        };
+        cx.update_global::<Session, _>(|session, _| {
+            if let Some(live) = session.live.get_mut(&window.window_id()) {
+                live.native = Some(native);
+            }
+        });
+    }
+    cx.global::<Session>().save();
 }
 
 fn save_loop(mut store: SessionStore, rx: &Receiver<Write>) {
@@ -122,9 +139,13 @@ pub(crate) fn restore(cx: &mut App) -> bool {
     opened
 }
 
-pub(crate) fn update(id: WindowId, state: WindowState, cx: &mut App) {
+pub(crate) fn update(id: WindowId, mut state: WindowState, cx: &mut App) {
     if cx.has_global::<Session>() {
         cx.update_global::<Session, _>(|session, _| {
+            // Read only at the end ([`note_native`]); until then what was there last.
+            if state.native.is_none() {
+                state.native = session.live.get(&id).and_then(|s| s.native.clone());
+            }
             if session.live.get(&id) != Some(&state) {
                 session.live.insert(id, state);
                 session.save();

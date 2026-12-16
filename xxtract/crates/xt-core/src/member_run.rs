@@ -20,19 +20,24 @@ use xc_core::{
     Error,
     browse::{EntryId, NodeId, TempArea, TempMember},
     cancel::{self, CancelToken},
-    job::{self, Extract, Outcome, Request},
-    progress::Progress,
-    questions::OnConflict,
 };
 
 const RUN_LOCK: &str = "run.lock";
 pub const DRAG_ENTRIES: u64 = 1_000;
 pub const DRAG_BYTES: u64 = 512 * 1024 * 1024;
 pub const DRAG_LIMIT: &str = "Drag-out allows up to 1,000 entries and 512 MiB. Use Extract to…";
+pub(crate) const TEMP_COPY_LIMIT: &str = "temporary member copy";
+
+pub(crate) fn temp_limit_message(action: &str, bytes: u64) -> String {
+    format!(
+        "{action} exceeds the {} MiB temporary size limit.",
+        bytes >> 20
+    )
+}
 
 pub(crate) struct DragPlan {
     pub(crate) paths: Vec<PathBuf>,
-    pub(crate) entries: u64,
+    pub(crate) members: Vec<EntryId>,
 }
 
 /// A confined group of copies available to the file manager. Keep it alive
@@ -98,9 +103,10 @@ impl MemberRun {
         self: &Arc<Self>,
         archive: &ArchiveSession,
         entry: EntryId,
+        byte_limit: u64,
         token: &CancelToken,
     ) -> xc_core::Result<MemberCopy> {
-        let copy = archive.copy_out(entry, &self.area, token)?;
+        let copy = archive.copy_out(entry, &self.area, byte_limit, token)?;
         Ok(MemberCopy {
             copy,
             _run: self.clone(),
@@ -111,6 +117,7 @@ impl MemberRun {
         self: &Arc<Self>,
         archive: &ArchiveSession,
         nodes: &HashSet<NodeId>,
+        byte_limit: u64,
         token: &CancelToken,
     ) -> xc_core::Result<DragCopy> {
         cancel::scope(token, || {
@@ -120,16 +127,10 @@ impl MemberRun {
             let directory = tempfile::Builder::new()
                 .prefix("drag-")
                 .tempdir_in(&self.directory)?;
-            let request = Request::Extract(Extract {
-                archive: archive.info.path.clone(),
-                destination: directory.path().to_owned(),
-                conflicts: OnConflict::Fail,
-                strip_components: 0,
-                members: plan.paths.clone(),
-                keep_going: false,
-            });
-            let outcome = job::run(&request, None, &Progress::default())?;
-            if !matches!(outcome, Outcome::Extracted { entries, .. } if entries == plan.entries) {
+            let entries = plan.members.len() as u64;
+            let staged =
+                archive.stage_drag(plan.members, directory.path(), byte_limit.min(DRAG_BYTES))?;
+            if staged != entries {
                 return Err(Error::invalid_request(
                     "The archive's entries changed during drag preparation. Use Extract to…",
                 ));
@@ -273,7 +274,7 @@ fn cancelled_member_copy_leaves_no_temporary_file() {
     let run = MemberRun::start(&sandbox.path().join("xxtract")).unwrap();
     let token = CancelToken::new();
     token.cancel();
-    let Err(error) = run.copy(&session, id, &token) else {
+    let Err(error) = run.copy(&session, id, DRAG_BYTES, &token) else {
         panic!("cancelled copy should not complete");
     };
     assert!(error.is_cancelled());
@@ -311,6 +312,7 @@ fn drag_copy_stages_only_selected_roots_under_the_run_and_keeps_raw_names() {
                 &crate::browse::Query::All,
                 crate::browse::Sort::default(),
             )
+            .unwrap()
             .rows
             .iter()
             .find(|row| {
@@ -323,7 +325,7 @@ fn drag_copy_stages_only_selected_roots_under_the_run_and_keeps_raw_names() {
     ]);
     let run = MemberRun::start(&sandbox.path().join("xxtract")).unwrap();
     let result = run
-        .drag_copy(&source, &selected, &CancelToken::new())
+        .drag_copy(&source, &selected, DRAG_BYTES, &CancelToken::new())
         .unwrap();
     assert_eq!(result.paths.len(), 2);
     let [(folder, true), (file, false)] = result.paths.as_slice() else {
@@ -341,12 +343,62 @@ fn drag_copy_stages_only_selected_roots_under_the_run_and_keeps_raw_names() {
     let token = CancelToken::new();
     token.cancel();
     assert!(
-        run.drag_copy(&source, &selected, &token)
+        run.drag_copy(&source, &selected, DRAG_BYTES, &token)
             .err()
             .unwrap()
             .is_cancelled()
     );
+    let error = run
+        .drag_copy(&source, &selected, 1, &CancelToken::new())
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("temporary size limit"));
     assert_eq!(fs::read_dir(&run.directory).unwrap().count(), 1);
+}
+
+#[cfg(test)]
+#[test]
+fn temporary_copies_count_hardlink_contents_and_stage_only_selected_aliases() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let archive = sandbox.path().join("archive.tar");
+    let mut tar = tar::Builder::new(File::create(&archive).unwrap());
+    let mut link = tar::Header::new_gnu();
+    link.set_entry_type(tar::EntryType::Link);
+    link.set_mode(0o644);
+    link.set_size(0);
+    tar.append_link(&mut link, "folder/forward.txt", "hidden/target.txt")
+        .unwrap();
+    let mut file = tar::Header::new_gnu();
+    file.set_mode(0o644);
+    file.set_size(4);
+    tar.append_data(&mut file, "hidden/target.txt", &b"data"[..])
+        .unwrap();
+    tar.append_link(&mut link, "folder/backward.txt", "hidden/target.txt")
+        .unwrap();
+    tar.finish().unwrap();
+
+    let session = ArchiveSession::open(&archive).unwrap();
+    let selected = HashSet::from([session.lookup("folder").unwrap()]);
+    let alias = session.lookup("folder/backward.txt").unwrap();
+    let alias = session.node(alias).unwrap().entry.unwrap();
+    let run = MemberRun::start(&sandbox.path().join("xxtract")).unwrap();
+    let token = CancelToken::new();
+
+    let error = run.drag_copy(&session, &selected, 7, &token).err().unwrap();
+    assert!(error.to_string().contains("temporary size limit"));
+    let error = run.copy(&session, alias, 3, &token).err().unwrap();
+    assert!(error.to_string().contains("temporary size limit"));
+    assert_eq!(fs::read_dir(&run.directory).unwrap().count(), 1);
+
+    let staged = run.drag_copy(&session, &selected, 8, &token).unwrap();
+    let [(folder, true)] = staged.paths.as_slice() else {
+        panic!("the drag should offer only the selected folder");
+    };
+    assert_eq!(fs::read(folder.join("forward.txt")).unwrap(), b"data");
+    assert_eq!(fs::read(folder.join("backward.txt")).unwrap(), b"data");
+    assert!(!folder.parent().unwrap().join("hidden").exists());
+    let copy = run.copy(&session, alias, 4, &token).unwrap();
+    assert_eq!(fs::read(copy.path()).unwrap(), b"data");
 }
 
 #[cfg(test)]
@@ -375,14 +427,14 @@ fn drag_rejects_a_folder_with_too_many_entries_or_bytes_before_staging() {
     std::io::Write::write_all(&mut file, header.as_bytes()).unwrap();
     // Sparse fixture: one header and enough zero padding for the TAR index.
     file.set_len(DRAG_BYTES + 4 * 512).unwrap();
-    for path in [many, big] {
+    for (path, expected) in [(many, DRAG_LIMIT), (big, "512 MiB temporary size limit")] {
         let source = ArchiveSession::open(&path).unwrap();
         let selected = HashSet::from([source.lookup("folder").unwrap()]);
         let error = run
-            .drag_copy(&source, &selected, &CancelToken::new())
+            .drag_copy(&source, &selected, DRAG_BYTES, &CancelToken::new())
             .err()
             .unwrap();
-        assert!(error.to_string().contains(DRAG_LIMIT), "{error}");
+        assert!(error.to_string().contains(expected), "{error}");
         assert_eq!(fs::read_dir(&run.directory).unwrap().count(), 1);
     }
 }

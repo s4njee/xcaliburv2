@@ -115,6 +115,78 @@ impl Magic {
         m
     }
 
+    /// Signatures of common types, for systems without a shared-mime-info database. Each rule
+    /// is a type and the (offset, bytes) pairs that must all be there.
+    pub fn builtin() -> Self {
+        type Signature = (&'static str, &'static [(usize, &'static [u8])]);
+        const SIGNATURES: &[Signature] = &[
+            ("image/png", &[(0, b"\x89PNG\r\n\x1a\n")]),
+            ("image/jpeg", &[(0, b"\xff\xd8\xff")]),
+            ("image/gif", &[(0, b"GIF8")]),
+            ("image/webp", &[(0, b"RIFF"), (8, b"WEBP")]),
+            ("image/tiff", &[(0, b"II*\0")]),
+            ("image/tiff", &[(0, b"MM\0*")]),
+            ("image/avif", &[(4, b"ftypavif")]),
+            ("image/heif", &[(4, b"ftyphei")]),
+            ("audio/vnd.wave", &[(0, b"RIFF"), (8, b"WAVE")]),
+            ("audio/flac", &[(0, b"fLaC")]),
+            ("audio/ogg", &[(0, b"OggS")]),
+            ("audio/mpeg", &[(0, b"ID3")]),
+            ("audio/mp4", &[(4, b"ftypM4A")]),
+            ("video/vnd.avi", &[(0, b"RIFF"), (8, b"AVI ")]),
+            ("video/quicktime", &[(4, b"ftypqt")]),
+            ("video/mp4", &[(4, b"ftyp")]),
+            ("video/matroska", &[(0, b"\x1a\x45\xdf\xa3")]),
+            ("application/pdf", &[(0, b"%PDF-")]),
+            ("application/zip", &[(0, b"PK\x03\x04")]),
+            ("application/gzip", &[(0, b"\x1f\x8b")]),
+            ("application/x-bzip2", &[(0, b"BZh")]),
+            ("application/x-xz", &[(0, b"\xfd7zXZ\0")]),
+            ("application/zstd", &[(0, b"\x28\xb5\x2f\xfd")]),
+            ("application/x-7z-compressed", &[(0, b"7z\xbc\xaf\x27\x1c")]),
+            ("application/vnd.rar", &[(0, b"Rar!\x1a\x07")]),
+            ("application/x-tar", &[(257, b"ustar")]),
+            ("application/vnd.sqlite3", &[(0, b"SQLite format 3\0")]),
+            ("application/x-mach-binary", &[(0, b"\xcf\xfa\xed\xfe")]),
+            (
+                "application/x-mach-binary",
+                &[(0, b"\xca\xfe\xba\xbe\0\0\0")],
+            ),
+            ("application/x-executable", &[(0, b"\x7fELF")]),
+            ("text/x-python", &[(0, b"#!/usr/bin/env python")]),
+            ("text/x-python", &[(0, b"#!/usr/bin/python")]),
+            ("text/x-shellscript", &[(0, b"#!/bin/")]),
+            ("text/x-shellscript", &[(0, b"#!/usr/bin/env bash")]),
+            ("text/x-shellscript", &[(0, b"#!/usr/bin/env zsh")]),
+            ("text/x-shellscript", &[(0, b"#!/usr/bin/env sh")]),
+            ("application/xml", &[(0, b"<?xml")]),
+        ];
+        let mut m = Magic {
+            sections: SIGNATURES
+                .iter()
+                .map(|(mime, parts)| Section {
+                    priority: 50,
+                    mime: (*mime).into(),
+                    // Each part is nested in the one before it, so all of them must match.
+                    rules: parts
+                        .iter()
+                        .zip(0..)
+                        .map(|((offset, value), indent)| Rule {
+                            indent,
+                            offset: *offset,
+                            value: value.to_vec(),
+                            mask: None,
+                            range: 1,
+                        })
+                        .collect(),
+                })
+                .collect(),
+            extent: 0,
+        };
+        m.finish();
+        m
+    }
+
     pub fn parse(bytes: &[u8]) -> Self {
         let mut m = Magic {
             sections: parse(bytes),
@@ -168,9 +240,11 @@ pub fn looks_like_text(data: &[u8]) -> bool {
 }
 
 /// Read up to `n` leading bytes. Opens non-blocking so a file that turned into a FIFO since it
-/// was stat'ed can't hang the caller.
+/// was stat'ed can't hang the caller. An online-only file is refused, not downloaded.
 pub fn read_head(path: &Path, n: usize) -> std::io::Result<Vec<u8>> {
     use rustix::fs::{Mode, OFlags};
+    let _local = xx_core::cloud::no_downloads();
+    xx_core::cloud::local(path)?;
     let fd = rustix::fs::open(
         path,
         OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOCTTY,
@@ -383,14 +457,13 @@ mod tests {
     fn fifo_is_not_read() {
         let d = tempfile::tempdir().unwrap();
         let fifo = d.path().join("pipe");
-        rustix::fs::mknodat(
-            rustix::fs::CWD,
-            &fifo,
-            rustix::fs::FileType::Fifo,
-            rustix::fs::Mode::from_raw_mode(0o600),
-            0,
-        )
-        .unwrap();
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
         // Must return promptly instead of blocking for a writer.
         assert!(read_head(&fifo, 16).is_err());
         let f = d.path().join("f");

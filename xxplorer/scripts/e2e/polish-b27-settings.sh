@@ -64,11 +64,11 @@ if [[ "${1:-}" == --nested ]]; then
         echo 0 > "$W/result"
         exit
     fi
-    # Open the Theme select (window b's dialog) and pick Light, the second option.
-    ptr move "${B27_SELECT_X:-995}" "${B27_SELECT_Y:-256}" click
+    # Open the Theme select (window b's dialog) and pick Light, the fifth option.
+    ptr move "${B27_SELECT_X:-1011}" "${B27_SELECT_Y:-222}" click
     sleep 0.4
     grim "$out/b27-select-open.png"
-    ptr move "${B27_SELECT_X:-995}" "${B27_LIGHT_Y:-335}" click
+    ptr move "${B27_SELECT_X:-1011}" "${B27_LIGHT_Y:-373}" click
     expect_shade ">" 0.85 "picking Light repaints both windows"
     grim "$out/b27-light.png"
     grep -q '^theme = "light" # picked by hand$' "$C" ||
@@ -86,9 +86,10 @@ if [[ "${1:-}" == --nested ]]; then
     printf '[appearance\ntheme = "light"\n' > "$C"
     sleep 1
     expect_shade "<" 0.02 "a broken file keeps the theme in effect"
-    ptr move "${B27_SELECT_X:-995}" "${B27_SELECT_Y:-256}" click
+    ptr move "${B27_SELECT_X:-1011}" "${B27_HC_Y:-217}" click
     sleep 0.4
-    ptr move "${B27_SELECT_X:-995}" "${B27_DARK_Y:-367}" click
+    grim "$out/b27-hc-open.png"
+    ptr move "${B27_SELECT_X:-1011}" "${B27_DARK_Y:-360}" click
     sleep 1
     grim "$out/b27-broken.png"
     a=$(shade 260 600)
@@ -135,7 +136,7 @@ XML
 export XDG_RUNTIME_DIR="$W/runtime" XDG_CACHE_HOME="$W/xdg/cache" XDG_STATE_HOME="$W/xdg/state" \
     XDG_DATA_HOME="$W/xdg/data" XDG_CONFIG_HOME="$W/xdg/config" HOME="$H" W \
     WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER=pixman XDG_CURRENT_DESKTOP=labwc
-# The design's own sizes (the default is 90 %, B13), which the coordinates below assume.
+# The design's own sizes (the default is 85 %, B13), which the coordinates below assume.
 export XXPLORER_SCALE=100
 unset WAYLAND_DISPLAY DISPLAY XXPLORER_FILEMANAGER1 XXPLORER_MULTI_INSTANCE XXPLORER_THEME
 printf -v startup '%q --nested %q' "$0" "$out"

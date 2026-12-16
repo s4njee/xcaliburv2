@@ -1,5 +1,5 @@
 //! `--journal`: ask the source's filesystem what changed since the last run, instead of
-//! walking the whole tree (F1 in backlog-features.md; docs/zfs.md says how to use it).
+//! walking the whole tree (FEAT-F1 in xs/backlog.md; docs/zfs.md says how to use it).
 //!
 //! Only ZFS answers today. The sender takes a snapshot before it lists anything, and
 //! `zfs diff` between the snapshot of the last clean run and the new one names what

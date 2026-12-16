@@ -9,13 +9,14 @@
 
 use super::source::{Source, read_at_most};
 use crate::Error;
-use crate::codec::seekable::{FOOTER_LEN, MAX_FRAME_SIZE, SEEKABLE_MAGIC, SKIPPABLE_MAGIC};
+use crate::codec::seekable::{
+    FOOTER_LEN, FrameSizes, MANIFEST_MAGIC, MANIFEST_PREFIX_LEN, MANIFEST_TAG, MAX_FRAME_SIZE,
+    MAX_FRAMES, SEEKABLE_MAGIC, SKIPPABLE_MAGIC, seek_table,
+};
 use std::io::{self, Read, Seek, SeekFrom};
+use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-
-/// The most frames a table may list: 4 Mi frames is 16 TiB at 4 MiB each.
-const MAX_FRAMES: u64 = 1 << 22;
 
 /// Where each frame of a seekable zstd file starts, compressed and decoded.
 #[derive(Debug)]
@@ -96,6 +97,54 @@ impl SeekTable {
         self.compressed.len() - 1
     }
 
+    /// Range of the manifest records, after checking both indexes against the wire layout.
+    pub(super) fn manifest_range(&self, source: &dyn Source) -> crate::Result<Option<Range<u64>>> {
+        let count = self.frames();
+        if count < 3 || self.decoded[count - 1] != self.decoded[count] {
+            return Ok(None);
+        }
+        let start = self.compressed[count - 1];
+        let end = self.compressed[count];
+        let mut header = [0; MANIFEST_PREFIX_LEN];
+        if end - start < header.len() as u64
+            || read_at_most(source, &mut header, start)? != header.len()
+            || le32(&header[..4]) != MANIFEST_MAGIC
+            || &header[8..] != MANIFEST_TAG
+        {
+            return Ok(None);
+        }
+        let corrupt =
+            || Error::corrupt("invalid seek tables or skippable frame for embedded manifest");
+        if end - start != 8 + u64::from(le32(&header[4..8]))
+            || self.decoded[count - 2] != self.decoded[count]
+        {
+            return Err(corrupt());
+        }
+        let prefix_index = self.compressed[count - 2];
+        let mut entries = (0..count - 2).map(|i| self.sizes(i)).collect::<Vec<_>>();
+        let prefix_table = seek_table(&entries);
+        if prefix_table.len() as u64 != start - prefix_index
+            || !matches_at(source, prefix_index, &prefix_table)?
+        {
+            return Err(corrupt());
+        }
+        entries.extend([self.sizes(count - 2), self.sizes(count - 1)]);
+        let terminal_table = seek_table(&entries);
+        if terminal_table.len() as u64 != source.len() - end
+            || !matches_at(source, end, &terminal_table)?
+        {
+            return Err(corrupt());
+        }
+        Ok(Some(start + MANIFEST_PREFIX_LEN as u64..end))
+    }
+
+    fn sizes(&self, i: usize) -> FrameSizes {
+        FrameSizes {
+            compressed: (self.compressed[i + 1] - self.compressed[i]) as u32,
+            decompressed: (self.decoded[i + 1] - self.decoded[i]) as u32,
+        }
+    }
+
     pub(super) fn largest_frame(&self) -> u64 {
         self.decoded
             .windows(2)
@@ -111,12 +160,7 @@ impl SeekTable {
 
     pub(super) fn splice(&self, at: u64) -> (u64, u64, Vec<crate::codec::seekable::FrameSizes>) {
         let frame = self.frame_at(at);
-        let before = (0..frame)
-            .map(|i| crate::codec::seekable::FrameSizes {
-                compressed: (self.compressed[i + 1] - self.compressed[i]) as u32,
-                decompressed: (self.decoded[i + 1] - self.decoded[i]) as u32,
-            })
-            .collect();
+        let before = (0..frame).map(|i| self.sizes(i)).collect();
         (self.compressed[frame], self.decoded[frame], before)
     }
 
@@ -154,6 +198,19 @@ impl SeekTable {
     pub fn decodes(&self) -> u64 {
         self.decodes.load(Ordering::Relaxed)
     }
+}
+
+fn matches_at(source: &dyn Source, mut offset: u64, expected: &[u8]) -> io::Result<bool> {
+    let mut scratch = [0; 8192];
+    for chunk in expected.chunks(scratch.len()) {
+        crate::check_interrupt()?;
+        let actual = &mut scratch[..chunk.len()];
+        if read_at_most(source, actual, offset)? != chunk.len() || actual != chunk {
+            return Ok(false);
+        }
+        offset += chunk.len() as u64;
+    }
+    Ok(true)
 }
 
 /// The decoded stream of a seekable zstd file, read and seeked anywhere.
@@ -260,6 +317,70 @@ impl Seek for FramedReader {
     }
 }
 
+/// A verification-only reader that can resume after an unreadable frame.
+/// The caller uses its damage map to invalidate every overlapping member.
+pub(crate) struct VerificationReader<'a> {
+    inner: FramedReader,
+    damage: &'a std::cell::RefCell<Vec<crate::manifest::FrameDamage>>,
+    zero_until: u64,
+}
+
+impl<'a> VerificationReader<'a> {
+    pub(crate) fn open(
+        file: &std::fs::File,
+        damage: &'a std::cell::RefCell<Vec<crate::manifest::FrameDamage>>,
+    ) -> io::Result<Option<Self>> {
+        let source = Arc::new(super::source::FileSource {
+            file: file.try_clone()?,
+            identity: super::source::Identity::of(file)?,
+        });
+        let Some(table) = SeekTable::read(&*source)? else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            inner: FramedReader::new(source, Arc::new(table))?,
+            damage,
+            zero_until: 0,
+        }))
+    }
+
+    fn zero_fill(&mut self, buf: &mut [u8]) -> usize {
+        let len = (self.zero_until - self.inner.position).min(buf.len() as u64) as usize;
+        buf[..len].fill(0);
+        self.inner.position += len as u64;
+        len
+    }
+}
+
+impl Read for VerificationReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.inner.position < self.zero_until {
+            return Ok(self.zero_fill(buf));
+        }
+        match self.inner.read(buf) {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+                ) =>
+            {
+                let table = &self.inner.table;
+                let frame = table.frame_at(self.inner.position);
+                let decoded = table.decoded[frame]..table.decoded[frame + 1];
+                self.zero_until = decoded.end;
+                self.damage.borrow_mut().push(crate::manifest::FrameDamage {
+                    frame,
+                    compressed: table.compressed[frame]..table.compressed[frame + 1],
+                    decoded,
+                    message: error.to_string(),
+                });
+                Ok(self.zero_fill(buf))
+            }
+            result => result,
+        }
+    }
+}
+
 /// `len` bytes of a [`FramedReader`] from `start`: one member's data.
 /// Positions count from `start`.
 pub(crate) struct Window {
@@ -312,13 +433,12 @@ impl Seek for Window {
 mod tests {
     use super::*;
     use crate::browse::source::recording::Recording;
-    use crate::codec::seekable::{FrameSizes, seek_table};
     use std::io::Write;
 
     fn file(input: &[u8], frame: usize) -> Vec<u8> {
         let mut writer = crate::codec::seekable::Writer::new(Vec::new(), 3, frame, 1).unwrap();
         writer.write_all(input).unwrap();
-        writer.finish().unwrap()
+        writer.finish().unwrap().0
     }
 
     fn input() -> Vec<u8> {
@@ -377,6 +497,42 @@ mod tests {
         let plain = zstd::encode_all(&input()[..], 3).unwrap();
         assert!(table_of(plain).1.is_none());
         assert!(table_of(Vec::new()).1.is_none());
+    }
+
+    #[test]
+    fn seekable_manifest_tail_has_no_decoded_bytes() {
+        let input = input();
+        let mut writer = crate::codec::seekable::Writer::new(Vec::new(), 3, 100_000, 1).unwrap();
+        writer.write_all(&input).unwrap();
+        let (mut archive, index) = writer.finish().unwrap();
+        let prefix_len = archive.len();
+        let manifest = b"example manifest bytes\n";
+        index
+            .append_manifest(
+                &mut archive,
+                &mut manifest.as_slice(),
+                manifest.len() as u64,
+            )
+            .unwrap();
+        let mut damaged = archive.clone();
+        damaged[prefix_len - FOOTER_LEN - 1] ^= 1;
+        let (bad_source, bad_table) = table_of(damaged);
+        assert!(bad_table.unwrap().manifest_range(&*bad_source).is_err());
+        let (source, table) = table_of(archive);
+        let table = Arc::new(table.unwrap());
+        assert_eq!(
+            table.manifest_range(&*source).unwrap().unwrap(),
+            (prefix_len + MANIFEST_PREFIX_LEN) as u64
+                ..(prefix_len + MANIFEST_PREFIX_LEN + manifest.len()) as u64,
+        );
+        assert_eq!(table.frames(), 20);
+        assert_eq!(table.decoded_len(), input.len() as u64);
+        let mut reader = FramedReader::new(source, table.clone()).unwrap();
+        reader.seek(SeekFrom::End(-9)).unwrap();
+        let mut tail = Vec::new();
+        reader.read_to_end(&mut tail).unwrap();
+        assert_eq!(tail, input[input.len() - 9..]);
+        assert_eq!(table.decodes(), 1);
     }
 
     #[test]

@@ -50,7 +50,7 @@ impl Browser {
         .detach();
     }
 
-    fn apply_settings(&mut self, settings: &Settings) {
+    pub(crate) fn apply_settings(&mut self, settings: &Settings) {
         self.folder_width = settings.folder_width;
         self.details_width = settings.details_width;
         self.show_folders = settings.show_folders;
@@ -60,6 +60,24 @@ impl Browser {
         self.reopen = settings.reopen_tabs;
         self.default_view = settings.default_view;
         self.extract_preferences = settings.extract.clone();
+        self.temp_limits = settings.temp;
+        self.use_keyring = settings.use_keyring;
+    }
+
+    pub(crate) fn settings(&self) -> Settings {
+        Settings {
+            folder_width: self.folder_width,
+            details_width: self.details_width,
+            show_folders: self.show_folders,
+            show_details: self.show_details,
+            column_widths: self.col_widths,
+            hidden_columns: self.col_hidden,
+            reopen_tabs: self.reopen,
+            default_view: self.default_view,
+            extract: self.extract_preferences.clone(),
+            temp: self.temp_limits,
+            use_keyring: self.use_keyring,
+        }
     }
 
     pub(crate) fn write_state(&self) {
@@ -67,17 +85,7 @@ impl Browser {
             return;
         };
         let saved = SavedState {
-            settings: Settings {
-                folder_width: self.folder_width,
-                details_width: self.details_width,
-                show_folders: self.show_folders,
-                show_details: self.show_details,
-                column_widths: self.col_widths,
-                hidden_columns: self.col_hidden,
-                reopen_tabs: self.reopen,
-                default_view: self.default_view,
-                extract: self.extract_preferences.clone(),
-            },
+            settings: self.settings(),
             recent: self.recent.clone(),
             favorites: self.favorites.clone(),
             session: Session {
@@ -85,7 +93,7 @@ impl Browser {
                 tabs: if self.reopen {
                     self.tabs
                         .iter()
-                        .filter(|tab| matches!(tab.state, TabState::Ready(_)))
+                        .filter(|tab| matches!(tab.state, TabState::Ready(_) | TabState::Stream(_)))
                         .map(|tab| SavedTab {
                             path: tab.path.clone(),
                         })

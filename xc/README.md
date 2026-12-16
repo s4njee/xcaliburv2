@@ -155,6 +155,7 @@ Formats differ in what metadata they can hold. The [format matrix](docs/formats.
 
 ```bash
 xc create backup.tar.zst project/            # format from the suffix
+xc create backup.tar.zst project/ --manifest # write backup.tar.zst.manifest
 xc create backup.7z project/ notes.txt       # several inputs
 xc create release.zip dist/ --level 9        # compression level
 xc create - --format tar.gz project/ > out   # stream to stdout
@@ -163,6 +164,42 @@ xc create backup.tar.xz project/ --overwrite # replace an existing archive
 
 `--level` accepts 0–9 for gzip, xz, ZIP and 7z, 1–9 for bzip2, 0–22 for zstd and 0–5 for RAR.
 ZIP level 0 stores entries without compression.
+
+`--manifest` writes a BLAKE3 sidecar for each named archive or shard. Use
+`--hash blake3,sha256` to select a different set and write a manifest. For
+`.tar.zst`, xc also embeds the manifest in a zstd skippable frame. Tar digests
+are computed during creation, and sparse file digests cover their logical
+contents, including holes. For ZIP, 7z and RAR, member digests come from the
+staged archive. An encrypted ZIP sidecar records only the ciphertext digest
+and archive information. See the [manifest format](docs/manifest.md).
+
+Generate a sidecar for an existing archive with
+`xc manifest backup.zip > backup.zip.manifest`. The command accepts `-` for stdin.
+Include exports from `xc manifest --export b3sum`, `sha256sum`, or `mtree`
+alongside the sidecar so recipients can check their restored files with stock tools.
+[Portable verification commands](docs/manifest.md#stock-verification-tools)
+
+Use `xc key new --sign release --protect` to make a signing key, then
+`xc sign backup.tar.zst --key release` to sign the manifest with Ed25519
+and ML-DSA-65. Use `xc create backup.tar.zst project/ --sign release` to
+sign during creation. Adding `--reproducible` writes `SHA256SUMS` for the
+archive, manifest, and signatures. Publish the public half with
+`xc key show --sign release`.
+Recipients can register that bundle with `xc key trust NAME PUBKEY`
+so verification recognizes the signer automatically.
+[Signing and key setup](docs/manifest.md#signing-a-manifest)
+
+Name an archive `backup.tar.zst.age` to encrypt the whole of it with
+[age](https://age-encryption.org/v1), names and sizes included. Give `-r`
+with a post-quantum `age1pq1…` key from `age-keygen`, or nothing for a passphrase.
+Read it with `--identity KEY` or the passphrase, or without xc through
+`age -d -i KEY backup.tar.zst.age | tar -x --zstd`. Encryption is a preview
+until it has had an outside review: see [Encryption](docs/encryption.md) for
+what it protects and what it does not.
+
+Add `--hash blake3 --outboard` to record range proofs for members larger than
+64 MiB. Use `xc cat backup.tar.zst project/video.mp4 --range 0-4095 --verify`
+to verify a range against the manifest before writing it.
 
 Run `xc create --help` for examples and per-format defaults. `xc help formats` shows what your
 build supports, `xc help levels` compares measured compression settings, and `xc help presets`
@@ -191,7 +228,23 @@ folder named after the archive, and unpacks raw compressed files next to themsel
 folder name gets `-2`, `-3`, and so on. Use `-C .` or `--here` to extract directly into the current
 directory. Raw compressed files lose their codec suffix or get `.out` if the suffix is unknown.
 With no explicit destination, stdin is buffered to inspect its layout. Use `-C` or `--here` to
-stream a whole tar from stdin without that temporary copy.
+stream a whole tar from stdin. Zstd input from a pipe is buffered when xc needs to look for an
+embedded manifest.
+
+When a manifest is available, `xc extract` checks each restored file's digests before publishing it.
+It prefers the `.manifest` beside the archive and falls back to an embedded tar.zst manifest.
+A failed check leaves the existing file in place. Use `--no-verify` to skip these checks.
+[Verification during extraction](docs/manifest.md#verifying-during-extraction)
+
+`xc extract` stops archive bombs by default. The files may be at most 1,000 times the archive's
+size once past 1 GiB, and no more than the destination has free; the archive may hold at most
+1,000,000 members, 256 levels deep. Declared sizes are counted before anything is written, so a
+bomb is refused before it fills the disk. A member that holds more than its header says stops
+at the stated size, and an xz or LZMA stream may not ask for more than 256 MiB of memory. On a
+terminal xc asks before going past a limit; elsewhere it fails and names the flag that raises
+it: `--max-ratio`, `--max-entries`, `--max-depth`, `--max-size` (0 turns one off), or
+`--no-limits` for archives you trust. `xc info` shows the limits and the first one an archive
+would pass.
 
 Pass archive member names after the archive to extract files or subtrees. Repeat `--glob` to
 combine path patterns, and use `--re-root` to drop the parent of each named selection.
@@ -280,9 +333,11 @@ Defaults live in `~/.config/xcalibur/xc.toml`, the suite's settings folder (an e
 [create]
 format = "tar.zst"     # for names without a known suffix
 verify = true          # --no-verify turns it off
+manifest = true        # --no-manifest turns it off
 
 [extract]
 on-conflict = "skip"   # ask, overwrite, skip, keep-newer, rename, backup
+max-ratio = 1000       # also max-entries, max-depth, max-size ("free"); 0 for no limit
 
 [level]
 zstd = 19              # XC_LEVEL_ZSTD; also gzip, bzip2, xz, zip, 7z, rar
@@ -480,15 +535,11 @@ checksums and metadata. See the [interoperability matrix](docs/interoperability.
 
 ## Roadmap
 
-- **[backlog.md](backlog.md): xc as an embeddable engine for a Rust GUI.** An `xc-core` library
-  with jobs, progress events, per-job cancellation and typed errors; archive browsing and
-  previews; selective, transactional extraction with zip-bomb limits; encryption; test, edit and
-  convert; multi-threaded compression; and macOS support.
-- **[backlog-features.md](backlog-features.md): what sets xc apart.** Seekable tar.zst, faster
-  codecs, `xc grep`, archive diffs and measured presets.
-- **[backlog-usability.md](backlog-usability.md): friendly for everyone.** Errors with hints,
-  safe extract defaults, member selection, JSON output and exit codes for scripts, packages and
-  completions, and a smoother path for contributors.
+- **[backlog.md](backlog.md): all open work, in order.** Encrypted archives with post-quantum
+  keys, faster extraction and compression, the engine for a Rust
+  GUI, the library for xxbackup, releases and more platforms. It replaces five earlier backlogs,
+  kept with their full reasoning in [docs/legacy/xc](../docs/legacy/xc/).
+- **[Manifest format](docs/manifest.md).** Version 1 wire format, canonical examples, and the parser fuzz target.
 - **[plan.md](plan.md): `xct` parity.** The road from compatibility preview to a drop-in GNU tar
   1.35 replacement.
 

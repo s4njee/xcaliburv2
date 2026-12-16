@@ -1,5 +1,6 @@
 //! File tags (plan §6.9): the `user.xdg.tags` extended attribute, a comma-separated list, exactly
-//! as Dolphin and Baloo store it, so tags round-trip between the apps.
+//! as Dolphin and Baloo store it, so tags round-trip between the apps. On a Mac tags are Finder's
+//! ([`finder`], MAC-S1), and the attribute is only read to bring older tags over.
 
 use std::collections::BTreeSet;
 use std::io;
@@ -10,7 +11,97 @@ use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, value};
 use rustix::fs::XattrFlags;
 use rustix::io::Errno;
 
+#[cfg(target_os = "macos")]
+pub mod finder;
+
 pub const XATTR: &str = "user.xdg.tags";
+
+/// A tag on a file. Only Finder keeps a colour with it, 1 to 7; 0 is none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tag {
+    pub name: String,
+    pub colour: u8,
+}
+
+impl Tag {
+    /// A tag by this name, with the colour Finder gives the standard ones.
+    pub fn new(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            #[cfg(target_os = "macos")]
+            colour: finder::standard(name),
+            #[cfg(target_os = "linux")]
+            colour: 0,
+        }
+    }
+
+    pub fn is(&self, name: &str) -> bool {
+        same(&self.name, name)
+    }
+}
+
+/// Whether two names are the same tag.
+fn same(a: &str, b: &str) -> bool {
+    if cfg!(target_os = "macos") {
+        a.to_lowercase() == b.to_lowercase()
+    } else {
+        a.eq_ignore_ascii_case(b)
+    }
+}
+
+/// A file's tags with their colours.
+pub fn of(path: &Path) -> Vec<Tag> {
+    #[cfg(target_os = "macos")]
+    return finder::read(path);
+    #[cfg(target_os = "linux")]
+    return read_xdg(path).iter().map(|name| Tag::new(name)).collect();
+}
+
+/// Replace a file's tags; no tags removes the attribute.
+pub fn set(path: &Path, tags: &[Tag]) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    return finder::write(path, tags);
+    #[cfg(target_os = "linux")]
+    {
+        let names: Vec<String> = tags.iter().map(|tag| tag.name.clone()).collect();
+        write_xdg(path, &names)
+    }
+}
+
+/// A file's tags by name.
+pub fn read(path: &Path) -> Vec<String> {
+    of(path).into_iter().map(|tag| tag.name).collect()
+}
+
+/// Replace a file's tags by name. Tags it has already keep their colour.
+pub fn write(path: &Path, names: &[String]) -> io::Result<()> {
+    let have = of(path);
+    let tags: Vec<Tag> = (names.iter())
+        .map(|name| {
+            let known = have.iter().find(|tag| tag.is(name));
+            known.cloned().unwrap_or_else(|| Tag::new(name))
+        })
+        .collect();
+    set(path, &tags)
+}
+
+/// Turn the tags xxplorer kept on a Mac before it knew Finder's into those. A tag that both
+/// have stays once. Returns whether there were any.
+pub fn adopt(path: &Path) -> io::Result<bool> {
+    let old = read_xdg(path);
+    if old.is_empty() {
+        return Ok(false);
+    }
+    let mut tags = of(path);
+    for name in old {
+        if !tags.iter().any(|tag| tag.is(&name)) {
+            tags.push(Tag::new(&name));
+        }
+    }
+    set(path, &tags)?;
+    write_xdg(path, &[])?;
+    Ok(true)
+}
 
 /// Parse the attribute's value: comma-separated, whitespace around each tag trimmed, empty
 /// entries and repeats (ignoring case) dropped, order kept.
@@ -35,8 +126,8 @@ pub fn format(tags: &[String]) -> String {
     tags.join(",")
 }
 
-/// A file's tags; none if it has no attribute or the filesystem keeps none.
-pub fn read(path: &Path) -> Vec<String> {
+/// The tags in [`XATTR`]; none if it isn't there or the filesystem keeps none.
+pub fn read_xdg(path: &Path) -> Vec<String> {
     let mut buf = vec![0u8; 256];
     loop {
         match rustix::fs::getxattr(path, XATTR, &mut buf[..]) {
@@ -47,12 +138,16 @@ pub fn read(path: &Path) -> Vec<String> {
     }
 }
 
-/// Replace a file's tags; no tags removes the attribute.
-pub fn write(path: &Path, tags: &[String]) -> io::Result<()> {
+/// Replace the tags in [`XATTR`]; no tags removes it.
+pub fn write_xdg(path: &Path, tags: &[String]) -> io::Result<()> {
     let value = format(tags);
     if value.is_empty() {
         return match rustix::fs::removexattr(path, XATTR) {
-            Ok(()) | Err(Errno::NODATA) => Ok(()),
+            Ok(()) => Ok(()),
+            #[cfg(target_os = "linux")]
+            Err(Errno::NODATA) => Ok(()),
+            #[cfg(target_os = "macos")]
+            Err(Errno::NOATTR) => Ok(()),
             Err(err) => Err(err.into()),
         };
     }
@@ -71,62 +166,103 @@ pub struct TagStore {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KnownTag {
     pub name: String,
-    /// An index into the UI's tag palette, assigned in order of creation.
+    /// An index into the UI's tag palette, assigned in order of creation. On a Mac, the number
+    /// Finder has for the colour.
     pub colour: usize,
     pub paths: BTreeSet<PathBuf>,
+    /// Taken out of the sidebar. Only on a Mac, where Finder would otherwise bring it back.
+    pub hidden: bool,
+}
+
+impl KnownTag {
+    fn new(name: &str, colour: usize) -> Self {
+        Self {
+            name: name.to_owned(),
+            colour,
+            paths: BTreeSet::new(),
+            hidden: false,
+        }
+    }
 }
 
 impl TagStore {
     pub fn load(file: PathBuf) -> Self {
-        let tags = std::fs::read_to_string(&file)
+        let doc = std::fs::read_to_string(&file)
             .ok()
             .and_then(|text| text.parse::<DocumentMut>().ok())
-            .map(|doc| parse_store(&doc))
             .unwrap_or_default();
-        Self { file, tags }
+        Self {
+            file,
+            tags: parse_store(&doc),
+        }
     }
 
     pub fn find(&self, name: &str) -> Option<&KnownTag> {
-        self.tags
-            .iter()
-            .find(|tag| tag.name.eq_ignore_ascii_case(name))
+        self.tags.iter().find(|tag| same(&tag.name, name))
     }
 
     /// Record that `path` now has (`has`) or no longer has `name`. A new tag gets the next
     /// colour. Returns whether anything changed.
     pub fn note(&mut self, path: &Path, name: &str, has: bool) -> bool {
-        let next = self
-            .tags
-            .iter()
-            .map(|tag| tag.colour + 1)
-            .max()
-            .unwrap_or(0);
-        let tag = match self
-            .tags
-            .iter_mut()
-            .position(|tag| tag.name.eq_ignore_ascii_case(name))
-        {
+        let next = if cfg!(target_os = "macos") {
+            Tag::new(name).colour.into()
+        } else {
+            (self.tags.iter().map(|tag| tag.colour + 1).max()).unwrap_or(0)
+        };
+        let tag = match self.tags.iter_mut().position(|tag| same(&tag.name, name)) {
             Some(i) => &mut self.tags[i],
             None if has => {
-                self.tags.push(KnownTag {
-                    name: name.to_owned(),
-                    colour: next,
-                    paths: BTreeSet::new(),
-                });
+                self.tags.push(KnownTag::new(name, next));
                 self.tags.last_mut().expect("just pushed")
             }
             None => return false,
         };
         if has {
-            tag.paths.insert(path.to_owned())
+            std::mem::take(&mut tag.hidden) | tag.paths.insert(path.to_owned())
         } else {
             tag.paths.remove(path)
         }
     }
 
+    /// Finder's favourite tags come first, in its order. Returns whether anything changed.
+    pub fn follow(&mut self, favourites: &[String]) -> bool {
+        let before = self.tags.clone();
+        let mut rest = std::mem::take(&mut self.tags);
+        for name in favourites {
+            let known = rest.iter().position(|tag| same(&tag.name, name));
+            self.tags.push(match known {
+                Some(i) => rest.remove(i),
+                None => KnownTag::new(name, Tag::new(name).colour.into()),
+            });
+        }
+        self.tags.append(&mut rest);
+        self.tags != before
+    }
+
+    /// A file has this tag: know it, and its colour. Returns whether that is news.
+    pub fn see(&mut self, tag: &Tag) -> bool {
+        let colour = tag.colour.into();
+        match self
+            .tags
+            .iter_mut()
+            .find(|known| same(&known.name, &tag.name))
+        {
+            Some(known) if known.colour == colour => return false,
+            Some(known) => known.colour = colour,
+            None => self.tags.push(KnownTag::new(&tag.name, colour)),
+        }
+        true
+    }
+
     /// Forget a tag (its files keep their attribute).
     pub fn forget(&mut self, name: &str) {
-        self.tags.retain(|tag| !tag.name.eq_ignore_ascii_case(name));
+        if cfg!(target_os = "macos") {
+            for tag in self.tags.iter_mut().filter(|tag| same(&tag.name, name)) {
+                tag.hidden = true;
+            }
+        } else {
+            self.tags.retain(|tag| !same(&tag.name, name));
+        }
     }
 
     pub fn save(&self) -> io::Result<()> {
@@ -139,15 +275,24 @@ impl TagStore {
     }
 }
 
-/// The default store: `$XDG_DATA_HOME/xxplorer/tags.toml`.
+/// The default store: `$XDG_DATA_HOME/xxplorer/tags.toml`. On a Mac that one lists the files
+/// with older tags ([`adopt`]), and Finder's are in a file of their own.
 pub fn default_store() -> PathBuf {
-    std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share")
-        })
-        .join("xxplorer/tags.toml")
+    crate::paths::data_home().join(if cfg!(target_os = "macos") {
+        "xxplorer/finder-tags.toml"
+    } else {
+        "xxplorer/tags.toml"
+    })
+}
+
+/// The files that tags from before [`finder`] were given to, as far as they still have them.
+pub fn older() -> Vec<PathBuf> {
+    let store = TagStore::load(crate::paths::data_home().join("xxplorer/tags.toml"));
+    let mut paths: Vec<PathBuf> = store.tags.into_iter().flat_map(|tag| tag.paths).collect();
+    paths.sort();
+    paths.dedup();
+    paths.retain(|path| !read_xdg(path).is_empty());
+    paths
 }
 
 fn parse_store(doc: &DocumentMut) -> Vec<KnownTag> {
@@ -183,6 +328,7 @@ fn parse_store(doc: &DocumentMut) -> Vec<KnownTag> {
                 name,
                 colour,
                 paths,
+                hidden: (table.get("hidden").and_then(Item::as_bool)).unwrap_or(false),
             })
         })
         .collect()
@@ -200,6 +346,9 @@ fn render_store(tags: &[KnownTag]) -> String {
             paths.push(path.to_string_lossy().as_ref());
         }
         table.insert("paths", value(paths));
+        if tag.hidden {
+            table.insert("hidden", value(true));
+        }
         tables.push(table);
     }
     doc.insert("tag", Item::ArrayOfTables(tables));
@@ -223,13 +372,26 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("f");
         std::fs::write(&file, b"x").unwrap();
-        if write(&file, &["invoice".into(), "Tax".into()]).is_err() {
+        if write_xdg(&file, &["invoice".into(), "Tax".into()]).is_err() {
             return; // A filesystem without user xattrs (tmpfs on old kernels).
         }
-        assert_eq!(read(&file), ["invoice", "Tax"]);
-        write(&file, &[]).unwrap();
-        assert!(read(&file).is_empty());
-        write(&file, &[]).unwrap();
+        assert_eq!(read_xdg(&file), ["invoice", "Tax"]);
+        write_xdg(&file, &[]).unwrap();
+        assert!(read_xdg(&file).is_empty());
+        write_xdg(&file, &[]).unwrap();
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn older_tags_join_finders_once() {
+        let dir = tempfile::tempdir().unwrap();
+        set(dir.path(), &[Tag::new("Invoice")]).unwrap();
+        write_xdg(dir.path(), &["invoice".into(), "Blue".into()]).unwrap();
+        assert!(adopt(dir.path()).unwrap());
+        assert_eq!(of(dir.path()), [Tag::new("Invoice"), Tag::new("Blue")]);
+        assert_eq!(of(dir.path())[1].colour, 4);
+        assert!(read_xdg(dir.path()).is_empty());
+        assert!(!adopt(dir.path()).unwrap());
     }
 
     #[test]
@@ -251,13 +413,53 @@ mod tests {
         assert_eq!(again.tags, store.tags);
         let invoice = again.find("INVOICE").unwrap();
         assert_eq!(invoice.colour, 0);
-        assert_eq!(again.find("tax").unwrap().colour, 1);
+        let second = usize::from(cfg!(target_os = "linux"));
+        assert_eq!(again.find("tax").unwrap().colour, second);
         assert_eq!(
             invoice.paths.iter().collect::<Vec<_>>(),
             [Path::new("/a/one")]
         );
         let mut store = again;
         store.forget("tax");
-        assert!(store.find("Tax").is_none());
+        assert!(store.find("Tax").is_none_or(|tag| tag.hidden));
+    }
+
+    #[test]
+    fn finders_favourites_lead() {
+        let names = |store: &TagStore| -> Vec<String> {
+            store.tags.iter().map(|tag| tag.name.clone()).collect()
+        };
+        let mut store = TagStore::default();
+        store.note(Path::new("/a"), "Mine", true);
+        store.note(Path::new("/a"), "Blue", true);
+        let finder = ["Red", "Blue"].map(String::from);
+        assert!(store.follow(&finder) && !store.follow(&finder));
+        assert_eq!(names(&store), ["Red", "Blue", "Mine"]);
+        assert_eq!(store.find("Blue").unwrap().paths.len(), 1);
+
+        let seen = Tag {
+            name: "mine".into(),
+            colour: 5,
+        };
+        assert!(store.see(&seen) && !store.see(&seen));
+        assert_eq!(store.find("Mine").unwrap().colour, 5);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_tag_taken_out_of_the_sidebar_stays_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("tags.toml");
+        let mut store = TagStore::load(file.clone());
+        let finder = ["Red".to_owned()];
+        store.follow(&finder);
+        store.forget("red");
+        store.save().unwrap();
+        let mut store = TagStore::load(file);
+        store.follow(&finder);
+        store.see(&Tag::new("Red"));
+        assert!(store.find("Red").unwrap().hidden);
+        store.note(Path::new("/a"), "Red", true);
+        assert!(!store.find("Red").unwrap().hidden, "used again");
     }
 }

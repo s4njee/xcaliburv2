@@ -475,9 +475,19 @@ fn clean_rows(
                 (name, detail)
             }
             None => {
-                let mut detail = crate::shell::tilde(&folders[0]);
+                let mut detail = match folders.as_slice() {
+                    [one] => crate::shell::tilde(one),
+                    many if item.what == devclean::What::OldDiskImages => {
+                        format!("{} files", many.len())
+                    }
+                    many => format!("{} folders", many.len()),
+                };
                 if let Some(when) = when {
                     detail.push_str(&format!(" · written {when}"));
+                }
+                // MAC-D9: say what doesn't come back by itself.
+                if !item.what.rebuilt() {
+                    detail.push_str(" · can't be rebuilt");
                 }
                 (OsString::from(item.what.label()), detail)
             }

@@ -32,6 +32,10 @@ associations. Pass `--bin /path/to/xxtract` to install an existing build.
 `xxtract --compress PATH...` start standalone actions. The extraction
 actions process multiple selected archives sequentially.
 
+Open **Tools → Settings** or press **Ctrl+,** to choose the default view
+and columns, extraction defaults, temporary copy limits, and whether to
+use the desktop keyring.
+
 Opening a bare gzip, bzip2, xz, or Zstandard file shows a single-file
 decompression view. Unlike compressed TAR archives, these streams do
 not have a member list. Decompressing keeps the compressed source.

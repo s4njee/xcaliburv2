@@ -43,7 +43,7 @@ if [[ "${1:-}" == --nested ]]; then
         printf '[KDE]\nSingleClick=%s\n' "$1" > "$K.new"
         mv "$K.new" "$K"
     }
-    home() { ptr move 58 96 click; expect location "$H" "back home through Places"; }
+    home() { ptr move 62 154 click; expect location "$H" "back home through Places"; }
     # Rows (list view, 100 %): alpha y 101, beta 133, c.txt 165; the 16 px icon spans x 241-257.
     # The toggle (12 px) sits over the icon's top-left corner.
     "$cargo_target/debug/spike-set-scale" 1 1280 800 >/dev/null
@@ -65,15 +65,15 @@ if [[ "${1:-}" == --nested ]]; then
     ptr move 300 133
     sleep 0.3
     grim "$out/b14-hover.png"
-    ptr move 243 127 click
+    ptr move 271 128 click
     expect selected "$H/beta" "the toggle selects beta"
     expect location "$H" "the toggle does not open beta"
     ptr move 300 165
-    ptr move 243 159 click
+    ptr move 271 158 click
     expect selected "$H/beta $H/c.txt" "a second toggle adds c.txt"
     grim "$out/b14-toggled.png"
     ptr move 300 133
-    ptr move 243 127 click
+    ptr move 271 128 click
     expect selected "$H/c.txt" "toggling beta again deselects it"
     pass "B14 the hover toggle selects and deselects without opening"
 
@@ -87,7 +87,7 @@ if [[ "${1:-}" == --nested ]]; then
         echo 0 > "$W/result"
         exit
     fi
-    ptr move "${B14_TILE_TOGGLE_X:-399}" "${B14_TILE_TOGGLE_Y:-81}" click
+    ptr move "${B14_TILE_TOGGLE_X:-420}" "${B14_TILE_TOGGLE_Y:-87}" click
     expect selected "$H/beta $H/c.txt" "the tile's toggle adds beta"
     expect location "$H" "the tile's toggle does not open beta"
     grim "$out/b14-tile-toggled.png"
@@ -107,17 +107,17 @@ if [[ "${1:-}" == --nested ]]; then
     home
     keys ctrl-shift-comma
     sleep 0.6
-    ptr move "${B14_TAB_X:-404}" "${B14_TAB_Y:-253}" click
+    ptr move "${B14_TAB_X:-290}" "${B14_TAB_Y:-263}" click
     sleep 0.4
     grim "$out/b14-settings.png"
     if "${B14_PROBE:-false}"; then
         echo 0 > "$W/result"
         exit
     fi
-    ptr move "${B14_CLICK_X:-795}" "${B14_CLICK_Y:-261}" click
+    ptr move "${B14_CLICK_X:-811}" "${B14_CLICK_Y:-172}" click
     sleep 0.4
     grim "$out/b14-click-open.png"
-    ptr move "${B14_CLICK_X:-795}" "${B14_SINGLE_Y:-340}" click
+    ptr move "${B14_CLICK_X:-811}" "${B14_SINGLE_Y:-239}" click
     sleep 0.4
     keys escape
     sleep 0.4
@@ -159,7 +159,7 @@ export XDG_RUNTIME_DIR="$W/runtime" XDG_CACHE_HOME="$W/xdg/cache" XDG_STATE_HOME
     XDG_DATA_HOME="$W/xdg/data" XDG_CONFIG_HOME="$W/xdg/config" XDG_CONFIG_DIRS="$W/xdg/sysconfig" \
     HOME="$H" W WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER=pixman \
     XDG_CURRENT_DESKTOP=labwc XXPLORER_THEME=shadcn-dark
-# The design's own sizes (the default is 90 %, B13), which the coordinates below assume.
+# The design's own sizes (the default is 85 %, B13), which the coordinates below assume.
 export XXPLORER_SCALE=100
 unset WAYLAND_DISPLAY DISPLAY XXPLORER_FILEMANAGER1 XXPLORER_MULTI_INSTANCE
 printf -v startup '%q --nested %q' "$0" "$out"

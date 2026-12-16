@@ -216,7 +216,7 @@ impl Convert {
                 .min_w_0()
                 .gap(px(3.))
                 .p(px(10.))
-                .rounded(px(4.))
+                .rounded(p.corner(4.))
                 .border_1()
                 .border_color(p.border)
                 .child(

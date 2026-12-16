@@ -10,6 +10,10 @@ pub(crate) fn read(path: &Path) -> Option<Media> {
     if !path.is_absolute() {
         return None;
     }
+    #[cfg(target_os = "macos")]
+    if let Some(clip) = xx_sys::media::clip(path) {
+        return Some(clip.media);
+    }
     let out = crate::tool::run(
         "ffprobe",
         &[

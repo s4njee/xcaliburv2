@@ -867,7 +867,7 @@ impl Convert {
             .h(px(height))
             .flex_none()
             .overflow_hidden()
-            .rounded(px(4.))
+            .rounded(p.corner(4.))
             .bg(p.muted)
             .flex()
             .items_center()
@@ -985,7 +985,7 @@ impl Convert {
                             div()
                                 .w(px(150.))
                                 .h(px(84.))
-                                .rounded(px(4.))
+                                .rounded(p.corner(4.))
                                 .overflow_hidden()
                                 .bg(p.muted)
                                 .child(
@@ -1003,7 +1003,7 @@ impl Convert {
                                     .absolute()
                                     .right(px(4.))
                                     .bottom(px(4.))
-                                    .rounded(px(3.))
+                                    .rounded(p.corner(3.))
                                     .bg(p.surface)
                                     .text_color(p.text)
                                     .text_size(px(10.))
@@ -1028,7 +1028,7 @@ impl Convert {
                         .id(("convert-source", index))
                         .role(Role::Button)
                         .aria_label(entry.display_name.clone())
-                        .rounded(px(4.))
+                        .rounded(p.corner(4.))
                         .border_1()
                         .border_color(if index == self.current {
                             p.selection_ring
@@ -1089,7 +1089,7 @@ impl Convert {
                             .gap(px(6.))
                             .children(chips.into_iter().filter(|s| !s.is_empty()).map(|label| {
                                 div()
-                                    .rounded(px(4.))
+                                    .rounded(p.corner(4.))
                                     .bg(p.surface)
                                     .px(px(6.))
                                     .text_size(px(11.))
@@ -1098,7 +1098,7 @@ impl Convert {
                             .when_some(m.hdr, |chips, hdr| {
                                 chips.child(
                                     div()
-                                        .rounded(px(4.))
+                                        .rounded(p.corner(4.))
                                         .bg(p.surface)
                                         .px(px(6.))
                                         .text_size(px(11.))

@@ -81,6 +81,13 @@ impl Frecency {
             .collect()
     }
 
+    /// The `n` folders visited last, newest first.
+    pub fn latest(&self, n: usize) -> Vec<PathBuf> {
+        let mut visits: Vec<&Visit> = self.visits.iter().collect();
+        visits.sort_by(|a, b| b.last.cmp(&a.last).then_with(|| a.path.cmp(&b.path)));
+        visits.into_iter().take(n).map(|v| v.path.clone()).collect()
+    }
+
     pub fn forget(&mut self, path: &Path) {
         self.visits.retain(|v| v.path != path);
     }
@@ -117,13 +124,7 @@ fn score(visit: &Visit, now: u64) -> f64 {
 
 /// The default file: `$XDG_STATE_HOME/xxplorer/frecency`.
 pub fn default_file() -> PathBuf {
-    std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/state")
-        })
-        .join("xxplorer/frecency")
+    crate::paths::state_home().join("xxplorer/frecency")
 }
 
 #[cfg(test)]

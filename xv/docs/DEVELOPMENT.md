@@ -20,7 +20,8 @@ commits (plan.md, E1).
 
 The xcalibur workspace's root `Cargo.toml` pins the Streetlight crates to one master commit as git
 dependencies. To build against a local checkout beside `xcalibur/` while changing both, add a
-git-ignored `.cargo/config.toml` at the xcalibur root (Cargo reads it from any folder in the workspace):
+git-ignored `.cargo/local.toml` at the xcalibur root. The tracked `.cargo/config.toml` includes it, and Cargo reads
+both from any folder in the workspace:
 
 ```toml
 [patch.'https://github.com/s4njee/streetlight.git']
@@ -43,11 +44,13 @@ Streetlight is not formatted with rustfmt. Use `cargo fmt` (workspace members on
 |---|---|---|
 | Linux | `rustup`, a C compiler | The default build needs no system libraries. `--features xv-server/streetlight-linux` pulls in Streetlight's Linux host and needs PipeWire, Wayland, libva, libclang and FFmpeg development packages |
 | macOS | Xcode command line tools, `rustup` | Builds are signed with a self-signed code-signing certificate, not notarised (plan.md, XV-602) |
-| Windows | Visual Studio 2022 Build Tools (C++ and Windows SDK), `rustup` (`x86_64-pc-windows-msvc`) | `ring` needs MSVC; cross-checking from Linux needs `cargo xwin` |
+| Windows | Visual Studio 2022 Build Tools (C++ and Windows SDK), `rustup` (`x86_64-pc-windows-msvc`), CMake | Set `FFMPEG_DIR` to a shared FFmpeg SDK. The Linux cross-check uses the Windows GNU target and Zig |
 
-FFmpeg arrives with the viewer and server backends (E5–E8). The plan: system packages on Linux
-(`ffmpeg` with x264), Homebrew on macOS, and a pinned GPL shared build on Windows found through
-`FFMPEG_DIR`. `ffmpeg-sys-next` must be at least 9.1.1 to build against FFmpeg 9.1.
+The backends use system FFmpeg on Linux, Homebrew FFmpeg on macOS, and a shared SDK on
+Windows found through `FFMPEG_DIR`. The Windows encoder probe compares working NVENC, AMF,
+Quick Sync, and hardware Media Foundation encoders. Software Media Foundation and libx264
+are available as fallbacks when the FFmpeg build supports them. `ffmpeg-sys-next` must be at least 9.1.1 to build
+against FFmpeg 9.1. Run native OS tests using the [verification matrix](MATRIX.md).
 
 ## Configuration and logs
 
@@ -80,3 +83,33 @@ cargo test --workspace
 ```
 
 CI runs the same three on Linux, macOS and Windows (`.github/workflows/ci.yml`).
+
+## Stream benchmarks
+
+Run `xv bench play --seconds 5` with an FFmpeg build that includes libx264. The benchmark
+creates both peers on loopback with temporary identities, streams a synthetic moving pattern at
+120 fps, and sends a controller stick sweep alongside relative mouse events at a target of 1000 Hz.
+It prints one JSON report with frame intervals, gaps longer than two frame periods, and marker
+latencies for the two input streams.
+
+Run `xv bench input --seconds 5` for separate key, click, relative movement and controller
+button figures. `cargo test -p xv --test input_latency` exercises that command without a
+graphical session.
+
+The `still`, `scroll`, `video`, `drag` and `typing` workloads generate a static desktop,
+scrolling code, full-frame motion, a dragged window or typed text, respectively. Save two
+reports from the same workload to compare a change.
+
+```bash
+xv bench scroll --seconds 5 > before.json
+xv bench scroll --seconds 5 > after.json
+python3 xv/scripts/compare-bench.py before.json after.json
+```
+
+The comparison exits with status 1 if a metric worsens by more than 10%. The report measures
+encoded payload bitrate and combined process CPU use on Unix. Both loopback peers use software
+codecs and share one process.
+
+The measurement starts when the client queues the input and ends when the viewer's software
+decoder sees the changed marker. This endpoint is suitable for headless runs and excludes display
+presentation, physical device polling, and the panel's scanout time.

@@ -194,7 +194,7 @@ preserves skipped/keep-both subtrees, and reports partial completion on changes.
 Mirror requires one directory contents selection and does not support retained
 partials. Preview itself never writes or authorizes deletion; execution remains
 a sequence of guarded operations with no atomic snapshot or rollback promise.
-Engine/reference-client P0 and P1 acceptance is tracked in [the GUI backlog](../backlog-gui.md).
+Engine/reference-client P0 and P1 acceptance is tracked in [the GUI backlog](../backlog.md).
 
 For scalar options and on/off flags, precedence is **command-line flags, then
 environment, then config**. Within one layer, the last value wins. Repeatable

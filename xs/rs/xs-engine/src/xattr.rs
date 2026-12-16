@@ -8,6 +8,7 @@ use std::ffi::CString;
 use std::io;
 use std::path::Path;
 
+use xs_wire::algorithms::{Checksum64, ChecksumSuite};
 use xs_wire::{Decoder, Encoder, Frame};
 
 use crate::ffi;
@@ -18,6 +19,8 @@ pub const INLINE_MAX: usize = 65536;
 const MAX_NAME: usize = 1024;
 const MAX_COUNT: u64 = 65536;
 const MAX_ACTIVE: usize = 1024;
+const MAX_PENDING_BYTES: usize = 128 << 20;
+const MAX_PENDING_VALUES: usize = 1 << 16;
 const CHUNK_MAX: usize = 65536;
 #[cfg(target_os = "linux")]
 const ENOTSUP: i32 = 95;
@@ -395,7 +398,7 @@ impl Streams {
                 let large = value.len() > INLINE_MAX;
                 out.byte(u8::from(large));
                 if large {
-                    let id = self.start(value);
+                    let id = self.start(value, ChecksumSuite::from_features(features).xattr);
                     out.var(id);
                     continue;
                 }
@@ -404,7 +407,7 @@ impl Streams {
         }
     }
 
-    fn start(&mut self, value: &[u8]) -> u64 {
+    fn start(&mut self, value: &[u8], algorithm: Checksum64) -> u64 {
         self.next_id += 1;
         let id = self.next_id;
         let mut frame = Encoder::new();
@@ -416,7 +419,8 @@ impl Streams {
             self.frames.push(Frame::new(frame_type::XATTR_CHUNK, frame.into_bytes()));
         }
         let mut frame = Encoder::new();
-        frame.var(id).raw(&ffi::xxh3_64(value).to_le_bytes());
+        let checksum = ffi::checksum64(algorithm, value, 0);
+        frame.var(id).raw(&checksum.to_le_bytes());
         self.frames.push(Frame::new(frame_type::XATTR_END, frame.into_bytes()));
         id
     }
@@ -437,6 +441,7 @@ pub struct Incoming {
     values: HashMap<u64, Pending>,
     last_id: u64,
     active: usize,
+    bytes: usize,
 }
 
 impl Default for Incoming {
@@ -447,28 +452,30 @@ impl Default for Incoming {
 
 impl Incoming {
     pub fn new() -> Self {
-        Self { values: HashMap::new(), last_id: 0, active: 0 }
+        Self { values: HashMap::new(), last_id: 0, active: 0, bytes: 0 }
     }
 
-    pub fn receive(&mut self, kind: u8, payload: &[u8]) -> io::Result<()> {
+    pub fn receive(&mut self, kind: u8, payload: &[u8], features: u64) -> io::Result<()> {
         let mut d = Decoder::new(payload);
         let id = d.var().map_err(protocol::decode_err)?;
         if kind == frame_type::XATTR_START {
-            let size = d.var().map_err(protocol::decode_err)?;
+            let size = usize::try_from(d.var().map_err(protocol::decode_err)?)
+                .map_err(|_| protocol::io_err("xattr value size"))?;
             if !d.is_empty()
                 || id == 0
                 || Some(id) != self.last_id.checked_add(1)
                 || size == 0
-                || size > i64::MAX as u64
-                || self.values.len() >= 1_048_576
+                || size > MAX_PENDING_BYTES - self.bytes
+                || self.values.len() >= MAX_PENDING_VALUES
                 || self.active >= MAX_ACTIVE
             {
                 return protocol::bad("protocol error: invalid xattr value start");
             }
             let mut data = Vec::new();
-            data.try_reserve_exact((size as usize).min(1 << 20))
+            data.try_reserve_exact(size.min(CHUNK_MAX))
                 .map_err(|_| io::Error::other("store received extended attributes"))?;
-            self.values.insert(id, Pending { data, expected: size as usize, complete: false });
+            self.values.insert(id, Pending { data, expected: size, complete: false });
+            self.bytes += size;
             self.last_id = id;
             self.active += 1;
             return Ok(());
@@ -488,6 +495,12 @@ impl Incoming {
             {
                 return protocol::bad("protocol error: invalid xattr value chunk");
             }
+            let needed = pending.data.len() + bytes.len();
+            if needed > pending.data.capacity() {
+                let capacity = pending.data.capacity().saturating_mul(2).max(needed).min(pending.expected);
+                pending.data.try_reserve_exact(capacity - pending.data.len())
+                    .map_err(|_| io::Error::other("store received extended attributes"))?;
+            }
             pending.data.extend_from_slice(bytes);
             return Ok(());
         }
@@ -496,7 +509,7 @@ impl Incoming {
             return protocol::bad("protocol error: incomplete xattr value stream");
         }
         let expected = u64::from_le_bytes(digest.try_into().unwrap());
-        if expected != ffi::xxh3_64(&pending.data) {
+        if expected != ffi::checksum64(ChecksumSuite::from_features(features).xattr, &pending.data, 0) {
             return protocol::bad("data corruption detected in xattr stream");
         }
         pending.complete = true;
@@ -509,7 +522,9 @@ impl Incoming {
             Some(pending) if pending.complete => {}
             _ => return protocol::bad("protocol error: unknown or incomplete xattr value reference"),
         }
-        Ok(self.values.remove(&id).unwrap().data)
+        let pending = self.values.remove(&id).unwrap();
+        self.bytes -= pending.expected;
+        Ok(pending.data)
     }
 
     pub fn drained(&self) -> bool {
@@ -558,6 +573,20 @@ pub fn get_xattrs(d: &mut Decoder<'_>, features: u64, streams: &mut Incoming) ->
 mod tests {
     use super::*;
 
+    const STREAM_FEATURES: u64 = feature::XATTRS | feature::XATTR_STREAM;
+
+    #[test]
+    fn pending_value_budget_is_checked_before_reserving_space() {
+        let mut incoming = Incoming::new();
+        incoming.bytes = MAX_PENDING_BYTES;
+        let mut start = Encoder::new();
+        start.var(1).var(1);
+        let error = incoming.receive(frame_type::XATTR_START, &start.bytes, STREAM_FEATURES).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(incoming.drained());
+        assert_eq!(incoming.last_id, 0);
+    }
+
     fn set(pairs: &[(&[u8], &[u8])]) -> XattrSet {
         XattrSet {
             complete: true,
@@ -599,7 +628,7 @@ mod tests {
         assert_eq!(frames[3].kind, frame_type::XATTR_END);
         let mut incoming = Incoming::new();
         for frame in &frames {
-            incoming.receive(frame.kind, &frame.payload).unwrap();
+            incoming.receive(frame.kind, &frame.payload, STREAM_FEATURES).unwrap();
         }
         let mut d = Decoder::new(&out.bytes);
         let decoded = get_xattrs(&mut d, feature::XATTRS | feature::XATTR_STREAM, &mut incoming).unwrap();
@@ -622,15 +651,15 @@ mod tests {
         let mut incoming = Incoming::new();
         let mut start = Encoder::new();
         start.var(2).var(1);
-        assert!(incoming.receive(frame_type::XATTR_START, &start.bytes).is_err());
+        assert!(incoming.receive(frame_type::XATTR_START, &start.bytes, STREAM_FEATURES).is_err());
         let mut start = Encoder::new();
         start.var(1).var(1);
-        incoming.receive(frame_type::XATTR_START, &start.bytes).unwrap();
+        incoming.receive(frame_type::XATTR_START, &start.bytes, STREAM_FEATURES).unwrap();
         let mut chunk = Encoder::new();
         chunk.var(1).var(0).str(b"x");
-        incoming.receive(frame_type::XATTR_CHUNK, &chunk.bytes).unwrap();
+        incoming.receive(frame_type::XATTR_CHUNK, &chunk.bytes, STREAM_FEATURES).unwrap();
         let mut end = Encoder::new();
         end.var(1).raw(&0u64.to_le_bytes());
-        assert!(incoming.receive(frame_type::XATTR_END, &end.bytes).is_err());
+        assert!(incoming.receive(frame_type::XATTR_END, &end.bytes, STREAM_FEATURES).is_err());
     }
 }

@@ -1,0 +1,8 @@
+build:
+    cargo build --locked -p xnet
+
+test:
+    cargo test --locked -p xnet
+
+run *args:
+    cargo run --locked -p xnet -- {{args}}

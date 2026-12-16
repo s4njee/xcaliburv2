@@ -1,6 +1,10 @@
 //! Complete, independently readable tar shards, never split inside a member.
-use crate::backup::{Hashing, check_output, checksum_file, checksum_path, inspect_build, publish};
+use crate::backup::{
+    Hashing, check_output, checksum_file, checksum_path, inspect_build, manifest_path, publish,
+    write_tar_manifest,
+};
 use std::collections::HashSet;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use xc_core::archive::Format;
 use xc_core::entry::{self, Kind, Source};
@@ -47,7 +51,10 @@ pub(crate) fn own_output(path: &Path, output: &Path, format: Format) -> bool {
     };
     let suffix = format.suffixes()[0];
     let prefix = &example[..example.len() - suffix.len() - 3];
-    let candidate = candidate.strip_suffix(".sha256").unwrap_or(candidate);
+    let candidate = candidate
+        .strip_suffix(".sha256")
+        .or_else(|| candidate.strip_suffix(".manifest"))
+        .unwrap_or(candidate);
     candidate
         .strip_prefix(prefix)
         .and_then(|name| name.strip_suffix(suffix))
@@ -56,18 +63,20 @@ pub(crate) fn own_output(path: &Path, output: &Path, format: Format) -> bool {
             .is_ok_and(|parent| parent == xc_core::parent_of(output))
 }
 
-pub(crate) struct Options {
+pub(crate) struct Options<'a> {
     pub limit: u64,
     pub format: Format,
     pub level: Option<u32>,
     pub epoch: Option<filetime::FileTime>,
     pub verify: bool,
     pub checksum: bool,
+    pub manifest: Option<xc_core::manifest::MemberOptions<'a>>,
     pub overwrite: bool,
 }
 
 struct Pending {
     archive: tempfile::NamedTempFile,
+    manifest: Option<tempfile::NamedTempFile>,
     digest: Option<String>,
     oversized: bool,
 }
@@ -75,7 +84,7 @@ struct Pending {
 pub fn write(
     output: &Path,
     sources: &[Source],
-    options: &Options,
+    options: &Options<'_>,
     progress: &Progress,
 ) -> Result<(usize, usize)> {
     if !matches!(options.format, Format::Tar(_)) {
@@ -135,27 +144,39 @@ pub fn write(
     while let Some(range) = ranges.pop() {
         xc_core::check_interrupt()?;
         let mut archive = tempfile::NamedTempFile::new_in(xc_core::parent_of(output))?;
-        let digest = if options.verify || options.checksum {
+        let members = &sources[range.start..range.end];
+        let encode = |writer: &mut dyn Write| -> Result<Option<tempfile::NamedTempFile>> {
+            if let Some(member_options) = options.manifest {
+                let path = manifest_path(&name(output, options.format, staged.len()));
+                return write_tar_manifest(
+                    writer,
+                    &path,
+                    options.format,
+                    options.level,
+                    members,
+                    progress,
+                    options.epoch,
+                    member_options,
+                )
+                .map(Some);
+            }
+            crate::release::write(
+                options.format,
+                &mut progress.writer(writer),
+                options.level,
+                members,
+                progress,
+                options.epoch,
+                None,
+            )?;
+            Ok(None)
+        };
+        let (digest, manifest) = if options.verify || options.checksum {
             let mut hashing = Hashing::new(archive.as_file_mut());
-            crate::release::write(
-                options.format,
-                &mut progress.writer(&mut hashing),
-                options.level,
-                &sources[range.start..range.end],
-                progress,
-                options.epoch,
-            )?;
-            Some(hashing.hex())
+            let manifest = encode(&mut hashing)?;
+            (Some(hashing.hex()), manifest)
         } else {
-            crate::release::write(
-                options.format,
-                &mut progress.writer(archive.as_file_mut()),
-                options.level,
-                &sources[range.start..range.end],
-                progress,
-                options.epoch,
-            )?;
-            None
+            (None, encode(archive.as_file_mut())?)
         };
         let oversized = archive.as_file().metadata()?.len() > options.limit;
         if oversized && range.end - range.start > 1 {
@@ -181,11 +202,12 @@ pub fn write(
                 ));
             }
         }
-        if options.verify || options.checksum {
+        if options.verify || options.checksum || options.manifest.is_some() {
             archive.as_file().sync_all()?;
         }
         staged.push(Pending {
             archive,
+            manifest,
             digest,
             oversized,
         });
@@ -198,6 +220,9 @@ pub fn write(
         if options.checksum {
             check_output(&checksum_path(&path), options.overwrite)?;
         }
+        if options.manifest.is_some() {
+            check_output(&manifest_path(&path), options.overwrite)?;
+        }
     }
     for (i, pending) in staged.into_iter().enumerate() {
         let path = name(output, options.format, i);
@@ -208,6 +233,9 @@ pub fn write(
         publish(pending.archive, &path, options.overwrite)?;
         if let Some(side) = side {
             publish(side, &checksum_path(&path), options.overwrite)?;
+        }
+        if let Some(side) = pending.manifest {
+            publish(side, &manifest_path(&path), options.overwrite)?;
         }
     }
     progress.finish();

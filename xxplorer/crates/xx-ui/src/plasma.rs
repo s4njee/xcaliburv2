@@ -1,11 +1,13 @@
 //! Plasma's appearance settings the theme follows (backlog B13): the accent colour and the
 //! general font's size from `kdeglobals`, re-read whenever System Settings rewrites the file. The light/dark switch
 //! itself arrives through the desktop portal, which GPUI already follows.
+//!
+//! On the Mac the same choices follow System Settings instead (MAC-A6).
 
-use std::path::PathBuf;
-
-use gpui::{App, AppContext, Global};
-use xx_desktop::kde::{KdeGlobals, Rgb};
+use gpui::{App, Global};
+#[cfg(not(target_os = "macos"))]
+use xx_desktop::kde::KdeGlobals;
+use xx_desktop::kde::Rgb;
 
 #[derive(Default, Clone, PartialEq)]
 pub struct Plasma {
@@ -16,8 +18,23 @@ pub struct Plasma {
     pub single_click: bool,
     /// Plasma's animation speed factor; 0 turns animations off (reduced motion).
     pub animation_factor: f32,
+    /// The rest is the Mac's; on Linux it keeps its defaults.
+    pub mac: xx_sys::appearance::Appearance,
 }
 
+#[cfg(target_os = "macos")]
+fn read() -> Plasma {
+    let mac = xx_sys::appearance::read();
+    Plasma {
+        accent: mac.accent,
+        font_points: None,
+        single_click: false,
+        animation_factor: if mac.reduce_motion { 0. } else { 1. },
+        mac,
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
 fn read() -> Plasma {
     let globals = KdeGlobals::load();
     Plasma {
@@ -25,11 +42,39 @@ fn read() -> Plasma {
         font_points: globals.font_points(),
         single_click: globals.single_click(),
         animation_factor: globals.animation_factor(),
+        mac: Default::default(),
     }
 }
 impl Global for Plasma {}
 
+fn changed(now: Plasma, cx: &mut App) {
+    if *cx.global::<Plasma>() != now {
+        cx.set_global(now);
+        crate::theme::refresh(cx);
+    }
+}
+
+#[cfg(target_os = "macos")]
 pub fn init(cx: &mut App) {
+    cx.set_global(read());
+    let (tx, rx) = async_channel::unbounded::<()>();
+    xx_sys::appearance::watch(move || {
+        let _ = tx.try_send(());
+    });
+    cx.spawn(async move |cx| {
+        while rx.recv().await.is_ok() {
+            while rx.try_recv().is_ok() {}
+            cx.update(|cx| changed(read(), cx));
+        }
+    })
+    .detach();
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn init(cx: &mut App) {
+    use gpui::AppContext;
+    use std::path::PathBuf;
+
     cx.set_global(read());
     let file = xx_desktop::kde::user_file();
     let Some(dir) = file.parent().map(PathBuf::from) else {
@@ -58,12 +103,7 @@ pub fn init(cx: &mut App) {
         let _watcher = watcher;
         while rx.recv().await.is_ok() {
             let plasma = cx.background_spawn(async { read() }).await;
-            cx.update(|cx| {
-                if *cx.global::<Plasma>() != plasma {
-                    cx.set_global(plasma);
-                    crate::theme::refresh(cx);
-                }
-            });
+            cx.update(|cx| changed(plasma, cx));
         }
     })
     .detach();
@@ -85,4 +125,11 @@ pub fn single_click(cx: &App) -> bool {
 
 pub fn font_points(cx: &App) -> Option<f32> {
     cx.try_global::<Plasma>().and_then(|p| p.font_points)
+}
+
+/// What System Settings says; the defaults on Linux.
+pub fn mac(cx: &App) -> xx_sys::appearance::Appearance {
+    cx.try_global::<Plasma>()
+        .map(|p| p.mac.clone())
+        .unwrap_or_default()
 }

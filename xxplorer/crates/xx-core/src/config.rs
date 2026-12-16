@@ -4,11 +4,14 @@
 //!
 //! ```toml
 //! [appearance]
-//! theme = "system"   # system, light, dark, dark-chrome (light files) or high-contrast
-//! accent = "plasma"  # plasma (the desktop's accent colour) or theme
+//! theme = "blackbird" # blackbird, blackbird-light, dark, light, high-contrast or system
+//! accent = "#e5484d" # a colour, plasma (the desktop's accent colour) or theme
+//! badges = "blue"    # the cloud and lock badges: blue or metal
+//! corners = "rounded" # rounded, or sharp (square corners everywhere)
 //! scale = "plasma"   # "plasma" (follow Plasma's font size) or a percentage, 80 to 160
 //!
 //! [behaviour]
+//! system_quick_look = false    # Mac: Space opens Apple's Quick Look panel (MAC-Q2)
 //! click = "plasma"   # plasma (System Settings' choice), single or double
 //! tooltips = true    # show a file's preview and details after hovering it
 //!
@@ -16,8 +19,9 @@
 //!                    # search (filter, and search below the folder after a pause)
 //!
 //! [search]
-//! index = "auto"     # auto (Baloo where it indexes the folder, plocate for searches of home
-//!                    # or above, else a live walk), baloo, plocate or walk (never an index)
+//! index = "auto"     # auto (Spotlight or Baloo where it indexes the folder, plocate for
+//!                    # searches of home or above, else a live walk), spotlight, baloo, plocate
+//!                    # or walk (never an index)
 //!
 //! [view]
 //! dates = "relative" # relative ("Today, 14:02") or absolute
@@ -25,6 +29,7 @@
 //! [general]                    # settings backlog S10
 //! startup = "session"          # session (reopen the last windows), home, or a folder's path
 //! startup_split = false        # begin new windows in split view
+//! terminal_app = "automatic"   # what Open Terminal Here starts: konsole, ghostty, iterm…
 //!
 //! [files]                      # hidden items (settings backlog S1)
 //! show_hidden = false          # for folders without a Ctrl+H choice of their own
@@ -33,9 +38,17 @@
 //! honour_hidden_file = true    # names in a folder's .hidden file are hidden
 //! hidden_last = true           # sort hidden items after the others
 //! hide_patterns = ["*~"]       # globs that count as hidden
+//! system_files = false         # Mac: Ctrl+H also shows ._*, .DS_Store and the like (MAC-F6)
+//! companion_files = true       # Mac: keep tags in ._* files on disks that can't store them
+//! keep_pairs = false           # moving IMG_1.HEIC asks about IMG_1.MOV too (MAC-Q6)
 //! natural_sort = true          # "file2" before "file10" (S3)
 //! case_sensitive = false       # "B" before "a" when true
 //! folders_first = true         # for folders that haven't set their own
+//!
+//! [sidebar]
+//! zfs_datasets = false         # list the ZFS datasets inside a listed pool or dataset too
+//! computer = true              # Mac, Locations (MAC-D3): the computer, then hard_disks,
+//!                              # external_disks, disk_images and servers, each true or false
 //!
 //! [archives]                   # plan-extract.md §9
 //! open = "browse"              # browse (the archive browser) or app (the default application)
@@ -67,13 +80,13 @@ use toml_edit::{DocumentMut, Item, Table};
 
 use crate::hidden::{HiddenFolders, HiddenPrefs, Remember};
 
-/// The colour theme (B27). `System` follows the desktop's light or dark setting.
+/// The colour theme (B27), Blackbird unless one is picked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Theme {
     /// mkit dark when the desktop is dark, Metal Light when it is light.
-    #[default]
     System,
-    /// The Blackbird design system: dark, dense, one amber accent (2026-12-03).
+    /// The Blackbird design system: dark, dense, one accent (2026-12-03).
+    #[default]
     Blackbird,
     /// Blackbird's light version (BLACKBIRD, 2026-12-09).
     BlackbirdLight,
@@ -81,16 +94,21 @@ pub enum Theme {
     Dark,
     /// Metal Light: Finder's grey metal round white content.
     Light,
+    /// Finder on macOS Tahoe, dark and light (2026-12-16).
+    MacDark,
+    MacLight,
     HighContrast,
 }
 
 impl Theme {
-    pub const ALL: [Theme; 6] = [
+    pub const ALL: [Theme; 8] = [
         Theme::System,
         Theme::Blackbird,
         Theme::BlackbirdLight,
         Theme::Dark,
         Theme::Light,
+        Theme::MacDark,
+        Theme::MacLight,
         Theme::HighContrast,
     ];
 
@@ -102,6 +120,8 @@ impl Theme {
             Theme::BlackbirdLight => "blackbird-light",
             Theme::Dark => "dark",
             Theme::Light => "light",
+            Theme::MacDark => "macos-dark",
+            Theme::MacLight => "macos-light",
             Theme::HighContrast => "high-contrast",
         }
     }
@@ -122,16 +142,17 @@ impl Theme {
             Theme::BlackbirdLight => "Blackbird light",
             Theme::Dark => "Dark",
             Theme::Light => "Light",
+            Theme::MacDark => "macOS dark",
+            Theme::MacLight => "macOS light",
             Theme::HighContrast => "High contrast",
         }
     }
 }
 
 /// Where the accent colour comes from (B13), or one picked by hand.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Accent {
     /// Plasma's accent colour, when there is one; the theme's otherwise.
-    #[default]
     Plasma,
     /// The theme's own.
     Theme,
@@ -139,7 +160,16 @@ pub enum Accent {
     Custom([u8; 3]),
 }
 
+impl Default for Accent {
+    fn default() -> Self {
+        Self::RED
+    }
+}
+
 impl Accent {
+    /// The red that a new installation starts with, one of the pane's swatches.
+    pub const RED: Accent = Accent::Custom([0xe5, 0x48, 0x4d]);
+
     /// The value written in `config.toml`: `"plasma"`, `"theme"` or `"#rrggbb"`.
     pub fn token(self) -> String {
         match self {
@@ -159,9 +189,72 @@ impl Accent {
 
     pub fn label(self) -> &'static str {
         match self {
+            Accent::Plasma if cfg!(target_os = "macos") => "System",
             Accent::Plasma => "Plasma",
             Accent::Theme => "Theme",
             Accent::Custom(_) => "Custom",
+        }
+    }
+}
+
+/// How the cloud and lock badges are drawn (MAC-C2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BadgeStyle {
+    #[default]
+    Blue,
+    /// Brushed metal outlines.
+    Metal,
+}
+
+impl BadgeStyle {
+    pub const ALL: [BadgeStyle; 2] = [BadgeStyle::Blue, BadgeStyle::Metal];
+
+    pub fn token(self) -> &'static str {
+        match self {
+            BadgeStyle::Blue => "blue",
+            BadgeStyle::Metal => "metal",
+        }
+    }
+
+    pub fn from_token(token: &str) -> Option<BadgeStyle> {
+        Self::ALL.into_iter().find(|s| s.token() == token)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            BadgeStyle::Blue => "Blue",
+            BadgeStyle::Metal => "Metal",
+        }
+    }
+}
+
+/// The shape of the window's corners: the theme's rounding, or square everywhere (2026-12-14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Corners {
+    #[default]
+    Rounded,
+    /// Square panels, rows, buttons, menus and bars; dots and switches stay round.
+    Sharp,
+}
+
+impl Corners {
+    pub const ALL: [Corners; 2] = [Corners::Rounded, Corners::Sharp];
+
+    pub fn token(self) -> &'static str {
+        match self {
+            Corners::Rounded => "rounded",
+            Corners::Sharp => "sharp",
+        }
+    }
+
+    pub fn from_token(token: &str) -> Option<Corners> {
+        Self::ALL.into_iter().find(|s| s.token() == token)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Corners::Rounded => "Rounded",
+            Corners::Sharp => "Sharp",
         }
     }
 }
@@ -225,6 +318,7 @@ impl Click {
 
     pub fn label(self) -> &'static str {
         match self {
+            Click::Plasma if cfg!(target_os = "macos") => "System",
             Click::Plasma => "Plasma",
             Click::Single => "Single click",
             Click::Double => "Double click",
@@ -237,10 +331,17 @@ impl Click {
 pub struct Config {
     pub theme: Theme,
     pub accent: Accent,
+    /// Whether `accent` is in the file or was picked, rather than the default.
+    pub accent_chosen: bool,
+    pub badges: BadgeStyle,
+    /// Rounded or square corners on panels, rows, buttons and menus.
+    pub corners: Corners,
     pub scale: Scale,
     pub click: Click,
     /// Hover tooltips on items (B15), on unless turned off.
     pub tooltips: bool,
+    /// A tip line in empty folders (backlog-ui.md UI-41), on unless turned off.
+    pub tips: bool,
     /// Dates in listings (B16).
     pub dates: crate::dates::DateStyle,
     /// Hidden items (`[files]`, settings backlog S1).
@@ -251,6 +352,8 @@ pub struct Config {
     pub disk_usage: DiskUsagePrefs,
     /// Startup, sorting rules and typing (S10, S3, S20).
     pub general: GeneralPrefs,
+    /// Application used by Open Terminal Here (`[general]`).
+    pub terminal: crate::terminal::TerminalApp,
     /// Thumbnails (`[previews]`, S26).
     pub previews: PreviewPrefs,
     /// The Gallery's folders (`[gallery]`).
@@ -262,14 +365,19 @@ impl Default for Config {
         Self {
             theme: Theme::default(),
             accent: Accent::default(),
+            accent_chosen: false,
+            badges: BadgeStyle::default(),
+            corners: Corners::default(),
             scale: Scale::default(),
             click: Click::default(),
             tooltips: true,
+            tips: true,
             dates: crate::dates::DateStyle::Relative,
             hidden: HiddenPrefs::default(),
             archives: ArchivePrefs::default(),
             disk_usage: DiskUsagePrefs::default(),
             general: GeneralPrefs::default(),
+            terminal: crate::terminal::TerminalApp::default(),
             previews: PreviewPrefs::default(),
             gallery: GalleryPrefs::default(),
         }
@@ -280,7 +388,7 @@ impl Default for Config {
 macro_rules! token_enum {
     ($(#[$m:meta])* $name:ident { $($(#[$vm:meta])* $variant:ident = $token:literal),+ $(,)? }) => {
         $(#[$m])*
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
         pub enum $name {
             #[default]
             $($(#[$vm])* $variant),+
@@ -296,6 +404,7 @@ macro_rules! token_enum {
         }
     };
 }
+pub(crate) use token_enum;
 
 /// Where a new session starts (`[general] startup`, S10).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -343,10 +452,13 @@ token_enum!(
     /// Which desktop index answers searches (`[search] index`, plan §6.8, M8). Whatever answers,
     /// every result is checked against the files as they are now.
     SearchIndex {
-        /// Baloo where it indexes the folder; plocate for searches of home or above; else walk.
+        /// Spotlight or Baloo where it indexes the folder; plocate for searches of home or
+        /// above; else walk.
         Auto = "auto",
         Baloo = "baloo",
         Plocate = "plocate",
+        /// macOS (MAC-X1).
+        Spotlight = "spotlight",
         /// Always walk the folder.
         Walk = "walk",
     }
@@ -359,6 +471,16 @@ token_enum!(
         /// Hidden when the type is known and an app opens it.
         HideKnown = "hide-known",
         HideAll = "hide-all",
+    }
+);
+token_enum!(
+    /// What a folder shows in the Size column and under its icon (`[files] folder_size`, S4).
+    FolderSize {
+        /// How many items it holds, counted in the background.
+        Items = "items",
+        /// The size of everything inside, measured in the background and cached.
+        Size = "size",
+        None = "none",
     }
 );
 token_enum!(
@@ -411,7 +533,22 @@ pub struct GeneralPrefs {
     /// The search backend (`[search] index`).
     pub search_index: SearchIndex,
     pub extensions: Extensions,
+    /// What folders show for their size (S4).
+    pub folder_size: FolderSize,
+    /// The cloud folders in the sidebar, and those of apps under iCloud Drive (MAC-C4).
+    pub cloud_section: bool,
+    pub cloud_apps: bool,
+    /// AirDrop in the sidebar (MAC-S5).
+    pub airdrop: bool,
+    /// What the Mac's Locations section lists (MAC-D3), as Finder's settings choose.
+    pub locations_computer: bool,
+    pub locations_disks: bool,
+    pub locations_external: bool,
+    pub locations_images: bool,
+    pub locations_servers: bool,
     pub confirm_trash: bool,
+    /// Before the Trash takes an item off every device (MAC-C5).
+    pub confirm_cloud_trash: bool,
     pub confirm_delete: bool,
     pub confirm_empty_trash: bool,
     pub confirm_close_tabs: bool,
@@ -420,6 +557,14 @@ pub struct GeneralPrefs {
     pub tab_bar: TabBar,
     pub middle_click: MiddleClick,
     pub split_close: SplitClose,
+    /// The sidebar and My Computer list a ZFS pool's nested datasets, not the pool alone.
+    pub zfs_datasets: bool,
+    /// Mac: a copy to a disk that can't store tags and comments gets a `._name` file with them.
+    pub companion_files: bool,
+    /// Mac: Space opens Apple's Quick Look panel instead of ours.
+    pub system_quick_look: bool,
+    /// Moving or trashing one of a pair (a Live Photo, RAW and JPEG) asks about the other.
+    pub keep_pairs: bool,
 }
 
 impl Default for GeneralPrefs {
@@ -433,7 +578,17 @@ impl Default for GeneralPrefs {
             typing: Typing::Select,
             search_index: SearchIndex::Auto,
             extensions: Extensions::Show,
+            folder_size: FolderSize::Items,
+            cloud_section: true,
+            cloud_apps: false,
+            airdrop: true,
+            locations_computer: true,
+            locations_disks: true,
+            locations_external: true,
+            locations_images: true,
+            locations_servers: true,
             confirm_trash: false,
+            confirm_cloud_trash: true,
             confirm_delete: true,
             confirm_empty_trash: true,
             confirm_close_tabs: false,
@@ -442,32 +597,54 @@ impl Default for GeneralPrefs {
             tab_bar: TabBar::WhenNeeded,
             middle_click: MiddleClick::BackgroundTab,
             split_close: SplitClose::Inactive,
+            zfs_datasets: false,
+            companion_files: true,
+            system_quick_look: false,
+            keep_pairs: false,
         }
     }
 }
 
 impl GeneralPrefs {
     /// The `true`/`false` keys: table, key, field.
-    fn switches(&mut self) -> [(&'static str, &'static str, &mut bool); 8] {
+    fn switches(&mut self) -> [(&'static str, &'static str, &mut bool); 21] {
         [
             ("general", "startup_split", &mut self.startup_split),
             ("files", "natural_sort", &mut self.natural_sort),
             ("files", "case_sensitive", &mut self.case_sensitive),
             ("files", "folders_first", &mut self.folders_first),
             ("confirm", "trash", &mut self.confirm_trash),
+            ("confirm", "cloud_trash", &mut self.confirm_cloud_trash),
             ("confirm", "delete", &mut self.confirm_delete),
             ("confirm", "empty_trash", &mut self.confirm_empty_trash),
             ("confirm", "close_tabs", &mut self.confirm_close_tabs),
+            ("sidebar", "zfs_datasets", &mut self.zfs_datasets),
+            ("sidebar", "cloud", &mut self.cloud_section),
+            ("sidebar", "cloud_apps", &mut self.cloud_apps),
+            ("sidebar", "airdrop", &mut self.airdrop),
+            ("sidebar", "computer", &mut self.locations_computer),
+            ("sidebar", "hard_disks", &mut self.locations_disks),
+            ("sidebar", "external_disks", &mut self.locations_external),
+            ("sidebar", "disk_images", &mut self.locations_images),
+            ("sidebar", "servers", &mut self.locations_servers),
+            ("files", "companion_files", &mut self.companion_files),
+            (
+                "behaviour",
+                "system_quick_look",
+                &mut self.system_quick_look,
+            ),
+            ("files", "keep_pairs", &mut self.keep_pairs),
         ]
     }
 
     /// The keys with a word for a value: table, key, the value now.
-    fn words(&self) -> [(&'static str, &'static str, String); 9] {
+    fn words(&self) -> [(&'static str, &'static str, String); 10] {
         [
             ("general", "startup", self.startup.token()),
             ("behaviour", "typing", self.typing.token().into()),
             ("search", "index", self.search_index.token().into()),
             ("files", "extensions", self.extensions.token().into()),
+            ("files", "folder_size", self.folder_size.token().into()),
             (
                 "confirm",
                 "run_executables",
@@ -494,6 +671,7 @@ impl GeneralPrefs {
             "typing" => set(&mut self.typing, Typing::from_token(text)),
             "index" => set(&mut self.search_index, SearchIndex::from_token(text)),
             "extensions" => set(&mut self.extensions, Extensions::from_token(text)),
+            "folder_size" => set(&mut self.folder_size, FolderSize::from_token(text)),
             "run_executables" => set(&mut self.run_executables, RunExecutables::from_token(text)),
             "external_open" => set(&mut self.external_open, ExternalOpen::from_token(text)),
             "tab_bar" => set(&mut self.tab_bar, TabBar::from_token(text)),
@@ -835,6 +1013,20 @@ impl Config {
                 }
             }
         }
+        if let Some(tips) = doc
+            .get("behaviour")
+            .and_then(|b| b.get("tips"))
+            .and_then(Item::as_value)
+        {
+            match tips.as_bool() {
+                Some(on) => config.tips = on,
+                None => {
+                    problem = Some(Problem(
+                        "config.toml: behaviour.tips must be true or false".into(),
+                    ))
+                }
+            }
+        }
         if let Some(dates) = doc
             .get("view")
             .and_then(|v| v.get("dates"))
@@ -856,6 +1048,23 @@ impl Config {
         if let Some(p) = parse_general(&doc, &mut config.general) {
             problem = Some(p);
         }
+        if let Some(item) = doc
+            .get("general")
+            .and_then(|table| table.get("terminal_app"))
+        {
+            match item
+                .as_str()
+                .and_then(crate::terminal::TerminalApp::from_platform_token)
+            {
+                Some(terminal) => config.terminal = terminal,
+                None => {
+                    problem = Some(Problem(
+                        "config.toml: general.terminal_app is not a supported terminal choice"
+                            .into(),
+                    ))
+                }
+            }
+        }
         if let Some(p) = parse_archives(&doc, &mut config.archives) {
             problem = Some(p);
         }
@@ -868,9 +1077,32 @@ impl Config {
         if let Some(p) = parse_gallery(&doc, &mut config.gallery) {
             problem = Some(p);
         }
+        if let Some(badges) = appearance("badges") {
+            match badges.as_str().and_then(BadgeStyle::from_token) {
+                Some(b) => config.badges = b,
+                None => {
+                    problem = Some(Problem(
+                        "config.toml: appearance.badges must be \"blue\" or \"metal\"".into(),
+                    ))
+                }
+            }
+        }
+        if let Some(corners) = appearance("corners") {
+            match corners.as_str().and_then(Corners::from_token) {
+                Some(c) => config.corners = c,
+                None => {
+                    problem = Some(Problem(
+                        "config.toml: appearance.corners must be \"rounded\" or \"sharp\"".into(),
+                    ))
+                }
+            }
+        }
         if let Some(accent) = appearance("accent") {
             match accent.as_str().and_then(Accent::from_token) {
-                Some(a) => config.accent = a,
+                Some(a) => {
+                    config.accent = a;
+                    config.accent_chosen = true;
+                }
                 None => {
                     problem = Some(Problem(
                         "config.toml: appearance.accent must be \"plasma\", \"theme\" or a colour like \"#3478f6\""
@@ -906,6 +1138,11 @@ impl Config {
         save_value(file, "behaviour", "tooltips", on.into())
     }
 
+    /// Write `tips` into `file` (`[behaviour] tips`), as [`Config::save_theme`] does.
+    pub fn save_tips(file: &Path, on: bool) -> std::io::Result<()> {
+        save_value(file, "behaviour", "tips", on.into())
+    }
+
     /// Write `dates` into `file` (`[view] dates`), as [`Config::save_theme`] does.
     pub fn save_dates(file: &Path, style: crate::dates::DateStyle) -> std::io::Result<()> {
         let token = match style {
@@ -933,6 +1170,9 @@ impl Config {
         }
         if old.last != new.last {
             changes.push(("hidden_last", new.last.into()));
+        }
+        if old.system_files != new.system_files {
+            changes.push(("system_files", new.system_files.into()));
         }
         if old.patterns != new.patterns {
             let array: toml_edit::Array = new.patterns.iter().map(String::as_str).collect();
@@ -1105,9 +1345,26 @@ impl Config {
         Ok(())
     }
 
+    pub fn save_terminal(
+        file: &Path,
+        terminal: crate::terminal::TerminalApp,
+    ) -> std::io::Result<()> {
+        save_value(file, "general", "terminal_app", terminal.token().into())
+    }
+
     /// Write `accent` into `file`, as [`Config::save_theme`] does.
     pub fn save_accent(file: &Path, accent: Accent) -> std::io::Result<()> {
         save_appearance(file, "accent", accent.token().into())
+    }
+
+    /// Write `corners` into `file`, as [`Config::save_theme`] does.
+    pub fn save_corners(file: &Path, corners: Corners) -> std::io::Result<()> {
+        save_appearance(file, "corners", corners.token().into())
+    }
+
+    /// Write `badges` into `file`, as [`Config::save_theme`] does.
+    pub fn save_badges(file: &Path, badges: BadgeStyle) -> std::io::Result<()> {
+        save_appearance(file, "badges", badges.token().into())
     }
 }
 
@@ -1127,6 +1384,7 @@ fn parse_files(doc: &DocumentMut, hidden: &mut HiddenPrefs) -> Option<Problem> {
         ("show_hidden", &mut hidden.show),
         ("honour_hidden_file", &mut hidden.honour_hidden_file),
         ("hidden_last", &mut hidden.last),
+        ("system_files", &mut hidden.system_files),
     ] {
         if let Some(value) = files(key) {
             match value.as_bool() {
@@ -1282,6 +1540,7 @@ fn word_list(key: &str) -> String {
         "typing" => Typing::ALL.iter().map(|v| v.token()).collect(),
         "index" => SearchIndex::ALL.iter().map(|v| v.token()).collect(),
         "extensions" => Extensions::ALL.iter().map(|v| v.token()).collect(),
+        "folder_size" => FolderSize::ALL.iter().map(|v| v.token()).collect(),
         "run_executables" => RunExecutables::ALL.iter().map(|v| v.token()).collect(),
         "external_open" => ExternalOpen::ALL.iter().map(|v| v.token()).collect(),
         "tab_bar" => TabBar::ALL.iter().map(|v| v.token()).collect(),
@@ -1529,6 +1788,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn terminal_app_round_trips_without_changing_other_settings() {
+        use crate::terminal::TerminalApp;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        std::fs::write(
+            &file,
+            "[general]\nterminal_app = \"automatic\" # keep\n[custom]\nother = true\n",
+        )
+        .unwrap();
+        Config::save_terminal(&file, TerminalApp::Kitty).unwrap();
+        let (config, problem) = Config::load(&file);
+        assert_eq!(problem, None);
+        assert_eq!(config.terminal, TerminalApp::Kitty);
+        assert!(
+            std::fs::read_to_string(file)
+                .unwrap()
+                .contains("# keep\n[custom]\nother = true")
+        );
+        assert_eq!(Config::default().terminal, TerminalApp::Automatic);
+        let other = if cfg!(target_os = "macos") {
+            "konsole"
+        } else {
+            "iterm"
+        };
+        for value in ["unknown", other] {
+            let text = format!("[general]\nterminal_app = '{value}'");
+            assert!(Config::parse(&text).1.is_some(), "{value}");
+        }
+    }
+
+    #[test]
     fn diskusage_table_reads_and_saves() {
         let (config, problem) = Config::parse(
             "[diskusage]\nsize = \"apparent\"\none_filesystem = false\nhidden = \"follow\"\n\
@@ -1633,6 +1923,7 @@ mod tests {
         let (config, problem) = Config::parse(
             "[files]\nshow_hidden = true\nremember_hidden = \"global\"\n\
              hidden_folders = \"hide\"\nhonour_hidden_file = false\nhidden_last = false\n\
+             system_files = true\n\
              hide_patterns = [\"*~\", \"node_modules\"]\n",
         );
         assert_eq!(problem, None);
@@ -1645,6 +1936,7 @@ mod tests {
                 honour_hidden_file: false,
                 last: false,
                 patterns: vec!["*~".into(), "node_modules".into()],
+                system_files: true,
             }
         );
         let (config, problem) =
@@ -1689,16 +1981,18 @@ mod tests {
         assert_eq!(config.theme, Theme::HighContrast);
         assert_eq!(problem, None);
         let (config, problem) = Config::parse("[appearance]\naccent = \"neon\"\n");
-        assert_eq!(config.accent, Accent::Plasma);
+        assert_eq!(config.accent, Accent::RED);
         assert!(problem.unwrap().0.contains("\"theme\""));
         let (config, problem) = Config::parse("[appearance]\naccent = \"#E5484D\"\n");
         assert_eq!(config.accent, Accent::Custom([0xe5, 0x48, 0x4d]));
+        assert!(config.accent_chosen, "the default red, but picked");
+        assert!(!Config::parse("").0.accent_chosen);
         assert_eq!(problem, None);
         assert_eq!(config.accent.token(), "#e5484d");
         assert_eq!(Accent::from_token("#12345"), None);
         assert_eq!(Accent::from_token("#12345g"), None);
         let (config, problem) = Config::parse("[appearance]\ntheme = \"purple\"\n");
-        assert_eq!(config.theme, Theme::System);
+        assert_eq!(config.theme, Theme::Blackbird);
         assert!(problem.unwrap().0.contains("\"high-contrast\""));
         let (config, problem) = Config::parse("# hi\n[appearance\n");
         assert_eq!(config, Config::default());
@@ -1738,15 +2032,20 @@ mod tests {
             (
                 Config {
                     theme: Theme::Light,
-                    accent: Accent::Plasma,
+                    accent: Accent::RED,
+                    accent_chosen: false,
+                    badges: BadgeStyle::Blue,
+                    corners: Corners::Rounded,
                     scale: Scale::Plasma,
                     click: Click::Plasma,
                     tooltips: true,
+                    tips: true,
                     dates: crate::dates::DateStyle::Relative,
                     hidden: HiddenPrefs::default(),
                     archives: ArchivePrefs::default(),
                     disk_usage: DiskUsagePrefs::default(),
                     general: GeneralPrefs::default(),
+                    terminal: crate::terminal::TerminalApp::Automatic,
                     previews: PreviewPrefs::default(),
                     gallery: GalleryPrefs::default(),
                 },
@@ -1770,6 +2069,17 @@ mod tests {
             "{text}"
         );
         assert_eq!(Config::load(&file).0.accent, Accent::Theme);
+        Config::save_badges(&file, BadgeStyle::Metal).unwrap();
+        assert_eq!(Config::load(&file).0.badges, BadgeStyle::Metal);
+        let (config, problem) = Config::parse("[appearance]\nbadges = \"gold\"\n");
+        assert_eq!(config.badges, BadgeStyle::Blue);
+        assert!(problem.is_some());
+        assert_eq!(Config::load(&file).0.corners, Corners::Rounded);
+        Config::save_corners(&file, Corners::Sharp).unwrap();
+        assert_eq!(Config::load(&file).0.corners, Corners::Sharp);
+        let (config, problem) = Config::parse("[appearance]\ncorners = \"bevelled\"\n");
+        assert_eq!(config.corners, Corners::Rounded);
+        assert!(problem.unwrap().0.contains("\"sharp\""));
         Config::save_scale(&file, Scale::Percent(125)).unwrap();
         assert!(
             std::fs::read_to_string(&file)
@@ -1789,6 +2099,9 @@ mod tests {
         Config::save_tooltips(&file, false).unwrap();
         assert!(!Config::load(&file).0.tooltips);
         assert!(Config::parse("").0.tooltips, "on by default");
+        Config::save_tips(&file, false).unwrap();
+        assert!(!Config::load(&file).0.tips);
+        assert!(Config::parse("").0.tips, "on by default");
         Config::save_dates(&file, crate::dates::DateStyle::Absolute).unwrap();
         assert!(
             std::fs::read_to_string(&file)
@@ -1803,6 +2116,8 @@ mod tests {
         assert!(problem.unwrap().0.contains("view.dates"));
         let (_, problem) = Config::parse("[behaviour]\ntooltips = \"yes\"\n");
         assert!(problem.unwrap().0.contains("tooltips"));
+        let (_, problem) = Config::parse("[behaviour]\ntips = 1\n");
+        assert!(problem.unwrap().0.contains("behaviour.tips"));
         let (_, problem) = Config::parse("[behaviour]\nclick = \"triple\"\n");
         assert!(problem.unwrap().0.contains("behaviour.click"));
     }
@@ -1840,9 +2155,10 @@ mod tests {
         let (config, problem) = Config::parse(
             "[general]\nstartup = \"/home/u/work\"\nstartup_split = true\n\
              [files]\nnatural_sort = false\ncase_sensitive = true\nfolders_first = false\n\
-             [behaviour]\ntyping = \"filter\"\n",
+             [behaviour]\ntyping = \"filter\"\n[sidebar]\nzfs_datasets = true\n",
         );
         assert!(problem.is_none(), "{problem:?}");
+        assert!(config.general.zfs_datasets && !GeneralPrefs::default().zfs_datasets);
         let g = &config.general;
         assert_eq!(g.startup, Startup::Folder("/home/u/work".into()));
         assert!(g.startup_split && !g.natural_sort && g.case_sensitive && !g.folders_first);
@@ -1859,7 +2175,7 @@ mod tests {
             problem
                 .unwrap()
                 .0
-                .contains("\"auto\", \"baloo\", \"plocate\" or \"walk\"")
+                .contains("\"auto\", \"baloo\", \"plocate\", \"spotlight\" or \"walk\"")
         );
         assert_eq!(config.general.search_index, SearchIndex::Auto);
 
@@ -1885,7 +2201,7 @@ mod tests {
     fn confirmations_tabs_and_extensions_parse_and_save() {
         let (config, problem) = Config::parse(
             "[files]\nextensions = \"hide-known\"\n\
-             [confirm]\ntrash = true\ndelete = false\nrun_executables = \"open\"\n\
+             [confirm]\ntrash = true\ncloud_trash = false\ndelete = false\nrun_executables = \"open\"\n\
              [general]\nexternal_open = \"tab\"\ntab_bar = \"always\"\n\
              middle_click = \"window\"\nsplit_close = \"active\"\n",
         );
@@ -1893,6 +2209,7 @@ mod tests {
         let g = &config.general;
         assert_eq!(g.extensions, Extensions::HideKnown);
         assert!(g.confirm_trash && !g.confirm_delete && g.confirm_empty_trash);
+        assert!(!g.confirm_cloud_trash);
         assert_eq!(g.run_executables, RunExecutables::Open);
         assert_eq!(g.external_open, ExternalOpen::Tab);
         assert_eq!(g.tab_bar, TabBar::Always);
@@ -1913,6 +2230,29 @@ mod tests {
             "{text}"
         );
         assert_eq!(&Config::parse(&text).0.general, g);
+    }
+
+    #[test]
+    fn folder_size_parses_saves_and_names_its_words() {
+        assert_eq!(Config::default().general.folder_size, FolderSize::Items);
+        let (config, problem) = Config::parse("[files]\nfolder_size = \"size\"\n");
+        assert!(problem.is_none(), "{problem:?}");
+        assert_eq!(config.general.folder_size, FolderSize::Size);
+        let (_, problem) = Config::parse("[files]\nfolder_size = \"bytes\"\n");
+        assert_eq!(
+            problem.unwrap().0,
+            "config.toml: files.folder_size must be \"items\", \"size\" or \"none\""
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        let none = GeneralPrefs {
+            folder_size: FolderSize::None,
+            ..GeneralPrefs::default()
+        };
+        Config::save_general(&file, &GeneralPrefs::default(), &none).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("[files]\nfolder_size = \"none\""), "{text}");
+        assert_eq!(Config::parse(&text).0.general.folder_size, FolderSize::None);
     }
 
     #[test]
@@ -1990,5 +2330,21 @@ mod tests {
         let text = std::fs::read_to_string(&file).unwrap();
         assert_eq!(Config::parse(&text).0.gallery, config.gallery, "{text}");
         assert!(Config::parse("[gallery]\nfolders = 3\n").1.is_some());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn no_choice_is_named_after_a_linux_desktop() {
+        let labels = [Accent::Plasma.label(), Click::Plasma.label()];
+        for label in labels
+            .into_iter()
+            .chain(crate::keymap::Preset::ALL.map(crate::keymap::Preset::label))
+        {
+            assert!(
+                !["Plasma", "KDE", "Dolphin"]
+                    .iter()
+                    .any(|w| label.contains(w))
+            );
+        }
     }
 }

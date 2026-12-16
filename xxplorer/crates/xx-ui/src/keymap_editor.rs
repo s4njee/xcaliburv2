@@ -167,7 +167,7 @@ impl Render for KeymapEditor {
                     .items_center()
                     .gap(px(8.))
                     .px(px(4.))
-                    .rounded(px(4.))
+                    .rounded(p.corner(4.))
                     .when(capturing, |d| d.bg(p.muted))
                     .child(
                         div()
@@ -218,6 +218,9 @@ impl Render for KeymapEditor {
         div()
             .track_focus(&self.capture_focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.capture(event, cx)))
+            // As tall as the settings pane leaves it; the list scrolls.
+            .flex_1()
+            .min_h_0()
             .flex()
             .flex_col()
             .gap(px(12.))
@@ -238,7 +241,8 @@ impl Render for KeymapEditor {
             .child(
                 div()
                     .id("keymap-actions")
-                    .h(px(320.))
+                    .flex_1()
+                    .min_h_0()
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()

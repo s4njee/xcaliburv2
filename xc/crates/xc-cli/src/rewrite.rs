@@ -2,13 +2,26 @@
 //! between readers and writers; the RARLAB backend stages a filesystem tree.
 use crate::diagnostics::{self, Result};
 use crate::progress::{self, Job, Kind as ProgressKind, Mode};
-use std::io::Write;
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, Seek, Write};
 use std::path::{Path, PathBuf};
 use xc_core::archive::{self, Format, MemberSink};
 use xc_core::browse::{ArchiveIndex, EntryId, EntryKind};
 use xc_core::entry::{self, Entry, Kind};
 use xc_core::error::Context;
+use xc_core::manifest::{self, Member, Reader};
+use xc_core::progress::Progress;
 use xc_core::{Error, Result as CoreResult};
+
+mod publication;
+pub(crate) use publication::{Bundle, Targets, lock_parent, publish_new_bundle};
+
+type ConversionMembers<'a> = Reader<BufReader<&'a mut File>>;
+
+struct SourceManifest {
+    file: File,
+    header: manifest::Header,
+}
 
 pub(crate) fn output_name(input: &Path, old: Format, new: Format) -> PathBuf {
     let leaf = input
@@ -33,6 +46,7 @@ pub(crate) fn run(
     recompress: bool,
     mode: Mode,
 ) -> Result<()> {
+    let source_before = fs::metadata(&input)?;
     let index =
         ArchiveIndex::open(&input).map_err(|error| diagnostics::archive_error(&input, error))?;
     let target = format
@@ -45,13 +59,14 @@ pub(crate) fn run(
     crate::backup::explain_plan(target, level);
     let dest = xc_core::canonical_output(&path)?
         .ok_or_else(|| Error::invalid_request("conversion needs a named output"))?;
-    if std::fs::canonicalize(&input).is_ok_and(|source| source == dest) {
-        return Err(Error::invalid_request(
-            "choose a different output path to keep the original archive",
-        )
-        .into());
-    }
-    crate::backup::check_output(&dest, overwrite)?;
+    protect_input(&input, &dest)?;
+    let mut source_manifest = original_manifest(&input, index.format())?;
+    let preserve_manifest = source_manifest.is_some();
+    let output_targets = Targets::new(&dest, overwrite, preserve_manifest)?;
+    let header = match &source_manifest {
+        Some(manifest) => Some(manifest.header.clone()),
+        None => output_targets.existing_manifest_header()?,
+    };
     let display = progress::terminal(
         mode,
         Job {
@@ -67,32 +82,71 @@ pub(crate) fn run(
         },
     );
     let info = index.info();
-    for warning in losses(&index, target) {
-        crate::warnings::note(crate::warnings::Kind::MetadataLoss, warning);
+    let tar_recode = match (preserve_manifest, index.format(), target) {
+        (true, Format::Tar(source), Format::Tar(destination)) => Some((source, destination)),
+        _ => None,
+    };
+    if tar_recode.is_none() {
+        for warning in losses(&index, target) {
+            crate::warnings::note(crate::warnings::Kind::MetadataLoss, warning);
+        }
     }
     crate::warnings::check()?;
     display.progress().start(Some(info.unpacked_size));
-    let mut stage = tempfile::NamedTempFile::new_in(xc_core::parent_of(&dest))
-        .with_context(|| format!("staging {}", path.display()))?;
-    let mut hashing = crate::backup::Hashing::new(stage.as_file_mut());
-    archive::encode_members(
+    let mut stage = StagedRewrite::build(
+        &dest,
         target,
-        &mut display.progress().writer(&mut hashing),
         level,
-        display.progress(),
-        |emit| {
-            visit_index(&input, &index, target, emit, |entry| {
-                Ok(Some(entry.clone()))
-            })
+        header.as_ref().map(manifest::Header::member_options),
+        |writer| {
+            let progress = display.progress();
+            if let Some((source, destination)) = tar_recode {
+                let mut decoded = source.reader(File::open(&input)?)?;
+                return destination.encode_archive_with_index(
+                    &mut progress.writer(writer),
+                    level,
+                    |encoded| {
+                        xc_core::copy(&mut decoded, encoded)?;
+                        Ok(())
+                    },
+                    || progress.phase(xc_core::progress::Phase::FinishingCompression),
+                );
+            }
+            let mut declared = source_manifest
+                .as_mut()
+                .map(|manifest| Reader::new(BufReader::new(&mut manifest.file)))
+                .transpose()?;
+            archive::encode_members_with_index(
+                target,
+                &mut progress.writer(writer),
+                level,
+                progress,
+                |emit| {
+                    visit_index(&input, &index, target, declared.as_mut(), emit, |entry| {
+                        Ok(Some(entry.clone()))
+                    })
+                },
+            )
         },
     )
     .map_err(|error| diagnostics::archive_error(&input, error))?;
-    hashing.flush()?;
-    let expected = hashing.hex();
-    let count = crate::backup::inspect_build(stage.path(), &expected)?;
-    let size = stage.as_file().metadata()?.len();
-    stage.as_file().sync_all()?;
-    crate::backup::publish(stage, &dest, overwrite)?;
+    if let Some(mut source) = source_manifest {
+        source.file.rewind()?;
+        let output = stage.manifest.as_mut().expect("conversion manifest staged");
+        output.as_file_mut().rewind()?;
+        compare_members(
+            &mut Reader::new(BufReader::new(source.file))?,
+            &mut Reader::new(BufReader::new(output.as_file_mut()))?,
+            "the output format changes a manifest member",
+            |_, _| {},
+        )?;
+        if !entry::unchanged_file(&source_before, &fs::metadata(&input)?) {
+            return Err(Error::source_changed("input archive changed while converting it").into());
+        }
+    }
+    let count = stage.count;
+    let size = stage.archive.as_file().metadata()?.len();
+    output_targets.publish(stage)?;
     display.progress().finish();
     let percent = (size as f64 / info.archive_size.max(1) as f64 - 1.0) * 100.0;
     let message = format!(
@@ -103,6 +157,233 @@ pub(crate) fn run(
     );
     display.finish_named(&message);
     Ok(())
+}
+
+fn protect_input(input: &Path, dest: &Path) -> CoreResult<()> {
+    use crate::backup::{checksum_path, manifest_path};
+
+    let mut protected = vec![fs::canonicalize(input)?];
+    for path in [manifest_path(input), checksum_path(input)] {
+        match fs::canonicalize(path) {
+            Ok(path) => protected.push(path),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    if [dest, &manifest_path(dest), &checksum_path(dest)]
+        .into_iter()
+        .any(|path| protected.iter().any(|source| source.as_path() == path))
+    {
+        return Err(Error::invalid_request(
+            "choose a different output path to keep the original archive and its sidecars",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) struct StagedRewrite {
+    pub archive: tempfile::NamedTempFile,
+    manifest: Option<tempfile::NamedTempFile>,
+    sha256: String,
+    count: u64,
+}
+
+impl StagedRewrite {
+    pub(crate) fn build(
+        dest: &Path,
+        format: Format,
+        level: Option<u32>,
+        options: Option<manifest::MemberOptions<'_>>,
+        encode: impl FnOnce(&mut dyn Write) -> CoreResult<Option<xc_core::codec::ZstdSeekIndex>>,
+    ) -> CoreResult<Self> {
+        let parent = xc_core::parent_of(dest);
+        let archive = tempfile::NamedTempFile::new_in(parent)
+            .with_context(|| format!("staging {}", dest.display()))?;
+        let mut writer = crate::backup::Hashing::new(archive.reopen()?);
+        let manifest = if let Some(options) = options {
+            options.validate()?;
+            let mut digested =
+                manifest::ArchiveWriter::with_algorithms(&mut writer, options.algorithms);
+            let index = encode(&mut digested)?;
+            digested.flush()?;
+            let header = crate::backup::manifest_header(
+                format,
+                level,
+                None,
+                digested.finish().1,
+                options.outboard,
+            );
+            let mut sidecar = tempfile::NamedTempFile::new_in(parent)?;
+            let mut records = std::io::BufWriter::new(sidecar.as_file_mut());
+            manifest::write_header(&mut records, &header)?;
+            manifest::write_staged_members(archive.reopen()?, format, options, &mut records)?;
+            records.flush()?;
+            drop(records);
+            if let Some(index) = index {
+                let size = sidecar.as_file().metadata()?.len();
+                sidecar.as_file_mut().rewind()?;
+                index.append_manifest(&mut writer, sidecar.as_file_mut(), size)?;
+            }
+            sidecar.as_file().sync_all()?;
+            Some(sidecar)
+        } else {
+            encode(&mut writer)?;
+            None
+        };
+        writer.flush()?;
+        let sha256 = writer.hex();
+        let count = crate::backup::inspect_build(archive.path(), &sha256)?;
+        Ok(Self {
+            archive,
+            manifest,
+            sha256,
+            count,
+        })
+    }
+}
+
+pub(crate) fn embedded_header(path: &Path, format: Format) -> CoreResult<Option<manifest::Header>> {
+    if format == Format::Tar(xc_core::codec::Filter::Zstd) {
+        return Ok(manifest::embedded_tar_zstd(&mut File::open(path)?)?
+            .map(|reader| reader.header().clone()));
+    }
+    Ok(None)
+}
+
+fn original_manifest(path: &Path, format: Format) -> CoreResult<Option<SourceManifest>> {
+    let path_to_manifest = crate::backup::manifest_path(path);
+    let sidecar = publication::open_sidecar(&path_to_manifest)?;
+    let mut source = File::open(path)?;
+    let mut embedded = if format == Format::Tar(xc_core::codec::Filter::Zstd) {
+        manifest::embedded_tar_zstd(&mut source)?
+    } else {
+        None
+    };
+    if sidecar.is_none() && embedded.is_none() {
+        return Ok(None);
+    }
+    // Keep the sidecar that was checked available through publication.
+    let mut original = sidecar
+        .map(|mut sidecar| -> CoreResult<File> {
+            let mut original = tempfile::tempfile()?;
+            xc_core::copy(&mut sidecar, &mut original)?;
+            original.rewind()?;
+            Ok(original)
+        })
+        .transpose()?;
+    let mut declared = original
+        .as_mut()
+        .map(|file| Reader::new(BufReader::new(file)))
+        .transpose()?;
+    let embedded_header = embedded.as_ref().map(Reader::header);
+    let header = declared
+        .as_ref()
+        .map(Reader::header)
+        .or(embedded_header)
+        .expect("input has a manifest")
+        .clone();
+    let mut all_algorithms = header.algorithms.clone();
+    let mut outboard = header.member_options().outboard;
+    if let Some(extra) = embedded_header {
+        all_algorithms.extend_from_slice(&extra.algorithms);
+        all_algorithms.sort_unstable();
+        all_algorithms.dedup();
+        outboard |= extra.member_options().outboard;
+    }
+    let mut actual = tempfile::tempfile()?;
+    manifest::generate_with_options(
+        path,
+        &mut actual,
+        &Progress::default(),
+        Some(manifest::MemberOptions {
+            algorithms: &all_algorithms,
+            outboard,
+        }),
+    )?;
+    if let Some(embedded) = &mut embedded {
+        validate_declared(&mut actual, embedded)?;
+    }
+    if let Some(declared) = &mut declared {
+        validate_declared(&mut actual, declared)?;
+    }
+    drop(declared);
+    let file = if let Some(mut original) = original {
+        original.rewind()?;
+        original
+    } else {
+        actual.rewind()?;
+        actual
+    };
+    Ok(Some(SourceManifest { file, header }))
+}
+
+fn validate_declared(actual: &mut File, declared: &mut Reader<impl BufRead>) -> CoreResult<()> {
+    actual.rewind()?;
+    let mut observed = Reader::new(BufReader::new(actual))?;
+    let expected = declared.header();
+    let actual = observed.header();
+    if expected.format != actual.format
+        || expected.archive.bytes != actual.archive.bytes
+        || !expected
+            .archive
+            .digests
+            .iter()
+            .all(|(hash, value)| actual.archive.digests.get(hash) == Some(value))
+    {
+        return Err(Error::corrupt(
+            "the input manifest disagrees with the archive digest or format",
+        ));
+    }
+    let legacy_zip_owners = expected.format == "zip";
+    let algorithms = expected.algorithms.clone();
+    let outboard = expected.member_options().outboard;
+    compare_members(
+        declared,
+        &mut observed,
+        "the input manifest disagrees with the archive members",
+        |original, observed| {
+            observed
+                .digests
+                .retain(|algorithm, _| algorithms.contains(algorithm));
+            if !outboard {
+                observed.extensions.remove(manifest::OUTBOARD_EXTENSION);
+            }
+            if legacy_zip_owners {
+                // Earlier ZIP manifests could leave ownership unspecified.
+                if original.uid.is_none() {
+                    observed.uid = None;
+                }
+                if original.gid.is_none() {
+                    observed.gid = None;
+                }
+            }
+        },
+    )
+}
+
+fn compare_members(
+    source: &mut Reader<impl BufRead>,
+    output: &mut Reader<impl BufRead>,
+    message: &'static str,
+    normalize: impl Fn(&Member, &mut Member),
+) -> CoreResult<()> {
+    loop {
+        let member = source.next_member()?;
+        let mut next = output.next_member()?;
+        if let (Some(original), Some(observed)) = (&member, &mut next) {
+            normalize(original, observed);
+        }
+        if member != next {
+            let error = Error::invalid_request(message);
+            return Err(match member.as_ref().or(next.as_ref()) {
+                Some(member) => error.at_member(&member.decoded_path()?),
+                None => error,
+            });
+        }
+        if member.is_none() {
+            return Ok(());
+        }
+    }
 }
 
 pub(crate) fn losses(index: &ArchiveIndex, target: Format) -> Vec<&'static str> {
@@ -147,20 +428,43 @@ pub(crate) fn visit_index(
     input: &Path,
     index: &ArchiveIndex,
     target: Format,
+    mut declared: Option<&mut ConversionMembers<'_>>,
     emit: &mut MemberSink<'_>,
     mut transform: impl FnMut(&Entry) -> CoreResult<Option<Entry>>,
 ) -> CoreResult<()> {
     let mut seen = 0;
-    archive::visit(input, |original, mut data| {
+    let preserve_manifest = declared.is_some();
+    let mut visit = |original: &Entry, mut data: &mut dyn entry::EntryContent| {
         let id = EntryId(seen);
         seen += 1;
         let Some(mut entry) = transform(original)? else {
             return Ok(());
         };
         let info = index.entry(id);
-        let owner = info
-            .as_ref()
-            .and_then(|entry| Some((entry.uid?, entry.gid?)));
+        let owner = if let Some(declared) = declared.as_deref_mut() {
+            let member = declared
+                .next_member()?
+                .ok_or_else(|| Error::corrupt("the input manifest is missing a member"))?;
+            member
+                .uid
+                .zip(member.gid)
+                .map(|(uid, gid)| -> CoreResult<_> {
+                    let invalid = |_| {
+                        Error::invalid_request(
+                            "the target writer cannot preserve the declared owner ID",
+                        )
+                        .at_member(&entry.path)
+                    };
+                    Ok((
+                        u32::try_from(uid).map_err(invalid)?,
+                        u32::try_from(gid).map_err(invalid)?,
+                    ))
+                })
+                .transpose()?
+        } else {
+            info.as_ref()
+                .and_then(|entry| Some((entry.uid?, entry.gid?)))
+        };
         if matches!(entry.kind, Kind::Unsupported) {
             return Ok(());
         }
@@ -183,5 +487,10 @@ pub(crate) fn visit_index(
             return emit(&entry, owner, &mut &payload[..]);
         }
         emit(&entry, owner, &mut data)
-    })
+    };
+    if preserve_manifest {
+        archive::visit_stored(input, &mut visit)
+    } else {
+        archive::visit(input, &mut visit)
+    }
 }

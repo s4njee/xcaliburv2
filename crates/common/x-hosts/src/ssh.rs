@@ -10,8 +10,10 @@
 //! After those come the hosts' own `ssh_options` (hosts.toml, written by
 //! [`write_host_options`]), then `~/.ssh/config` (`HostName`, `User`, keys).
 
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -22,9 +24,25 @@ pub fn program() -> PathBuf {
     x_config::var("", "ssh", &[]).map_or_else(|| "ssh".into(), PathBuf::from)
 }
 
-/// Quotes `s` as one word for a POSIX shell.
+/// Quotes a byte string as one word for a POSIX shell.
+pub fn sh_quote_os(word: &OsStr) -> OsString {
+    let mut bytes = vec![b'\''];
+    for &byte in word.as_bytes() {
+        if byte == b'\'' {
+            bytes.extend_from_slice(b"'\\''");
+        } else {
+            bytes.push(byte);
+        }
+    }
+    bytes.push(b'\'');
+    OsString::from_vec(bytes)
+}
+
+/// Quotes UTF-8 as one word for a POSIX shell.
 pub fn sh_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', r#"'\''"#))
+    sh_quote_os(s.as_ref())
+        .into_string()
+        .expect("quoting preserves UTF-8")
 }
 
 /// The suite's folder for control sockets and the hosts' ssh options:
@@ -171,15 +189,30 @@ impl Ssh {
         format!("{} -F {}", self.program.display(), self.config.display())
     }
 
-    /// Runs `script` with `/bin/sh` on the host (its login shell may be anything).
+    /// A remote shell with quoted path arguments for a byte-preserving xs `-e` line.
+    pub fn rsh_os(&self) -> OsString {
+        let mut line = sh_quote_os(self.program.as_os_str());
+        line.push(" -F ");
+        line.push(sh_quote_os(self.config.as_os_str()));
+        line
+    }
+
+    /// Runs a UTF-8 script with /bin/sh on the host.
     pub fn command(&self, script: &str) -> Command {
+        self.command_os(script.as_ref())
+    }
+
+    /// Runs a byte-preserving script with /bin/sh on the host.
+    pub fn command_os(&self, script: &OsStr) -> Command {
+        let mut remote = OsString::from("/bin/sh -c ");
+        remote.push(sh_quote_os(script));
         let mut cmd = Command::new(&self.program);
         cmd.arg("-F")
             .arg(&self.config)
             .arg("-T")
             .arg("--")
             .arg(&self.host)
-            .arg(format!("/bin/sh -c {}", sh_quote(script)));
+            .arg(remote);
         cmd
     }
 

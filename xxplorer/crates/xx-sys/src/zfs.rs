@@ -141,6 +141,10 @@ fn unmounted(name: &str, disk: &UBlock) -> Volume {
         can_unmount: false,
         can_eject: false,
         locked: false,
+        drive: None,
+        image: false,
+        media: crate::mounts::Media::Disk,
+        read_only: false,
         pool: None,
     }
 }
@@ -381,6 +385,10 @@ mod tests {
             can_unmount: true,
             can_eject: false,
             locked: false,
+            drive: None,
+            image: false,
+            media: crate::mounts::Media::Disk,
+            read_only: false,
             pool: None,
         }
     }

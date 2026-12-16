@@ -148,7 +148,7 @@ impl Shell {
         let original = editing.path.file_name().map(OsString::from);
         if !typed.is_empty() && original.as_deref() != Some(typed.as_ref()) {
             let new_path = self.location.join(&typed);
-            crate::operations::rename(
+            self.rename_with_undo(
                 self.location.clone(),
                 vec![(editing.path.clone(), OsString::from(&typed))],
                 cx,

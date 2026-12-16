@@ -184,9 +184,36 @@ impl Default for Config {
 
 pub enum Command {
     Run(Config),
+    Remote(Config, Remote),
+    Sample(Config, SampleKind),
     Help,
     Version,
     Themes(ThemeCatalog),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Remote {
+    Host(String),
+    /// An x-hosts selector: `all`, names, `@group`.
+    Select(String),
+}
+
+/// What `--sample` writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SampleKind {
+    /// Everything xtop shows, with the processes.
+    Full,
+    /// The machine's totals.
+    Host,
+}
+
+impl SampleKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Host => "host",
+        }
+    }
 }
 
 impl Config {
@@ -198,6 +225,8 @@ impl Config {
         let mut layout_override = None;
         let mut list_themes = false;
         let mut btop_theme = None;
+        let mut remote = None;
+        let mut sample = None;
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             match arg.as_str() {
@@ -206,6 +235,33 @@ impl Config {
                 "--ascii" => config.ascii = true,
                 "--no-mouse" => config.mouse = false,
                 "--fixture" => config.fixture = true,
+                "--host" | "--hosts" => {
+                    let value = args
+                        .next()
+                        .ok_or_else(|| format!("{arg} requires a value"))?;
+                    if remote.is_some() {
+                        return Err("choose one of --host or --hosts".into());
+                    }
+                    if value.is_empty() || value.chars().any(char::is_control) {
+                        return Err("invalid host name".into());
+                    }
+                    remote = Some(if arg == "--hosts" {
+                        Remote::Select(value)
+                    } else {
+                        // ssh would read it as an option.
+                        if value.starts_with('-') {
+                            return Err("invalid host name".into());
+                        }
+                        Remote::Host(value)
+                    });
+                }
+                "--sample" => {
+                    sample = Some(match args.next().as_deref() {
+                        Some("full") => SampleKind::Full,
+                        Some("host") => SampleKind::Host,
+                        _ => return Err("--sample requires full or host".into()),
+                    });
+                }
                 "--list-themes" => list_themes = true,
                 "--config" => {
                     config_path = Some(PathBuf::from(
@@ -288,6 +344,15 @@ impl Config {
         }
         if list_themes {
             return Ok(Command::Themes(config.themes));
+        }
+        if let Some(kind) = sample {
+            return Ok(Command::Sample(config, kind));
+        }
+        if let Some(remote) = remote {
+            if config.fixture {
+                return Err("--fixture requires the local monitor".into());
+            }
+            return Ok(Command::Remote(config, remote));
         }
         Ok(Command::Run(config))
     }
@@ -493,7 +558,7 @@ fn parse_color(value: &str) -> Result<ColorMode, String> {
     }
 }
 
-pub const HELP: &str = "xtop — compact terminal resource monitor\n\nUsage: xtop [OPTIONS]\n\n  --interval SEC Sampling interval: 0.5, 1, 2, or 5 (default: 1)\n  --interface IF Network interface (default: automatic selection)\n  --fixture      Display deterministic sample data instead of live metrics\n  --btop-theme PATH  Import a btop .theme file\n  --theme NAME   Initial theme (default: xtop, or YAML preference)\n  --config PATH  Settings/theme YAML (default: ~/.config/xcalibur/xtop.yaml, or\n                 ~/.config/xtop/config.yaml while only that exists)\n  --list-themes  List bundled and configured themes\n  --layout MODE  auto, compact, or processes (default: auto)\n  --color MODE   auto, rgb, indexed, or never (default: auto)\n  --ascii        Use ASCII borders, meters, and graphs\n  --no-mouse     Keep the terminal's normal mouse behavior\n  -h, --help     Show this help\n  -V, --version  Show version\n\nUse t / T to cycle themes, q or Ctrl+C to quit, ? for keys,\narrows/j/k to select, and Enter for detail.\n";
+pub const HELP: &str = "xtop — compact terminal resource monitor\n\nUsage: xtop [OPTIONS]\n\n  --interval SEC Sampling interval: 0.5, 1, 2, or 5 (default: 1)\n  --interface IF Network interface (default: automatic selection)\n  --host HOST    Watch another machine, over ssh or xsh\n  --hosts WHICH  Show a panel for each machine: all, or names and @groups\n                 from hosts.toml, as in apollo,@gpu\n  --sample WHAT  Write samples for another xtop to stdout until stdin ends:\n                 full, or host for the machine's totals\n  --fixture      Display deterministic sample data instead of live metrics\n  --btop-theme PATH  Import a btop .theme file\n  --theme NAME   Initial theme (default: xtop, or YAML preference)\n  --config PATH  Settings/theme YAML (default: ~/.config/xcalibur/xtop.yaml, or\n                 ~/.config/xtop/config.yaml while only that exists)\n  --list-themes  List bundled and configured themes\n  --layout MODE  auto, compact, or processes (default: auto)\n  --color MODE   auto, rgb, indexed, or never (default: auto)\n  --ascii        Use ASCII borders, meters, and graphs\n  --no-mouse     Keep the terminal's normal mouse behavior\n  -h, --help     Show this help\n  -V, --version  Show version\n\nUse t / T to cycle themes, q or Ctrl+C to quit, ? for keys,\narrows/j/k to select, and Enter for detail.\n";
 
 #[cfg(test)]
 mod default_path_tests {
@@ -511,6 +576,24 @@ mod default_path_tests {
             "interface",
             "IF",
             "Network interface (default: automatic selection)",
+        ),
+        x_docs::Opt::value(
+            None,
+            "host",
+            "HOST",
+            "Watch another machine, over ssh or xsh",
+        ),
+        x_docs::Opt::value(
+            None,
+            "hosts",
+            "WHICH",
+            "Show a panel for each machine: all, or names and @groups from hosts.toml, as in apollo,@gpu",
+        ),
+        x_docs::Opt::value(
+            None,
+            "sample",
+            "WHAT",
+            "Write samples for another xtop to stdout until stdin ends: full, or host for the machine's totals",
         ),
         x_docs::Opt::flag(
             None,
@@ -559,6 +642,8 @@ mod default_path_tests {
             let sample = match opt.long {
                 Some("interval") => "1",
                 Some("layout" | "color") => "auto",
+                Some("hosts") => "all",
+                Some("sample") => "host",
                 _ => "x",
             };
             // `--option VALUE`, as the man page shows it; some also take `--option=VALUE`.

@@ -1,7 +1,7 @@
 # One binary: `xcalibur`
 
-`xcalibur` is the suite's command-line tools in one file: **xc, xct, xd, xdis, xq, xs-rs
-and xtop**. Copy it to a machine, make the links, and every tool is there, the same version as the
+`xcalibur` is the suite's command-line tools in one file: **xc, xct, xd, xdis, xdu, xon, xq, xrecv,
+xs-rs, xsend, xsum, xt and xtop**. Copy it to a machine, make the links, and every tool is there, the same version as the
 others. It runs the tool its name says, the way busybox does (plan.md CONTRACT-3).
 
 It is optional. The tools are still built and installed one by one as before. The single binary
@@ -63,8 +63,12 @@ xc: linked
 xct: linked
 xd: linked
 xdis: linked
+xdu: linked
+xon: linked
 xq: linked
 xs-rs: linked
+xsum: linked
+xt: linked
 xtop: linked
 ```
 
@@ -99,7 +103,7 @@ Without links, name the tool first:
 xcalibur xc list backup.tar.zst
 xcalibur xs-rs -a src/ host:dst/
 xcalibur --help        # the tools, and how to call them
-xcalibur --version     # xcalibur 0.1.0 (xc, xct, xd, xdis, xq, xs-rs, xtop)
+xcalibur --version     # xcalibur 0.1.0 (xc, xct, xd, xdis, xdu, xon, xq, xrecv, xs-rs, xsend, xsum, xt, xtop)
 ```
 
 Each tool's `--version`, `--help`, exit codes and `--progress=json` events

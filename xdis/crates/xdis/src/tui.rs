@@ -253,6 +253,42 @@ fn frame_with(f: &mut Frame, s: &Snapshot, log: &VecDeque<String>, corner: &Corn
     let area = f.area();
     f.render_widget(Block::new().style(black()), area);
 
+    if let Some(video) = &s.video {
+        let hosts = (video.hosts.len().min(u16::MAX as usize - 2) as u16 + 2).min(area.height / 3);
+        let [head, machines, open, log_area] = Layout::vertical([
+            Constraint::Length(3),
+            Constraint::Length(hosts),
+            Constraint::Min(0),
+            Constraint::Length(if area.height >= 20 { 5 } else { 0 }),
+        ])
+        .areas(area);
+        f.render_widget(
+            text(&[view::video_totals(s, video)]).block(boxed(&view::video_title(s))),
+            head,
+        );
+        let lines: Vec<_> = video.hosts.iter().map(view::video_host).collect();
+        f.render_widget(text(&lines).block(boxed(&titled("machines"))), machines);
+        let lines = view::video_chunks(
+            video,
+            usize::from(open.width.saturating_sub(2)),
+            usize::from(open.height.saturating_sub(2)),
+        );
+        f.render_widget(text(&lines).block(boxed(&titled("open videos"))), open);
+        if log_area.height > 0 {
+            let lines: Vec<_> = log
+                .iter()
+                .skip(log.len().saturating_sub(usize::from(log_area.height - 2)))
+                .map(|s| {
+                    let mut line = Line::default();
+                    line.push(Ink::Dim, s.clone());
+                    line
+                })
+                .collect();
+            f.render_widget(text(&lines).block(boxed(&titled("log"))), log_area);
+        }
+        return;
+    }
+
     // The run.
     let mut head = view::header(s, usize::from(area.width.saturating_sub(4)), style);
     let title = head.remove(0);
@@ -409,6 +445,76 @@ mod tests {
     use super::*;
     use crate::display::{HostRow, UnitRow, WorkerRow};
     use ratatui::backend::TestBackend;
+
+    #[test]
+    fn av1_view_shows_the_open_video_strip_and_active_chunk_fps() {
+        use crate::display::{ChunkPhase, VideoChunk, VideoHost, VideoRow};
+        let s = Snapshot {
+            state: "Encoding",
+            eta: Some(std::time::Duration::from_secs(3)),
+            video: Some(VideoRow {
+                name: "film.mkv".into(),
+                active_files: Vec::new(),
+                frames_total: 200,
+                frames_encoded: 134,
+                frames_verified: 100,
+                fps: 42.0,
+                hosts: vec![VideoHost {
+                    name: "neo.local".into(),
+                    active: 1,
+                    tasks: 2,
+                    reserved: 2,
+                    slots: 5,
+                }],
+                chunks: vec![
+                    VideoChunk {
+                        index: 0,
+                        rendition: None,
+                        rendition_chunk: None,
+                        phase: ChunkPhase::Verified,
+                        host: None,
+                        frames: 100,
+                        total: 100,
+                        fps: None,
+                    },
+                    VideoChunk {
+                        index: 1,
+                        rendition: None,
+                        rendition_chunk: None,
+                        phase: ChunkPhase::Encoding,
+                        host: Some("neo.local".into()),
+                        frames: 34,
+                        total: 100,
+                        fps: Some(17.0),
+                    },
+                ],
+            }),
+            ..Snapshot::default()
+        };
+        let mut terminal = Terminal::new(TestBackend::new(90, 24)).unwrap();
+        terminal
+            .draw(|f| frame(f, &s, &VecDeque::new(), Style::PLAIN))
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        for required in [
+            "open videos",
+            "film.mkv",
+            "#E",
+            "neo.local",
+            "17.0 fps",
+            "42.0 fps",
+            "encode ETA",
+        ] {
+            assert!(text.contains(required), "missing {required} in {text}");
+        }
+        assert!(!text.contains("open archives"));
+    }
 
     fn snapshot() -> Snapshot {
         let host = |cpus: usize| HostRow {
@@ -849,6 +955,7 @@ mod tests {
                 )),
                 questions: 0,
                 selected: Some(1),
+                video: None,
                 workers: vec![
                     WorkerRow {
                         name: "local".into(),

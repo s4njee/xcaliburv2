@@ -153,3 +153,76 @@ fn a_local_copy_ignores_direct() {
     assert!(stderr(&output).contains("ignored for a local copy"), "{}", stderr(&output));
     lab.assert_copied();
 }
+
+/// A push to the host `nas` by its name in hosts.toml, with no `-e`. `ssh` on PATH is fakessh, and
+/// `xsh` only notes that it was asked. Returns the output, and whether xsh was asked.
+fn push_to_named_host(lab: &Lab, hosts: &str, args: &[&str]) -> (Output, bool) {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let (bin, asked) = (lab.root.join("bin"), lab.root.join("asked-xsh"));
+    if !bin.exists() {
+        fs::create_dir(&bin).unwrap();
+        symlink(xs_rs(), bin.join("xs-rs")).unwrap();
+        symlink(fakessh(), bin.join("ssh")).unwrap();
+        fs::write(bin.join("xsh"), format!("#!/bin/sh\ntouch '{}'\nexit 1\n", asked.display())).unwrap();
+        fs::set_permissions(bin.join("xsh"), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let _ = fs::remove_file(&asked);
+    let _ = fs::remove_dir_all(&lab.dst);
+    fs::write(lab.root.join("hosts.toml"), hosts).unwrap();
+    let output = Command::new(xs_rs())
+        .args(["-a", "-vv"])
+        .args(args)
+        .arg(format!("{}/", lab.src.display()))
+        .arg(format!("nas:{}/", lab.dst.display()))
+        .env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()))
+        .env("XS_XSH_BIN", bin.join("xsh"))
+        .env("XCAL_HOSTS", lab.root.join("hosts.toml"))
+        .env("XSYNC_CONFIG", "")
+        .env("XSYNC_FALLBACK", "0")
+        .env("XDG_CACHE_HOME", lab.root.join("cache"))
+        .env("SSH_CONNECTION", LOOPBACK)
+        .env_remove("XS_DATA_STREAMS")
+        .env_remove("XSYNC_RSH")
+        .env_remove("RSYNC_RSH")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    (output, asked.exists())
+}
+
+const PLAIN: &str = "[[host]]\nname = \"nas\"\nssh = \"nas\"\n";
+const DIRECT: &str = "[[host]]\nname = \"nas\"\nssh = \"nas\"\n[host.xs]\ndirect = true\n";
+
+#[test]
+fn a_host_can_have_direct_by_default() {
+    let lab = Lab::new("host");
+    // (hosts.toml, arguments, whether file data goes direct, whether xsh is tried first)
+    for (hosts, args, direct, xsh) in [
+        (PLAIN, &[][..], false, true),
+        (DIRECT, &[], true, false),
+        (DIRECT, &["--no-direct"], false, true),
+        (PLAIN, &["--direct"], true, false),
+    ] {
+        let (output, asked) = push_to_named_host(&lab, hosts, args);
+        let text = stderr(&output);
+        assert!(output.status.success(), "{args:?}: {text}");
+        assert_eq!(text.contains("TCP connections to 127.0.0.1"), direct, "{hosts} {args:?}: {text}");
+        assert_eq!(asked, xsh, "{hosts} {args:?}: {text}");
+        lab.assert_copied();
+    }
+}
+
+#[test]
+fn a_wrong_xs_table_is_refused_before_anything_is_copied() {
+    let lab = Lab::new("wrong");
+    for (table, says) in [
+        ("[host.xs]\ndirect = 1\n", "xs.direct must be true or false"),
+        ("[host.xs]\ndirekt = true\n", "xs.direkt: unknown key"),
+        ("transport = \"xsh\"\n[host.xs]\ndirect = true\n", "xs.direct needs ssh"),
+    ] {
+        let (output, asked) = push_to_named_host(&lab, &format!("{PLAIN}{table}"), &[]);
+        let text = stderr(&output);
+        assert!(!output.status.success() && text.contains("host \"nas\"") && text.contains(says), "{table}: {text}");
+        assert!(!asked && !lab.dst.exists(), "{table}: {text}");
+    }
+}

@@ -61,7 +61,7 @@ Streetlight already has almost everything below the window and the capture backe
   `--port`. Streetlight clients reach an xv server by typing `host:47810`; they won't discover it.
 - **Streetlight crates are git dependencies on Streetlight's `master`, pinned to a commit**, not
   `path = "../streetlight"`. During development, a `[patch]` section in a git-ignored
-  `.cargo/config.toml` can point at the local checkout.
+  `.cargo/local.toml` can point at the local checkout.
 - **Changes xv needs in Streetlight are made there, as commits on Streetlight's `master`** (E1), so
   Streetlight's own Mac host and clients keep working and benefit.
 - **The software encoder is x264** (decided 2026-12-08), through FFmpeg's `libx264`. xv's own source
@@ -227,7 +227,7 @@ Acceptance:
 - Cargo workspace with the crates above, edition 2024, `MIT OR Apache-2.0` like Streetlight.
 - Streetlight crates (`streetlight-proto`, `streetlight-client-core`, `streetlight-host-core`, and on
   Linux `streetlight-host` behind a feature) come from a pinned git commit. A documented
-  `.cargo/config.toml` `[patch]` points at a local checkout for joint development.
+  `.cargo/local.toml` `[patch]` points at a local checkout for joint development.
 - Platform dependencies are `cfg`-gated: a macOS build pulls in no PipeWire or Wayland, a Windows build
   no Unix-only crates. `cargo build -p xv-viewer` does not build any server backend.
 - FFmpeg discovery documented per OS (system packages on Linux, Homebrew on macOS, a pinned LGPL
@@ -726,7 +726,7 @@ when given `host:47810`; the Pi client views one with HEVC. `xv HOST:47800` view
 - Virtual displays sized to the viewer on macOS and Windows (Streetlight already does this on KDE).
 - Rich clipboard (images, files), drag and drop, session chat (Streetlight has a chat channel).
 - Headless and login-screen sessions, Wayland compositors without portals, X11 if not done in v1.
-- Gamepads, relative mouse for games, HDR: available in Streetlight, not needed for remote desktop.
+- Game streaming, including gamepads, relative mouse and HDR, follows [backlog-xv.md](backlog-xv.md).
 
 ## Decisions log
 
@@ -736,3 +736,4 @@ when given `host:47810`; the Pi client views one with HEVC. `xv HOST:47800` view
 | 2026-12-08 | macOS signing | Free Apple ID only: self-signed code-signing certificate, no notarisation |
 | 2026-12-08 | Ports | xv's own: UDP 47810/47811, `_xv._udp` |
 | 2026-12-08 | Where Streetlight changes land | Streetlight `master`; the `codex/p0-security-recovery` work was committed and fast-forwarded into it (7aa422c). `ffmpeg-sys-next` bumped to 9.1.1 to build against the system FFmpeg 9.1 |
+| 2026-12-11 | Is game streaming a project goal? | Yes. [The work and play backlog](backlog-xv.md) sets the order. The v1 interface stays CLI-only. |

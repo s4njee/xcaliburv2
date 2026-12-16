@@ -6,25 +6,22 @@ use std::io::{self, Read};
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
+use xs_wire::algorithms::FileDigest;
 use xs_wire::resume::ResumePrefix;
 
-use crate::ffi::Xxh3_128;
-
-const O_NOFOLLOW: i32 = 0o400000;
-const O_NONBLOCK: i32 = 0o4000;
 const PREFIX_BUFFER: usize = 256 * 1024;
 
 fn open_destination(path: &Path) -> io::Result<File> {
-    OpenOptions::new().read(true).custom_flags(O_NOFOLLOW | O_NONBLOCK).open(path)
+    OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)
 }
 
 /// Hash exactly `size` bytes from the start. A short read is an error, as
 /// `hash_prefix_fd` treats a zero-length read as EIO.
-pub fn hash_prefix(file: &mut File, size: i64) -> io::Result<[u64; 2]> {
+fn hash_prefix(file: &mut File, size: i64, digest: FileDigest) -> io::Result<[u64; 2]> {
     if size < 0 {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "negative resume prefix"));
     }
-    let mut hash = Xxh3_128::new()?;
+    let mut hash = crate::ffi::file_hasher(digest, 0)?;
     let mut buffer = vec![0u8; PREFIX_BUFFER];
     let mut left = size as u64;
     while left > 0 {
@@ -45,7 +42,7 @@ fn revision(metadata: &Metadata) -> (u64, u64, i64, i64, i64, i64, i64) {
 
 fn source_unchanged(file: &File, path: &Path, before: &Metadata) -> bool {
     let Ok(after) = file.metadata() else { return false };
-    let Ok(named) = fs::metadata(path) else { return false };
+    let Ok(named) = fs::symlink_metadata(path) else { return false };
     let expected = revision(before);
     after.is_file() && named.is_file() && revision(&after) == expected && revision(&named) == expected
 }
@@ -53,7 +50,7 @@ fn source_unchanged(file: &File, path: &Path, before: &Metadata) -> bool {
 /// `destination_resume_prefix`: the existing destination prefix and its hash, or
 /// an empty prefix when the file is missing, empty, not regular, changed while
 /// it was read, or longer than the source.
-pub fn destination_prefix(path: &Path, limit: i64) -> ResumePrefix {
+pub fn destination_prefix(path: &Path, limit: i64, digest: FileDigest) -> ResumePrefix {
     if limit <= 0 {
         return ResumePrefix::default();
     }
@@ -63,7 +60,7 @@ pub fn destination_prefix(path: &Path, limit: i64) -> ResumePrefix {
         return ResumePrefix::default();
     }
     let size = (before.size() as i64).min(limit);
-    let Ok(sum) = hash_prefix(&mut file, size) else { return ResumePrefix::default() };
+    let Ok(sum) = hash_prefix(&mut file, size, digest) else { return ResumePrefix::default() };
     if !source_unchanged(&file, path, &before) {
         return ResumePrefix::default();
     }
@@ -72,7 +69,7 @@ pub fn destination_prefix(path: &Path, limit: i64) -> ResumePrefix {
 
 /// The sender's check in `Sender::read_one`: the offered bytes must still hash
 /// the same in the source file.
-pub fn source_prefix(path: &Path, offered: &ResumePrefix) -> Option<ResumePrefix> {
+pub fn source_prefix(path: &Path, offered: &ResumePrefix, digest: FileDigest) -> Option<ResumePrefix> {
     if offered.size <= 0 {
         return None;
     }
@@ -80,13 +77,13 @@ pub fn source_prefix(path: &Path, offered: &ResumePrefix) -> Option<ResumePrefix
     if file.metadata().ok()?.size() < offered.size as u64 {
         return None;
     }
-    let sum = hash_prefix(&mut file, offered.size).ok()?;
+    let sum = hash_prefix(&mut file, offered.size, digest).ok()?;
     (sum == offered.sum).then_some(*offered)
 }
 
-/// `out_restore_prefix`: copy the offered destination prefix into the temporary
-/// output only after the bytes still hash to the value NEED advertised.
-pub fn restore_prefix(output: &File, path: &Path, prefix: &ResumePrefix) -> io::Result<()> {
+/// `out_restore_prefix`: verify that the offered destination prefix still hashes to
+/// the value NEED advertised. Copy it only when using a temporary output.
+pub fn restore_prefix(output: &File, path: &Path, prefix: &ResumePrefix, digest: FileDigest, inplace: bool) -> io::Result<()> {
     if prefix.size <= 0 {
         return Ok(());
     }
@@ -95,7 +92,13 @@ pub fn restore_prefix(output: &File, path: &Path, prefix: &ResumePrefix) -> io::
     if !before.is_file() || before.size() < prefix.size as u64 {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "destination prefix disappeared"));
     }
-    let mut hash = Xxh3_128::new()?;
+    if inplace {
+        let target = output.metadata()?;
+        if (before.dev(), before.ino()) != (target.dev(), target.ino()) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "destination prefix belongs to a different file"));
+        }
+    }
+    let mut hash = crate::ffi::file_hasher(digest, 0)?;
     let mut buffer = vec![0u8; PREFIX_BUFFER];
     let mut offset = 0i64;
     while offset < prefix.size {
@@ -105,7 +108,9 @@ pub fn restore_prefix(output: &File, path: &Path, prefix: &ResumePrefix) -> io::
             return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "destination ended inside a resume prefix"));
         }
         hash.update(&buffer[..count])?;
-        output.write_all_at(&buffer[..count], offset as u64)?;
+        if !inplace {
+            output.write_all_at(&buffer[..count], offset as u64)?;
+        }
         offset += count as i64;
     }
     if hash.digest() != prefix.sum || !source_unchanged(&file, path, &before) {

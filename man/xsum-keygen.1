@@ -1,0 +1,90 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XSUM-KEYGEN 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xsum\-keygen \- Generate a post\-quantum signing key and its .pub file
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxsum keygen\fR <\fB\-o\fR|\fB\-\-out\fR> [\fB\-\-sig\-algo\fR] [\fB\-\-algo\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-progress\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Generate a post\-quantum signing key and its .pub file
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-o\fR, \fB\-\-out\fR \fI<OUT>\fR
+Private key path
+.TP
+\fB\-\-sig\-algo\fR \fI<SIG_ALGO>\fR [default: ml\-dsa\-65]
+Signature algorithm
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+ml\-dsa\-44
+.IP \(bu 2
+ml\-dsa\-65
+.IP \(bu 2
+ml\-dsa\-87
+.IP \(bu 2
+slh\-dsa\-sha2\-192f
+.RE
+.TP
+\fB\-\-algo\fR \fI<ALGO>\fR
+File digest algorithm (default BLAKE3 or the manifest\*(Aqs algorithm)
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+blake3
+.IP \(bu 2
+xxh3
+.IP \(bu 2
+sha256
+.IP \(bu 2
+sha512
+.IP \(bu 2
+sha3\-512
+.IP \(bu 2
+shake256\-512
+.RE
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+Suppress successful check output
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Report verification and comparison counts
+.TP
+\fB\-\-progress\fR \fI<PROGRESS>\fR [default: auto]
+Job status on stderr
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+auto
+.IP \(bu 2
+always
+.IP \(bu 2
+never
+.IP \(bu 2
+json
+.RE
+.TP
+\fB\-\-color\fR \fI<COLOR>\fR [default: auto]
+When to use color in the live display
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH "SEE ALSO"
+.BR xsum (1)

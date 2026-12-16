@@ -8,11 +8,16 @@ repository = "https://github.com/s4njee/xcaliburv2"
 description = "The xcalibur suite's machines: hosts.toml, host selectors and shared ssh connections"
 
 [dependencies]
+anyhow.workspace = true
+nix = { workspace = true, features = ["process", "signal"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+tempfile.workspace = true
 x-config.workspace = true
 toml = { workspace = true, features = ["default"] }
 
-[dev-dependencies]
-tempfile.workspace = true
+[target.'cfg(target_os = "linux")'.dependencies]
+nix = { workspace = true, features = ["sched"] }
 
 [lints.rust]
 unsafe_code = "forbid"

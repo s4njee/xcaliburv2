@@ -19,8 +19,36 @@ use ssh2_config::{HostParams, ParseRule, SshConfig};
 
 use super::{Authentication, Credentials, Protocol, Server};
 
-pub(super) mod filesystem;
+#[cfg(target_os = "linux")]
+pub(crate) mod filesystem;
+#[cfg(target_os = "linux")]
 pub use filesystem::Mount;
+#[cfg(any(target_os = "macos", test))]
+mod nfs;
+#[cfg(target_os = "macos")]
+pub use super::nfs_bridge::Mount;
+
+/// `SSH_FXP_SYMLINK` argument order. The draft says link path first; OpenSSH's sftp-server
+/// shipped the reverse long ago and everything built on it (Dropbear included) followed.
+/// Guessing wrong creates a link named after the target, relative to the session's working
+/// directory: outside the share. Unknown servers therefore get no symlink creation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SymlinkOrder {
+    OpenSsh,
+    Unknown,
+}
+
+impl SymlinkOrder {
+    pub(super) fn for_server(id: &[u8]) -> Self {
+        let id = String::from_utf8_lossy(id).to_ascii_lowercase();
+        let software = id.splitn(3, '-').nth(2).unwrap_or_default();
+        if software.starts_with("openssh") || software.starts_with("dropbear") {
+            Self::OpenSsh
+        } else {
+            Self::Unknown
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct HostKey {
@@ -328,14 +356,61 @@ pub fn connect(
             saving_supported: false,
         }));
     };
+    let symlinks = SymlinkOrder::for_server(&server_id.lock().unwrap());
+    #[cfg(target_os = "linux")]
     let mounted = filesystem::mount(
         runtime,
         ssh,
         sftp,
         root,
-        filesystem::SymlinkOrder::for_server(&server_id.lock().unwrap()),
+        symlinks,
+        &server.label(),
+        &directories.runtime,
+    )?;
+    #[cfg(target_os = "macos")]
+    let mounted = mount_nfs(
+        runtime,
+        ssh,
+        sftp,
+        root,
+        symlinks,
         &server.label(),
         &directories.runtime,
     )?;
     Ok(Outcome::Mounted(mounted))
+}
+
+/// Serve the session from the loopback NFS server and mount it (MAC-N5).
+#[cfg(target_os = "macos")]
+fn mount_nfs(
+    runtime: tokio::runtime::Runtime,
+    ssh: client::Handle<VerifyHost>,
+    sftp: SftpSession,
+    root: PathBuf,
+    symlinks: SymlinkOrder,
+    label: &str,
+    mount_root: &std::path::Path,
+) -> anyhow::Result<Mount> {
+    use std::os::unix::ffi::OsStrExt;
+
+    use super::nfs_bridge::{Export, Owner, mount, secret};
+
+    let root = root.as_os_str().as_bytes().to_vec();
+    // The account's own files are those owned as its home folder is.
+    let remote = runtime.block_on(async {
+        let home = sftp.canonicalize(".").await?;
+        let meta = sftp.metadata(home.as_bytes().to_vec()).await?;
+        Ok::<_, russh_sftp::client::error::Error>((
+            meta.uid.unwrap_or_default(),
+            meta.gid.unwrap_or_default(),
+        ))
+    })?;
+    let local = (
+        rustix::process::getuid().as_raw(),
+        rustix::process::getgid().as_raw(),
+    );
+    let owner = Owner { remote, local };
+    let far = nfs::SftpRemote::new(sftp, symlinks, Box::new(ssh));
+    let export = Export::new(far, root, owner, secret()?);
+    mount(runtime, export, label, mount_root)
 }

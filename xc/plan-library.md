@@ -127,7 +127,7 @@ let finished: Vec<FinishedPart> = parts.finish()?;     // each: path, size, fram
 
 ## How to read this plan
 
-The format matches [backlog.md](backlog.md): **Why**, **Scope**, **Done
+The format matches the [engine backlog](../docs/legacy/xc/backlog.md): **Why**, **Scope**, **Done
 when**, a priority and a size. **P0** is needed for xb's first milestone
 (M1). **P1** is needed for xb v1.0. **P2** is depth. Sizes: **S** days,
 **M** one to two weeks, **L** several weeks. "xb:" names the xb stories that

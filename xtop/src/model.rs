@@ -1,7 +1,8 @@
+use serde::{Deserialize, Serialize};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ProcessId {
     pub pid: u32,
     pub started: u64,
@@ -29,7 +30,8 @@ pub struct Process {
     pub gpu_memory: Option<u64>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Gpu {
     pub device_key: String,
     pub name: String,
@@ -46,7 +48,8 @@ pub struct Gpu {
     pub decoder: Option<u64>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct MemoryStats {
     pub total: Option<u64>,
     pub used: Option<u64>,
@@ -62,7 +65,8 @@ pub struct MemoryStats {
     pub swap_total: Option<u64>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct IoStats {
     pub label: String,
     pub read: Option<f64>,
@@ -78,7 +82,8 @@ pub struct IoStats {
     pub address: Option<String>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SystemStats {
     pub frequency_mhz: Option<u64>,
     pub frequency_nominal: bool,
@@ -90,7 +95,8 @@ pub struct SystemStats {
     pub battery: Option<(u64, String)>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Mount {
     pub name: String,
     pub device: String,
@@ -98,7 +104,17 @@ pub struct Mount {
     pub free: u64,
 }
 
-#[derive(Clone, Debug, Default)]
+/// What the whole machine draws, measured at its plug.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Wall {
+    pub watts: f64,
+    pub today_wh: Option<f64>,
+    pub month_wh: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Snapshot {
     pub cpu: Vec<Option<u64>>,
     pub cpu_total: Option<f64>,
@@ -121,8 +137,14 @@ pub struct Snapshot {
     pub network: Vec<Option<u64>>,
     pub network_stats: IoStats,
     pub cores: Vec<u64>,
+    pub wall: Option<Wall>,
+    /// Sent apart, and only what changed (`remote::wire`).
+    #[serde(skip)]
     pub processes: Vec<Process>,
+    /// By this machine's clock, also for another machine's snapshot.
+    #[serde(skip)]
     pub captured: Option<std::time::SystemTime>,
+    #[serde(skip)]
     pub fixture: bool,
     pub status: String,
     pub collection_ms: u128,

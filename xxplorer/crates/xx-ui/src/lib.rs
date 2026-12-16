@@ -12,11 +12,18 @@ pub mod hidden;
 pub mod image_lru;
 pub mod keymap;
 mod keymap_editor;
+pub mod mac_frame;
+pub mod mac_icons;
+#[cfg(target_os = "macos")]
+mod mac_services;
+pub mod menubar;
+mod openers;
 mod operations;
 pub mod palette;
 pub mod pinned;
 pub mod places;
 pub mod plasma;
+mod recents;
 pub mod scale;
 pub mod searches;
 pub mod send_to;
@@ -27,11 +34,14 @@ pub mod shell;
 pub mod sidebar_mode;
 mod spring;
 pub mod tags;
+pub mod text_keys;
 pub mod theme;
 pub mod thumbnails;
 pub mod visits;
 pub mod volumes;
+pub mod welcome;
 pub mod widgets;
+pub mod words;
 pub mod workspace;
 
 use std::collections::BTreeMap;
@@ -188,6 +198,7 @@ pub fn workspace_closed(id: WindowId, cx: &mut App) {
     published.visible.remove(&id);
     published.flush();
     session::close(id, cx);
+    menubar::window_closed(cx);
 }
 
 pub fn init_session(cx: &mut App) {
@@ -205,6 +216,11 @@ pub fn init(cx: &mut App) {
     settings::init(cx);
     hidden::init(cx);
     plasma::init(cx);
+    #[cfg(target_os = "macos")]
+    {
+        mac_icons::init(cx);
+        text_keys::init(cx);
+    }
     // Relative dates (B16): "Today" turns into "Yesterday" at midnight without other changes.
     cx.spawn(async |cx| {
         loop {
@@ -221,6 +237,7 @@ pub fn init(cx: &mut App) {
         settings::theme_choice(cx),
         gpui::WindowAppearance::Dark,
         settings::accent(cx),
+        settings::corners(cx) == xx_core::config::Corners::Sharp,
         cx,
     );
     cx.set_global(Desktop {
@@ -249,6 +266,9 @@ pub fn init(cx: &mut App) {
     places::init(cx);
     sidebar_mode::init(cx);
     send_to::init(cx);
+    #[cfg(target_os = "macos")]
+    mac_services::init(cx);
+    recents::quick(cx);
     shell::service_menus::init(cx);
     let style = std::env::var("XXPLORER_ICONS")
         .ok()
@@ -474,10 +494,17 @@ pub fn window_options(cx: &App) -> WindowOptions {
         titlebar: Some(TitlebarOptions {
             // Replaced by "‹folder› — xxplorer" on the first render.
             title: Some("xxplorer".into()),
-            ..Default::default()
+            // The header is the title bar (MAC-A2).
+            appears_transparent: cfg!(target_os = "macos"),
+            traffic_light_position: cfg!(target_os = "macos")
+                .then(|| mac_frame::lights(theme::panels())),
         }),
         // KWin otherwise draws its own title bar above our header bar (plan §2.2).
-        window_decorations: Some(WindowDecorations::Client),
+        window_decorations: Some(if cfg!(target_os = "macos") {
+            WindowDecorations::Server
+        } else {
+            WindowDecorations::Client
+        }),
         app_id: Some(APP_ID.into()),
         ..Default::default()
     }
@@ -502,18 +529,40 @@ pub fn open_window_selecting(
     Ok(handle)
 }
 
+/// `window` moved and shrunk as little as it takes to be all on a display's `space`.
+fn fit(window: Bounds<gpui::Pixels>, space: Bounds<gpui::Pixels>) -> Bounds<gpui::Pixels> {
+    let within = window.size.min(&space.size);
+    let far = space.bottom_right() - point(within.width, within.height);
+    let origin = window.origin.max(&space.origin).min(&far);
+    Bounds::new(origin, within)
+}
+
 pub(crate) fn open_workspace(
     state: WindowState,
     select: Vec<PathBuf>,
     cx: &mut App,
 ) -> anyhow::Result<WindowHandle<Workspace>> {
     let mut options = window_options(cx);
+    let mut native = state.native.clone();
     if let Some(g) = state.geometry {
         let bounds = Bounds::new(
             // The saved geometry is the compositor's logical pixels, not design units.
             point(gpui::px(g.x as f32), gpui::px(g.y as f32)),
             size(gpui::px(g.width as f32), gpui::px(g.height as f32)),
         );
+        // On the Mac the position is the display's, which may have gone since.
+        let bounds = if cfg!(target_os = "macos") {
+            let display = (cx.displays().into_iter())
+                .find(|display| display.uuid().ok().map(|id| id.as_u128()) == g.display);
+            if display.is_none() {
+                native = None;
+            }
+            let display = display.or_else(|| cx.primary_display());
+            options.display_id = display.as_ref().map(|display| display.id());
+            display.map_or(bounds, |display| fit(bounds, display.visible_bounds()))
+        } else {
+            bounds
+        };
         options.window_bounds = Some(match g.mode {
             WindowMode::Normal => WindowBounds::Windowed(bounds),
             WindowMode::Maximized => WindowBounds::Maximized(bounds),
@@ -527,6 +576,10 @@ pub(crate) fn open_workspace(
                 theme::system_appearance(window.appearance(), cx)
             })
             .detach();
+        // Puts the window back on its Space (MAC-A12).
+        if let Some(native) = native {
+            window.restore_native_window_state(&native);
+        }
         cx.new(|cx| Workspace::new(state, select, window, cx))
     })?;
     remember_window(*handle, cx);
@@ -534,8 +587,30 @@ pub(crate) fn open_workspace(
 }
 
 #[cfg(test)]
+mod cloud_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_returns_to_where_it_can_be_reached() {
+        let at = |x: f32, y: f32, w: f32, h: f32| {
+            Bounds::new(
+                point(gpui::px(x), gpui::px(y)),
+                size(gpui::px(w), gpui::px(h)),
+            )
+        };
+        let laptop = at(0., 34., 1440., 800.);
+        let there = at(100., 80., 900., 600.);
+        assert_eq!(fit(there, laptop), there);
+        // From a larger display that is no longer there.
+        assert_eq!(
+            fit(at(2000., 900., 900., 600.), laptop),
+            at(540., 234., 900., 600.)
+        );
+        assert_eq!(fit(at(-50., 0., 2500., 1300.), laptop), laptop);
+    }
 
     #[test]
     fn targets_group_by_parent() {

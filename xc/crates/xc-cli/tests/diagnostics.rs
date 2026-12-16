@@ -76,7 +76,7 @@ fn usability_evidence_stderr() {
             "extract one member",
             root,
             &["extract", "p.tar.gz", "-C", "e", "p/a.txt"],
-            2,
+            0,
         ),
         ("cat by basename", root, &["cat", "p.tar.gz", "a.txt"], 1),
         ("long listing", root, &["list", "-l", "p.tar.gz"], 0),

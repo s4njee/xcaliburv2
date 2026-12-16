@@ -9,7 +9,7 @@
 //! `browse::framed`.
 
 use std::collections::BTreeMap;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::sync::mpsc::{Receiver, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -22,6 +22,11 @@ pub(crate) const SEEKABLE_MAGIC: u32 = 0x8F92_EAB1;
 pub(crate) const FOOTER_LEN: usize = 9;
 /// The largest frame the writer cuts, and the reader decodes into memory.
 pub(crate) const MAX_FRAME_SIZE: usize = 1 << 30;
+/// The maximum number of entries in a seek table used by xc.
+pub(crate) const MAX_FRAMES: u64 = 1 << 22;
+pub(crate) const MANIFEST_MAGIC: u32 = 0x184D_2A5D;
+pub(crate) const MANIFEST_TAG: &[u8] = b"XCMANIFEST\0";
+pub(crate) const MANIFEST_PREFIX_LEN: usize = 8 + MANIFEST_TAG.len();
 
 /// One frame's sizes in the seek table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +49,50 @@ pub(crate) fn seek_table(frames: &[FrameSizes]) -> Vec<u8> {
     table.push(0);
     table.extend_from_slice(&SEEKABLE_MAGIC.to_le_bytes());
     table
+}
+
+/// An index for a completed seekable zstd stream.
+pub struct ZstdSeekIndex(Vec<FrameSizes>);
+
+impl ZstdSeekIndex {
+    /// Append a manifest and a terminal seek table to the indexed stream.
+    /// The original stream and table remain an independently valid prefix.
+    pub fn append_manifest(
+        mut self,
+        output: &mut dyn Write,
+        input: &mut dyn Read,
+        manifest_size: u64,
+    ) -> io::Result<()> {
+        if self.0.len() as u64 + 2 > MAX_FRAMES {
+            return Err(io::Error::other("too many zstd frames to embed a manifest"));
+        }
+        let packed_size = manifest_size
+            .checked_add(MANIFEST_PREFIX_LEN as u64)
+            .and_then(|size| u32::try_from(size).ok())
+            .ok_or_else(|| io::Error::other("manifest is too large for a zstd skippable frame"))?;
+        let prefix_table_size = (8 + self.0.len() * 8 + FOOTER_LEN) as u32;
+        self.0.extend([
+            FrameSizes {
+                compressed: prefix_table_size,
+                decompressed: 0,
+            },
+            FrameSizes {
+                compressed: packed_size,
+                decompressed: 0,
+            },
+        ]);
+
+        output.write_all(&MANIFEST_MAGIC.to_le_bytes())?;
+        output.write_all(&(packed_size - 8).to_le_bytes())?;
+        output.write_all(MANIFEST_TAG)?;
+        if crate::copy(&mut input.take(manifest_size), output)? != manifest_size {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "incomplete manifest",
+            ));
+        }
+        output.write_all(&seek_table(&self.0))
+    }
 }
 
 /// A zstd compressor for one frame, with the content checksum on, so that
@@ -231,12 +280,16 @@ impl<W: Write> Writer<W> {
         }
     }
 
-    /// Compress what is left, write the seek table, and return the output.
-    pub(crate) fn finish(self) -> io::Result<W> {
-        self.finish_after(Vec::new())
+    /// Compress what is left, write the seek table, and return the output and index.
+    pub(crate) fn finish(self) -> io::Result<(W, ZstdSeekIndex)> {
+        self.finish_indexed(Vec::new())
     }
 
-    pub(crate) fn finish_after(mut self, mut preceding: Vec<FrameSizes>) -> io::Result<W> {
+    pub(crate) fn finish_after(self, preceding: Vec<FrameSizes>) -> io::Result<W> {
+        self.finish_indexed(preceding).map(|(output, _)| output)
+    }
+
+    fn finish_indexed(mut self, mut preceding: Vec<FrameSizes>) -> io::Result<(W, ZstdSeekIndex)> {
         // An empty input still gets one frame, so the output starts like
         // any other zstd file.
         if !self.input.is_empty() || self.sent() == 0 {
@@ -253,7 +306,7 @@ impl<W: Write> Writer<W> {
         }
         preceding.append(&mut self.frames);
         self.output.write_all(&seek_table(&preceding))?;
-        Ok(self.output)
+        Ok((self.output, ZstdSeekIndex(preceding)))
     }
 
     fn sent(&self) -> u64 {
@@ -336,7 +389,7 @@ mod tests {
         for piece in input.chunks(chunk.max(1)) {
             writer.write_all(piece).unwrap();
         }
-        writer.finish().unwrap()
+        writer.finish().unwrap().0
     }
 
     /// The frames a seekable file lists, read back from its footer.

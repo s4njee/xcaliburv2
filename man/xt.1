@@ -1,0 +1,157 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XT 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xt \- Run commands on a timer, a schedule, or a file change
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxt\fR [\fB\-x \fR] [\fB\-k\fR|\fB\-\-timeout\fR] [\fB\-\-grace\fR] [\fB\-\-awake\fR] [\fB\-\-skip\-missed\fR] [\fB\-y\fR|\fB\-\-yes\fR] [\fB\-\-overlap\fR] [\fB\-\-count\fR] [\fB\-\-until\fR] [\fB\-\-diff\fR] [\fB\-\-exit\-on\-change\fR] [\fB\-\-exit\-on\-success\fR] [\fB\-\-restart\fR] [\fB\-\-all\fR] [\fB\-\-detach\fR] [\fB\-n \fR] [\fB\-\-notify\fR] [\fB\-\-dry\-run\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-progress\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIWHEN\fR] [\fICOMMAND\fR] 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Run commands on a timer, a schedule, or a file change
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-x\fR \fI<COMMAND>...\fR
+Start the command arguments (equivalent to \-\-)
+.TP
+\fB\-k\fR, \fB\-\-timeout\fR \fI<TIMEOUT>\fR
+Stop the command after this duration
+.TP
+\fB\-\-grace\fR \fI<GRACE>\fR [default: 10s]
+Time between sending TERM and KILL
+.TP
+\fB\-\-awake\fR
+Exclude suspended time from duration timers
+.TP
+\fB\-\-skip\-missed\fR
+Skip an absolute timer missed during suspend or a clock jump
+.TP
+\fB\-y\fR, \fB\-\-yes\fR
+Run a timer more than 24 hours away without an interactive prompt
+.TP
+\fB\-\-overlap\fR
+Launch repeat runs even when another run is active
+.TP
+\fB\-\-count\fR \fI<COUNT>\fR
+Stop after launching N runs
+.TP
+\fB\-\-until\fR \fI<TIME>\fR
+Stop launching repeat runs at this time
+.TP
+\fB\-\-diff\fR
+Watch output and highlight changes between runs
+.TP
+\fB\-\-exit\-on\-change\fR
+Stop the watch when output changes
+.TP
+\fB\-\-exit\-on\-success\fR
+Stop the watch after a successful run
+.TP
+\fB\-\-restart\fR
+Restart a file\-triggered command on another change
+.TP
+\fB\-\-all\fR
+Include paths ignored by .gitignore
+.TP
+\fB\-\-detach\fR
+Hand a one\-shot job to the user service manager
+.TP
+\fB\-n\fR
+Notify the desktop when the command ends
+.TP
+\fB\-\-notify\fR[=\fI<NOTIFY>\fR]
+Notify the desktop or an ntfy topic (use \-\-notify=TARGET)
+.TP
+\fB\-\-dry\-run\fR
+Show what would run
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+Suppress informational messages
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Report starts and skipped runs
+.TP
+\fB\-\-progress\fR \fI<PROGRESS>\fR [default: auto]
+Choose the progress display
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+auto
+.IP \(bu 2
+always
+.IP \(bu 2
+never
+.IP \(bu 2
+json
+.RE
+.TP
+\fB\-\-color\fR \fI<COLOR>\fR [default: auto]
+Choose when to use color
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+[\fIWHEN\fR]
+Time, trigger and paths, or a detached\-timer operation
+.TP
+[\fICOMMAND\fR]
+Command and its arguments
+.SH TIME AND COMMANDS
+A clock time means its next occurrence in the local time zone. Dates, weekdays,
+durations such as 1h30m, and explicit UTC offsets on dated times use the same
+syntax as x-time. An absolute timer more than 24 hours away requires confirmation
+or \fB\-\-yes\fR. Linux duration timers include suspended time unless
+\fB\-\-awake\fR is given. A missed absolute timer runs late unless
+\fB\-\-skip\-missed\fR is set.
+.PP
+Everything after \fB\-x\fR or \fB\-\-\fR is passed as command arguments.
+Use \fBsh \-c\fR explicitly for shell syntax. One-shot commands inherit
+standard input. Repeated, file-triggered, and detached commands do not read
+standard input. A time limit signals the whole command process group.
+.SH TRIGGERS
+\fBevery INTERVAL\fR starts immediately. Later runs are scheduled from the
+previous start. A tick during an active run is skipped unless
+\fB\-\-overlap\fR is set. \fB\-\-count\fR counts launches and
+\fB\-\-until\fR stops new launches at a wall-clock time.
+An output watch combines standard output and standard error, up to 16 MiB per run.
+On a terminal it shows each result full screen. Redirected output is emitted as-is.
+.PP
+\fBon PATH...\fR watches files and directory trees, including newly created
+subdirectories. It waits for a change before starting a command. Changes during
+a run are coalesced into one follow-up, or restart the command with
+\fB\-\-restart\fR. Each argument exactly matching \fB{}\fR expands to
+one argument per changed absolute path. The default filters paths using
+ancestor .gitignore files. Use \fB\-\-all\fR to bypass filtering.
+.SH DETACHED TIMERS
+\fBxt ls\fR lists pending timers. \fBxt cancel ID\fR stops and removes a
+timer and its command. \fBxt log ID\fR reads its program output.
+.PP
+Linux uses persistent systemd user timers and the user journal. A user manager
+kept alive with systemd lingering can run jobs while logged out and after a
+reboot. Otherwise the manager catches up missed timers when it next starts.
+macOS uses LaunchAgents and catches up at the next login.
+The timer records the working directory and environment in private XDG state.
+Keep the xt or xcalibur executable at the location where it was scheduled.
+.SH NOTIFICATIONS
+\fB\-n\fR uses notify-send on Linux and osascript on macOS.
+\fB\-\-notify=ntfy:TOPIC\fR uses curl and sends to https://ntfy.sh by default.
+Set \fBXCAL_XT_NTFY_URL\fR to use another ntfy server.
+Standalone countdowns ring the terminal bell and use a desktop notification
+by default. In the stopwatch, Space records a lap and q quits.
+.SH EXIT STATUS
+A command returns its exit status. With multiple launches, the last completed
+run determines the status. xt returns 1 for runtime errors, 2 for usage errors,
+3 when a far-future timer is declined, 20 when interrupted, and 124 when a
+command exceeds its time limit.

@@ -9,6 +9,7 @@ pub mod devclean;
 pub mod fs;
 pub mod mounts;
 pub mod ncdu;
+pub mod protect;
 pub mod scan;
 pub mod total;
 pub mod tree;
@@ -16,6 +17,6 @@ pub mod treemap;
 pub mod verify;
 
 pub use classes::Class;
-pub use scan::{Progress, ScanOptions, scan, scan_path};
+pub use scan::{Progress, ScanOptions, firmlinked, scan, scan_path};
 pub use total::total_size;
 pub use tree::{Kind, NodeData, NodeId, ROOT, ScanError, ScanInfo, SizeMode, Tree, flags};

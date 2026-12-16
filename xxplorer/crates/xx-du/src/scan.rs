@@ -39,6 +39,24 @@ pub struct ScanOptions {
     pub threads: usize,
     /// A folder read taking longer than this marks its device unresponsive.
     pub stall_timeout: Duration,
+    /// Folders not entered because the same folder is counted at its macOS firmlink
+    /// (`/System/Volumes/Data/Users`, counted as `/Users`). [`scan_path`] fills it when the
+    /// scan starts at `/` on a Mac (MAC-D8).
+    pub firmlinked: Vec<PathBuf>,
+}
+
+/// Files this big or bigger are asked whether they are APFS clones (one more call each;
+/// small clones change little).
+pub const CLONE_CHECK_MIN: u64 = 1024 * 1024;
+
+/// The folders under `/System/Volumes/Data` that macOS shows at `/` too (`/usr/share/firmlinks`:
+/// "/Users<TAB>Users" lines).
+pub fn firmlinked(firmlinks: &str) -> Vec<PathBuf> {
+    firmlinks
+        .lines()
+        .filter_map(|line| line.split('\t').nth(1))
+        .map(|target| Path::new("/System/Volumes/Data").join(target.trim()))
+        .collect()
 }
 
 impl Default for ScanOptions {
@@ -50,6 +68,7 @@ impl Default for ScanOptions {
             exclude: Vec::new(),
             threads: 0,
             stall_timeout: Duration::from_secs(10),
+            firmlinked: Vec::new(),
         }
     }
 }
@@ -148,6 +167,8 @@ struct Shared<F: Fs> {
     mounts: MountTable,
     opts: ScanOptions,
     exclude: Vec<(glob::Pattern, bool)>,
+    /// APFS clone ids already counted, by device: whole copies count once.
+    clones: Mutex<HashSet<(u64, u64)>>,
 }
 
 /// Scan `root` on the real filesystem. The root itself is resolved first (a symlink given as
@@ -159,10 +180,18 @@ pub fn scan_path(
     progress: impl FnMut(&Tree, &Progress),
 ) -> Tree {
     let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let mut opts = opts.clone();
+    // From `/` a Mac's data volume is reached through its firmlinks and again at
+    // /System/Volumes/Data: count it once, where it is shown (MAC-D8).
+    if cfg!(target_os = "macos") && root == Path::new("/") && opts.firmlinked.is_empty() {
+        opts.firmlinked = std::fs::read_to_string("/usr/share/firmlinks")
+            .map(|t| firmlinked(&t))
+            .unwrap_or_default();
+    }
     scan(
         Arc::new(RealFs),
         &root,
-        opts,
+        &opts,
         MountTable::current(),
         cancel,
         progress,
@@ -247,6 +276,7 @@ pub fn scan<F: Fs>(
         mounts,
         opts: opts.clone(),
         exclude,
+        clones: Mutex::new(HashSet::new()),
     });
     let (tx, rx) = mpsc::channel::<Msg>();
     for w in 0..threads {
@@ -417,6 +447,7 @@ fn watchdog<F: Fs>(
 }
 
 fn worker<F: Fs>(shared: &Shared<F>, w: usize, tx: &mpsc::Sender<Msg>) {
+    let _local = xx_core::cloud::no_downloads();
     loop {
         let job = {
             let mut jobs = shared.jobs.lock().unwrap();
@@ -581,6 +612,13 @@ fn read_folder<F: Fs>(shared: &Shared<F>, job: &Job) -> Vec<Step> {
             data.flags |= flags::EXCLUDED;
             data.apparent = 0;
             data.allocated = 0;
+        } else if st.kind == Kind::Dir
+            && !shared.opts.firmlinked.is_empty()
+            && shared.opts.firmlinked.iter().any(|f| *f == full())
+        {
+            data.flags |= flags::FIRMLINKED;
+            data.apparent = 0;
+            data.allocated = 0;
         } else if st.kind == Kind::Dir {
             if st.dev != shared.root_dev && shared.mounts.is_kernel_fs(st.dev) {
                 data.flags |= flags::KERNEL_FS;
@@ -596,8 +634,22 @@ fn read_folder<F: Fs>(shared: &Shared<F>, job: &Job) -> Vec<Step> {
             }
         } else if st.kind == Kind::File {
             data.class = Class::of(&name, st.apparent, job.context);
-            if st.apparent > 0 && st.allocated + 4096 < st.apparent {
+            if st.bsd_flags & crate::fs::SF_DATALESS != 0 {
+                data.flags |= flags::DATALESS;
+            } else if st.apparent > 0 && st.allocated + 4096 < st.apparent {
                 data.flags |= flags::SPARSE;
+            }
+            // APFS clones (MAC-D8): whole copies count once; a changed copy counts only
+            // what it changed, the rest being counted at the file it was copied from.
+            if st.allocated >= CLONE_CHECK_MIN
+                && let Some(clone) = fs.clone_info(&dir, &name)
+            {
+                let first =
+                    clone.refcnt > 1 && shared.clones.lock().unwrap().insert((st.dev, clone.id));
+                if !first && clone.private < st.allocated {
+                    data.allocated = clone.private;
+                    data.flags |= flags::CLONE;
+                }
             }
         }
         if descend {

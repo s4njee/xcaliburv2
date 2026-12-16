@@ -5,10 +5,10 @@
 #   - its map's menu ▸ Show in file manager reaches xxplorer through FileManager1 (xxplorer owns it
 #     on this private bus only), which shows the item selected,
 #   - a second `xxdu` launch hands its folder to the running instance and exits,
+#   - scan flags survive handoff and use a fresh scan even when a cached scan exists,
 #   - `xxdu --import FILE.json` opens an ncdu export in a window.
 # Captures OUT_DIR/xxdu-*.png. Needs labwc, grim, magick, tesseract, wayland-scanner, cc, qdbus6
-# and target/debug/{xxplorer,xxdu,spike-set-scale}. Needs labwc, grim, magick, tesseract, 7z, wayland-scanner, cc,
-# qdbus6 and target/debug/{xxplorer,spike-set-scale}.
+# and target/debug/{xxplorer,xxdu,spike-set-scale}.
 #   scripts/e2e/xxdu-standalone.sh OUT_DIR
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -23,7 +23,7 @@ if [[ "${1:-}" == --nested ]]; then
     fail() {
         echo "FAIL $1" >> "$W/report"
         grim "$out/xxdu-failed.png" || :
-        cp "$W"/app*.log "$out/" 2>/dev/null
+        cp "$W/app.log" "$W/xxdu.log" "$out/" 2>/dev/null || :
         exit 1
     }
     locations() {
@@ -65,6 +65,14 @@ if [[ "${1:-}" == --nested ]]; then
     xxdu=$!
     for _ in {1..80}; do du_lines | grep -q "^du"$'\t'"$h/data"$'\t'done && break; sleep 0.1; done
     du_lines | grep -q "^du"$'\t'"$h/data"$'\t'done || fail "xxdu's scan finishes ($(du_lines))"
+    bytes_for_data() {
+        du_lines | awk -F '\t' -v root="$h/data" '$1 == "du" && $2 == root && $3 == "done" {print $4}'
+    }
+    original_bytes=$(bytes_for_data)
+    for _ in {1..80}; do compgen -G "$XDG_CACHE_HOME/xxplorer/du/*.ncdu.zst" >/dev/null && break; sleep 0.1; done
+    caches=("$XDG_CACHE_HOME"/xxplorer/du/*.ncdu.zst)
+    [[ -f "${caches[0]}" ]] || fail "the first scan was cached"
+    sha256sum "${caches[0]}" > "$W/data-cache.sha256"
     "$W/titles" > "$W/titles.txt"
     grep -qP "^dev\.xxplorer\.DiskUsage\tDisk usage — data$" "$W/titles.txt" ||
         fail "the window has app id dev.xxplorer.DiskUsage ($(cat "$W/titles.txt" | tr '\n' '|'))"
@@ -93,16 +101,25 @@ if [[ "${1:-}" == --nested ]]; then
     du_lines | grep -q "^du"$'\t'"$h/data/music"$'\t' || fail "the running instance opened music ($(du_lines | tr '\n' '|'))"
     pass "a second launch opens its window in the running instance"
 
+    # The existing cache includes videos. A forwarded exclusion must scan and omit their bytes.
+    timeout 10 "$cargo_target/debug/xxdu" --exclude videos "$h/data" >>"$W/xxdu.log" 2>&1 ||
+        fail "a launch with scan flags exits after forwarding"
+    filtered_bytes() { bytes_for_data | awk -v original="$original_bytes" '$1 > 0 && $1 < original'; }
+    for _ in {1..60}; do [[ -n "$(filtered_bytes)" ]] && break; sleep 0.1; done
+    [[ -n "$(filtered_bytes)" ]] || fail "the forwarded exclusion changes the scan ($(du_lines | tr '\n' '|'))"
+    pass "a forwarded exclusion bypasses the shared cache"
+
     # --import: an ncdu export in a window, no scan.
     "$cargo_target/debug/xxdu" --export "$W/data.json" "$h/data" 2>>"$W/xxdu.log" || fail "xxdu --export"
     "$cargo_target/debug/xxdu" --import "$W/data.json" >>"$W/xxdu.log" 2>&1 &
     imp=$!
-    for _ in {1..60}; do [[ $("$W/titles" | grep -c "^dev.xxplorer.DiskUsage") == 3 ]] && break; sleep 0.1; done
-    [[ $("$W/titles" | grep -c "^dev.xxplorer.DiskUsage") == 3 ]] || fail "--import opens a window"
+    for _ in {1..60}; do [[ $("$W/titles" | grep -c "^dev.xxplorer.DiskUsage") == 4 ]] && break; sleep 0.1; done
+    [[ $("$W/titles" | grep -c "^dev.xxplorer.DiskUsage") == 4 ]] || fail "--import opens a window"
     sleep 0.8
     shot xxdu-import
     grep -q "^export" "$W/xxdu-import.words" || fail "the imported window says it's from an ncdu export"
     pass "xxdu --import opens the export in a window"
+    sha256sum --check --status "$W/data-cache.sha256" || fail "the shared cache keeps the unfiltered scan"
     kill "$imp" "$xxdu" 2>/dev/null || :
     grep -q panicked "$W/xxdu.log" && fail "xxdu panicked"
 
@@ -147,7 +164,7 @@ XML
 export XDG_RUNTIME_DIR="$W/runtime" XDG_CACHE_HOME="$W/xdg/cache" XDG_STATE_HOME="$W/xdg/state" \
     XDG_DATA_HOME="$W/xdg/data" XDG_CONFIG_HOME="$W/xdg/config" HOME="$h" W \
     WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER=pixman XDG_CURRENT_DESKTOP=labwc \
-    XXPLORER_THEME=shadcn-dark XXPLORER_SCALE=100
+    XXPLORER_THEME=dark XXPLORER_SCALE=100
 unset WAYLAND_DISPLAY DISPLAY XXPLORER_FILEMANAGER1 XXPLORER_MULTI_INSTANCE XXDU_MULTI_INSTANCE
 printf -v startup '%q --nested %q' "$0" "$out"
 timeout 180s dbus-run-session --config-file="$root/scripts/e2e/session.conf" -- \

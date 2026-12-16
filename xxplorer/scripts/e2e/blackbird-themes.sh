@@ -19,7 +19,7 @@ bin="$cargo_target/debug"
 themes=(
     "blackbird 16,18,20"
     "blackbird-light 247,248,249"
-    "dark 10,10,10"
+    "dark 22,22,22"
     "light 255,255,255"
     "high-contrast 0,0,0"
 )

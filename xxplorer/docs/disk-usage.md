@@ -72,7 +72,8 @@ Settings ▸ Disk usage, or `[diskusage]` in `~/.config/xxplorer/config.toml`:
 | `threads` | `"auto"` | scan threads: `auto` or a number |
 
 Cached scans live in `~/.cache/xxplorer/du/` and are shown with their age ("scanned 3 days
-ago"); Rescan for a fresh one.
+ago"); Rescan for a fresh one. `--exclude`, `--one-file-system` (`-x`), and
+`--no-one-file-system` start a fresh scan and leave the shared cache alone.
 
 ## ncdu
 

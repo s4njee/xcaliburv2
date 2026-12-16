@@ -10,6 +10,11 @@
 //! - **plocate** holds every path `updatedb` saw at its last run (a daily timer by default), so
 //!   new files are missing and deleted ones are dropped by the `lstat`. It matches substrings of
 //!   whole paths; `/etc/updatedb.conf` says what it skips. Names only: no tags or contents.
+//! - **Spotlight** (macOS, MAC-X1) is live and matches the start of words in names, contents,
+//!   tags and metadata. It is asked through its API, which sends the first results within about
+//!   150 ms. It answers only for a folder it has in its index: not hidden folders,
+//!   `~/Library/Caches`, volumes with indexing off or network shares, which are walked. Folders
+//!   excluded below an indexed one (Spotlight's Privacy list) are missed; Search Live walks.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{BufRead, BufReader, Read};
@@ -29,6 +34,7 @@ use crate::query::{Candidate, Query, Test};
 pub enum Backend {
     Baloo,
     Plocate,
+    Spotlight,
 }
 
 impl Backend {
@@ -37,6 +43,7 @@ impl Backend {
         match self {
             Backend::Baloo => "Baloo",
             Backend::Plocate => "plocate",
+            Backend::Spotlight => "Spotlight",
         }
     }
 
@@ -44,6 +51,7 @@ impl Backend {
         match self {
             Backend::Baloo => "baloo",
             Backend::Plocate => "plocate",
+            Backend::Spotlight => "spotlight",
         }
     }
 }
@@ -86,6 +94,8 @@ pub struct Prune {
 pub struct Indexes {
     pub baloo: Option<Baloo>,
     pub plocate: Option<Plocate>,
+    /// Spotlight can be asked (macOS).
+    pub spotlight: bool,
 }
 
 impl Indexes {
@@ -127,7 +137,11 @@ impl Indexes {
                 prune,
             })
         });
-        Self { baloo, plocate }
+        Self {
+            baloo,
+            plocate,
+            spotlight: cfg!(target_os = "macos"),
+        }
     }
 }
 
@@ -349,6 +363,8 @@ pub struct Folder<'a> {
     pub fstype: Option<&'a str>,
     /// The user's home folder.
     pub home: &'a Path,
+    /// Spotlight has the folder in its index (macOS).
+    pub spotlight: bool,
 }
 
 /// [`choose`] for the folder `root` on this machine: its real path, filesystem type and the
@@ -377,18 +393,27 @@ pub fn plan(
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_default();
+    #[cfg(target_os = "macos")]
+    // The root of the disk stands for every volume Spotlight indexes (Finder's This Mac).
+    let spotlight = indexes.spotlight
+        && matches!(setting, SearchIndex::Auto | SearchIndex::Spotlight)
+        && (real_root == Path::new("/") || xx_sys::spotlight::knows(&real_root));
+    #[cfg(not(target_os = "macos"))]
+    let spotlight = false;
     let folder = Folder {
         root,
         real_root: &real_root,
         fstype: fstype.as_deref(),
         home: &home,
+        spotlight,
     };
     choose(setting, &folder, query, options, indexes)
 }
 
-/// Decide how to search `folder` for `query`. `Auto` uses Baloo where it indexes the folder
-/// (it is live), and plocate only for searches of the home folder or above (it can be a day
-/// old, and a smaller folder walks quickly). Choosing one index uses it wherever it can answer.
+/// Decide how to search `folder` for `query`. `Auto` uses Spotlight or Baloo where it indexes
+/// the folder (both are live), and plocate only for searches of the home folder or above (it can
+/// be a day old, and a smaller folder walks quickly). Choosing one index uses it wherever it can
+/// answer.
 pub fn choose(
     setting: SearchIndex,
     folder: &Folder,
@@ -455,13 +480,45 @@ pub fn choose(
             real_root: folder.real_root.to_owned(),
         })
     };
+    let spotlight = || -> Result<IndexRun, String> {
+        if !indexes.spotlight {
+            return Err("Spotlight is only on a Mac".into());
+        }
+        if !folder.spotlight {
+            return Err("Spotlight doesn't index this folder".into());
+        }
+        if options.hidden {
+            return Err("Spotlight doesn't find every hidden file".into());
+        }
+        if query
+            .terms
+            .iter()
+            .any(|term| term.negated && matches!(term.test, Test::Content(_) | Test::Meta(..)))
+        {
+            return Err("Spotlight can't leave out contents or metadata".into());
+        }
+        let words = spotlight_query(query).ok_or("Spotlight can't look up this query")?;
+        Ok(IndexRun {
+            backend: Backend::Spotlight,
+            program: "/usr/bin/mdfind".into(),
+            args: vec![words.into()],
+            updated: None,
+            real_root: folder.real_root.to_owned(),
+        })
+    };
     match setting {
         SearchIndex::Walk => Plan::Walk { why: None },
+        SearchIndex::Spotlight => {
+            spotlight().map_or_else(|why| Plan::Walk { why: Some(why) }, Plan::Index)
+        }
         SearchIndex::Baloo => baloo().map_or_else(|why| Plan::Walk { why: Some(why) }, Plan::Index),
         SearchIndex::Plocate => {
             plocate().map_or_else(|why| Plan::Walk { why: Some(why) }, Plan::Index)
         }
         SearchIndex::Auto => {
+            if let Ok(run) = spotlight() {
+                return Plan::Index(run);
+            }
             if let Ok(run) = baloo() {
                 return Plan::Index(run);
             }
@@ -524,7 +581,11 @@ pub fn baloo_query(query: &Query) -> Option<String> {
     for term in query.terms.iter().filter(|term| !term.negated) {
         match &term.test {
             Test::Name(text) => parts.extend(words(text).map(|w| format!("filename:{w}"))),
-            Test::Glob(glob) => parts.extend(glob_words(glob.glob().glob())),
+            Test::Glob(glob) => parts.extend(
+                glob_words(glob.glob().glob())
+                    .into_iter()
+                    .map(|w| format!("filename:{w}")),
+            ),
             Test::Ext(list) => {
                 let exts: Vec<String> = list
                     .iter()
@@ -555,6 +616,125 @@ pub fn baloo_query(query: &Query) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" "))
 }
 
+/// The query in Spotlight's language (MAC-X1), from the terms it can look up, all of which must
+/// hold: words of names and globs at word starts, as Finder searches (fast; `report` finds
+/// `Q3 report.pdf` but not `myreport.pdf`), extensions, kinds, sizes, dates, tags, words of
+/// contents and metadata. Terms with `-` are left to the check of every result. `None` when no
+/// term gives it anything.
+pub fn spotlight_query(query: &Query) -> Option<String> {
+    use crate::query::Kind;
+    use xx_du::classes::Class;
+    let word = |attribute: &str, word: &str| format!("{attribute} == \"{word}*\"cdw");
+    let mut parts: Vec<String> = Vec::new();
+    for term in query.terms.iter().filter(|term| !term.negated) {
+        match &term.test {
+            Test::Name(text) => parts.extend(words(text).map(|w| word("kMDItemFSName", w))),
+            Test::Glob(glob) => parts.extend(
+                glob_words(glob.glob().glob())
+                    .iter()
+                    .map(|w| word("kMDItemFSName", w)),
+            ),
+            Test::Ext(list) => {
+                let exts: Vec<String> = list
+                    .iter()
+                    .filter(|ext| {
+                        words(ext).count() == 1 && words(ext).next() == Some(ext.as_str())
+                    })
+                    .map(|ext| format!("kMDItemFSName == \"{ext}\"cdw"))
+                    .collect();
+                if !exts.is_empty() && exts.len() == list.len() {
+                    parts.push(exts.join(" || "));
+                }
+            }
+            Test::Kind(kind) => {
+                let tree = |uti: &str| format!("kMDItemContentTypeTree == \"{uti}\"");
+                match kind {
+                    Kind::Folder => parts.push("kMDItemContentType == \"public.folder\"".into()),
+                    Kind::Class(Class::Image) => parts.push(tree("public.image")),
+                    Kind::Class(Class::Video) => parts.push(tree("public.movie")),
+                    Kind::Class(Class::Audio) => parts.push(tree("public.audio")),
+                    Kind::Class(Class::Archive) => parts.push(tree("public.archive")),
+                    Kind::Class(Class::DiskImage) => parts.push(tree("public.disk-image")),
+                    // Our classes go by extension; Spotlight's types don't map onto these.
+                    _ => {}
+                }
+            }
+            Test::Size { min, max } => {
+                if *min > 0 {
+                    parts.push(format!("kMDItemFSSize >= {min}"));
+                }
+                if *max < u64::MAX {
+                    parts.push(format!("kMDItemFSSize <= {max}"));
+                }
+            }
+            Test::Modified { from, to } => {
+                let at = |time: &jiff::Timestamp| {
+                    format!("$time.iso({})", time.strftime("%Y-%m-%dT%H:%M:%SZ"))
+                };
+                if let Some(from) = from {
+                    parts.push(format!("kMDItemFSContentChangeDate >= {}", at(from)));
+                }
+                if let Some(to) = to {
+                    parts.push(format!("kMDItemFSContentChangeDate < {}", at(to)));
+                }
+            }
+            Test::Tag(tag) => {
+                if !tag.trim().is_empty() {
+                    parts.push(format!(
+                        "kMDItemUserTags == {}cd",
+                        spotlight_text(tag, false)
+                    ));
+                }
+            }
+            Test::Content(text) => {
+                parts.extend(words(text).map(|w| word("kMDItemTextContent", w)));
+            }
+            Test::Meta(field, text) => {
+                if !text.trim().is_empty() {
+                    let value = spotlight_text(text, true);
+                    let any: Vec<String> = (field.spotlight().iter())
+                        .map(|attribute| format!("{attribute} == {value}cd"))
+                        .collect();
+                    parts.push(any.join(" || "));
+                }
+            }
+            Test::Path(_) | Test::Hidden(_) => {}
+        }
+    }
+    (!parts.is_empty()).then(|| {
+        let parts: Vec<String> = parts.into_iter().map(|part| format!("({part})")).collect();
+        parts.join(" && ")
+    })
+}
+
+/// The query in Spotlight's language when every term has a Spotlight equivalent, so that
+/// Spotlight alone finds what we would (MAC-X3: a Smart Folder Finder opens). Otherwise why not.
+pub fn spotlight_whole(query: &Query) -> Result<String, String> {
+    for term in &query.terms {
+        let alone = Query {
+            terms: vec![term.clone()],
+        };
+        if term.negated || spotlight_query(&alone).is_none() {
+            return Err("some of its terms have no Spotlight equivalent".into());
+        }
+    }
+    spotlight_query(query).ok_or_else(|| "it is empty".into())
+}
+
+/// `text` as a string in Spotlight's language: quotes, backslashes and wildcards escaped, and
+/// with `*` round it when `within`.
+fn spotlight_text(text: &str, within: bool) -> String {
+    let mut out = String::from(if within { "\"*" } else { "\"" });
+    for c in text.chars() {
+        if matches!(c, '"' | '\\' | '*' | '?') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push_str(if within { "*\"" } else { "\"" });
+    out
+}
+
 /// Runs of letters and digits.
 fn words(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| !c.is_alphanumeric())
@@ -570,7 +750,7 @@ fn glob_words(glob: &str) -> Vec<String> {
     let mut depth = 0;
     let mut finish = |current: &mut String, counted: bool| {
         if counted && !current.is_empty() {
-            out.push(format!("filename:{current}"));
+            out.push(current.clone());
         }
         current.clear();
     };
@@ -619,6 +799,9 @@ pub fn search_index(
     cancel: &AtomicBool,
     sink: &(dyn Fn(Vec<Hit>) + Sync),
 ) -> anyhow::Result<Stats> {
+    if run.backend == Backend::Spotlight {
+        return search_spotlight(run, root, query, options, cancel, sink);
+    }
     let mut child = Command::new(&run.program)
         .args(&run.args)
         .stdin(Stdio::null())
@@ -638,7 +821,7 @@ pub fn search_index(
     let done = AtomicBool::new(false);
     let separator = match run.backend {
         Backend::Plocate => b'\0',
-        Backend::Baloo => b'\n',
+        Backend::Baloo | Backend::Spotlight => b'\n',
     };
     let mut stats = Stats::default();
     let status = std::thread::scope(|scope| {
@@ -691,6 +874,61 @@ pub fn search_index(
     Ok(stats)
 }
 
+/// A lookup of Spotlight's own query `raw` below `real_root` (`/`: every volume it indexes), as
+/// a Smart Folder from Finder asks it (MAC-X3). Search it with an empty [`Query`], which keeps
+/// whatever still exists.
+pub fn spotlight_run(raw: &str, real_root: &Path) -> IndexRun {
+    IndexRun {
+        backend: Backend::Spotlight,
+        program: "/usr/bin/mdfind".into(),
+        args: vec![raw.into()],
+        updated: None,
+        real_root: real_root.to_owned(),
+    }
+}
+
+/// Spotlight's answer (MAC-X1), through its API so that the first results show at once. Words
+/// of contents and metadata are left to the index, which reads PDFs and documents; every other
+/// term is checked against the file as it is now.
+fn search_spotlight(
+    run: &IndexRun,
+    root: &Path,
+    query: &Query,
+    options: &Options,
+    cancel: &AtomicBool,
+    sink: &(dyn Fn(Vec<Hit>) + Sync),
+) -> anyhow::Result<Stats> {
+    let checked = Query {
+        terms: (query.terms.iter())
+            .filter(|term| term.negated || !matches!(term.test, Test::Content(_) | Test::Meta(..)))
+            .cloned()
+            .collect(),
+    };
+    let mut keep = Keep::new(run, root, &checked, options, sink);
+    #[cfg(target_os = "macos")]
+    {
+        let words = run
+            .args
+            .first()
+            .map(|w| w.to_string_lossy())
+            .unwrap_or_default();
+        let scope = (run.real_root != Path::new("/")).then_some(run.real_root.as_path());
+        xx_sys::spotlight::stream(&words, scope, cancel, &mut |paths| {
+            for path in paths {
+                keep.offer(path.as_os_str().as_bytes());
+            }
+            // Spotlight's batches come in their own time: show each as it comes.
+            keep.flush();
+        })
+        .map_err(|why| anyhow::anyhow!("Spotlight failed: {why}"))?;
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = &mut keep;
+    let mut stats = keep.finish();
+    stats.cancelled = cancel.load(Ordering::Relaxed);
+    Ok(stats)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn read_hits(
     mut reader: impl BufRead,
@@ -703,15 +941,8 @@ fn read_hits(
     sink: &(dyn Fn(Vec<Hit>) + Sync),
     stats: &mut Stats,
 ) {
-    let mut probe = FileProbe::new(options.content_limit);
-    let mut found = Vec::new();
-    let mut since = Instant::now();
+    let mut keep = Keep::new(run, root, query, options, sink);
     let mut record = Vec::new();
-    let flush = |found: &mut Vec<Hit>| {
-        if !found.is_empty() {
-            sink(std::mem::take(found));
-        }
-    };
     loop {
         if cancel.load(Ordering::Relaxed) {
             break;
@@ -724,33 +955,75 @@ fn read_hits(
         if record.last() == Some(&separator) {
             record.pop();
         }
+        keep.offer(&record);
+    }
+    *stats = keep.finish();
+}
+
+/// What an index answered, kept when it is below the search folder, still exists and matches
+/// the query; sent to the sink in batches as a walk sends them.
+struct Keep<'a> {
+    run: &'a IndexRun,
+    root: &'a Path,
+    query: &'a Query,
+    options: &'a Options,
+    sink: &'a (dyn Fn(Vec<Hit>) + Sync),
+    probe: FileProbe,
+    found: Vec<Hit>,
+    since: Instant,
+    stats: Stats,
+}
+
+impl<'a> Keep<'a> {
+    fn new(
+        run: &'a IndexRun,
+        root: &'a Path,
+        query: &'a Query,
+        options: &'a Options,
+        sink: &'a (dyn Fn(Vec<Hit>) + Sync),
+    ) -> Self {
+        Self {
+            run,
+            root,
+            query,
+            options,
+            sink,
+            probe: FileProbe::new(options.content_limit),
+            found: Vec::new(),
+            since: Instant::now(),
+            stats: Stats::default(),
+        }
+    }
+
+    /// One path from the index, as bytes.
+    fn offer(&mut self, record: &[u8]) {
         // Baloo ends with "Elapsed: …"; only absolute paths are results.
         if !record.starts_with(b"/") {
-            continue;
+            return;
         }
-        let real = Path::new(OsStr::from_bytes(&record));
-        let Ok(below) = real.strip_prefix(&run.real_root) else {
-            continue;
+        let real = Path::new(OsStr::from_bytes(record));
+        let Ok(below) = real.strip_prefix(&self.run.real_root) else {
+            return;
         };
         if below.as_os_str().is_empty() {
-            continue;
+            return;
         }
-        if !options.hidden
+        if !self.options.hidden
             && below
                 .components()
                 .any(|part| part.as_os_str().as_bytes().starts_with(b"."))
         {
-            continue;
+            return;
         }
-        stats.visited += 1;
-        let path = root.join(below);
+        self.stats.visited += 1;
+        let path = self.root.join(below);
         let Ok(meta) = std::fs::symlink_metadata(&path) else {
             // Gone since the index was written.
-            continue;
+            return;
         };
         let is_symlink = meta.file_type().is_symlink();
-        if query.reads_content() && is_symlink {
-            continue;
+        if self.query.reads_content() && is_symlink {
+            return;
         }
         let candidate = Candidate {
             path: &path,
@@ -760,12 +1033,12 @@ fn read_hits(
             size: meta.len(),
             modified: meta.modified().ok(),
         };
-        if !query.matches(&candidate, &mut probe) {
-            continue;
+        if !self.query.matches(&candidate, &mut self.probe) {
+            return;
         }
-        stats.matched += 1;
-        if found.is_empty() {
-            since = Instant::now();
+        self.stats.matched += 1;
+        if self.found.is_empty() {
+            self.since = Instant::now();
         }
         let hit = Hit {
             is_dir: candidate.is_dir,
@@ -773,12 +1046,24 @@ fn read_hits(
             modified: candidate.modified,
             path,
         };
-        found.push(hit);
-        if found.len() >= options.batch.max(1) || since.elapsed() >= options.latency {
-            flush(&mut found);
+        self.found.push(hit);
+        if self.found.len() >= self.options.batch.max(1)
+            || self.since.elapsed() >= self.options.latency
+        {
+            (self.sink)(std::mem::take(&mut self.found));
         }
     }
-    flush(&mut found);
+
+    fn flush(&mut self) {
+        if !self.found.is_empty() {
+            (self.sink)(std::mem::take(&mut self.found));
+        }
+    }
+
+    fn finish(mut self) -> Stats {
+        self.flush();
+        self.stats
+    }
 }
 
 #[cfg(test)]
@@ -808,6 +1093,7 @@ mod tests {
                     filesystems: vec!["nfs4".into()],
                 },
             }),
+            spotlight: false,
         }
     }
 
@@ -916,6 +1202,138 @@ mod tests {
     }
 
     #[test]
+    fn spotlight_gets_word_starts_and_attributes() {
+        let sp = |text| spotlight_query(&query(text));
+        assert_eq!(
+            sp("q3 report").as_deref(),
+            Some("(kMDItemFSName == \"q3*\"cdw) && (kMDItemFSName == \"report*\"cdw)")
+        );
+        // Mid-word parts of globs aren't word starts; extensions are whole words.
+        assert_eq!(
+            sp("*report* ext:pdf,docx").as_deref(),
+            Some("(kMDItemFSName == \"pdf\"cdw || kMDItemFSName == \"docx\"cdw)")
+        );
+        assert_eq!(
+            sp("IMG_????.jpg").as_deref(),
+            Some("(kMDItemFSName == \"IMG*\"cdw) && (kMDItemFSName == \"jpg*\"cdw)")
+        );
+        assert_eq!(
+            sp("kind:image size:>1MB").as_deref(),
+            Some("(kMDItemContentTypeTree == \"public.image\") && (kMDItemFSSize >= 1000001)")
+        );
+        assert_eq!(
+            sp("kind:folder").as_deref(),
+            Some("(kMDItemContentType == \"public.folder\")")
+        );
+        let dated = sp("modified:2026-11").unwrap();
+        assert!(
+            dated.starts_with("(kMDItemFSContentChangeDate >= $time.iso(2026-")
+                && dated.contains("&& (kMDItemFSContentChangeDate < $time.iso(2026-"),
+            "{dated}"
+        );
+        assert_eq!(
+            sp("tag:\"to do\" content:\"total due\"").as_deref(),
+            Some(
+                "(kMDItemUserTags == \"to do\"cd) && (kMDItemTextContent == \"total*\"cdw) \
+                 && (kMDItemTextContent == \"due*\"cdw)"
+            )
+        );
+        // Metadata (MAC-X4): any of its attributes, anywhere in the value; wildcards escaped.
+        assert_eq!(
+            sp("camera:canon comment:5*").as_deref(),
+            Some(
+                "(kMDItemAcquisitionMake == \"*canon*\"cd || kMDItemAcquisitionModel == \"*canon*\"cd) \
+                 && (kMDItemFinderComment == \"*5\\**\"cd)"
+            )
+        );
+        // `-` terms are left to the check, and a query with nothing to look up has no query.
+        assert_eq!(sp("-report kind:code path:src"), None);
+    }
+
+    #[test]
+    fn only_whole_queries_become_smart_folders() {
+        let whole = |text| spotlight_whole(&query(text));
+        assert!(whole("report kind:image modified:today").is_ok());
+        assert!(
+            whole("report -kind:image").is_err(),
+            "Finder would show the images"
+        );
+        assert!(whole("path:src report").is_err());
+        assert!(whole("*report*").is_err(), "not at a word start");
+        assert!(whole("kind:document").is_err());
+    }
+
+    #[test]
+    fn spotlight_answers_where_it_indexes() {
+        let home = PathBuf::from("/Users/me");
+        let mut idx = indexes(Path::new("/x"));
+        idx.spotlight = true;
+        let plan = |indexed: bool, setting, text, hidden| {
+            let folder = Folder {
+                root: &home,
+                real_root: &home,
+                fstype: Some("apfs"),
+                home: &home,
+                spotlight: indexed,
+            };
+            let opts = Options {
+                hidden,
+                ..Options::default()
+            };
+            choose(setting, &folder, &query(text), &opts, &idx)
+        };
+        let Plan::Index(run) = plan(true, SearchIndex::Auto, "report", false) else {
+            panic!("Spotlight first")
+        };
+        assert_eq!(run.backend, Backend::Spotlight);
+        assert_eq!(
+            run.args,
+            [OsString::from("(kMDItemFSName == \"report*\"cdw)")]
+        );
+        let why = |plan| match plan {
+            Plan::Walk { why } => why.unwrap_or_default(),
+            Plan::Index(run) => format!("{:?}", run.backend),
+        };
+        assert!(
+            why(plan(false, SearchIndex::Spotlight, "report", false)).contains("doesn't index")
+        );
+        assert!(why(plan(true, SearchIndex::Spotlight, "report", true)).contains("hidden"));
+        assert!(
+            why(plan(
+                true,
+                SearchIndex::Spotlight,
+                "report -content:x",
+                false
+            ))
+            .contains("leave out")
+        );
+        assert!(
+            why(plan(true, SearchIndex::Spotlight, "-report", false)).contains("can't look up")
+        );
+        assert_eq!(why(plan(true, SearchIndex::Walk, "report", false)), "");
+        // Without Spotlight (Linux), Auto goes on to the others as before.
+        let linux = Indexes {
+            spotlight: false,
+            ..idx.clone()
+        };
+        let folder = Folder {
+            root: &home,
+            real_root: &home,
+            fstype: Some("apfs"),
+            home: &home,
+            spotlight: true,
+        };
+        let auto = choose(
+            SearchIndex::Auto,
+            &folder,
+            &query("report"),
+            &Options::default(),
+            &linux,
+        );
+        assert_ne!(why(auto), "Spotlight");
+    }
+
+    #[test]
     fn chooses_by_setting_folder_and_query() {
         let dir = Path::new("/x");
         let home = dir.join("home");
@@ -927,6 +1345,7 @@ mod tests {
             real_root: root,
             fstype: Some("zfs"),
             home: Box::leak(Box::new(home.clone())),
+            spotlight: false,
         };
         let at = |setting, root: &Path, text| {
             let root: &'static Path = Box::leak(root.to_owned().into_boxed_path());
@@ -1013,7 +1432,11 @@ mod tests {
         std::fs::write(real.join("sub/report-2.md"), "x").unwrap();
         std::fs::write(real.join("sub/.hid/report-3.txt"), "x").unwrap();
         std::fs::write(real.join("notes.txt"), "x").unwrap();
-        let odd = OsStr::from_bytes(b"report-\xff.txt");
+        let odd = if cfg!(target_os = "macos") {
+            OsStr::new("report-日本語.txt")
+        } else {
+            OsStr::from_bytes(b"report-\xff.txt")
+        };
         std::fs::write(real.join(odd), "x").unwrap();
         let link = dir.path().join("link");
         std::os::unix::fs::symlink(&real, &link).unwrap();

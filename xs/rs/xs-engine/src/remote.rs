@@ -4,16 +4,16 @@
 //! (`src/remote.cpp`, `src/install.cpp`) are the models.
 
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
+use std::fs::{self, File, Metadata};
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
+use std::time::Duration;
 
 use crate::cli::{self, Cli};
-
-/// GitHub releases of xs-rs, tagged with the bare version (`0.1.0`).
-const RELEASES: &str = "https://github.com/s4njee/xsyncv4/releases/download";
+use crate::release::{Mirror, version_components};
 
 /// rsync's `RERR_CMD_NOTFOUND`: what a remote shell returns when the program is missing.
 pub const NOT_FOUND: i32 = 127;
@@ -68,7 +68,7 @@ fn shell(cli: &Cli, host: &[u8], transfer: bool) -> io::Result<(Command, Option<
     let mut command = Command::new(&words[0]);
     command.args(&words[1..]);
     let mut watch = None;
-    let pq = crate::transport::require_pq(cli);
+    let pq = crate::transport::require_pq(cli, host);
     if pq {
         crate::transport::refuse_kex_in_e(&words)?;
         require_pq(&mut command, &words[0])?;
@@ -81,9 +81,6 @@ fn shell(cli: &Cli, host: &[u8], transfer: bool) -> io::Result<(Command, Option<
         }
         command.args(cipher);
         watch = crate::transport::watch(&mut command, &words, config.as_deref());
-        if pq && watch.is_none() {
-            crate::transport::unwatched_pq_check(config.as_deref())?;
-        }
     }
     command.arg(OsStr::from_bytes(host));
     Ok((command, watch))
@@ -95,12 +92,12 @@ const PQ_KEX: &[&str] = &["mlkem768x25519-sha256", "sntrup761x25519-sha512", "sn
 
 /// `--require-pq` on the remote shell. For ssh: `-o KexAlgorithms=` with the post-quantum
 /// exchanges this ssh knows (`ssh -Q kex`), so a server without any of them fails to connect
-/// instead of agreeing on a classical one. xs-helper (as `-e 'xs-helper connect'`) gets
-/// XS_HELPER_REQUIRE_PQ from the caller. Anything else cannot be told, so it is refused.
+/// instead of agreeing on a classical one. xs-helper gets XS_HELPER_REQUIRE_PQ after a local
+/// capability check.
 fn require_pq(command: &mut Command, program: &OsStr) -> io::Result<()> {
     let name = std::path::Path::new(program).file_name().unwrap_or(program).as_bytes();
     if name == b"xs-helper" {
-        return Ok(());
+        return crate::transport::require_pq_of_helper(command);
     }
     if name != b"ssh" {
         return Err(io::Error::new(
@@ -120,7 +117,9 @@ fn require_pq(command: &mut Command, program: &OsStr) -> io::Result<()> {
             "--require-pq: this ssh has no post-quantum key exchange (it needs OpenSSH 9.0 or later, see ssh -V)",
         ));
     }
-    command.arg("-o").arg(format!("KexAlgorithms={}", usable.join(",")));
+    // A multiplexed session skips key exchange. Force a fresh connection even for shell
+    // operations that do not observe a negotiation, such as the two commands used by --install.
+    command.args(["-S", "none", "-o"]).arg(format!("KexAlgorithms={}", usable.join(",")));
     Ok(())
 }
 
@@ -178,10 +177,7 @@ fn own_asset() -> Option<&'static str> {
 /// `xs-rs 1.2.3 (…)` → `[1, 2, 3]`.
 fn parse_version(text: &str) -> Option<[u64; 3]> {
     let rest = text.strip_prefix("xs-rs ")?;
-    let number = rest.split(' ').next()?;
-    let mut parts = number.split('.').map(|part| part.parse::<u64>().ok());
-    let version = [parts.next()??, parts.next()??, parts.next()??];
-    parts.next().is_none().then_some(version)
+    version_components(rest.split(' ').next()?)
 }
 
 /// Whether an ELF file asks for a dynamic loader: a release build is static and runs on
@@ -229,13 +225,14 @@ fn remote(cli: &Cli, host: &[u8], script: &[u8], input: Option<File>) -> io::Res
 enum Source {
     Release(PathBuf),
     Running(PathBuf),
-    Download(PathBuf, String),
+    Download(File, String),
 }
 
 impl Source {
-    fn path(&self) -> &Path {
+    fn open(self) -> io::Result<File> {
         match self {
-            Source::Release(path) | Source::Running(path) | Source::Download(path, _) => path,
+            Source::Release(path) | Source::Running(path) => File::open(path),
+            Source::Download(file, _) => Ok(file),
         }
     }
 
@@ -260,64 +257,14 @@ fn release_dirs() -> Vec<PathBuf> {
     vec![dir.clone(), dir.join("../dist"), dir.join("../share/xs-rs/releases")]
 }
 
-fn hex_sha256(path: &Path) -> io::Result<String> {
-    for (program, args) in [("sha256sum", &[][..]), ("shasum", &["-a", "256"][..])] {
-        if let Ok(output) = Command::new(program).args(args).arg(path).output() {
-            if output.status.success() {
-                let text = String::from_utf8_lossy(&output.stdout);
-                if let Some(hash) = text.split_whitespace().next() {
-                    return Ok(hash.to_string());
-                }
-            }
-        }
-    }
-    Err(io::Error::other("cannot compute a SHA-256: neither sha256sum nor shasum runs"))
-}
-
-/// Download `asset` from the release of this version, and check it against the release's
-/// SHA256SUMS. `$XSYNC_RELEASE_URL` replaces the GitHub base (a mirror, or a test). A
-/// mismatch is `InvalidData`, which is never worked around.
-fn download(asset: &str) -> io::Result<(PathBuf, String)> {
+/// An explicit mirror selects a signed download. The default install can also use a
+/// trusted local artifact or the current same-platform binary.
+fn find_binary(asset: &str, mirror: Option<Mirror>, verbose: bool) -> io::Result<Source> {
     let version = env!("CARGO_PKG_VERSION");
-    let base = std::env::var("XSYNC_RELEASE_URL").unwrap_or_else(|_| format!("{RELEASES}/{version}"));
-    let dir = std::env::temp_dir().join(format!("xs-rs-install-{}", std::process::id()));
-    std::fs::create_dir_all(&dir)?;
-    let fetch = |name: &str| -> io::Result<PathBuf> {
-        let target = dir.join(name);
-        let mut command = Command::new("curl");
-        command.args(["-fsSL", "--retry", "2", "-o"]).arg(&target).arg(format!("{base}/{name}"));
-        if std::env::var_os("XSYNC_RELEASE_URL").is_none() {
-            command.args(["--proto", "=https"]);
-        }
-        let status = command.status().map_err(|error| io::Error::other(format!("cannot run curl: {error}")))?;
-        if !status.success() {
-            return Err(io::Error::other(format!("could not download {base}/{name}")));
-        }
-        Ok(target)
-    };
-    let checked = || -> io::Result<(PathBuf, String)> {
-        let binary = fetch(asset)?;
-        let sums = std::fs::read_to_string(fetch("SHA256SUMS")?)?;
-    let expected = sums
-        .lines()
-        .filter_map(|line| line.split_once(char::is_whitespace))
-        .find(|(_, name)| name.trim_start().trim_start_matches('*') == asset)
-        .map(|(hash, _)| hash.to_string())
-        .ok_or_else(|| io::Error::other(format!("{asset} is not in the release's SHA256SUMS")))?;
-    if hex_sha256(&binary)? != expected {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{asset} does not match the release's SHA256SUMS")));
+    if let Some(mirror) = mirror {
+        let (file, url) = mirror.download(asset, version, verbose)?;
+        return Ok(Source::Download(file, url));
     }
-        Ok((binary, format!("{base}/{asset}")))
-    };
-    checked().inspect_err(|_| {
-        let _ = std::fs::remove_dir_all(&dir);
-    })
-}
-
-/// The binary to install for `asset`: a release file, then this binary when it is a static
-/// build for the same platform, then the GitHub release of this version, and last this
-/// binary on the same platform whatever it is (the remote checks that it runs).
-fn find_binary(asset: &str) -> io::Result<Source> {
     for dir in release_dirs() {
         let path = dir.join(asset);
         if path.is_file() {
@@ -331,7 +278,7 @@ fn find_binary(asset: &str) -> io::Result<Source> {
             return Ok(Source::Running(path.clone()));
         }
     }
-    match download(asset) {
+    match Mirror::default(version).download(asset, version, verbose) {
         Ok((path, url)) => Ok(Source::Download(path, url)),
         Err(error) if error.kind() != io::ErrorKind::InvalidData && same_platform && running.is_some() => {
             eprintln!("xs-rs: {error}; installing this binary instead");
@@ -346,6 +293,84 @@ fn fail(code: i32, message: String) -> io::Result<i32> {
     Ok(code)
 }
 
+fn replacing_is_allowed(installed: &str, candidate: &str, force: bool) -> bool {
+    force || installed.is_empty() || match (parse_version(installed), version_components(candidate)) {
+        (Some(current), Some(next)) => current <= next,
+        _ => false,
+    }
+}
+
+fn same_executable(before: &Metadata, now: &Metadata) -> bool {
+    now.is_file()
+        && (before.dev(), before.ino(), before.len(), before.mtime(), before.mtime_nsec())
+            == (now.dev(), now.ino(), now.len(), now.mtime(), now.mtime_nsec())
+}
+
+fn staged_version(path: &Path) -> io::Result<Output> {
+    let mut command = Command::new(path);
+    command.arg("--version").stdin(Stdio::null());
+    // A concurrent fork can briefly hold the closed write descriptor until
+    // it execs and releases its close-on-exec descriptors.
+    for _ in 0..40 {
+        match command.output() {
+            Err(error) if error.kind() == io::ErrorKind::ExecutableFileBusy => std::thread::sleep(Duration::from_millis(25)),
+            result => return result,
+        }
+    }
+    command.output()
+}
+
+fn replace_executable(path: &Path, original: &Metadata, mut candidate: File, version: &str) -> io::Result<()> {
+    let directory = path.parent().ok_or_else(|| io::Error::other("the running binary has no parent directory"))?;
+    let mut staged = tempfile::Builder::new().prefix(".xs-rs-upgrade.").tempfile_in(directory)?;
+    io::copy(&mut candidate, staged.as_file_mut())?;
+    staged.as_file().set_permissions(fs::Permissions::from_mode(original.mode() & 0o777))?;
+    staged.as_file().sync_all()?;
+    let staged = staged.into_temp_path();
+
+    let expected = version_components(version);
+    let reported = staged_version(&staged)?;
+    let observed = std::str::from_utf8(&reported.stdout).ok().and_then(|text| text.lines().next()).and_then(parse_version);
+    if expected.is_none() || !reported.status.success() || observed != expected {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("the verified asset does not run as xs-rs {version}")));
+    }
+
+    // Serialize concurrent upgrades through the final check and atomic rename.
+    let lock = File::open(directory)?;
+    lock.lock()?;
+    if !same_executable(original, &fs::symlink_metadata(path)?) {
+        return Err(io::Error::other("the local executable changed during upgrade; retry"));
+    }
+    staged.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
+pub fn upgrade(cli: &Cli) -> io::Result<i32> {
+    let Some(asset) = own_asset() else {
+        return fail(UNSUPPORTED, "this platform has no xs-rs release".into());
+    };
+    let executable = std::env::current_exe()?;
+    let metadata = fs::symlink_metadata(&executable)?;
+    if !metadata.is_file() {
+        return fail(UNSUPPORTED, "the running executable is not a regular file".into());
+    }
+    let mirror = Mirror::configured(cli.insecure_mirror)?.unwrap_or_else(Mirror::latest);
+    let release = mirror.signed_release(cli.verbose > 0)?;
+    let current = env!("CARGO_PKG_VERSION");
+    let version = release.version();
+    if !replacing_is_allowed(&format!("xs-rs {current}"), version, cli.options.force) {
+        return fail(UNSUPPORTED, format!("refusing to downgrade xs-rs {current} to {version}; use --force"));
+    }
+    if version_components(current) == version_components(version) && !cli.options.force {
+        println!("xs-rs {current} is already current");
+        return Ok(0);
+    }
+    let (file, _) = release.asset(asset)?;
+    replace_executable(&executable, &metadata, file, version)?;
+    println!("Upgraded {} to xs-rs {version}", executable.display());
+    Ok(0)
+}
+
 /// `xs-rs --install HOST`: probe the host, choose the release for it and install it at
 /// `~/.local/bin/xs-rs` atomically, refusing to replace a newer or unrecognised version
 /// without `--force`. A failed or interrupted upload leaves the old binary in place.
@@ -354,6 +379,10 @@ pub fn install(cli: &Cli, host: &OsStr, force: bool) -> io::Result<i32> {
     if host_bytes.is_empty() || host_bytes[0] == b'-' || host_bytes.iter().any(|&b| b == b'\n' || b == b'\r' || b == 0) {
         return fail(SYNTAX, "invalid install host".into());
     }
+    let mirror = match Mirror::configured(cli.insecure_mirror) {
+        Ok(mirror) => mirror,
+        Err(error) => return fail(FILE_IO, error.to_string()),
+    };
     let probe = b"set -e; uname -s; uname -m; target=\"$HOME/.local/bin/xs-rs\"; \
         if [ -e \"$target\" ] && [ ! -f \"$target\" ]; then echo 'xs-rs: install target is not a regular file' >&2; exit 4; fi; \
         v=''; if [ -x \"$target\" ]; then v=$(\"$target\" --version 2>/dev/null | head -n 1) || true; fi; printf '%s\\n' \"$v\"";
@@ -368,32 +397,51 @@ pub fn install(cli: &Cli, host: &OsStr, force: bool) -> io::Result<i32> {
     let Some(asset) = asset_for(system, machine) else {
         return fail(UNSUPPORTED, format!("no xs-rs release for the remote platform {system}/{machine}"));
     };
-    let version = env!("CARGO_PKG_VERSION");
-    let ours = parse_version(&format!("xs-rs {version}")).unwrap();
-    if !force && !installed.is_empty() && parse_version(installed).is_none_or(|current| current > ours) {
-        return fail(UNSUPPORTED, format!("refusing to replace the remote's '{installed}' with {version}; use --force"));
-    }
-    let source = match find_binary(asset) {
-        Ok(source) => source,
-        Err(error) => return fail(FILE_IO, format!("no {asset} binary to install: {error}; set XSYNC_RELEASE_DIR")),
+    let current = env!("CARGO_PKG_VERSION");
+    let verbose = cli.verbose > 0;
+    let check_latest = !installed.is_empty() &&
+        (mirror.is_some() || (Mirror::has_trusted_keys() && std::env::var_os("XSYNC_RELEASE_DIR").is_none()));
+    let (source, version) = if check_latest {
+        let mirror = mirror.unwrap_or_else(Mirror::latest);
+        let release = mirror.signed_release(verbose)?;
+        let version = release.version();
+        if !replacing_is_allowed(installed, version, force) {
+            return fail(UNSUPPORTED, format!("refusing to replace the remote's '{installed}' with {version}; use --force"));
+        }
+        if parse_version(installed) == version_components(version) && !force {
+            println!("xs-rs {version} is already current on {}", host.to_string_lossy());
+            return Ok(0);
+        }
+        let (file, url) = release.asset(asset)?;
+        (Source::Download(file, url), version.to_owned())
+    } else {
+        if !replacing_is_allowed(installed, current, force) {
+            return fail(UNSUPPORTED, format!("refusing to replace the remote's '{installed}' with {current}; use --force"));
+        }
+        let explicit_mirror = mirror.is_some();
+        let source = match find_binary(asset, mirror, verbose) {
+            Ok(source) => source,
+            Err(error) if explicit_mirror => return fail(FILE_IO, format!("could not install {asset} from the release mirror: {error}")),
+            Err(error) => return fail(FILE_IO, format!("no {asset} binary to install: {error}; set XSYNC_RELEASE_DIR")),
+        };
+        (source, current.to_owned())
     };
-    let file = File::open(source.path())?;
-    // The remote checks the upload runs and is this version, and (without --force) that the
-    // installed version is still the one probed, before renaming it into place.
+    let source_description = source.describe();
+    let file = source.open()?;
+    // The remote checks the upload runs as this version and the target is still the one probed.
     let mut script = format!(
         "set -eu; umask 077; mkdir -p \"$HOME/.local/bin\"; target=\"$HOME/.local/bin/xs-rs\"; \
          tmp=$(mktemp \"$HOME/.local/bin/.xs-rs-install.XXXXXXXX\"); \
          trap 'rm -f \"$tmp\"' EXIT; trap 'exit 20' HUP INT TERM; \
          cat >\"$tmp\"; chmod 755 \"$tmp\"; \
-         new=$(\"$tmp\" --version 2>&1 | head -n 1) || true; \
+         if ! new=$(\"$tmp\" --version 2>&1); then echo \"xs-rs: the uploaded binary does not run on this host: $new\" >&2; exit 4; fi; \
+         new=$(printf '%s\\n' \"$new\" | head -n 1); \
          case \"$new\" in 'xs-rs {version} '*) ;; *) echo \"xs-rs: the uploaded binary does not run on this host: $new\" >&2; exit 4;; esac; "
     )
     .into_bytes();
-    if !force {
-        script.extend_from_slice(b"current=''; if [ -x \"$target\" ]; then current=$(\"$target\" --version 2>/dev/null | head -n 1); fi; if [ \"$current\" != ");
-        script.extend_from_slice(&shell_quote(installed.as_bytes()));
-        script.extend_from_slice(b" ]; then echo 'xs-rs: the remote version changed during install; retry or use --force' >&2; exit 4; fi; ");
-    }
+    script.extend_from_slice(b"current=''; if [ -x \"$target\" ]; then current=$(\"$target\" --version 2>/dev/null | head -n 1); fi; if [ \"$current\" != ");
+    script.extend_from_slice(&shell_quote(installed.as_bytes()));
+    script.extend_from_slice(b" ]; then echo 'xs-rs: the remote version changed during install; retry' >&2; exit 4; fi; ");
     script.extend_from_slice(
         b"if [ -e \"$target\" ] && [ ! -f \"$target\" ]; then echo 'xs-rs: install target is not a regular file' >&2; exit 4; fi; \
           mv -f \"$tmp\" \"$target\"; trap - EXIT; printf '%s\\n' \"$new\"; \
@@ -401,15 +449,12 @@ pub fn install(cli: &Cli, host: &OsStr, force: bool) -> io::Result<i32> {
           if [ -n \"$found\" ] && [ \"$found\" != \"$target\" ]; then printf 'shadowed by %s\\n' \"$found\"; fi",
     );
     let (code, output) = remote(cli, host_bytes, &script, Some(file))?;
-    if let Source::Download(path, _) = &source {
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
-    }
     if code != 0 {
         return Ok(code);
     }
     let mut lines = output.lines();
     let new = lines.next().unwrap_or_default();
-    println!("Installed {asset} ({}) on {} at ~/.local/bin/xs-rs: {new}", source.describe(), host.to_string_lossy());
+    println!("Installed {asset} ({source_description}) on {} at ~/.local/bin/xs-rs: {new}", host.to_string_lossy());
     if let Some(other) = lines.next().and_then(|line| line.strip_prefix("shadowed by ")) {
         println!(
             "Note: {other} comes first on the remote PATH, so transfers run that one; remove it, or pass --rsync-path='~/.local/bin/xs-rs'."
@@ -431,6 +476,55 @@ mod tests {
         assert_eq!(asset_for("Linux", "aarch64"), Some("xs-rs-linux-arm64"));
         assert_eq!(asset_for("Linux", "armv7l"), None);
         assert_eq!(asset_for("Darwin", "arm64"), Some("xs-rs-darwin-universal"));
+    }
+
+    #[test]
+    fn upgrades_compare_numeric_versions_and_require_force_for_downgrades() {
+        assert!(replacing_is_allowed("xs-rs 1.9.0 (protocol 4)", "1.10.0", false));
+        assert!(!replacing_is_allowed("xs-rs 1.10.0", "1.9.0", false));
+        assert!(replacing_is_allowed("xs-rs 1.10.0", "1.9.0", true));
+        assert!(!replacing_is_allowed("unrecognised binary", "1.9.0", false));
+    }
+
+    #[test]
+    fn invalid_upgrade_and_changed_target_keep_the_executable_in_place() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let target = sandbox.path().join("xs-rs");
+        let asset = sandbox.path().join("asset");
+        let bundle = |version| format!("#!/bin/sh\nprintf 'xs-rs {version} (protocol 4)\\n'\n");
+        let write_executable = |path: &Path, version| {
+            fs::write(path, bundle(version)).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o751)).unwrap();
+        };
+        write_executable(&target, "0.1.0");
+        write_executable(&asset, "0.2.0");
+        let original = fs::symlink_metadata(&target).unwrap();
+        assert!(replace_executable(&target, &original, File::open(&asset).unwrap(), "0.3.0").is_err());
+        assert_eq!(fs::read_to_string(&target).unwrap(), bundle("0.1.0"));
+        replace_executable(&target, &original, File::open(&asset).unwrap(), "0.2.0").unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), bundle("0.2.0"));
+        assert_eq!(fs::symlink_metadata(&target).unwrap().mode() & 0o777, 0o751);
+        assert!(replace_executable(&target, &original, File::open(&asset).unwrap(), "0.2.0").is_err());
+        assert_eq!(fs::read_dir(sandbox.path()).unwrap().count(), 2);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn version_check_waits_for_a_staged_executable_to_be_released() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let asset = sandbox.path().join("staged");
+        fs::write(&asset, "#!/bin/sh\nprintf 'xs-rs 0.2.0 (protocol 4)\\n'\n").unwrap();
+        fs::set_permissions(&asset, fs::Permissions::from_mode(0o700)).unwrap();
+        let writer = fs::OpenOptions::new().write(true).open(&asset).unwrap();
+        assert_eq!(Command::new(&asset).output().unwrap_err().kind(), io::ErrorKind::ExecutableFileBusy);
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(75));
+            drop(writer);
+        });
+        let output = staged_version(&asset).unwrap();
+        release.join().unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"xs-rs 0.2.0 (protocol 4)\n");
     }
 
     #[test]

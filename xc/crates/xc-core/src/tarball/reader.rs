@@ -5,7 +5,6 @@ use crate::error::{Context, Result, bail, ensure, require};
 use crate::{Error, ErrorKind};
 use filetime::FileTime;
 use std::ffi::OsStr;
-use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Take, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -196,6 +195,20 @@ pub(super) fn visit_metadata(
     before_drain: impl FnOnce(),
     mut visitor: impl FnMut(&Entry, &Header, &Pax, &mut Payload<'_>) -> Result<()>,
 ) -> Result<()> {
+    visit_metadata_with_spans(
+        input,
+        settings,
+        before_drain,
+        |entry, header, pax, data, _| visitor(entry, header, pax, data),
+    )
+}
+
+pub(crate) fn visit_metadata_with_spans(
+    input: impl super::input::Input,
+    settings: ReadOptions<'_>,
+    before_drain: impl FnOnce(),
+    mut visitor: impl FnMut(&Entry, &Header, &Pax, &mut Payload<'_>, std::ops::Range<u64>) -> Result<()>,
+) -> Result<()> {
     let drain = input.drain_after_read();
     walk(
         input,
@@ -218,7 +231,7 @@ pub(super) fn visit_metadata(
             }
             Ok(())
         },
-        |entry, header, pax, data, _| visitor(entry, header, pax, data),
+        |entry, header, pax, data, span| visitor(entry, header, pax, data, span.start..span.end),
     )
 }
 
@@ -1156,16 +1169,22 @@ fn known_keyword(key: &[u8]) -> bool {
 }
 
 pub fn header_timestamp(header: &Header) -> Result<FileTime> {
-    let raw = &header.as_old().mtime;
+    field_timestamp(&header.as_old().mtime, || header.mtime())
+}
+
+pub(crate) fn field_timestamp(
+    raw: &[u8; 12],
+    unsigned: impl FnOnce() -> io::Result<u64>,
+) -> Result<FileTime> {
     let seconds = if raw[0] == 0xff {
         let bytes: [u8; 8] = raw[raw.len() - 8..].try_into()?;
         ensure!(
             raw[..raw.len() - 8].iter().all(|&b| b == 0xff),
-            "tar mtime overflows signed 64-bit seconds"
+            "tar timestamp overflows signed 64-bit seconds"
         );
         i64::from_be_bytes(bytes)
     } else {
-        i64::try_from(header.mtime().map_err(corrupt_field)?)?
+        i64::try_from(unsigned().map_err(corrupt_field)?)?
     };
     Ok(FileTime::from_unix_time(seconds, 0))
 }
@@ -1400,6 +1419,8 @@ impl Read for Payload<'_> {
         if buf.is_empty() || self.logical_read == layout.logical {
             return Ok(0);
         }
+        // A hole produces bytes without reading the interruptible input.
+        crate::check_interrupt()?;
         let extent = layout.extents.get(self.extent);
         let next_offset = extent.map_or(layout.logical, |extent| extent.offset);
         let count = if self.logical_read < next_offset {
@@ -1428,7 +1449,7 @@ impl Read for Payload<'_> {
 }
 
 impl EntryContent for Payload<'_> {
-    fn write_file(&mut self, file: &mut File) -> io::Result<u64> {
+    fn write_to(&mut self, file: &mut crate::entry::FileOutput<'_>) -> io::Result<u64> {
         let Some(layout) = &self.sparse else {
             return crate::copy(&mut self.raw, file);
         };
@@ -1437,15 +1458,18 @@ impl EntryContent for Payload<'_> {
                 "cannot restore holes after reading a sparse member",
             ));
         }
+        let mut at = 0;
         for extent in &layout.extents {
-            file.seek(SeekFrom::Start(extent.offset))?;
+            file.hole(extent.offset - at)?;
             if crate::copy(&mut (&mut self.raw).take(extent.length), file)? != extent.length {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
                     "truncated sparse extent",
                 ));
             }
+            at = extent.offset + extent.length;
         }
+        file.hole(layout.logical - at)?;
         file.set_len(layout.logical)?;
         self.logical_read = layout.logical;
         Ok(layout.logical)
@@ -1455,6 +1479,28 @@ impl EntryContent for Payload<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sparse_payload_read_stops_inside_a_hole() {
+        let input: &mut dyn Read = &mut io::empty();
+        let mut payload = Payload {
+            raw: input.take(0),
+            sparse: Some(finish_layout(4096, 0, Vec::new()).unwrap()),
+            logical_read: 0,
+            extent: 0,
+            header_block: 0,
+            legacy_blocks: 0,
+        };
+        let mut bytes = [1; 64];
+        payload.read_exact(&mut bytes).unwrap();
+        assert_eq!(bytes, [0; 64]);
+
+        let token = crate::cancel::CancelToken::new();
+        token.cancel();
+        let result = crate::cancel::scope(&token, || payload.read(&mut bytes));
+        assert!(crate::Error::from(result.unwrap_err()).is_cancelled());
+        assert_eq!(payload.logical_read, 64);
+    }
 
     #[test]
     fn pax_values_are_byte_slices_of_the_declared_length() {

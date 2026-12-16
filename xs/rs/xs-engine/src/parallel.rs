@@ -18,6 +18,8 @@ use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender, TryRe
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
+use crate::transfer::ReceivedData;
+
 /// The port's default worker budget when `-j` was not given.
 pub const DEFAULT_JOBS: usize = 4;
 /// A sender's default workers when `-j` was not given: more than the CPU budget, because a sender
@@ -157,11 +159,12 @@ where
 pub struct WriteJob {
     fd: c_int,
     /// A DATA frame's records, and where in them this write's bytes are.
-    records: Arc<Vec<u8>>,
+    records: Arc<ReceivedData>,
     bytes: Range<usize>,
     offset: i64,
     key: (u32, u32, u32),
     end: i64,
+    layout: crate::sparse::Layout,
 }
 
 pub struct WriteDone {
@@ -169,13 +172,6 @@ pub struct WriteDone {
     pub start: i64,
     pub end: i64,
     pub result: io::Result<()>,
-}
-
-fn write_at(fd: c_int, bytes: &[u8], offset: i64) -> io::Result<()> {
-    if crate::sparse::enabled() {
-        return crate::sparse::write_runs(bytes, offset as u64, |run, at| write_all_at(fd, run, at as i64));
-    }
-    write_all_at(fd, bytes, offset)
 }
 
 fn write_all_at(fd: c_int, bytes: &[u8], offset: i64) -> io::Result<()> {
@@ -277,7 +273,7 @@ impl WritePool {
                         }
                     };
                     let bytes = &job.records[job.bytes.clone()];
-                    let result = write_at(job.fd, bytes, job.offset);
+                    let result = job.layout.write(job.fd, bytes, job.offset as u64, |run, at| write_all_at(job.fd, run, at as i64));
                     let done = WriteDone { key: job.key, start: job.offset, end: job.end, result };
                     if !sync || done.result.is_err() {
                         let _ = done_tx.send(done);
@@ -300,10 +296,13 @@ impl WritePool {
 
     /// Queue one range write. Waits while that writer already has `QUEUED_WRITES` queued,
     /// which holds back the DATA frames behind it, and so the sender.
-    pub fn submit(&mut self, fd: c_int, records: Arc<Vec<u8>>, bytes: Range<usize>, offset: i64, end: i64, key: (u32, u32, u32)) {
+    pub(crate) fn submit(
+        &mut self, fd: c_int, records: Arc<ReceivedData>, bytes: Range<usize>, range: Range<i64>, key: (u32, u32, u32),
+        layout: crate::sparse::Layout,
+    ) {
         let index = self.next % self.jobs.len();
         self.next = self.next.wrapping_add(1);
-        let _ = self.jobs[index].send(WriteJob { fd, records, bytes, offset, key, end });
+        let _ = self.jobs[index].send(WriteJob { fd, records, bytes, offset: range.start, key, end: range.end, layout });
     }
 
     pub fn try_done(&self) -> Option<WriteDone> {

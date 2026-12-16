@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use gpui::{App, AppContext, BorrowAppContext, Global, Task};
-use xx_core::config::{Accent, Click, Config, Problem, Scale, Theme};
+use xx_core::config::{Accent, BadgeStyle, Click, Config, Corners, Problem, Scale, Theme};
 use xx_core::hidden::HiddenPrefs;
 
 use crate::theme::ThemeChoice;
@@ -23,6 +23,27 @@ impl Global for Settings {}
 
 pub fn config_file() -> PathBuf {
     xx_desktop::xdg::config_home().join("xxplorer/config.toml")
+}
+
+pub fn terminal(cx: &App) -> xx_core::terminal::TerminalApp {
+    cx.try_global::<Settings>()
+        .map(|s| s.config.terminal)
+        .unwrap_or_default()
+}
+
+pub fn set_terminal(
+    app: xx_core::terminal::TerminalApp,
+    cx: &mut App,
+) -> Task<std::io::Result<()>> {
+    let settings = cx.global_mut::<Settings>();
+    settings.config.terminal = app;
+    let file = settings.file.clone();
+    cx.background_spawn(async move {
+        match file {
+            Some(file) => Config::save_terminal(&file, app),
+            None => Ok(()),
+        }
+    })
 }
 
 pub fn init(cx: &mut App) {
@@ -283,19 +304,35 @@ pub fn theme_choice(cx: &App) -> ThemeChoice {
         Some(s) => s
             .env_theme
             .unwrap_or_else(|| crate::theme::choice_of(s.config.theme)),
-        None => crate::theme::choice_from_env().unwrap_or_default(),
+        None => crate::theme::choice_from_env()
+            .unwrap_or_else(|| crate::theme::choice_of(Theme::default())),
     }
+}
+
+/// The accent setting in effect: the one picked, else the default red, which is for the themes
+/// drawn round it. Dark keeps OpenCode's blue, and the macOS themes the system's blue, until a
+/// colour is picked.
+pub fn accent_setting(cx: &App) -> Accent {
+    let (accent, chosen) = cx
+        .try_global::<Settings>()
+        .map(|s| (s.config.accent, s.config.accent_chosen))
+        .unwrap_or_default();
+    if !chosen && (crate::theme::in_dark(cx) || theme_choice(cx).is_mac()) {
+        return Accent::Theme;
+    }
+    accent
 }
 
 /// The accent colour to paint with: one picked in Settings, or Plasma's (B13) if the setting
 /// follows Plasma and Plasma has one; None for the theme's own.
 pub fn accent(cx: &App) -> Option<[u8; 3]> {
-    match cx.try_global::<Settings>().map(|s| s.config.accent) {
-        Some(Accent::Custom(colour)) => Some(colour),
-        Some(Accent::Theme) => None,
+    match accent_setting(cx) {
+        Accent::Custom(colour) => Some(colour),
+        Accent::Theme => None,
         // Blackbird's amber is the theme: Plasma's colour doesn't replace it (a hand pick does).
-        _ if theme_choice(cx).is_blackbird() => None,
-        Some(Accent::Plasma) | None => crate::plasma::accent(cx),
+        // On the Mac System is only in effect when it was picked, so it always applies.
+        _ if theme_choice(cx).is_blackbird() && !crate::words::MAC => None,
+        Accent::Plasma => crate::plasma::accent(cx),
     }
 }
 
@@ -361,6 +398,25 @@ pub fn set_tooltips(on: bool, cx: &mut App) -> Task<std::io::Result<()>> {
     })
 }
 
+/// Whether empty folders show a tip line (UI-41).
+pub fn tips(cx: &App) -> bool {
+    cx.try_global::<Settings>().is_none_or(|s| s.config.tips)
+}
+
+/// The tips switch in the settings pane: applied now, then saved.
+pub fn set_tips(on: bool, cx: &mut App) -> Task<std::io::Result<()>> {
+    let settings = cx.global_mut::<Settings>();
+    settings.config.tips = on;
+    let file = settings.file.clone();
+    cx.refresh_windows();
+    cx.background_spawn(async move {
+        match file {
+            Some(file) => Config::save_tips(&file, on),
+            None => Ok(()),
+        }
+    })
+}
+
 /// The click behaviour picked in the settings pane: applied now, then saved.
 pub fn set_click(click: Click, cx: &mut App) -> Task<std::io::Result<()>> {
     let settings = cx.global_mut::<Settings>();
@@ -393,11 +449,54 @@ pub fn set_scale(scale: Scale, cx: &mut App) -> Task<std::io::Result<()>> {
 pub fn set_accent(accent: Accent, cx: &mut App) -> Task<std::io::Result<()>> {
     let settings = cx.global_mut::<Settings>();
     settings.config.accent = accent;
+    settings.config.accent_chosen = true;
     let file = settings.file.clone();
     crate::theme::refresh(cx);
     cx.background_spawn(async move {
         match file {
             Some(file) => Config::save_accent(&file, accent),
+            None => Ok(()),
+        }
+    })
+}
+
+/// How the cloud and lock badges are drawn.
+pub fn badges(cx: &App) -> BadgeStyle {
+    cx.try_global::<Settings>()
+        .map(|s| s.config.badges)
+        .unwrap_or_default()
+}
+
+/// The badge style picked in the settings pane: applied to every window now, then saved.
+pub fn set_badges(badges: BadgeStyle, cx: &mut App) -> Task<std::io::Result<()>> {
+    let settings = cx.global_mut::<Settings>();
+    settings.config.badges = badges;
+    let file = settings.file.clone();
+    cx.refresh_windows();
+    cx.background_spawn(async move {
+        match file {
+            Some(file) => Config::save_badges(&file, badges),
+            None => Ok(()),
+        }
+    })
+}
+
+/// Rounded or square corners.
+pub fn corners(cx: &App) -> Corners {
+    cx.try_global::<Settings>()
+        .map(|s| s.config.corners)
+        .unwrap_or_default()
+}
+
+/// The corners picked in the settings pane: applied to every window now, then saved.
+pub fn set_corners(corners: Corners, cx: &mut App) -> Task<std::io::Result<()>> {
+    let settings = cx.global_mut::<Settings>();
+    settings.config.corners = corners;
+    let file = settings.file.clone();
+    crate::theme::refresh(cx);
+    cx.background_spawn(async move {
+        match file {
+            Some(file) => Config::save_corners(&file, corners),
             None => Ok(()),
         }
     })

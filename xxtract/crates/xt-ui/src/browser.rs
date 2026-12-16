@@ -9,8 +9,8 @@ use std::{
 
 use crate::{create_ui::CreateDialog, extract_ui::ExtractDialog, job_ui::Jobs, member_ui::Members};
 use gpui::{
-    App, ClipboardItem, Context, Entity, FocusHandle, Focusable, PathPromptOptions, ScrollStrategy,
-    Subscription, Task, UniformListScrollHandle, Window, prelude::*,
+    App, ClipboardItem, Context, Entity, FocusHandle, Focusable, PathPromptOptions, Pixels,
+    ScrollStrategy, Subscription, Task, UniformListScrollHandle, Window, prelude::*,
 };
 use mkit::text_field::{InputChanged, TextField};
 use xt_core::{
@@ -18,7 +18,10 @@ use xt_core::{
     engine::cancel::{self, CancelToken},
     fmt,
     messages::UserMessage,
-    state::{ArchiveViews, ExtractPreferences, Favorites, Recent, SavedState, ViewMode},
+    state::{
+        ArchiveViews, ExtractPreferences, Favorites, Recent, SavedState, Settings, TempLimits,
+        ViewMode,
+    },
     stream::{CompressedStream, OpenedSource},
 };
 
@@ -49,6 +52,13 @@ gpui::actions!(
         RowPageUp,
         RowPageDown,
         ActivateRow,
+        ShowEntryActions,
+        PreviousColumn,
+        NextColumn,
+        SortColumn,
+        NarrowColumn,
+        WidenColumn,
+        ShowColumns,
         ViewMember,
         TreeUp,
         TreeDown,
@@ -93,6 +103,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
     use gpui::KeyBinding;
     let global = Some("ArchiveBrowser");
     let list = Some("ArchiveRows");
+    let header = Some("ArchiveColumnHeader");
     let tree = Some("ArchiveTree");
     let search = Some("ArchiveSearch");
     let menu = Some("ArchiveMenu");
@@ -169,6 +180,16 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-left", RowLeft, list),
         KeyBinding::new("ctrl-right", RowRight, list),
         KeyBinding::new("enter", ActivateRow, list),
+        KeyBinding::new("shift-f10", ShowEntryActions, list),
+        KeyBinding::new("menu", ShowEntryActions, list),
+        KeyBinding::new("left", PreviousColumn, header),
+        KeyBinding::new("right", NextColumn, header),
+        KeyBinding::new("enter", SortColumn, header),
+        KeyBinding::new("space", SortColumn, header),
+        KeyBinding::new("shift-left", NarrowColumn, header),
+        KeyBinding::new("shift-right", WidenColumn, header),
+        KeyBinding::new("shift-f10", ShowColumns, header),
+        KeyBinding::new("menu", ShowColumns, header),
         KeyBinding::new("f3", ViewMember, global),
         KeyBinding::new("up", TreeUp, tree),
         KeyBinding::new("down", TreeDown, tree),
@@ -197,6 +218,10 @@ pub(crate) struct Browser {
     pub(crate) show_details: bool,
     pub(crate) col_widths: [f32; 9],
     pub(crate) col_hidden: [bool; 9],
+    pub(crate) column_focus: FocusHandle,
+    pub(crate) column_cursor: usize,
+    pub(crate) column_scroll: gpui::ScrollHandle,
+    _column_focus_subscriptions: [Subscription; 2],
     pub(crate) location_width: gpui::Pixels,
     pub(crate) menu_focus: FocusHandle,
     pub(crate) menu_return: Option<gpui::WeakFocusHandle>,
@@ -222,7 +247,10 @@ pub(crate) struct Browser {
     pub(crate) info_dialog: Option<crate::info_ui::InfoDialog>,
     pub(crate) extract_dialog: Option<ExtractDialog>,
     pub(crate) extract_preferences: ExtractPreferences,
-    pub(crate) preparing_extract: bool,
+    pub(crate) settings_dialog: Option<Settings>,
+    pub(crate) temp_limits: TempLimits,
+    pub(crate) use_keyring: bool,
+    pub(crate) extract_preparation: Option<crate::extract_ui::ExtractPreparation>,
     pub(crate) jobs: Jobs,
     pub(crate) desktop_flow: Option<crate::desktop_flow::DesktopFlow>,
     pub(crate) overlay: Entity<super::browser_view::BrowserOverlay>,
@@ -251,7 +279,6 @@ pub(crate) enum Menu {
     About,
     Ancestors(usize),
     Recent,
-    Settings,
     Entry,
     Sort,
 }
@@ -266,9 +293,9 @@ pub(crate) struct Tab {
     mode_anchor: Option<usize>,
     pub(crate) test_job: Option<xt_core::engine::job::JobId>,
     pub(crate) test_report: Option<Arc<xt_core::integrity::TestReport>>,
-    opening: Option<CancelToken>,
+    archive_work: CancelToken,
     task: Option<Task<()>>,
-    view_task: Option<Task<()>>,
+    view_task: Option<ViewTask>,
     pub(crate) view_epoch: u64,
     pub(crate) view: Arc<View>,
     pub(crate) dir: NodeId,
@@ -295,9 +322,18 @@ pub(crate) enum TabState {
 
 impl Drop for Tab {
     fn drop(&mut self) {
-        if let Some(token) = &self.opening {
-            token.cancel();
-        }
+        self.archive_work.cancel();
+    }
+}
+
+struct ViewTask {
+    token: CancelToken,
+    _task: Task<()>,
+}
+
+impl Drop for ViewTask {
+    fn drop(&mut self) {
+        self.token.cancel();
     }
 }
 
@@ -313,7 +349,7 @@ impl Tab {
             mode_anchor: None,
             test_job: None,
             test_report: None,
-            opening: None,
+            archive_work: CancelToken::new(),
             task: None,
             view_task: None,
             view_epoch: 0,
@@ -350,19 +386,31 @@ impl Tab {
         }
     }
 
+    pub(crate) fn measured_line_height(&self) -> Option<Pixels> {
+        let lines = self.view.rows.len().div_ceil(self.visual_columns);
+        let size = self.scroll.0.borrow().last_item_size?;
+        // UniformList stores the viewport in item and the total row height in contents.
+        (lines > 0 && size.contents.height > gpui::px(0.))
+            .then(|| size.contents.height / lines as f32)
+    }
+
     fn position_anchor(&self) -> usize {
         self.current()
             .and_then(|row| self.view.positions.get(&row.id).copied())
             .unwrap_or_else(|| {
-                let state = self.scroll.0.borrow();
-                let height = state
-                    .last_item_size
-                    .map_or(1., |s| f32::from(s.item.height))
-                    .max(1.);
-                let first = (-f32::from(state.base_handle.offset().y) / height).max(0.) as usize;
-                first.saturating_mul(self.visual_columns)
+                self.measured_line_height().map_or(0, |height| {
+                    let offset = self.scroll.0.borrow().base_handle.offset().y;
+                    let first = (-offset / height) as usize;
+                    first.saturating_mul(self.visual_columns)
+                })
             })
             .min(self.view.rows.len().saturating_sub(1))
+    }
+
+    fn change_mode(&mut self, mode: ViewMode) {
+        self.mode_anchor = Some(self.position_anchor());
+        self.mode = mode;
+        self.scroll = UniformListScrollHandle::new();
     }
 
     pub(crate) fn set_columns(&mut self, columns: usize) {
@@ -378,18 +426,11 @@ impl Tab {
     }
 
     pub(crate) fn cursor_page(&self) -> isize {
-        if self.mode == ViewMode::Details {
-            return 20;
-        }
-        let state = self.scroll.0.borrow();
-        let rows = state
-            .last_item_size
-            .map_or(1, |s| {
-                (f32::from(state.base_handle.bounds().size.height)
-                    / f32::from(s.item.height).max(1.)) as usize
-            })
-            .max(1);
-        rows.saturating_mul(self.visual_columns) as isize
+        let lines = self.measured_line_height().map_or(1, |height| {
+            let viewport = self.scroll.0.borrow().base_handle.bounds();
+            ((viewport.size.height / height) as usize).max(1)
+        });
+        lines.saturating_mul(self.visual_columns) as isize
     }
 
     pub(crate) fn name(&self) -> String {
@@ -562,6 +603,16 @@ impl Browser {
         let search_sub = cx.subscribe(&search, |this: &mut Self, _, event: &InputChanged, cx| {
             this.search_query(event.0.clone(), false, cx);
         });
+        let column_focus = cx.focus_handle().tab_stop(true);
+        let column_focus_subscriptions = [
+            cx.on_focus(&column_focus, window, |this, window, cx| {
+                if window.last_input_was_keyboard() {
+                    this.reveal_column(this.focused_column());
+                }
+                cx.notify();
+            }),
+            cx.on_blur(&column_focus, window, |_, _, cx| cx.notify()),
+        ];
         let browser_handle = cx.weak_entity();
         Self {
             focus,
@@ -580,6 +631,13 @@ impl Browser {
             show_details: true,
             col_widths: [18., 200., 84., 84., 52., 126., 36., 78., 92.],
             col_hidden: [false; 9],
+            column_focus,
+            column_cursor: Column::ALL
+                .iter()
+                .position(|col| *col == Column::Name)
+                .unwrap(),
+            column_scroll: gpui::ScrollHandle::new(),
+            _column_focus_subscriptions: column_focus_subscriptions,
             location_width: gpui::px(0.),
             menu_focus: cx.focus_handle(),
             menu_return: None,
@@ -605,7 +663,10 @@ impl Browser {
             info_dialog: None,
             extract_dialog: None,
             extract_preferences: ExtractPreferences::default(),
-            preparing_extract: false,
+            settings_dialog: None,
+            temp_limits: TempLimits::default(),
+            use_keyring: true,
+            extract_preparation: None,
             jobs: Jobs::default(),
             desktop_flow: None,
             overlay: cx.new(|_| super::browser_view::BrowserOverlay(browser_handle)),
@@ -782,11 +843,9 @@ impl Browser {
             return;
         };
         let path = tab.path.clone();
-        if let Some(token) = tab.opening.take() {
-            token.cancel();
-        }
+        tab.archive_work.cancel();
         let token = CancelToken::new();
-        tab.opening = Some(token.clone());
+        tab.archive_work = token.clone();
         tab.state = TabState::Loading;
         tab.archive_revision += 1;
         tab.test_job = None;
@@ -803,18 +862,20 @@ impl Browser {
                 .background_spawn(async move {
                     cancel::scope(&token, || {
                         let path = std::path::absolute(&path).unwrap_or(path);
-                        let archive_path = path.canonicalize().unwrap_or_else(|_| path.clone());
-                        OpenedSource::open_with_archive_path(&path, &archive_path)
-                            .map(|source| {
-                                if let OpenedSource::Archive(session) = &source {
-                                    let view =
-                                        session.view(session.root(), &Query::All, Sort::default());
-                                    (archive_path, source, view)
-                                } else {
-                                    (path.clone(), source, Arc::default())
-                                }
-                            })
-                            .map_err(|error| UserMessage::for_error(&path, &error))
+                        let open = || -> xt_core::engine::Result<_> {
+                            cancel::check()?;
+                            let archive_path = path.canonicalize().unwrap_or_else(|_| path.clone());
+                            let source =
+                                OpenedSource::open_with_archive_path(&path, &archive_path)?;
+                            if let OpenedSource::Archive(session) = &source {
+                                let view =
+                                    session.view(session.root(), &Query::All, Sort::default())?;
+                                Ok((archive_path, source, view))
+                            } else {
+                                Ok((path.clone(), source, Arc::default()))
+                            }
+                        };
+                        open().map_err(|error| UserMessage::for_error(&path, &error))
                     })
                 })
                 .await;
@@ -851,7 +912,6 @@ impl Browser {
         let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
             return;
         };
-        tab.opening = None;
         match result {
             Ok((path, OpenedSource::Archive(session), view)) => {
                 let root = session.root();
@@ -895,15 +955,22 @@ impl Browser {
         };
         let path = tab.path.clone();
         if tab.mode != mode {
-            tab.mode_anchor = Some(tab.position_anchor());
-            tab.mode = mode;
-            tab.scroll = UniformListScrollHandle::new();
+            tab.change_mode(mode);
             self.thumbnails.clear_demand();
         }
         self.archive_views.set(path, mode);
         self.write_state();
         self.list_focus.focus(window, cx);
         cx.notify();
+    }
+
+    pub(crate) fn use_default_view(&mut self, mode: ViewMode) {
+        for tab in &mut self.tabs {
+            if tab.session().is_some() && self.archive_views.get(&tab.path).is_none() {
+                tab.change_mode(mode);
+            }
+        }
+        self.thumbnails.clear_demand();
     }
 
     fn finish_initial_view(&mut self, cx: &mut Context<Self>) {
@@ -924,15 +991,20 @@ impl Browser {
         let (id, dir, query, sort) = (tab.id, tab.dir, tab.query.clone(), tab.sort);
         tab.view_epoch += 1;
         let epoch = tab.view_epoch;
-        tab.view_task = Some(cx.spawn(async move |this, cx| {
+        let token = CancelToken::new();
+        let worker = token.clone();
+        let task = cx.spawn(async move |this, cx| {
             if debounce {
                 cx.background_executor()
                     .timer(Duration::from_millis(85))
                     .await;
             }
             let view = cx
-                .background_spawn(async move { session.view(dir, &query, sort) })
+                .background_spawn(async move {
+                    cancel::scope(&worker, || session.view(dir, &query, sort))
+                })
                 .await;
+            let Ok(view) = view else { return };
             let _ = this.update(cx, |this, cx| {
                 let Some(tab) = this
                     .tabs
@@ -952,7 +1024,8 @@ impl Browser {
                 }
                 cx.notify();
             });
-        }));
+        });
+        tab.view_task = Some(ViewTask { token, _task: task });
         cx.notify();
     }
 
@@ -1211,16 +1284,24 @@ impl Browser {
             && let Some(session) = tab.session().cloned()
         {
             let tab_id = tab.id;
+            let archive_revision = tab.archive_revision;
+            let worker = tab.archive_work.clone();
             cx.spawn(async move |this, cx| {
                 let folders = cx
-                    .background_spawn(async move { session.folder_children(id) })
+                    .background_spawn(async move {
+                        cancel::scope(&worker, || session.folder_children(id))
+                    })
                     .await;
-                let _ = this.update(cx, |this, cx| {
-                    if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) {
-                        tab.folders.insert(id, folders);
-                        cx.notify();
-                    }
-                });
+                let Ok(folders) = folders else { return };
+                let _ =
+                    this.update(cx, |this, cx| {
+                        if let Some(tab) = this.tabs.iter_mut().find(|tab| {
+                            tab.id == tab_id && tab.archive_revision == archive_revision
+                        }) {
+                            tab.folders.insert(id, folders);
+                            cx.notify();
+                        }
+                    });
             })
             .detach();
         }

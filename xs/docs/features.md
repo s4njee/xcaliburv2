@@ -13,14 +13,14 @@ the wire-protocol reference and interop peer; its own features are in [reference
   - **Available**: in the current source tree, tested.
   - **Partial**: works, with the gaps named.
   - **Branch**: built on a branch, not merged yet (the branch is named).
-  - **Planned**: in a backlog; the ID links to it. IDs starting with F are in
-    [backlog-features.md](../backlog-features.md), P are in [rs/backlog.md](../rs/backlog.md), and
-    letters with numbers like M6 or B1 are in [backlog-optimize.md](../backlog-optimize.md).
+  - **Planned**: in a backlog; the ID links to it. All are in
+    [backlog.md](../backlog.md), where F numbers are written `FEAT-F8`, letters with numbers
+    like M6 or B1 are written `OPT-M6`, and P numbers are unchanged.
   - **Refused**: not supported; xs-rs exits with an error before writing anything.
 - **When a feature lands,** change its row's status and fill in the "Use" column. A planned feature
   already sits in the section it belongs to, so the document grows without being reorganised.
 - **A new feature with no row** goes in the section it serves. Sections 13 to 16 exist for the larger
-  features in backlog-features.md and are mostly planned for now.
+  features (`FEAT-` in the backlog) and are mostly planned for now.
 - **Keep the "Use" column to the option or command.** How it works belongs in the README's "How it
   works" or in a design document, linked from the row.
 
@@ -185,7 +185,7 @@ the wire-protocol reference and interop peer; its own features are in [reference
 | Dictionaries for small files | | Planned (W2) | |
 | Deduplicate within a transfer | `--dedup=link\|clone\|copy` | Planned (F22) | |
 
-More performance work is in [backlog-optimize.md](../backlog-optimize.md).
+More performance work is in [backlog.md](../backlog.md), under `OPT-`.
 
 ## 9. Remote hosts and transports
 

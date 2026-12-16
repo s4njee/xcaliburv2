@@ -154,9 +154,11 @@ pub fn run(path: PathBuf, edit: Edit, opts: Options, mode: Mode) -> Result<()> {
     match edit {
         Edit::Add(files) => {
             let roots = xc_core::tarball::source_roots(files)?;
+            let manifest = backup::manifest_path(&dest);
+            let checksum = backup::checksum_path(&dest);
             sources = backup::collect(
                 roots,
-                &[&dest],
+                &[&dest, &manifest, &checksum],
                 WalkSettings {
                     depth_limit: usize::MAX,
                     ..WalkSettings::default()
@@ -306,54 +308,64 @@ pub fn run(path: PathBuf, edit: Edit, opts: Options, mode: Mode) -> Result<()> {
             kind: Kind::Compression,
         },
     );
-    let mut stage = tempfile::NamedTempFile::new_in(xc_core::parent_of(&dest))?;
-    let mut writer = backup::Hashing::new(stage.as_file_mut());
-    archive::encode_members(
+    let embedded = rewrite::embedded_header(&dest, target)?;
+    let targets = rewrite::Targets::new(&dest, true, embedded.is_some())?;
+    let header = targets.existing_manifest_header()?.or(embedded);
+    let stage = rewrite::StagedRewrite::build(
+        &dest,
         target,
-        &mut display.progress().writer(&mut writer),
         None,
-        display.progress(),
-        |emit| {
-            rewrite::visit_index(&dest, &index, target, emit, |original| {
-                let member = clean(&original.path)?;
-                if remove.contains(&member) || replace.contains(&member) {
-                    return Ok(None);
-                }
-                let mut entry = original.clone();
-                if let Some(new) = mapping.get(&member) {
-                    entry.path = new.clone();
-                }
-                if let EntryKind::Hardlink(target) = &entry.kind {
-                    let target = clean(target)?;
-                    if let Some(new) = mapping.get(&target) {
-                        entry.kind = EntryKind::Hardlink(new.clone());
-                    } else if remove.contains(&target) || replace.contains(&target) {
-                        entry.kind = EntryKind::File;
+        header
+            .as_ref()
+            .map(xc_core::manifest::Header::member_options),
+        |writer| {
+            archive::encode_members_with_index(
+                target,
+                &mut display.progress().writer(writer),
+                None,
+                display.progress(),
+                |emit| {
+                    rewrite::visit_index(&dest, &index, target, None, emit, |original| {
+                        let member = clean(&original.path)?;
+                        if remove.contains(&member) || replace.contains(&member) {
+                            return Ok(None);
+                        }
+                        let mut entry = original.clone();
+                        if let Some(new) = mapping.get(&member) {
+                            entry.path = new.clone();
+                        }
+                        if let EntryKind::Hardlink(target) = &entry.kind {
+                            let target = clean(target)?;
+                            if let Some(new) = mapping.get(&target) {
+                                entry.kind = EntryKind::Hardlink(new.clone());
+                            } else if remove.contains(&target) || replace.contains(&target) {
+                                entry.kind = EntryKind::File;
+                            }
+                        }
+                        Ok(Some(entry))
+                    })?;
+                    for source in &sources {
+                        if matches!(source.entry.kind, EntryKind::File) {
+                            let mut file = source.open()?;
+                            emit(&source.entry, None, &mut file)?;
+                            source.check_file(&file)?;
+                        } else {
+                            emit(&source.entry, None, &mut io::empty())?;
+                        }
                     }
-                }
-                Ok(Some(entry))
-            })?;
-            for source in &sources {
-                if matches!(source.entry.kind, EntryKind::File) {
-                    let mut file = source.open()?;
-                    emit(&source.entry, None, &mut file)?;
-                    source.check_file(&file)?;
-                } else {
-                    emit(&source.entry, None, &mut io::empty())?;
-                }
-            }
-            Ok(())
+                    Ok(())
+                },
+            )
         },
     )?;
-    writer.flush()?;
-    let digest = writer.hex();
-    backup::inspect_build(stage.path(), &digest)?;
-    stage.as_file().set_permissions(before.permissions())?;
-    stage.as_file().sync_all()?;
+    stage
+        .archive
+        .as_file()
+        .set_permissions(before.permissions())?;
     if !entry::unchanged_file(&before, &fs::symlink_metadata(&dest)?) {
         return Err(Error::source_changed("archive changed while preparing the edit").into());
     }
-    backup::publish(stage, &dest, true)?;
+    targets.publish(stage)?;
     display.progress().finish();
     display.finish_named(&format!("Edited {} ({summary})", shown(&path)));
     Ok(())

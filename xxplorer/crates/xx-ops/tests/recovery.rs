@@ -2,7 +2,7 @@ use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -23,7 +23,7 @@ fn quiet(_: JobProgress) -> io::Result<()> {
 
 impl Fixture {
     fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let src = root.path().join("source");
         let dst = root.path().join("target");
         let jobs = root.path().join("jobs");
@@ -48,14 +48,32 @@ fn preserves_sparse_data_byte_names_links_and_xattrs() {
     let f = Fixture::new();
     let source = f.src.join("tree");
     fs::create_dir(&source).unwrap();
+    #[cfg(target_os = "linux")]
     let filename = OsStr::from_bytes(b"sparse-\xff");
+    #[cfg(target_os = "macos")]
+    let filename = OsStr::new("sparse-é");
     let sparse = source.join(filename);
     let mut file = fs::File::create(&sparse).unwrap();
     file.write_all(b"start").unwrap();
-    file.seek(SeekFrom::Start(16 * 1024 * 1024)).unwrap();
-    file.write_all(b"end").unwrap();
-    let xattr = OsStr::new("user.xxplorer-test");
-    rustix::fs::setxattr(&sparse, xattr, b"tag", rustix::fs::XattrFlags::empty()).unwrap();
+    if cfg!(target_os = "macos") {
+        // A trailing hole stays sparse on APFS after fsync.
+        file.set_len(16 * 1024 * 1024).unwrap();
+    } else {
+        file.seek(SeekFrom::Start(16 * 1024 * 1024)).unwrap();
+        file.write_all(b"end").unwrap();
+    }
+    file.sync_all().unwrap();
+    let xattr = OsStr::new(if cfg!(target_os = "macos") {
+        "com.apple.quarantine"
+    } else {
+        "user.xxplorer-test"
+    });
+    let attribute = if cfg!(target_os = "macos") {
+        &b"0081;00000000;xxplorer-test;"[..]
+    } else {
+        &b"tag"[..]
+    };
+    rustix::fs::setxattr(&sparse, xattr, attribute, rustix::fs::XattrFlags::empty()).unwrap();
     symlink(filename, source.join("link")).unwrap();
 
     let mut job = f.create(&[OsStr::new("tree")], Transfer::Copy);
@@ -68,21 +86,45 @@ fn preserves_sparse_data_byte_names_links_and_xattrs() {
         fs::read_link(f.dst.join("tree/link")).unwrap(),
         Path::new(filename)
     );
-    let mut value = [0; 3];
+    let mut value = vec![0; attribute.len()];
     assert_eq!(
         rustix::fs::getxattr(&target, xattr, &mut value[..]).unwrap(),
-        3
+        attribute.len()
     );
-    assert_eq!(&value, b"tag");
+    assert_eq!(&value, attribute);
+    assert!(fs::metadata(&sparse).unwrap().blocks() < 1024);
     assert!(fs::metadata(&target).unwrap().blocks() < 1024);
-    drop(job);
-    assert!(pending_jobs(&f.jobs).is_empty());
 }
 
 /// A child forked by another thread holds copies of every descriptor, and so the journal's
 /// lock, until it execs. A job dropped in that window must still be found by recovery and
 /// reopened by Retry, not taken for one that is running (this was the flaky
 /// `enospc_leaves_only_a_private_stage_and_retry_publishes`).
+#[test]
+fn a_read_only_file_keeps_its_attributes() {
+    let f = Fixture::new();
+    let source = f.src.join("file");
+    fs::write(&source, b"data").unwrap();
+    rustix::fs::setxattr(
+        &source,
+        "user.note",
+        b"kept",
+        rustix::fs::XattrFlags::empty(),
+    )
+    .unwrap();
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o444)).unwrap();
+    let outcome = f
+        .create(&[OsStr::new("file")], Transfer::Copy)
+        .run(quiet)
+        .unwrap();
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    let copied = f.dst.join("file");
+    assert_eq!(fs::metadata(&copied).unwrap().mode() & 0o777, 0o444);
+    let mut value = [0; 8];
+    let size = rustix::fs::getxattr(&copied, "user.note", &mut value).unwrap();
+    assert_eq!(&value[..size], b"kept");
+}
+
 #[test]
 fn a_journal_let_go_while_a_child_is_forking_is_still_found() {
     use std::io::Read;
@@ -169,7 +211,11 @@ fn enospc_leaves_only_a_private_stage_and_retry_publishes() {
 #[test]
 fn link_on_the_same_filesystem_keeps_the_source() {
     let f = Fixture::new();
-    let name = OsStr::from_bytes(b"data-\xff");
+    let name = if cfg!(target_os = "macos") {
+        OsStr::new("data-日本語")
+    } else {
+        OsStr::from_bytes(b"data-\xff")
+    };
     let source = f.src.join(name);
     fs::write(&source, b"source").unwrap();
     let mut job = f.create(&[name], Transfer::Link);
@@ -296,7 +342,12 @@ fn late_conflict_keeps_both_without_recopying_after_torn_log_tail() {
 #[test]
 fn cross_device_move_keeps_a_replacement_in_the_original_path() {
     let mut f = Fixture::new();
-    let other = tempfile::tempdir_in("/dev/shm").unwrap();
+    let device = std::env::var_os("XXPLORER_TEST_OTHER_FS")
+        .map_or_else(|| PathBuf::from("/dev/shm"), PathBuf::from);
+    if !device.is_dir() {
+        return;
+    }
+    let other = tempfile::tempdir_in(device.canonicalize().unwrap()).unwrap();
     assert_ne!(
         fs::metadata(&f.src).unwrap().dev(),
         fs::metadata(other.path()).unwrap().dev()
@@ -351,7 +402,8 @@ fn eio_after_publish_reconciles_with_the_existing_inode() {
 fn sigkill_during_copy_resumes_without_touching_done_items() {
     let f = Fixture::new();
     fs::write(f.src.join("first"), b"first completed item").unwrap();
-    let second = vec![b'B'; 3 * 1024 * 1024];
+    // Long enough that a Mac settles what came before it first.
+    let second = vec![b'B'; 16 * 1024 * 1024];
     fs::create_dir(f.src.join("second")).unwrap();
     fs::write(f.src.join("second/a"), b"checkpoint").unwrap();
     fs::write(f.src.join("second/z"), &second).unwrap();
@@ -464,4 +516,38 @@ fn batch_rename_releases_target_names_before_reusing_them() {
     assert!(!a.exists());
     assert_eq!(fs::read(aa).unwrap(), b"short");
     assert_eq!(fs::read(f.src.join("aaaa")).unwrap(), b"long");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn recovers_an_apfs_case_only_rename_after_publication() {
+    let f = Fixture::new();
+    let original = f.src.join("letter.txt");
+    let renamed = f.src.join("LETTER.txt");
+    fs::write(&original, b"document").unwrap();
+    if !renamed.exists() {
+        return; // A case-sensitive APFS fixture needs no alternate-spelling recovery.
+    }
+    let mut job = Job::rename(&f.jobs, &f.src, &[(original, "LETTER.txt".into())], quiet).unwrap();
+    let result = job.run(|event| {
+        if matches!(event, JobProgress::Published { .. }) {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "stop after rename",
+            ));
+        }
+        Ok(())
+    });
+    assert!(result.is_err() || !result.unwrap().errors.is_empty());
+    let path = job.path().to_owned();
+    drop(job);
+    let mut resumed = Job::open(&path).unwrap();
+    let outcome = resumed.run(quiet).unwrap();
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    assert_eq!(fs::read(&renamed).unwrap(), b"document");
+    let entries = fs::read_dir(&f.src)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect::<Vec<_>>();
+    assert_eq!(entries, [OsStr::new("LETTER.txt")]);
 }

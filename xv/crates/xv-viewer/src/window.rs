@@ -1,24 +1,33 @@
 //! The winit window: drawing, keyboard and mouse (XV-801, XV-802, XV-804, XV-901, XV-902, XV-904).
 //!
 //! Shortcuts use Ctrl+Alt+Shift so they never collide with the remote desktop: Q quits,
-//! F toggles fullscreen, V toggles view-only, S prints stats, M mutes.
+//! F toggles fullscreen, V toggles view-only, S prints stats, M mutes, P changes mode
+//! G toggles keyboard capture or releases either grab, and R toggles pointer capture.
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use streetlight_client_core::{Client, InputEvent, MouseButton as Button, StreamInfo};
+use streetlight_client_core::{Client, InputEvent, MouseButton as Button, StreamInfo, now_us};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow};
+use winit::event::{
+    DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent,
+};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, DeviceEvents};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
+use crate::displays::{MonitorTile, TileGeometry};
+use crate::gamepads::Gamepads;
+use crate::grab::{Grab, Status as GrabStatus};
+use crate::keyboard::HeldKeys;
+use crate::menu::{self, Change, SessionMenu};
+use crate::pointer::Pointer;
 use crate::render::Renderer;
+use crate::timing::{FrameTimes, Timing};
 use crate::{Ended, Link, LinkState, Mailbox, Options, Report, Wake};
 
 pub(crate) struct App<'a> {
@@ -33,9 +42,10 @@ pub(crate) struct App<'a> {
     mailbox: Arc<Mailbox>,
     reports: mpsc::Receiver<Report>,
     muted: Arc<AtomicBool>,
+    audio_buffer_ms: Arc<AtomicU16>,
     stop: &'a dyn Fn() -> bool,
-    window: Option<Arc<Window>>,
-    renderer: Option<Renderer>,
+    pub(crate) monitors: Vec<MonitorTile>,
+    windows: Vec<Surface>,
     error: Option<anyhow::Error>,
     ended: Option<Ended>,
     view_only: bool,
@@ -43,15 +53,46 @@ pub(crate) struct App<'a> {
     holding: bool,
     /// The audio playout delay, once sound is playing.
     audio_delay_ms: Option<usize>,
-    focused: bool,
+    focused: Option<WindowId>,
+    clipboard: Option<crate::clipboard::Clipboard>,
+    pointer: Pointer,
+    keyboard_grab: Option<Grab>,
+    grab_status: GrabStatus,
+    #[cfg(target_os = "macos")]
+    drag: crate::drag::Drag,
+    gamepads: Option<Gamepads>,
+    gamepads_unavailable: bool,
+    menu: SessionMenu,
     modifiers: ModifiersState,
-    held_keys: BTreeSet<u16>,
+    held_keys: HeldKeys,
     held_buttons: Vec<Button>,
     started: Instant,
     presented: u64,
     decode_errors: u64,
+    timing: Timing,
     last_stats: Instant,
     last_json: Instant,
+}
+
+struct Surface {
+    window: Arc<Window>,
+    renderer: Renderer,
+    tile: Option<TileGeometry>,
+}
+
+impl Surface {
+    /// Window pixel to a position on the whole remote capture.
+    fn to_stream(&self, x: f64, y: f64) -> Option<(u16, u16)> {
+        let (rx, ry, rw, rh) = self.renderer.video_rect()?;
+        let (u, v) = ((x as f32 - rx) / rw, (y as f32 - ry) / rh);
+        if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
+            return None;
+        }
+        Some(self.tile.map_or_else(
+            || ((u * 65535.0).round() as u16, (v * 65535.0).round() as u16),
+            |tile| tile.pointer(u, v),
+        ))
+    }
 }
 
 impl<'a> App<'a> {
@@ -61,8 +102,15 @@ impl<'a> App<'a> {
         mailbox: Arc<Mailbox>,
         reports: mpsc::Receiver<Report>,
         muted: Arc<AtomicBool>,
+        audio_buffer_ms: Arc<AtomicU16>,
         stop: &'a dyn Fn() -> bool,
     ) -> Self {
+        let mut pointer = Pointer::default();
+        pointer.wanted = opts.presentation.relative_pointer;
+        let clipboard = opts
+            .clipboard
+            .then(crate::clipboard::Clipboard::start)
+            .flatten();
         Self {
             client: link.client(),
             info: link.info(),
@@ -76,18 +124,29 @@ impl<'a> App<'a> {
             mailbox,
             reports,
             muted,
+            audio_buffer_ms,
             stop,
-            window: None,
-            renderer: None,
+            monitors: Vec::new(),
+            windows: Vec::new(),
             error: None,
             ended: None,
-            focused: false,
+            focused: None,
+            clipboard,
+            pointer,
+            keyboard_grab: None,
+            grab_status: GrabStatus::Inactive,
+            #[cfg(target_os = "macos")]
+            drag: crate::drag::Drag::default(),
+            gamepads: None,
+            gamepads_unavailable: false,
+            menu: SessionMenu::default(),
             modifiers: ModifiersState::empty(),
-            held_keys: BTreeSet::new(),
+            held_keys: HeldKeys::default(),
             held_buttons: Vec::new(),
             started: Instant::now(),
             presented: 0,
             decode_errors: 0,
+            timing: Timing::default(),
             last_stats: Instant::now(),
             last_json: Instant::now(),
         }
@@ -95,6 +154,7 @@ impl<'a> App<'a> {
 
     pub(crate) fn finish(mut self) -> Result<Ended> {
         self.release_all();
+        self.release_gamepad();
         self.write_stats_json();
         if let Some(e) = self.error.take() {
             return Err(e);
@@ -109,25 +169,51 @@ impl<'a> App<'a> {
     }
 
     fn end(&mut self, event_loop: &ActiveEventLoop, why: Ended) {
+        if let Some(clipboard) = &self.clipboard {
+            clipboard.update(None);
+        }
+        self.release_keyboard_grab();
+        if let Some(window) = self.focused_window() {
+            self.pointer.release(&window);
+        }
         if self.ended.is_none() {
             self.ended = Some(why);
         }
         event_loop.exit();
     }
 
+    fn sync_clipboard(&self) {
+        if let Some(clipboard) = &self.clipboard {
+            let active = !self.windows.is_empty()
+                && (self.focused.is_some() || self.opts.clipboard_background)
+                && !self.opts.input_hold.load(Ordering::Relaxed)
+                && matches!(self.link.state(), LinkState::Up);
+            let epoch = u64::from_le_bytes(self.info.token[..8].try_into().unwrap());
+            clipboard.update(active.then_some((&self.client, epoch)));
+        }
+    }
+
+    fn input_allowed(&self) -> bool {
+        !self.menu.open
+            && !self.view_only
+            && self.focused.is_some()
+            && !self.opts.input_hold.load(Ordering::Relaxed)
+    }
+
+    fn send_key(&mut self, physical: u16, down: bool) {
+        if self.input_allowed() {
+            let remote = self.opts.keymap.get(&physical).copied().unwrap_or(physical);
+            if let Some(code) = self.held_keys.update(physical, remote, down) {
+                self.client.send_input(InputEvent::Key { code, down });
+            }
+        }
+    }
+
     fn send(&mut self, event: InputEvent) {
-        if self.view_only || !self.focused || self.opts.input_hold.load(Ordering::Relaxed) {
+        if !self.input_allowed() {
             return;
         }
         match event {
-            InputEvent::Key { code, down: true } => {
-                self.held_keys.insert(code);
-            }
-            InputEvent::Key { code, down: false } => {
-                if !self.held_keys.remove(&code) {
-                    return; // never release what we did not press
-                }
-            }
             InputEvent::MouseButton { button, down: true } => {
                 if !self.held_buttons.contains(&button) {
                     self.held_buttons.push(button);
@@ -149,15 +235,22 @@ impl<'a> App<'a> {
 
     /// Lets go of every key and button held on the server (focus loss, view-only, closing).
     fn release_all(&mut self) {
-        for code in std::mem::take(&mut self.held_keys) {
-            self.client
-                .send_input(InputEvent::Key { code, down: false });
-        }
+        self.release_keyboard_grab();
+        #[cfg(target_os = "macos")]
+        self.drag.cancel_pending();
+        self.release_keys();
         for button in std::mem::take(&mut self.held_buttons) {
             self.client.send_input(InputEvent::MouseButton {
                 button,
                 down: false,
             });
+        }
+    }
+
+    fn release_keys(&mut self) {
+        for code in self.held_keys.release_all() {
+            self.client
+                .send_input(InputEvent::Key { code, down: false });
         }
     }
 
@@ -168,8 +261,14 @@ impl<'a> App<'a> {
         }
         match key {
             KeyCode::KeyQ => self.end(event_loop, Ended::Closed),
+            KeyCode::KeyO => {
+                self.menu.toggle();
+                self.show_menu();
+            }
             KeyCode::KeyF => {
-                if let Some(w) = &self.window {
+                if self.monitors.is_empty()
+                    && let Some(w) = self.focused_window()
+                {
                     let next = if w.fullscreen().is_some() {
                         None
                     } else {
@@ -189,6 +288,14 @@ impl<'a> App<'a> {
                 self.update_title();
             }
             KeyCode::KeyS => self.print_stats(),
+            KeyCode::KeyP => self.switch_mode(),
+            KeyCode::KeyG => {
+                self.toggle_grabs(event_loop);
+            }
+            KeyCode::KeyR => {
+                self.pointer.wanted = !self.pointer.wanted;
+                self.sync_pointer();
+            }
             KeyCode::KeyM => {
                 let muted = !self.muted.fetch_xor(true, Ordering::Relaxed);
                 self.say(if muted { "muted" } else { "unmuted" });
@@ -198,13 +305,240 @@ impl<'a> App<'a> {
         true
     }
 
+    fn switch_mode(&mut self) {
+        let Some(next) = self.opts.other_presentation.take() else {
+            return;
+        };
+        let started = Instant::now();
+        let previous = std::mem::replace(&mut self.opts.presentation, next);
+        self.opts.other_presentation = Some(previous);
+        self.link.set_play(next.name == "play");
+        self.audio_buffer_ms
+            .store(next.audio_buffer_ms, Ordering::Relaxed);
+        self.pointer.wanted = next.relative_pointer;
+        self.sync_pointer();
+        for surface in &mut self.windows {
+            surface.renderer.set_immediate(next.immediate);
+        }
+        self.update_title();
+        tracing::debug!(
+            profile = next.name,
+            elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
+            "viewer profile changed"
+        );
+        self.say(&format!("viewer mode {}", next.name));
+    }
+
+    fn focused_window(&self) -> Option<Arc<Window>> {
+        let id = self.focused?;
+        self.windows
+            .iter()
+            .find(|surface| surface.window.id() == id)
+            .map(|surface| surface.window.clone())
+    }
+
+    fn sync_pointer(&mut self) {
+        if let Some(window) = self.focused_window() {
+            let allowed = self.monitors.is_empty()
+                && !self.menu.open
+                && !self.view_only
+                && self.reconnecting.is_none()
+                && !self.opts.input_hold.load(Ordering::Relaxed)
+                && self.client.permissions().is_none_or(|grant| grant.control);
+            self.pointer.sync(&window, allowed);
+        }
+    }
+
+    fn keyboard_grab_allowed(&self) -> bool {
+        self.input_allowed()
+            && self.reconnecting.is_none()
+            && self.client.permissions().is_none_or(|p| p.control)
+    }
+
+    fn toggle_grabs(&mut self, event_loop: &ActiveEventLoop) {
+        if self.keyboard_grab.is_some() || self.pointer.grabbed {
+            self.release_keyboard_grab();
+            self.pointer.wanted = false;
+        } else if self.keyboard_grab_allowed()
+            && let Some(window) = self.focused_window()
+        {
+            match Grab::new(window, self.mailbox.proxy.clone()) {
+                Ok(grab) => {
+                    self.keyboard_grab = Some(grab);
+                    self.poll_keyboard_grab(event_loop);
+                }
+                Err(error) => self.say(&format!("could not capture keyboard shortcuts: {error:#}")),
+            }
+            self.pointer.wanted = self.opts.presentation.relative_pointer;
+        }
+        self.sync_pointer();
+    }
+
+    fn release_keyboard_grab(&mut self) {
+        if self.keyboard_grab.take().is_some() {
+            self.release_keys();
+            self.grab_status = GrabStatus::Inactive;
+            self.update_title();
+            tracing::debug!("keyboard shortcuts released");
+        }
+    }
+
+    fn poll_keyboard_grab(&mut self, _event_loop: &ActiveEventLoop) {
+        if !self.keyboard_grab_allowed() {
+            self.release_keyboard_grab();
+            return;
+        }
+        let Some(grab) = &mut self.keyboard_grab else {
+            return;
+        };
+        match grab.poll() {
+            Ok(GrabStatus::Inactive) => self.release_keyboard_grab(),
+            Ok(status) if self.grab_status != status => {
+                self.grab_status = status;
+                self.update_title();
+                tracing::debug!(?status, "keyboard shortcut capture changed");
+            }
+            Ok(_) => {}
+            Err(error) => {
+                self.release_keyboard_grab();
+                self.say(&format!("keyboard shortcut capture ended: {error:#}"));
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(grab) = &mut self.keyboard_grab {
+            for event in grab.take_keys() {
+                self.modifiers = event.modifiers;
+                let winit_key = xv_keymap::winit_table()
+                    .iter()
+                    .find_map(|&(key, evdev)| (evdev == event.physical).then_some(key));
+                self.forward_key(_event_loop, winit_key, event.physical, event.down);
+                if self.keyboard_grab.is_none() {
+                    break;
+                }
+            }
+        }
+    }
+
+    fn forward_key(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        key: Option<KeyCode>,
+        physical: u16,
+        down: bool,
+    ) {
+        if self.menu.open {
+            if down {
+                use crate::MenuPress;
+                let action = match key {
+                    Some(KeyCode::ArrowUp) => MenuPress::Up,
+                    Some(KeyCode::ArrowDown) => MenuPress::Down,
+                    Some(KeyCode::Enter) => MenuPress::Accept,
+                    Some(KeyCode::Escape) => MenuPress::Back,
+                    _ => return,
+                };
+                let change = self.menu.press(action);
+                self.apply_menu_change(event_loop, change);
+            }
+            return;
+        }
+        if down && key.is_some_and(|key| self.shortcut(event_loop, key)) {
+            return;
+        }
+        if key == Some(KeyCode::Escape) {
+            self.pointer.escape_since = (down && self.pointer.grabbed).then(Instant::now);
+        }
+        self.flush_pointer();
+        self.send_key(physical, down);
+    }
+
+    fn flush_pointer(&mut self) {
+        if let Some((dx, dy)) = self.pointer.take_motion() {
+            self.send(InputEvent::MouseMove { dx, dy });
+        }
+    }
+
+    fn release_gamepad(&mut self) {
+        if let Some(gamepads) = self.gamepads.as_mut() {
+            gamepads.forward(&self.client, &mut self.menu, false, self.opts.menu_shortcut);
+            gamepads.suspend().for_each(drop);
+        }
+        self.menu.reset_input();
+    }
+
+    fn show_menu(&mut self) {
+        if self.menu.open {
+            self.release_all();
+        }
+        self.sync_pointer();
+        let image = self
+            .menu
+            .open
+            .then(|| menu::image(self.menu.quit_selected, self.menu.rate_prompt));
+        for surface in &mut self.windows {
+            surface.renderer.set_menu(image.as_deref());
+            surface.window.request_redraw();
+        }
+    }
+
+    fn apply_menu_change(&mut self, event_loop: &ActiveEventLoop, change: Change) {
+        match change {
+            Change::Quit => self.end(event_loop, Ended::Closed),
+            Change::Redraw => self.show_menu(),
+            Change::AnswerRate(accept) => {
+                self.link.answer_lower_frame_rate(accept);
+                self.show_menu();
+            }
+            Change::None => {}
+        }
+    }
+
+    fn poll_gamepads(&mut self, event_loop: &ActiveEventLoop, now: Instant) -> Option<Instant> {
+        if self.focused.is_none() {
+            self.release_gamepad();
+            return None;
+        }
+        let enabled = self.opts.presentation.gamepads
+            && !self.view_only
+            && self.reconnecting.is_none()
+            && !self.opts.input_hold.load(Ordering::Relaxed)
+            && self.client.permissions().is_some_and(|grant| grant.control)
+            && self.client.supports_gamepad_grants();
+        if self.gamepads.is_none() && !self.gamepads_unavailable {
+            match Gamepads::new() {
+                Ok(gamepads) => self.gamepads = Some(gamepads),
+                Err(error) => {
+                    self.gamepads_unavailable = true;
+                    if self.opts.presentation.gamepads {
+                        tracing::warn!(%error, "gamepads unavailable");
+                    } else {
+                        tracing::debug!(%error, "controller menu unavailable");
+                    }
+                }
+            }
+        }
+        let gamepads = self.gamepads.as_mut()?;
+        let shortcut = self.opts.menu_shortcut;
+        let change = self.menu.update(gamepads.poll(now), now, shortcut);
+        gamepads.forward(
+            &self.client,
+            &mut self.menu,
+            enabled && change != Change::Quit,
+            shortcut,
+        );
+        let deadline = gamepads.deadline();
+        self.apply_menu_change(event_loop, change);
+        Some(deadline)
+    }
+
     /// Picks up a new connection, or notices the link is being re-established (BL-101).
     fn sync_link(&mut self) {
         let generation = self.link.generation();
         if generation != self.generation {
+            self.release_gamepad();
             self.generation = generation;
             self.client = self.link.client();
             self.info = self.link.info();
+            self.timing = Timing::default();
             if self.reconnecting.take().is_some() {
                 self.update_title();
             }
@@ -215,23 +549,33 @@ impl<'a> App<'a> {
             // The server lets go of everything when the old session ends (XV-403).
             self.held_keys.clear();
             self.held_buttons.clear();
+            self.release_keyboard_grab();
+            #[cfg(target_os = "macos")]
+            self.drag.cancel_pending();
             self.reconnecting = Some(why);
             self.update_title();
         }
     }
 
     fn update_title(&self) {
-        if let Some(w) = &self.window {
+        for Surface { window: w, .. } in &self.windows {
             let suffix = if self.reconnecting.is_some() {
                 " — reconnecting…"
             } else if self.view_only {
                 " — view only"
             } else if self.holding {
                 " — input paused: this computer is being controlled"
+            } else if self.grab_status == GrabStatus::Active && self.focused == Some(w.id()) {
+                " — keyboard captured"
+            } else if self.keyboard_grab.is_some() && self.focused == Some(w.id()) {
+                " — keyboard capture requested"
             } else {
                 ""
             };
-            w.set_title(&format!("{}{suffix}", self.opts.title));
+            w.set_title(&format!(
+                "{} · {}{suffix}",
+                self.opts.title, self.opts.presentation.name
+            ));
         }
     }
 
@@ -253,6 +597,19 @@ impl<'a> App<'a> {
             self.audio_delay_ms
                 .map_or("-".to_string(), |ms| format!("{ms} ms"))
         );
+        if let Some(clock) = self.client.clock_report() {
+            eprintln!(
+                "one-way clock error bound {:.2} ms",
+                clock.error_bound_us as f64 / 1000.0
+            );
+        }
+        let timing = self.timing.report(now_us());
+        if !timing.is_empty() {
+            eprintln!(
+                "viewer frame stages over 10 s (p50/p95/p99 in ms) {}",
+                serde_json::Value::Object(timing)
+            );
+        }
     }
 
     fn write_stats_json(&self) {
@@ -262,6 +619,11 @@ impl<'a> App<'a> {
         let stats = self.client.stats();
         let mut json = serde_json::to_value(&stats).unwrap_or_default();
         if let Some(map) = json.as_object_mut() {
+            let clock = self.client.clock_report();
+            if clock.is_none_or(|sample| !sample.usable_for_one_way()) {
+                map.remove("network_latency_ms");
+            }
+            map.insert("one_way_clock".into(), serde_json::json!(clock));
             map.insert("frames_shown".into(), self.presented.into());
             map.insert(
                 "seconds".into(),
@@ -270,6 +632,12 @@ impl<'a> App<'a> {
             map.insert("width".into(), self.info.width.into());
             map.insert("height".into(), self.info.height.into());
             map.insert("stream_fps".into(), self.info.fps.into());
+            map.insert("viewer_mode".into(), self.opts.presentation.name.into());
+            map.insert(
+                "viewer_frame_timing_ms".into(),
+                self.timing.report(now_us()).into(),
+            );
+            map.insert("viewer_frame_gaps".into(), self.timing.gaps(now_us()));
             if let Some(ms) = self.audio_delay_ms {
                 map.insert("audio_delay_ms".into(), ms.into());
             }
@@ -306,14 +674,106 @@ impl<'a> App<'a> {
         }
     }
 
-    /// Window pixel → 0..=65535 across the picture, or `None` over the black bars.
-    fn to_stream(&self, x: f64, y: f64) -> Option<(u16, u16)> {
-        let (rx, ry, rw, rh) = self.renderer.as_ref()?.video_rect()?;
-        let (u, v) = ((x as f32 - rx) / rw, (y as f32 - ry) / rh);
-        if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
-            return None;
+    fn open_surface(
+        &self,
+        event_loop: &ActiveEventLoop,
+        size: PhysicalSize<u32>,
+        tile: Option<&MonitorTile>,
+    ) -> Result<Surface> {
+        let fullscreen = if let Some(tile) = tile {
+            anyhow::ensure!(
+                event_loop.available_monitors().any(|m| m == tile.handle),
+                "a viewer monitor was disconnected before streaming; reconnect to match the current layout"
+            );
+            Some(Fullscreen::Borderless(Some(tile.handle.clone())))
+        } else {
+            self.opts.fullscreen.then_some(Fullscreen::Borderless(None))
+        };
+        let attrs = Window::default_attributes()
+            .with_title(&self.opts.title)
+            .with_inner_size(size)
+            .with_fullscreen(fullscreen);
+        let window = Arc::new(
+            event_loop
+                .create_window(attrs)
+                .map_err(|e| anyhow::anyhow!("cannot open the window: {e}"))?,
+        );
+        let mut renderer = Renderer::new(
+            window.clone(),
+            self.opts.presentation.immediate,
+            self.opts.vsync,
+            self.info.color,
+            self.opts.tone_map,
+        )
+        .map_err(|e| e.context("cannot draw video"))?;
+        let tile = tile.map(|tile| tile.geometry);
+        if let Some(tile) = tile {
+            renderer.set_crop(tile.uv());
         }
-        Some(((u * 65535.0).round() as u16, (v * 65535.0).round() as u16))
+        tracing::info!("renderer: {}", renderer.description);
+        Ok(Surface {
+            window,
+            renderer,
+            tile,
+        })
+    }
+
+    fn redraw(&mut self, index: usize) {
+        self.flush_pointer();
+        if self.menu.open {
+            self.windows[index].renderer.draw();
+            return;
+        }
+        let Some(frame) = self.mailbox.take() else {
+            self.windows[index].renderer.draw();
+            return;
+        };
+        let upload_started = now_us();
+        for surface in &mut self.windows {
+            surface.renderer.upload(&frame.picture);
+        }
+        let uploaded = now_us();
+        let mut shown = false;
+        for surface in &mut self.windows {
+            shown |= surface.renderer.draw();
+        }
+        if shown {
+            self.presented += 1;
+            let submitted = now_us();
+            let p = frame.picture;
+            self.client.report_presentation(
+                p.decoded_us,
+                self.client.host_to_local_us(p.capture_us),
+                submitted,
+            );
+            self.timing.record(FrameTimes {
+                received: frame.received_us,
+                decode_started: frame.decode_started_us,
+                decoded: p.decoded_us,
+                upload_started,
+                uploaded,
+                submitted,
+                context: frame.context,
+            });
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn claim_drag(&mut self, index: usize) {
+        let window = &self.windows[index].window;
+        if self.focused == Some(window.id())
+            && !self.view_only
+            && !self.pointer.grabbed
+            && self.held_buttons.contains(&Button::Left)
+            && window.fullscreen().is_none()
+        {
+            self.drag.begin_claim(
+                window.id(),
+                self.client.clone(),
+                u64::from_le_bytes(self.info.token[..8].try_into().unwrap()),
+                self.opts.quiet,
+            );
+        }
     }
 }
 
@@ -330,12 +790,15 @@ fn button(b: MouseButton) -> Option<Button> {
 
 impl ApplicationHandler<Wake> for App<'_> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
+        if !self.windows.is_empty() {
             return;
         }
+        event_loop.listen_device_events(DeviceEvents::WhenFocused);
         // Start at the stream's size, but no larger than 90% of the screen.
         let mut size = PhysicalSize::new(self.info.width, self.info.height);
-        if let Some(m) = event_loop.primary_monitor() {
+        if !self.opts.fit_to_stream
+            && let Some(m) = event_loop.primary_monitor()
+        {
             let (mw, mh) = (m.size().width as f64 * 0.9, m.size().height as f64 * 0.9);
             let scale = (mw / size.width as f64)
                 .min(mh / size.height as f64)
@@ -345,106 +808,144 @@ impl ApplicationHandler<Wake> for App<'_> {
                 (size.height as f64 * scale) as u32,
             );
         }
-        let attrs = Window::default_attributes()
-            .with_title(&self.opts.title)
-            .with_inner_size(size);
-        let window = match event_loop.create_window(attrs) {
-            Ok(w) => Arc::new(w),
-            Err(e) => {
-                self.error = Some(anyhow::anyhow!("cannot open the window: {e}"));
-                return event_loop.exit();
-            }
+        let windows = if self.monitors.is_empty() {
+            self.open_surface(event_loop, size, None)
+                .map(|surface| vec![surface])
+        } else {
+            self.monitors
+                .iter()
+                .map(|tile| self.open_surface(event_loop, tile.handle.size(), Some(tile)))
+                .collect()
         };
-        if self.opts.fullscreen {
-            window.set_fullscreen(Some(Fullscreen::Borderless(None)));
-        }
-        match Renderer::new(window.clone()) {
-            Ok(r) => {
-                tracing::info!("renderer: {}", r.description);
-                self.renderer = Some(r);
-            }
+        match windows {
+            Ok(windows) => self.windows = windows,
             Err(e) => {
-                self.error = Some(e.context("cannot draw video"));
+                self.error = Some(e);
                 return event_loop.exit();
             }
         }
-        self.window = Some(window);
         self.update_title();
         self.started = Instant::now();
     }
 
     fn user_event(&mut self, _: &ActiveEventLoop, _: Wake) {
-        if let Some(w) = &self.window {
-            w.request_redraw();
+        if !self.menu.open
+            && let Some(surface) = self.windows.first()
+        {
+            surface.window.request_redraw();
         }
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+        if self.pointer.grabbed
+            && let DeviceEvent::MouseMotion { delta } = event
+        {
+            let now = Instant::now();
+            if self
+                .pointer
+                .deadline
+                .is_some_and(|deadline| now >= deadline)
+            {
+                self.flush_pointer();
+            }
+            if let Some((dx, dy)) = self.pointer.motion(delta, now) {
+                self.send(InputEvent::MouseMove { dx, dy });
+            }
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        let Some(index) = self
+            .windows
+            .iter()
+            .position(|surface| surface.window.id() == id)
+        else {
+            return;
+        };
         match event {
             WindowEvent::CloseRequested => self.end(event_loop, Ended::Closed),
             WindowEvent::Resized(size) => {
-                if let Some(r) = self.renderer.as_mut() {
-                    r.resize(size.width, size.height);
-                }
-                if let Some(w) = &self.window {
-                    w.request_redraw();
-                }
+                let surface = &mut self.windows[index];
+                surface.renderer.resize(size.width, size.height);
+                surface.window.request_redraw();
             }
-            WindowEvent::RedrawRequested => {
-                let Some(r) = self.renderer.as_mut() else {
-                    return;
-                };
-                let picture = self.mailbox.take();
-                if let Some(p) = &picture {
-                    r.upload(p);
-                }
-                if r.draw()
-                    && let Some(p) = picture
-                {
-                    self.presented += 1;
-                    let now = streetlight_client_core::now_us();
-                    self.client.report_presentation(
-                        p.decoded_us,
-                        self.client.host_to_local_us(p.capture_us),
-                        now,
-                    );
-                }
-            }
+            WindowEvent::RedrawRequested => self.redraw(index),
             WindowEvent::Focused(focused) => {
-                self.focused = focused;
-                if !focused {
+                if focused {
+                    if self.focused.is_some_and(|previous| previous != id) {
+                        self.release_all();
+                    }
+                    self.focused = Some(id);
+                } else if self.focused == Some(id) {
+                    self.pointer.release(&self.windows[index].window);
+                    self.focused = None;
+                    self.modifiers = ModifiersState::empty();
                     self.release_all();
                 }
+                self.sync_pointer();
+                self.sync_clipboard();
             }
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::KeyboardInput { event, .. } => {
                 let PhysicalKey::Code(code) = event.physical_key else {
                     return;
                 };
-                let down = event.state == ElementState::Pressed;
-                if down && self.shortcut(event_loop, code) {
-                    return;
-                }
                 if event.repeat {
                     return; // the server's desktop repeats keys itself
                 }
                 if let Some(evdev) = xv_keymap::winit_to_evdev(code) {
-                    self.send(InputEvent::Key { code: evdev, down });
+                    self.forward_key(
+                        event_loop,
+                        Some(code),
+                        evdev,
+                        event.state == ElementState::Pressed,
+                    );
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                if let Some((x, y)) = self.to_stream(position.x, position.y) {
+                if !self.pointer.grabbed
+                    && let Some((x, y)) = self.windows[index].to_stream(position.x, position.y)
+                {
                     self.send(InputEvent::MouseAbs { x, y });
                 }
+                #[cfg(target_os = "macos")]
+                {
+                    let size = self.windows[index].window.inner_size();
+                    if position.x < 0.0
+                        || position.y < 0.0
+                        || position.x >= f64::from(size.width)
+                        || position.y >= f64::from(size.height)
+                    {
+                        self.claim_drag(index);
+                    }
+                }
+            }
+            #[cfg(target_os = "macos")]
+            WindowEvent::CursorLeft { .. } => self.claim_drag(index),
+            #[cfg(target_os = "macos")]
+            WindowEvent::CursorEntered { .. } if self.held_buttons.contains(&Button::Left) => {
+                self.drag.cancel_pending()
             }
             WindowEvent::MouseInput {
                 state, button: b, ..
             } => {
                 if let Some(b) = button(b) {
+                    self.flush_pointer();
                     self.send(InputEvent::MouseButton {
                         button: b,
                         down: state == ElementState::Pressed,
                     });
+                    #[cfg(target_os = "macos")]
+                    if b == Button::Left {
+                        if state == ElementState::Pressed
+                            && self.held_buttons.contains(&Button::Left)
+                            && self.windows[index].window.fullscreen().is_none()
+                        {
+                            self.drag.press(id);
+                        } else {
+                            self.drag.cancel_pending();
+                        }
+                    }
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -454,6 +955,7 @@ impl ApplicationHandler<Wake> for App<'_> {
                     MouseScrollDelta::PixelDelta(p) => ((-p.x * 6.0) as i32, (p.y * 6.0) as i32),
                 };
                 if dx != 0 || dy != 0 {
+                    self.flush_pointer();
                     self.send(InputEvent::Scroll { dx, dy });
                 }
             }
@@ -463,6 +965,13 @@ impl ApplicationHandler<Wake> for App<'_> {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.sync_link();
+        if self
+            .menu
+            .sync_rate_prompt(self.link.lower_frame_rate_pending())
+        {
+            self.show_menu();
+        }
+        self.sync_clipboard();
         self.drain_reports();
         let hold = self.opts.input_hold.load(Ordering::Relaxed);
         if hold != self.holding {
@@ -479,6 +988,33 @@ impl ApplicationHandler<Wake> for App<'_> {
                 });
             }
             self.update_title();
+        }
+        if self
+            .pointer
+            .escape_since
+            .is_some_and(|since| since.elapsed() >= Duration::from_secs(1))
+        {
+            self.pointer.wanted = false;
+        }
+        self.sync_pointer();
+        self.poll_keyboard_grab(event_loop);
+        #[cfg(target_os = "macos")]
+        if let Some(window) = self.focused_window() {
+            let client = &self.client;
+            match self.drag.start_ready(&window, || {
+                if let Some(code) = xv_keymap::winit_to_evdev(KeyCode::Escape) {
+                    client.send_input(InputEvent::Key { code, down: true });
+                    client.send_input(InputEvent::Key { code, down: false });
+                }
+                client.send_input(InputEvent::MouseButton {
+                    button: Button::Left,
+                    down: false,
+                });
+            }) {
+                Ok(true) => self.held_buttons.retain(|button| *button != Button::Left),
+                Ok(false) => {}
+                Err(error) => self.say(&format!("could not start the local file drag: {error:#}")),
+            }
         }
         if (self.stop)() {
             return self.end(event_loop, Ended::Stopped);
@@ -504,8 +1040,22 @@ impl ApplicationHandler<Wake> for App<'_> {
             self.last_json = Instant::now();
             self.write_stats_json();
         }
+        let now = Instant::now();
+        if self
+            .pointer
+            .deadline
+            .is_some_and(|deadline| now >= deadline)
+        {
+            self.flush_pointer();
+        }
+        let next = now + Duration::from_millis(50);
+        let next = self
+            .poll_gamepads(event_loop, now)
+            .map_or(next, |deadline| next.min(deadline));
         event_loop.set_control_flow(ControlFlow::WaitUntil(
-            Instant::now() + Duration::from_millis(50),
+            self.pointer
+                .deadline
+                .map_or(next, |deadline| next.min(deadline)),
         ));
     }
 }

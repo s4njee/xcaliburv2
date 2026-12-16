@@ -118,7 +118,7 @@ impl SplitPlan {
     /// Several indented lines for `xdis plan --explain`.
     pub fn explain(&self) -> String {
         let mut out = String::new();
-        let sizes = if self.method == Method::Whole || self.chunks.len() < 2 {
+        let sizes = if self.chunks.len() < 2 {
             String::from("1 task")
         } else {
             let mut d: Vec<f64> = self.chunks.iter().map(|c| c.duration_s).collect();
@@ -208,7 +208,7 @@ pub fn choose(probe: &Probe, settings: &SplitSettings, scenes: Option<&[u64]>) -
         Requested::Whole => return whole("the job asks for whole files".into(), notes, v.frames, total_s, cuts.len()),
         Requested::Auto if v.hdr.has_dynamic_metadata() => {
             return whole(
-                "HDR10+ or Dolby Vision metadata is per frame, and chunks would lose it until F3.5".into(),
+                "HDR10+ or Dolby Vision needs frame-aware encoding; use xdis av1 to distribute a supported HDR source".into(),
                 notes,
                 v.frames,
                 total_s,

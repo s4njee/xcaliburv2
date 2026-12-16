@@ -1,0 +1,133 @@
+#compdef xnet
+
+autoload -U is-at-least
+
+_xnet() {
+    typeset -A opt_args
+    typeset -a _arguments_options
+    local ret=1
+
+    if is-at-least 5.2; then
+        _arguments_options=(-s -S -C)
+    else
+        _arguments_options=(-s -C)
+    fi
+
+    local context curcontext="$curcontext" state line
+    _arguments "${_arguments_options[@]}" : \
+'--json[Write interface rates as JSON]' \
+'--names[Resolve peer names in the process view (planned)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+":: :_xnet_commands" \
+"*::: :->xnet" \
+&& ret=0
+    case $state in
+    (xnet)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xnet-command-$line[1]:"
+        case $line[1] in
+            (test)
+_arguments "${_arguments_options[@]}" : \
+'()--hosts=[Test every pair in this host selection]:SELECTOR:_default' \
+'--duration=[Test duration in seconds]:SECONDS:_default' \
+'--limit=[Cap test traffic at RATE]:RATE:_default' \
+'--json[Write interface rates as JSON]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'::host -- Host to test:_default' \
+&& ret=0
+;;
+(path)
+_arguments "${_arguments_options[@]}" : \
+'--json[Write interface rates as JSON]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':host -- Destination to probe:_default' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_xnet__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xnet-help-command-$line[1]:"
+        case $line[1] in
+            (test)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(path)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+}
+
+(( $+functions[_xnet_commands] )) ||
+_xnet_commands() {
+    local commands; commands=(
+'test:Measure throughput in both directions (planned)' \
+'path:Measure latency and packet loss along a path (planned)' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'xnet commands' commands "$@"
+}
+(( $+functions[_xnet__subcmd__help_commands] )) ||
+_xnet__subcmd__help_commands() {
+    local commands; commands=(
+'test:Measure throughput in both directions (planned)' \
+'path:Measure latency and packet loss along a path (planned)' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'xnet help commands' commands "$@"
+}
+(( $+functions[_xnet__subcmd__help__subcmd__help_commands] )) ||
+_xnet__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'xnet help help commands' commands "$@"
+}
+(( $+functions[_xnet__subcmd__help__subcmd__path_commands] )) ||
+_xnet__subcmd__help__subcmd__path_commands() {
+    local commands; commands=()
+    _describe -t commands 'xnet help path commands' commands "$@"
+}
+(( $+functions[_xnet__subcmd__help__subcmd__test_commands] )) ||
+_xnet__subcmd__help__subcmd__test_commands() {
+    local commands; commands=()
+    _describe -t commands 'xnet help test commands' commands "$@"
+}
+(( $+functions[_xnet__subcmd__path_commands] )) ||
+_xnet__subcmd__path_commands() {
+    local commands; commands=()
+    _describe -t commands 'xnet path commands' commands "$@"
+}
+(( $+functions[_xnet__subcmd__test_commands] )) ||
+_xnet__subcmd__test_commands() {
+    local commands; commands=()
+    _describe -t commands 'xnet test commands' commands "$@"
+}
+
+if [ "$funcstack[1]" = "_xnet" ]; then
+    _xnet "$@"
+else
+    compdef _xnet xnet
+fi

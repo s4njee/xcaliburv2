@@ -307,7 +307,7 @@ impl Convert {
         }).when_some(self.source_drops.notice.as_ref(), |d, (notice, warning)| {
             d.child(div().text_size(px(12.)).text_color(if *warning { p.warning } else { p.text_muted }).child(notice.clone()))
         }).when_some(self.source_drops.replace.as_ref(), |d, replacement| {
-            d.child(div().rounded(px(5.)).border_1().border_color(p.border).bg(p.surface).p(px(8.)).flex().flex_wrap().items_center().gap(px(8.))
+            d.child(div().rounded(p.corner(5.)).border_1().border_color(p.border).bg(p.surface).p(px(8.)).flex().flex_wrap().items_center().gap(px(8.))
                 .child(div().flex_1().min_w(px(220.)).flex().flex_col().gap(px(4.))
                     .child(div().truncate().child(format!("Replace the current video with {}?", replacement.entry.display_name)))
                     .child(div().text_size(px(12.)).text_color(p.text_muted).child("This resets the range, audio tracks and subtitles. Encoding and destination settings stay.")))

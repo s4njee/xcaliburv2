@@ -1,0 +1,4 @@
+{"algorithms":["sha256"],"archive":{"bytes":3,"digests":{"sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}},"format":"tar.zst","record":"header","settings":{"level":3,"threads":1},"version":1}
+{"atime":null,"ctime":null,"digests":{"sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"},"gid":1000,"kind":"file","link":null,"mode":420,"mtime":{"nanos":250000000,"seconds":-1},"path":"hello-雪","record":"member","size":3,"uid":1000}
+{"atime":null,"ctime":null,"digests":{},"gid":null,"kind":"directory","link":null,"mode":493,"mtime":null,"path":"base64:cmF3/w==","record":"member","size":0,"uid":null}
+{"atime":null,"ctime":null,"digests":{},"gid":null,"kind":"symlink","link":"hello-雪","mode":null,"mtime":null,"path":"base64:YmFzZTY0Ong=","record":"member","size":0,"uid":null}

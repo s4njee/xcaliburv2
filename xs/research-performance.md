@@ -406,7 +406,7 @@ Each epic says what it is for, what work it contains, and when it is done. "Ceil
 Work:
 
 - **Hardware and OS.** Raspberry Pi OS Lite 64-bit. A named A1/A2 microSD card, with its model recorded. A 2.5 A supply and a heatsink. Wi-Fi power saving recorded, and later a factor (PI-7).
-- **Lab entries.** Add a host `zero` and a link `wifi-zero` to `benchmarks/lab/hosts.toml`. Install the static aarch64 xs-rs (`xs-rs --install zero`; `rs/backlog.md` notes this has only been checked against a fake aarch64 host).
+- **Lab entries.** Add a host `zero` and a link `wifi-zero` to `benchmarks/lab/hosts.toml`. Install the static aarch64 xs-rs (`xs-rs --install zero`; the old `rs/backlog.md` notes this has only been checked against a fake aarch64 host).
 - **Ceiling probes.** iperf3 in both directions. Card ceilings: sequential write MB/s, and creates per second for 4 KiB and 64 KiB files, run locally with fio or a small script. Pi CPU ceiling: freya → Pi into `/dev/shm`, with the card out of the path.
 - **Baselines** for every scenario: `rsync -a`, `rsync -az`, `tar | zstd | ssh` (a streaming ceiling with no per-file protocol), and xs-rs at its defaults.
 

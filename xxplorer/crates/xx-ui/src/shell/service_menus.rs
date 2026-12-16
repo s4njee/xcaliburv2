@@ -20,6 +20,21 @@ pub(crate) fn init(cx: &mut App) {
     .detach();
 }
 
+/// An installed service menu sets a file of this type as the wallpaper (V16: then ours isn't
+/// shown, so there are no two rows for it).
+#[cfg(target_os = "linux")]
+pub(super) fn sets_wallpaper(mime: &str, cx: &App) -> bool {
+    let Some(services) = cx.try_global::<Services>() else {
+        return false;
+    };
+    let db = &cx.global::<crate::Desktop>().mime;
+    let mimes = [mime.to_owned()];
+    services
+        .0
+        .iter()
+        .any(|menu| menu.matches(db, &mimes, "file") && xx_desktop::wallpaper::offered_by(menu))
+}
+
 impl Shell {
     pub(super) fn service_items(&self, targets: &[PathBuf], cx: &App) -> Vec<MenuItem> {
         let Some(services) = cx.try_global::<Services>() else {

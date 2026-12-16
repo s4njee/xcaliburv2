@@ -10,22 +10,53 @@
 pub use streetlight_client_core as core;
 
 pub mod audio;
+mod clipboard;
 pub mod decode;
+mod displays;
+#[cfg(target_os = "macos")]
+mod drag;
+mod gamepads;
+pub use gamepads::{MenuController, MenuPress};
+mod menu;
+pub use menu::MenuShortcut;
+mod grab;
+mod keyboard;
+#[cfg(target_os = "linux")]
+pub mod kms;
+mod pointer;
 pub mod render;
+mod timing;
 mod window;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use streetlight_client_core::{Client, KeyframeRequester, MediaSink, StreamInfo, VideoFrame};
-use winit::event_loop::{EventLoop, EventLoopProxy};
+use streetlight_client_core::{
+    Client, KeyframeRequester, MediaSink, StreamInfo, VideoContext, VideoFrame,
+};
+use winit::application::ApplicationHandler;
+
+#[cfg(target_os = "linux")]
+mod wayland_color;
+use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
+use winit::platform::run_on_demand::EventLoopExtRunOnDemand;
 
 use crate::audio::AudioOut;
 use crate::decode::{Decoder, Picture};
+
+/// The parts of a work or play profile that the viewer can change during a session.
+#[derive(Clone, Copy, Debug)]
+pub struct PresentationProfile {
+    pub name: &'static str,
+    pub immediate: bool,
+    pub audio_buffer_ms: u16,
+    pub relative_pointer: bool,
+    pub gamepads: bool,
+}
 
 /// How the window behaves.
 #[derive(Debug, Clone)]
@@ -33,12 +64,22 @@ pub struct Options {
     /// The window title, for example "xv — desk".
     pub title: String,
     pub view_only: bool,
+    pub clipboard: bool,
+    pub clipboard_background: bool,
+    pub keymap: std::collections::BTreeMap<u16, u16>,
     pub fullscreen: bool,
     /// Try VA-API before software decode.
     pub hardware_decode: bool,
+    pub require_hardware_decode: bool,
     pub audio: bool,
     /// Play on the output device whose name contains this, instead of the default.
     pub audio_device: Option<String>,
+    pub presentation: PresentationProfile,
+    pub menu_shortcut: MenuShortcut,
+    pub other_presentation: Option<PresentationProfile>,
+    pub vsync: Option<render::Vsync>,
+    pub tone_map: bool,
+    pub fit_to_stream: bool,
     /// Close after presenting this many frames (tests and soak runs).
     pub frames: Option<u64>,
     /// Close after this long (soak runs).
@@ -73,6 +114,17 @@ pub struct Link {
     /// Bumped on every new connection, so the window notices without comparing clients.
     generation: std::sync::atomic::AtomicU64,
     supervised: bool,
+    play: AtomicBool,
+    rate_prompt_available: AtomicBool,
+    bandwidth_choice: Mutex<BandwidthChoice>,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum BandwidthChoice {
+    #[default]
+    Idle,
+    Pending,
+    Answer(bool),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,6 +144,9 @@ impl Link {
             inner: Mutex::new((client, info, LinkState::Up)),
             generation: std::sync::atomic::AtomicU64::new(0),
             supervised,
+            play: AtomicBool::new(false),
+            rate_prompt_available: AtomicBool::new(false),
+            bandwidth_choice: Mutex::default(),
         })
     }
     pub fn client(&self) -> Arc<Client> {
@@ -108,6 +163,44 @@ impl Link {
     }
     pub fn set_state(&self, state: LinkState) {
         self.inner.lock().unwrap().2 = state;
+    }
+    pub fn set_play(&self, play: bool) {
+        self.play.store(play, Ordering::Relaxed);
+    }
+    pub fn is_play(&self) -> bool {
+        self.play.load(Ordering::Relaxed)
+    }
+    pub fn set_frame_rate_prompt_available(&self, available: bool) {
+        self.rate_prompt_available
+            .store(available, Ordering::Relaxed);
+    }
+    pub fn frame_rate_prompt_available(&self) -> bool {
+        self.rate_prompt_available.load(Ordering::Relaxed)
+    }
+    pub fn request_lower_frame_rate(&self) {
+        *self.bandwidth_choice.lock().unwrap() = BandwidthChoice::Pending;
+    }
+    pub fn lower_frame_rate_pending(&self) -> bool {
+        *self.bandwidth_choice.lock().unwrap() == BandwidthChoice::Pending
+    }
+    pub fn answer_lower_frame_rate(&self, accept: bool) {
+        let mut choice = self.bandwidth_choice.lock().unwrap();
+        if *choice == BandwidthChoice::Pending {
+            *choice = BandwidthChoice::Answer(accept);
+        }
+    }
+    pub fn take_frame_rate_answer(&self) -> Option<bool> {
+        let mut choice = self.bandwidth_choice.lock().unwrap();
+        match *choice {
+            BandwidthChoice::Answer(accept) => {
+                *choice = BandwidthChoice::Idle;
+                Some(accept)
+            }
+            _ => None,
+        }
+    }
+    pub fn clear_frame_rate_prompt(&self) {
+        *self.bandwidth_choice.lock().unwrap() = BandwidthChoice::Idle;
     }
     /// A new connection, streaming; returns the old one.
     pub fn replace(&self, client: Arc<Client>, info: StreamInfo) -> Arc<Client> {
@@ -133,10 +226,12 @@ impl Link {
 #[derive(Clone)]
 pub struct SinkMaker {
     hardware: bool,
+    require_hardware: bool,
     mailbox: Arc<Mailbox>,
     reports: mpsc::Sender<Report>,
     want_audio: bool,
     audio_device: Option<String>,
+    audio_buffer_ms: Arc<AtomicU16>,
     muted: Arc<AtomicBool>,
 }
 
@@ -144,12 +239,15 @@ impl SinkMaker {
     pub fn make(&self, keyframes: KeyframeRequester) -> Sink {
         Sink {
             decoder: None,
+            ten_bit: false,
             hardware: self.hardware,
+            require_hardware: self.require_hardware,
             mailbox: self.mailbox.clone(),
             reports: self.reports.clone(),
             audio: None,
             want_audio: self.want_audio,
             audio_device: self.audio_device.clone(),
+            audio_buffer_ms: self.audio_buffer_ms.clone(),
             muted: self.muted.clone(),
             keyframes,
             last_audio_report: Instant::now(),
@@ -163,19 +261,26 @@ pub(crate) struct Wake;
 
 /// The newest decoded picture, waiting for the window.
 pub(crate) struct Mailbox {
-    picture: Mutex<Option<Picture>>,
+    picture: Mutex<Option<DecodedFrame>>,
     proxy: EventLoopProxy<Wake>,
 }
 
 impl Mailbox {
-    fn put(&self, picture: Picture) {
+    fn put(&self, picture: DecodedFrame) {
         *self.picture.lock().unwrap() = Some(picture);
         let _ = self.proxy.send_event(Wake);
     }
 
-    pub(crate) fn take(&self) -> Option<Picture> {
+    pub(crate) fn take(&self) -> Option<DecodedFrame> {
         self.picture.lock().unwrap().take()
     }
+}
+
+pub(crate) struct DecodedFrame {
+    pub picture: Picture,
+    pub received_us: u64,
+    pub decode_started_us: u64,
+    pub context: VideoContext,
 }
 
 /// What the media thread tells the window, which forwards it to client-core.
@@ -196,7 +301,16 @@ pub struct Viewer {
     mailbox: Arc<Mailbox>,
     reports: (mpsc::Sender<Report>, mpsc::Receiver<Report>),
     muted: Arc<AtomicBool>,
+    audio_buffer_ms: Arc<AtomicU16>,
     opts: Options,
+    monitors: Vec<displays::MonitorTile>,
+}
+
+#[derive(Clone, Copy)]
+pub struct DisplayMetrics {
+    pub size: (u32, u32),
+    pub scale: f32,
+    pub refresh_hz: Option<u32>,
 }
 
 impl Viewer {
@@ -213,8 +327,62 @@ impl Viewer {
             mailbox,
             reports: mpsc::channel(),
             muted: Arc::new(AtomicBool::new(false)),
+            audio_buffer_ms: Arc::new(AtomicU16::new(opts.presentation.audio_buffer_ms)),
             opts,
+            monitors: Vec::new(),
         })
+    }
+
+    /// Read the default screen's physical size, scale and rate before negotiation.
+    pub fn display_metrics(&mut self) -> Result<Option<DisplayMetrics>> {
+        #[derive(Default)]
+        struct DisplayProbe(Option<DisplayMetrics>);
+
+        impl ApplicationHandler<Wake> for DisplayProbe {
+            fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+                self.0 = event_loop
+                    .primary_monitor()
+                    .or_else(|| event_loop.available_monitors().next())
+                    .map(|monitor| {
+                        let size = monitor.size();
+                        let refresh_hz = monitor
+                            .refresh_rate_millihertz()
+                            .filter(|&mhz| mhz > 0)
+                            .map(|mhz| (mhz.saturating_add(500) / 1000).clamp(1, 240));
+                        DisplayMetrics {
+                            size: (size.width, size.height),
+                            scale: monitor.scale_factor() as f32,
+                            refresh_hz,
+                        }
+                    });
+                event_loop.exit();
+            }
+
+            fn window_event(
+                &mut self,
+                _: &ActiveEventLoop,
+                _: winit::window::WindowId,
+                _: winit::event::WindowEvent,
+            ) {
+            }
+        }
+
+        let mut probe = DisplayProbe::default();
+        self.event_loop
+            .run_app_on_demand(&mut probe)
+            .context("read display metrics")?;
+        Ok(probe.0)
+    }
+
+    /// Records the current monitor handles for the fullscreen windows, before negotiating capture.
+    pub fn match_layout(&mut self) -> Result<streetlight_proto::display_layout::DisplayLayout> {
+        let mut probe = displays::Probe(None);
+        self.event_loop
+            .run_app_on_demand(&mut probe)
+            .context("read monitor layout")?;
+        let (layout, monitors) = probe.0.context("the display probe did not run")??;
+        self.monitors = monitors;
+        Ok(layout)
     }
 
     /// Sends no input, whatever the options said.
@@ -226,10 +394,12 @@ impl Viewer {
     pub fn sinks(&self) -> SinkMaker {
         SinkMaker {
             hardware: self.opts.hardware_decode,
+            require_hardware: self.opts.require_hardware_decode,
             mailbox: self.mailbox.clone(),
             reports: self.reports.0.clone(),
             want_audio: self.opts.audio,
             audio_device: self.opts.audio_device.clone(),
+            audio_buffer_ms: self.audio_buffer_ms.clone(),
             muted: self.muted.clone(),
         }
     }
@@ -240,17 +410,19 @@ impl Viewer {
     }
 
     /// Shows the stream until the window closes, the link goes down or `stop` says so.
-    pub fn run(self, link: Arc<Link>, stop: &dyn Fn() -> bool) -> Result<Ended> {
+    pub fn run(mut self, link: Arc<Link>, stop: &dyn Fn() -> bool) -> Result<Ended> {
         let mut app = window::App::new(
             link,
             self.opts,
             self.mailbox,
             self.reports.1,
             self.muted,
+            self.audio_buffer_ms,
             stop,
         );
+        app.monitors = self.monitors;
         self.event_loop
-            .run_app(&mut app)
+            .run_app_on_demand(&mut app)
             .context("window event loop")?;
         app.finish()
     }
@@ -259,12 +431,15 @@ impl Viewer {
 /// Decodes video and plays audio on client-core's media thread.
 pub struct Sink {
     decoder: Option<Decoder>,
+    ten_bit: bool,
     hardware: bool,
+    require_hardware: bool,
     mailbox: Arc<Mailbox>,
     reports: mpsc::Sender<Report>,
     audio: Option<AudioOut>,
     want_audio: bool,
     audio_device: Option<String>,
+    audio_buffer_ms: Arc<AtomicU16>,
     muted: Arc<AtomicBool>,
     keyframes: KeyframeRequester,
     last_audio_report: Instant,
@@ -272,13 +447,24 @@ pub struct Sink {
 
 impl MediaSink for Sink {
     fn configure(&mut self, info: &StreamInfo) -> Result<()> {
-        let decoder = Decoder::new(info.codec, self.hardware)?;
+        let bit_depth = info.color.bit_depth();
+        let decoder = if self.require_hardware {
+            Decoder::hardware_only(info.codec, bit_depth)?
+        } else {
+            Decoder::new(info.codec, self.hardware)?
+        };
         let _ = self
             .reports
             .send(Report::Decoder(decoder.description.clone()));
         self.decoder = Some(decoder);
+        self.ten_bit = bit_depth == 10;
         if self.want_audio && info.audio_channels > 0 {
-            match AudioOut::new(self.muted.clone(), self.audio_device.clone()) {
+            match AudioOut::new(
+                self.muted.clone(),
+                self.audio_device.clone(),
+                self.audio_buffer_ms.load(Ordering::Relaxed),
+                info.audio_channels,
+            ) {
                 Ok(a) => self.audio = Some(a),
                 Err(e) => tracing::warn!("no sound: {e:#}"),
             }
@@ -287,18 +473,37 @@ impl MediaSink for Sink {
     }
 
     fn video(&mut self, frame: VideoFrame) {
+        self.video_with_context(frame, VideoContext::default());
+    }
+
+    fn video_with_context(&mut self, frame: VideoFrame, context: VideoContext) {
         let Some(decoder) = self.decoder.as_mut() else {
             return;
         };
-        let started = Instant::now();
-        match decoder.decode(&frame.data) {
+        let decode_started_us = streetlight_client_core::now_us();
+        let result = decoder.decode(&frame.data).and_then(|picture| {
+            anyhow::ensure!(
+                !self.ten_bit
+                    || picture
+                        .as_ref()
+                        .is_none_or(|p| p.layout == decode::Layout::P010),
+                "the decoder returned an 8-bit picture for a 10-bit stream"
+            );
+            Ok(picture)
+        });
+        match result {
             Ok(Some(mut picture)) => {
                 picture.decoded_us = streetlight_client_core::now_us();
                 picture.capture_us = frame.capture_us;
-                let _ = self
-                    .reports
-                    .send(Report::Decoded(started.elapsed().as_micros() as u32));
-                self.mailbox.put(picture);
+                let _ = self.reports.send(Report::Decoded(
+                    picture.decoded_us.saturating_sub(decode_started_us) as u32,
+                ));
+                self.mailbox.put(DecodedFrame {
+                    picture,
+                    received_us: frame.received_us,
+                    decode_started_us,
+                    context,
+                });
             }
             Ok(None) => {}
             Err(e) => {
@@ -310,6 +515,7 @@ impl MediaSink for Sink {
 
     fn audio(&mut self, packet: &[u8]) {
         if let Some(a) = self.audio.as_mut() {
+            a.set_minimum(self.audio_buffer_ms.load(Ordering::Relaxed));
             a.push(packet);
             if self.last_audio_report.elapsed() >= Duration::from_secs(1) {
                 self.last_audio_report = Instant::now();

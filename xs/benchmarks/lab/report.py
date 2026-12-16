@@ -40,6 +40,8 @@ def render(result):
         lines.append('- **The runs were made from different versions of the spec.**')
     if any(row['verdict'] == 'too few blocks' for row in primary):
         lines.append(f'- **Fewer than {analyze.MIN_BLOCKS} blocks in some cells: estimates only, no verdict.**')
+    if summary.get('incompatible_ssh_pairs'):
+        lines.append(f'- Skipped {summary["incompatible_ssh_pairs"]} pairs with undeclared differences in SSH exchange.')
     lines += ['', '## Ratio to the control', '',
               'Time of the arm divided by time of the control in the same block; below 1 is faster. '
               'The interval is the paired t interval; the robust column is the Hodges-Lehmann estimate '
@@ -74,6 +76,11 @@ def render(result):
     arms = sorted({arm for values in absolute.values() for arm in values})
     lines += table(['Cell'] + arms, [[f'`{cell}`'] + [values.get(arm, '') for arm in arms]
                                      for cell, values in absolute.items()])
+    exchanges = {row['cell_id']: row['ssh_exchanges'] for row in result['absolutes'] if row.get('ssh_exchanges')}
+    if any(any(item.rpartition('=')[-1] not in ('local', 'unreported') for item in info.split(', '))
+           for info in exchanges.values()):
+        lines += ['', '## SSH exchanges', '']
+        lines += table(['Cell', 'Exchange by arm'], [[f'`{cell}`', f'`{info}`'] for cell, info in exchanges.items()])
     if result['noise']:
         lines += ['', '## Noise', '',
                   'Standard deviation of the block log-ratios, and the blocks that would give 80% power for the '

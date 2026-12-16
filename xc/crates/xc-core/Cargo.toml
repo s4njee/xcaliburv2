@@ -18,7 +18,10 @@ experimental-bzip3 = ["dep:pkg-config"]
 
 [dependencies]
 x-config.workspace = true
+age = { workspace = true, features = ["legacy"] }
 anyhow.workspace = true
+base64.workspace = true
+blake3 = { workspace = true, features = ["rayon"] }
 bzip2.workspace = true
 cap-std.workspace = true
 crc32fast.workspace = true
@@ -26,10 +29,13 @@ filetime.workspace = true
 flate2.workspace = true
 globset.workspace = true
 libc.workspace = true
+rayon.workspace = true
 rustix = { workspace = true, features = ["fs"] }
 tar = { workspace = true, features = ["default"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+sha2.workspace = true
+sha3.workspace = true
 tempfile.workspace = true
 xz2.workspace = true
 lzma-sys.workspace = true

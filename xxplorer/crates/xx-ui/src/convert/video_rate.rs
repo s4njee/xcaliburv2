@@ -99,7 +99,7 @@ impl Convert {
             .flex()
             .flex_col()
             .gap(px(7.))
-            .rounded(px(4.))
+            .rounded(p.corner(4.))
             .border_1()
             .border_color(p.border)
             .bg(p.surface)
@@ -159,7 +159,7 @@ impl Convert {
                     .justify_between()
                     .gap(px(6.))
                     .child(QUALITY)
-                    .child(div().font_family(crate::assets::MONO).child(format!(
+                    .child(div().font_family(crate::theme::mono()).child(format!(
                         "{} {}",
                         codec.quality_label(),
                         self.value(QUALITY, cx)
@@ -242,7 +242,7 @@ impl Convert {
                                 div()
                                     .w(px(78.))
                                     .text_right()
-                                    .font_family(crate::assets::MONO)
+                                    .font_family(crate::theme::mono())
                                     .child(speed.label()),
                             ),
                         cx,

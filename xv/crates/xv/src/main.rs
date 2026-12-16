@@ -47,6 +47,11 @@ fn run(cli: Cli) -> Result<()> {
             clap_mangen::Man::new(Cli::command()).render(&mut std::io::stdout())?;
             return Ok(());
         }
+        Some(Command::Bench { scenario, seconds }) => {
+            return xv::bench::run(*scenario, Duration::from_secs(*seconds));
+        }
+        #[cfg(all(target_os = "linux", feature = "linux-server"))]
+        Some(Command::SteamRun { command }) => return xv_server::platform::steam_run(command),
         _ => {}
     }
 
@@ -58,24 +63,67 @@ fn run(cli: Cli) -> Result<()> {
         (Some(Command::Connect { host, view }), _) => view::run(
             &paths,
             &host,
-            &view::Options::new(&view, config.viewer_for(&host), cli.quiet),
+            &view::Options::new(&view, &config, &host, cli.quiet),
         ),
+        (
+            Some(Command::Send {
+                host,
+                paths: sources,
+            }),
+            _,
+        ) => view::exchange_files(
+            &paths,
+            &host,
+            &view::Options::new(&Default::default(), &config, &host, cli.quiet),
+            view::FileExchange::Send(sources),
+        ),
+        (Some(Command::Recv { host, directory }), _) => {
+            let directory = directory
+                .or_else(|| {
+                    directories::UserDirs::new()?
+                        .download_dir()
+                        .map(ToOwned::to_owned)
+                })
+                .ok_or_else(|| {
+                    fail(
+                        Code::Usage,
+                        "no Downloads directory found; specify a directory",
+                    )
+                })?;
+            view::exchange_files(
+                &paths,
+                &host,
+                &view::Options::new(&Default::default(), &config, &host, cli.quiet),
+                view::FileExchange::Receive(directory),
+            )
+        }
+        (Some(Command::Apps { host, json }), _) => view::list_apps(
+            &paths,
+            &host,
+            &view::Options::new(&Default::default(), &config, &host, cli.quiet),
+            json,
+        ),
+        (
+            Some(Command::Play {
+                host,
+                app,
+                mut view,
+            }),
+            _,
+        ) => {
+            view.mode.get_or_insert(xv::config::Mode::Play);
+            let mut opts = view::Options::new(&view, &config, &host, cli.quiet);
+            opts.app = Some(app);
+            view::run(&paths, &host, &opts)
+        }
         (None, Some(host)) => view::run(
             &paths,
             &host,
-            &view::Options::new(&cli.view, config.viewer_for(&host), cli.quiet),
+            &view::Options::new(&cli.view, &config, &host, cli.quiet),
         ),
-        (
-            Some(Command::Server(ServerArgs {
-                action: Some(action),
-                ..
-            })),
-            _,
-        ) => server_command(&paths, action),
-        (Some(Command::Server(args)), _) => serve::run(&paths, &config, &args, cli.quiet),
+        (Some(Command::Server(args)), _) => server_command(&paths, &config, args, cli.quiet),
         (Some(Command::Ssh(args)), _) => {
-            let opts =
-                view::Options::new(&args.view, config.viewer_for(&args.destination), cli.quiet);
+            let opts = view::Options::new(&args.view, &config, &args.destination, cli.quiet);
             ssh::run(&paths, &args, &opts)
         }
         (Some(Command::List { wait, json }), _) => {
@@ -86,7 +134,16 @@ fn run(cli: Cli) -> Result<()> {
             list::print(&list::browse(Duration::from_secs_f64(wait), &hosts), json);
             Ok(())
         }
-        (Some(Command::Hosts { action, json }), _) => hosts_command(&paths, action, json),
+        (Some(Command::Hosts { action, json }), _) => hosts_command(&paths, &config, action, json),
+        (Some(Command::Wake { host }), _) => xv::wake::run(&paths, &config, &host, cli.quiet),
+        (
+            Some(Command::Kvm {
+                host,
+                right_of,
+                no_clipboard,
+            }),
+            _,
+        ) => xv::kvm::run(&paths, &config, &host, &right_of, !no_clipboard, cli.quiet),
         (
             Some(Command::Doctor {
                 host,
@@ -102,17 +159,47 @@ fn run(cli: Cli) -> Result<()> {
                 json,
                 no_stream,
                 fix,
+                render_node: config.server.render_node.clone(),
             },
         ),
-        (Some(Command::Completions { .. } | Command::Man), _) => unreachable!("handled above"),
+        (Some(Command::Completions { .. } | Command::Man | Command::Bench { .. }), _) => {
+            unreachable!("handled above")
+        }
+        #[cfg(all(target_os = "linux", feature = "linux-server"))]
+        (Some(Command::SteamRun { .. }), _) => unreachable!("handled above"),
         (None, None) => {
+            if xv::launcher::available() {
+                if let Some((target, app)) = xv::launcher::pick(&paths, &config)? {
+                    let mut flags = cli.view;
+                    if app.is_some() {
+                        flags.mode.get_or_insert(xv::config::Mode::Play);
+                    }
+                    let mut opts = view::Options::new(&flags, &config, &target.label, cli.quiet);
+                    opts.app = app;
+                    return view::view(&paths, target, &opts, None);
+                }
+                return Ok(());
+            }
             Cli::command().print_help()?;
             Err(fail(Code::Usage, "give a host to view, or a command"))
         }
     }
 }
 
-fn hosts_command(paths: &Paths, action: Option<HostsAction>, json: bool) -> Result<()> {
+fn peer_identity_json(value: &mut serde_json::Value, pin: &str, key: Option<&str>) {
+    value["fingerprint_short"] = short_fingerprint(pin).into();
+    if let Some(key) = key {
+        value["key"] = key.into();
+        value["key_format"] = "spki-der-hex".into();
+    }
+}
+
+fn hosts_command(
+    paths: &Paths,
+    config: &Config,
+    action: Option<HostsAction>,
+    json: bool,
+) -> Result<()> {
     let mut hosts = Hosts::load(&paths.viewer_dir());
     let routes = xv::route::Routes::load(&paths.viewer_dir());
     // "192.168.1.84 via enp4s0, 3 min ago": where the host last answered (BL-102).
@@ -131,6 +218,7 @@ fn hosts_command(paths: &Paths, action: Option<HostsAction>, json: bool) -> Resu
             if json {
                 for h in &all {
                     let mut value = serde_json::to_value(h)?;
+                    peer_identity_json(&mut value, &h.fingerprint, h.key.as_deref());
                     if let Some(list) = routes.hosts.get(&h.fingerprint) {
                         value["routes"] = serde_json::to_value(list)?;
                     }
@@ -167,6 +255,37 @@ fn hosts_command(paths: &Paths, action: Option<HostsAction>, json: bool) -> Resu
                 }
             }
         }
+        Some(HostsAction::Show { name, mode }) => {
+            let profile = config.viewer_profile(&name, mode);
+            let mut values = serde_json::to_value(profile.settings)?;
+            values["mode"] = profile.mode.name().into();
+            if values["fps"].is_null() {
+                values["fps"] = "display refresh (60 fps fallback)".into();
+            }
+            for (key, fallback) in [
+                ("display", "server default"),
+                ("audio_device", "system default"),
+            ] {
+                if values[key].is_null() {
+                    values[key] = fallback.into();
+                }
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({ "name": name, "settings": values, "sources": profile.sources })
+                );
+            } else {
+                println!("{name}");
+                for (key, source) in profile.sources {
+                    let value = &values[key];
+                    let value = value
+                        .as_str()
+                        .map_or_else(|| value.to_string(), str::to_owned);
+                    println!("  {key:15} {value}  ({source})");
+                }
+            }
+        }
         Some(HostsAction::Rename { old, new }) => hosts.rename(&old, &new)?,
         Some(HostsAction::SetAddress { name, address }) => hosts.set_address(&name, &address)?,
         Some(HostsAction::Forget { name }) => {
@@ -181,8 +300,34 @@ fn hosts_command(paths: &Paths, action: Option<HostsAction>, json: bool) -> Resu
     Ok(())
 }
 
-/// `xv server ACTION`: one request to the running server over its control channel (XV-302).
-fn server_command(paths: &Paths, action: ServerAction) -> Result<()> {
+/// Run a host or send a request to a running host over its local control channel.
+fn server_command(paths: &Paths, config: &Config, mut args: ServerArgs, quiet: bool) -> Result<()> {
+    let Some(action) = args.action.take() else {
+        #[cfg(windows)]
+        {
+            if args.install_gamepad_driver {
+                return install_gamepad_driver();
+            }
+            let elevated = xv_server::platform::is_elevated();
+            let elevated = if args.elevated {
+                elevated.map_err(|error| fail(Code::PermissionDenied, format!("{error:#}")))?
+            } else {
+                elevated.unwrap_or(false)
+            };
+            if args.elevated && !elevated {
+                let status = xv_server::platform::relaunch_elevated(std::env::args_os().skip(1))
+                    .map_err(|error| fail(Code::PermissionDenied, format!("{error:#}")))?;
+                // This invocation did not start any server resources.
+                std::process::exit(status as i32);
+            }
+            if elevated && (!args.fake_capture || args.elevated) {
+                eprintln!(
+                    "xv: running as administrator. Viewers with control permission can interact with elevated windows."
+                );
+            }
+        }
+        return serve::run(paths, config, &args, quiet);
+    };
     let (request, json) = match action {
         ServerAction::Pair { pin, guest } => (Request::Pair { pin, guest }, false),
         ServerAction::Refuse => (Request::Refuse, false),
@@ -211,8 +356,40 @@ fn server_command(paths: &Paths, action: ServerAction) -> Result<()> {
             false,
         ),
         ServerAction::Revoke { device } => (Request::Revoke { device }, false),
+        ServerAction::Files { action } => {
+            use xv::cli::FilesAction;
+            let request = match action {
+                FilesAction::Status => Request::FilesStatus,
+                FilesAction::Offer { path } => Request::FilesOffer {
+                    path: std::path::absolute(path)?,
+                },
+                FilesAction::Approve {
+                    id,
+                    directory,
+                    rename,
+                } => Request::FilesApprove {
+                    id,
+                    directory: std::path::absolute(directory)?,
+                    rename,
+                },
+            };
+            (request, false)
+        }
         ServerAction::Kick => (Request::Kick, false),
         ServerAction::Stop => (Request::Stop, false),
+        #[cfg(windows)]
+        ServerAction::Firewall {
+            action: xv::cli::FirewallAction::Add,
+        } => {
+            let (control, media) = serve::server_ports(args.port, config.server.port)?;
+            xv_server::platform::allow_private_networks(control, media)?;
+            if !quiet {
+                println!(
+                    "Windows Firewall allows xv on private networks over UDP {control} and {media}."
+                );
+            }
+            return Ok(());
+        }
     };
     let reply = xv_ctl::call(&paths.server_dir(), &request).map_err(|e| match e {
         xv_ctl::CallError::NotRunning => fail(
@@ -227,23 +404,30 @@ fn server_command(paths: &Paths, action: ServerAction) -> Result<()> {
     match reply {
         Reply::Ok { message } => println!("{message}"),
         Reply::Error { message } => return Err(fail(Code::Usage, message)),
-        Reply::Status(s) if json => println!("{}", serde_json::to_string(&s)?),
+        Reply::Status(s) if json => {
+            let mut value = serde_json::to_value(&s)?;
+            let key = serve::server_public_key(paths, &s.fingerprint);
+            peer_identity_json(&mut value, &s.fingerprint, key.as_deref());
+            if let Some(pending) = &s.pending {
+                value["pending"]["fingerprint_short"] =
+                    short_fingerprint(&pending.fingerprint).into();
+            }
+            println!("{value}");
+        }
         Reply::Status(s) => {
             println!("xv server \"{}\" (pid {}, xv {})", s.name, s.pid, s.version);
             println!(
                 "  ports        UDP {} (control), {} (media)",
                 s.port, s.media_port
             );
-            println!(
-                "  fingerprint  {}",
-                s.fingerprint
-                    .as_bytes()
-                    .chunks(4)
-                    .map(|c| String::from_utf8_lossy(c))
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            );
+            println!("  fingerprint  {}", short_fingerprint(&s.fingerprint));
             println!("  devices      {} paired", s.devices);
+            if let Some(encoder) = &s.encoder {
+                println!("  encoder      {encoder}");
+            }
+            if let Some(window) = &s.last_blocked_input_window {
+                println!("  input        Windows last blocked remote input to {window:?}");
+            }
             match (&s.viewer, &s.stream) {
                 (Some(v), Some(st)) => println!("  viewer       \"{v}\", {st}"),
                 _ => println!("  viewer       none"),
@@ -259,7 +443,9 @@ fn server_command(paths: &Paths, action: ServerAction) -> Result<()> {
         }
         Reply::Devices { devices } if json => {
             for d in devices {
-                println!("{}", serde_json::to_string(&d)?);
+                let mut value = serde_json::to_value(&d)?;
+                peer_identity_json(&mut value, &d.fingerprint, d.key.as_deref());
+                println!("{value}");
             }
         }
         Reply::Devices { devices } => {
@@ -273,12 +459,15 @@ fn server_command(paths: &Paths, action: ServerAction) -> Result<()> {
                 .unwrap_or(4)
                 .max(4);
             if !devices.is_empty() {
-                println!("{:8}  {:width$}  {:10}  MAY", "ID", "NAME", "PAIRED");
+                println!(
+                    "{:13}  {:width$}  {:10}  MAY",
+                    "FINGERPRINT", "NAME", "PAIRED"
+                );
             }
             for d in devices {
                 println!(
-                    "{:8}  {:width$}  {:10}  {}",
-                    d.id,
+                    "{:13}  {:width$}  {:10}  {}",
+                    short_fingerprint(&d.fingerprint),
                     d.name,
                     serve::paired_age(d.paired_at),
                     d.permissions.join(", ")
@@ -287,4 +476,70 @@ fn server_command(paths: &Paths, action: ServerAction) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn install_gamepad_driver() -> Result<()> {
+    use std::io::{self, IsTerminal};
+
+    if xv_server::platform::gamepad_driver().is_ok() {
+        eprintln!("ViGEmBus is already available.");
+        return Ok(());
+    }
+    let input = io::stdin();
+    if !input.is_terminal() {
+        return Err(fail(
+            Code::Usage,
+            "run xv server --install-gamepad-driver in an interactive Windows terminal to confirm installation",
+        ));
+    }
+    if !confirm_gamepad_install(input.lock(), io::stderr().lock())? {
+        eprintln!("Installation cancelled.");
+        return Ok(());
+    }
+    if xv_server::platform::install_gamepad_driver()? {
+        eprintln!("Restart Windows to finish installing ViGEmBus, then run xv doctor.");
+    } else {
+        eprintln!("ViGEmBus is ready. Start or restart xv server to use it.");
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn confirm_gamepad_install(
+    mut input: impl std::io::BufRead,
+    mut output: impl std::io::Write,
+) -> std::io::Result<bool> {
+    writeln!(
+        output,
+        "This installs the signed, retired ViGEmBus 1.22.0 driver from Nefarius for virtual Xbox 360 controllers. Windows may ask for administrator access."
+    )?;
+    write!(output, "Install ViGEmBus? [y/N] ")?;
+    output.flush()?;
+    let mut answer = String::new();
+    input.read_line(&mut answer)?;
+    Ok(matches!(
+        answer.trim().to_ascii_lowercase().as_str(),
+        "y" | "yes"
+    ))
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn gamepad_installer_requires_an_affirmative_answer() {
+    for (input, expected) in [
+        ("", false),
+        ("\n", false),
+        ("n\n", false),
+        ("y maybe\n", false),
+        (" YES\r\n", true),
+    ] {
+        let mut output = Vec::new();
+        assert_eq!(
+            confirm_gamepad_install(input.as_bytes(), &mut output).unwrap(),
+            expected
+        );
+        let prompt = String::from_utf8(output).unwrap();
+        assert!(prompt.contains("administrator access") && prompt.ends_with("[y/N] "));
+    }
 }

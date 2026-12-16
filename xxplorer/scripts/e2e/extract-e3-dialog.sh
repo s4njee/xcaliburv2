@@ -33,10 +33,12 @@ if [[ "${1:-}" == --nested ]]; then
     shot() {
         grim "$out/$1.png"
         # The negative too: OCR misses dark text on light buttons ("Show in Folder").
-        magick "$out/$1.png" -negate "$W/$1-neg.png"
-        for img in "$out/$1.png" "$W/$1-neg.png"; do
+        # Twice the size: 13 px text is small for OCR.
+        magick "$out/$1.png" -resize 200% "$W/$1-big.png"
+        magick "$W/$1-big.png" -negate "$W/$1-neg.png"
+        for img in "$W/$1-big.png" "$W/$1-neg.png"; do
             tesseract "$img" stdout --psm 11 tsv 2>/dev/null |
-                awk -F '\t' 'NR > 1 && $12 != "" { print $12 "\t" int($7 + $9 / 2) "\t" int($8 + $10 / 2) }'
+                awk -F '\t' 'NR > 1 && $12 != "" { print $12 "\t" int(($7 + $9 / 2) / 2) "\t" int(($8 + $10 / 2) / 2) }'
         done > "$W/$1.words"
     }
     # OCR sometimes adds punctuation ("Here|"); an empty result fails `read` (bash's read of
@@ -95,12 +97,12 @@ if [[ "${1:-}" == --nested ]]; then
     after=$(rss)
     ((after - before < 200)) || fail "memory stays bounded (RSS grew ${after}-${before} MiB)"
     pass "100,000 files extracted; RSS grew $((after - before)) MiB"
-    # OCR misses the white primary button; it sits right after the dialog's Close (the
-    # right-most "Close"; the other is "Close when done").
-    pos=$(grep "^Close"$'\t' "$W/e3-done.words" | sort -t$'\t' -k2,2n | tail -1 | cut -f2,3 | tr '\t' ' ')
-    [[ -n "$pos" ]] || fail "the dialog's Close button"
+    # OCR misses the buttons with a fill. Show in Folder is the second one after "Open log", whose
+    # "log" is the right-most.
+    pos=$(grep "^log"$'\t' "$W/e3-done.words" | sort -t$'\t' -k2,2n | tail -1 | cut -f2,3 | tr '\t' ' ')
+    [[ -n "$pos" ]] || fail "the dialog's Open log button"
     read -r x y <<< "$pos"
-    x=$((x + 110))
+    x=$((x + 177))
     ptr move "$x" "$y" click
     for _ in {1..30}; do [[ "$(selected)" == "$h/big" ]] && break; sleep 0.1; done
     [[ "$(selected)" == "$h/big" ]] || fail "Show in Folder selects the output (selected: $(selected))"
@@ -188,7 +190,7 @@ XML
 export XDG_RUNTIME_DIR="$W/runtime" XDG_CACHE_HOME="$W/xdg/cache" XDG_STATE_HOME="$W/xdg/state" \
     XDG_DATA_HOME="$W/xdg/data" XDG_CONFIG_HOME="$W/xdg/config" HOME="$h" W \
     WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER=pixman XDG_CURRENT_DESKTOP=labwc \
-    XXPLORER_THEME=shadcn-dark XXPLORER_SCALE=100
+    XXPLORER_THEME=dark XXPLORER_SCALE=100
 unset WAYLAND_DISPLAY DISPLAY XXPLORER_FILEMANAGER1 XXPLORER_MULTI_INSTANCE
 printf -v startup '%q --nested %q' "$0" "$out"
 timeout 300s dbus-run-session --config-file="$root/scripts/e2e/session.conf" -- \

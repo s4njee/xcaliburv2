@@ -34,6 +34,15 @@ pub enum Request {
     Revoke {
         device: String,
     },
+    FilesStatus,
+    FilesOffer {
+        path: PathBuf,
+    },
+    FilesApprove {
+        id: u64,
+        directory: PathBuf,
+        rename: Option<String>,
+    },
     /// End the current session without revoking anything.
     Kick,
     Stop,
@@ -61,6 +70,17 @@ pub struct ServerStatus {
     pub viewer: Option<String>,
     /// For example "1920×1080@60 H.264, with control".
     pub stream: Option<String>,
+    /// The selected platform encoder, if the backend reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoder: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hardware_encode_profiles: Vec<String>,
+    /// The Windows server's token integrity level for local input diagnostics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_integrity: Option<u32>,
+    /// The last window where Windows blocked remote input because of integrity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_blocked_input_window: Option<String>,
     pub devices: usize,
     /// Milliseconds since a viewer's input was last injected here; a viewer on this machine holds
     /// its own input back while this is recent, so two machines controlling each other cannot
@@ -85,6 +105,9 @@ pub struct Device {
     pub id: String,
     pub name: String,
     pub fingerprint: String,
+    /// The paired certificate's public key as hex-encoded DER SubjectPublicKeyInfo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
     /// Unix seconds.
     pub paired_at: u64,
     /// Granted permission names, such as "view" and "control".
@@ -315,9 +338,16 @@ mod imp {
 }
 
 #[cfg(not(unix))]
-mod imp {
+use tcp as imp;
+
+#[cfg(any(not(unix), test))]
+mod tcp {
     use super::*;
+    use std::io::Read;
     use std::net::{Ipv4Addr, TcpListener, TcpStream};
+
+    const TOKEN_BYTES: usize = 16;
+    const TOKEN_LINE_LEN: usize = TOKEN_BYTES * 2 + 1;
 
     #[derive(Serialize, Deserialize)]
     struct Endpoint {
@@ -371,8 +401,8 @@ mod imp {
                 ));
             }
             let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-            let mut bytes = [0u8; 16];
-            getrandom::fill(&mut bytes).map_err(io::Error::other)?;
+            let mut bytes = [0u8; TOKEN_BYTES];
+            getrandom::fill(&mut bytes).map_err(|error| io::Error::other(error.to_string()))?;
             let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
             let path = endpoint_path(server_dir);
             let tmp = server_dir.join(format!(".control.{}.tmp", std::process::id()));
@@ -391,20 +421,22 @@ mod imp {
             })
         }
 
-        pub fn accept(&self) -> io::Result<impl io::Read + Write + use<>> {
-            let (stream, _) = self.listener.accept()?;
+        pub fn accept(&self) -> io::Result<TcpStream> {
+            let (mut stream, _) = self.listener.accept()?;
             stream.set_read_timeout(Some(TIMEOUT))?;
             stream.set_write_timeout(Some(TIMEOUT))?;
-            let mut reader = BufReader::new(stream);
-            let mut token = String::new();
-            reader.read_line(&mut token)?;
-            if token.trim() != self.token {
+            // Read only the token line. The request can already be waiting in the same TCP packet.
+            let mut line = [0; TOKEN_LINE_LEN];
+            stream.read_exact(&mut line)?;
+            if line[TOKEN_LINE_LEN - 1] != b'\n'
+                || &line[..TOKEN_LINE_LEN - 1] != self.token.as_bytes()
+            {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
                     "control client sent the wrong token",
                 ));
             }
-            Ok(reader.into_inner())
+            Ok(stream)
         }
 
         pub fn path(&self) -> &Path {
@@ -416,6 +448,33 @@ mod imp {
         fn drop(&mut self) {
             let _ = std::fs::remove_file(&self.path);
         }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn tcp_authentication_preserves_the_following_request() {
+        let directory = tempfile::tempdir().unwrap();
+        let listener = Listener::bind(directory.path()).unwrap();
+        let endpoint = read_endpoint(directory.path()).unwrap();
+        assert!(listener.path().is_file());
+        let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, endpoint.port)).unwrap();
+        let message = format!("{}\n{{\"op\":\"status\"}}\n", endpoint.token);
+        client.write_all(message.as_bytes()).unwrap();
+        let accepted = listener.accept().unwrap();
+        serve_one(accepted, |request| {
+            assert_eq!(request, Request::Status);
+            Reply::Ok {
+                message: "ready".into(),
+            }
+        })
+        .unwrap();
+        let reply: Reply = serde_json::from_reader(client).unwrap();
+        assert_eq!(
+            reply,
+            Reply::Ok {
+                message: "ready".into()
+            }
+        );
     }
 }
 

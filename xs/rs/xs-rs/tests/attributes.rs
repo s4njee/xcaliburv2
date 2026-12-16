@@ -7,12 +7,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod support;
+
 fn xs_rs() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_xs-rs"))
+    support::xs_rs().to_path_buf()
 }
 
 fn fakessh() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fakessh.sh")
+    support::fakessh().to_path_buf()
 }
 
 fn scratch(tag: &str) -> PathBuf {
@@ -30,23 +32,39 @@ fn set_mode(path: &Path, mode: u32) {
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 enum Direction {
     Local,
-    Push,
-    Pull,
+    Ssh(PathBuf, bool),
+    Xsh(String, bool),
 }
 
 /// Copy `root/src/` to `root/dst/`, the remote side (if any) run by `server`.
-fn sync(root: &Path, args: &[&str], direction: Direction, server: &Path) -> Output {
+fn sync(root: &Path, args: &[&str], direction: &Direction) -> Output {
     let mut command = Command::new(xs_rs());
-    command.env("XSYNC_CONFIG", "").env("XSYNC_FALLBACK", "0").args(args).arg("--out-format=%i|%n");
+    // The mode and time assertions compare exact itemized output across different user accounts.
+    command
+        .env("XSYNC_CONFIG", "")
+        .env("XSYNC_FALLBACK", "0")
+        .args(args)
+        .args(["--no-owner", "--no-group", "--out-format=%i|%n"]);
     let (src, dst) = (format!("{}/src/", root.display()), format!("{}/dst/", root.display()));
     match direction {
-        Direction::Local => command.arg(src).arg(dst),
-        Direction::Push => command.arg("-e").arg(fakessh()).arg(format!("--rsync-path={}", server.display())).arg(src).arg(format!("fake:{dst}")),
-        Direction::Pull => command.arg("-e").arg(fakessh()).arg(format!("--rsync-path={}", server.display())).arg(format!("fake:{src}")).arg(dst),
-    };
+        Direction::Local => {
+            command.arg(src).arg(dst);
+        }
+        Direction::Ssh(server, pull) => {
+            command.arg("-e").arg(fakessh()).arg(format!("--rsync-path={}", server.display()));
+            if *pull {
+                command.arg(format!("fake:{src}")).arg(dst);
+            } else {
+                command.arg(src).arg(format!("fake:{dst}"));
+            }
+        }
+        Direction::Xsh(peer, pull) => {
+            support::xsh_paths(&mut command, peer, &root.join("src"), &root.join("dst"), *pull);
+        }
+    }
     let output = command.output().unwrap();
     assert!(output.status.success(), "{args:?} {direction:?}: {}", String::from_utf8_lossy(&output.stderr));
     output
@@ -59,18 +77,20 @@ fn servers() -> Vec<PathBuf> {
     servers
 }
 
-fn cases() -> Vec<(Direction, PathBuf)> {
-    let mut cases = vec![(Direction::Local, xs_rs())];
+fn cases() -> Vec<Direction> {
+    let mut cases = vec![Direction::Local];
     for server in servers() {
-        cases.push((Direction::Push, server.clone()));
-        cases.push((Direction::Pull, server));
+        cases.extend([Direction::Ssh(server.clone(), false), Direction::Ssh(server, true)]);
+    }
+    if let Ok(peer) = std::env::var("XS_TEST_XSH_PEER") {
+        cases.extend([Direction::Xsh(peer.clone(), false), Direction::Xsh(peer, true)]);
     }
     cases
 }
 
 #[test]
 fn chmod_rules_apply_once_in_every_direction() {
-    for (direction, server) in cases() {
+    for direction in cases() {
         let root = scratch("chmod");
         fs::create_dir_all(root.join("src/sub")).unwrap();
         fs::write(root.join("src/plain"), b"a").unwrap();
@@ -82,8 +102,8 @@ fn chmod_rules_apply_once_in_every_direction() {
         set_mode(&root.join("src/sub"), 0o700);
         std::os::unix::fs::symlink("plain", root.join("src/link")).unwrap();
         // X is decided by the mode the rules start from, so a-x,a+X keeps a tool executable.
-        sync(&root, &["-a", "--chmod=D2775,F664,a-x,a+X"], direction, &server);
-        let label = format!("{direction:?} {}", server.display());
+        sync(&root, &["-a", "--chmod=D2775,F664,a-x,a+X"], &direction);
+        let label = format!("{direction:?}");
         assert_eq!(mode(&root.join("dst")), 0o2775, "{label}");
         assert_eq!(mode(&root.join("dst/sub")), 0o2775, "{label}");
         assert_eq!(mode(&root.join("dst/plain")), 0o664, "{label}");
@@ -92,10 +112,10 @@ fn chmod_rules_apply_once_in_every_direction() {
         assert!(fs::symlink_metadata(root.join("dst/link")).unwrap().file_type().is_symlink(), "{label}");
 
         // A second run finds nothing to change; a changed destination mode is put back.
-        let output = sync(&root, &["-a", "--chmod=D2775,F664,a-x,a+X"], direction, &server);
+        let output = sync(&root, &["-a", "--chmod=D2775,F664,a-x,a+X"], &direction);
         assert!(output.stdout.is_empty(), "{label}: {}", String::from_utf8_lossy(&output.stdout));
         set_mode(&root.join("dst/plain"), 0o600);
-        let output = sync(&root, &["-a", "--chmod=D2775,F664,a-x,a+X"], direction, &server);
+        let output = sync(&root, &["-a", "--chmod=D2775,F664,a-x,a+X"], &direction);
         assert_eq!(String::from_utf8_lossy(&output.stdout), ".f...p.....|plain\n", "{label}");
         assert_eq!(mode(&root.join("dst/plain")), 0o664, "{label}");
         let _ = fs::remove_dir_all(&root);
@@ -104,7 +124,7 @@ fn chmod_rules_apply_once_in_every_direction() {
 
 #[test]
 fn executability_follows_the_source_without_perms() {
-    for (direction, server) in cases() {
+    for direction in cases() {
         let root = scratch("exec");
         fs::create_dir_all(root.join("src")).unwrap();
         fs::create_dir_all(root.join("dst")).unwrap();
@@ -114,8 +134,8 @@ fn executability_follows_the_source_without_perms() {
             set_mode(&root.join("src").join(name), source);
             set_mode(&root.join("dst").join(name), destination);
         }
-        sync(&root, &["-rtE"], direction, &server);
-        let label = format!("{direction:?} {}", server.display());
+        sync(&root, &["-rtE"], &direction);
+        let label = format!("{direction:?}");
         assert_eq!(mode(&root.join("dst/on")), 0o750, "{label}");
         assert_eq!(mode(&root.join("dst/off")), 0o640, "{label}");
         let _ = fs::remove_dir_all(&root);
@@ -124,20 +144,20 @@ fn executability_follows_the_source_without_perms() {
 
 #[test]
 fn atimes_are_kept_and_itemized() {
-    for (direction, server) in cases() {
+    for direction in cases() {
         let root = scratch("atime");
         fs::create_dir_all(root.join("src")).unwrap();
         fs::write(root.join("src/file"), b"data").unwrap();
         let when = filetime(1_600_000_000);
         fs::File::options().write(true).open(root.join("src/file")).unwrap().set_times(when).unwrap();
-        sync(&root, &["-aU"], direction, &server);
-        let label = format!("{direction:?} {}", server.display());
+        sync(&root, &["-aU"], &direction);
+        let label = format!("{direction:?}");
         assert_eq!(fs::metadata(root.join("dst/file")).unwrap().atime(), 1_600_000_000, "{label}");
 
         // Only the access time differs: `u` in the ninth column.
         let later = fs::FileTimes::new().set_accessed(UNIX_EPOCH + std::time::Duration::from_secs(1_650_000_000));
         fs::File::options().write(true).open(root.join("src/file")).unwrap().set_times(later).unwrap();
-        let output = sync(&root, &["-aU"], direction, &server);
+        let output = sync(&root, &["-aU"], &direction);
         assert_eq!(String::from_utf8_lossy(&output.stdout), ".f......u..|file\n", "{label}");
         assert_eq!(fs::metadata(root.join("dst/file")).unwrap().atime(), 1_650_000_000, "{label}");
         let _ = fs::remove_dir_all(&root);

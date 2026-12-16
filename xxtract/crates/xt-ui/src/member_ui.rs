@@ -134,6 +134,9 @@ impl Browser {
         if row.entry.is_none() || !matches!(row.kind, EntryKind::File | EntryKind::Hardlink) {
             return Some("This entry has no file contents to open.");
         }
+        if row.size > u64::from(self.temp_limits.open_mib) << 20 {
+            return Some("This member exceeds the temporary copy limit. Use Extract to…");
+        }
         None
     }
 
@@ -186,13 +189,17 @@ impl Browser {
             .workspace
             .get_or_insert_with(Workspace::shared)
             .clone();
+        let byte_limit = u64::from(self.temp_limits.open_mib) << 20;
         cx.spawn(async move |this, cx| {
             let cancel = token.clone();
             let copied = cx
                 .background_spawn(async move {
                     let run = workspace.run()?;
-                    run.copy(&session, entry, &cancel)
-                        .map_err(|error| UserMessage::for_error(&archive, &error).body)
+                    run.copy(&session, entry, byte_limit, &cancel)
+                        .map_err(|error| {
+                            let message = UserMessage::for_error(&archive, &error);
+                            format!("{} {}", message.body, message.action)
+                        })
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -272,7 +279,10 @@ impl Browser {
                     .await;
             };
             cx.background_spawn(async move { drop(cleanup) }).await;
-            let _ = this.update_in(cx, |_, window, _| window.remove_window());
+            let _ = this.update_in(cx, |this, window, _| {
+                this.desktop_flow = None;
+                window.remove_window();
+            });
         })
         .detach();
         cx.notify();

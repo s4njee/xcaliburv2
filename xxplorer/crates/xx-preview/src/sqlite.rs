@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, InterruptHandle, OpenFlags};
+use xx_core::cloud;
 
 /// Time for all row counts together; tables left uncounted show no count.
 const COUNT_BUDGET: Duration = Duration::from_millis(500);
@@ -67,6 +68,7 @@ impl Drop for Deadline {
 }
 
 fn connect(path: &Path) -> Result<Connection, String> {
+    cloud::local(path).map_err(|e| e.to_string())?;
     // Not a database at all: say so rather than SQLite's "file is not a database" later.
     let mut head = [0u8; 16];
     use std::io::Read;
@@ -95,6 +97,7 @@ fn quote(name: &str) -> String {
 
 /// The tables and views in the database at `path`, with their columns and row counts.
 pub fn open(path: &Path) -> Result<Database, String> {
+    let _local = cloud::no_downloads();
     let conn = connect(path)?;
     let mut tables: Vec<Table> = {
         let mut stmt = conn
@@ -147,6 +150,7 @@ pub fn open(path: &Path) -> Result<Database, String> {
 
 /// The first `limit` rows of `table`.
 pub fn rows(path: &Path, table: &str, limit: usize) -> Result<Rows, String> {
+    let _local = cloud::no_downloads();
     let conn = connect(path)?;
     let _deadline = Deadline::new(conn.get_interrupt_handle(), ROWS_BUDGET);
     let mut stmt = conn

@@ -1,7 +1,8 @@
 # Events: `--progress=json`
 
 Every tool that runs a job can report it as a stream of events instead of drawing a display:
-`xs`, `xc`, `xct`, `xdis run` and `xd`. Pass `--progress=json`, and the tool writes one JSON
+`xs`, `xc`, `xct`, `xdis run`, `xdis av1`, `xdis ladder`, `xdis2 job run` and `xd`.
+Pass `--progress=json`, and the tool writes one JSON
 object per line (NDJSON) to stderr. Its data stays on stdout, as it would without the flag, so
 `xc list --progress=json a.tar` still prints the listing. A GUI, a script or a monitor can read
 any of these tools the same way (plan.md §5.2).
@@ -95,6 +96,16 @@ run took. `success` is whether it succeeded. The run's totals follow.
 
 ## Each tool's fields
 
+### xdis2 job run
+
+| Event | Fields |
+|---|---|
+| `start` | `command` (`job run`), `job_id` (the fleet ledger's job ID) |
+| `progress` | `phase`, `chunks`, `chunks_total`, `frames`, `frames_total`, `fps` |
+| `item` | `path`, `outcome` (`published`) |
+| `error` | `code` (`coordinator_unavailable`, `unknown_job`, `interrupted` or `job_failed`), `message`, `exit_code` |
+| `done` | `exit_code`, `elapsed_ms`, `success` |
+
 ### xs (`xs-rs`)
 
 | Event | Fields |
@@ -107,6 +118,10 @@ run took. `success` is whether it succeeded. The run's totals follow.
 
 Before the suite's events, xs-rs wrote `file` and `complete` records with the same counters
 (`docs/json.md` in xsyncv4). xdis reads both, so a host with an older xs-rs still works.
+
+For xsh transfers, `transport.fingerprint` is the short peer fingerprint and `transport.key` is
+the full authenticated Ed25519 public key in lowercase hexadecimal. `key` is `null` with an
+older xsh connector.
 
 ### xc
 
@@ -152,6 +167,47 @@ The member names of `-v` stay where GNU tar prints them, so xct writes no `item`
 
 The routine lines the display would show (a run started, an archive converted) go to the run
 log only. `item` and `progress` carry the same facts.
+
+### xdis av1
+
+| Event | Extra fields |
+|---|---|
+| `start` | `command` is `av1`. |
+| `progress` | `state`, `file`, `frames_total`, `frames_encoded`, `frames_verified`, recent fleet `fps`, `eta_ms` (encode only, or `null`), `elapsed_ms`, `chunks`, `hosts`. Chunk rows have `index`, `phase`, `host`, `frames`, `total`, and nullable `fps`. Host rows have `name`, `active`, `tasks`, `reserved`, and `slots`. |
+| `item` | For a chunk, `item: "chunk"`, `file`, `chunk`, `phase`, nullable `host`, and `frames`. For a published video, `item: "video"`, `phase: "published"`, and `path`. |
+| `done` | `exit_code`, `success`, `files_published`, `files_failed` when the run reached the file queue. |
+
+Planned chunks appear in snapshots. The SSH progression is `pushing`, `pushed`, `encoding`,
+`pulling`, `pulled`, then `verified`. A cache hit contributes to verified frames but not FPS.
+With `--host-prefetch`, background uploads use `prefetching` and `buffered` instead of
+`pushing` and `pushed`. They don't reserve a slot until a lane takes the chunk.
+The per-host and aggregate rates are based on frames, not chunk counts.
+
+### xdis ladder
+
+Same video events as `xdis av1`, with `command: "ladder"`. Each chunk item and snapshot
+row carries `rendition` (TOML name) and `rendition_chunk` (zero-based segment within that
+rendition). `chunk`/`index` is still unique within the file's task grid. Frame totals sum
+across all renditions. The `Packaging` state runs once on the coordinator after the
+video tasks complete. The published path names the complete `.ladder` directory.
+
+In file scheduling mode, both video commands emit a video item with `phase: "assigned"`,
+`file`, and `host`. Progress can carry an `active_files` list with each file's
+`name`, `host`, and `state`. The focused file still owns the frame totals and chunk
+rows. The host slot rows count all active file reservations.
+
+### xdu
+
+Outside the browser: with `-o`, and while another machine scans. `xdu HOST:PATH` reads these events from the `xdu` on
+that machine.
+
+| Event | Extra fields |
+|---|---|
+| `start` | `path` |
+| `progress` | `phase` (`scanning`), `items`, `bytes` (on disk), `current` (the folder being read) |
+| `warning` | `message`: a folder that could not be read, up to 1,000 of them, then how many more |
+| `error` | `code` (`failed`), `message` |
+| `done` | `exit_code`, and for a written scan `items`, `bytes` and `errors` |
 
 ### xtop
 

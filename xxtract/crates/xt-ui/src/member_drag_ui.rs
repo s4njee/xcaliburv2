@@ -32,6 +32,7 @@ pub(crate) struct MemberDrag {
 struct Staged {
     archive: Arc<ArchiveSession>,
     nodes: HashSet<NodeId>,
+    byte_limit: u64,
     token: CancelToken,
     state: Arc<Stage>,
 }
@@ -143,9 +144,11 @@ impl Browser {
             return None;
         }
         let nodes = tab.selection.drag_ids(&tab.view, id);
+        let byte_limit = u64::from(self.temp_limits.drag_mib) << 20;
         if let Some(previous) = &self.member_drag.staged
             && Arc::ptr_eq(&previous.archive, &archive)
             && previous.nodes == nodes
+            && previous.byte_limit == byte_limit
             && !previous.state.handed_off.load(Ordering::Relaxed)
             && !previous.state.result.get().is_some_and(Result::is_err)
         {
@@ -161,6 +164,7 @@ impl Browser {
         self.member_drag.staged = Some(Staged {
             archive: archive.clone(),
             nodes: nodes.clone(),
+            byte_limit,
             token: token.clone(),
             state: state.clone(),
         });
@@ -173,7 +177,7 @@ impl Browser {
             let worker = ui.clone();
             cx.background_spawn(async move {
                 let result = workspace.run().and_then(|run| {
-                    run.drag_copy(&archive, &nodes, &token)
+                    run.drag_copy(&archive, &nodes, byte_limit, &token)
                         .map(Arc::new)
                         .map_err(|error| fmt::label(&error.to_string()))
                 });

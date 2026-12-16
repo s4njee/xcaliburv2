@@ -1,6 +1,8 @@
+#[cfg(target_os = "linux")]
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Cursor};
+#[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -59,6 +61,7 @@ fn all_writable_formats_roundtrip_and_preserve_internal_links() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn tar_keeps_byte_names_and_zip_does_not_silently_rename_them() {
     let f = tempfile::tempdir().unwrap();
@@ -165,7 +168,7 @@ fn late_conflicts_and_failures_leave_sources_and_destinations_intact() {
     assert!(!fs::read_dir(f.path()).unwrap().flatten().any(|entry| {
         entry
             .file_name()
-            .as_bytes()
+            .as_encoded_bytes()
             .starts_with(b".xxpart-archive-")
     }));
 }

@@ -1,0 +1,116 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XDU 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xdu \- Find what fills a disk: scan a folder in parallel and browse it by size
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxdu\fR [\fB\-o\fR|\fB\-\-output\fR] [\fB\-f\fR|\fB\-\-from\fR] [\fB\-\-cross\-filesystems\fR] [\fB\-\-exclude\fR] [\fB\-r\fR|\fB\-\-read\-only\fR] [\fB\-\-apparent\fR] [\fB\-\-threads\fR] [\fB\-\-progress\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIPATH|HOST:PATH\fR] 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Find what fills a disk: scan a folder in parallel and browse it by size
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-o\fR, \fB\-\-output\fR \fI<FILE>\fR
+Write the scan to FILE in ncdu\*(Aqs format (\- for stdout) and don\*(Aqt browse it
+.TP
+\fB\-f\fR, \fB\-\-from\fR \fI<FILE>\fR
+Browse a scan from FILE (\- for stdin), as xdu \-o or ncdu \-o wrote it
+.TP
+\fB\-\-cross\-filesystems\fR
+Scan other filesystems mounted below PATH too
+.TP
+\fB\-\-exclude\fR \fI<GLOB>\fR
+Don\*(Aqt enter what matches GLOB: a name, or a full path if it has a slash
+.TP
+\fB\-r\fR, \fB\-\-read\-only\fR
+Never trash or delete anything
+.TP
+\fB\-\-apparent\fR
+Start with file lengths instead of the space used on disk
+.TP
+\fB\-\-threads\fR \fI<N>\fR [default: 0]
+Scanning threads (0: twice the CPUs, at most 32)
+.TP
+\fB\-\-progress\fR \fI<PROGRESS>\fR [default: auto]
+Show progress outside the browser; json writes events to stderr
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+auto
+.IP \(bu 2
+always
+.IP \(bu 2
+never
+.IP \(bu 2
+json
+.RE
+.TP
+\fB\-\-color\fR \fI<WHEN>\fR [default: auto]
+Use colours: auto, always or never
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+[\fIPATH|HOST:PATH\fR] [default: .]
+The folder to scan, here or on another machine
+.SH BROWSING
+\fBxdu\fR scans PATH and lists what is in it, largest first. The list can be used while the scan runs.
+.TP
+Arrow keys, \fBh j k l\fR, Enter, Backspace
+Move, open a folder and go back up.
+.TP
+\fBt\fR
+Switch between the list and a treemap.
+.TP
+\fBs n C M\fR
+Sort by size, name, items or newest. The same key again reverses the order.
+.TP
+\fBa\fR, \fBe\fR
+Switch between space on disk and file lengths; hide or show hidden items.
+.TP
+\fBi\fR, \fB!\fR, \fB?\fR
+Show details of the item, what could not be read, and all keys.
+.TP
+\fBr\fR
+Scan the folder on screen again. This also scans a folder that was skipped because it is on another filesystem.
+.TP
+\fBd\fR, \fBu\fR, \fBD\fR
+Move to the Trash, put back what was moved, and delete for good after a question.
+An item that changed since the scan is left alone.
+.TP
+\fBq\fR
+Leave.
+.SH OTHER MACHINES
+\fBxdu HOST:PATH\fR runs xdu on HOST over ssh and browses the result here, without changing anything there.
+HOST is a name from hosts.toml or anything ssh accepts. A host with \fBtransport = "xsh"\fR is reached through xsh.
+A relative PATH starts in the home folder there. Write \fB./NAME\fR for a local name with a colon.
+.SH FILES
+\fB\-o\fR writes ncdu's JSON export format and \fB\-f\fR reads it, so either program reads the other's files.
+A file that \fB\-o\fR replaces stays as it is until the new one is complete.
+.SH ENVIRONMENT
+\fBXCAL_HOSTS\fR sets the suite's hosts.toml file.
+\fBXCAL_XDU_REMOTE_BIN\fR names the xdu to run on the other machine.
+\fBXCAL_COLORS\fR and \fBXDU_COLORS\fR change colours, and \fBXCAL_THEME\fR chooses \fBdark\fR or \fBlight\fR.
+\fBNO_COLOR\fR turns colours off.
+.SH EXIT STATUS
+0 indicates success, 1 a written scan in which some folders could not be read, 2 invalid command-line usage,
+20 an interrupted run, and 64 to 78 the failures sysexits.h names.
+.SH EXAMPLES
+.nf
+xdu --exclude node_modules ~
+xdu \-o scan.json /srv
+xdu apollo:/mnt
+.fi

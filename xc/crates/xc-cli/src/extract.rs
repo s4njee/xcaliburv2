@@ -72,62 +72,47 @@ pub fn run(
     mut request: Extract,
     automatic: bool,
     mode: Mode,
-    skip_identical: bool,
     no_input: bool,
     keep_mac_metadata: bool,
-    size_hint: Option<u64>,
+    mut options: ExtractOptions<'static>,
 ) -> Result<()> {
+    let size_hint = options.size_hint;
+    let skip_identical = options.skip_identical;
     let archive = request.archive.clone();
     let named = archive != Path::new("-");
-    if request.conflicts == OnConflict::Fail
-        && named
-        && !no_input
-        && io::stdin().is_terminal()
-        && io::stderr().is_terminal()
-    {
-        request.conflicts = OnConflict::Ask;
+    if interactive(&archive, no_input) {
+        if request.conflicts == OnConflict::Fail {
+            request.conflicts = OnConflict::Ask;
+        }
+        request.limits.ask = true;
     }
     let open = || File::open(&archive).with_context(|| format!("opening {}", show(&archive)));
     if !automatic {
         let target = show(&request.destination);
         let display = extracting(&archive, target, mode);
         if !named {
-            // An explicit destination preserves the existing one-pass stdin path.
-            let summary = restore(&request, None, &display, skip_identical, false, size_hint)?;
+            let summary = restore(&request, None, &display, options)?;
             finish(display, summary, &show(&request.destination), None);
             return Ok(());
         }
         let mut file = open()?;
         if !file.metadata()?.is_file() {
-            let summary = restore(
-                &request,
-                Some(file),
-                &display,
-                skip_identical,
-                false,
-                size_hint,
-            )?;
+            let summary = restore(&request, Some(file), &display, options)?;
             finish(display, summary, &show(&request.destination), None);
             return Ok(());
         }
         let mut prefix = [0; 8];
         let n = file.read_at(&mut prefix, 0)?;
-        let skip_mac = !keep_mac_metadata && Format::detect(&prefix[..n]) == Format::Zip;
-        match run_with_prompt(
-            &request,
-            &display,
-            skip_identical,
-            skip_mac,
-            size_hint,
-            |options| {
-                job::extract_frontend(
-                    &request,
-                    Some(file.try_clone()?),
-                    display.progress(),
-                    options,
-                )
-            },
-        ) {
+        options.skip_mac_metadata =
+            !keep_mac_metadata && Format::detect(&prefix[..n]) == Format::Zip;
+        match run_with_prompt(&request, &display, options, |options| {
+            job::extract_frontend(
+                &request,
+                Some(file.try_clone()?),
+                display.progress(),
+                options,
+            )
+        }) {
             Ok(summary) => {
                 finish(display, summary, &show(&request.destination), None);
                 return Ok(());
@@ -172,8 +157,8 @@ pub fn run(
         spool_with_hint(xc_core::cancel::stdin()?, size_hint, planning.progress())?
     };
     let before = file.metadata()?;
-    let options = OpenOptions::new().progress(planning.progress().clone());
-    let inspect = ArchiveIndex::open_file(&archive, file.try_clone()?, &options);
+    let index_options = OpenOptions::new().progress(planning.progress().clone());
+    let inspect = ArchiveIndex::open_file(&archive, file.try_clone()?, &index_options);
     let (plan, skip_mac, entry_total) = match inspect {
         Ok(index) => {
             if let Availability::NotInBuild { feature } =
@@ -217,6 +202,10 @@ pub fn run(
                 return Err(diagnostics::archive_error(&archive, error));
             };
             verify_unchanged(&file, &before)?;
+            if options.verify_manifest {
+                xc_core::manifest::reject_manifest_for_raw_stream(&archive, &mut file)
+                    .map_err(|error| diagnostics::archive_error(&archive, error))?;
+            }
             drop(planning);
             file.rewind()?;
             return unpack_raw(&request, file, stream.0, true, mode, skip_identical);
@@ -241,14 +230,8 @@ pub fn run(
     let display = extracting(&archive, destination.clone(), mode);
     display.progress().expect_entries(entry_total);
     file.rewind()?;
-    let mut summary = restore(
-        &request,
-        Some(file),
-        &display,
-        skip_identical,
-        skip_mac,
-        size_hint,
-    )?;
+    options.skip_mac_metadata = skip_mac;
+    let mut summary = restore(&request, Some(file), &display, options)?;
     // The engine counts an explicit `.` directory marker as an entry. It
     // has no separately restored path in an otherwise empty archive.
     if empty {
@@ -262,22 +245,21 @@ pub(crate) fn run_selection(
     mut request: job::ExtractSelected,
     automatic: bool,
     mode: Mode,
-    skip_identical: bool,
     no_input: bool,
     keep_mac_metadata: bool,
+    mut options: ExtractOptions<'static>,
 ) -> Result<()> {
     let archive = request.extract.archive.clone();
-    if request.extract.conflicts == OnConflict::Fail
-        && archive != Path::new("-")
-        && !no_input
-        && io::stdin().is_terminal()
-        && io::stderr().is_terminal()
-    {
-        request.extract.conflicts = OnConflict::Ask;
+    if interactive(&archive, no_input) {
+        if request.extract.conflicts == OnConflict::Fail {
+            request.extract.conflicts = OnConflict::Ask;
+        }
+        request.extract.limits.ask = true;
     }
     let selected = job::prepare_selection(&request, &xc_core::progress::Progress::default())
         .map_err(|error| diagnostics::extract_error(&archive, error))?;
     let skip_mac_metadata = selected.is_zip() && !keep_mac_metadata;
+    options.skip_mac_metadata = skip_mac_metadata;
     let target = if automatic {
         if let Some(root) = selected.root(skip_mac_metadata) {
             PathBuf::from(root)
@@ -289,16 +271,9 @@ pub(crate) fn run_selection(
         request.extract.destination.clone()
     };
     let display = extracting(&archive, show(&target), mode);
-    let summary = run_with_prompt(
-        &request.extract,
-        &display,
-        skip_identical,
-        skip_mac_metadata,
-        None,
-        |options| {
-            job::extract_selected_frontend(&request.extract, &selected, display.progress(), options)
-        },
-    )
+    let summary = run_with_prompt(&request.extract, &display, options, |options| {
+        job::extract_selected_frontend(&request.extract, &selected, display.progress(), options)
+    })
     .map_err(|error| restore_error(&request.extract, &display, error))?;
     finish(display, summary, &show(&target), None);
     Ok(())
@@ -328,25 +303,34 @@ pub(crate) fn selected(
         strip_components: 0,
         members,
         keep_going: false,
+        limits: Default::default(),
     };
     let summary = restore(
         &request,
         Some(file),
         &display,
-        false,
-        index.format() == Format::Zip,
-        None,
+        ExtractOptions {
+            skip_mac_metadata: index.format() == Format::Zip,
+            ..Default::default()
+        },
     )?;
     finish(display, summary, &target, None);
     Ok(())
 }
 
+/// Whether questions can be asked on the terminal: the archive isn't read from stdin, and both
+/// stdin and stderr are a terminal.
+fn interactive(archive: &Path, no_input: bool) -> bool {
+    archive != Path::new("-")
+        && !no_input
+        && io::stdin().is_terminal()
+        && io::stderr().is_terminal()
+}
+
 fn run_with_prompt<T>(
     request: &Extract,
     display: &progress::Display,
-    skip_identical: bool,
-    skip_mac_metadata: bool,
-    size_hint: Option<u64>,
+    options: ExtractOptions<'static>,
     run: impl FnOnce(ExtractOptions<'_>) -> xc_core::Result<T>,
 ) -> xc_core::Result<T> {
     let mut ask =
@@ -357,10 +341,14 @@ fn run_with_prompt<T>(
     let mut decision = |path: &Path, reason: &str| {
         display.decision(|| format!("{}: {}", show(path), crate::listing::safe(reason)));
     };
+    let mut past_limit = |path: &Path, message: &str| {
+        display.with_prompt(|| crate::prompt::exceed_limit(path, message))
+    };
     run(ExtractOptions {
-        skip_identical,
-        skip_mac_metadata,
-        size_hint,
+        skip_identical: options.skip_identical,
+        skip_mac_metadata: options.skip_mac_metadata,
+        size_hint: options.size_hint,
+        verify_manifest: options.verify_manifest,
         decision: (progress::verbose() >= 2)
             .then_some(&mut decision as &mut job::RestoreDecision<'_>),
         prompt: if request.conflicts == OnConflict::Ask {
@@ -368,6 +356,10 @@ fn run_with_prompt<T>(
         } else {
             None
         },
+        limit_prompt: request
+            .limits
+            .ask
+            .then_some(&mut past_limit as &mut job::LimitPrompt<'_>),
     })
 }
 
@@ -375,18 +367,11 @@ fn restore(
     request: &Extract,
     file: Option<File>,
     display: &progress::Display,
-    skip_identical: bool,
-    skip_mac_metadata: bool,
-    size_hint: Option<u64>,
+    options: ExtractOptions<'static>,
 ) -> Result<ExtractSummary> {
-    run_with_prompt(
-        request,
-        display,
-        skip_identical,
-        skip_mac_metadata,
-        size_hint,
-        |options| job::extract_frontend(request, file, display.progress(), options),
-    )
+    run_with_prompt(request, display, options, |options| {
+        job::extract_frontend(request, file, display.progress(), options)
+    })
     .map_err(|error| restore_error(request, display, error))
 }
 
@@ -613,7 +598,11 @@ fn unpack_raw(
                 | OnConflict::ReplaceIfNewer
         )
     {
-        let summary = run_with_prompt(request, &display, skip_identical, false, None, |options| {
+        let options = ExtractOptions {
+            skip_identical,
+            ..Default::default()
+        };
+        let summary = run_with_prompt(request, &display, options, |options| {
             job::extract_raw_frontend(
                 request,
                 &request_raw.output,
@@ -640,7 +629,18 @@ fn unpack_raw(
         display.finish_exact(&message, &details(&summary));
         return Ok(());
     }
-    match job::decompress_opened(&request_raw, file, display.progress()) {
+    let mut past_limit = |path: &Path, message: &str| {
+        display.with_prompt(|| crate::prompt::exceed_limit(path, message))
+    };
+    let progress = display.progress();
+    let decoded = job::decompress_opened_within(
+        &request_raw,
+        file,
+        progress,
+        request.limits,
+        Some(&mut past_limit),
+    );
+    match decoded {
         Ok(_) => display.finish_named(&format!("Extracted 1 file to {visible}")),
         Err(error)
             if *error.kind() == ErrorKind::Conflict && request.conflicts == OnConflict::Skip =>
@@ -655,6 +655,9 @@ fn unpack_raw(
                 error,
                 "Use --overwrite to replace the file, --skip-existing to keep it, or -C another/dir to extract elsewhere.",
             ));
+        }
+        Err(error) if matches!(error.kind(), ErrorKind::LimitExceeded { .. }) => {
+            return Err(diagnostics::extract_error(&request.archive, error));
         }
         Err(error) => {
             return Err(diagnostics::job_error(

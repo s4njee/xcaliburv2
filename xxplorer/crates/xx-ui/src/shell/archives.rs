@@ -313,10 +313,10 @@ impl ArchiveView {
                                             .flex()
                                             .items_center()
                                             .gap(px(8.))
-                                            .rounded(px(4.))
+                                            .rounded(p.corner(4.))
                                             .cursor_pointer()
                                             .when(selected, |d| d.bg(p.accent.opacity(0.35)))
-                                            .when(!selected, |d| d.hover(|style| style.bg(p.muted)))
+                                            .when(!selected, |d| d.hover(|style| style.bg(p.hover)))
                                             .on_click(cx.listener(move |this, e, _, cx| {
                                                 this.click(&path, is_folder, e, cx)
                                             }))
@@ -737,6 +737,18 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A Smart Folder (MAC-X3) opens here, as in Finder.
+        #[cfg(target_os = "macos")]
+        if path.extension().is_some_and(|ext| ext == "savedSearch") {
+            self.open_smart_folder(&path, cx);
+            return;
+        }
+        // A disk image mounts, as in Finder (MAC-D2), rather than opening as an archive.
+        #[cfg(target_os = "macos")]
+        if xx_sys::images::is_image(&path) && !self.is_trash() {
+            self.open_disk_image(path, None, window, cx);
+            return;
+        }
         let browse = crate::settings::archives(cx).open == xx_core::config::OpenArchives::Browse;
         if browse && !self.is_trash() && browsable(&path) {
             self.browse_archive(path, window, cx);

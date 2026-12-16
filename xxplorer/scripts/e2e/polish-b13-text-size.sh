@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Polish backlog B13 (the UI scales with Plasma's font size) on a private headless labwc and
 # private bus, with a fixture kdeglobals in a private XDG_CONFIG_HOME:
-#   1. at Plasma's default 10 pt the layout is at 90 % (the default): clicking the Trash place and a
+#   1. at Plasma's default 10 pt the layout is at 85 % (the default): clicking the Trash place and a
 #      listing row lands where the 100 % layout puts them,
-#   2. a 15.6 pt font written to kdeglobals rescales the open window live to 140 %: the same
+#   2. a 16.5 pt font written to kdeglobals rescales the open window live to 140 %: the same
 #      clicks land at 1.4 times the positions, and a rubber band dragged over the scaled rows
 #      selects exactly them (measured and design units agree),
 #   3. dragging Settings → Appearance → Scale to its left end lays the UI out at 80 % once the
@@ -50,9 +50,9 @@ if [[ "${1:-}" == --nested ]]; then
     # The checks for one scale: a place, a row, and a rubber band over two rows.
     check_layout() { # SCALE LABEL
         local s=$1
-        ptr move "$(at 77 "$s")" "$(at 128 "$s")" click
+        ptr move "$(at 77 "$s")" "$(at 196 "$s")" click
         expect location "$H/.local/share/Trash/files" "$2: the Trash place is where the layout puts it"
-        ptr move "$(at 58 "$s")" "$(at 96 "$s")" click
+        ptr move "$(at 58 "$s")" "$(at 164 "$s")" click
         expect location "$H" "$2: back home"
         # Rows: folder (y 101), a.txt (133), b.txt (165) at 100 %; click a.txt's name.
         ptr move "$(at 300 "$s")" "$(at 133 "$s")" click
@@ -79,15 +79,15 @@ if [[ "${1:-}" == --nested ]]; then
     "$cargo_target/debug/xxplorer" "$H" >"$W/app.log" 2>&1 &
     sleep 3
     grim "$out/b13-size-10pt.png"
-    check_layout 0.9 "10 pt"
-    pass "B13 at Plasma's default font the layout is at 90 %"
+    check_layout 0.85 "10 pt"
+    pass "B13 at Plasma's default font the layout is at 85 %"
 
-    # 90 % × 15.6 / 10 = 140 %.
-    font 15.6
+    # 85 % × 16.5 / 10 = 140 %.
+    font 16.5
     sleep 1
     grim "$out/b13-size-14pt.png"
-    check_layout 1.4 "15.6 pt"
-    pass "B13 a 15.6 pt font rescales the window live to 140 %, clicks and bands included"
+    check_layout 1.4 "16.5 pt"
+    pass "B13 a 16.5 pt font rescales the window live to 140 %, clicks and bands included"
 
     keys ctrl-shift-comma
     sleep 0.6
@@ -96,9 +96,9 @@ if [[ "${1:-}" == --nested ]]; then
         echo 0 > "$W/result"
         exit
     fi
-    # The Scale slider at 140 %: track from x 592 (80 %) to 990 (160 %) at y 624. Drag the
+    # The Scale slider at 140 %: track from x 513 (80 %) to 1113 (160 %) at y 693. Drag the
     # thumb to the left end; the UI rescales when it is let go.
-    ptr move 890 624 down move 760 624 move 650 624 move 592 624
+    ptr move 964 693 down move 800 693 move 650 693 move 513 693
     sleep 0.4
     grim "$out/b13-size-dragging.png"
     ptr up
@@ -110,10 +110,10 @@ if [[ "${1:-}" == --nested ]]; then
     grep -q '^scale = 80$' "$C" || fail "the slider's scale is saved ($(tr '\n' '|' < "$C" 2>/dev/null))"
     pass "B13 the Scale slider rescales the UI (80 %) and is saved"
 
-    # At 80 % the dialog's "Follow Plasma's font size" switch is at (676, 519).
+    # At 80 % the dialog's "Follow Plasma's font size" switch is at (632, 558).
     keys ctrl-shift-comma
     sleep 0.6
-    ptr move "${B13_FOLLOW_X:-676}" "${B13_FOLLOW_Y:-519}" click
+    ptr move "${B13_FOLLOW_X:-632}" "${B13_FOLLOW_Y:-559}" click
     sleep 0.6
     grim "$out/b13-size-follow.png"
     keys escape
@@ -155,7 +155,7 @@ XML
 export XDG_RUNTIME_DIR="$W/runtime" XDG_CACHE_HOME="$W/xdg/cache" XDG_STATE_HOME="$W/xdg/state" \
     XDG_DATA_HOME="$H/.local/share" XDG_CONFIG_HOME="$W/xdg/config" XDG_CONFIG_DIRS="$W/xdg/sysconfig" \
     HOME="$H" W WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER=pixman \
-    XDG_CURRENT_DESKTOP=labwc XXPLORER_THEME=shadcn-dark
+    XDG_CURRENT_DESKTOP=labwc XXPLORER_THEME=shadcn-light
 unset WAYLAND_DISPLAY DISPLAY XXPLORER_FILEMANAGER1 XXPLORER_MULTI_INSTANCE
 printf -v startup '%q --nested %q' "$0" "$out"
 timeout 120s dbus-run-session --config-file="$root/scripts/e2e/session.conf" -- \

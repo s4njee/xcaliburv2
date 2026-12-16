@@ -1,7 +1,7 @@
 //! Durable inverse operations. Old names and inode identities come from the forward operation.
 
 use std::collections::HashMap;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -49,24 +49,61 @@ impl EntryRef {
         Ok(())
     }
 
+    /// What it put in the Trash, for Redo; `None` if it was already gone.
     pub fn trash_if_present(
         &self,
         trash: &Trash,
         expected_child: impl Fn(&Path) -> Option<Stamp>,
         aliases: &StampAliases,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Option<crate::trash::Trashed>> {
         if self.current()?.is_none() {
-            return Ok(());
+            return Ok(None);
         }
-        trash.put_checked(
+        #[cfg(target_os = "macos")]
+        let stamp = self.unsealed(&expected_child, aliases)?;
+        #[cfg(target_os = "linux")]
+        let stamp = self.stamp;
+        let trashed = trash.put_checked(
             &self.parent,
             component(&self.name.0)?,
-            self.stamp,
+            stamp,
             |parent, name, stamp| {
                 verify_children(parent, name, stamp, Path::new(""), &expected_child, aliases)
             },
         )?;
-        Ok(())
+        Ok(Some(trashed))
+    }
+
+    /// A copied lock or access list would keep the copy out of the Trash. Check everything,
+    /// then remove them from the copy; the original keeps its own.
+    ///
+    /// Unlocking changes only the ctime, so an Undo interrupted right after it finds an item
+    /// that differs in nothing else.
+    #[cfg(target_os = "macos")]
+    fn unsealed(
+        &self,
+        expected_child: &impl Fn(&Path) -> Option<Stamp>,
+        aliases: &StampAliases,
+    ) -> anyhow::Result<Stamp> {
+        let parent = self.parent.open()?;
+        let name = component(&self.name.0)?;
+        let current = || -> anyhow::Result<Stamp> {
+            parent
+                .stamp(name)?
+                .filter(|stamp| self.stamp.matches_after_rename(*stamp))
+                .with_context(|| format!("Item changed or moved: {}", self.path().display()))
+        };
+        let stamp = current()?;
+        let file = parent.open_metadata(name)?;
+        if !crate::native::is_sealed(&file)? {
+            return Ok(stamp);
+        }
+        verify_children(&parent, name, stamp, Path::new(""), expected_child, aliases)?;
+        crate::native::unseal(&file)?;
+        if crate::quirks::take(crate::quirks::CRASH_AFTER_UNSEAL) {
+            return Err(crate::quirks::crashed().into());
+        }
+        current()
     }
 }
 
@@ -84,7 +121,7 @@ fn verify_children(
             children.inode()? == stamp.inode,
             "Folder changed since the operation"
         );
-        for name in children.names()? {
+        for name in children.items()? {
             let relative = relative.join(&name);
             let expected = expected_child(&relative)
                 .map(|stamp| aliases.resolve(stamp))
@@ -175,7 +212,7 @@ impl StampAliases {
 }
 
 #[derive(Serialize, Deserialize)]
-enum Inverse {
+pub(crate) enum Inverse {
     Created(EntryRef),
     Trashed {
         original: EntryRef,
@@ -183,12 +220,19 @@ enum Inverse {
         identity: Stamp,
     },
     Conversion(Box<ConversionInverse>),
+    /// Redo brought this back from the Trash (V15): what was in it then, below it, so Undo can
+    /// tell it is still as it was.
+    Restored {
+        entry: EntryRef,
+        kind: OperationKind,
+        children: Vec<(Bytes, Stamp)>,
+    },
 }
 
 /// Both stamps are recorded before publication. Commit adds the exact post-rename
 /// stamps. If the process dies before commit, matching tolerates rename-only ctime changes.
 #[derive(Serialize, Deserialize)]
-struct ConversionInverse {
+pub(crate) struct ConversionInverse {
     original: EntryRef,
     stored: Bytes,
     trashed: Option<Stamp>,
@@ -212,6 +256,10 @@ impl ConversionInverse {
         xx_core::shares::refuse_writes(&path)?;
         let parent = self.original.parent.open()?;
         let name = component(&self.original.name.0)?;
+        // The new file's name may only be claimed, if the program died at that moment.
+        if self.output.is_some() {
+            crate::finish_publications(parent.as_file())?;
+        }
         let current = parent.stamp(name)?;
         // An intent can have reached disk before the original ever moved.
         if self.trashed.is_none() && current == Some(self.original.stamp) {
@@ -269,6 +317,9 @@ struct UndoItem {
 #[derive(Serialize, Deserialize)]
 struct Batch {
     completed_at: SystemTime,
+    /// A folder made to hold the items of the move that follows it: both are one step.
+    #[serde(default)]
+    for_items: bool,
     items: Vec<UndoItem>,
 }
 
@@ -298,12 +349,27 @@ impl Batch {
         Ok(())
     }
 
+    fn last_operation(&self) -> Option<LastOperation> {
+        let mut left = self.items.iter().filter(|item| !item.done);
+        let (kind, entry) = match &left.next()?.inverse {
+            Inverse::Created(entry) => (OperationKind::Create, entry),
+            Inverse::Trashed { original, .. } => (OperationKind::Trash, original),
+            Inverse::Conversion(inverse) => (OperationKind::Convert, &inverse.original),
+            Inverse::Restored { entry, kind, .. } => (*kind, entry),
+        };
+        Some(LastOperation {
+            kind,
+            count: 1 + left.count(),
+            name: entry.name.0.clone().into_os_string(),
+        })
+    }
+
     fn restored_stamps(&self, aliases: &mut StampAliases) {
         for item in &self.items {
             let original = match &item.inverse {
                 Inverse::Trashed { original, .. } => Some(original),
                 Inverse::Conversion(inverse) => Some(&inverse.original),
-                Inverse::Created(_) => None,
+                Inverse::Created(_) | Inverse::Restored { .. } => None,
             };
             if let (Some(original), Some(restored)) = (original, item.restored) {
                 aliases.insert(original.stamp, restored);
@@ -316,7 +382,11 @@ impl Batch {
         path: &Path,
         trash: &Trash,
         aliases: &mut StampAliases,
+        redo: &mut crate::redo::Collector,
     ) -> anyhow::Result<usize> {
+        if self.items.iter().any(|item| item.started || item.done) {
+            redo.resumed();
+        }
         let mut completed = 0;
         for index in (0..self.items.len()).rev() {
             if self.items[index].done {
@@ -324,7 +394,9 @@ impl Batch {
             }
             let was_started = self.items[index].started;
             if !was_started {
-                if let Inverse::Created(entry) = &self.items[index].inverse {
+                if let Inverse::Created(entry) | Inverse::Restored { entry, .. } =
+                    &self.items[index].inverse
+                {
                     let mut entry = entry.clone();
                     entry.stamp = aliases.resolve(entry.stamp);
                     entry.require_current()?;
@@ -336,7 +408,25 @@ impl Batch {
                 Inverse::Created(entry) => {
                     let mut entry = entry.clone();
                     entry.stamp = aliases.resolve(entry.stamp);
-                    entry.trash_if_present(trash, |_| None, aliases)?;
+                    let trashed = entry.trash_if_present(trash, |_| None, aliases)?;
+                    redo.trashed(trashed, &entry.parent, component(&entry.name.0)?);
+                    None
+                }
+                Inverse::Restored {
+                    entry, children, ..
+                } => {
+                    let mut entry = entry.clone();
+                    entry.stamp = aliases.resolve(entry.stamp);
+                    let children: HashMap<&Path, Stamp> = children
+                        .iter()
+                        .map(|(path, stamp)| (path.0.as_path(), *stamp))
+                        .collect();
+                    let trashed = entry.trash_if_present(
+                        trash,
+                        |path| children.get(path).copied(),
+                        aliases,
+                    )?;
+                    redo.trashed(trashed, &entry.parent, component(&entry.name.0)?);
                     None
                 }
                 Inverse::Trashed {
@@ -351,9 +441,15 @@ impl Batch {
                         component(&original.name.0)?,
                     )?;
                     aliases.insert(original.stamp, stamp);
+                    redo.restored(EntryRef::new(
+                        original.parent.clone(),
+                        component(&original.name.0)?,
+                        stamp,
+                    ));
                     Some(stamp)
                 }
                 Inverse::Conversion(inverse) => {
+                    redo.refuse("a conversion is not redone; convert it again instead");
                     let restored = inverse.undo(trash, aliases, was_started)?;
                     if let Some(stamp) = restored {
                         aliases.insert(inverse.original.stamp, stamp);
@@ -368,6 +464,30 @@ impl Batch {
         }
         Ok(completed)
     }
+}
+
+/// What kind of operation Undo would take back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OperationKind {
+    Copy,
+    Move,
+    Link,
+    Rename,
+    /// A new folder, file, link or alias.
+    Create,
+    Trash,
+    Convert,
+    Compress,
+    Extract,
+}
+
+/// The operation Undo would take back now, for naming it ("Undo Move of “Notes”").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LastOperation {
+    pub kind: OperationKind,
+    pub count: usize,
+    /// One of its items, by the name it had before.
+    pub name: OsString,
 }
 
 #[derive(Clone, Debug)]
@@ -422,10 +542,7 @@ impl ConversionUndo {
             staged.inode.dev == original.stamp.inode.dev,
             "The stage and destination are on different filesystems"
         );
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(OFlags::NOFOLLOW.bits() as i32 | OFlags::NONBLOCK.bits() as i32)
-            .open(stage.path(encoded))?;
+        let file = stage.open_file(encoded)?;
         ensure!(
             Stamp::of(&file.metadata()?)? == staged,
             "Converted output changed"
@@ -444,7 +561,7 @@ impl ConversionUndo {
                 stage.stamp(encoded)? == Some(staged),
                 "Converted output changed"
             );
-            crate::publish_noreplace(&stage, Path::new(encoded), &destination, Path::new(name))?;
+            crate::publish_complete(stage.as_file(), encoded, destination.as_file(), name)?;
             destination.sync()?;
             stage.sync()?;
             #[cfg(test)]
@@ -548,7 +665,8 @@ impl ConversionUndo {
         #[cfg(test)]
         conversion_checkpoint("moved");
         let inverse = self.inverse_mut(index);
-        debug_assert_eq!(inverse.stored.0, stored.path);
+        // macOS may have picked another name than the one recorded before the move.
+        inverse.stored = Bytes(stored.path);
         inverse.trashed = Some(stored.identity);
         self.commit()
             .context("Previous file is in Trash; its move is recorded")?;
@@ -592,6 +710,7 @@ impl UndoHistory {
             path: path.with_extension("convert-undo"),
             trash,
             batch: Batch {
+                for_items: false,
                 completed_at: SystemTime::now(),
                 items: Vec::new(),
             },
@@ -599,11 +718,21 @@ impl UndoHistory {
     }
 
     fn record(&self, inverses: Vec<Inverse>) -> anyhow::Result<()> {
+        self.record_batch(inverses, false)
+    }
+
+    /// What Redo did, for Undo (V15).
+    pub(crate) fn record_inverses(&self, inverses: Vec<Inverse>) -> anyhow::Result<()> {
+        self.record(inverses)
+    }
+
+    fn record_batch(&self, inverses: Vec<Inverse>, for_items: bool) -> anyhow::Result<()> {
         if inverses.is_empty() {
             return Ok(());
         }
         let directory = self.directory()?;
         let batch = Batch {
+            for_items,
             completed_at: SystemTime::now(),
             items: inverses
                 .into_iter()
@@ -635,6 +764,53 @@ impl UndoHistory {
         Ok(path)
     }
 
+    /// [`make_folder`](Self::make_folder) for items that are moved in next: undoing that move
+    /// takes the folder away too, if nothing else is in it by then.
+    pub fn make_folder_for_items(&self, parent: &Path, name: &OsStr) -> anyhow::Result<PathBuf> {
+        let entry = mutations::create_folder(parent, name)?;
+        let path = entry.path();
+        self.record_batch(vec![Inverse::Created(entry)], true)
+            .context("Folder created, but recording Undo failed")?;
+        Ok(path)
+    }
+
+    /// The folder `emptied` was made for what has just been moved out of it again.
+    /// The folder taken away, if it was: its parent and name.
+    fn remove_folder_for_items(
+        directory: &Path,
+        emptied: &Path,
+    ) -> anyhow::Result<Option<(PinnedDir, OsString)>> {
+        let Some(path) = Self::latest(directory, &mut StampAliases::default())? else {
+            return Ok(None);
+        };
+        if path.extension() != Some(OsStr::new("undo")) {
+            return Ok(None);
+        }
+        let mut batch = Batch::load(&path)?;
+        let [item] = batch.items.as_mut_slice() else {
+            return Ok(None);
+        };
+        let Inverse::Created(entry) = &item.inverse else {
+            return Ok(None);
+        };
+        if !batch.for_items || item.done || entry.path() != emptied {
+            return Ok(None);
+        }
+        let removed = (entry.parent.clone(), entry.name.0.clone().into_os_string());
+        let parent = entry.parent.open()?;
+        let name = component(&entry.name.0)?;
+        let same = parent
+            .stamp(name)?
+            .is_some_and(|now| now.inode == entry.stamp.inode && now.kind == Kind::Directory);
+        // This refuses a folder with anything in it, which then stays, as does its own Undo.
+        if same && parent.remove_empty(name).is_ok() {
+            item.done = true;
+            batch.persist(&path)?;
+            return Ok(Some(removed));
+        }
+        Ok(None)
+    }
+
     pub fn make_file(
         &self,
         parent: &Path,
@@ -648,6 +824,47 @@ impl UndoHistory {
         Ok(path)
     }
 
+    /// Put an earlier version of `file` next to it, as a new file named after `when` (MAC-F12). The
+    /// file itself isn't touched.
+    #[cfg(target_os = "macos")]
+    pub fn restore_version(
+        &self,
+        file: &Path,
+        contents: &Path,
+        when: &str,
+    ) -> anyhow::Result<PathBuf> {
+        let parent = file.parent().context("Missing folder")?;
+        let (stem, extension) = (file.file_stem(), file.extension());
+        let stem = stem.context("Missing file name")?;
+        for number in 1..10_000 {
+            let mut name = stem.to_owned();
+            name.push(format!(" ({when}"));
+            if number > 1 {
+                name.push(format!(" {number}"));
+            }
+            name.push(")");
+            if let Some(extension) = extension {
+                name.push(".");
+                name.push(extension);
+            }
+            match mutations::create_from_store(parent, &name, contents, file) {
+                Err(error)
+                    if error
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|error| error.kind() == std::io::ErrorKind::AlreadyExists) => {
+                }
+                made => {
+                    let entry = made?;
+                    let path = entry.path();
+                    self.record(vec![Inverse::Created(entry)])
+                        .context("Version restored, but recording Undo failed")?;
+                    return Ok(path);
+                }
+            }
+        }
+        anyhow::bail!("No free name for the version")
+    }
+
     /// A symbolic link `name` → `target` in `parent`, undoable like a new file.
     pub fn make_link(&self, parent: &Path, name: &OsStr, target: &Path) -> anyhow::Result<PathBuf> {
         let entry = mutations::create_symlink(parent, name, target)?;
@@ -655,6 +872,29 @@ impl UndoHistory {
         self.record(vec![Inverse::Created(entry)])
             .context("Link created, but recording Undo failed")?;
         Ok(path)
+    }
+
+    /// Finder aliases in `parent` to each of `targets` (MAC-F10), undoable together. Those that
+    /// couldn't be made are reported.
+    #[cfg(target_os = "macos")]
+    pub fn make_aliases(
+        &self,
+        parent: &Path,
+        targets: &[PathBuf],
+    ) -> anyhow::Result<(Vec<PathBuf>, Vec<anyhow::Error>)> {
+        let (mut made, mut errors) = (Vec::new(), Vec::new());
+        for target in targets {
+            match mutations::create_alias(parent, target) {
+                Ok(entry) => made.push(entry),
+                Err(error) => errors.push(error),
+            }
+        }
+        let paths = made.iter().map(EntryRef::path).collect();
+        if !made.is_empty() {
+            self.record(made.into_iter().map(Inverse::Created).collect())
+                .context("Alias created, but recording Undo failed")?;
+        }
+        Ok((paths, errors))
     }
 
     /// A `Type=Link` desktop file for `url`, named `name.desktop`, undoable like a new file.
@@ -669,6 +909,14 @@ impl UndoHistory {
     pub fn trash(&self, trash: &Trash, paths: &[PathBuf]) -> (usize, Vec<anyhow::Error>) {
         let mut inverses = Vec::new();
         let mut errors = Vec::new();
+        // Disk by disk: a Mac waits a few seconds each time the Trash changes.
+        #[cfg(target_os = "macos")]
+        let paths = {
+            use std::os::unix::fs::MetadataExt;
+            let mut paths = paths.to_vec();
+            paths.sort_by_cached_key(|path| fs::symlink_metadata(path).map(|meta| meta.dev()).ok());
+            paths
+        };
         for path in paths {
             let result = (|| {
                 let source = PinnedDir::resolve(path.parent().context("Missing parent folder")?)?;
@@ -747,7 +995,23 @@ impl UndoHistory {
         self.undo_latest(trash, Some(journal))
     }
 
-    fn undo_latest(&self, trash: &Trash, expected: Option<&Path>) -> anyhow::Result<Option<usize>> {
+    /// What [`Self::undo`] would take back, without changing anything.
+    pub fn last_operation(&self) -> anyhow::Result<Option<LastOperation>> {
+        let (_lock, directory) = self.locked()?;
+        let Some(path) = Self::latest(directory, &mut StampAliases::default())? else {
+            return Ok(None);
+        };
+        Ok(match path.extension().and_then(OsStr::to_str) {
+            Some("jsonl") if is_archive_journal(&path) => {
+                Some(ArchiveJob::open(&path)?.last_operation())
+            }
+            Some("jsonl") => Job::open(&path)?.last_operation(),
+            _ => Batch::load(&path)?.last_operation(),
+        })
+    }
+
+    /// Undo's own lock, so one Undo runs at a time and no journal is read while it does.
+    pub(crate) fn locked(&self) -> anyhow::Result<(File, &Path)> {
         let directory = self.directory()?;
         let lock = OpenOptions::new()
             .write(true)
@@ -757,7 +1021,83 @@ impl UndoHistory {
             .custom_flags(OFlags::NOFOLLOW.bits() as i32)
             .open(directory.join("undo.lock"))?;
         crate::lock::lock_settled(&lock).context("Undo is already running")?;
+        Ok((lock, directory))
+    }
+
+    fn undo_latest(&self, trash: &Trash, expected: Option<&Path>) -> anyhow::Result<Option<usize>> {
+        let (_lock, directory) = self.locked()?;
         let mut aliases = StampAliases::default();
+        let Some(path) = Self::latest(directory, &mut aliases)? else {
+            return Ok(None);
+        };
+        // Journals all live in this one folder: compare names, as the two paths may be spelled
+        // differently (one resolved, one as the caller has it).
+        if let Some(expected) = expected
+            && path.file_name() != expected.file_name()
+        {
+            anyhow::bail!("A newer file operation would be undone instead; nothing was changed");
+        }
+        // What this Undo takes back, named for Redo (V15).
+        let operation = match path.extension().and_then(OsStr::to_str) {
+            Some("jsonl") if is_archive_journal(&path) => {
+                Some(ArchiveJob::open(&path)?.last_operation())
+            }
+            Some("jsonl") => Job::open(&path)?.last_operation(),
+            _ => Batch::load(&path)?.last_operation(),
+        };
+        // Until it finishes there is nothing to redo.
+        crate::redo::forget(directory);
+        let mut redo = crate::redo::Collector::default();
+        let count = match path.extension().and_then(OsStr::to_str) {
+            Some("jsonl") if is_archive_journal(&path) => {
+                ArchiveJob::open(&path)?.undo(trash, &aliases, &mut redo)?
+            }
+            Some("jsonl") => {
+                let mut job = Job::open(&path)?;
+                let count = job.undo(directory, trash, &mut aliases, &mut redo)?;
+                let emptied = job.moved_into().map(Path::to_path_buf);
+                drop(job);
+                if let Some(emptied) = emptied {
+                    // The items are back, which is what was asked for; an empty folder that
+                    // can't go has its own Undo still.
+                    if let Ok(Some((parent, name))) =
+                        Self::remove_folder_for_items(directory, &emptied)
+                    {
+                        redo.folder_removed(parent, &name);
+                    }
+                }
+                count
+            }
+            Some("convert-undo") => {
+                let (_held, _file) =
+                    conversion_lock(&path)?.context("Conversion is still publishing")?;
+                Batch::load(&path)?.undo(&path, trash, &mut aliases, &mut redo)?
+            }
+            _ => Batch::load(&path)?.undo(&path, trash, &mut aliases, &mut redo)?,
+        };
+        if let Some(operation) = operation {
+            // Undone all the same if this fails: there is just nothing to redo.
+            let _ = redo.write(directory, operation);
+        }
+        Ok(Some(count))
+    }
+
+    /// When the newest operation that can still be undone finished: Redo ends with it.
+    pub(crate) fn newest_completion(directory: &Path) -> anyhow::Result<Option<SystemTime>> {
+        Ok(Self::latest_entry(directory, &mut StampAliases::default())?.map(|(time, _)| time))
+    }
+
+    /// The journal of the newest operation that can be undone. Reading the others fills
+    /// `aliases`.
+    fn latest(directory: &Path, aliases: &mut StampAliases) -> anyhow::Result<Option<PathBuf>> {
+        Ok(Self::latest_entry(directory, aliases)?.map(|(_, path)| path))
+    }
+
+    /// [`Self::latest`], with when it finished.
+    fn latest_entry(
+        directory: &Path,
+        aliases: &mut StampAliases,
+    ) -> anyhow::Result<Option<(SystemTime, PathBuf)>> {
         let mut latest: Option<(SystemTime, PathBuf)> = None;
         for entry in fs::read_dir(directory)? {
             let path = entry?.path();
@@ -777,7 +1117,7 @@ impl UndoHistory {
                 },
                 Some("jsonl") => match Job::open(&path) {
                     Ok(job) => {
-                        job.restored_stamps(&mut aliases);
+                        job.restored_stamps(aliases);
                         job.undo_candidate()
                     }
                     // Forward jobs remain exclusively locked until they are eligible.
@@ -797,7 +1137,7 @@ impl UndoHistory {
                         continue;
                     };
                     let batch = Batch::load(&path)?;
-                    batch.restored_stamps(&mut aliases);
+                    batch.restored_stamps(aliases);
                     batch
                         .items
                         .iter()
@@ -806,7 +1146,7 @@ impl UndoHistory {
                 }
                 Some("undo") => {
                     let batch = Batch::load(&path)?;
-                    batch.restored_stamps(&mut aliases);
+                    batch.restored_stamps(aliases);
                     batch
                         .items
                         .iter()
@@ -822,29 +1162,7 @@ impl UndoHistory {
                 }
             }
         }
-        let Some((_, path)) = latest else {
-            return Ok(None);
-        };
-        // Journals all live in this one folder: compare names, as the two paths may be spelled
-        // differently (one resolved, one as the caller has it).
-        if let Some(expected) = expected
-            && path.file_name() != expected.file_name()
-        {
-            anyhow::bail!("A newer file operation would be undone instead; nothing was changed");
-        }
-        let count = match path.extension().and_then(OsStr::to_str) {
-            Some("jsonl") if is_archive_journal(&path) => {
-                ArchiveJob::open(&path)?.undo(trash, &aliases)?
-            }
-            Some("jsonl") => Job::open(&path)?.undo(directory, trash, &mut aliases)?,
-            Some("convert-undo") => {
-                let (_held, _file) =
-                    conversion_lock(&path)?.context("Conversion is still publishing")?;
-                Batch::load(&path)?.undo(&path, trash, &mut aliases)?
-            }
-            _ => Batch::load(&path)?.undo(&path, trash, &mut aliases)?,
-        };
-        Ok(Some(count))
+        Ok(latest)
     }
 }
 
@@ -904,8 +1222,41 @@ mod conversion_trash_tests {
     }
 
     #[test]
+    fn a_folder_made_for_items_goes_when_they_come_back() {
+        let temp = crate::test_tempdir();
+        let root = temp.path();
+        let trash = Trash::new(&root.join("data"));
+        let jobs = root.join("jobs");
+        let history = UndoHistory::new(jobs.clone());
+        let sources = ["a", "b"].map(|name| root.join(name));
+        let gather = |name: &str| {
+            for source in &sources {
+                fs::write(source, b"x").unwrap();
+            }
+            let folder = history.make_folder_for_items(root, name.as_ref()).unwrap();
+            let mut job =
+                Job::create(&jobs, &sources, &folder, crate::Transfer::Move, |_| Ok(())).unwrap();
+            assert!(job.run(|_| Ok(())).unwrap().errors.is_empty());
+            assert!(!sources[0].exists() && folder.join("a").exists());
+            folder
+        };
+        let folder = gather("New");
+        assert_eq!(history.undo(&trash).unwrap(), Some(2));
+        assert!(sources.iter().all(|source| source.exists()));
+        assert!(!folder.exists(), "one step takes back both");
+        assert_eq!(history.undo(&trash).unwrap(), None);
+
+        // Something else was put there meanwhile.
+        let folder = gather("Newer");
+        fs::write(folder.join("mine"), b"keep").unwrap();
+        assert_eq!(history.undo(&trash).unwrap(), Some(2));
+        assert_eq!(fs::read(folder.join("mine")).unwrap(), b"keep");
+        assert!(sources.iter().all(|source| source.exists()));
+    }
+
+    #[test]
     fn overwrite_and_move_originals_share_one_undo_and_keep_both_versions() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::test_tempdir();
         let root = temp.path();
         let file = root.join("media");
         let extra = root.join("original");
@@ -937,7 +1288,7 @@ mod conversion_trash_tests {
 
     #[test]
     fn overwrite_and_undo_refuse_an_unexpected_file_at_the_final_name() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::test_tempdir();
         let root = temp.path();
         let file = root.join("media");
         let (stage, destination, expected) = publish_test_files(root);
@@ -983,7 +1334,7 @@ mod conversion_trash_tests {
 
     #[test]
     fn undo_does_not_remove_output_if_old_file_was_removed_from_trash() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::test_tempdir();
         let root = temp.path();
         let (stage, destination, expected) = publish_test_files(root);
         let trash = Trash::new(&root.join("data"));
@@ -1021,7 +1372,7 @@ mod conversion_trash_tests {
 
     #[test]
     fn racer_after_trash_wins_the_final_name_and_both_old_files_are_preserved() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::test_tempdir();
         let root = temp.path();
         let path = root.join("media");
         let output = std::process::Command::new(std::env::current_exe().unwrap())
@@ -1069,7 +1420,7 @@ mod conversion_trash_tests {
             ("trashed", None),
             ("published", Some(b"complete new file" as &[u8])),
         ] {
-            let temp = tempfile::tempdir().unwrap();
+            let temp = crate::test_tempdir();
             let root = temp.path();
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
@@ -1107,7 +1458,7 @@ mod conversion_trash_tests {
 
     #[test]
     fn conversion_trash_preserves_replacements_and_records_one_undo_group() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::test_tempdir();
         let first = temp.path().join("a");
         let second = temp.path().join("b");
         fs::write(&first, b"first").unwrap();

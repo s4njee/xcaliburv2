@@ -152,10 +152,13 @@ fn selected_extract_and_conflict_modes_map_without_silent_fallbacks() {
         OnConflict::KeepBoth,
     ] {
         options.conflicts = policy;
-        let Request::Extract(request) = options.clone().plan(&session).unwrap().prepare().unwrap()
+        let Request::ExtractSelected(request) =
+            options.clone().plan(&session).unwrap().prepare().unwrap()
         else {
             unreachable!()
         };
+        assert!(!request.re_root);
+        let request = request.extract;
         assert_eq!(request.archive, filename);
         assert_eq!(request.destination, output);
         assert_eq!(request.conflicts, policy);
@@ -219,4 +222,41 @@ fn collision_proof_does_not_follow_dangling_links_or_recode_raw_names() {
     assert_eq!(reserved, [child(b" (2)"), child(b" (3)")]);
     assert!(reserved.iter().all(|path| path.is_dir()));
     assert!(!dir.path().join("uncreated-target").exists());
+}
+
+#[test]
+fn a_cancelled_preparation_can_release_only_its_own_empty_wrapper() {
+    use xt_core::engine::cancel::{self, CancelToken};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("archive.tar");
+    archive(&path, &["one.txt"]);
+    let session = ArchiveSession::open(&path).unwrap();
+    let target = dir.path().join("archive");
+    let plan = || ExtractOptions::here(&session).plan(&session).unwrap();
+
+    let token = CancelToken::new();
+    token.cancel();
+    assert!(cancel::scope(&token, || plan().prepare_reserved()).is_err());
+    assert!(!target.exists());
+
+    let (_, reservation) = plan().prepare_reserved().unwrap();
+    assert!(target.is_dir());
+    reservation.unwrap().release().unwrap();
+    assert!(!target.exists());
+
+    let (_, reservation) = plan().prepare_reserved().unwrap();
+    fs::rename(&target, dir.path().join("original")).unwrap();
+    fs::create_dir(&target).unwrap();
+    reservation.unwrap().release().unwrap();
+    assert!(target.is_dir());
+
+    fs::remove_dir(&target).unwrap();
+    let (_, reservation) = plan().prepare_reserved().unwrap();
+    fs::write(target.join("other.txt"), b"unrelated data").unwrap();
+    reservation.unwrap().release().unwrap();
+    assert_eq!(
+        fs::read(target.join("other.txt")).unwrap(),
+        b"unrelated data"
+    );
 }

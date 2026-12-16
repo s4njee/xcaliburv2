@@ -1,0 +1,17 @@
+[package]
+name = "xs-browse"
+version = "0.1.0"
+description = "xs's browse session: a long-lived connection that lists, stats and reads a remote machine's files, for file managers."
+edition = "2021"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+xs-wire = { path = "../xs-wire" }
+x-hosts.workspace = true
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+libc.workspace = true

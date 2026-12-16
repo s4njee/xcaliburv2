@@ -31,6 +31,8 @@ pub struct Settings {
     pub reopen_tabs: bool,
     pub default_view: ViewMode,
     pub extract: ExtractPreferences,
+    pub temp: TempLimits,
+    pub use_keyring: bool,
 }
 
 impl Default for Settings {
@@ -45,6 +47,24 @@ impl Default for Settings {
             reopen_tabs: false,
             default_view: ViewMode::Details,
             extract: ExtractPreferences::default(),
+            temp: TempLimits::default(),
+            use_keyring: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TempLimits {
+    pub open_mib: u16,
+    pub drag_mib: u16,
+}
+
+impl Default for TempLimits {
+    fn default() -> Self {
+        Self {
+            open_mib: 512,
+            drag_mib: (crate::member_run::DRAG_BYTES >> 20) as u16,
         }
     }
 }
@@ -80,6 +100,8 @@ impl Settings {
             *value = finite(*value, default).clamp(18., 420.);
         }
         self.hidden_columns[1] = false;
+        self.temp.open_mib = self.temp.open_mib.clamp(1, 2048);
+        self.temp.drag_mib = self.temp.drag_mib.clamp(1, TempLimits::default().drag_mib);
     }
 }
 
@@ -316,6 +338,32 @@ mod path_bytes {
 mod tests {
     use super::*;
     use std::os::unix::ffi::OsStringExt;
+
+    #[test]
+    fn settings_load_older_files_and_persist_extraction_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store {
+            config: dir.path().join("config"),
+            state: dir.path().join("state"),
+        };
+        fs::create_dir(&store.config).unwrap();
+        fs::write(store.config.join("settings.toml"), "reopen_tabs = true\n").unwrap();
+        let (mut data, errors) = store.load();
+        assert!(errors.is_empty());
+        assert!(data.settings.reopen_tabs && data.settings.use_keyring);
+        assert_eq!(data.settings.temp, TempLimits::default());
+        data.settings.extract.conflicts = OnConflict::Skip;
+        data.settings.extract.open_when_done = false;
+        data.settings.temp.open_mib = 128;
+        data.settings.temp.drag_mib = 64;
+        data.settings.use_keyring = false;
+        store.save(&data).unwrap();
+        let (saved, errors) = store.load();
+        assert!(errors.is_empty());
+        assert!(!saved.settings.use_keyring && !saved.settings.extract.open_when_done);
+        assert_eq!(saved.settings.temp, data.settings.temp);
+        assert_eq!(saved.settings.extract.conflicts, OnConflict::Skip);
+    }
 
     #[test]
     fn archive_views_persist_independently_of_recent_or_reopened_tabs() {

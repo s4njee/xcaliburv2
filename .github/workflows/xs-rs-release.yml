@@ -1,0 +1,130 @@
+name: xs-rs release candidates
+
+# The release owner signs the candidate manifest with the offline keys.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.asset }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            asset: xs-rs-linux-amd64
+            zig_package: zig-x86_64-linux-0.17.1
+            zig_sha256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            asset: xs-rs-linux-arm64
+            zig_package: zig-aarch64-linux-0.17.1
+            zig_sha256: a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795
+          - runner: macos-15
+            asset: xs-rs-darwin-universal
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare the public keys and CMake
+        shell: bash
+        env:
+          ED25519_PUBLIC: ${{ vars.XS_RS_ED25519_DER_B64 }}
+          ML_DSA_65_PUBLIC: ${{ vars.XS_RS_ML_DSA_65_DER_B64 }}
+        run: |
+          python3 - "$RUNNER_TEMP/xs-release-keys" <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+          import sys
+
+          root = Path(sys.argv[1])
+          root.mkdir()
+          for variable, name in [('ED25519_PUBLIC', 'ed25519.der'), ('ML_DSA_65_PUBLIC', 'ml-dsa-65.der')]:
+              key = base64.b64decode(os.environ[variable], validate=True)
+              if not key:
+                  sys.exit(f'Missing release public key {name}')
+              (root / name).write_bytes(key)
+          PY
+          printf 'XS_RS_RELEASE_KEY_DIR=%s\n' "$RUNNER_TEMP/xs-release-keys" >> "$GITHUB_ENV"
+          python3 -m venv "$RUNNER_TEMP/xs-release-build-tools"
+          "$RUNNER_TEMP/xs-release-build-tools/bin/python" -m pip install --only-binary :all: cmake==4.5.1
+          printf '%s\n' "$RUNNER_TEMP/xs-release-build-tools/bin" >> "$GITHUB_PATH"
+          mkdir "$RUNNER_TEMP/xs-release-artifacts"
+      - name: Install the Linux toolchain
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          ZIG_PACKAGE: ${{ matrix.zig_package }}
+          ZIG_SHA256: ${{ matrix.zig_sha256 }}
+        run: |
+          wget -q "https://ziglang.org/download/0.17.1/$ZIG_PACKAGE.tar.xz" -O "$RUNNER_TEMP/zig.tar.xz"
+          printf '%s  %s\n' "$ZIG_SHA256" "$RUNNER_TEMP/zig.tar.xz" | sha256sum --check --strict
+          tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
+          printf '%s\n' "$RUNNER_TEMP/$ZIG_PACKAGE" >> "$GITHUB_PATH"
+          cargo install --locked cargo-zigbuild --version '=0.24.0'
+          rustup target add "$TARGET"
+      - name: Build and check the static Linux candidate
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          ASSET: ${{ matrix.asset }}
+        run: |
+          output="$RUNNER_TEMP/xs-release-artifacts/$ASSET"
+          bash xs/rs/scripts/build-release.sh "$TARGET" "$output"
+          if readelf -l "$output" | grep -F 'INTERP'; then
+            echo "Expected a static Linux release" >&2
+            exit 1
+          fi
+      - name: Build the universal macOS candidate
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+          ASSET: ${{ matrix.asset }}
+        run: |
+          rustup target add x86_64-apple-darwin aarch64-apple-darwin
+          output="$RUNNER_TEMP/xs-release-artifacts"
+          for arch in x86_64 aarch64; do
+            bash xs/rs/scripts/build-release.sh "$arch-apple-darwin" "$RUNNER_TEMP/xs-rs-darwin-$arch"
+            cp "$RUNNER_TEMP/xs-rs-darwin-$arch.build.json" "$output/"
+          done
+          xcrun lipo -create "$RUNNER_TEMP/xs-rs-darwin-x86_64" "$RUNNER_TEMP/xs-rs-darwin-aarch64" -output "$output/$ASSET"
+          xcrun lipo -verify_arch x86_64 arm64 "$output/$ASSET"
+      - name: Smoke-test the candidate
+        shell: bash
+        env:
+          ASSET: ${{ matrix.asset }}
+        run: |
+          binary="$RUNNER_TEMP/xs-release-artifacts/$ASSET"
+          "$binary" --version
+          mkdir "$RUNNER_TEMP/xs-release-source"
+          printf 'xs-rs release smoke\n' > "$RUNNER_TEMP/xs-release-source/file"
+          "$binary" --no-fallback -a "$RUNNER_TEMP/xs-release-source/" "$RUNNER_TEMP/xs-release-copy/"
+          cmp "$RUNNER_TEMP/xs-release-source/file" "$RUNNER_TEMP/xs-release-copy/file"
+      - name: Attest the candidate and checked build inputs
+        id: attest
+        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1
+        with:
+          subject-path: ${{ runner.temp }}/xs-release-artifacts/*
+      - name: Save the candidate for offline signing
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.asset }}
+          path: |
+            ${{ runner.temp }}/xs-release-artifacts/
+            ${{ steps.attest.outputs.bundle-path }}
+          if-no-files-found: error

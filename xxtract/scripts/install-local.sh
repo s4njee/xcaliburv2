@@ -21,16 +21,35 @@ while (($#)); do
 done
 
 if [[ -z $binary ]]; then
-  (cd -- "$root" && cargo build --locked --release -p xxtract)
-  binary=${CARGO_TARGET_DIR:-"$root/target"}/release/xxtract
-  [[ $binary = /* ]] || binary=$root/$binary
+  binary=$(
+    cd -- "$root"
+    cargo build --locked --release -p xxtract --bin xxtract --message-format=json-render-diagnostics |
+      python3 -c '
+import json, sys
+for line in sys.stdin:
+    event = json.loads(line)
+    if event.get("reason") == "compiler-artifact" and event.get("executable"):
+        if event["target"]["name"] == "xxtract" and "bin" in event["target"]["kind"]:
+            print(event["executable"])
+'
+  )
+  [[ -n $binary ]] || { printf '%s\n' 'Cargo did not report an xxtract executable.' >&2; exit 1; }
 fi
 [[ $prefix = /* && $data = /* ]] || { printf '%s\n' 'The install prefix and XDG_DATA_HOME must be absolute.' >&2; exit 2; }
 if $set_default; then command -v xdg-mime >/dev/null; fi
 mime_types=$("$binary" --archive-mime-types)
 destination=$prefix/bin/xxtract
 scratch=$(mktemp -d)
-trap 'find "$scratch" -maxdepth 1 -type f -delete; rmdir "$scratch"' EXIT
+binary_stage=
+cleanup() {
+  if [[ -n $binary_stage ]]; then
+    find "$binary_stage" -maxdepth 1 -type f -delete
+    rmdir -- "$binary_stage"
+  fi
+  find "$scratch" -maxdepth 1 -type f -delete
+  rmdir -- "$scratch"
+}
+trap cleanup EXIT
 
 python3 - "$root" "$scratch" "$destination" "$mime_types" <<'PY'
 import shlex, sys
@@ -62,7 +81,10 @@ Path(scratch, 'dev.xxtract.Xxtract.service').write_text(service.replace('Exec=xx
 PY
 
 if [[ ! $binary -ef $destination ]]; then
-  install -Dm755 -- "$binary" "$destination"
+  mkdir -p -- "$prefix/bin"
+  binary_stage=$(mktemp -d -- "$prefix/bin/.xxtract-install.XXXXXX")
+  install -m755 -- "$binary" "$binary_stage/xxtract"
+  mv -fT -- "$binary_stage/xxtract" "$destination"
 fi
 install -Dm644 -- "$scratch/dev.xxtract.Xxtract.desktop" "$data/applications/dev.xxtract.Xxtract.desktop"
 install -Dm644 -- "$scratch/dev.xxtract.Xxtract.service" "$data/dbus-1/services/dev.xxtract.Xxtract.service"

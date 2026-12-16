@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 use crate::entry::Entry;
 use crate::fs::merge_sorted_by;
+use crate::group::{GroupBy, Grouping, Section};
+use crate::names;
 use crate::view::SortSpec;
 
 #[derive(Debug, Default)]
@@ -21,6 +23,8 @@ pub struct Listing {
     sort: SortSpec,
     /// Hidden items after the others (settings backlog S1).
     hidden_last: bool,
+    /// Groups with headings come before the sort (MAC-A14).
+    grouping: Option<Grouping>,
     selected: HashSet<PathBuf>,
     /// Anchor for shift-range selection.
     anchor: Option<PathBuf>,
@@ -89,10 +93,43 @@ impl Listing {
         }
     }
 
-    /// The listing's order: the sort, with hidden items last if asked.
+    /// Put the items in groups, or no longer. Returns whether the order may have changed, as
+    /// it also does when a new day begins.
+    pub fn set_group(
+        &mut self,
+        by: Option<GroupBy>,
+        tags: &[String],
+        now: &crate::dates::Zoned,
+    ) -> bool {
+        let same = match (&self.grouping, by) {
+            (Some(have), Some(by)) => have.is(by, tags, now),
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return false;
+        }
+        self.grouping = by.map(|by| Grouping::new(by, tags, now));
+        self.resort();
+        true
+    }
+
+    /// The groups in order; none while not grouped.
+    pub fn sections(&self) -> Vec<Section> {
+        (self.grouping.as_ref()).map_or_else(Vec::new, |g| g.sections(&self.entries))
+    }
+
+    /// The listing's order: groups, then the sort, with hidden items last if asked.
     fn order(&self) -> impl Fn(&Entry, &Entry) -> std::cmp::Ordering + use<> {
         let (sort, hidden_last) = (self.sort, self.hidden_last);
-        move |a, b| sort.cmp_hidden(a, b, hidden_last)
+        let grouping = self.grouping.clone();
+        move |a, b| {
+            let groups = match &grouping {
+                Some(grouping) => grouping.of(a).cmp(&grouping.of(b)),
+                None => std::cmp::Ordering::Equal,
+            };
+            groups.then_with(|| sort.cmp_hidden(a, b, hidden_last))
+        }
     }
 
     fn resort(&mut self) {
@@ -105,22 +142,25 @@ impl Listing {
     }
 
     fn passes(&self, e: &Entry) -> bool {
-        self.filter.is_empty() || e.display_name.to_lowercase().contains(&self.filter)
+        self.filter.is_empty()
+            || names::matching(&e.display_name).contains(&self.filter)
+            // A folder shown in the user's language is also found by its real name.
+            || (e.is_dir && cfg!(target_os = "macos"))
+                && names::matching(&e.name.to_string_lossy()).contains(&self.filter)
     }
 
     /// Filter-as-you-type: case-insensitive substring of the name. Hidden entries leave the
     /// selection so actions never touch what the user can't see.
     pub fn set_filter(&mut self, text: &str) {
-        let text = text.to_lowercase();
+        let text = names::matching(text);
         if text == self.filter {
             return;
         }
         self.filter = text;
         let mut all = std::mem::take(&mut self.entries);
         all.append(&mut self.filtered_out);
-        let (shown, hidden): (Vec<Entry>, Vec<Entry>) = all.into_iter().partition(|e| {
-            self.filter.is_empty() || e.display_name.to_lowercase().contains(&self.filter)
-        });
+        let (shown, hidden): (Vec<Entry>, Vec<Entry>) =
+            all.into_iter().partition(|e| self.passes(e));
         for e in &hidden {
             self.selected.remove(&e.path);
         }
@@ -156,6 +196,21 @@ impl Listing {
         // Paths are unique; a linear scan is only used for single lookups (watch events,
         // selection anchor).
         self.entries.iter().position(|e| e.path == path)
+    }
+
+    /// Like [`index_of`](Self::index_of), for an item something else named: one just made or
+    /// copied here. macOS gives some names back with their accents spelled differently, so if
+    /// nothing has exactly this name, the one that is the same to the disk is meant.
+    pub fn find(&self, path: &Path) -> Option<usize> {
+        self.index_of(path).or_else(|| {
+            let (folder, name) = (path.parent()?, path.file_name()?);
+            self.entries.iter().position(|e| {
+                e.path.parent() == Some(folder)
+                    && e.path
+                        .file_name()
+                        .is_some_and(|have| names::STORED.same(have, name))
+            })
+        })
     }
 
     /// Insert or replace one entry (watcher create/modify).
@@ -214,6 +269,11 @@ impl Listing {
 
     pub fn selection_len(&self) -> usize {
         self.selected.len()
+    }
+
+    /// The selected paths in no particular order, without walking the folder.
+    pub fn selected_unordered(&self) -> impl Iterator<Item = &Path> {
+        self.selected.iter().map(PathBuf::as_path)
     }
 
     /// Selected entries in display order.
@@ -365,7 +425,7 @@ impl Listing {
     /// Type-ahead: next entry from the cursor whose name starts with `prefix` (case-insensitive).
     /// A repeated single letter cycles through matches, as in Dolphin.
     pub fn find_prefix(&self, prefix: &str) -> Option<usize> {
-        let prefix = prefix.to_lowercase();
+        let prefix = names::matching(prefix);
         let n = self.entries.len();
         if n == 0 {
             return None;
@@ -380,12 +440,9 @@ impl Listing {
             (prefix.clone(), 0)
         };
         let start = self.cursor_index().map_or(0, |c| c + skip);
-        (0..n).map(|k| (start + k) % n).find(|&i| {
-            self.entries[i]
-                .display_name
-                .to_lowercase()
-                .starts_with(&needle)
-        })
+        (0..n)
+            .map(|k| (start + k) % n)
+            .find(|&i| names::matching(&self.entries[i].display_name).starts_with(&needle))
     }
 
     /// Total size of selected files (folders count as 0 until sizes are computed).
@@ -583,15 +640,76 @@ mod tests {
         assert_eq!(l.find_prefix("bb"), Some(0), "wraps around");
     }
 
+    /// S4: the Size column sorts by what it shows. Counts sort among folders, after the files'
+    /// bytes; measured folders sort with the files by bytes; unmeasured ones stay last.
     #[test]
-    fn child_counts_resort_by_size() {
+    fn size_sorts_by_what_folders_show() {
+        use crate::config::FolderSize;
         let mut l = Listing::default();
-        l.add_batch(vec![e("small", true), e("big", true)]);
-        l.set_sort(SortSpec::default().clicked(SortKey::Column(Column::Size)));
+        let mut many = e("big", true);
+        many.size = 4096;
+        many.child_count = Some(50);
+        let mut few = e("small", true);
+        few.size = 4096;
+        few.child_count = Some(1);
+        let mut tiny = e("tiny.txt", false);
+        tiny.size = 2;
+        let mut empty = e("empty.txt", false);
+        empty.size = 0;
+        l.add_batch(vec![few, many, tiny, empty]);
+        let size = SortKey::Column(Column::Size);
+        // Sizes start largest first.
+        l.set_sort(SortSpec::default().clicked(size));
+        assert_eq!(names(&l), ["tiny.txt", "empty.txt", "big", "small"]);
         l.update_entries(|e| {
-            e.child_count = Some(if e.display_name == "big" { 10 } else { 1 });
-            true
+            if e.is_dir {
+                e.child_count = Some(if e.display_name == "big" { 0 } else { 1000 });
+            }
+            e.is_dir
         });
-        assert_eq!(names(&l), ["big", "small"]);
+        assert_eq!(names(&l), ["tiny.txt", "empty.txt", "small", "big"]);
+        l.set_sort(l.sort().clicked(size));
+        assert_eq!(names(&l), ["empty.txt", "tiny.txt", "big", "small"]);
+
+        // Sizes: bytes of folders and files together; a folder not measured yet goes last.
+        l.set_sort(SortSpec {
+            folder_size: FolderSize::Size,
+            ..l.sort()
+        });
+        l.update_entries(|e| {
+            if e.display_name == "big" {
+                e.dir_size = Some(1);
+            }
+            e.is_dir
+        });
+        assert_eq!(names(&l), ["empty.txt", "big", "tiny.txt", "small"]);
+        l.set_sort(l.sort().clicked(size));
+        assert_eq!(names(&l), ["tiny.txt", "big", "empty.txt", "small"]);
+
+        // Nothing shown: folders keep their names' order, after the files.
+        l.set_sort(SortSpec {
+            folder_size: FolderSize::None,
+            ..l.sort()
+        });
+        assert_eq!(names(&l), ["tiny.txt", "empty.txt", "big", "small"]);
+    }
+
+    #[test]
+    fn either_way_to_write_an_accent_is_found() {
+        let mut l = Listing::default();
+        for name in ["cafe\u{301}", "cage", "CAF\u{c9} 2"] {
+            l.upsert(e(name, false));
+        }
+        for typed in ["caf\u{e9}", "cafe\u{301}", "CAFE\u{301}"] {
+            assert!(l.find_prefix(typed).is_some(), "{typed:?}");
+            l.set_filter(typed);
+            assert_eq!(l.entries().len(), 2, "{typed:?}");
+            l.set_filter("");
+        }
+        // Something named by its other form is found only where the disk makes them one name.
+        let found = l.find(Path::new("/d/caf\u{e9}"));
+        assert_eq!(found.is_some(), cfg!(target_os = "macos"));
+        assert_eq!(l.find(Path::new("/d/Cage")), None);
+        assert_eq!(l.find(Path::new("/other/cage")), None);
     }
 }

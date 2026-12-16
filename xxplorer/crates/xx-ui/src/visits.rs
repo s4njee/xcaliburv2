@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gpui::{App, BorrowAppContext, Global};
 use xx_core::frecency::{Frecency, default_file};
 
-struct Visits(Frecency);
+pub(crate) struct Visits(Frecency);
 impl Global for Visits {}
 
 pub fn init(cx: &mut App) {
@@ -42,4 +42,12 @@ pub fn top(n: usize, cx: &App) -> Vec<PathBuf> {
         .filter(|path| path.is_dir())
         .take(n)
         .collect()
+}
+
+/// The `n` folders opened last, newest first. Not checked for existence: a menu built while the
+/// window draws mustn't wait for a share.
+pub fn latest(n: usize, cx: &App) -> Vec<PathBuf> {
+    cx.try_global::<Visits>()
+        .map(|visits| visits.0.latest(n))
+        .unwrap_or_default()
 }

@@ -1,4 +1,4 @@
-//! Terminal frontend for extraction conflict questions.
+//! Terminal frontend for extraction questions: conflicts, and limits against archive bombs.
 
 use crate::progress;
 use std::io::{self, Write};
@@ -54,6 +54,29 @@ pub fn conflict(
             }
         };
         return Ok(Answer::Conflict { resolution, scope });
+    }
+}
+
+/// EXT-4, TRUST-2: ask before going past a limit against archive bombs. No is the default.
+pub fn exceed_limit(path: &std::path::Path, message: &str) -> Result<bool> {
+    let path = path.to_string_lossy().escape_debug().to_string();
+    let mut stderr = io::stderr().lock();
+    writeln!(stderr, "{path}: {}.", crate::listing::safe(message))?;
+    writeln!(
+        stderr,
+        "This guards against archive bombs: archives made to fill the disk."
+    )?;
+    loop {
+        write!(stderr, "Go on anyway, without this limit? [y/N] ")?;
+        stderr.flush()?;
+        return match reply()?.as_deref() {
+            Some(b"y" | b"yes") => Ok(true),
+            Some(b"n" | b"no" | b"") | None => Ok(false),
+            _ => {
+                writeln!(stderr, "Answer y or n.")?;
+                continue;
+            }
+        };
     }
 }
 

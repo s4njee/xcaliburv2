@@ -13,6 +13,8 @@
 "Z3-1g-compress" = "On a gigabit link, can xs with compression deliver text-like data faster than the link itself, even when the Pi sends it?"
 "S0-sentinel" = "Has anything drifted? Do xs and rsync still compare as they did in the baseline, and does each still match itself?"
 "S1-direct-sentinel" = "On the direct cable, does xs still match itself from run to run?"
+"S4a-ssh-setup" = "Do the three SSH exchanges complete tiny copies in the same time as before?"
+"S4b-ssh-throughput" = "Does SSH key exchange change throughput for mixed and large-file copies?"
 "R1-replicate" = "Do xs's and rsync's relative speeds hold from day to day?"
 "R2-real-replicate" = "On real trees, do xs's and rsync's relative speeds hold from day to day?"
 "P0-pipe-smoke" = "Does the new pipe tool give valid, verified samples?"

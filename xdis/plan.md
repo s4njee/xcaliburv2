@@ -567,7 +567,8 @@ version strings can still produce different bytes.
 - **E9.2: Large-file transport.** *AC:*
   - For a single file over 1 GB, push with xs-rs `-j 8`, and try `--direct` (measured; keep it only if faster on the
     1 GbE link).
-  - Each worker keeps at most `slots` files in scratch.
+  - A worker may stage up to `slots` large whole-file inputs for encoding. Results being pulled
+    back don't take an encode slot, but their input and output still use scratch space until released.
   - Workers report free scratch space (`statvfs`) in every heartbeat. The coordinator waits, rather than fails,
     when a push would leave less than 10% free.
 
@@ -872,12 +873,15 @@ Step 8 notes (E9):
   - A push that would leave less than 10% of the worker's scratch free waits, and the run log says
     `<worker>: waiting for scratch space: …` once. The estimate is the last reported free space minus the
     pushes started since that heartbeat.
-  - A whole-file job (command, xd) keeps at most `slots` files of 1 GB or more in a worker's scratch. Smaller
-    files keep the 3 × slots prefetch (1.5 × until 2026-12-08).
+  - A whole-file job (command, xd) limits inputs of at least 1 GiB being pushed, queued, or encoded to the
+    worker's `slots`. Pulling back a finished result no longer consumes a slot, so the next encode can
+    overlap the pull. The scratch reserve still applies to all files on disk. Smaller files keep the
+    3 × slots prefetch (1.5 × until 2026-12-08).
   - A push whose largest file is 1 GB or more runs xs-rs with `-j8` (xs-rs splits one large file across
     streams).
-  - Tested: the protocol fields, the stream count, and a run that waits on a full worker until the test makes
-    room (`XDIS_TEST_SCRATCH_SPACE_FILE`). Not tested: the 1 GB slot cap (it needs files that size).
+  - Tested: the protocol fields, the stream count, a run that waits on a full worker until the test makes
+    room (`XDIS_TEST_SCRATCH_SPACE_FILE`), and a one-slot SSH worker starting a second large job while its
+    first result transfer is deliberately held open.
   - Not done: `--direct`. This xs-rs build has no such option, and whether it helps can only be measured on
     the 1 GbE link to apollo. The 10% reserve and `-j8` should be checked there too.
 - A completed run's inputs are not remembered: rerunning `--in-place` with the same extension converts again,
@@ -1287,15 +1291,15 @@ machine idle under E9. The unit stays one source file, and the tasks become segm
   scratch with the free-space reports from E9.2.
 - **Resume:** each encoded chunk is a task output in `done/`, exactly as with comics pages. A restart re-encodes
   only missing chunks.
-- **Mismatch (E8):** calibration for video encoders is a 2-second built-in test clip encoded with the job's argv.
-  Mixing encoder builds inside one file is far more visible than in comics. Default E8.6 to "re-encode the
-  minority".
+- **Mismatch:** video workers must report the same FFmpeg version and use the job's same encoding flags.
+  Do not compare sample bitstream bytes across CPU architectures. Reject a version mismatch before encoding
+  and validate the joined timeline before publishing.
 
 ### What carries over unchanged
 
-The ledger, leases, transport, commit protocol, Ctrl-C handling and mismatch handling all carry over. Chunked ffmpeg
-is a new `Job` implementation (`ffmpeg-chunked`) plus two coordinator-side steps (split and mux) that run in
-`plan` and `finalize`. No new infrastructure is needed.
+The first `xdis av1` slice reuses the media planner and SQLite ledger, with direct FFmpeg workers over SSH.
+The general E9 scheduler integration, structured `ffmpeg-chunked` job file and video live view remain follow-ups.
+Progress and test evidence are in [backlog-ffmpeg.md](backlog-ffmpeg.md).
 
 ## 9. v2: several jobs (open, to be discussed)
 

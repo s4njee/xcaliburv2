@@ -26,6 +26,7 @@ const KERNEL_FS: &[&str] = &[
     "proc",
     "sysfs",
     "devtmpfs",
+    "devfs",
     "devpts",
     "cgroup",
     "cgroup2",
@@ -50,16 +51,60 @@ const KERNEL_FS: &[&str] = &[
 enum Key<'a> {
     Pool(&'a str),
     Btrfs(&'a str),
+    /// An APFS container (`disk3` of `/dev/disk3s5`): a Mac's system and data volumes are
+    /// one disk, reached through firmlinks (MAC-D8).
+    Container(&'a str),
     Dev(u64),
+}
+
+/// The APFS container of a volume's device: `disk3` for `/dev/disk3s1s1`.
+fn container(source: &str) -> Option<&str> {
+    let disk = source.strip_prefix("/dev/")?;
+    let digits = disk.strip_prefix("disk")?;
+    let end = digits.find(|c: char| !c.is_ascii_digit())?;
+    (end > 0).then(|| &disk[..4 + end])
+}
+
+fn device_id(major: u32, minor: u32) -> u64 {
+    let device = rustix::fs::makedev(major, minor);
+    #[cfg(target_os = "linux")]
+    return device;
+    #[cfg(target_os = "macos")]
+    u64::from(device as u32)
 }
 
 impl MountTable {
     /// The current process's mounts; empty if `/proc` can't be read (then only device numbers
     /// decide).
+    #[cfg(target_os = "linux")]
     pub fn current() -> Self {
         std::fs::read("/proc/self/mountinfo")
             .map(|t| Self::parse(&t))
             .unwrap_or_default()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn current() -> Self {
+        use std::os::unix::ffi::OsStringExt;
+        use std::os::unix::fs::MetadataExt;
+
+        let mut by_dev = HashMap::new();
+        for mount in xx_core::fs::system_mounts().unwrap_or_default() {
+            // Never stat a potentially stalled network mount just to classify local volumes.
+            if mount.local
+                && let Ok(metadata) = std::fs::metadata(&mount.path)
+            {
+                by_dev.insert(
+                    metadata.dev(),
+                    MountFs {
+                        fstype: mount.kind,
+                        source: mount.source,
+                        mount_point: mount.path.into_os_string().into_vec(),
+                    },
+                );
+            }
+        }
+        Self { by_dev }
     }
 
     pub fn parse(text: &[u8]) -> Self {
@@ -79,7 +124,7 @@ impl MountTable {
             else {
                 continue;
             };
-            let dev = rustix::fs::makedev(major, minor);
+            let dev = device_id(major, minor);
             by_dev.insert(
                 dev,
                 MountFs {
@@ -100,6 +145,10 @@ impl MountTable {
         match self.by_dev.get(&dev) {
             Some(m) if m.fstype == "zfs" => Key::Pool(m.source.split('/').next().unwrap_or("")),
             Some(m) if m.fstype == "btrfs" => Key::Btrfs(&m.source),
+            Some(m) if m.fstype == "apfs" => match container(&m.source) {
+                Some(c) => Key::Container(c),
+                None => Key::Dev(dev),
+            },
             _ => Key::Dev(dev),
         }
     }
@@ -164,7 +213,7 @@ mod tests {
 ";
 
     fn dev(minor: u32) -> u64 {
-        rustix::fs::makedev(0, minor)
+        super::device_id(0, minor)
     }
 
     #[test]
@@ -174,7 +223,7 @@ mod tests {
         assert!(!t.same_fs(dev(50), dev(32)), "tank and zpcachyos");
         assert!(t.same_fs(dev(32), dev(40)), "zpcachyos datasets");
         assert!(
-            !t.same_fs(dev(32), rustix::fs::makedev(259, 3)),
+            !t.same_fs(dev(32), super::device_id(259, 3)),
             "zfs and ext4"
         );
         assert!(t.same_fs(dev(60), dev(61)), "btrfs subvolumes of /dev/sda1");
@@ -183,6 +232,37 @@ mod tests {
         assert!(t.is_kernel_fs(dev(22)));
         assert!(!t.is_kernel_fs(dev(32)));
         assert_eq!(t.get(dev(60)).unwrap().mount_point, b"/mnt/my data");
+    }
+
+    /// A Mac's volumes of one APFS container are one disk (MAC-D8): the sealed system snapshot,
+    /// the data volume behind the firmlinks, and VM; another container or an image is not.
+    #[test]
+    fn volumes_of_one_apfs_container_are_one_filesystem() {
+        let fs = |source: &str, at: &str| MountFs {
+            fstype: if source.contains("disk9") {
+                "hfs"
+            } else {
+                "apfs"
+            }
+            .into(),
+            source: source.into(),
+            mount_point: at.as_bytes().to_vec(),
+        };
+        let t = MountTable {
+            by_dev: HashMap::from([
+                (1, fs("/dev/disk3s1s1", "/")),
+                (2, fs("/dev/disk3s5", "/System/Volumes/Data")),
+                (3, fs("/dev/disk3s6", "/System/Volumes/VM")),
+                (4, fs("/dev/disk1s2", "/System/Volumes/xarts")),
+                (5, fs("/dev/disk12s1", "/Volumes/Image")),
+                (6, fs("/dev/disk9s1", "/Volumes/Old")),
+            ]),
+        };
+        assert!(t.same_fs(1, 2) && t.same_fs(1, 3));
+        assert!(!t.same_fs(1, 4) && !t.same_fs(1, 5) && !t.same_fs(1, 6));
+        assert_eq!(container("/dev/disk3s1s1"), Some("disk3"));
+        assert_eq!(container("/dev/disk12"), None);
+        assert_eq!(container("map auto_home"), None);
     }
 
     #[test]

@@ -37,6 +37,11 @@ enum Check {
     Codec,
     /// Any text.
     Text,
+    /// A limit against archive bombs: a whole number, 0 for none.
+    Limit,
+    /// The size limit against archive bombs: a size, "free" for the destination's free space, or
+    /// 0 for none.
+    LimitSize,
 }
 
 struct Key {
@@ -126,6 +131,14 @@ const KEYS: &[Key] = &[
         about: "read back every member before publishing",
     },
     Key {
+        name: "create.manifest",
+        env: "XC_CREATE_MANIFEST",
+        flag: "--manifest, --no-manifest",
+        default: "false",
+        check: Check::Bool,
+        about: "write an archive and member manifest for named output",
+    },
+    Key {
         name: "compress.format",
         env: "XC_COMPRESS_FORMAT",
         flag: "--format",
@@ -140,6 +153,38 @@ const KEYS: &[Key] = &[
         default: "ask",
         check: Check::Choice(ON_CONFLICT),
         about: "what to do when a file already exists",
+    },
+    Key {
+        name: "extract.max-ratio",
+        env: "XC_EXTRACT_MAX_RATIO",
+        flag: "--max-ratio",
+        default: "1000",
+        check: Check::Limit,
+        about: "most times the archive's size the files may be, past 1 GiB; 0 for no limit",
+    },
+    Key {
+        name: "extract.max-entries",
+        env: "XC_EXTRACT_MAX_ENTRIES",
+        flag: "--max-entries",
+        default: "1000000",
+        check: Check::Limit,
+        about: "most members to extract; 0 for no limit",
+    },
+    Key {
+        name: "extract.max-depth",
+        env: "XC_EXTRACT_MAX_DEPTH",
+        flag: "--max-depth",
+        default: "256",
+        check: Check::Limit,
+        about: "most levels deep a member may be; 0 for no limit",
+    },
+    Key {
+        name: "extract.max-size",
+        env: "XC_EXTRACT_MAX_SIZE",
+        flag: "--max-size",
+        default: "free",
+        check: Check::LimitSize,
+        about: "most the files may hold, or free for the destination's free space; 0 for no limit",
     },
     level(
         "level.gzip",
@@ -493,6 +538,10 @@ impl Settings {
         self.text("create.verify") == Some("true")
     }
 
+    pub fn create_manifest(&self) -> bool {
+        self.text("create.manifest") == Some("true")
+    }
+
     pub fn compress_format(&self) -> Option<Filter> {
         self.text("compress.format")
             .and_then(|text| crate::RawFormat::from_str(text, true).ok())
@@ -503,6 +552,19 @@ impl Settings {
     /// or backup.
     pub fn on_conflict(&self) -> Option<&str> {
         self.text("extract.on-conflict")
+    }
+
+    /// A limit against archive bombs, `extract.max-ratio`, `-entries` or `-depth`: Some(0) turns
+    /// it off.
+    pub fn extract_limit(&self, name: &str) -> Option<u64> {
+        self.text(name).and_then(|text| text.parse().ok())
+    }
+
+    /// `extract.max-size`: None for the destination's free space, Some(0) for no limit.
+    pub fn extract_max_size(&self) -> Option<u64> {
+        self.text("extract.max-size")
+            .filter(|text| *text != "free")
+            .and_then(xc_core::resources::parse_size)
     }
 
     /// The configured level for `format`, if any.
@@ -641,6 +703,19 @@ fn check(key: &Key, text: &str) -> Result<String, String> {
                 .map(|n| n.to_string())
                 .ok_or_else(|| "use a number from 1 to 1024, or auto".into())
         }
+        Check::Limit => text
+            .parse::<u64>()
+            .map(|n| n.to_string())
+            .map_err(|_| "use a whole number, or 0 for no limit".into()),
+        Check::LimitSize => {
+            if text.eq_ignore_ascii_case("free") {
+                return Ok("free".into());
+            }
+            match xc_core::resources::parse_size(text) {
+                Some(bytes) => Ok(bytes.to_string()),
+                None => Err("use a size such as 500G, free, or 0 for no limit".into()),
+            }
+        }
         Check::Size => {
             if text.eq_ignore_ascii_case("auto") {
                 return Ok("auto".into());
@@ -694,7 +769,8 @@ pub fn example() -> String {
             out.push('\n');
         }
         let value = match key.check {
-            Check::Bool | Check::Level(_) => key.default.to_owned(),
+            Check::Bool | Check::Level(_) | Check::Limit => key.default.to_owned(),
+            Check::LimitSize => format!("\"{}\"", key.default),
             Check::Threads | Check::Size => format!("\"{}\"", key.default),
             Check::Format => "\"tar.zst\"".to_owned(),
             Check::Codec => "\"zst\"".to_owned(),

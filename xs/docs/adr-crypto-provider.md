@@ -1,0 +1,11 @@
+# ADR: Cryptography provider for xs-rs
+
+Accepted on 2026-12-11. [K8 in the crypto backlog](../../docs/legacy/xs/backlog-crypto.md#k8-choose-one-crypto-library-once).
+
+Use rustls with the `aws-lc-rs` provider for TLS. Use `aws-lc-rs` for application-owned AEAD, randomness, and public-key operations when the selected format permits it. This gives iroh, direct TCP, and future TLS transports a common provider. `X25519MLKEM768` is available through the rustls provider. [rustls provider API](https://docs.rs/rustls/0.23.46/rustls/crypto/struct.CryptoProvider.html) · [rustls TLS features](https://docs.rs/rustls/0.23.46/rustls/manual/_04_features/index.html)
+
+OpenSSH continues to own SSH cryptography. Keep the existing XXH3 wire checks and the algorithm-specific BLAKE3 and SHA-2 dependencies used by format or checksum options. For encrypted backups, retain the age compatibility requirement from K15. A standard format lets users recover backups with a second implementation.
+
+iroh, the helper's encrypted TCP streams, xs-blast, direct TCP and xs-engine's HTTPS clients use this provider. Direct TCP still speaks its existing AES-256-GCM record format. Object storage uses `aws-lc-rs` for Signature Version 4 as well as TLS. The S3 and download agents configure the provider explicitly with Web PKI trust roots, so embedding xs-engine leaves the application's process-wide rustls choice alone. The standalone xs-rs dependency graph has no `ring`.
+
+OpenSSL supports the required post-quantum algorithms and would introduce a second native integration for the existing rustls stack. Combining individual RustCrypto primitives would also leave TLS integration to a provider. The selected provider adds a native build dependency. The non-FIPS configuration is the current build choice. Validate native Linux and macOS builds and the Linux arm64 static build when changing the provider or its features. The static arm64 musl builds of xs-rs and xs-helper passed. macOS verification is pending because the configured Mac was unreachable. [OpenSSL algorithm documentation](https://docs.openssl.org/3.5/man7/) · [AWS Libcrypto for Rust build and platform support](https://aws.github.io/aws-lc-rs/platform_support.html)

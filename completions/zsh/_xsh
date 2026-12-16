@@ -1,0 +1,35 @@
+#compdef xsh
+# xsh: hosts from hosts.toml and the paired peers, or the commands that manage the local daemon.
+_xsh_hosts() {
+    local -a hosts
+    hosts=(${(f)"$(xsh __hosts 2>/dev/null)"})
+    _describe -t hosts 'paired host' hosts "$@"
+}
+_xsh() {
+    local -a commands
+    commands=(
+        'install:install the systemd user service' 'uninstall:remove the service'
+        'reload:reload the configuration' 'status:show connections and services'
+        'peers:list paired peers' 'fleet:probe every host' 'stats:stream host telemetry'
+        'pair:pair hosts over ssh' 'cp:copy files with xs-rs' 'log:show who used the daemon'
+        'relay:run a relay' 'ping:measure the round trip' 'trace:test every path'
+    )
+    case $words[2] in
+        ping|trace|stats) _xsh_hosts; return ;;
+        cp) _files; compset -P 1 '*:' || _xsh_hosts -S :; return ;;
+    esac
+    _arguments -s -S \
+        '--lan-only[direct addresses only]' '--session[create or attach to a named session]:name:' \
+        '--attach[attach to a running session]' '--view[attach read-only]' \
+        '--sessions[list sessions]' '--json[print JSON]' '--argv[run a program without a shell]' \
+        '*-t[ask for a terminal]' '-T[no terminal]' '-n[no input]' '-N[no command]' \
+        '-f[go to the background]' '-q[say less]' '-v[say more]' '-l[user]:user:_users' \
+        '*-L[forward a local port]:forward:' '*-R[forward a remote port]:forward:' \
+        '*-D[SOCKS5 proxy]:port:' '-W[connect to an address]:address:' '-e[escape character]:character:' '-S[connect without the local daemon]:value:(none)' \
+        '*-o[option]:option:' '1: :->first' '*::command: _normal'
+    if [[ $state == first ]]; then
+        _xsh_hosts
+        (( CURRENT == 2 )) && _describe -t commands 'command' commands
+    fi
+}
+_xsh "$@"

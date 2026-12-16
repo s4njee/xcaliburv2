@@ -41,8 +41,10 @@ pub struct Block {
     pub mount_points: Vec<PathBuf>,
     pub swap_active: bool,
     pub hint_system: bool,
-    /// A loop device, with its backing file.
+    /// A loop device, with its backing file (on a Mac: an attached disk image's file).
     pub loop_file: Option<PathBuf>,
+    /// It holds Time Machine backups (MAC-D6).
+    pub time_machine: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -122,6 +124,8 @@ pub enum Refusal {
     },
     /// A loop device outside the allowed test folder.
     Loop,
+    /// It holds Time Machine backups (MAC-D6).
+    TimeMachine,
 }
 
 impl std::fmt::Display for Refusal {
@@ -135,7 +139,9 @@ impl std::fmt::Display for Refusal {
             Refusal::TooSmall { need, have } => {
                 write!(f, "too small ({have} bytes; the image needs {need})")
             }
+            Refusal::Loop if cfg!(target_os = "macos") => write!(f, "a disk image"),
             Refusal::Loop => write!(f, "a loop device"),
+            Refusal::TimeMachine => write!(f, "it holds Time Machine backups"),
         }
     }
 }
@@ -224,11 +230,14 @@ pub fn sort(
                 if block.swap_active || block.fs_type == "swap" && !block.mount_points.is_empty() {
                     return Err(Refusal::System("swap".into()));
                 }
-                if let Some(at) = block
-                    .mount_points
-                    .iter()
-                    .find(|m| SYSTEM_MOUNTS.iter().any(|s| Path::new(s) == m.as_path()))
-                {
+                if block.time_machine {
+                    return Err(Refusal::TimeMachine);
+                }
+                // A Mac's startup disk keeps its other volumes under /System/Volumes.
+                if let Some(at) = block.mount_points.iter().find(|m| {
+                    SYSTEM_MOUNTS.iter().any(|s| Path::new(s) == m.as_path())
+                        || m.starts_with("/System/Volumes")
+                }) {
                     return Err(Refusal::System(format!("mounted at {}", at.display())));
                 }
                 if let Some((_, kind)) = VOLUME_MEMBERS.iter().find(|(t, _)| *t == block.fs_type) {

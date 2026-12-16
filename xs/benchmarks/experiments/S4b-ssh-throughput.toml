@@ -1,0 +1,32 @@
+# A shorter E3j comparison for the standing queue.
+id = "S4b-ssh-throughput"
+kind = "screening"
+hypothesis = "The hybrid-to-classical fresh-copy wall-time ratio stays within the margin established by E3j."
+primary = "wall_s"
+delta = 0.03
+blocks = 2
+control = "classical"
+verify = "first-last"
+cleanup = "eager"
+
+[arms.classical]
+tool = "xs-rs"
+rev = "7ef014aff7df"
+flags = ["-a", "--no-fallback", "--no-require-pq"]
+ssh_options = ["-c", "chacha20-poly1305@openssh.com", "-o", "KexAlgorithms=curve25519-sha256"]
+expected_kex = "curve25519-sha256"
+
+[arms.hybrid]
+tool = "xs-rs"
+rev = "7ef014aff7df"
+flags = ["-a", "--no-fallback", "--no-require-pq"]
+ssh_options = ["-c", "chacha20-poly1305@openssh.com"]
+expected_kex = "mlkem768x25519-sha256"
+
+[matrix]
+link = "freya-orion"
+corpus = ["mixed-bimodal", "large-text-test"]
+scenario = ["fresh"]
+direction = ["freya>orion", "orion>freya"]
+client = ["initiator"]
+cache = ["warm"]

@@ -26,6 +26,14 @@ using Identity = std::tuple<u64, u64, u8, i64, i64, u32, i64, u32>;
 std::mutex mutex;
 std::unordered_map<std::string, Member> members;
 std::map<Identity, std::string> holders;  // source inode -> destination path of the member with its data
+constexpr size_t MAX_HARDLINK_BYTES = 128 << 20;
+size_t retained_bytes = 0;
+
+void charge(size_t bytes) {
+  if (bytes > MAX_HARDLINK_BYTES - retained_bytes)
+    die(RERR_PROTOCOL, "protocol error: hard-link table exceeds its memory limit");
+  retained_bytes += bytes;
+}
 
 Identity identity(const Entry& a) { return {a.hdev, a.ino, a.type, a.size, a.mtime, a.mtime_ns, a.ctime, a.ctime_ns}; }
 
@@ -140,6 +148,12 @@ void hardlink_prepare(DirWork& w, u32 index, const Entry* before, bool alternate
   else src_path_of(w, index, member.source);
   if (entry.type == T_LNK) member.target = w.src.link(entry);
   std::lock_guard<std::mutex> lock(mutex);
+  if (w.directory_metadata) {
+    if (members.contains(member.path)) return;
+    // Account for the member and the possible holder and finalization entries.
+    charge(sizeof(Member) + sizeof(Identity) + 3 * sizeof(std::string) + 3 * member.path.capacity() +
+           member.rel.capacity() + member.parent.capacity() + member.source.capacity() + 2 * member.target.capacity());
+  }
   members.emplace(member.path, std::move(member));
 }
 
@@ -172,6 +186,7 @@ bool hardlink_follow(DirWork& w, u32 index, bool may_follow) {
   Member& member = it->second;
   auto [holder, first] = holders.try_emplace(identity(w.src.e[index]), member.path);
   if (first || holder->second == member.path || !may_follow) return false;
+  if (w.directory_metadata && member.leader.empty()) charge(holder->second.capacity());
   member.leader = holder->second;
   return true;
 }
@@ -181,6 +196,13 @@ bool hardlink_defer(DirWork& w, u32 index, OutputEvent event) {
   std::lock_guard<std::mutex> lock(mutex);
   auto it = members.find(key(w, index));
   if (it == members.end()) return false;
+  if (w.directory_metadata) {
+    auto bytes = [](const OutputEvent& event) {
+      return event.code.capacity() + event.path.capacity() + event.source.capacity() + event.target.capacity();
+    };
+    if (it->second.event) retained_bytes -= bytes(*it->second.event);
+    charge(bytes(event));
+  }
   it->second.event = std::move(event);
   return true;
 }
@@ -263,5 +285,6 @@ std::vector<std::string> hardlink_finalize() {
   }
   members.clear();
   holders.clear();
+  retained_bytes = 0;
   return dirty;
 }

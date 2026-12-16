@@ -20,11 +20,11 @@ void count(const Entry& e) {
 
 bool listing_path_valid(std::string_view path) {
   if (path == ".") return true;
-  if (path.empty() || path.size() > (1 << 20) || path.find('\0') != path.npos) return false;
+  if (path.empty() || path.size() > MAX_PATH_BYTES || path.find('\0') != path.npos) return false;
   while (!path.empty()) {
     size_t slash = path.find('/');
     auto part = path.substr(0, slash);
-    if (part.empty() || part == "." || part == "..") return false;
+    if (part.empty() || part.size() > MAX_COMPONENT_BYTES || part == "." || part == "..") return false;
     if (slash == path.npos) return true;
     path.remove_prefix(slash + 1);
     if (path.empty()) return false;

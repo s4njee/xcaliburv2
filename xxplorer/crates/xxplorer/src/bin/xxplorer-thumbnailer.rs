@@ -2,6 +2,6 @@
 //! crash or a hostile file never touches the UI process. See `xx_thumb::helper`.
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
     std::process::exit(xx_thumb::helper::main(&args));
 }

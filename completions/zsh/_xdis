@@ -289,6 +289,238 @@ _arguments "${_arguments_options[@]}" : \
 ':source -- The video file:_files' \
 && ret=0
 ;;
+(av1)
+_arguments "${_arguments_options[@]}" : \
+'--output=[Where to publish the new .av1.mkv files]:DIR:_files' \
+'*--host=[SSH destination to use alongside the coordinator; repeat for more hosts]:DEST:_default' \
+'--schedule=[Fleet scheduling \[auto\: files for a batch, chunks for a single input\]]:SCHEDULE:((auto\:"Schedule files for a batch and chunks for a single input"
+files\:"Pin each file'\''s video work to one worker. Run files concurrently"
+chunks\:"Work on one file at a time and share its chunks across the fleet"))' \
+'--cpus-per-task=[CPU slots reserved by each scheduled file or chunk. Does not change FFmpeg arguments]:N:_default' \
+'--local-slots=[Coordinator'\''s slot budget \[default\: one task'\''s worth\]]:N:_default' \
+'*--host-slots=[Slot budget for a selected SSH destination; repeat per host \[default\: one task'\''s worth\]]:DEST=N:_default' \
+'*--host-prefetch=[Keep up to N future chunks staged on a selected SSH worker]:DEST=N:_default' \
+'--ffmpeg=[FFmpeg on the coordinator]:PATH:_files' \
+'--ffprobe=[FFprobe on the coordinator]:PATH:_files' \
+'--remote-ffmpeg=[FFmpeg executable on each SSH host (must report the same version)]:PATH:_default' \
+'--crf=[AV1 constant quality]:CRF:_default' \
+'--target=[Per-scene quality target, such as vmaf\:93, xpsnr\:35 or ssimulacra2\:80]:METRIC:SCORE:_default' \
+'--percentile=[Frame percentile to target (5 is the low-quality tail)]:PERCENTILE:_default' \
+'--quality-probes=[Maximum CRF probes per scene \[default\: 4\]]:QUALITY_PROBES:_default' \
+'--zones=[TOML job settings with per-scene or frame range overrides]:TOML:_files' \
+'*--gpu-host=[Use CUDA VMAF on this selected host (or local); repeat for more hosts]:DEST:_default' \
+'--preset=[Encoder preset (smaller is slower; HDR10+ uses libaom presets 0–8)]:PRESET:_default' \
+'--lp=[SVT-AV1 parallelism level or libaom thread count per chunk]:LP:_default' \
+'--chunk=[Seconds a chunk aims for]:CHUNK:_default' \
+'--method=[scenes, keyframes, auto, or whole]:METHOD:_default' \
+'--audio=[Encode audio to Opus or copy the original audio]:AUDIO:(opus copy)' \
+'--estimate-fps=[Estimate dry-run encode time at this measured aggregate frame rate]:FPS:_default' \
+'--progress=[Live terminal view, periodic lines, no terminal status, or NDJSON on stderr]:PROGRESS:((auto\:"Full screen on a terminal, summary lines otherwise"
+always\:"Summary lines even when stderr is not a terminal"
+never\:"No status display"
+json\:"The suite'\''s NDJSON events on stderr, in place of the display"))' \
+'--config=[Config file (also XDIS_CONFIG) \[default\: ~/.config/xcalibur/xdis.toml, or ~/.config/xdis/xdis.toml while only that exists, or built-in local-only settings\]]:FILE:_files' \
+'--db=[Ledger database (also XDIS_DB) \[default\: ~/.local/state/xcalibur/xdis/xdis.db, or ~/.local/state/xdis/xdis.db while only that exists\]]:FILE:_files' \
+'(--dry-run)--prepare-only[Prepare verified source segments for a later encode, without connecting to workers]' \
+'--dry-run[Plan only, without splitting, encoding, or connecting to workers]' \
+'-v[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'--verbose[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+'*::sources -- Input files or directories to search:_files' \
+&& ret=0
+;;
+(video)
+_arguments "${_arguments_options[@]}" : \
+'--config=[Config file (also XDIS_CONFIG) \[default\: ~/.config/xcalibur/xdis.toml, or ~/.config/xdis/xdis.toml while only that exists, or built-in local-only settings\]]:FILE:_files' \
+'--db=[Ledger database (also XDIS_DB) \[default\: ~/.local/state/xcalibur/xdis/xdis.db, or ~/.local/state/xdis/xdis.db while only that exists\]]:FILE:_files' \
+'-v[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'--verbose[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_xdis__subcmd__video_commands" \
+"*::: :->video" \
+&& ret=0
+
+    case $state in
+    (video)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xdis-video-command-$line[1]:"
+        case $line[1] in
+            (run)
+_arguments "${_arguments_options[@]}" : \
+'()--snapshot=[]:SNAPSHOT:_files' \
+'--config=[Config file (also XDIS_CONFIG) \[default\: ~/.config/xcalibur/xdis.toml, or ~/.config/xdis/xdis.toml while only that exists, or built-in local-only settings\]]:FILE:_files' \
+'--db=[Ledger database (also XDIS_DB) \[default\: ~/.local/state/xcalibur/xdis/xdis.db, or ~/.local/state/xdis/xdis.db while only that exists\]]:FILE:_files' \
+'--first-episode-only[Encode only the first input, keeping the full recipe'\''s resume identity]' \
+'-v[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'--verbose[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'::recipe -- TOML recipe file:_files' \
+&& ret=0
+;;
+(slots)
+_arguments "${_arguments_options[@]}" : \
+'--config=[Config file (also XDIS_CONFIG) \[default\: ~/.config/xcalibur/xdis.toml, or ~/.config/xdis/xdis.toml while only that exists, or built-in local-only settings\]]:FILE:_files' \
+'--db=[Ledger database (also XDIS_DB) \[default\: ~/.local/state/xcalibur/xdis/xdis.db, or ~/.local/state/xdis/xdis.db while only that exists\]]:FILE:_files' \
+'-v[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'--verbose[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':output:_files' \
+'*::targets:_default' \
+&& ret=0
+;;
+(plan)
+_arguments "${_arguments_options[@]}" : \
+'--config=[Config file (also XDIS_CONFIG) \[default\: ~/.config/xcalibur/xdis.toml, or ~/.config/xdis/xdis.toml while only that exists, or built-in local-only settings\]]:FILE:_files' \
+'--db=[Ledger database (also XDIS_DB) \[default\: ~/.local/state/xcalibur/xdis/xdis.db, or ~/.local/state/xdis/xdis.db while only that exists\]]:FILE:_files' \
+'-v[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'--verbose[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':recipe:_files' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_xdis__subcmd__video__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xdis-video-help-command-$line[1]:"
+        case $line[1] in
+            (run)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(slots)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(plan)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+;;
+(queue)
+_arguments "${_arguments_options[@]}" : \
+'--config=[Config file (also XDIS_CONFIG) \[default\: ~/.config/xcalibur/xdis.toml, or ~/.config/xdis/xdis.toml while only that exists, or built-in local-only settings\]]:FILE:_files' \
+'--db=[Ledger database (also XDIS_DB) \[default\: ~/.local/state/xcalibur/xdis/xdis.db, or ~/.local/state/xdis/xdis.db while only that exists\]]:FILE:_files' \
+'-v[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'--verbose[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_xdis__subcmd__queue_commands" \
+"*::: :->queue" \
+&& ret=0
+
+    case $state in
+    (queue)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xdis-queue-command-$line[1]:"
+        case $line[1] in
+            (add)
+_arguments "${_arguments_options[@]}" : \
+'--after=[Start after an existing xq job succeeds]:AFTER:_default' \
+'--xq=[Alternate xq binary]:PATH:_files' \
+'--config=[Config file (also XDIS_CONFIG) \[default\: ~/.config/xcalibur/xdis.toml, or ~/.config/xdis/xdis.toml while only that exists, or built-in local-only settings\]]:FILE:_files' \
+'--db=[Ledger database (also XDIS_DB) \[default\: ~/.local/state/xcalibur/xdis/xdis.db, or ~/.local/state/xdis/xdis.db while only that exists\]]:FILE:_files' \
+'-v[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'--verbose[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::recipes:_files' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_xdis__subcmd__queue__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xdis-queue-help-command-$line[1]:"
+        case $line[1] in
+            (add)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+;;
+(ladder)
+_arguments "${_arguments_options[@]}" : \
+'--spec=[TOML ladder specification]:TOML:_files' \
+'--output=[Where to publish a .ladder directory for each input]:DIR:_files' \
+'*--host=[SSH destination to use alongside the coordinator; repeat for more hosts]:DEST:_default' \
+'--schedule=[Fleet scheduling \[auto\: files for a batch, chunks for a single input\]]:SCHEDULE:((auto\:"Schedule files for a batch and chunks for a single input"
+files\:"Pin each file'\''s video work to one worker. Run files concurrently"
+chunks\:"Work on one file at a time and share its chunks across the fleet"))' \
+'--cpus-per-task=[CPU slots reserved by each scheduled file or chunk. Does not change FFmpeg arguments]:N:_default' \
+'--local-slots=[Coordinator'\''s slot budget \[default\: one task'\''s worth\]]:N:_default' \
+'*--host-slots=[Slot budget for a selected SSH destination; repeat per host \[default\: one task'\''s worth\]]:DEST=N:_default' \
+'*--host-prefetch=[Keep up to N future chunks staged on a selected SSH worker]:DEST=N:_default' \
+'--ffmpeg=[FFmpeg on the coordinator]:PATH:_files' \
+'--ffprobe=[FFprobe on the coordinator]:PATH:_files' \
+'--remote-ffmpeg=[FFmpeg executable on each SSH host (must report the same version)]:PATH:_default' \
+'--lp=[SVT-AV1 parallelism level or x264/x265 thread budget per chunk]:LP:_default' \
+'--progress=[Live view, no terminal status, or NDJSON on stderr]:PROGRESS:((auto\:"Full screen on a terminal, summary lines otherwise"
+always\:"Summary lines even when stderr is not a terminal"
+never\:"No status display"
+json\:"The suite'\''s NDJSON events on stderr, in place of the display"))' \
+'--config=[Config file (also XDIS_CONFIG) \[default\: ~/.config/xcalibur/xdis.toml, or ~/.config/xdis/xdis.toml while only that exists, or built-in local-only settings\]]:FILE:_files' \
+'--db=[Ledger database (also XDIS_DB) \[default\: ~/.local/state/xcalibur/xdis/xdis.db, or ~/.local/state/xdis/xdis.db while only that exists\]]:FILE:_files' \
+'--dry-run[Plan only without contacting workers]' \
+'-v[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'--verbose[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+'*::sources -- Input files or directories to search:_files' \
+&& ret=0
+;;
+(report)
+_arguments "${_arguments_options[@]}" : \
+'--config=[Config file (also XDIS_CONFIG) \[default\: ~/.config/xcalibur/xdis.toml, or ~/.config/xdis/xdis.toml while only that exists, or built-in local-only settings\]]:FILE:_files' \
+'--db=[Ledger database (also XDIS_DB) \[default\: ~/.local/state/xcalibur/xdis/xdis.db, or ~/.local/state/xdis/xdis.db while only that exists\]]:FILE:_files' \
+'--json[Print the full report as JSON]' \
+'-v[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'--verbose[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':video -- Encoded video whose .quality.json report should be opened:_files' \
+&& ret=0
+;;
 (worker)
 _arguments "${_arguments_options[@]}" : \
 '--slots=[Tasks to run at once \[default\: the CPU count\]]:SLOTS:_default' \
@@ -381,6 +613,66 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(av1)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(video)
+_arguments "${_arguments_options[@]}" : \
+":: :_xdis__subcmd__help__subcmd__video_commands" \
+"*::: :->video" \
+&& ret=0
+
+    case $state in
+    (video)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xdis-help-video-command-$line[1]:"
+        case $line[1] in
+            (run)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(slots)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(plan)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+(queue)
+_arguments "${_arguments_options[@]}" : \
+":: :_xdis__subcmd__help__subcmd__queue_commands" \
+"*::: :->queue" \
+&& ret=0
+
+    case $state in
+    (queue)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xdis-help-queue-command-$line[1]:"
+        case $line[1] in
+            (add)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+(ladder)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(report)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (worker)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -412,10 +704,20 @@ _xdis_commands() {
 'scenes:Find the scene cuts of video sources and keep them in the ledger (decodes each one\: CPU work)' \
 'plan:Show how video sources would be split into chunks for encoding, and why' \
 'split:Cut one video source into checked segments for chunked encoding, with the chunk layout' \
+'av1:Encode an MKV in verified AV1 chunks locally and on optional SSH hosts' \
+'video:Run a video recipe or adjust its live worker targets' \
+'queue:Add video recipes to the default xq queue' \
+'ladder:Build a verified HLS or DASH rendition ladder across local and SSH workers' \
+'report:Show the per-scene quality report for a published AV1 video' \
 'worker:Run tasks for a coordinator over stdin and stdout (started by xdis itself)' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'xdis commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__av1_commands] )) ||
+_xdis__subcmd__av1_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis av1 commands' commands "$@"
 }
 (( $+functions[_xdis__subcmd__clean_commands] )) ||
 _xdis__subcmd__clean_commands() {
@@ -446,10 +748,20 @@ _xdis__subcmd__help_commands() {
 'scenes:Find the scene cuts of video sources and keep them in the ledger (decodes each one\: CPU work)' \
 'plan:Show how video sources would be split into chunks for encoding, and why' \
 'split:Cut one video source into checked segments for chunked encoding, with the chunk layout' \
+'av1:Encode an MKV in verified AV1 chunks locally and on optional SSH hosts' \
+'video:Run a video recipe or adjust its live worker targets' \
+'queue:Add video recipes to the default xq queue' \
+'ladder:Build a verified HLS or DASH rendition ladder across local and SSH workers' \
+'report:Show the per-scene quality report for a published AV1 video' \
 'worker:Run tasks for a coordinator over stdin and stdout (started by xdis itself)' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'xdis help commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__help__subcmd__av1_commands] )) ||
+_xdis__subcmd__help__subcmd__av1_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis help av1 commands' commands "$@"
 }
 (( $+functions[_xdis__subcmd__help__subcmd__clean_commands] )) ||
 _xdis__subcmd__help__subcmd__clean_commands() {
@@ -471,6 +783,11 @@ _xdis__subcmd__help__subcmd__help_commands() {
     local commands; commands=()
     _describe -t commands 'xdis help help commands' commands "$@"
 }
+(( $+functions[_xdis__subcmd__help__subcmd__ladder_commands] )) ||
+_xdis__subcmd__help__subcmd__ladder_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis help ladder commands' commands "$@"
+}
 (( $+functions[_xdis__subcmd__help__subcmd__plan_commands] )) ||
 _xdis__subcmd__help__subcmd__plan_commands() {
     local commands; commands=()
@@ -480,6 +797,23 @@ _xdis__subcmd__help__subcmd__plan_commands() {
 _xdis__subcmd__help__subcmd__probe_commands() {
     local commands; commands=()
     _describe -t commands 'xdis help probe commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__help__subcmd__queue_commands] )) ||
+_xdis__subcmd__help__subcmd__queue_commands() {
+    local commands; commands=(
+'add:Add video recipes to xq, in this order. Each starts after the previous one succeeds' \
+    )
+    _describe -t commands 'xdis help queue commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__help__subcmd__queue__subcmd__add_commands] )) ||
+_xdis__subcmd__help__subcmd__queue__subcmd__add_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis help queue add commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__help__subcmd__report_commands] )) ||
+_xdis__subcmd__help__subcmd__report_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis help report commands' commands "$@"
 }
 (( $+functions[_xdis__subcmd__help__subcmd__run_commands] )) ||
 _xdis__subcmd__help__subcmd__run_commands() {
@@ -519,6 +853,30 @@ _xdis__subcmd__help__subcmd__status_commands() {
     local commands; commands=()
     _describe -t commands 'xdis help status commands' commands "$@"
 }
+(( $+functions[_xdis__subcmd__help__subcmd__video_commands] )) ||
+_xdis__subcmd__help__subcmd__video_commands() {
+    local commands; commands=(
+'run:Run a video recipe in the foreground' \
+'slots:Show or edit an output'\''s live worker targets. Zero pauses new chunks on a worker' \
+'plan:Read a recipe and list exactly what it will encode, without running anything' \
+    )
+    _describe -t commands 'xdis help video commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__help__subcmd__video__subcmd__plan_commands] )) ||
+_xdis__subcmd__help__subcmd__video__subcmd__plan_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis help video plan commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__help__subcmd__video__subcmd__run_commands] )) ||
+_xdis__subcmd__help__subcmd__video__subcmd__run_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis help video run commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__help__subcmd__video__subcmd__slots_commands] )) ||
+_xdis__subcmd__help__subcmd__video__subcmd__slots_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis help video slots commands' commands "$@"
+}
 (( $+functions[_xdis__subcmd__help__subcmd__view_commands] )) ||
 _xdis__subcmd__help__subcmd__view_commands() {
     local commands; commands=()
@@ -529,6 +887,11 @@ _xdis__subcmd__help__subcmd__worker_commands() {
     local commands; commands=()
     _describe -t commands 'xdis help worker commands' commands "$@"
 }
+(( $+functions[_xdis__subcmd__ladder_commands] )) ||
+_xdis__subcmd__ladder_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis ladder commands' commands "$@"
+}
 (( $+functions[_xdis__subcmd__plan_commands] )) ||
 _xdis__subcmd__plan_commands() {
     local commands; commands=()
@@ -538,6 +901,42 @@ _xdis__subcmd__plan_commands() {
 _xdis__subcmd__probe_commands() {
     local commands; commands=()
     _describe -t commands 'xdis probe commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__queue_commands] )) ||
+_xdis__subcmd__queue_commands() {
+    local commands; commands=(
+'add:Add video recipes to xq, in this order. Each starts after the previous one succeeds' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'xdis queue commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__queue__subcmd__add_commands] )) ||
+_xdis__subcmd__queue__subcmd__add_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis queue add commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__queue__subcmd__help_commands] )) ||
+_xdis__subcmd__queue__subcmd__help_commands() {
+    local commands; commands=(
+'add:Add video recipes to xq, in this order. Each starts after the previous one succeeds' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'xdis queue help commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__queue__subcmd__help__subcmd__add_commands] )) ||
+_xdis__subcmd__queue__subcmd__help__subcmd__add_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis queue help add commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__queue__subcmd__help__subcmd__help_commands] )) ||
+_xdis__subcmd__queue__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis queue help help commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__report_commands] )) ||
+_xdis__subcmd__report_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis report commands' commands "$@"
 }
 (( $+functions[_xdis__subcmd__run_commands] )) ||
 _xdis__subcmd__run_commands() {
@@ -601,6 +1000,61 @@ _xdis__subcmd__split_commands() {
 _xdis__subcmd__status_commands() {
     local commands; commands=()
     _describe -t commands 'xdis status commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__video_commands] )) ||
+_xdis__subcmd__video_commands() {
+    local commands; commands=(
+'run:Run a video recipe in the foreground' \
+'slots:Show or edit an output'\''s live worker targets. Zero pauses new chunks on a worker' \
+'plan:Read a recipe and list exactly what it will encode, without running anything' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'xdis video commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__video__subcmd__help_commands] )) ||
+_xdis__subcmd__video__subcmd__help_commands() {
+    local commands; commands=(
+'run:Run a video recipe in the foreground' \
+'slots:Show or edit an output'\''s live worker targets. Zero pauses new chunks on a worker' \
+'plan:Read a recipe and list exactly what it will encode, without running anything' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'xdis video help commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__video__subcmd__help__subcmd__help_commands] )) ||
+_xdis__subcmd__video__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis video help help commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__video__subcmd__help__subcmd__plan_commands] )) ||
+_xdis__subcmd__video__subcmd__help__subcmd__plan_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis video help plan commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__video__subcmd__help__subcmd__run_commands] )) ||
+_xdis__subcmd__video__subcmd__help__subcmd__run_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis video help run commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__video__subcmd__help__subcmd__slots_commands] )) ||
+_xdis__subcmd__video__subcmd__help__subcmd__slots_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis video help slots commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__video__subcmd__plan_commands] )) ||
+_xdis__subcmd__video__subcmd__plan_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis video plan commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__video__subcmd__run_commands] )) ||
+_xdis__subcmd__video__subcmd__run_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis video run commands' commands "$@"
+}
+(( $+functions[_xdis__subcmd__video__subcmd__slots_commands] )) ||
+_xdis__subcmd__video__subcmd__slots_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis video slots commands' commands "$@"
 }
 (( $+functions[_xdis__subcmd__view_commands] )) ||
 _xdis__subcmd__view_commands() {

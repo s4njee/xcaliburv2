@@ -122,6 +122,12 @@ pub fn script(job: &Job) -> String {
 }
 
 pub fn command(job: &Job, host: &Host, config_dir: &Path) -> Result<Command, String> {
+    if host.transport == x_hosts::Transport::Xsh {
+        return Err(format!(
+            "{}: select this xsh queue with --queue-host",
+            host.name
+        ));
+    }
     let ssh = Ssh::for_host(config_dir, host).map_err(|e| format!("{}: {e}", host.name))?;
     Ok(ssh.command(&script(job)))
 }

@@ -1027,6 +1027,12 @@ impl Worker {
         depth.saturating_sub(active)
     }
 
+    /// Large whole-file inputs may be pushed once an encode slot is going free. A completed
+    /// task still occupies scratch until its output is pulled, but no longer occupies a slot.
+    fn has_input_slot(&self, whole_files: bool, file: u64) -> bool {
+        !whole_files || file < xdis_transport::LARGE_FILE || self.wants_to(self.slots) > 0
+    }
+
     /// Forgets transfers and stops the ones running: their results will be ignored.
     fn reset_transfers(&mut self) {
         self.transport.cancel_all();
@@ -1594,6 +1600,7 @@ impl<W: Write> Driver<'_, W> {
             selected: self.keys.is_some().then_some(self.selected),
             elapsed: now.duration_since(self.started),
             eta: self.eta(now),
+            video: None,
         }
     }
 
@@ -2093,13 +2100,13 @@ impl<W: Write> Driver<'_, W> {
     }
 
     /// Whether ssh worker `wi` can take a push of `bytes` more (`file` of them in the next task)
-    /// now (E9.2). A whole-file job keeps at most `slots` files over 1 GB in a worker's scratch, and
-    /// no push may leave less than a tenth of the scratch filesystem free. Waiting for space is
-    /// reported once.
+    /// now (E9.2). Whole-file jobs use the encode slot limit for large inputs, independently of
+    /// output pulls. No push may leave less than a tenth of the scratch filesystem free, including
+    /// space still occupied by tasks whose results are coming back. Waiting for space is reported once.
     fn room_for(&mut self, wi: usize, bytes: u64, file: u64) -> bool {
         let w = &mut self.workers[wi];
         let whole_files = !matches!(self.opts.job, Job::Comics);
-        if whole_files && file >= xdis_transport::LARGE_FILE && w.in_flight.len() >= w.slots {
+        if !w.has_input_slot(whole_files, file) {
             return false;
         }
         let Some((free, total)) = w.space else {
@@ -3494,6 +3501,79 @@ pub fn summary_text(s: &Summary) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_input_can_use_the_slot_while_the_previous_output_is_pulled() {
+        let dir = tempfile::tempdir().unwrap();
+        let opts = Options {
+            job: Job::Comics, // The test passes the whole-file flag explicitly below.
+            input: dir.path().to_path_buf(),
+            output: None,
+            smaller_only: false,
+            chunk_pages: 12,
+            open_units: 2,
+            workers: vec![WorkerSpec {
+                name: "remote".into(),
+                slots: Some(1),
+                kind: WorkerSpecKind::Ssh {
+                    host: "example.invalid".into(),
+                    scratch: "/tmp/xdis-test".into(),
+                    xs_rs: "xs-rs".into(),
+                },
+            }],
+            xs_rs: "xs-rs".into(),
+            state_dir: dir.path().join("state"),
+            staging: None,
+            accept_mismatch: Vec::new(),
+            exclude_workers: Vec::new(),
+            ignore_czbtoavif: false,
+            page_timeout: Duration::from_secs(60),
+            drain_timeout: Duration::from_secs(60),
+            verbose: false,
+            retry_failures: false,
+        };
+        let mut w = make_workers(&opts, &Layout::new(&opts, "test"))
+            .unwrap()
+            .remove(0);
+        let lease = |id, stage| InFlight {
+            unit: id,
+            idx: 0,
+            lease: Lease {
+                task_id: id,
+                epoch: 1,
+            },
+            stage,
+            deadline: None,
+            timeout: Duration::from_secs(60),
+            cancelled: None,
+            files: Vec::new(),
+            fingerprint: None,
+        };
+        let large = xdis_transport::LARGE_FILE;
+        w.in_flight.insert(1, lease(1, Stage::Sent));
+        assert!(
+            !w.has_input_slot(true, large),
+            "encoding already uses the one slot"
+        );
+        w.in_flight.get_mut(&1).unwrap().stage = Stage::Pulling;
+        assert!(
+            w.has_input_slot(true, large),
+            "the output pull uses no encode slot"
+        );
+        w.in_flight.insert(2, lease(2, Stage::Pushing));
+        assert!(
+            !w.has_input_slot(true, large),
+            "the next large input reserves the slot"
+        );
+        assert!(
+            w.has_input_slot(true, large - 1),
+            "small inputs still use the normal queue depth"
+        );
+        assert!(
+            w.has_input_slot(false, large),
+            "comics keep their existing queue behavior"
+        );
+    }
 
     #[test]
     fn a_copy_into_the_library_is_hashed_as_it_is_written() {

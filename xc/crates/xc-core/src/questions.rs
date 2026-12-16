@@ -42,6 +42,7 @@
 //!     strip_components: dir.path().components().count() - 1,
 //!     members: vec![],
 //!     keep_going: false,
+//!     limits: Default::default(),
 //! }))?;
 //! while let Some(event) = job.events().recv() {
 //!     if let Event::Question(question) = event {
@@ -129,6 +130,9 @@ pub enum Action {
     KeepSpecialPermissions,
     /// Following a symbolic link that leads outside the selection.
     FollowSymlink,
+    /// Going past a limit against archive bombs ([`crate::job::Limits`]); the message says
+    /// which, with the numbers. Yes lifts that limit for the rest of the job.
+    ExceedLimit,
 }
 
 /// An entry about to be written where something already exists.

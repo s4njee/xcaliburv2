@@ -22,6 +22,15 @@ tar.workspace = true
 zip = { workspace = true, features = ["bzip2", "deflate-flate2-zlib-rs", "deflate64", "lzma", "xz", "zstd"] }
 zstd.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+block2.workspace = true
+libc.workspace = true
+objc2.workspace = true
+objc2-foundation = { workspace = true, features = ["std", "block2", "NSError", "NSFileCoordinator", "NSFileManager", "NSPathUtilities", "NSString", "NSURL"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-foundation = { workspace = true, features = ["NSFilePresenter", "NSFileVersion", "NSOperation"] }
+
 [dev-dependencies]
 aes.workspace = true
 cbc.workspace = true

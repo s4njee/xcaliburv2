@@ -1,0 +1,8 @@
+build:
+    cargo build --locked -p xdu
+
+test:
+    cargo test --locked -p xdu
+
+run *args:
+    cargo run --locked -p xdu -- {{args}}

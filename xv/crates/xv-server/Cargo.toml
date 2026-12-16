@@ -11,21 +11,30 @@ publish = false
 default = []
 # Streetlight's Linux capture, VA-API encoder and input as a library (XV-103, XV-501).
 # Needs PipeWire, Wayland, libva and FFmpeg development packages.
-streetlight-linux = ["dep:streetlight-host"]
+streetlight-linux = ["dep:evdev", "dep:streetlight-host", "dep:steamlocate", "dep:steam-vdf-parser", "dep:wayland-client", "dep:wayland-protocols-plasma"]
 
 [dependencies]
 streetlight-host-core.workspace = true
 streetlight-proto.workspace = true
 tracing.workspace = true
+xv-clipboard.workspace = true
 xv-keymap.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 streetlight-host = { workspace = true, optional = true }
 anyhow.workspace = true
+evdev = { version = "0.13", optional = true }
+libc.workspace = true
+serde_json.workspace = true
+steamlocate = { version = "2.1.1", optional = true }
+steam-vdf-parser = { version = "0.1.2", optional = true }
+wayland-client = { workspace = true, optional = true }
+wayland-protocols-plasma = { version = "0.3", features = ["client"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 anyhow.workspace = true
 objc2.workspace = true
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard", "NSPasteboardItem"] }
 objc2-foundation.workspace = true
 objc2-core-foundation.workspace = true
 objc2-screen-capture-kit.workspace = true
@@ -36,3 +45,43 @@ objc2-core-graphics.workspace = true
 objc2-core-audio-types.workspace = true
 block2.workspace = true
 dispatch2.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+anyhow.workspace = true
+steamlocate = "2.1.1"
+steam-vdf-parser = "0.1.2"
+base64.workspace = true
+cpal.workspace = true
+ffmpeg-sys-next = { workspace = true, features = ["avcodec", "swresample", "swscale"] }
+half = "2"
+libc.workspace = true
+vigem-client = { version = "0.1.4", features = ["unstable_xtarget_notification"] }
+windows = { version = "0.62", features = [
+    "Graphics_Capture",
+    "Graphics_DirectX_Direct3D11",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Shutdown",
+    "Win32_System_Registry",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_WinRT_Direct3D11",
+    "Win32_System_WinRT_Graphics_Capture",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.62", features = ["Win32_UI_Input_XboxController"] }

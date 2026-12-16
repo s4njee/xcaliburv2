@@ -286,6 +286,9 @@ fn fallback_title(t: &PlaceTarget) -> String {
     }
 }
 
+/// The icon name of a folder of apps.
+const APPLICATIONS: &str = "applications-other";
+
 pub fn defaults(home: &Path) -> Vec<Place> {
     let place = |title: &str, path: PathBuf, icon: &str| Place {
         title: title.into(),
@@ -295,12 +298,22 @@ pub fn defaults(home: &Path) -> Vec<Place> {
         hidden: false,
     };
     let mut v = vec![place("Home", home.to_path_buf(), "user-home")];
+    if cfg!(target_os = "macos") {
+        v.push(place("Applications", "/Applications".into(), APPLICATIONS));
+    }
     for (dir, icon) in [
         ("Desktop", "user-desktop"),
         ("Documents", "folder-documents"),
         ("Downloads", "folder-downloads"),
         ("Pictures", "folder-pictures"),
-        ("Videos", "folder-videos"),
+        (
+            if cfg!(target_os = "macos") {
+                "Movies"
+            } else {
+                "Videos"
+            },
+            "folder-videos",
+        ),
     ] {
         let p = home.join(dir);
         if p.is_dir() {
@@ -407,6 +420,94 @@ pub fn add_to_file(file: &Path, title: &str, path: &Path) -> std::io::Result<boo
         "folder",
         &PlaceTarget::Path(path.to_path_buf()),
     )
+}
+
+/// Add each of `folders` that isn't there yet, in order, with the name and icon it has among the
+/// usual places. A new file gets Home before them and the Trash after, and no other defaults.
+/// Returns how many were added.
+pub fn import_folders(file: &Path, folders: &[PathBuf]) -> std::io::Result<usize> {
+    let home = crate::xdg::home();
+    let usual = defaults(&home);
+    let as_place = |path: &PathBuf| {
+        (usual.iter())
+            .find(|place| place.target == PlaceTarget::Path(path.clone()))
+            .map(|place| (place.title.clone(), place.icon.clone()))
+            .unwrap_or_else(|| {
+                let target = PlaceTarget::Path(path.clone());
+                (fallback_title(&target), "folder".into())
+            })
+    };
+    if folders.is_empty() {
+        return Ok(0);
+    }
+    if !file.exists() {
+        edit_file(file, |text| {
+            // The defaults this file would stand for, without the ones Finder hasn't got.
+            let mut text = text.to_owned();
+            for place in &usual {
+                let keep = place.target == PlaceTarget::Trash
+                    || place.target == PlaceTarget::Path(home.clone());
+                if !keep && let Some(range) = find_bookmark(&text, &place.target) {
+                    text = splice(&text, whole_lines(&text, range), "");
+                }
+            }
+            Ok(Some(text))
+        })?;
+    }
+    let mut added = 0;
+    for path in folders {
+        let Some(href) = href_for_path(path) else {
+            continue;
+        };
+        let (title, icon) = as_place(path);
+        let target = PlaceTarget::Path(path.clone());
+        if add_bookmark(file, &title, &href, &icon, &target)? {
+            added += 1;
+            // The Trash stays last.
+            move_place(file, &target, Some(&PlaceTarget::Trash))?;
+        }
+    }
+    Ok(added)
+}
+
+/// Put the bookmark for `target` just before the one for `before`, or last. Returns false if
+/// nothing moved.
+pub fn move_place(
+    file: &Path,
+    target: &PlaceTarget,
+    before: Option<&PlaceTarget>,
+) -> std::io::Result<bool> {
+    edit_file(file, |text| {
+        if before == Some(target) {
+            return Ok(None);
+        }
+        let Some(range) = find_bookmark(text, target) else {
+            return Ok(None);
+        };
+        let range = whole_lines(text, range);
+        let moved = text[range.clone()].to_owned();
+        let rest = splice(text, range, "");
+        let at = match before {
+            Some(before) => match find_bookmark(&rest, before) {
+                Some(next) => whole_lines(&rest, next).start,
+                None => return Ok(None),
+            },
+            None => closing_xbel(&rest)?,
+        };
+        Ok(Some(splice(&rest, at..at, &moved)))
+    })
+}
+
+/// `range` with the indentation before it and the line break after it.
+fn whole_lines(text: &str, range: Range<usize>) -> Range<usize> {
+    let line = text[..range.start].rfind('\n').map_or(0, |i| i + 1);
+    let start = if text[line..range.start].trim().is_empty() {
+        line
+    } else {
+        range.start
+    };
+    let end = range.end + usize::from(text[range.end..].starts_with('\n'));
+    start..end
 }
 
 /// Add a password-free SMB/NFS/SFTP address the same way Dolphin stores a network bookmark.
@@ -587,19 +688,8 @@ pub fn remove_place(file: &Path, target: &PlaceTarget) -> std::io::Result<bool> 
         let Some(range) = find_bookmark(text, target) else {
             return Ok(None);
         };
-        // Take the element's own line (indentation and newline) with it.
-        let line = text[..range.start].rfind('\n').map_or(0, |i| i + 1);
-        let start = if text[line..range.start].trim().is_empty() {
-            line
-        } else {
-            range.start
-        };
-        let end = if text[range.end..].starts_with('\n') {
-            range.end + 1
-        } else {
-            range.end
-        };
-        Ok(Some(splice(text, start..end, "")))
+        // Take the element's own line with it.
+        Ok(Some(splice(text, whole_lines(text, range), "")))
     })
 }
 
@@ -736,8 +826,11 @@ fn write_atomic(file: &Path, contents: &str) -> std::io::Result<()> {
     std::fs::File::open(dir)?.sync_all()
 }
 
-/// Trash's browsable folder (freedesktop Trash spec, home trash only until M4).
+/// The folder that stands for the Trash: the home one, though the view shows every disk's.
 pub fn trash_files_dir() -> PathBuf {
+    if cfg!(target_os = "macos") {
+        return crate::xdg::home().join(".Trash");
+    }
     crate::xdg::data_home().join("Trash/files")
 }
 
@@ -995,6 +1088,48 @@ mod tests {
         let left = parse(&std::fs::read_to_string(&f).unwrap());
         assert_eq!(left.len(), 5);
         assert!(left.iter().all(|p| p.target != PlaceTarget::Trash));
+    }
+
+    #[test]
+    fn moving_a_place_keeps_everything_about_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("user-places.xbel");
+        std::fs::write(&file, XBEL).unwrap();
+        let projects = PlaceTarget::Path("/home/u/My Projects".into());
+        let home = PlaceTarget::Path("/home/u".into());
+        let order = || -> Vec<String> {
+            let places = read_from(&file).places;
+            places.into_iter().map(|place| place.title).collect()
+        };
+        assert!(move_place(&file, &projects, Some(&home)).unwrap());
+        assert_eq!(order()[..3], ["Proj & Co", "Home", "Trash"]);
+        assert!(move_place(&file, &home, None).unwrap());
+        assert_eq!(order().last().unwrap(), "Home");
+        let last = read_from(&file).places.pop().unwrap();
+        assert_eq!(last.icon, "user-home", "its icon goes with it");
+        assert!(!move_place(&file, &home, Some(&home)).unwrap());
+        let gone = PlaceTarget::Path("/nowhere".into());
+        assert!(!move_place(&file, &home, Some(&gone)).unwrap());
+        assert!(!move_place(&file, &gone, None).unwrap());
+        assert_eq!(order().len(), 7);
+    }
+
+    #[test]
+    fn imported_folders_stand_between_home_and_the_trash() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("user-places.xbel");
+        let folders = ["/srv/b".into(), "/srv/a".into()];
+        assert_eq!(import_folders(&file, &folders).unwrap(), 2);
+        let titles = || -> Vec<String> {
+            let places = read_from(&file).places;
+            places.into_iter().map(|place| place.title).collect()
+        };
+        assert_eq!(titles(), ["Home", "b", "a", "Trash"]);
+        let more = ["/srv/a".into(), "/srv/c".into()];
+        assert_eq!(import_folders(&file, &more).unwrap(), 1);
+        assert_eq!(titles(), ["Home", "b", "a", "c", "Trash"]);
+        assert_eq!(import_folders(&dir.path().join("none"), &[]).unwrap(), 0);
+        assert!(!dir.path().join("none").exists());
     }
 
     #[test]

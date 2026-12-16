@@ -1,0 +1,38 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XNET-TEST 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xnet\-test \- Measure throughput in both directions (planned)
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxnet test\fR [\fB\-\-hosts\fR] [\fB\-\-json\fR] [\fB\-\-duration\fR] [\fB\-\-limit\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIHOST\fR] 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Measure throughput in both directions (planned)
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-\-hosts\fR \fI<SELECTOR>\fR
+Test every pair in this host selection
+.TP
+\fB\-\-json\fR
+Write interface rates as JSON
+.TP
+\fB\-\-duration\fR \fI<SECONDS>\fR [default: 10]
+Test duration in seconds
+.TP
+\fB\-\-limit\fR \fI<RATE>\fR
+Cap test traffic at RATE
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIHOST\fR]
+Host to test
+.SH "SEE ALSO"
+.BR xnet (1)

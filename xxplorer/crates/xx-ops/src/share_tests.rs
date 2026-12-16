@@ -95,7 +95,7 @@ fn interrupted(result: anyhow::Result<JobOutcome>) {
 }
 
 /// Run `f` with `on` injected, and clear it afterwards even if `f` panics.
-fn with<T>(on: u32, f: impl FnOnce() -> T) -> T {
+pub(crate) fn with<T>(on: u32, f: impl FnOnce() -> T) -> T {
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
@@ -239,6 +239,59 @@ fn a_crash_after_moving_the_old_item_aside_resumes_the_overwrite() {
         clean(&Job::open(&journal).unwrap().run(quiet).unwrap())
     });
     assert_eq!(fs::read(f.dst.join("data")).unwrap(), b"incoming");
+    assert_eq!(f.names(), ["data"]);
+}
+
+/// An overwrite interrupted while neither item has the name.
+fn displaced(f: &Fixture) -> Job {
+    let on = EXCHANGE_INVAL | NO_REPLACE_INVAL;
+    let mut job = overwrite(f, on);
+    with(on | CRASH_AFTER_DISPLACE, || interrupted(job.run(quiet)));
+    assert!(!f.dst.join("data").exists());
+    job
+}
+
+#[test]
+fn giving_up_an_interrupted_overwrite_returns_the_old_item() {
+    for skip in [false, true] {
+        let f = Fixture::new();
+        let mut job = displaced(&f);
+        if skip {
+            job.skip(0).unwrap();
+        } else {
+            job.discard().unwrap();
+        }
+        assert_eq!(fs::read(f.dst.join("data")).unwrap(), b"existing");
+        assert_eq!(f.names(), ["data"]);
+    }
+}
+
+#[test]
+fn keeping_both_after_an_interrupted_overwrite_keeps_the_old_item() {
+    let f = Fixture::new();
+    let mut job = displaced(&f);
+    job.keep_both(0).unwrap();
+    clean(&job.run(quiet).unwrap());
+    assert_eq!(fs::read(f.dst.join("data")).unwrap(), b"existing");
+    assert_eq!(fs::read(f.dst.join("data (2)")).unwrap(), b"incoming");
+    assert_eq!(f.names(), ["data", "data (2)"]);
+}
+
+#[test]
+fn the_old_item_is_kept_when_another_took_its_name() {
+    let f = Fixture::new();
+    let mut job = displaced(&f);
+    fs::write(f.dst.join("data"), b"another").unwrap();
+    let error = job.discard().unwrap_err();
+    assert!(format!("{error:#}").contains("The replaced item is kept in"));
+    assert_eq!(fs::read(f.dst.join("data")).unwrap(), b"another");
+    let stage = f.names().into_iter().find(|name| name != "data").unwrap();
+    let kept = f.dst.join(stage).join("replaced");
+    assert_eq!(fs::read(kept).unwrap(), b"existing");
+    // Moving the other one away lets the job finish cleaning up.
+    fs::remove_file(f.dst.join("data")).unwrap();
+    job.discard().unwrap();
+    assert_eq!(fs::read(f.dst.join("data")).unwrap(), b"existing");
     assert_eq!(f.names(), ["data"]);
 }
 

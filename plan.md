@@ -21,12 +21,20 @@ and honest about its progress.
 | This plan | `plan.md` |
 | Front page | `README.md` |
 | Suite logo | `assets/xcalibur-logo-light.png`, `assets/xcalibur-logo-dark.png`, source `assets/xcalibur-logo.jpg` |
-| xs (rsync work-alike) | `xs/` — `README.md`, `backlog*.md`, `plan-xdo.md`, `plan-sftp.md`; the Rust port in `xs/rs/` (`README.md`, `HANDOFF.md`, `backlog*.md`) |
-| xc, xct (archiver, GNU tar port) | `xc/` — `plan.md`, `plan-library.md`, `backlog*.md` (`backlog-xs.md`: what xs needs from xc) |
+| xs (rsync work-alike) | `xs/` — `README.md`, [`backlog.md`](xs/backlog.md), `plan-xdo.md`, `plan-sftp.md`; the Rust port in `xs/rs/` (`README.md`, `HANDOFF.md`); old backlogs in `docs/legacy/xs/` |
+| xc, xct (archiver, GNU tar port) | `xc/` — [`backlog.md`](xc/backlog.md), `plan.md`, `plan-library.md`; old backlogs in `docs/legacy/xc/` |
 | xdis, xd (distributed batch runner) | `xdis/` — `plan.md`, `backlog-parallel.md`, `backlog-ffmpeg.md`, `plan-windows.md` |
-| xv (remote desktop) | `xv/` — `plan.md`, `backlog*.md` |
+| xv (remote desktop) | `xv/` — `plan.md`, `backlog*.md`; the GPUI app in [backlog-xv.md](backlog-xv.md) |
+| xsh (per-machine daemon, ssh-free transport and remote shell) | `xsh/` — `backlog-daemon.md` |
+| xdu (disk usage in the terminal) | `xdu/` — `README.md`; stories in E5 below |
+| xon (fleet command runner) | `xon/` — `README.md`; stories in E6.3 below |
+| xsum (tree checksums and signatures) | `xsum/` — `README.md`; stories in E6.4 below |
+| xt (timer and watcher) | `xt/` — `README.md`; stories in E4 below |
 | xtop (resource monitor) | `xtop/` — `plan.md`, `backlog.md` |
-| xxplorer (file manager) | `xxplorer/` — `plan.md`, `plan-ncdu.md` (xxdu), `plan-extract.md`, `plan-imager.md`, `docs/` |
+| xdisk, xxdisk (drive and pool health: a command and a desktop app; planned) | `xdisk/` — `plan.md` |
+| xnet (network monitor and link diagnostics) | `xnet/` — [plan.md](xnet/plan.md), E14 in `backlog-utilities.md` |
+| xlog, xwho (proposed system utilities) and xtop's disk drilldown | `backlog-utilities.md` |
+| xxplorer (file manager) | `xxplorer/` — [`backlog.md`](xxplorer/backlog.md), `plan.md`, `plan-ncdu.md` (xxdu), `plan-extract.md`, `plan-imager.md`, `docs/` |
 | xxtract (archive manager) | `xxtract/` — `plan.md` |
 | xxbackup (backup system) | `xxbackup/` — `plan.md`, `design/` |
 | Pre-monorepo repositories, with full history, branches and worktrees | `~/Projects/.pre-xcalibur/<name>` on the owner's machine (§3.2) |
@@ -47,8 +55,10 @@ and honest about its progress.
    available as a live display or as machine-readable JSON.
 4. **Engines are libraries.** Every engine is a headless, tested library crate. Command-line tools
    and desktop apps are thin layers over it. No engine depends on a UI.
-5. **Your machines, plain ssh.** Multi-machine features reach other hosts over ssh with no daemon,
-   no open port and no cloud account. Peer-to-peer (iroh) is an option, never a requirement.
+5. **Your machines, ssh or xsh.** Multi-machine features reach other hosts over ssh, or over
+   [xsh](xsh/backlog-daemon.md), the suite's own daemon and post-quantum transport. Every tool
+   keeps working over plain ssh with no daemon, no open port and no cloud account. xsh is
+   recommended but never required, and peer-to-peer (iroh) stays an option, not a requirement.
 6. **Linux first, macOS second.** Linux x86-64 is the reference platform. macOS is supported where
    a project already supports it (xs, xdis, xv, xtop). Windows is per-project and optional.
 
@@ -114,6 +124,9 @@ xcalibur/
   xc/          xc, xct, xc-core
   xdis/        xdis, xd and the xdis-* crates
   xv/          xv and its crates
+  xon/         xon, run a command on many hosts
+  xsum/        xsum, tree checksums and signatures
+  xt/          xt, the timer and watcher
   xtop/        xtop
   xxplorer/    xxplorer and its 15 headless xx-* crates
   xxtract/     xxtract
@@ -181,6 +194,10 @@ CI enforces this with `cargo deny` bans or a small check of `cargo metadata`.
 | `xdis` | `xdis/` | GNU parallel across machines | Rust | in production (28,858-archive AVIF conversion) |
 | `xd` | `xdis/` | `fd -x`, distributed | Rust | working |
 | `xv` | `xv/` | remote desktop (Parsec, RustDesk) | Rust | early development |
+| `xdu` | `xdu/` | ncdu | Rust | E5 implemented |
+| `xon` | `xon/` | pssh, pdsh | Rust | XON-1 to XON-3 implemented |
+| `xsum` | `xsum/` | b3sum, hashdeep, tree comparison | Rust | XSUM-1 to XSUM-4 implemented |
+| `xt` | `xt/` | at, sleep, timeout, watch, entr | Rust | E4 implemented |
 | `xtop` | `xtop/` | btop | Rust | M1–M3 done |
 | `xxplorer` | `xxplorer/` | Dolphin with a Finder look | Rust, GPUI | M6 current |
 | `xxtract` | `xxtract/` | Ark, 7-Zip, WinRAR | Rust, GPUI | M4 (desktop and polish) |
@@ -190,16 +207,15 @@ CI enforces this with `cargo deny` bans or a small check of `cargo metadata`.
 
 | Tool | Works like | Epic | Priority |
 |---|---|---|---|
-| `xt` | `at`, `sleep`, `timeout`, `watch`, `entr` and a stopwatch | E4 | P1 |
-| `xdu` | ncdu | E5 | P1 |
 | `xs https://…` | aria2, wget (was `xget`) | E3 | P1 |
 | `xs --write-devices` | dd, Etcher (was `xdd`) | E3 | P1 |
 | `xq` | pueue, a job queue | E6.1 | P2 (first multi-machine tool) |
 | `xsend`, `xrecv` | LocalSend, magic-wormhole | E6.2 | P2 (second) |
-| `xon` | pssh, pdsh | E6.3 | P2 |
-| `xsum` | b3sum, hashdeep, tree comparison | E6.4 | P2 |
-| `xtop --host` | btop on another machine | E6.5 | P2 |
 | `xrm` | trash-cli | E7 | P3 |
+| `xdisk` | smartctl, `zpool status` | E11 | P1 |
+| `xwho` | lsof, ss, fuser | E13 | P1 |
+| `xnet` | nethogs, iperf3, mtr | E14 | P2 |
+| `xlog` | journalctl, lnav | E15 | P2 |
 | `xxdu` | Filelight, WinDirStat | E8 | per `xxplorer/plan-ncdu.md` |
 
 ---
@@ -261,7 +277,7 @@ compatible mode and document the mapping.
 **Goal.** One repository that builds every tool with one command, with nothing fetched from a
 sibling checkout.
 
-**MONO-1 — Bring the Rust xs into xcalibur.** S · **done 2026-12-09**
+**MONO-1 — Bring the Rust xs into xcalibur.** S · **Done 2026-12-09 11:15:28 CST**
 *As a user, I want the maintained Rust `xs` in the monorepo, so that the suite's sync engine is not
 missing from it.*
 - AC: `xs/rs/` (crates `xs-wire`, `xs-rs`, `xs-helper`, `xs-blast`) is imported from xsyncv4's
@@ -278,7 +294,7 @@ missing from it.*
   (`the_log_reads_as_rsyncs_in_every_direction`, `a_write_error_on_the_receiving_host_ends_the_copy`),
   each of which passes when run alone. MONO-11 tracks it.
 
-**MONO-10 — A version stamp that survives the move.** S · **done 2026-12-09**
+**MONO-10 — A version stamp that survives the move.** S · **Done 2026-12-09 12:31:47 CST**
 *As a user, I want `xs-rs --version` to name the xs source it was built from, so that xdis's
 cross-host version check means the same thing inside and outside the monorepo.*
 - AC: the stamp is the latest commit that touched `xs/rs/` (`git log -1 --format=%h -- .`),
@@ -287,7 +303,7 @@ cross-host version check means the same thing inside and outside the monorepo.*
 - Done: `xs/rs/xs-rs/build.rs` stamps `git log -1 -- xs/rs` (`XS_RS_GIT_HASH` still overrides it);
   `xdis/docs/hosts.md` says what the check compares and that an xsyncv4 build stamps differently.
 
-**MONO-11 — Deflake the xs-rs tests.** S · **done 2026-12-09**
+**MONO-11 — Deflake the xs-rs tests.** S · **Done 2026-12-09 12:31:47 CST**
 *As a user, I want the xs-rs suite to pass every time, so that CI failures mean real bugs.*
 - AC: 20 consecutive full runs pass on the owner's machine with default test parallelism.
 - AC: tests that need exclusive resources (ports, timing, fixed paths) say so and are serialized.
@@ -305,7 +321,7 @@ cross-host version check means the same thing inside and outside the monorepo.*
   build in one tmpfs, the suites fail for reasons that are not bugs. Keep `TMPDIR` on a tmpfs
   with room to spare.
 
-**MONO-2 — One Cargo workspace.** L · **done 2026-12-09**
+**MONO-2 — One Cargo workspace.** L · **Done 2026-12-09 12:31:41 CST**
 *As a user, I want `cargo build` at the root to build every tool, so that dependencies are compiled
 once and versions cannot drift between projects.*
 - AC: the root `Cargo.toml` lists every crate; per-project `[workspace]` tables are gone.
@@ -333,7 +349,7 @@ once and versions cannot drift between projects.*
     the projects that had no CI do not.
   - `just` is not installed on the owner's machine; the justfiles are untested.
 
-**MONO-3 — Retire the fetch scripts.** M · **done 2026-12-09**
+**MONO-3 — Retire the fetch scripts.** M · **Done 2026-12-09 12:31:41 CST**
 *As a user, I want sibling crates referenced by path, so that no build depends on a snapshot
 checked out into `third_party/`.*
 - AC: `xxtract/scripts/fetch-xc.sh` and `fetch-xxplorer.sh` are removed; `xc-core` and the ported
@@ -345,7 +361,7 @@ checked out into `third_party/`.*
   `../xc`, `../xs` and `../xxplorer`. The builds need no `fetch-mkit.sh` any more (mkit comes from its
   git pin), so its two copies stay in xxplorer and xxtract only for working on mkit locally.
 
-**MONO-4 — One CI.** M · **done 2026-12-09**
+**MONO-4 — One CI.** M · **Done 2026-12-09 16:25:02 CST**
 *As a user, I want CI at the root that builds and tests only what changed, so that the monorepo is
 not slower to work in than the separate repositories were.*
 - AC: the per-project `.github/workflows` move to the root with path filters.
@@ -372,7 +388,7 @@ not slower to work in than the separate repositories were.*
     semver check (it needs `v*` release tags), xv's macOS and Windows matrix (xv is out of CI until
     MONO-12).
 
-**MONO-5 — One license.** S · **done 2026-12-09**
+**MONO-5 — One license.** S · **Done 2026-12-09 11:20:08 CST**
 *As a user, I want one license for the suite, so that contributors and packagers know the terms.*
 - AC: a decision in §9 between MIT and MIT OR Apache-2.0 (today: xc, xdis and xs-rs MIT, xv MIT
   OR Apache-2.0, xxplorer Apache-2.0; the C++ xs, xtop and xxtract unstated).
@@ -380,7 +396,7 @@ not slower to work in than the separate repositories were.*
 - Done: MIT OR Apache-2.0 (owner's choice); `LICENSE-MIT` and `LICENSE-APACHE` at the root, every
   crate's `license` says so, and the project READMEs point at them.
 
-**MONO-6 — Renames.** S · **done 2026-12-09**
+**MONO-6 — Renames.** S · **Done 2026-12-09 11:18:29 CST**
 *As a user, I want folders and binaries to share one name, so that I never have to remember which
 repo builds which program.*
 - AC: `xdo/` → `xdis/` and `xsyncv4/` → `xs/`, with `~/Projects/xdo` and `~/Projects/xsyncv4` kept
@@ -395,7 +411,7 @@ repo builds which program.*
 - AC: the benchmark harness compares xs-rs against rsync and the last C++ release.
 - AC: after one release with both, `legacy/` is deleted; it remains in history.
 
-**MONO-8 — Repository hygiene.** S · **done 2026-12-09**
+**MONO-8 — Repository hygiene.** S · **Done 2026-12-09 12:31:21 CST**
 *As a user, I want a lean checkout, so that cloning the suite is fast.*
 - AC: generated output (`xs/sites/xsync/dist/`, 3,784 benchmark result files) moves to a
   `benchmarks` branch, GitHub Releases or Git LFS; the decision is recorded in §9.
@@ -442,7 +458,7 @@ stranded in an archive I will forget about.*
 
 ### E1 — Shared crates · P0 · M
 
-**XC-TERM — `x-term`.** M
+**XC-TERM — `x-term`.** M · **Done 2026-12-09 13:19:27 CST**
 *As a user, I want every tool's progress, errors and colors to look the same, so that the suite
 feels like one product.*
 - AC: implements §5.2 (live display and NDJSON events) and §5.3 (exit codes, error format).
@@ -465,7 +481,7 @@ feels like one product.*
   and `xc/crates/xc-cli/tests/snapshots/progress-rows.txt` (`XCAL_BLESS=1`, `XC_BLESS=1`).
 - Done in CONTRACT-1: the tools' JSON is `x_term::event`'s (`docs/events.md`).
 
-**XC-HOSTS — `x-hosts`.** M
+**XC-HOSTS — `x-hosts`.** M · **Done 2026-12-09 14:34:56 CST**
 *As a user, I want to describe my machines once, so that xdis, xs, xq, xon, xsend, xv and xtop
 all know them.*
 - AC: reads `~/.config/xcalibur/hosts.toml` (§5.4) and migrates `~/.config/xdis/xdis.toml`'s worker
@@ -492,7 +508,7 @@ all know them.*
 - Left: no other tool reads hosts.toml yet (xs, xv and xtop do in XQ-7, XSEND-2, XON-1, XDU-4,
   XTOP-H1), and xdis has no selector option yet: `--worker NAME` still names one worker at a time.
 
-**XC-TIME — `x-time`.** S
+**XC-TIME — `x-time`.** S · **Done 2026-12-09 15:23:38 CST**
 *As a user, I want every tool to read times and durations the same way, so that `25m`, `1h30m`,
 `00:00` and `tomorrow 09:00` mean the same in xt, xq and xc.*
 - AC: parses durations, clock times (next occurrence), dates, and `every <duration>`.
@@ -513,10 +529,9 @@ all know them.*
 - Done: property tests (proptest) round-trip durations to the nanosecond, times to the second in
   seven zones (also around each 2026 change in London, New York and Lord Howe), and every `When`.
   Named tests cover both London and New York changes. xdis's `timeout_per_gb` reads through it.
-- Left: xt and xq do not exist yet; xc's `touch -d` keeps GNU `date` syntax (`parse_datetime`),
-  which is a compatibility promise, not the suite's syntax.
+- xt and xq use `x-time`. xc keeps GNU `date` syntax for `touch -d` (`parse_datetime`).
 
-**XC-CONFIG — `x-config`.** S
+**XC-CONFIG — `x-config`.** S · **Done 2026-12-09 15:34:36 CST**
 *As a user, I want config, state and cache paths to follow XDG, so that the suite is tidy.*
 - AC: implements §5.4 paths and the `XCAL_<TOOL>_<SETTING>` environment convention.
 - Done: `crates/common/x-config` resolves the XDG folders (an unset, empty or relative `XDG_*`
@@ -567,7 +582,7 @@ that fixing a widget fixes it everywhere.*
 
 ### E2 — Adopt the contract · P1 · M
 
-**CONTRACT-1 — Every tool on `x-term`.** M
+**CONTRACT-1 — Every tool on `x-term`.** M · **Done 2026-12-09 18:16:18 CST**
 *As a user, I want `--progress=json` from every tool, so that I can script and monitor any of them
 the same way.*
 - AC: xs, xc, xct, xdis, xd and xtop (where it applies) emit the §5.2 schema.
@@ -586,7 +601,7 @@ the same way.*
 - Left: exit codes stay each tool's own (xc's 130 for an interrupt, xdis's 3 for no workers);
   §5.3's table is XC-TERM's, and moving to it changes scripts that read them.
 
-**CONTRACT-2 — Man pages and completions.** S
+**CONTRACT-2 — Man pages and completions.** S · **Done 2026-12-09 18:16:18 CST**
 *As a user, I want `man xs` and tab completion for every tool, so that I never need the README to
 remember an option.*
 - AC: `man/` and `completions/` are generated in CI from clap definitions and checked in.
@@ -602,7 +617,7 @@ remember an option.*
   package installs the generated pages and the completions.
 - Left: xv, once it is back in CI (MONO-12); it has `xv man` and `xv completions` meanwhile.
 
-**CONTRACT-3 — Optional multi-call binary.** S · P3
+**CONTRACT-3 — Optional multi-call binary.** S · P3 · **Done 2026-12-09 18:30:21 CST**
 *As a user, I want an optional single `xcalibur` binary, so that I can drop the command-line tools on
 a machine as one file.*
 - AC: a `multicall` feature builds one binary that dispatches on `argv[0]`;
@@ -622,7 +637,7 @@ a machine as one file.*
 
 ### E3 — xs grows: library, downloads and device images · P1 · L
 
-**XS-LIB — xs as a library.** M
+**XS-LIB — xs as a library.** M · **Done 2026-12-09 20:59:51 CST**
 *As a user, I want xdis and xxbackup to call the sync engine directly, so that they do not have to
 spawn and parse a subprocess (xdis's XDO-06).*
 - AC: `xs-engine` (library) holds what `xs-rs` does today; the `xs` binary is a thin CLI over it.
@@ -643,7 +658,7 @@ spawn and parse a subprocess (xdis's XDO-06).*
   `XS_DATA_STREAMS` (iroh's extra pipes) is for the program, whose descriptors a concurrent run could
   inherit.
 
-**XS-GET — Downloads (was `xget`).** M
+**XS-GET — Downloads (was `xget`).** M · **Done 2026-12-10 09:15:06 CST**
 *As a user, I want `xs https://example.org/big.iso ~/Downloads/` to download in parallel, resume
 after an interruption and verify the file, so that I do not need a separate downloader.*
 - AC: `http://` and `https://` sources are recognized; `rsync://` keeps its rsync meaning.
@@ -655,8 +670,12 @@ after an interruption and verify the file, so that I do not need a separate down
   under its real name.
 - AC: several URLs in one command are fetched concurrently with one live display.
 - AC: ports what `xs/src/http_download.cpp` does today.
+- Done: Rust `xs-rs` defaults to four range connections per file and four concurrent files.
+  It supports aria2-style split controls, URL lists, retries, headers and output names, with
+  a single-stream fallback. Resume checks stored XXH3-128 prefixes and requires a strong ETag
+  or a whole-file checksum. This is HTTP(S) download mode, not a BitTorrent or Metalink client.
 
-**XS-DD — Device images (was `xdd`).** M
+**XS-DD — Device images (was `xdd`).** M · **Done 2026-12-10 09:15:06 CST**
 *As a user, I want `xs --write-devices image.iso.xz /dev/sdX` to write a disk image safely, so that
 I can flash a USB stick without fearing I picked the wrong disk.*
 - AC: uses rsync's own `--write-devices` option name, so the command line stays rsync-compatible.
@@ -668,6 +687,11 @@ I can flash a USB stick without fearing I picked the wrong disk.*
 - AC: the reverse, `xs /dev/sdX backup.img.zst`, images a device into a compressed file.
 - AC: built on `xx-image` (xxplorer's Disk Imager engine) and what `xs/src/dd.cpp` does; the
   xxplorer Disk Imager and `xs` share one engine.
+- Done: Linux `xs-rs` uses `xc-core` streaming codecs and the Disk Imager's `xx-image` write,
+  sync and readback pipeline. It checks partitions, holders, mounts and active swap before
+  writing, and publishes compressed backups only when complete. File-backed tests cover all
+  four compressed formats, and a dry run refused the mounted boot disk. No physical disk was
+  written in verification.
 
 ### E4 — xt, the timer and watcher · P1 · M
 
@@ -690,7 +714,7 @@ xt ls                            # pending detached timers
 xt cancel ID
 ```
 
-**XT-1 — Run at a time.** S
+**XT-1 — Run at a time.** S · **Implemented 2026-12-11**
 *As a user, I want `xt 00:00 -x cmd` to run a command at the next midnight, so that I can schedule
 one-off jobs without `at`.*
 - AC: clock times mean the next occurrence; xt prints the absolute time and the time remaining
@@ -700,32 +724,32 @@ one-off jobs without `at`.*
 - AC: if the machine was asleep at the target time, xt runs the command on wake and says it is late,
   unless `--skip-missed`.
 
-**XT-2 — Run after a duration.** S
+**XT-2 — Run after a duration.** S · **Implemented 2026-12-11**
 *As a user, I want `xt 25m -x cmd`, so that I can delay a command without doing arithmetic.*
 - AC: durations count on `CLOCK_BOOTTIME`, so time asleep counts; `--awake` uses
   `CLOCK_MONOTONIC` instead.
 - AC: a countdown shows on a TTY; nothing is drawn when not on a TTY.
 
-**XT-3 — Time limits.** S
+**XT-3 — Time limits.** S · **Implemented 2026-12-11**
 *As a user, I want `xt -k 2h -- cmd`, so that a runaway command stops on its own.*
 - AC: sends SIGTERM at the limit and SIGKILL after `--grace` (default 10 s); exit code 124 as GNU
   `timeout`.
 - AC: combines with a start time: `xt 02:00 -k 1h -x job`.
 
-**XT-4 — Repeat.** S
+**XT-4 — Repeat.** S · **Implemented 2026-12-11**
 *As a user, I want `xt every 15m -x cmd`, so that I can poll something without writing a loop.*
 - AC: the next run is scheduled from the previous start, not its end; overlapping runs are skipped
   unless `--overlap`.
 - AC: `--count N` and `--until TIME` end the repetition.
 
-**XT-5 — Watch output (was `xw`).** S
+**XT-5 — Watch output (was `xw`).** S · **Implemented 2026-12-11**
 *As a user, I want `xt every 2s --diff -- cmd` to redraw a command's output and highlight what
 changed, so that I can replace `watch`.*
 - AC: full-screen redraw on a TTY, with the changed characters highlighted, and the exit status and
   time in a header line.
 - AC: `--exit-on-change` and `--exit-on-success` end the watch.
 
-**XT-6 — Run on file changes (was `xw`).** M
+**XT-6 — Run on file changes (was `xw`).** M · **Implemented 2026-12-11**
 *As a user, I want `xt on src/ -x cargo test` to rerun a command when files change, so that I can
 replace `entr` and `watchexec`.*
 - AC: uses `xx-watch` (inotify, coalesced batches) on Linux and FSEvents on macOS.
@@ -733,54 +757,85 @@ replace `entr` and `watchexec`.*
 - AC: a change during a run restarts it with `--restart`, or queues one more run otherwise.
 - AC: `{}` in the command expands to the changed paths.
 
-**XT-7 — Survive logout and reboot.** M
+**XT-7 — Survive logout and reboot.** M · **Implemented 2026-12-11**
 *As a user, I want `xt --detach 02:00 -x backup`, so that a scheduled job runs even if I close the
 terminal or reboot.*
-- AC: creates a transient systemd user timer (`systemd-run --user --on-calendar=…`) on Linux and
-  a `launchd` job on macOS; xt keeps no process of its own.
+- AC: creates an enabled, persistent systemd user timer on Linux and a LaunchAgent on macOS.
+  The service manager starts xt only when it checks or executes a timer.
+- Linux uses installed units with `Persistent=true` so the schedule survives a reboot.
+  With user lingering enabled they can run before login. Otherwise systemd catches up when
+  the user manager starts. macOS catches up when the user logs in.
 - AC: `xt ls` lists detached timers with ID, next run and command; `xt cancel ID` removes one.
 - AC: output goes to the journal on Linux; `xt log ID` shows it.
 
-**XT-8 — Notify.** S
+**XT-8 — Notify.** S · **Implemented 2026-12-11**
 *As a user, I want `xt -n …` to notify me when the command ends, so that I can walk away.*
 - AC: a desktop notification with the exit status and duration; `--notify=ntfy:<topic>` sends to an
   ntfy server for a phone.
 
-**XT-9 — Stopwatch and countdown.** S
+**XT-9 — Stopwatch and countdown.** S · **Implemented 2026-12-11**
 *As a user, I want `xt` alone to be a stopwatch and `xt 10m` a countdown, so that I do not need
 another app.*
 - AC: Space marks a lap; `q` quits and prints the laps; a countdown rings the terminal bell and
   notifies at zero.
+
+**E4 status (2026-12-12).** `xt` is part of the Cargo workspace, the optional multicall binary,
+and the suite CI matrix. The man page and bash, fish, and zsh completions come from its CLI.
+Linux testing covered terminal redraws and character highlighting, stopwatch laps, the countdown
+bell, desktop notifications on an isolated D-Bus session, and ntfy delivery to a local HTTP
+endpoint. A Linux guest verified systemd activation, journal output, cancellation and one-shot
+catch-up after reboot. It also verified clock steps in both directions, including while
+confirmation is pending, and ACPI S3 suspend and resume with
+`--skip-missed` and `--awake`. Regression tests check that output watches stop commands at the
+capture limit and that `xt ls` excludes timers whose installation rolls back. Cross-target checks
+passed for Apple Silicon and Intel macOS. The macOS CI job runs the CLI suite, including the
+FSEvents watcher tests, and checks that a LaunchAgent fires at its deadline, preserves the command
+environment, writes a readable log, and can be cancelled. The first native macOS CI run, macOS
+login catch-up, and physical suspend and resume remain unverified.
 
 ### E5 — xdu, disk usage in the terminal · P1 · M
 
 `xdu` is an ncdu-style tool on `xx-du`, which already has the parallel scanner, node arena and ncdu
 JSON format. It is the terminal sibling of `xxdu` (`xxplorer/plan-ncdu.md`).
 
-**XDU-1 — Scan and browse.** M
+**XDU-1 — Scan and browse.** M · **Implemented 2026-12-14**
 *As a user, I want `xdu /` to scan in parallel and let me browse the tree by size, so that I can find
 what is eating a disk.*
 - AC: ratatui tree list sorted by size, with apparent and disk usage, item counts and a bar.
 - AC: scans on all cores; stays on one filesystem unless `--cross-filesystems`.
 - AC: faster than ncdu on a 1-million-file tree; the benchmark is checked in.
 
-**XDU-2 — Export and import.** S
+**XDU-2 — Export and import.** S · **Implemented 2026-12-14**
 *As a user, I want `xdu -o scan.json` and `xdu -f scan.json`, so that I can scan a server and browse
 the result later or elsewhere.*
 - AC: reads and writes ncdu's JSON format, compatible with ncdu 1.x and 2.x imports.
 
-**XDU-3 — Delete safely.** S
+**XDU-3 — Delete safely.** S · **Implemented 2026-12-14**
 *As a user, I want to delete from inside xdu, so that I can clean up as I browse.*
 - AC: `d` moves to the freedesktop trash through `xx-ops`; permanent delete asks for confirmation
   and is disabled with `--read-only`.
 
-**XDU-4 — Remote scans.** S · P2
+**XDU-4 — Remote scans.** S · P2 · **Implemented 2026-12-14**
 *As a user, I want `xdu apollo:/mnt`, so that I can see another machine's disk from here.*
 - AC: runs `xdu -o -` over ssh through `x-hosts` and browses the stream locally.
 
-**XDU-5 — Treemap in the terminal.** S · P3
+**XDU-5 — Treemap in the terminal.** S · P3 · **Implemented 2026-12-14**
 *As a user, I want a treemap view, so that I can spot big files at a glance.*
 - AC: uses `xx-du`'s treemap maths and draws with block characters.
+
+**E5 status (2026-12-14).** `xdu` is in the Cargo workspace, the multicall binary, CI, the man pages and the completions.
+[xdu/README.md](xdu/README.md) has its keys and what it counts.
+
+- **Speed.** A million files on ext4, cache warm, on a machine busy encoding: 0.64 s, against 2.75 s for ncdu 2.9.2 as it
+  comes. ncdu with `-t32` is about as fast as xdu (0.55 s). Both count the same items and bytes. The benchmark is
+  `xdu/bench/compare.py`.
+- **Browsing works while the scan runs.** `r` scans one folder again, also one on another filesystem.
+- **Removing.** `d` uses the Trash and `u` puts it back. `D` asks first. An item that changed since the scan is left alone.
+  Saved and remote scans cannot be changed.
+- **Remote.** Tested against apollo: `/usr`, 367,575 items, in one second, with the same total as `du`.
+- **Found on the way.** In `xx-du`, a folder scanned again kept its old modified time, so it could not be trashed
+  afterwards, in xxplorer either. It also kept its old "not read" marks and errors. Both are fixed there.
+- **Left.** Not run on macOS yet. No ncdu binary exports (`ncdu -O`), only JSON.
 
 ### E6 — Multi-machine tools · P2
 
@@ -792,7 +847,7 @@ Ordered by priority. Every tool here reads `hosts.toml` (XC-HOSTS) and uses ssh 
 It starts as a local queue (pueue) on `xdis-ledger`, then dispatches to other machines through the
 xdis worker model, so that it becomes "xdis for arbitrary commands, one at a time".
 
-**XQ-1 — Queue a command.** M
+**XQ-1 — Queue a command.** M · **Done 2026-12-09 21:19:21 CST**
 *As a user, I want `xq add -- ffmpeg -i in.mkv out.mp4`, so that long jobs run one after another
 without me babysitting a terminal.*
 - AC: a per-user daemon (systemd user service, socket-activated) runs jobs; the queue is a SQLite
@@ -800,25 +855,25 @@ without me babysitting a terminal.*
 - AC: jobs keep their working directory and environment from the moment they were added.
 - AC: `xq` alone shows the queue: ID, state, command, start, duration.
 
-**XQ-2 — Follow and inspect.** S
+**XQ-2 — Follow and inspect.** S · **Done 2026-12-09 21:19:21 CST**
 *As a user, I want `xq log ID -f`, so that I can see a job's output live or after it finished.*
 - AC: stdout and stderr are kept per job, capped by size with the tail preserved.
 
-**XQ-3 — Control.** S
+**XQ-3 — Control.** S · **Done 2026-12-09 21:19:21 CST**
 *As a user, I want `xq pause`, `resume`, `kill`, `restart ID`, `remove ID`, so that I can steer the
 queue.*
 - AC: pause stops starting new jobs; `pause ID` sends SIGSTOP to a running one.
 
-**XQ-4 — Parallel slots and groups.** S
+**XQ-4 — Parallel slots and groups.** S · **Done 2026-12-09 21:19:21 CST**
 *As a user, I want `xq -j 4` and named groups (`xq add -g encode …`), so that unrelated jobs do not
 wait behind each other.*
 - AC: each group has its own slot count.
 
-**XQ-5 — Dependencies.** S
+**XQ-5 — Dependencies.** S · **Done 2026-12-09 21:19:21 CST**
 *As a user, I want `xq add --after 12 -- cmd`, so that a job waits for another to succeed.*
 - AC: a failed dependency marks dependents as `blocked`; `--after-any` runs regardless.
 
-**XQ-6 — Crash and reboot safety.** S
+**XQ-6 — Crash and reboot safety.** S · **Done 2026-12-09 21:19:21 CST**
 *As a user, I want jobs to survive a reboot, so that a power cut does not lose the queue.*
 - AC: on restart, jobs that were running are marked `interrupted` and requeued only with
   `--retry-interrupted` set on the job.
@@ -829,7 +884,7 @@ I own.*
 - AC: uses xdis's worker protocol over ssh; inputs and outputs move with `xs-engine`.
 - AC: `--on any` picks the least loaded host with a free slot.
 
-**XQ-8 — Scheduled jobs.** S
+**XQ-8 — Scheduled jobs.** S · **Done 2026-12-09 21:19:21 CST**
 *As a user, I want `xq add --at 02:00 -- cmd`, so that queueing and timing work together.*
 - AC: uses `x-time`; equivalent to `xt --detach 02:00 -x xq add -- cmd`.
 
@@ -850,10 +905,14 @@ to grow it into a full process manager: resources, scheduling, pm2-style service
 - Done, XQ-7 first version: `--on HOST`, `--on any` (the remote host with the most free slots,
   from hosts.toml `slots`) and x-hosts selectors (`@gpu`) run the job over x-hosts' shared ssh, in
   the same folder, with `-e` variables; kill and pause reach the remote process group.
+- Hosts with `transport = "xsh"` can receive direct submissions or attempts delegated by the
+  local scheduler's `--on any` and group selectors. Delegated attempts keep a local job ID,
+  stream output from the peer queue, and settle the old remote attempt before a crash retry.
+  A two-worker Linux namespace test verified scheduling, process control and recovery over xsh.
 - Done: xq is in the multicall binary, CI (`changed-projects.py`), man pages and completions.
   Tests: 9 unit, 10 end to end (a real daemon each; remote jobs through an ssh stand-in).
 - Left (XQ-7): inputs and outputs with `xs-engine`, and xdis's worker protocol in place of a plain
-  ssh command; finding a remote job again after a daemon crash. Not tried on a real second host
+  ssh command, including recovery for SSH attempts. Not tried on a real second host
   yet (apollo is busy with xdis), so milestone X3 is not met.
 - Left: macOS recovery (the pid check and `PR_SET_PDEATHSIG` are Linux only).
 - Done, xq/plan.md phase 1 (the daily driver): names and references (`last`, `3-7`, `@group`),
@@ -889,54 +948,96 @@ receive from a friend's laptop.*
 *As a user, I want `xsend --clip studio`, so that I can move a clipboard between machines.*
 - AC: text and images; on Wayland through `wl-clipboard-rs`, as xxplorer does.
 
+**Implemented.** [xsend and xrecv](xsend/README.md) use xv's PIN exchange and recognize existing
+xv viewer-to-server pairings. The receiver uses xs's compressed blocks and verified-prefix resume
+in a private staging directory, then checks the complete item's BLAKE3 digest before publishing it.
+Both commands ship with man pages and shell completions and run through the multicall binary.
+Verified paired transfer over mDNS, paired and one-time-code transfers through public iroh routing,
+and text and PNG clipboard transfers between isolated Wayland sessions. The network checks used two
+local processes on one workstation.
+
 #### E6.3 — xon, run a command on many hosts · M
 
-**XON-1 — Run everywhere.** S
+**XON-1 — Run everywhere.** S · **Implemented 2026-12-11**
 *As a user, I want `xon all -- uptime`, so that I can check or change every machine at once.*
 - AC: runs in parallel over the shared ControlMaster connections; host selectors as XC-HOSTS.
 - AC: default output groups each host's output under a header; `--prefix` interleaves lines
   prefixed by host; `--progress=json` emits events.
 - AC: a summary of exit codes per host; the exit code is the worst host's.
 
-**XON-2 — Copy and run.** S
+**XON-2 — Copy and run.** S · **Implemented 2026-12-11**
 *As a user, I want `xon @lan --put script.sh -- ./script.sh`, so that I can run a local script on
 every host.*
 - AC: files move with `xs-engine` to a per-run scratch directory that is removed afterward.
 
-**XON-3 — Fingerprint check.** S
+**XON-3 — Fingerprint check.** S · **Implemented 2026-12-11**
 *As a user, I want `xon all --check tool1 tool2`, so that I can see which hosts have which versions.*
 - AC: reuses xdis's fingerprint and doctor code.
 
+**E6.3 status (2026-12-11).** Added the standalone and multicall commands, CI,
+a man page, and generated completions. Grouped, prefixed, and JSON output use the
+shared host selector and SSH connections. Staging uses xs-engine and a private
+directory per host. The version probe uses xdis's exec fingerprint fields and
+doctor display. Authenticated IPv4 and IPv6 loopback checks covered command
+execution, transfers, fingerprints, and scratch cleanup, including interruption.
+
 #### E6.4 — xsum, hash and compare trees · M
 
-**XSUM-1 — Hash a tree.** S
+**XSUM-1 — Hash a tree.** S · **Implemented 2026-12-11**
 *As a user, I want `xsum -r dir/ > MANIFEST`, so that I can record exactly what a tree contains.*
-- AC: hashes on all cores with BLAKE3 by default (`--algo xxh3|sha256` too).
+- AC: hashes on all cores with BLAKE3 by default (`--algo xxh3|sha256|sha512|sha3-512|shake256-512` too).
 - AC: the manifest format is the one xxbackup uses (`b3sum`-compatible lines), so either tool
   verifies the other's manifests.
 
-**XSUM-2 — Verify.** S
+**XSUM-2 — Verify.** S · **Implemented 2026-12-11**
 *As a user, I want `xsum -c MANIFEST`, so that I can prove a copy or a backup is intact.*
 - AC: reports missing, extra and changed files; exit code 1 on any difference.
 
-**XSUM-3 — Compare two trees, local or remote.** M
+**XSUM-3 — Compare two trees, local or remote.** M · **Implemented 2026-12-11**
 *As a user, I want `xsum diff src/ apollo:/backup/src/`, so that I can know a copy succeeded
 without trusting the tool that made it.*
-- AC: the remote side hashes locally and sends only hashes over xs's wire protocol.
+- AC: the remote side hashes locally and returns digests and inventory metadata over xs-wire.
+  The SSH peer uses its own versioned, read-only xsum session without transferring file contents.
 - AC: `--quick` compares size and mtime first and hashes only candidates.
+
+**XSUM-4 — Post-quantum manifest signatures.** S · **Implemented 2026-12-11**
+*As a user, I want to authenticate a saved checksum list with a trusted public key.*
+- AC: key generation, detached signing, and verification support ML-DSA-44, ML-DSA-65,
+  ML-DSA-87, and SLH-DSA-SHA2-192f.
+- AC: `xsum -c` can require the signature before checking files. Signed lists can use SHA3-512,
+  SHAKE256-512, or SHA-512 for a wider file digest.
+
+**E6.4 status (2026-12-11).** Added the standalone and multicall commands with CI,
+a man page, and generated completions. Verified two-way manifest compatibility with
+stock b3sum, two-way signature compatibility with OpenSSL, and remote comparisons
+over authenticated loopback SSH.
 
 #### E6.5 — xtop on other machines · M
 
-**XTOP-H1 — One remote host.** M
+**XTOP-H1 — One remote host.** M · **Implemented 2026-12-14**
 *As a user, I want `xtop --host apollo`, so that I can watch another machine without ssh-ing into
 a terminal there.*
 - AC: a small sampler runs on the host over ssh and streams samples; xtop draws them locally.
 - AC: reuses xdis's per-machine sampling (per-core load, clocks, temperatures, memory, network,
   disk).
 
-**XTOP-H2 — Overview of all hosts.** M
+**XTOP-H2 — Overview of all hosts.** M · **Implemented 2026-12-14**
 *As a user, I want `xtop --hosts all`, so that I can see every machine at once.*
 - AC: one compact panel per host, as xdis's live view draws them; Enter opens a host full screen.
+
+**E6.5 status (2026-12-14).** `xtop --host`, `xtop --hosts` and the sampler `xtop --sample`.
+[xtop/README.md](xtop/README.md) says how they work.
+
+- **One machine** uses xtop's own screen, processes included. Process actions are off for other machines, since a process id
+  means something else here. A lost connection is retried.
+- **The overview** has every reading the sampler sends, as dense as xdis's fleet view, and the busiest processes. It samples with
+  `x-hosts`' `HostSampler`, as the xdis agents and `xsh stats` do.
+- **Wall power** from powermon where it runs, for the whole machine, in the overview and on the full screen.
+- **ssh or xsh**, as `hosts.toml` says. A paired machine without xtop falls back to `xsh stats`.
+- **Cost.** About 60 KB a second from a machine with 2,500 processes, 24 KB from one with 550, and under 10 KB for a panel. The panel's
+  sampler takes 5 % of a core at 7,000 tasks.
+- **Tested** against apollo over ssh and over xsh, and from its `xsh stats` alone.
+- **Left.** It compiles for macOS but has not run there.
 
 ### E7 — xrm, delete to the trash · P3 · S
 
@@ -958,18 +1059,24 @@ The desktop apps keep their own plans. The suite-level work is:
 | Story | What |
 |---|---|
 | GUI-1 | Adopt BLACKBIRD (E1) in xxplorer, xxtract, then xxbackup. |
-| GUI-2 | xxdu ships as its own app id per `xxplorer/plan-ncdu.md`, sharing `xx-du` with `xdu`. |
-| GUI-3 | xxtract's archive engine is `xc-core` from the workspace (MONO-3). |
+| GUI-2 | The standalone `xxdu` desktop app uses `dev.xxplorer.DiskUsage` and the `xx-du` engine. Its Plasma launch and scan were verified on 2026-12-11. See `xxplorer/plan-ncdu.md` D5. The terminal sibling `xdu` is tracked in E5. |
+| GUI-3 · **Done 2026-12-09 12:31:41 CST** | xxtract's archive engine is `xc-core` from the workspace (MONO-3). |
 | GUI-4 | xxbackup builds on `xc-core`, `xs-engine` and `xsum`'s manifest format. |
-| GUI-5 | xxplorer's Disk Imager uses the same engine as `xs --write-devices` (XS-DD). |
+| GUI-5 · **Done 2026-12-10 09:15:06 CST** | xxplorer's Disk Imager uses the same engine as `xs --write-devices` (XS-DD). |
 | GUI-6 | xxplorer's "Send to…" menu uses `xsend` to send files to paired machines. |
 
 ### E9 — Per-project roadmaps
 
-Existing tools keep their roadmaps where they are: `xc/plan.md` and backlogs, `xdis/plan.md`,
+Existing tools keep their roadmaps where they are: `xs/backlog.md`, `xc/backlog.md` and plans, `xdis/plan.md`,
 `backlog-parallel.md` and `backlog-ffmpeg.md`, `xv/plan.md`, `xtop/plan.md`,
-`xxplorer/plan.md` (M6 current), `xxtract/plan.md` (M4), `xxbackup/plan.md`. When one of them needs
+`xxplorer/backlog.md` and plans, `xxtract/plan.md` (M4), `xxbackup/plan.md`. When one of them needs
 something from another project, it is written here as a story, not in both plans.
+
+### E10–E15 — System utilities · proposed
+
+The stories are in [backlog-utilities.md](backlog-utilities.md): shared readers for drives, sockets and
+open files (E10), `xdisk` (E11), disk drilldown in `xtop` (E12), `xwho` (E13), `xnet` (E14) and `xlog`
+(E15).
 
 ---
 
@@ -1028,6 +1135,9 @@ dependencies do.
 | 2026-12-09 | Known advisories are ignored in `deny.toml` only with the story that removes them (MONO-12, MONO-13). |
 | 2026-12-09 | One CI workflow picks the projects a change touches, plus their path dependents (MONO-4). |
 | 2026-12-09 | The multicall binary is a separate crate behind a feature, not a mode of each tool: the tools' own builds and tests do not change (CONTRACT-3). |
+| 2026-12-11 | New project `xsh`: a per-machine daemon (a systemd service) with a post-quantum transport that carries the suite's traffic without ssh. Principle 5 becomes "ssh or xsh"; ssh stays supported everywhere ([xsh/backlog-daemon.md](xsh/backlog-daemon.md)). xsh is also an interactive shell for people (`xsh HOST`). |
+| 2026-12-15 | xc's limits against archive bombs (EXT-4) live in the engine and are on for every extraction, not only the CLI's: 1,000× past 1 GiB, the destination's free space, 1,000,000 members, 256 levels, 256 MiB per decoder. Fixed-size totals stay off by default, since the ratio stops bombs and a fixed size would stop big restores. A job asks before going past one only when its request says so (`Limits.ask`), so a job nobody watches fails instead of waiting. |
+| 2026-12-15 | xc encrypts with stock age (owner's choice), through the upstream `age` crate 0.13.0 with its `legacy` feature for X25519. Post-quantum recipients (`age1pq1…`) are the ones to use. X25519 works with a warning; a mix is refused, because the classical key would undo the post-quantum one. The whole tar goes inside the age file, so names and sizes are hidden; other formats inside age, manifests, signing and splitting wait. Keys reach the engine through a thread-local scope, like ZIP passwords, so engine jobs such as xxtract can't take one yet (API-6). Encryption is a preview until CR1.5's outside review. | Stock recovery with `age -d \| tar -x`, and xxbackup already chose age. The thread-local keeps keys out of serialized job requests. See [xc/docs/encryption.md](xc/docs/encryption.md). |
 
 ### Open questions
 

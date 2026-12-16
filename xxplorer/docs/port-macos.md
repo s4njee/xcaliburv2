@@ -1,30 +1,65 @@
-# macOS port: what to check
+# xxplorer on macOS
 
-The macOS port is milestone M9 in plan.md (optional, after Linux 1.0). The design is
-`design/Mac.dc.html`. This list covers everything in xxplorer that assumes Linux, freedesktop
-or KDE today, and what to check or replace on macOS. Nothing is ported yet.
+The M9 build runs the existing xxplorer file manager on GPUI’s AppKit and Metal backend.
+It includes a native title bar and application menus, Finder-style shortcuts, a file clipboard
+shared with Finder, and a sidebar for mounted volumes. The local file operations engine uses
+descriptor-relative access and Darwin’s atomic no-replace and exchange renames. Disk Usage uses
+the same scanner and export format as Linux.
 
-**How to use it.** Work section by section and tick items as they are verified on a real Mac.
-Write the outcome next to each item, and record decisions in plan.md §11.
+## Build and open
 
-The rules from `AGENTS.md` still apply:
-- the headless crates stay headless and tested;
-- filenames stay bytes;
-- data safety beats speed.
+Use a Mac with Xcode selected and the repository’s Rust toolchain installed. From the workspace
+root, run:
 
-Each item names the code it concerns, so a port can start from the code.
+```sh
+xxplorer/scripts/bundle-macos.sh
+open -a "$PWD/target/macos/XXplorer.app" "$HOME"
+```
 
-**Already prepared:** Format's macOS path (§9). Its `diskutil` arguments and the macOS
-filesystem list (APFS, exFAT, FAT32) are built and unit-tested in `xx_sys::format`. They have
-never been run on a Mac.
+The script builds the release binaries, creates the app icon and bundle, and signs it for local
+use. Use `--debug` for an incremental debug build. The optional output directory lets you keep
+multiple builds. The script prints the resulting app path.
+
+Open the bundle in Finder or use `open -a /path/to/XXplorer.app /path/to/folder` to send a folder
+or file to the running app. For command-line use, the bundle has `Contents/MacOS/xxplorer`
+(`--select PATH` selects the item in its parent), `Contents/MacOS/xxdu`, and the thumbnail helper.
+The bundle’s helper search path includes the Apple silicon and Intel Homebrew prefixes.
+
+Settings, job journals, and session state default to `~/Library/Application Support/xxplorer`.
+Caches are under `~/Library/Caches`. xxplorer honors the existing XDG environment overrides for
+isolated runs and tests. Bundles are ad-hoc signed. Public distribution still needs Developer ID
+signing and notarization.
+
+Open an application bundle or document package to launch it through macOS. To browse inside a
+package, select it and choose **Show Package Contents** from its context menu.
+
+## Verification and remaining work
+
+The signed arm64 release build launched through Launch Services on macOS 26.6.2. It received
+a file-open event in the running process and navigated to the file’s parent. WindowServer
+reported windows for xxplorer and standalone Disk Usage. The bundled `xxdu` scanned that folder
+and read its ncdu JSON export. The recovery tests exercised interruption after an APFS case-only
+rename and a cross-volume move on a disposable APFS image.
+
+Trash and undo currently use xxplorer’s own on-disk records for the startup filesystem.
+Finder Trash integration, built-in SFTP mounts, Disk Imager device selection, and the Format
+dialog’s device backend remain follow-ups. Existing mounted shares can be browsed. SMB and NFS
+connections use the system’s NetFS framework. Those connections need testing against real
+servers. The RAR5 fixture fails with the macOS 26.6 system libarchive
+(3.7.4), but an archive made by `rar` extracts correctly. Homebrew's FFmpeg 9.0.2 reports no
+transfer or primaries for HEVC HLG and PQ video, so those clips are not recognized as HDR and the
+media suite fails there. Choose the archive’s encoding when extracting
+ZIP members whose stored names are invalid UTF-8 on APFS.
+
+Priorities and the order of work are in [`backlog.md`](../backlog.md), under the macOS epics. The checklist below
+has the porting detail for each area.
 
 ---
 
 ## 1. Build, toolkit and packaging
 
-- [ ] **GPUI platform features.**
-  - The workspace enables `gpui_platform` with `wayland` and `x11` only.
-  - Add the macOS backend (Metal) and keep the exact `=` pins on the GPUI family (plan §2.1).
+- [x] **GPUI platform features.** The macOS backend uses Metal and system fonts. Linux keeps
+  its Wayland and X11 features. The GPUI and mkit pins are shared.
 - [ ] **mkit components on macOS.** Text input and IME, focus rings, Retina scale and the
   dark/light appearance from `NSAppearance` (`theme::apply` currently takes the Wayland
   appearance).
@@ -33,8 +68,7 @@ never been run on a Mac.
     traffic lights and the inset sidebar from `design/Mac.dc.html`.
   - Drop the custom title bar, minimise, maximise and close buttons, and window moves from the
     header.
-- [ ] **The menu bar.** macOS expects the global menu: File, Edit, View, Go, Window, Help.
-  Today the actions live in context menus, the "…" More menu and the command palette.
+- [x] **The menu bar.** File, Edit, View, Go, Window, and Help expose xxplorer actions.
 - [ ] **Keymap.**
   - The Finder preset (plan §7) maps Cmd-style keys onto Super/Ctrl. On macOS, Cmd is primary.
   - Check every `KeyBinding` in `shell/mod.rs`, `workspace.rs`, `shell/folder_tree.rs`,
@@ -42,8 +76,7 @@ never been run on a Mac.
   - Check clashes with system shortcuts: Cmd+Space, Cmd+Tab, Cmd+H (hide app, not "show
     hidden"), Cmd+Q, Cmd+M, F11 (Show Desktop), F7 and F9 (media keys).
 - [ ] **Bundle, signing, notarisation.**
-  - An `.app` bundle with `Info.plist`: `CFBundleDocumentTypes` for folders, and the
-    `LSHandlerRank` that lets xxplorer open folders.
+  - [x] Locally signed `.app` bundle with an alternate folder association.
   - Hardened runtime, Developer ID signing, notarisation, and a DMG.
   - Gatekeeper must accept it without the right-click → Open dance.
 - [ ] **Privacy permissions (TCC).** Reading Desktop, Documents, Downloads, removable volumes
@@ -52,16 +85,15 @@ never been run on a Mac.
   - Listing, thumbnails, Disk Usage, search and the Gallery must show "Allow access" instead
     of failing silently.
   - `xx_core::problem` (B7) needs a "macOS privacy settings" cause.
-- [ ] **PATH for helper programs.** GUI apps don't inherit the shell's `PATH`, so
-  `/opt/homebrew/bin` and `/usr/local/bin` are missing. These look programs up by name:
+- [x] **PATH for helper programs.** The bundle adds `/opt/homebrew/bin` and
+  `/usr/local/bin`. These integrations look programs up by name:
   - `ffprobe` and `pdfinfo` (`xx-meta/src/tool.rs`);
   - `7z` and `unrar` (`xx-archive/src/external.rs`);
   - `code` and `git` (`xx-desktop/src/address.rs`);
   - `zpool` (`xx-sys/src/format.rs`).
-  - Search the Homebrew prefixes too, or ask the login shell for `PATH` once.
 - [ ] **Single instance.** `xx-sys/src/dbus.rs` (the D-Bus name, the `Locations` call that the
   e2e checks use, and `org.freedesktop.FileManager1`) has no macOS counterpart.
-  - Use `NSApplication` reopen and open-file events.
+  - [x] Launch Services forwards reopen and open-file events to the running bundle.
   - Expose `Locations` some other way for tests (a socket, or AppleScript).
 - [ ] **Command line.** `xxplorer PATH --select`, `xxdu` and `xximg` as command-line tools
   next to the bundle.
@@ -94,7 +126,7 @@ never been run on a Mac.
   - Disk Usage must not count cloned blocks twice in "on disk" totals.
 - [ ] **Metadata calls.** `statx` with `DONT_SYNC` and `getdents64` (`xx-du/src/fs.rs`, the
   parallel totals in `xx-du/src/total.rs`) don't exist on macOS.
-  - Use `getattrlistbulk` (one call per batch, with sizes) or `fstatat`.
+    On macOS the scanner uses a directory stream and descriptor-relative `fstatat`.
   - Birth time (`st_birthtime`) exists on macOS: the Created column and Properties get it for
     free.
 - [ ] **Mount table.**
@@ -118,23 +150,20 @@ never been run on a Mac.
   - Settings backlog S1 rules: add the flag, keep the patterns.
   - `.DS_Store`, `._*` (AppleDouble on FAT and exFAT) and `.localized` should count as hidden
     by default.
-- [ ] **Packages.** `.app`, `.bundle`, `.photoslibrary`, `.pages` and the like are folders that
-  Finder shows as files.
-  - Open them with the app instead of browsing into them, and keep "Show Package Contents".
-  - Folder sizes, Disk Usage and search must not hide them.
+- [x] **Packages.** Open recognized packages such as `.app`, `.bundle`, `.photoslibrary`, and
+  `.pages` through macOS. **Show Package Contents** opens a single selected package in xxplorer.
+  Folder sizes, Disk Usage, and search still see package directories and their contents.
 - [ ] **Aliases and symlinks.** Finder aliases (bookmark data) aren't symlinks. Resolve them
   for Open and the folder tree, and show the alias emblem.
 - [ ] **Extended attributes.**
   - `com.apple.quarantine` must be kept on copies; Gatekeeper relies on it.
   - Finder tags live in the `com.apple.metadata:_kMDItemUserTags` attribute.
   - Resource forks (`..namedfork/rsrc`) must survive copy, move and archive.
-  - Copy with `copyfile(COPYFILE_ALL)` semantics, or say what is lost.
-- [ ] **Trash.**
-  - The freedesktop trash spec (`xx-ops/src/trash.rs`, `$XDG_DATA_HOME/Trash`, `.trashinfo`)
-    becomes `~/.Trash` plus per-volume `.Trashes`.
-  - Trashing should go through `NSFileManager trashItemAtURL` so Finder's "Put Back" works;
-    the undo path (`xx-ops/src/undo.rs`) needs the new location.
-  - Empty Trash, restore and the trash view all change.
+  - [x] Copies and moves keep all of these, plus creation dates, ACLs and flags, or the job
+    says what was lost (`xx-ops/src/native.rs`, MAC-F1). Archives are still open.
+- [x] **Trash.** `~/.Trash` and each volume's `.Trashes`, through `NSFileManager`, so Finder's
+  "Put Back" works (`xx-ops/src/trash/system.rs`, MAC-F3). Restore, Empty Trash, Undo and the
+  Trash view use it too. Listing it needs Full Disk Access.
 - [ ] **Ownership and permissions.**
   - macOS ACLs (`chmod +a`) and flags (`uchg`, `schg`, `hidden`) belong in Properties ▸
     Permissions next to the mode bits.
@@ -160,6 +189,8 @@ never been run on a Mac.
   - the default app is `LSSetDefaultRoleHandlerForContentType`;
   - icons come from `NSWorkspace.icon(forFile:)`.
   - The Open With dialog, the MIME default in Properties, and the B11 menus all change.
+  - [x] Common file types are recognized from a built-in table (`xx-desktop/src/mime_builtin.txt`),
+    because macOS has no shared-mime-info database.
 - [ ] **Launching.** `xx-desktop/src/launch.rs` (`spawn_detached`, xdg-activation tokens in
   `xx-sys/src/activation.rs`, `open_terminal`) becomes `NSWorkspace openURLs:withApplicationAtURL:`.
   - Terminal is Terminal.app or the user's choice (iTerm, Ghostty).

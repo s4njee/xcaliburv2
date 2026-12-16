@@ -2,6 +2,7 @@
 use super::Style;
 use super::metadata::Fields;
 use crate::error::{Context, Result, bail, ensure};
+use crate::stream::tap::Tap;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::fd::AsRawFd;
@@ -43,6 +44,10 @@ impl SparseOptions {
         }
         let mut extents = match self.detection {
             HoleDetection::Seek => {
+                #[cfg(target_os = "macos")]
+                if stored_elsewhere(file)? {
+                    return Ok(None);
+                }
                 if let Some(map) = seek_extents(file, size)? {
                     map
                 } else {
@@ -82,7 +87,33 @@ fn push_extent(entries: &mut Vec<Extent>, offset: u64, length: u64) -> Result<()
     Ok(())
 }
 
+/// A file that macOS has compressed, or a cloud file that isn't downloaded, has no data of its
+/// own on disk. `SEEK_DATA` reports one big hole, though the file reads normally.
+#[cfg(target_os = "macos")]
+fn stored_elsewhere(file: &File) -> io::Result<bool> {
+    use std::os::macos::fs::MetadataExt as _;
+    const SF_DATALESS: u32 = 0x4000_0000;
+    Ok(file.metadata()?.st_flags() & (libc::UF_COMPRESSED | SF_DATALESS) != 0)
+}
+
+/// Other macOS filesystems, network ones included, may not report holes reliably.
+#[cfg(target_os = "macos")]
+fn is_apfs(file: &File) -> io::Result<bool> {
+    let mut info = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: the descriptor is open and `info` has room for the result.
+    if unsafe { libc::fstatfs(file.as_raw_fd(), info.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the call succeeded, so it filled `info`.
+    let name = unsafe { info.assume_init() }.f_fstypename;
+    Ok(name.iter().map(|&c| c as u8).take(5).eq(*b"apfs\0"))
+}
+
 fn seek_extents(file: &mut File, size: u64) -> Result<Option<Vec<Extent>>> {
+    #[cfg(target_os = "macos")]
+    if !is_apfs(file)? {
+        return Ok(None);
+    }
     let mut entries = Vec::new();
     let mut position = 0;
     let offset = |position: u64, whence| -> io::Result<u64> {
@@ -229,11 +260,18 @@ impl SparseMap {
         Ok(map)
     }
 
-    pub(super) fn read_from<'a>(&'a self, file: &'a mut File) -> impl Read + 'a {
+    pub(super) fn read_from<'a, T: Tap>(
+        &'a self,
+        file: &'a mut File,
+        tap: Option<&'a mut T>,
+    ) -> ExtentReader<'a, T> {
         ExtentReader {
             file,
             entries: self.extents.iter(),
             remaining: 0,
+            logical: self.logical,
+            position: 0,
+            tap,
         }
     }
 }
@@ -249,13 +287,25 @@ fn field(pax: &mut Fields, key: &[u8], value: u64) {
     pax.push((key.to_vec(), value.to_string().into_bytes()));
 }
 
-struct ExtentReader<'a> {
+pub(super) struct ExtentReader<'a, T> {
     file: &'a mut File,
     entries: std::slice::Iter<'a, Extent>,
     remaining: u64,
+    logical: u64,
+    position: u64,
+    tap: Option<&'a mut T>,
 }
 
-impl Read for ExtentReader<'_> {
+impl<T: Tap> ExtentReader<'_, T> {
+    pub(super) fn finish(self) -> io::Result<()> {
+        if let Some(tap) = self.tap {
+            tap.update_zeros(self.logical - self.position)?;
+        }
+        Ok(())
+    }
+}
+
+impl<T: Tap> Read for ExtentReader<'_, T> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         crate::check_interrupt()?;
         if buf.is_empty() {
@@ -266,6 +316,10 @@ impl Read for ExtentReader<'_> {
                 return Ok(0);
             };
             self.file.seek(SeekFrom::Start(entry.offset))?;
+            if let Some(tap) = self.tap.as_deref_mut() {
+                tap.update_zeros(entry.offset - self.position)?;
+                self.position = entry.offset;
+            }
             self.remaining = entry.length;
         }
         let n = self.remaining.min(buf.len() as u64) as usize;
@@ -277,6 +331,53 @@ impl Read for ExtentReader<'_> {
             ));
         }
         self.remaining -= n as u64;
+        if let Some(tap) = self.tap.as_deref_mut() {
+            tap.update(&buf[..n]);
+            self.position += n as u64;
+        }
         Ok(n)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stream::tap::Blake3;
+
+    #[test]
+    fn manifest_tap_includes_all_holes_in_a_sparse_member() {
+        let mut file = tempfile::tempfile().unwrap();
+        let mut expected = vec![0; 256 * 1024];
+        let mut extents = Vec::new();
+        for offset in [4096, 128 * 1024] {
+            file.seek(SeekFrom::Start(offset as u64)).unwrap();
+            file.write_all(b"xyz").unwrap();
+            expected[offset..offset + 3].copy_from_slice(b"xyz");
+            extents.push(Extent {
+                offset: offset as u64,
+                length: 3,
+            });
+        }
+        file.set_len(expected.len() as u64).unwrap();
+        let map = SparseMap {
+            logical: expected.len() as u64,
+            extents,
+        };
+        let mut tap = Blake3::default();
+        let mut stored = [0; 6];
+        let mut reader = map.read_from(&mut file, Some(&mut tap));
+        reader.read_exact(&mut stored).unwrap();
+        reader.finish().unwrap();
+        assert_eq!(&stored, b"xyzxyz");
+        assert_eq!(tap.finish(), blake3::hash(&expected));
+
+        let empty = SparseMap {
+            logical: 256 * 1024,
+            extents: Vec::new(),
+        };
+        let mut tap = Blake3::default();
+        empty.read_from(&mut file, Some(&mut tap)).finish().unwrap();
+        expected.fill(0);
+        assert_eq!(tap.finish(), blake3::hash(&expected));
     }
 }

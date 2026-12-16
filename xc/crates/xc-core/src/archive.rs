@@ -392,8 +392,21 @@ pub fn encode_members(
     progress: &Progress,
     feed: impl FnOnce(&mut MemberSink<'_>) -> Result<()>,
 ) -> Result<()> {
+    encode_members_with_index(format, output, level, progress, feed)?;
+    Ok(())
+}
+
+/// Encode members and return the seek index for a zstd tar output.
+#[doc(hidden)]
+pub fn encode_members_with_index(
+    format: Format,
+    output: &mut dyn Write,
+    level: Option<u32>,
+    progress: &Progress,
+    feed: impl FnOnce(&mut MemberSink<'_>) -> Result<()>,
+) -> Result<Option<crate::codec::ZstdSeekIndex>> {
     match format {
-        Format::Tar(filter) => filter.encode_archive(
+        Format::Tar(filter) => filter.encode_archive_with_index(
             output,
             level,
             |writer| {
@@ -460,7 +473,8 @@ pub fn encode_members(
             level,
             progress,
             feed,
-        ),
+        )
+        .map(|()| None),
         #[cfg(not(feature = "libarchive"))]
         Format::Zip | Format::SevenZip => {
             crate::error::fail!(ErrorKind::UnsupportedFormat, "{NO_LIBARCHIVE}")
@@ -494,7 +508,8 @@ pub fn encode_members(
                 roots,
                 false,
                 progress,
-            )
+            )?;
+            Ok(None)
         }
         #[cfg(not(feature = "rar-create"))]
         Format::Rar => crate::error::fail!(ErrorKind::UnsupportedFormat, "{NO_RAR_CREATE}"),
@@ -508,7 +523,16 @@ pub fn visit(
     path: &Path,
     visitor: impl FnMut(&Entry, &mut dyn EntryContent) -> Result<()>,
 ) -> Result<()> {
-    visit_impl(path, None, None, visitor)
+    visit_impl(path, None, None, false, visitor)
+}
+
+/// Visit members using the name bytes stored in the archive.
+#[doc(hidden)]
+pub fn visit_stored(
+    path: &Path,
+    visitor: impl FnMut(&Entry, &mut dyn EntryContent) -> Result<()>,
+) -> Result<()> {
+    visit_impl(path, None, None, true, visitor)
 }
 
 pub(crate) fn visit_with_progress(
@@ -533,6 +557,7 @@ pub(crate) fn visit_with_progress_hint(
         path,
         file,
         progress.is_active().then_some((progress, phase, hint)),
+        false,
         visitor,
     )
 }
@@ -541,12 +566,16 @@ fn visit_impl(
     path: &Path,
     file: Option<File>,
     report: Option<(&Progress, Phase, Option<u64>)>,
+    stored_names: bool,
     visitor: impl FnMut(&Entry, &mut dyn EntryContent) -> Result<()>,
 ) -> Result<()> {
     if file.is_none() && path == Path::new("-") {
         let (prefix, input) = crate::probe(crate::open_input(path)?)?;
         if prefix.is_empty() {
             return Err(Error::new(ErrorKind::NotAnArchive, "empty archive input"));
+        }
+        if crate::envelope::is_age(&prefix) {
+            return visit_age(input, None, report, visitor);
         }
         let format = Format::detect(&prefix);
         require!(
@@ -577,13 +606,24 @@ fn visit_impl(
     if prefix.is_empty() {
         return Err(Error::new(ErrorKind::NotAnArchive, "empty archive input"));
     }
+    if crate::envelope::is_age(&prefix) {
+        let expected = input
+            .get_ref()
+            .metadata()
+            .ok()
+            .map(|metadata| metadata.len());
+        return visit_age(Cursor::new(prefix).chain(input), expected, report, visitor);
+    }
     let mut format = Format::detect(&prefix);
     if format == Format::Tar(Filter::None) && input.get_ref().metadata()?.is_file() {
         use std::os::unix::fs::FileExt;
-        if read_only_disk(input.get_ref().metadata()?.len(), |at, buf| {
-            input.get_ref().read_at(buf, at)
-        })? {
+        let len = input.get_ref().metadata()?.len();
+        if read_only_disk(len, |at, buf| input.get_ref().read_at(buf, at))? {
             format = Format::ReadOnly;
+        } else if is_zip_stub(&prefix)
+            && prefixed_zip_tail(len, |at, buf| input.get_ref().read_at(buf, at))?
+        {
+            format = Format::Zip;
         }
     }
     let native = match format {
@@ -618,16 +658,46 @@ fn visit_impl(
     #[cfg(feature = "libarchive")]
     {
         let mut visitor = visitor;
-        native::visit(file, native, |entry, mut data| visitor(entry, &mut data))
+        native::visit(file, native, stored_names, |entry, mut data| {
+            visitor(entry, &mut data)
+        })?;
+        Ok(())
     }
     #[cfg(not(feature = "libarchive"))]
     {
-        let _ = (file, native);
+        let _ = (file, native, stored_names);
         crate::error::fail!(ErrorKind::UnsupportedFormat, "{NO_LIBARCHIVE}")
     }
 }
 
-fn visit_tar(
+/// PQ1.2: visit the archive inside an age file as it decrypts. Only tar formats stream; ZIP
+/// and 7z inside age need a seekable plaintext, which only browsing has so far (PQ4.4).
+pub(crate) fn visit_age(
+    input: impl Read,
+    expected: Option<u64>,
+    report: Option<(&Progress, Phase, Option<u64>)>,
+    visitor: impl FnMut(&Entry, &mut dyn EntryContent) -> Result<()>,
+) -> Result<()> {
+    let (prefix, plain) = crate::probe(crate::envelope::decrypt(input)?)?;
+    if prefix.is_empty() {
+        return Err(Error::new(ErrorKind::NotAnArchive, "the age file is empty"));
+    }
+    let Format::Tar(filter) = Format::detect(&prefix) else {
+        return Err(Error::unsupported_format(
+            "only tar archives inside age can be extracted for now; list and cat work for any",
+        ));
+    };
+    let expected = expected.or_else(|| report.and_then(|(_, _, hint)| hint));
+    visit_tar(
+        filter,
+        plain,
+        expected,
+        report.map(|(progress, phase, _)| (progress, phase)),
+        visitor,
+    )
+}
+
+pub(crate) fn visit_tar(
     filter: Filter,
     input: impl Read,
     expected: Option<u64>,
@@ -667,6 +737,26 @@ pub(crate) fn read_only_disk(
         return Ok(true);
     }
     Ok(len >= 512 && read(len - 512, &mut magic[..4])? == 4 && &magic[..4] == b"koly")
+}
+
+pub(crate) fn is_zip_stub(prefix: &[u8]) -> bool {
+    prefix.starts_with(b"MZ") || prefix.starts_with(b"\x7fELF")
+}
+
+/// Check an executable's tail for a ZIP end record, allowing a full ZIP comment.
+pub(crate) fn prefixed_zip_tail(
+    len: u64,
+    read: impl FnOnce(u64, &mut [u8]) -> std::io::Result<usize>,
+) -> std::io::Result<bool> {
+    if len < 22 {
+        return Ok(false);
+    }
+    let tail_len = len.min(65_557);
+    let mut tail = vec![0; tail_len as usize];
+    let read = read(len - tail_len, &mut tail)?;
+    Ok(tail[..read]
+        .windows(4)
+        .any(|window| window == b"PK\x05\x06"))
 }
 
 /// The decoder produced bytes, but they didn't start with a tar header.

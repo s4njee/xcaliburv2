@@ -7,13 +7,7 @@ mod actions;
 pub mod model;
 pub mod standalone;
 
-/// Command-line choices for one view (`xxdu --apparent -x --exclude GLOB`), over the settings.
-#[derive(Clone, Debug, Default)]
-pub struct Overrides {
-    pub apparent: bool,
-    pub one_filesystem: Option<bool>,
-    pub exclude: Vec<String>,
-}
+pub use xx_sys::dbus::DiskUsageOverrides as Overrides;
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -221,6 +215,9 @@ pub struct DiskUsageView {
     stale: Option<PathBuf>,
     /// Free space on the scanned drive, re-read after each change.
     free: Option<u64>,
+    /// On a Mac's APFS volume (MAC-D8): what the disk says is used, and where the space the
+    /// scan didn't count goes.
+    disk_note: Option<(u64, String)>,
     focus: FocusHandle,
     list_scroll: UniformListScrollHandle,
     _updates: Task<()>,
@@ -302,6 +299,7 @@ impl DiskUsageView {
             last_trashed: Vec::new(),
             stale: None,
             free: None,
+            disk_note: None,
             focus: cx.focus_handle(),
             list_scroll: UniformListScrollHandle::new(),
             _updates: Task::ready(()),
@@ -317,9 +315,9 @@ impl DiskUsageView {
         view
     }
 
-    /// The cached scan of the root if there is one (`[diskusage] cache_scans`), else a scan.
+    /// The cached scan of the root if there is one for the shared settings, else a scan.
     fn open(&mut self, cx: &mut Context<Self>) {
-        if !crate::settings::disk_usage(cx).cache_scans {
+        if !self.use_scan_cache(cx) {
             self.start_scan(cx);
             return;
         }
@@ -341,6 +339,13 @@ impl DiskUsageView {
                 None => v.start_scan(cx),
             });
         });
+    }
+
+    fn use_scan_cache(&self, cx: &App) -> bool {
+        // Cache entries are keyed by root. Keep per-window scan choices out of the shared cache.
+        crate::settings::disk_usage(cx).cache_scans
+            && self.overrides.one_filesystem.is_none()
+            && self.session_excludes.is_empty()
     }
 
     pub fn root(&self) -> &Path {
@@ -423,7 +428,7 @@ impl DiskUsageView {
                 if self.progress.elapsed.is_zero() {
                     self.progress.elapsed = tree.info.duration;
                 }
-                if self.state == ScanState::Done && crate::settings::disk_usage(cx).cache_scans {
+                if self.state == ScanState::Done && self.use_scan_cache(cx) {
                     let tree = tree.clone();
                     cx.background_spawn(async move {
                         if let Err(e) = xx_du::cache::save(&cache_dir(), &tree) {
@@ -432,6 +437,8 @@ impl DiskUsageView {
                     })
                     .detach();
                 }
+                #[cfg(target_os = "macos")]
+                self.explain_disk(tree.clone(), cx);
                 self.tree = Some(tree);
                 self.free = actions::free_space(&self.root);
                 self.notice = None;
@@ -1192,7 +1199,7 @@ impl DiskUsageView {
                 .bg(p.surface)
                 .border_1()
                 .border_color(p.input_border)
-                .rounded(px(8.))
+                .rounded(p.corner(8.))
                 .px(px(10.))
                 .py(px(8.))
                 .text_size(px(12.))
@@ -1294,12 +1301,13 @@ impl DiskUsageView {
                             .pr(px(10.))
                             .cursor_pointer()
                             // As the file list marks its selection (an accent bar on muted).
+                            .rounded(px(p.row_radius))
                             .when(is_selected, |d| {
                                 d.bg(p.muted)
                                     .font_weight(gpui::FontWeight::MEDIUM)
-                                    .shadow(vec![crate::widgets::inset_bar(p.selection)])
+                                    .shadow(p.bar())
                             })
-                            .when(!is_selected, |d| d.hover(|s| s.bg(p.muted.opacity(0.5))))
+                            .when(!is_selected, |d| d.hover(|s| s.bg(p.row_hover)))
                             .child(
                                 div()
                                     .id(("du-disclose", i))
@@ -1346,10 +1354,11 @@ impl DiskUsageView {
                                             ))
                                             .size(ButtonSize::Small)
                                             .variant(Variant::Outline)
-                                            .on_activate(move |_, cx| {
+                                            .on_activate(move |window, cx| {
                                                 let folders = folders.clone();
-                                                let _ =
-                                                    this.update(cx, |v, cx| v.trash(folders, cx));
+                                                let _ = this.update(cx, |v, cx| {
+                                                    v.trash(folders, window, cx)
+                                                });
                                             }),
                                     ),
                                 )
@@ -1359,12 +1368,12 @@ impl DiskUsageView {
                                     div()
                                         .w(px(48.))
                                         .h(px(6.))
-                                        .rounded(px(3.))
+                                        .rounded(p.corner(3.))
                                         .bg(p.muted)
                                         .child(
                                             div()
                                                 .h_full()
-                                                .rounded(px(3.))
+                                                .rounded(p.corner(3.))
                                                 .bg(colour)
                                                 .w(px(48. * r.of_parent.clamp(0., 1.))),
                                         ),
@@ -1501,7 +1510,7 @@ impl DiskUsageView {
                 .child(
                     div()
                         .h(px(10.))
-                        .rounded(px(2.))
+                        .rounded(p.corner(2.))
                         .flex()
                         .overflow_hidden()
                         .children((0..24).map(|i| {
@@ -1547,11 +1556,9 @@ impl DiskUsageView {
                     .gap(px(8.))
                     .px(px(10.))
                     .cursor_pointer()
-                    .when(on, |d| {
-                        d.bg(p.muted)
-                            .shadow(vec![crate::widgets::inset_bar(p.selection)])
-                    })
-                    .when(!on, |d| d.hover(|s| s.bg(p.muted.opacity(0.5))))
+                    .rounded(px(p.row_radius))
+                    .when(on, |d| d.bg(p.muted).shadow(p.bar()))
+                    .when(!on, |d| d.hover(|s| s.bg(p.row_hover)))
                     .on_hover(cx.listener(move |v, hovered: &bool, _, cx| {
                         let h = hovered.then_some(class);
                         v.want(|r| r.highlight = h, cx);
@@ -1591,7 +1598,7 @@ impl DiskUsageView {
                     .child(
                         div()
                             .size(px(12.))
-                            .rounded(px(2.))
+                            .rounded(p.corner(2.))
                             .bg(hsla(map_palette.class(class))),
                     )
                     .child(
@@ -1648,6 +1655,65 @@ impl DiskUsageView {
             }
         }
         list
+    }
+
+    /// MAC-D8: read the scanned volume's APFS container off the UI thread, and say where the
+    /// space the scan didn't count goes. Only for a volume's root: a folder's scan is a part.
+    #[cfg(target_os = "macos")]
+    fn explain_disk(&mut self, tree: Arc<Tree>, cx: &mut Context<Self>) {
+        let root = self.root.clone();
+        let task = cx.background_spawn(async move {
+            let space = xx_sys::apfs::read(&root)?;
+            let at_root = root == Path::new("/")
+                || space
+                    .volumes
+                    .iter()
+                    .any(|v| v.mount.as_deref() == Some(&*root));
+            if !at_root {
+                return None;
+            }
+            let counted = tree.size(xx_du::ROOT, SizeMode::Allocated);
+            let mut text = xx_sys::apfs::explain(&space, counted, &root, format_size);
+            // What was counted differently from its length.
+            let (mut clones, mut dataless) = (0u64, 0u64);
+            for id in 0..tree.len() as u32 {
+                let f = tree.flags(id);
+                clones += u64::from(f & xx_du::flags::CLONE != 0);
+                dataless += u64::from(f & xx_du::flags::DATALESS != 0);
+            }
+            if clones > 0 {
+                text.push_str(&format!(
+                    " {} APFS {} counted for the space only they use.",
+                    format_count(clones),
+                    if clones == 1 {
+                        "clone is"
+                    } else {
+                        "clones are"
+                    }
+                ));
+            }
+            if dataless > 0 {
+                text.push_str(&format!(
+                    " {} iCloud {} only in the cloud.",
+                    format_count(dataless),
+                    if dataless == 1 {
+                        "file is"
+                    } else {
+                        "files are"
+                    }
+                ));
+            }
+            Some((space.container_used, text))
+        });
+        cx.spawn(async move |this, cx| {
+            let note = task.await;
+            this.update(cx, |this, cx| {
+                this.disk_note = note;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn render_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1728,6 +1794,16 @@ impl DiskUsageView {
                 d.child(format!("{} unreadable", g.errors))
             })
             .children(free)
+            .when_some(self.disk_note.clone(), |d, (used, text)| {
+                d.child(
+                    div()
+                        .id("du-disk-note")
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(p.text))
+                        .child(format!("{} used on disk", format_size(used)))
+                        .on_click(cx.listener(move |v, _, _, cx| v.notice(text.clone(), cx))),
+                )
+            })
             .child(format!("{:.1} s", g.elapsed.as_secs_f32()))
     }
 }
@@ -1781,9 +1857,9 @@ impl Render for DiskUsageView {
             }))
             .on_action(cx.listener(|v, _: &DiskUsageToggleSize, _, cx| v.toggle_size(cx)))
             .on_action(cx.listener(|v, _: &DiskUsageRescan, _, cx| v.rescan(cx)))
-            .on_action(cx.listener(|v, _: &DiskUsageTrash, _, cx| {
+            .on_action(cx.listener(|v, _: &DiskUsageTrash, window, cx| {
                 if let Some(p) = v.selected.clone() {
-                    v.trash(v.targets(&p), cx);
+                    v.trash(v.targets(&p), window, cx);
                 }
             }))
             .on_action(cx.listener(|v, _: &DiskUsageDelete, window, cx| {

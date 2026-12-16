@@ -6,7 +6,27 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use crate::{Error, Result};
 
-pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4];
+pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6];
+
+/// Version 6: measured CRF trials for frame-exact AV1 quality probes.
+const V6: &str = r#"
+CREATE TABLE video_quality_probes (
+    identity TEXT NOT NULL,
+    crf INTEGER NOT NULL CHECK (crf BETWEEN 0 AND 63),
+    score_json TEXT NOT NULL,
+    PRIMARY KEY (identity, crf)
+) STRICT;
+"#;
+
+/// Version 5: verified AV1 chunks, keyed by the source stamp, plan and encoder settings.
+const V5: &str = r#"
+CREATE TABLE video_chunks (
+    identity TEXT NOT NULL,
+    chunk INTEGER NOT NULL CHECK (chunk >= 0),
+    manifest_json TEXT NOT NULL,
+    PRIMARY KEY (identity, chunk)
+) STRICT;
+"#;
 
 /// Version 4: what `ffprobe` found in each video source (backlog-ffmpeg.md F1.1), and its scene
 /// cuts (F2.2), shared by all runs and jobs. A row is valid only while the file's stat columns and

@@ -3,6 +3,9 @@
 #include <functional>
 #include "common.h"
 
+constexpr size_t MAX_PATH_BYTES = 4096;
+constexpr size_t MAX_COMPONENT_BYTES = 1024;
+
 struct ListingEntry { Entry attrs; std::string path, target, source; };
 using ListingSink = std::function<void(const ListingEntry&)>;
 int run_listing(const std::vector<std::string>& sources, const ListingSink& emit);

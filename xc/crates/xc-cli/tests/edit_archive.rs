@@ -59,6 +59,67 @@ fn atomically_adds_removes_and_renames_members() {
     }
 }
 
+#[test]
+fn edits_refresh_sidecars_and_embedded_manifest() {
+    use xc_core::manifest::Reader;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("old"), b"old").unwrap();
+    fs::write(root.join("keep"), b"keep").unwrap();
+    fs::write(root.join("new"), b"new").unwrap();
+    let mut formats = vec!["tar", "tar.zst"];
+    if cfg!(feature = "libarchive") {
+        formats.extend(["zip", "7z"]);
+    }
+    for ext in formats {
+        let archive = format!("archive.{ext}");
+        let sidecar = root.join(format!("{archive}.manifest"));
+        let checksum = root.join(format!("{archive}.sha256"));
+        run(
+            root,
+            &[
+                "create",
+                &archive,
+                "old",
+                "keep",
+                "--manifest",
+                "--checksum",
+            ],
+        );
+        let original = fs::read(&sidecar).unwrap();
+        run(root, &["mv", &archive, "old", "renamed", "--dry-run"]);
+        assert_eq!(fs::read(&sidecar).unwrap(), original);
+        for (args, expected) in [
+            (
+                vec!["mv", &archive, "old", "renamed"],
+                vec!["keep", "renamed"],
+            ),
+            (vec!["rm", &archive, "renamed"], vec!["keep"]),
+            (vec!["add", &archive, "new"], vec!["keep", "new"]),
+        ] {
+            let previous = fs::read(&checksum).unwrap();
+            run(root, &args);
+            run(root, &["verify", &archive]);
+            assert_ne!(fs::read(&checksum).unwrap(), previous);
+            let refreshed = fs::read(&sidecar).unwrap();
+            assert_eq!(run(root, &["manifest", &archive]).stdout, refreshed);
+            let mut parsed = Reader::new(refreshed.as_slice()).unwrap();
+            let mut actual = Vec::new();
+            while let Some(member) = parsed.next_member().unwrap() {
+                actual.push(member.path);
+            }
+            actual.sort();
+            assert_eq!(actual, expected);
+            if ext == "tar.zst" {
+                let bytes = fs::read(root.join(&archive)).unwrap();
+                let start = parsed.header().archive.bytes as usize + 8 + b"XCMANIFEST\0".len();
+                assert_eq!(bytes[start..start + refreshed.len()], refreshed);
+            }
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn interrupted_write_leaves_original_archive_intact() {

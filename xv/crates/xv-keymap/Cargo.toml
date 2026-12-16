@@ -10,5 +10,8 @@ publish = false
 [dependencies]
 winit = { workspace = true, optional = true }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+xkbcommon = { version = "0.8", default-features = false }
+
 [features]
 default = ["winit"]

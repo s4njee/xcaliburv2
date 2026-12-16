@@ -1628,6 +1628,8 @@ def run_side(c, cfg, side_name, binary):
     side.snaps.append(snapshot(root))
     subst = {"{BIN}": binary, "{SSH}": cfg.ssh, "{ROOT}": root}
     for step in c.steps:
+        if side_name == "got" and cfg.xsh_peer:
+            step = xsh_step(step, cfg.xsh_peer)
         argv = [binary] + (c.ref_args if side_name == "ref" else [])
         if cfg.itemize and not ('--itemize-changes' in step or any(
                 arg.startswith('-') and not arg.startswith('--') and 'i' in arg[1:] for arg in step)):
@@ -1643,6 +1645,27 @@ def run_side(c, cfg, side_name, binary):
     if not cfg.keep:
         wipe(root)
     return side
+
+
+def fixture_remote(arg):
+    return arg.startswith(("fakehost:{ROOT}", "someone@fakehost:{ROOT}"))
+
+
+def xsh_step(step, peer):
+    """Use an xsh endpoint that can access the same absolute fixture paths."""
+    args = iter(step)
+    result = []
+    for arg in args:
+        if arg == "-e":
+            assert next(args) == "{SSH}"
+        elif arg == "--rsync-path={BIN}":
+            continue
+        elif fixture_remote(arg):
+            _, _, path = arg.partition(":")
+            result.append(f"xsh:{peer}:{path}")
+        else:
+            result.append(arg)
+    return result
 
 
 def run_case(c, cfg):
@@ -1792,6 +1815,8 @@ def main():
                     help="do not compare symlink mtimes in any case")
     ap.add_argument("--no-symlink-modes", action="store_true",
                     help="do not compare symlink permission bits in any case")
+    ap.add_argument("--xsh-peer", metavar="NAME",
+                    help="run remote cases over a paired xsh peer with shared fixture paths")
     args = ap.parse_args()
     try:        # file names in reports may not be encodable on an ASCII stdout
         sys.stdout.reconfigure(errors="backslashreplace")
@@ -1800,6 +1825,8 @@ def main():
 
     selected = [c for c in CASES
                 if not args.filter or any(f in c.name for f in args.filter)]
+    if args.xsh_peer:
+        selected = [c for c in selected if any(fixture_remote(arg) for step in c.steps for arg in step)]
     if args.list:
         for c in selected:
             print(c.name)
@@ -1817,6 +1844,9 @@ def main():
     if not os.access(FAKESSH, os.X_OK):
         die("%s is missing or not executable" % FAKESSH)
     cfg.keep = args.keep
+    cfg.xsh_peer = args.xsh_peer
+    if cfg.xsh_peer and not os.environ.get("XCAL_XSH_CONFIG"):
+        die("--xsh-peer needs XCAL_XSH_CONFIG pointing to the paired client configuration")
     cfg.timeout = args.timeout
     cfg.verbose = args.verbose
     cfg.itemize = args.itemize

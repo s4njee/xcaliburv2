@@ -71,8 +71,8 @@ if [[ "${1:-}" == --nested ]]; then
     ptr move 305 118 click
     sleep 1
     grim "$out/b7-doctor.png"
-    pos=$(tesseract "$out/b7-doctor.png" stdout --psm 11 tsv 2>/dev/null |
-        awk -F '\t' 'NR > 1 && $12 == "Go" { print int($7 + $9 / 2) + 14, int($8 + $10 / 2); exit }')
+    pos=$(magick "$out/b7-doctor.png" -resize 200% png:- | tesseract stdin stdout --psm 11 tsv 2>/dev/null |
+        awk -F '\t' 'NR > 1 && $12 == "Go" { print int(($7 + $9 / 2) / 2) + 14, int(($8 + $10 / 2) / 2); exit }')
     [[ -n "$pos" ]] || fail "the doctor's dialog offers Go up"
     ptr move $pos click
     expect "$H" "Go up from the unreadable folder"
@@ -211,8 +211,8 @@ export B7_SFTP
 export XDG_RUNTIME_DIR="$W/runtime" XDG_CACHE_HOME="$W/xdg/cache" XDG_STATE_HOME="$W/xdg/state" \
     XDG_DATA_HOME="$W/xdg/data" XDG_CONFIG_HOME="$W/xdg/config" HOME="$W/home" W \
     WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER=pixman XDG_CURRENT_DESKTOP=labwc \
-    XXPLORER_THEME=shadcn-dark
-# The design's own sizes (the default is 90 %, B13), which the coordinates below assume.
+    XXPLORER_THEME=light
+# The design's own sizes (the default is 85 %, B13), which the coordinates below assume.
 export XXPLORER_SCALE=100
 unset WAYLAND_DISPLAY DISPLAY XXPLORER_FILEMANAGER1 XXPLORER_MULTI_INSTANCE
 printf -v startup '%q --nested %q' "$0" "$out"

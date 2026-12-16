@@ -42,7 +42,15 @@ the input to find its layout. Use
 .B \-C
 or
 .B \-\-here
-to extract a tar stream without a temporary copy.
+to extract a tar stream directly. Zstd input from a pipe is buffered if
+xc needs to look for an embedded manifest.
+.PP
+When a manifest is available, extraction checks member digests before
+publishing each file. A detached manifest takes priority over an embedded
+tar.zst manifest. A member that fails its check leaves the destination
+file in place. Use
+.B \-\-no\-verify
+to skip the checks.
 .PP
 A tar.zst is written as independent Zstandard frames of 16 to 64 MiB,
 compressed on several threads, followed by a seek table in the Zstandard
@@ -183,12 +191,90 @@ and
 Don't verify, even when the configuration sets
 .BR create.verify .
 .TP
+.B \-\-manifest
+Save BLAKE3 digests and member records in the neighboring
+.I archive.manifest
+file. Seekable tar.zst archives also embed a copy.
+.TP
+.BI \-\-hash= ALGORITHM
+Select the manifest's complete hash set. Repeat this option or use commas to
+select multiple algorithms. Names are blake3, sha256, sha3-256, and sha512.
+Selection enables the manifest on creation. Without this option, creation
+uses BLAKE3 and
+.B xc manifest
+uses the embedded hash set when present.
+.TP
+.BI "xc manifest \-\-export " "FORMAT ARCHIVE"
+Write a verification file for a restored tree.
+Choose b3sum, sha256sum or mtree. You can supply a saved .manifest file
+that contains the digest required by the export.
+.TP
+.B \-\-no\-manifest
+Skip manifest creation, even when the configuration sets
+.BR create.manifest .
+.TP
+.BI "xc create \-\-sign " KEY
+Sign the manifest with Ed25519 and ML-DSA-65 before publishing the archive.
+This enables manifest creation. Adding
+.B \-\-reproducible
+also writes
+.B SHA256SUMS
+for the archive, manifest and both signature files.
+.TP
 .B \-\-checksum
 Save an archive's SHA-256 checksum in the neighboring
 .I archive.sha256
 file. Use
 .B xc verify
 to check the archive later.
+.TP
+.BI "xc verify \-\-tree " "DIRECTORY MANIFEST"
+Compare a restored directory against the saved manifest.
+Report missing and extra paths, changed contents, and differing metadata.
+.B \-\-content\-only
+checks the paths, types, file contents and symbolic links.
+.TP
+.BI "xc sign " "ARCHIVE \-\-key PREFIX"
+Check and sign the archive manifest with Ed25519 and ML-DSA-65.
+Write the hybrid signatures to
+.I archive.manifest.sig
+and the Ed25519 signature to
+.I archive.manifest.minisig .
+Use the trusted public-key prefix with
+.B "xc verify \-\-key"
+to require the signatures.
+.TP
+.B \-\-sign\-also slh\-dsa
+Add an SLH-DSA-SHA2-192f proof to the hybrid signature during
+.B xc sign
+or
+.BR "xc create \-\-sign" .
+Generate a compatible named key with
+.BR "xc key new \-\-sign NAME \-\-sign\-also slh\-dsa" .
+.TP
+.BI "xc key new \-\-sign " NAME
+Generate a named Ed25519 and ML-DSA-65 signing key pair.
+Use
+.B \-\-protect
+to encrypt the private key with an age passphrase.
+.B "xc key show \-\-sign"
+prints the public bundle for XC and Minisign.
+.TP
+.BI "xc key trust " "NAME PUBKEY"
+Register a published signer for automatic verification.
+.B \-\-for
+limits trust to a glob that matches both the signed archive basename and
+the basename supplied to verification.
+.TP
+.BI "xc key protect \-\-sign " NAME
+Encrypt an existing private key.
+.B \-\-keyring
+saves the passphrase in the system wallet.
+.TP
+.BI "xc key export \-\-sign " "NAME \-\-paper"
+Print a private recovery record with line checksums and a QR code when it fits.
+.B "xc key import \-\-sign \-\-paper"
+validates the checksums and restores the key.
 .TP
 .B \-\-strict
 Fail creation on an unreadable input instead of skipping it with a warning.
@@ -423,10 +509,13 @@ variables still apply.
 .SH CONFIGURATION
 .B xc
 reads defaults from
-.IR ~/.config/xc/config.toml ,
+.IR ~/.config/xcalibur/xc.toml ,
 or
-.I $XDG_CONFIG_HOME/xc/config.toml
-when that is set. Each setting is taken from the first of: a command-line
+.I $XDG_CONFIG_HOME/xcalibur/xc.toml
+when that is set. An existing
+.I xc/config.toml
+in the configuration directory is used until the suite file exists.
+Each setting is taken from the first of: a command-line
 flag, its
 .B XC_*
 variable, the configuration file, a variable another tool reads (listed
@@ -445,6 +534,7 @@ threads = "auto"           # XC_THREADS; also memory-limit
 [create]
 format = "tar.zst"         # when the archive name has no known suffix
 verify = true              # --no-verify turns it off
+manifest = true            # --no-manifest turns it off
 
 [compress]
 format = "zst"             # when the output name has no known suffix
@@ -464,7 +554,7 @@ in front and dots and dashes as underscores:
 .B xc create \-
 (standard output) is plain tar unless
 .B \-\-format
-says otherwise, and is never verified.
+says otherwise. Configured verification and manifests apply to named archives.
 .SH HELP TOPICS
 .TP
 .B xc help formats
@@ -496,7 +586,7 @@ Read this configuration file instead of the default; it must exist.
 Set to a nonzero value to ignore the configuration file, like
 .BR \-\-no\-config .
 .TP
-.BR XC_COLOR ", " XC_PROGRESS ", " XC_PAGER ", " XC_THREADS ", " XC_MEMORY_LIMIT ", " XC_CREATE_FORMAT ", " XC_CREATE_VERIFY ", " XC_COMPRESS_FORMAT ", " XC_EXTRACT_ON_CONFLICT ", " XC_LEVEL_\fICODEC\fP
+.BR XC_COLOR ", " XC_PROGRESS ", " XC_PAGER ", " XC_THREADS ", " XC_MEMORY_LIMIT ", " XC_CREATE_FORMAT ", " XC_CREATE_VERIFY ", " XC_CREATE_MANIFEST ", " XC_COMPRESS_FORMAT ", " XC_EXTRACT_ON_CONFLICT ", " XC_LEVEL_\fICODEC\fP
 Override the matching configuration setting (see CONFIGURATION).
 .I CODEC
 is GZIP, BZIP2, BZIP3, XZ, ZSTD, ZIP, 7Z or RAR. An empty
@@ -584,6 +674,13 @@ Defaults for every user command; see CONFIGURATION.
 .SH EXIT STATUS
 Zero indicates success.
 A nonzero status indicates an error.
+For
+.BR "xc verify" ,
+1 is a general failure, 2 is a usage error, 3 is a missing input,
+4 is an unsupported format, 5 is a verification failure, and 6 is a
+conflict. Under
+.BR \-\-strict ,
+7 indicates completion with warnings.
 An invalid configuration file or
 .B XC_*
 variable, like a usage error, returns 2.

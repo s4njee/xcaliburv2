@@ -74,6 +74,38 @@ pub fn local_ip_towards(dest: SocketAddr) -> Option<IpAddr> {
     Some(socket.local_addr().ok()?.ip())
 }
 
+/// A physical subnet can be reached without going through a router or VPN.
+pub(crate) fn on_lan(dest: SocketAddr) -> bool {
+    if dest.ip().is_loopback() {
+        return true;
+    }
+    let Some(local) = local_ip_towards(dest) else {
+        return false;
+    };
+    let Ok(interfaces) = if_addrs::get_if_addrs() else {
+        return false;
+    };
+    interfaces
+        .iter()
+        .filter(|iface| iface.ip() == local)
+        .any(|iface| {
+            if iface.is_p2p() || matches!(kind_of(&iface.name), Kind::Tunnel | Kind::Virtual) {
+                return false;
+            }
+            match (&iface.addr, dest.ip()) {
+                (if_addrs::IfAddr::V4(net), IpAddr::V4(ip)) => {
+                    let mask = u32::from(net.netmask);
+                    u32::from(ip) & mask == u32::from(net.ip) & mask
+                }
+                (if_addrs::IfAddr::V6(net), IpAddr::V6(ip)) => {
+                    let mask = u128::from(net.netmask);
+                    u128::from(ip) & mask == u128::from(net.ip) & mask
+                }
+                _ => false,
+            }
+        })
+}
+
 /// Whether some interface still holds `ip`.
 pub fn present(ip: IpAddr) -> bool {
     ip.is_loopback() || if_addrs::get_if_addrs().is_ok_and(|list| list.iter().any(|i| i.ip() == ip))

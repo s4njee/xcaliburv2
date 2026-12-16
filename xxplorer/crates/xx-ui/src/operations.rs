@@ -1,5 +1,6 @@
 //! Window-independent operation progress and recovery. Worker threads own file I/O.
 
+mod cloud_fetch;
 mod conversion_notice;
 mod conversion_queue;
 mod conversion_sleep;
@@ -24,12 +25,14 @@ use xx_core::fs::format_modified;
 use xx_ops::archive::{self, Action as ArchiveAction, ArchiveJob, PendingArchive};
 use xx_ops::{
     EntryDetails, Job, JobControl, JobError, JobOutcome, JobProgress, MergeRequest,
-    OverwritePermit, PendingJob, Transfer,
+    OverwritePermit, PendingJob, Transfer, UnlockPermit,
 };
 use xx_sys::jobview::{self, JobState, Outcome, Report, Request, Tracker};
 use xx_sys::notifications::Notice;
 
 use crate::theme::palette;
+
+pub(crate) use cloud_fetch::CloudAction;
 
 pub(crate) struct JobUi(Entity<Operations>);
 impl Global for JobUi {}
@@ -91,23 +94,26 @@ pub(crate) fn view(cx: &App) -> Option<Entity<Operations>> {
 
 /// How many running jobs read from or write to something inside `root` (a share about to be
 /// disconnected, share backlog N8).
-pub(crate) fn running_on(root: &Path, cx: &App) -> usize {
+pub(crate) fn running_on(roots: &[PathBuf], cx: &App) -> usize {
     view(cx).map_or(0, |ui| {
         ui.read(cx)
             .jobs
             .values()
-            .filter(|card| matches!(card.state, State::Running { .. }) && card.touches(root))
+            .filter(|card| {
+                matches!(card.state, State::Running { .. })
+                    && roots.iter().any(|root| card.touches(root))
+            })
             .count()
     })
 }
 
-/// Cancel every running job on `root` (they stop at their next check and keep their journals,
+/// Cancel every running job on `roots` (they stop at their next check and keep their journals,
 /// so each can be retried later).
-pub(crate) fn cancel_on(root: &Path, cx: &App) {
+pub(crate) fn cancel_on(roots: &[PathBuf], cx: &App) {
     if let Some(ui) = view(cx) {
         for card in ui.read(cx).jobs.values() {
             if let State::Running { control, .. } = &card.state
-                && card.touches(root)
+                && roots.iter().any(|root| card.touches(root))
             {
                 control.cancel();
             }
@@ -307,6 +313,51 @@ pub(crate) fn enqueue_attributes(
     }
 }
 
+/// Download, remove or keep cloud items, on a card (MAC-C3).
+pub(crate) fn enqueue_cloud(action: CloudAction, paths: Vec<PathBuf>, cx: &mut App) {
+    let Some(folder) = paths.first().and_then(|path| path.parent()) else {
+        return;
+    };
+    let folder = folder.to_owned();
+    if let Some(ui) = view(cx) {
+        ui.update(cx, |ui, cx| {
+            let control = JobControl::default();
+            let id = ui.insert(Card {
+                operation: CardOperation::Cloud(action),
+                destination: folder,
+                sources: paths.clone(),
+                journal: None,
+                cleanup: None,
+                merged: 0,
+                dialog: false,
+                state: running(control.clone()),
+            });
+            ui.spawn(id, Work::Cloud { action, paths }, control, cx);
+        });
+    }
+}
+
+/// Make a disk image from a folder (MAC-D7), as a job with its own card.
+#[cfg(target_os = "macos")]
+pub(crate) fn enqueue_disk_image(request: xx_sys::images::Create, cx: &mut App) {
+    if let Some(ui) = view(cx) {
+        ui.update(cx, |ui, cx| {
+            let control = JobControl::default();
+            let id = ui.insert(Card {
+                operation: CardOperation::DiskImage,
+                destination: request.output.clone(),
+                sources: vec![request.folder.clone()],
+                journal: None,
+                cleanup: None,
+                merged: 0,
+                dialog: false,
+                state: running(control.clone()),
+            });
+            ui.spawn(id, Work::DiskImage(Box::new(request)), control, cx);
+        });
+    }
+}
+
 pub(crate) fn templates(cx: &App) -> Vec<PathBuf> {
     view(cx).map_or_else(Vec::new, |ui| ui.read(cx).templates.clone())
 }
@@ -377,8 +428,12 @@ enum CardOperation {
     Transfer(Transfer),
     Archive(&'static str),
     Convert,
+    Cloud(CloudAction),
     /// Recursive permission or ownership change (journaled, per-item retry).
     Attributes,
+    /// A disk image made from a folder (MAC-D7).
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    DiskImage,
     /// A rename (a same-folder move job). A clean finish removes its card at once, as Dolphin
     /// shows nothing for one; conflicts and errors keep it.
     Rename,
@@ -520,6 +575,12 @@ enum Work {
         journal: PathBuf,
         discard: bool,
     },
+    Cloud {
+        action: CloudAction,
+        paths: Vec<PathBuf>,
+    },
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    DiskImage(Box<xx_sys::images::Create>),
     Attributes {
         root: PathBuf,
         expected: xx_ops::EntryAttributes,
@@ -529,6 +590,12 @@ enum Work {
         journal: PathBuf,
         resolution: Resolution,
     },
+    /// A copy onto or off an xs mount, as an xs transfer.
+    #[cfg(target_os = "linux")]
+    Xs(xx_sys::network::xs::copy::Plan),
+    /// A transfer that can't run, and why: the card says so.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    Refused(String),
 }
 
 enum Resolution {
@@ -538,20 +605,32 @@ enum Resolution {
     Discard,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum ConflictChoice {
     KeepBoth(usize),
     Skip(usize),
     Overwrite(OverwritePermit),
     Merge(usize),
+    /// Put the package that is there in the Trash, then go on: half of one app inside another
+    /// would be neither (MAC-S8).
+    ReplacePackage(PathBuf),
+    /// Go ahead with a locked item.
+    Unlock(UnlockPermit),
 }
 
 enum Message {
     Opened(PathBuf),
     Merge(MergeRequest),
     Progress(JobProgress),
+    /// Downloading before the job itself. None: everything is here.
+    Cloud(Option<xx_sys::downloads::Progress>),
     ArchiveProgress(archive::Progress),
     ConvertProgress(xx_convert::Progress),
+    /// How far a disk image is, in percent (MAC-D7).
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    ImageProgress(f32),
+    #[cfg(target_os = "linux")]
+    XsProgress(xx_sys::network::xs::copy::Progress),
     Converted(Vec<PathBuf>),
     Finished(anyhow::Result<Option<JobOutcome>>),
 }
@@ -691,6 +770,40 @@ impl Operations {
             merged: 0,
             dialog: false,
         });
+        // MAC-E9: onto a read-only drive, or a move off one, is refused before it starts.
+        let volumes = crate::volumes::list(cx);
+        let read_only = crate::volumes::read_only_drive(&volumes, &destination)
+            .map(crate::volumes::read_only_text)
+            .or_else(|| {
+                let source = (operation == Transfer::Move)
+                    .then(|| {
+                        (paths.iter()).find_map(|p| crate::volumes::read_only_drive(&volumes, p))
+                    })
+                    .flatten()?;
+                Some(format!(
+                    "{} Copy instead of moving.",
+                    crate::volumes::read_only_text(source)
+                ))
+            });
+        if let Some(why) = read_only {
+            self.spawn(id, Work::Refused(why), control, cx);
+            return;
+        }
+        // Onto or off an xs mount: an xs transfer, or why not.
+        #[cfg(target_os = "linux")]
+        if let Some(plan) = xx_sys::network::xs::copy::plan(&paths, &destination) {
+            let work = match plan {
+                Ok(_) if duplicate => Work::Refused("xs folders are read-only for now".into()),
+                Ok(plan) if operation == Transfer::Copy => Work::Xs(plan),
+                Ok(_) => Work::Refused(
+                    "Only copies onto and off xs folders work yet; moves and links come later"
+                        .into(),
+                ),
+                Err(why) => Work::Refused(why),
+            };
+            self.spawn(id, work, control, cx);
+            return;
+        }
         self.spawn(
             id,
             Work::New {
@@ -738,7 +851,7 @@ impl Operations {
         let control = JobControl::default();
         card.state = running(control.clone());
         let work = match card.operation {
-            CardOperation::Convert => return,
+            CardOperation::Convert | CardOperation::Cloud(_) | CardOperation::DiskImage => return,
             CardOperation::Attributes => Work::ExistingAttributes {
                 journal,
                 resolution,
@@ -809,11 +922,30 @@ impl Operations {
         let both_folders = |details: Option<xx_ops::Conflict>| {
             details.is_some_and(|d| d.source.size.is_none() && d.destination.size.is_none())
         };
-        let merge = both_folders(details).then(|| {
+        // Apps and documents that are folders underneath are replaced whole, or not at all.
+        let packages = both_folders(details)
+            && crate::shell::is_package(&source)
+            && crate::shell::is_package(&destination);
+        let in_use = packages && open_now(&destination);
+        let replace = (packages && !in_use).then(|| {
             choose(
                 errors
                     .iter()
                     .filter(|error| error.conflict && both_folders(error.conflict_details))
+                    .filter(|error| {
+                        crate::shell::is_package(&error.destination)
+                            && !open_now(&error.destination)
+                    })
+                    .map(|error| ConflictChoice::ReplacePackage(error.destination.clone()))
+                    .collect(),
+            )
+        });
+        let merge = (both_folders(details) && !packages).then(|| {
+            choose(
+                errors
+                    .iter()
+                    .filter(|error| error.conflict && both_folders(error.conflict_details))
+                    .filter(|error| !crate::shell::is_package(&error.destination))
                     .map(|error| ConflictChoice::Merge(error.index))
                     .collect(),
             )
@@ -856,6 +988,13 @@ impl Operations {
                              Items with the same name are asked about separately.",
                         ))
                     })
+                    .when(packages, |d| {
+                        d.child(div().text_color(text_muted).child(if in_use {
+                            "The existing one is open. Quit it to replace it."
+                        } else {
+                            "Replace moves the existing one to the Trash."
+                        }))
+                    })
                     .when(overwrite.is_some(), |d| {
                         d.child(
                             div()
@@ -894,6 +1033,15 @@ impl Operations {
                                     .variant(Variant::Outline)
                                     .on_activate(keep_both),
                             )
+                            .when_some(replace.clone(), |d, replace| {
+                                d.child(
+                                    Button::new("Replace")
+                                        .id(5)
+                                        .size(Size::Small)
+                                        .variant(Variant::Default)
+                                        .on_activate(replace),
+                                )
+                            })
                             .when_some(merge.clone(), |d, merge| {
                                 d.child(
                                     Button::new("Merge")
@@ -917,6 +1065,154 @@ impl Operations {
             dialog.set_open(true, cx);
             dialog
         });
+        self.open_question(dialog, window, cx);
+    }
+
+    /// A job stopped at a locked item: ask at once in the window being used, as Finder does.
+    /// Otherwise the job's card has a button that asks.
+    fn ask_about_lock(&self, id: usize, cx: &mut Context<Self>) {
+        let locked = matches!(
+            self.jobs.get(&id).map(|card| &card.state),
+            Some(State::Recoverable { errors, .. })
+                if errors.first().is_some_and(|error| error.unlock.is_some())
+        );
+        let Some(window) = cx.active_window().filter(|window| {
+            window.downcast::<crate::workspace::Workspace>().is_some() && self.conflict.is_none()
+        }) else {
+            return;
+        };
+        if locked {
+            let this = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |this, cx| this.show_locked(id, window, cx));
+                });
+            });
+        }
+    }
+
+    fn show_locked(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Card {
+            operation,
+            state: State::Recoverable { errors, .. },
+            ..
+        }) = self.jobs.get(&id)
+        else {
+            return;
+        };
+        let Some((first, permit)) = errors
+            .first()
+            .and_then(|error| error.unlock.map(|permit| (error, permit)))
+        else {
+            return;
+        };
+        let question = lock_question(*operation, first, permit);
+        // The first one is what the text is about. "All" covers only those like it: agreeing
+        // to move locked items isn't agreeing to replace others.
+        let alike: Vec<_> = errors
+            .iter()
+            .filter_map(|error| error.unlock.map(|permit| (error.index, permit)))
+            .filter(|(_, other)| other.replaced() == permit.replaced())
+            .collect();
+        let text_muted = palette(cx).text_muted;
+        let apply_all = (alike.len() > 1).then(|| {
+            let label = format!("Apply to all {} locked items like this", alike.len());
+            cx.new(|_| Checkbox::new(label, false))
+        });
+        let entity = cx.weak_entity();
+        let apply_all_value = apply_all.clone();
+        let choose = move |choices: Vec<ConflictChoice>| {
+            let entity = entity.clone();
+            let apply_all = apply_all_value.clone();
+            move |window: &mut Window, cx: &mut App| {
+                let all = apply_all
+                    .as_ref()
+                    .is_some_and(|checkbox| checkbox.read(cx).is_checked());
+                let chosen = if all { &choices[..] } else { &choices[..1] };
+                let _ = entity.update(cx, |this, cx| {
+                    this.close_conflict(window, cx);
+                    this.resume(id, Resolution::Conflicts(chosen.to_vec()), cx);
+                });
+            }
+        };
+        let skip = choose(
+            alike
+                .iter()
+                .map(|(index, _)| ConflictChoice::Skip(*index))
+                .collect(),
+        );
+        let unlock = choose(
+            alike
+                .iter()
+                .map(|(_, permit)| ConflictChoice::Unlock(*permit))
+                .collect(),
+        );
+        let close = cx.weak_entity();
+        let replaces = permit.replaced();
+        let dialog = cx.new(move |cx| {
+            let mut dialog = Dialog::with_content("Locked item", move || {
+                let close = close.clone();
+                div()
+                    .w(px(440.))
+                    .max_w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .child(div().whitespace_normal().child(question.text.clone()))
+                    .child(
+                        div()
+                            .whitespace_normal()
+                            .text_color(text_muted)
+                            .child(question.after),
+                    )
+                    .children(apply_all.iter().cloned())
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(8.))
+                            .child(
+                                Button::new("Cancel")
+                                    .id(0)
+                                    .size(Size::Small)
+                                    .variant(Variant::Outline)
+                                    .on_activate(move |window, cx| {
+                                        let _ = close
+                                            .update(cx, |this, cx| this.close_conflict(window, cx));
+                                    }),
+                            )
+                            .child(
+                                Button::new("Skip")
+                                    .id(1)
+                                    .size(Size::Small)
+                                    .variant(Variant::Outline)
+                                    .on_activate(skip.clone()),
+                            )
+                            .child(
+                                Button::new(question.action)
+                                    .id(2)
+                                    .size(Size::Small)
+                                    .variant(if replaces {
+                                        Variant::Destructive
+                                    } else {
+                                        Variant::Default
+                                    })
+                                    .on_activate(unlock.clone()),
+                            ),
+                    )
+            });
+            dialog.set_open(true, cx);
+            dialog
+        });
+        self.open_question(dialog, window, cx);
+    }
+
+    fn open_question(
+        &mut self,
+        dialog: Entity<Dialog>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let dismissed = cx.subscribe_in(
             &dialog,
             window,
@@ -950,14 +1246,15 @@ impl Operations {
 
     fn spawn(&mut self, id: usize, work: Work, control: JobControl, cx: &mut Context<Self>) {
         let root = self.dir.clone();
+        let companions = crate::settings::general(cx).companion_files;
         let (tx, rx) = async_channel::unbounded();
         let thread = std::thread::Builder::new()
             .name("xxplorer-operation".into())
             .spawn(move || {
-                let result = catch_unwind(AssertUnwindSafe(|| run(work, &root, &control, &tx)))
-                    .unwrap_or_else(|_| {
-                        Err(anyhow::anyhow!("File operation stopped unexpectedly"))
-                    });
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    run(work, &root, companions, &control, &tx)
+                }))
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("File operation stopped unexpectedly")));
                 let _ = tx.try_send(Message::Finished(result));
             });
         if let Err(err) = thread {
@@ -1005,11 +1302,18 @@ impl Operations {
     fn message(&mut self, id: usize, message: Message, cx: &mut Context<Self>) {
         // A transfer that finished cleanly: its card offers Undo and goes away by itself.
         let mut finished_cleanly = false;
+        let mut leaves = false;
         let Some(card) = self.jobs.get_mut(&id) else {
             return;
         };
         let conversion_done = matches!(card.operation, CardOperation::Convert)
             && matches!(message, Message::Finished(_));
+        // A copy onto an xs folder wrote on the far side: panes showing it list it again.
+        #[cfg(target_os = "linux")]
+        let remote_folder = (matches!(card.operation, CardOperation::Transfer(_))
+            && matches!(message, Message::Finished(_))
+            && xx_sys::network::xs::remote_of(&card.destination).is_some())
+        .then(|| card.destination.clone());
         match message {
             Message::Opened(path) => card.journal = Some(path),
             Message::Converted(outputs) => {
@@ -1033,6 +1337,7 @@ impl Operations {
                 };
                 *status = match progress {
                     JobProgress::Queued => "Waiting for filesystem".into(),
+                    JobProgress::WaitingForApps => "Waiting for another app to let go".into(),
                     JobProgress::Planning { entries, bytes } => {
                         format!("Preparing · {entries} entries · {}", format_size(bytes))
                     }
@@ -1063,6 +1368,23 @@ impl Operations {
                     } => {
                         meter.finished(bytes, resolved);
                         format!("{} of {} items finished", meter.resolved, meter.items)
+                    }
+                };
+            }
+            Message::Cloud(progress) => {
+                let State::Running {
+                    status,
+                    progress: meter,
+                    ..
+                } = &mut card.state
+                else {
+                    return;
+                };
+                *status = match &progress {
+                    Some(progress) => cloud_fetch::text(progress, meter),
+                    None => {
+                        *meter = TransferProgress::default();
+                        "Everything is downloaded".into()
                     }
                 };
             }
@@ -1119,6 +1441,40 @@ impl Operations {
                     }
                     archive::Progress::Publishing => "Publishing archive output".into(),
                 };
+            }
+            #[cfg(target_os = "linux")]
+            Message::XsProgress(now) => {
+                let State::Running {
+                    status, progress, ..
+                } = &mut card.state
+                else {
+                    return;
+                };
+                progress.items = now.files_total as usize;
+                progress.resolved = now.files as usize;
+                progress.planned_bytes = now.bytes_total;
+                *status = if now.scanning && now.bytes_total == 0 {
+                    "Finding what to copy".into()
+                } else if now.bytes_total > 0 {
+                    format!(
+                        "Transferring {} of {} files · {}",
+                        now.files,
+                        now.files_total,
+                        progress.copying(now.bytes, Instant::now())
+                    )
+                } else {
+                    format!("Transferring {} of {} files", now.files, now.files_total)
+                };
+            }
+            Message::ImageProgress(percent) => {
+                let State::Running {
+                    status, progress, ..
+                } = &mut card.state
+                else {
+                    return;
+                };
+                progress.convert_fraction = Some(percent / 100.);
+                *status = format!("Making disk image · {percent:.0}%");
             }
             Message::ConvertProgress(event) => {
                 let State::Running {
@@ -1221,6 +1577,8 @@ impl Operations {
                 ) && card.journal.is_some()
                     && !cancelled
                     && matches!(&result, Ok(Some(r)) if r.errors.is_empty() && r.completed > 0);
+                // A cloud command leaves nothing to undo, only a card that can go.
+                leaves = matches!(card.operation, CardOperation::Cloud(_)) && result.is_ok();
                 if matches!(card.operation, CardOperation::Rename)
                     && let Ok(Some(report)) = &result
                     && report.errors.is_empty()
@@ -1232,7 +1590,10 @@ impl Operations {
                             notice: None,
                         });
                     }
+                    // No card; the pane that asked says so, with Undo (UI-32).
+                    let folder = card.destination.clone();
                     self.jobs.remove(&id);
+                    crate::shell::rename_finished(folder, cx);
                     cx.notify();
                     return;
                 }
@@ -1249,11 +1610,21 @@ impl Operations {
                 }
                 card.state = match result {
                     Ok(None) => State::Complete("Partial files discarded".into()),
+                    Ok(Some(_)) if matches!(card.operation, CardOperation::DiskImage) => {
+                        let name = card.destination.file_name().unwrap_or_default();
+                        State::Complete(format!("Made “{}”", name.to_string_lossy()))
+                    }
                     Ok(Some(_)) if matches!(card.operation, CardOperation::Archive(_)) => {
                         let CardOperation::Archive(action) = card.operation else {
                             unreachable!()
                         };
                         State::Complete(format!("{action} · {}", card.destination.display()))
+                    }
+                    Ok(Some(report)) if matches!(card.operation, CardOperation::Cloud(_)) => {
+                        let CardOperation::Cloud(action) = card.operation else {
+                            unreachable!()
+                        };
+                        State::Complete(action.done(report.completed))
                     }
                     Ok(Some(report)) if report.errors.is_empty() => {
                         let count = report.completed;
@@ -1269,7 +1640,9 @@ impl Operations {
                                     CardOperation::Attributes => "Changed",
                                     CardOperation::Rename => "Renamed",
                                     CardOperation::Convert => "Converted",
-                                    CardOperation::Archive(_) => unreachable!(),
+                                    CardOperation::Archive(_)
+                                    | CardOperation::Cloud(_)
+                                    | CardOperation::DiskImage => unreachable!(),
                                 },
                                 if count == 1 { "item" } else { "items" },
                             )
@@ -1289,6 +1662,12 @@ impl Operations {
                         // A share without permission bits (GVfs SMB): the data copied.
                         if report.permissions_dropped {
                             text.push_str(" · permissions not kept");
+                        }
+                        if !report.metadata_dropped.is_empty() {
+                            text.push_str(&format!(
+                                " · {} not kept",
+                                report.metadata_dropped.join(", ")
+                            ));
                         }
                         // GVfs shares can't flush: the server has it, maybe only in memory.
                         if report.cached_writes {
@@ -1343,12 +1722,19 @@ impl Operations {
         }
         if finished_cleanly {
             self.undoable = Some(id);
+        }
+        if finished_cleanly || leaves {
             self.dismiss_later(id, cx);
         }
         cx.notify();
         self.report(id);
+        self.ask_about_lock(id, cx);
         if conversion_done {
             self.conversion_finished(id, cx);
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(folder) = remote_folder {
+            crate::shell::remote_folder_changed(folder, cx);
         }
     }
 
@@ -1384,7 +1770,7 @@ impl Operations {
         cx.notify();
         let task = cx.background_spawn(async move {
             let history = xx_ops::UndoHistory::new(job_directory());
-            let trash = xx_ops::Trash::new(&xx_desktop::xdg::data_home());
+            let trash = xx_ops::Trash::system(&xx_desktop::xdg::data_home());
             history.undo_if_latest(&trash, &journal)
         });
         cx.spawn(async move |this, cx| {
@@ -1527,8 +1913,10 @@ impl CardOperation {
             Self::Archive("Created archive") => "Creating archive",
             Self::Archive(_) => "Extracting archive",
             Self::Convert => "Converting",
+            Self::Cloud(action) => action.running(),
             Self::Attributes => "Changing permissions",
             Self::Rename => "Renaming",
+            Self::DiskImage => "Making disk image",
         }
     }
 }
@@ -1611,7 +1999,7 @@ fn run_archive(
             return Err(e);
         }
         if let Some(source) = extra.trash_after {
-            let trash = xx_ops::Trash::new(&xx_desktop::xdg::data_home());
+            let trash = xx_ops::Trash::system(&xx_desktop::xdg::data_home());
             let history = xx_ops::UndoHistory::new(job_directory());
             let (_, errors) = history.trash(&trash, &[source]);
             if let Some(events) = extra.events {
@@ -1633,6 +2021,7 @@ fn run_archive(
 fn run(
     work: Work,
     root: &std::path::Path,
+    companions: bool,
     control: &JobControl,
     tx: &async_channel::Sender<Message>,
 ) -> anyhow::Result<Option<JobOutcome>> {
@@ -1650,7 +2039,50 @@ fn run(
         }
         Ok(())
     };
+    // A queued conversion claims its place in the queue before it waits for anything.
+    let online = cloud_fetch::sources(&work);
+    if !matches!(work, Work::Convert { .. }) {
+        cloud_fetch::first(&online, control, tx)?;
+    }
     let (mut job, resolution, cleanup) = match work {
+        Work::Cloud { action, paths } => {
+            return cloud_fetch::run(action, &paths, control, tx);
+        }
+        #[cfg(target_os = "linux")]
+        Work::Xs(plan) => {
+            use xx_sys::network::xs::copy;
+            let program =
+                copy::program().ok_or_else(|| anyhow::anyhow!("xs-rs isn't installed here"))?;
+            let copied = copy::run(&plan, &program, &|| control.is_cancelled(), &mut |now| {
+                let _ = tx.try_send(Message::XsProgress(now));
+            })?;
+            return Ok(copied.map(|_| JobOutcome {
+                completed: plan.names.len(),
+                ..JobOutcome::default()
+            }));
+        }
+        Work::Refused(why) => anyhow::bail!(why),
+        Work::DiskImage(request) => {
+            #[cfg(target_os = "macos")]
+            {
+                let made = xx_sys::images::create(
+                    &request,
+                    &mut |percent| {
+                        let _ = tx.try_send(Message::ImageProgress(percent));
+                    },
+                    &|| control.is_cancelled(),
+                )?;
+                return Ok(made.then(|| JobOutcome {
+                    completed: 1,
+                    ..JobOutcome::default()
+                }));
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let _ = request;
+                anyhow::bail!("Disk images are made on a Mac");
+            }
+        }
         Work::Convert { request, claim } => {
             // Commit the handoff before any encode, destination change or Undo
             // journal. Cancellation during startup also retires the row.
@@ -1658,6 +2090,7 @@ fn run(
                 store.claim(id)?;
             }
             control.check()?;
+            cloud_fetch::first(&online, control, tx)?;
             let xx_convert::ConversionRequest { job, paths } = request;
             let trash_originals =
                 matches!(&job, xx_convert::Job::Image(image) if image.trash_originals);
@@ -1666,7 +2099,7 @@ fn run(
             let mut undo = needs_undo
                 .then(|| {
                     xx_ops::UndoHistory::new(root)
-                        .begin_conversion(xx_ops::Trash::new(&xx_desktop::xdg::data_home()))
+                        .begin_conversion(xx_ops::Trash::system(&xx_desktop::xdg::data_home()))
                 })
                 .transpose()?;
             let snapshots = if trash_originals {
@@ -1818,6 +2251,7 @@ fn run(
             );
         }
     };
+    job.leave_no_companions(!companions);
     let mut merges = Vec::new();
     let _ = tx.try_send(Message::Opened(job.path().to_owned()));
     match resolution {
@@ -1835,7 +2269,16 @@ fn run(
                     }
                     ConflictChoice::Skip(index) => job.skip(index)?,
                     ConflictChoice::Overwrite(permit) => job.overwrite(permit)?,
+                    ConflictChoice::Unlock(permit) => job.unlock(permit)?,
                     ConflictChoice::Merge(index) => merges.push(job.merge(index)?),
+                    ConflictChoice::ReplacePackage(old) => {
+                        let trash = xx_ops::Trash::system(&xx_desktop::xdg::data_home());
+                        let (_, errors) =
+                            xx_ops::UndoHistory::new(job_directory()).trash(&trash, &[old]);
+                        if let Some(error) = errors.into_iter().next() {
+                            return Err(error.context("The old one can't go to the Trash"));
+                        }
+                    }
                 }
             }
         }
@@ -1856,6 +2299,17 @@ fn run(
         let _ = std::fs::remove_dir(folder);
     }
     Ok(Some(outcome))
+}
+
+/// Whether `path` is an app that is open, which nobody should swap for another.
+fn open_now(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    return xx_sys::openers::is_open(path);
+    #[cfg(target_os = "linux")]
+    {
+        let _ = path;
+        false
+    }
 }
 
 /// Whether a job error is about permissions (the card then offers Why?, the doctor).
@@ -1886,6 +2340,45 @@ fn doctor_checks(
     }
     checks.push((error.source.clone(), Need::Read));
     checks
+}
+
+struct LockQuestion {
+    text: String,
+    /// What happens afterwards.
+    after: &'static str,
+    action: &'static str,
+}
+
+fn lock_question(operation: CardOperation, error: &JobError, permit: UnlockPermit) -> LockQuestion {
+    let name = |path: &Path| {
+        path.file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy()
+            .into_owned()
+    };
+    let renames = matches!(operation, CardOperation::Rename);
+    let (source, target) = (name(&error.source), name(&error.destination));
+    if permit.replaced() {
+        return LockQuestion {
+            text: if permit.source() {
+                format!(
+                    "“{source}” and the “{target}” it would replace are locked. Replace it anyway?"
+                )
+            } else {
+                format!("The existing “{target}” is locked. Replace it anyway?")
+            },
+            after: "The existing item is permanently replaced.",
+            action: "Replace",
+        };
+    }
+    LockQuestion {
+        text: format!(
+            "“{source}” is locked. {} it anyway?",
+            if renames { "Rename" } else { "Move" }
+        ),
+        after: "It stays locked afterwards.",
+        action: if renames { "Rename" } else { "Move" },
+    }
 }
 
 /// The I/O error kind behind a job error, for "Skip all like this".
@@ -1957,6 +2450,7 @@ fn run_attributes(
                 destination: f.path,
                 conflict: false,
                 conflict_details: None,
+                unlock: None,
                 error: anyhow::anyhow!(f.error),
             })
             .collect(),
@@ -2109,6 +2603,15 @@ impl Render for Operations {
                                             }),
                                         ))
                                     })
+                                    .when(first.is_some_and(|err| err.unlock.is_some()), |d| {
+                                        d.child(button(
+                                            9,
+                                            "Review locked item",
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.show_locked(id, window, cx);
+                                            }),
+                                        ))
+                                    })
                                     .when_some(first.filter(|err| !err.conflict), |d, err| {
                                         let kind = error_kind(err);
                                         let alike: Vec<usize> = errors
@@ -2207,16 +2710,21 @@ impl Render for Operations {
                                             this.resume(id, Resolution::Discard, cx);
                                         }),
                                     ));
-                                let status = first.map_or_else(
-                                    || status.clone(),
-                                    |err| {
-                                        format!(
-                                            "{status} · {} · {:#}",
-                                            err.destination.display(),
-                                            err.error
-                                        )
-                                    },
-                                );
+                                // MAC-E2: a drive pulled out says so, not "No such file".
+                                let gone = std::iter::once(&card.destination)
+                                    .chain(&card.sources)
+                                    .find_map(|path| crate::volumes::unplugged(path, cx));
+                                let status = match (gone, first) {
+                                    (Some(drive), _) => format!(
+                                        "“{drive}” was unplugged. Plug it back in, then Retry."
+                                    ),
+                                    (None, None) => status.clone(),
+                                    (None, Some(err)) => format!(
+                                        "{status} · {} · {:#}",
+                                        err.destination.display(),
+                                        err.error
+                                    ),
+                                };
                                 (status, controls)
                             }
                             State::Complete(status) => (
@@ -2256,7 +2764,7 @@ impl Render for Operations {
                             .gap(px(8.))
                             .px(px(12.))
                             .py(px(4.))
-                            .bg(p.surface)
+                            .bg(p.pane)
                             .border_t_1()
                             .border_color(p.border)
                             .child(
@@ -2274,5 +2782,101 @@ impl Render for Operations {
                     })
                     .collect::<Vec<_>>(),
             )
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    struct Host;
+    impl Render for Host {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().children(conflict_dialog(window, cx))
+        }
+    }
+
+    #[gpui::test]
+    fn a_locked_item_is_asked_about_then_renamed(cx: &mut gpui::TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().canonicalize().unwrap();
+        let file = folder.join("report");
+        std::fs::write(&file, "x").unwrap();
+        let flag = |flag: &str, path: &Path| {
+            let mut chflags = std::process::Command::new("chflags");
+            assert!(chflags.arg(flag).arg(path).status().unwrap().success());
+        };
+        flag("uchg", &file);
+        let jobs = folder.join("jobs");
+        let mappings = [(file.clone(), OsString::from("final"))];
+        let mut job = Job::rename(&jobs, &folder, &mappings, |_| Ok(())).unwrap();
+        let outcome = job.run(|_| Ok(())).unwrap();
+        let journal = job.path().to_owned();
+        drop(job);
+
+        cx.update(|cx| {
+            crate::theme::apply(
+                crate::theme::ThemeChoice::Dark,
+                gpui::WindowAppearance::Dark,
+                cx,
+            );
+            let operations = cx.new(|_| Operations {
+                dir: jobs.clone(),
+                jobs: BTreeMap::new(),
+                next_id: 0,
+                undoable: None,
+                templates: Vec::new(),
+                conflict: None,
+                conversions: conversion_queue::Scheduler::default(),
+            });
+            cx.set_global(JobUi(operations));
+        });
+        let (_, visual) = cx.add_window_view(|_, _| Host);
+        let ui = visual.update(|_, cx| view(cx).unwrap());
+        let permit = visual.update(|window, cx| {
+            ui.update(cx, |ui, cx| {
+                let id = ui.insert(Card {
+                    operation: CardOperation::Rename,
+                    destination: folder.clone(),
+                    sources: Vec::new(),
+                    journal: Some(journal.clone()),
+                    state: running(JobControl::default()),
+                    cleanup: None,
+                    merged: 0,
+                    dialog: false,
+                });
+                ui.message(id, Message::Finished(Ok(Some(outcome))), cx);
+                let State::Recoverable { errors, .. } = &ui.jobs[&id].state else {
+                    panic!("the rename should wait for an answer");
+                };
+                let permit = errors[0].unlock.unwrap();
+                let question = lock_question(CardOperation::Rename, &errors[0], permit);
+                assert_eq!(question.text, "“report” is locked. Rename it anyway?");
+                assert_eq!(question.action, "Rename");
+                ui.show_locked(id, window, cx);
+                permit
+            })
+        });
+        assert!(visual.update(|window, cx| conflict_dialog(window, cx).is_some()));
+        visual.update(|window, _| window.refresh());
+        visual.run_until_parked();
+
+        let (tx, _rx) = async_channel::unbounded();
+        let work = Work::Existing {
+            journal,
+            resolution: Resolution::Conflicts(vec![ConflictChoice::Unlock(permit)]),
+            cleanup: None,
+        };
+        let outcome = run(work, &jobs, true, &JobControl::default(), &tx)
+            .unwrap()
+            .unwrap();
+        assert!(outcome.errors.is_empty() && outcome.completed == 1);
+        let renamed = folder.join("final");
+        assert!(!file.exists());
+        assert_eq!(
+            xx_ops::locked_items(std::slice::from_ref(&renamed)),
+            vec![renamed.clone()]
+        );
+        flag("nouchg", &renamed);
     }
 }

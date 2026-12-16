@@ -32,10 +32,14 @@ use super::sidebar::SidebarItem;
 use super::{PaneEvent, Shell};
 use crate::scale::px;
 use crate::theme::Palette;
-use crate::widgets::{icon, inset_bar};
+use crate::widgets::{icon, row_fill};
 
 /// Row height; denser than Places' 32, as a tree has many more rows.
 const ROW: f32 = 28.;
+/// Dark's, with the 2 px between its rows.
+const ROW_PANELS: f32 = 30.;
+/// The row whose fill follows the pointer.
+const ROW_GROUP: &str = "folder-row";
 /// Indent per level.
 const INDENT: f32 = 14.;
 /// How dim a hidden folder is, as hidden items are in the views (B10).
@@ -223,7 +227,7 @@ impl Shell {
         if row.kind == RowKind::Loading {
             return div()
                 .id(("folder-loading", ix))
-                .h(px(ROW))
+                .h(px(if p.panels { ROW_PANELS } else { ROW }))
                 .w_full()
                 .flex()
                 .items_center()
@@ -271,7 +275,7 @@ impl Shell {
             .id(("folder-row", ix))
             .role(Role::TreeItem)
             .aria_label(row.label.clone())
-            .h(px(ROW))
+            .h(px(if p.panels { ROW_PANELS } else { ROW }))
             .w_full()
             .flex()
             .flex_none()
@@ -279,18 +283,24 @@ impl Shell {
             .gap(px(4.))
             .pl(px(indent))
             .pr(px(8.))
-            .rounded(px(4.))
             .cursor_pointer()
             // Reserved so the focus outline doesn't shift the row.
             .border_1()
             .border_color(gpui::transparent_black())
             .when(active && focused, |d| d.border_color(p.focus))
-            .when(active, |d| {
+            .when(p.panels, |d| {
+                d.relative()
+                    .group(ROW_GROUP)
+                    .rounded(px(p.row_radius))
+                    .text_color(if active { p.text } else { p.name })
+                    .children(row_fill(active, ROW_GROUP, p))
+            })
+            .when(active && !p.panels, |d| {
                 d.bg(p.selected)
                     .font_weight(gpui::FontWeight::MEDIUM)
-                    .shadow(vec![inset_bar(p.selection)])
+                    .shadow(p.bar())
             })
-            .when(!active, |d| d.hover(|s| s.bg(p.muted)))
+            .when(!active && !p.panels, |d| d.hover(|s| s.bg(p.hover)))
             .when(row.hidden, |d| d.opacity(HIDDEN_OPACITY))
             .child(chevron)
             .child(div().pl(px(2.)).child(icon(

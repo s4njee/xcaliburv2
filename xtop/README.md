@@ -6,7 +6,7 @@ A compact terminal resource monitor for macOS and Linux, written in Rust with ra
 
 ## Run
 
-With Rust 1.88 or newer installed, run from this directory in an interactive terminal:
+With the workspace's Rust toolchain installed, run from this directory in an interactive terminal:
 
 ```sh
 cargo run --locked
@@ -32,6 +32,28 @@ cargo run --locked -- --color never --ascii --no-mouse
 Automatic color selection respects `NO_COLOR`, uses RGB for `COLORTERM=truecolor` or `24bit`, and otherwise selects indexed color. Explicit flags override detection. Fonts and font size come from your terminal; Nerd Fonts are not required.
 
 Usage colors progress from green through yellow and orange to red. CPU, GPU, memory, swap, and disk capacity reach red at 85% usage. Disk and network rates use the corresponding graph scale, and process CPU follows the units shown in the table. CPU and GPU temperature colors run from green at 40°C or cooler to red at 85°C or hotter. The temperature scale is a visual guide. Missing readings stay neutral, and `--color never` disables the colors.
+
+## Power at the wall
+
+On a machine that runs powermon, which polls the smart plug the machine is on, xtop shows the watts at the wall: in the CPU panel's title, and in the overview as a line with today's and this month's energy and a graph. xtop finds powermon by `~/.config/powermon/config.yaml` and reads only its local API. Readings older than 30 seconds are not shown.
+
+## Other machines
+
+```sh
+xtop --host apollo              # another machine, as if xtop ran there
+xtop --hosts all                # a panel for every machine
+xtop --hosts @gpu,apollo        # or for some of them
+```
+
+`--host` takes a name from the suite's [`hosts.toml`](../docs/hosts.example.toml), a machine paired with xsh, or anything ssh accepts. `--hosts` takes names and `@groups` from `hosts.toml`. `all` adds this machine and every paired xsh peer.
+
+**One machine.** `--host` opens xtop's usual screen, with that machine's processes, drives, network and GPUs. `+` and `-` change how often it samples. Process actions (`x` and `N`) work only on this machine. If the connection drops, xtop says so and tries again every five seconds.
+
+**All of them.** Each panel shows every CPU with its use and clock, all temperature sensors, GPUs, memory, swap, network, disks, pressure, the last minute as graphs, and the busiest processes. A smaller font in your terminal leaves more room for the graphs and processes. A smaller panel leaves out the least important first. The arrow keys select a machine, Page Up and Page Down change pages, Enter opens the machine's own screen and Escape comes back.
+
+**How it works.** xtop starts `xtop --sample` on the other machine, over ssh or, for a host with `transport = "xsh"`, over xsh. It has to be installed there, on the `PATH` or in `~/.local/bin`; `XCAL_XTOP_REMOTE_BIN` names another place. It stops when you leave. Only what changed about a process is sent, which is about 60 KB a second for a machine with 2,500 processes, and under 10 KB a second for a panel. Install the same version on both, or xtop will say that they differ.
+
+A machine paired with xsh that has no xtop still gets a panel, without processes, from `xsh stats`. If it paired you as a guest, it must grant you `stats`.
 
 ## Keys
 

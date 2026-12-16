@@ -1,0 +1,50 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XDIS2-PLAN 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xdis2\-plan \- List what a title would make, one line per file, without adding or running anything
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxdis2 plan\fR [\fB\-\-config\fR] [\fB\-o\fR|\fB\-\-output\fR] [\fB\-\-db\fR] [\fB\-p\fR|\fB\-\-profile\fR] [\fB\-\-name\fR] [\fB\-\-socket\fR] [\fB\-q\fR|\fB\-\-queue\fR] [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIRECIPE|PATH\fR> 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+List what a title would make, one line per file, without adding or running anything
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-\-config\fR \fI<FILE>\fR
+The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]
+.TP
+\fB\-o\fR, \fB\-\-output\fR \fI<DIR>\fR
+The folder to publish into (with files and folders)
+.TP
+\fB\-\-db\fR \fI<FILE>\fR
+The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]
+.TP
+\fB\-p\fR, \fB\-\-profile\fR \fI<PROFILE>\fR
+A profile from the settings file
+.TP
+\fB\-\-name\fR \fI<NAME>\fR
+The title\*(Aqs name [default: the recipe\*(Aqs, or the first input\*(Aqs name]
+.TP
+\fB\-\-socket\fR \fI<PATH>\fR
+Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]
+.TP
+\fB\-q\fR, \fB\-\-queue\fR \fI<QUEUE>\fR [default: default]
+The queue, whose profile applies when none is given
+.TP
+\fB\-\-json\fR
+One JSON object per file
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fIRECIPE|PATH\fR>
+Recipe files (.toml), or video files and folders
+.SH "SEE ALSO"
+.BR xdis2 (1)

@@ -77,6 +77,29 @@ fn names_search_every_level_and_skip_hidden_by_default() {
     assert!(run(dir.path(), "report", &hidden).contains(".config/report.conf"));
 }
 
+/// MAC-X2: picking from the Kind, Tag and Date menus gives what typing the terms gives.
+#[test]
+fn token_menus_and_typed_terms_find_the_same() {
+    use xx_search::query::with_token;
+    let dir = tree();
+    let opts = Options::default();
+    let picked = with_token("report", &["kind", "type"], Some("document"));
+    let picked = with_token(&picked, &["modified", "date"], Some("today"));
+    assert_eq!(picked, "report kind:document modified:today");
+    let found = run(dir.path(), &picked, &opts);
+    assert_eq!(
+        found,
+        run(dir.path(), "report kind:document modified:today", &opts)
+    );
+    assert_eq!(found, BTreeSet::from(["docs/Q3 report.pdf".to_owned()]));
+    // Back to "Any": the term goes, and so do the results it held back.
+    let any = with_token(&picked, &["kind", "type"], None);
+    assert_eq!(
+        run(dir.path(), &any, &opts),
+        run(dir.path(), "report modified:today", &opts)
+    );
+}
+
 #[test]
 fn gitignore_is_a_toggle() {
     let dir = tree();
@@ -181,4 +204,145 @@ fn cancelling_stops_early_and_batches_arrive_in_pieces() {
     let stats = search(dir.path(), &query, &options, &cancel, &|_| {}).unwrap();
     assert!(stats.cancelled);
     assert_eq!(stats.matched, 0);
+}
+
+/// Spotlight on the Mac it runs on (MAC-X1): how soon the first results of a search of the home
+/// folder come, and that every one is checked. Depends on what that Mac has indexed, so only
+/// by hand: `cargo test -p xx-search --test search -- --ignored --nocapture`.
+/// `XX_SPOTLIGHT_QUERY` picks the query (`report` by default).
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore]
+fn spotlight_answers_the_home_folder_quickly() {
+    use std::time::Instant;
+    use xx_search::index::{Backend, Indexes, Plan, plan, search_index};
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+    let text = std::env::var("XX_SPOTLIGHT_QUERY").unwrap_or_else(|_| "report".into());
+    let query = Query::parse(&text, &xx_search::now()).unwrap();
+    let options = Options::default();
+    let started = Instant::now();
+    let setting = xx_core::config::SearchIndex::Auto;
+    let Plan::Index(run) = plan(setting, &home, &query, &options, &Indexes::detect()) else {
+        panic!("Spotlight should answer for the home folder");
+    };
+    assert_eq!(run.backend, Backend::Spotlight);
+    let planned = started.elapsed();
+    let first = Mutex::new(None);
+    let hits = Mutex::new(Vec::<Hit>::new());
+    let cancel = AtomicBool::new(false);
+    let stats = search_index(&run, &home, &query, &options, &cancel, &|batch| {
+        first.lock().unwrap().get_or_insert(started.elapsed());
+        hits.lock().unwrap().extend(batch);
+    })
+    .unwrap();
+    let hits = hits.into_inner().unwrap();
+    println!(
+        "“{text}”: planned in {planned:?}, first results after {:?}, {} found of {} from \
+         Spotlight in {:?}",
+        first.into_inner().unwrap(),
+        hits.len(),
+        stats.visited,
+        started.elapsed()
+    );
+    for hit in hits.iter().take(5) {
+        println!("  {}", hit.path.display());
+    }
+    assert!(hits.iter().all(|hit| hit.path.starts_with(&home)));
+}
+
+/// MAC-X3 and MAC-X2 against the real index: a Finder Smart Folder's raw query finds what
+/// `mdfind` finds, and This Mac (`/`) answers. `cargo test -p xx-search --test search --
+/// --ignored smart` on a Mac.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore]
+fn smart_folder_queries_find_what_mdfind_finds() {
+    use std::collections::BTreeSet;
+    use std::time::Instant;
+    use xx_search::index::{Indexes, Plan, plan, search_index, spotlight_run};
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+    let raw = std::env::var("XX_SPOTLIGHT_RAW").unwrap_or_else(|_| {
+        "(kMDItemContentTypeTree = \"public.image\"cd) && \
+         (kMDItemFSContentChangeDate >= $time.today(-30))"
+            .into()
+    });
+    let started = Instant::now();
+    let found = Mutex::new(BTreeSet::new());
+    let run = spotlight_run(&raw, &home);
+    let stats = search_index(
+        &run,
+        &home,
+        &Query::default(),
+        &Options::default(),
+        &AtomicBool::new(false),
+        &|batch| {
+            found
+                .lock()
+                .unwrap()
+                .extend(batch.into_iter().map(|hit| hit.path))
+        },
+    )
+    .unwrap();
+    let ours = found.into_inner().unwrap();
+    let output = std::process::Command::new("/usr/bin/mdfind")
+        .arg("-onlyin")
+        .arg(&home)
+        .arg(&raw)
+        .output()
+        .unwrap();
+    let theirs: BTreeSet<std::path::PathBuf> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.symlink_metadata().is_ok())
+        .collect();
+    println!(
+        "raw query: {} found ({} from Spotlight) in {:?}; mdfind {}",
+        ours.len(),
+        stats.visited,
+        started.elapsed(),
+        theirs.len()
+    );
+    let missing: Vec<_> = theirs.difference(&ours).take(5).collect();
+    let extra: Vec<_> = ours.difference(&theirs).take(5).collect();
+    // Files can come and go between the two lookups; a few differences are allowed.
+    let differ = theirs.symmetric_difference(&ours).count();
+    assert!(
+        differ * 50 <= theirs.len().max(50),
+        "missing {missing:?}, extra {extra:?}"
+    );
+
+    // This Mac: the root plans as Spotlight for every volume.
+    let query = Query::parse("report", &xx_search::now()).unwrap();
+    let setting = xx_core::config::SearchIndex::Spotlight;
+    let root = std::path::Path::new("/");
+    let started = Instant::now();
+    let Plan::Index(run) = plan(
+        setting,
+        root,
+        &query,
+        &Options::default(),
+        &Indexes::detect(),
+    ) else {
+        panic!("This Mac should be Spotlight's");
+    };
+    let first = Mutex::new(None);
+    let count = Mutex::new(0usize);
+    search_index(
+        &run,
+        root,
+        &query,
+        &Options::default(),
+        &AtomicBool::new(false),
+        &|b| {
+            first.lock().unwrap().get_or_insert(started.elapsed());
+            *count.lock().unwrap() += b.len();
+        },
+    )
+    .unwrap();
+    println!(
+        "This Mac, “report”: first after {:?}, {} found in {:?}",
+        first.into_inner().unwrap(),
+        count.into_inner().unwrap(),
+        started.elapsed()
+    );
 }

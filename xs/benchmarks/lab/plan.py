@@ -18,6 +18,7 @@ import hashlib
 import itertools
 import json
 import pathlib
+import platform
 import re
 import shlex
 import subprocess
@@ -35,6 +36,7 @@ PART_ROLES = ('large', 'small')
 HERE = pathlib.Path(__file__).resolve().parent
 RESULTS = HERE.parent / 'results' / 'lab'  # path experiments; a link may name another folder
 SCENARIOS = ('fresh', 'noop', 'update-0p1pct', 'update-1pct', 'update-10pct')
+SETUP_WORKLOADS = ('true', 'first-byte', 'tiny-one')
 SAFE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]*')
 RETRIES = 2  # extra attempts at a block that was voided
 TUNE_VALUE = re.compile(r'[a-z0-9_]+=[0-9]+(,[a-z0-9_]+=[0-9]+)*')  # safe unquoted in a remote command
@@ -111,6 +113,20 @@ def cells_of(spec, config):
         cells.append({'id': f'{name}.{scenario}.{sender}-{receiver}.{client}.{cache}', 'corpus': name,
                       'scenario': scenario, 'sender': sender, 'receiver': receiver, 'client': client,
                       'link': matrix['link'], 'cache': cache})
+    if 'ssh_setup' in matrix:
+        setup = matrix['ssh_setup']
+        if not isinstance(setup, dict) or setup.keys() != {'workload', 'reuse', 'delay_ms'}:
+            raise SpecError('`matrix.ssh_setup` needs workload, reuse and delay_ms lists')
+        workloads, reuse, delays = (setup.get(key, []) for key in ('workload', 'reuse', 'delay_ms'))
+        if (not all(isinstance(values, list) and values for values in (workloads, reuse, delays))
+                or any(value not in SETUP_WORKLOADS for value in workloads)
+                or any(type(value) is not bool for value in reuse)
+                or any(type(value) is not int or not 0 <= value < 1000 for value in delays)
+                or any(len(values) != len(set(values)) for values in (workloads, reuse, delays))):
+            raise SpecError('`matrix.ssh_setup` needs distinct workloads, reuse booleans and integer RTTs of 0–999 ms')
+        return [dict(cell, id=f'{cell["id"]}.{workload}.{"reused" if master else "fresh"}.{delay}ms',
+                     ssh_setup={'workload': workload, 'reuse': master, 'delay_ms': delay})
+                for cell, workload, master, delay in itertools.product(cells, workloads, reuse, delays)]
     return cells
 
 
@@ -140,6 +156,10 @@ def make_plan(spec, config, pins, seed, run_id, baseline=None):
     driver = spec.get('driver') or link.get('driver') or config.get('driver') or link['hosts'][0]
     if driver not in hosts:
         raise SpecError(f'the driver {driver} is not on the link')
+    setup = any('ssh_setup' in cell for cell in cells)
+    if setup and (local_link or any((cell['corpus'], cell['scenario'], cell['sender'], cell['client'], cell['cache'])
+                                   != ('tiny-one', 'fresh', driver, 'sender', 'warm') for cell in cells)):
+        raise SpecError('SSH setup requires warm, fresh tiny-one pushes from the driver over SSH')
     if local_link:
         if len({hosts[name]['ssh'] for name in hosts}) != 1:
             raise SpecError(f'local link {spec["matrix"]["link"]}: its hosts must be one machine (the same ssh)')
@@ -152,6 +172,15 @@ def make_plan(spec, config, pins, seed, run_id, baseline=None):
             if not isinstance(options, list) or not all(isinstance(option, str) for option in options):
                 raise SpecError(f'arm {name}: `ssh_options` must be a list of strings')
             entry['ssh_options'] = options
+        if 'expected_kex' in arm:
+            expected = arm['expected_kex']
+            if local_link or arm.get('local') or not isinstance(expected, str) or not re.fullmatch(r'[\w.@+-]+', expected):
+                raise SpecError(f'arm {name}: `expected_kex` must name one exchange on an SSH arm')
+            entry['expected_kex'] = expected
+        if setup:
+            if arm['tool'] != 'xs-rs' or 'expected_kex' not in entry or arm.keys() - {'tool', 'rev', 'expected_kex'}:
+                raise SpecError(f'arm {name}: an SSH setup arm supplies only xs-rs, its revision and expected KEX')
+            entry['flags'] = ['-a', '--no-fallback', '--no-require-pq']
         if arm.get('client') in ('sender', 'receiver'):
             entry['client'] = arm['client']  # this arm chooses which end starts the transfer
         elif 'client' in arm or any(cell['client'] == 'arm' for cell in cells):
@@ -222,6 +251,8 @@ def make_plan(spec, config, pins, seed, run_id, baseline=None):
     corpora = {}
     for name in spec['matrix']['corpus']:
         pin = pins.get(f'{name}:full') or pins.get(f'{name}:real')
+        if pin is None and name.endswith('-test'):
+            pin = pins.get(f'{name.removesuffix("-test")}:test')
         if not pin:
             raise SpecError(f'corpus {name} is not pinned in corpora.json')
         corpora[name] = {key: pin[key] for key in ('files', 'directories', 'bytes', 'digest', 'quick_digest')}
@@ -250,6 +281,8 @@ def make_plan(spec, config, pins, seed, run_id, baseline=None):
     writes, by_id = {name: 0 for name in hosts}, {cell['id']: cell for cell in cells}
     for block in blocks:
         cell = by_id[block['cell']]
+        if 'ssh_setup' in cell and cell['ssh_setup']['workload'] != 'tiny-one':
+            continue
         if cell['scenario'] == 'fresh' or cell['scenario'].startswith('update-'):
             # Updates reset their scratch backup before each sample; conservatively
             # budget a full reset and a whole-file transfer for every arm.
@@ -388,9 +421,10 @@ def start(spec_path, config, seed, skip_preflight):
 def detach(host, directory, argv, log):
     """Start a Python script on a host, detached from this session, with its output in a log there."""
     if host.get('local'):
-        # This machine: its own session, and kept awake while the script lives.
+        # The Mac stays awake for the life of its detached run.
+        prefix = ['caffeinate', '-i'] if platform.system() == 'Darwin' else []
         with open(pathlib.Path(directory) / log, 'a') as stream:
-            subprocess.Popen(['caffeinate', '-i', sys.executable, *argv], cwd=directory, stdout=stream,
+            subprocess.Popen([*prefix, sys.executable, *argv], cwd=directory, stdout=stream,
                              stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
         return
     # The backgrounded command must be the script alone, with every descriptor redirected, or SSH waits for it.

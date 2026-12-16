@@ -56,18 +56,60 @@ pub struct Cli {
 /// Viewer options, for `xv HOST` and `xv connect HOST`.
 #[derive(Debug, Args, Default)]
 pub struct ViewArgs {
+    /// Use the work or play stream profile.
+    #[arg(long, value_enum)]
+    pub mode: Option<crate::config::Mode>,
+    /// Request auto, av1, hevc, h264, or h264-444. An explicit codec allows software.
+    #[arg(long, value_name = "CODEC")]
+    pub codec: Option<String>,
+    /// Request 8-bit or 10-bit SDR. A 10-bit stream requires a matching codec and capture source.
+    #[arg(long, value_name = "8|10", value_parser = parse_bit_depth)]
+    pub bit_depth: Option<u8>,
+    /// Request HDR10 playback, with SDR tone mapping when needed.
+    #[arg(long, conflicts_with = "bit_depth")]
+    pub hdr: bool,
+    /// Play HDR10 on an SDR surface even if the viewer can present HDR.
+    #[arg(long, requires = "hdr", conflicts_with = "headless")]
+    pub tone_map: bool,
+    /// Override presentation sync for this session.
+    #[arg(long, value_name = "on|off|vrr")]
+    pub vsync: Option<xv_viewer::render::Vsync>,
+    /// Request a fixed stream frame rate.
+    #[arg(long, value_name = "FPS", value_parser = clap::value_parser!(u32).range(1..=240))]
+    pub fps: Option<u32>,
+    /// Maximum width and height to request, in pixels.
+    #[arg(long, value_name = "WIDTHxHEIGHT", value_parser = parse_size)]
+    pub size: Option<(u32, u32)>,
+    /// Request a virtual display at the viewer's initial pixel size and scale.
+    #[arg(long)]
+    pub resize_remote: bool,
+    /// Blank the server's local monitors for this session. Requires the curtain grant.
+    #[arg(long, conflicts_with = "display")]
+    pub curtain: bool,
+    /// Let the server's local keyboard and mouse operate during curtain mode.
+    #[arg(long, requires = "curtain")]
+    pub curtain_local_input: bool,
     /// Display to show: a number from the server's list, or "all".
     #[arg(long, value_name = "N|all")]
     pub display: Option<String>,
+    /// Create a remote virtual monitor for each local monitor and fill them fullscreen.
+    #[arg(long, value_enum, conflicts_with_all = ["display", "resize_remote", "size", "headless"])]
+    pub displays: Option<DisplayMode>,
     /// Send no keyboard or mouse input.
     #[arg(long)]
     pub view_only: bool,
     /// Start fullscreen (Ctrl+Alt+Shift+F toggles).
     #[arg(long)]
     pub fullscreen: bool,
+    /// Present Raspberry Pi HEVC directly on a KMS display from a Linux console.
+    #[arg(long, conflicts_with_all = ["headless", "displays", "hdr", "software_decode"])]
+    pub kms: bool,
     /// Do not request audio.
     #[arg(long)]
     pub no_audio: bool,
+    /// Never sync the local clipboard with this host.
+    #[arg(long)]
+    pub no_clipboard: bool,
     /// Play sound on the output device whose name contains NAME; "list" shows them.
     #[arg(long, value_name = "NAME|list")]
     pub audio_device: Option<String>,
@@ -98,8 +140,38 @@ pub struct ViewArgs {
     pub pair_timeout: Option<u64>,
 }
 
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+pub enum DisplayMode {
+    Match,
+}
+
+fn parse_bit_depth(text: &str) -> Result<u8, &'static str> {
+    match text {
+        "8" => Ok(8),
+        "10" => Ok(10),
+        _ => Err("expected 8 or 10"),
+    }
+}
+
+fn parse_size(text: &str) -> Result<(u32, u32), &'static str> {
+    let size = text.split_once(['x', 'X']).and_then(|(width, height)| {
+        Some((width.parse::<u32>().ok()?, height.parse::<u32>().ok()?))
+    });
+    size.filter(|(width, height)| (64..=3840).contains(width) && (64..=2160).contains(height))
+        .ok_or("expected WIDTHxHEIGHT between 64x64 and 3840x2160")
+}
+
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Run a repeatable local streaming workload and print a JSON report.
+    #[command(hide = true)]
+    Bench {
+        #[arg(value_enum)]
+        scenario: crate::bench::Scenario,
+        /// Length of the measured interval, in seconds.
+        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u64).range(2..=60))]
+        seconds: u64,
+    },
     /// View a server (the same as `xv HOST`, for host names that clash with a command).
     #[command(
         after_help = "Examples:\n  xv connect list         view the host called \"list\"\n  xv connect desk --view-only"
@@ -108,6 +180,51 @@ pub enum Command {
         host: String,
         #[command(flatten)]
         view: ViewArgs,
+    },
+    /// Send files or folders to a host. The host approves each destination.
+    Send {
+        host: String,
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+    },
+    /// Receive the host's offered file or folder into a local directory.
+    Recv {
+        host: String,
+        /// Defaults to your Downloads directory.
+        directory: Option<PathBuf>,
+    },
+    /// List the launchable apps announced by a server.
+    Apps {
+        host: String,
+        /// One JSON object per app.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Launch a server app and connect using the play profile.
+    Play {
+        host: String,
+        app: String,
+        #[command(flatten)]
+        view: ViewArgs,
+    },
+    /// Wake a saved host locally or through an awake paired server and wait for it to answer.
+    Wake { host: String },
+    /// Use this computer's keyboard and mouse on a paired desktop without video.
+    Kvm {
+        /// Paired desktop to control when the pointer crosses the edge.
+        host: String,
+        /// Put that desktop to the right of this local computer.
+        #[arg(long, value_name = "LOCAL_HOST")]
+        right_of: String,
+        /// Keep each desktop's clipboard separate.
+        #[arg(long)]
+        no_clipboard: bool,
+    },
+    #[cfg(all(target_os = "linux", feature = "linux-server"))]
+    /// Wrap a Steam game's launch command for a pending headless streaming session.
+    SteamRun {
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        command: Vec<std::ffi::OsString>,
     },
     /// Share this desktop until stopped, or manage the running server.
     #[command(
@@ -170,6 +287,12 @@ pub enum Command {
 
 #[derive(Debug, Subcommand)]
 pub enum HostsAction {
+    /// Show the resolved stream profile and where its settings came from.
+    Show {
+        name: String,
+        #[arg(long, value_enum)]
+        mode: Option<crate::config::Mode>,
+    },
     /// Give a saved host a new name.
     Rename { old: String, new: String },
     /// Change where a saved host is reached. Its pinned identity stays.
@@ -226,7 +349,7 @@ pub enum ServerAction {
         #[arg(long)]
         json: bool,
     },
-    /// Let a device do more: view, control, audio, clipboard, files, chat or all.
+    /// Let a device do more: view, control, gamepad, audio, clipboard, files, chat, apps, wake, curtain or all.
     Allow {
         /// Device id (from `devices`), fingerprint prefix or name.
         device: String,
@@ -241,10 +364,44 @@ pub enum ServerAction {
     },
     /// Forget a device and end its session; it must pair again.
     Revoke { device: String },
+    /// Manage file offers for the current viewer session.
+    Files {
+        #[command(subcommand)]
+        action: FilesAction,
+    },
     /// End the current session without changing what the device may do.
     Kick,
     /// Stop the running server.
     Stop,
+    /// Manage the Windows Firewall rule for this xv executable.
+    #[cfg(windows)]
+    Firewall {
+        #[command(subcommand)]
+        action: FirewallAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum FilesAction {
+    /// Show incoming and outgoing offers, including their IDs.
+    Status,
+    /// Offer a locally selected file or folder to the current viewer.
+    Offer { path: PathBuf },
+    /// Approve one incoming offer into an existing local directory.
+    Approve {
+        id: u64,
+        directory: PathBuf,
+        /// Save the offer with a different name.
+        #[arg(long, value_name = "NAME")]
+        rename: Option<String>,
+    },
+}
+
+#[cfg(windows)]
+#[derive(Debug, Subcommand)]
+pub enum FirewallAction {
+    /// Allow the configured UDP ports on private networks after elevation.
+    Add,
 }
 
 #[derive(Debug, Args)]
@@ -260,6 +417,9 @@ pub struct ServerArgs {
     /// Viewers may watch but not control.
     #[arg(long)]
     pub view_only: bool,
+    /// Share one existing application window by title or ID.
+    #[arg(long, value_name = "TITLE|ID", conflicts_with = "fake_capture")]
+    pub window: Option<String>,
     /// Do not announce this server over mDNS (`xv list` won't show it).
     #[arg(long)]
     pub no_advertise: bool,
@@ -269,6 +429,18 @@ pub struct ServerArgs {
     /// Never share the clipboard, whatever a device may do.
     #[arg(long)]
     pub no_clipboard: bool,
+    /// Choose the Windows encoder backend: auto, nvenc, amf, qsv, mf, mf-software, or x264.
+    #[cfg(windows)]
+    #[arg(long, value_name = "NAME", conflicts_with = "fake_capture")]
+    pub encoder: Option<xv_server::platform::EncoderChoice>,
+    /// Request administrator access to control elevated Windows applications.
+    #[cfg(windows)]
+    #[arg(long)]
+    pub elevated: bool,
+    /// Download and install the signed ViGEmBus Xbox controller driver after a prompt.
+    #[cfg(windows)]
+    #[arg(long, conflicts_with_all = ["port", "name", "view_only", "window", "no_advertise", "no_audio", "no_clipboard", "encoder", "elevated", "once", "print_pairing", "viewer", "pair_timeout", "fake_capture"])]
+    pub install_gamepad_driver: bool,
     /// Stop after the first viewer leaves, or when stdin closes.
     #[arg(long)]
     pub once: bool,
@@ -334,6 +506,44 @@ mod tests {
         };
         assert!(args.action.is_none() && args.once && args.port == Some(47820));
         assert!(Cli::try_parse_from(["xv", "server", "--port", "1", "stop"]).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn server_encoder_flag_requires_a_known_backend() {
+        let Some(Command::Server(args)) = parse(&["server", "--encoder", "amf"]).command else {
+            panic!()
+        };
+        assert_eq!(args.encoder, Some(xv_server::platform::EncoderChoice::Amf));
+        assert!(Cli::try_parse_from(["xv", "server", "--encoder", "unknown"]).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn requires_an_explicit_elevated_server_flag() {
+        let Some(Command::Server(ordinary)) = parse(&["server"]).command else {
+            panic!()
+        };
+        let Some(Command::Server(elevated)) = parse(&["server", "--elevated"]).command else {
+            panic!()
+        };
+        assert!(!ordinary.elevated && elevated.elevated);
+        assert!(Cli::try_parse_from(["xv", "server", "--elevated", "stop"]).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn gamepad_driver_installation_is_a_standalone_server_action() {
+        let Some(Command::Server(args)) = parse(&["server", "--install-gamepad-driver"]).command
+        else {
+            panic!("expected a server action");
+        };
+        assert!(args.install_gamepad_driver && args.action.is_none());
+        for suffix in [&["--fake-capture"][..], &["--elevated"], &["stop"]] {
+            let mut args = vec!["xv", "server", "--install-gamepad-driver"];
+            args.extend(suffix);
+            assert!(Cli::try_parse_from(args).is_err());
+        }
     }
 
     #[test]

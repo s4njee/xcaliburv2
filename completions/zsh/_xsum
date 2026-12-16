@@ -1,0 +1,225 @@
+#compdef xsum
+
+autoload -U is-at-least
+
+_xsum() {
+    typeset -A opt_args
+    typeset -a _arguments_options
+    local ret=1
+
+    if is-at-least 5.2; then
+        _arguments_options=(-s -S -C)
+    else
+        _arguments_options=(-s -C)
+    fi
+
+    local context curcontext="$curcontext" state line
+    _arguments "${_arguments_options[@]}" : \
+'(-c --check --root)-r+[Hash every regular file under DIRECTORY]:DIRECTORY:_files' \
+'(-c --check --root)--recursive=[Hash every regular file under DIRECTORY]:DIRECTORY:_files' \
+'()-c+[Check a manifest (use - for stdin)]:MANIFEST:_files' \
+'()--check=[Check a manifest (use - for stdin)]:MANIFEST:_files' \
+'--root=[Directory against which manifest paths are resolved]:DIRECTORY:_files' \
+'--signature=[Require a valid detached signature before checking files]:SIGNATURE:_files' \
+'--public-key=[Trusted public key for the manifest signature]:KEY:_files' \
+'--algo=[File digest algorithm (default BLAKE3 or the manifest'\''s algorithm)]:ALGO:(blake3 xxh3 sha256 sha512 sha3-512 shake256-512)' \
+'--progress=[Job status on stderr]:PROGRESS:(auto always never json)' \
+'--color=[When to use color in the live display]:COLOR:_default' \
+'--listed-only[Verify listed files without scanning for extras]' \
+'-q[Suppress successful check output]' \
+'--quiet[Suppress successful check output]' \
+'-v[Report verification and comparison counts]' \
+'--verbose[Report verification and comparison counts]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+'::files -- Explicit regular files relative to the current directory:_files' \
+":: :_xsum_commands" \
+"*::: :->xsum" \
+&& ret=0
+    case $state in
+    (xsum)
+        words=($line[2] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xsum-command-$line[2]:"
+        case $line[2] in
+            (diff)
+_arguments "${_arguments_options[@]}" : \
+'--algo=[File digest algorithm (default BLAKE3 or the manifest'\''s algorithm)]:ALGO:(blake3 xxh3 sha256 sha512 sha3-512 shake256-512)' \
+'--progress=[Job status on stderr]:PROGRESS:(auto always never json)' \
+'--color=[When to use color in the live display]:COLOR:_default' \
+'--quick[Trust matching file size and modification time]' \
+'-q[Suppress successful check output]' \
+'--quiet[Suppress successful check output]' \
+'-v[Report verification and comparison counts]' \
+'--verbose[Report verification and comparison counts]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':left -- Left tree:_default' \
+':right -- Right tree:_default' \
+&& ret=0
+;;
+(keygen)
+_arguments "${_arguments_options[@]}" : \
+'-o+[Private key path]:OUT:_files' \
+'--out=[Private key path]:OUT:_files' \
+'--sig-algo=[Signature algorithm]:SIG_ALGO:(ml-dsa-44 ml-dsa-65 ml-dsa-87 slh-dsa-sha2-192f)' \
+'--algo=[File digest algorithm (default BLAKE3 or the manifest'\''s algorithm)]:ALGO:(blake3 xxh3 sha256 sha512 sha3-512 shake256-512)' \
+'--progress=[Job status on stderr]:PROGRESS:(auto always never json)' \
+'--color=[When to use color in the live display]:COLOR:_default' \
+'-q[Suppress successful check output]' \
+'--quiet[Suppress successful check output]' \
+'-v[Report verification and comparison counts]' \
+'--verbose[Report verification and comparison counts]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(sign)
+_arguments "${_arguments_options[@]}" : \
+'--key=[Private key]:KEY:_files' \
+'-o+[Detached signature path]:OUT:_files' \
+'--out=[Detached signature path]:OUT:_files' \
+'--algo=[File digest algorithm (default BLAKE3 or the manifest'\''s algorithm)]:ALGO:(blake3 xxh3 sha256 sha512 sha3-512 shake256-512)' \
+'--progress=[Job status on stderr]:PROGRESS:(auto always never json)' \
+'--color=[When to use color in the live display]:COLOR:_default' \
+'-q[Suppress successful check output]' \
+'--quiet[Suppress successful check output]' \
+'-v[Report verification and comparison counts]' \
+'--verbose[Report verification and comparison counts]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':manifest:_files' \
+&& ret=0
+;;
+(verify-signature)
+_arguments "${_arguments_options[@]}" : \
+'--key=[Trusted public key]:KEY:_files' \
+'--signature=[Detached signature path]:SIGNATURE:_files' \
+'--algo=[File digest algorithm (default BLAKE3 or the manifest'\''s algorithm)]:ALGO:(blake3 xxh3 sha256 sha512 sha3-512 shake256-512)' \
+'--progress=[Job status on stderr]:PROGRESS:(auto always never json)' \
+'--color=[When to use color in the live display]:COLOR:_default' \
+'-q[Suppress successful check output]' \
+'--quiet[Suppress successful check output]' \
+'-v[Report verification and comparison counts]' \
+'--verbose[Report verification and comparison counts]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':manifest:_files' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_xsum__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xsum-help-command-$line[1]:"
+        case $line[1] in
+            (diff)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(keygen)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(sign)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(verify-signature)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+}
+
+(( $+functions[_xsum_commands] )) ||
+_xsum_commands() {
+    local commands; commands=(
+'diff:Compare local or host\:directory trees' \
+'keygen:Generate a post-quantum signing key and its .pub file' \
+'sign:Sign a checksum manifest with a private key' \
+'verify-signature:Authenticate a manifest with a trusted public key' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'xsum commands' commands "$@"
+}
+(( $+functions[_xsum__subcmd__diff_commands] )) ||
+_xsum__subcmd__diff_commands() {
+    local commands; commands=()
+    _describe -t commands 'xsum diff commands' commands "$@"
+}
+(( $+functions[_xsum__subcmd__help_commands] )) ||
+_xsum__subcmd__help_commands() {
+    local commands; commands=(
+'diff:Compare local or host\:directory trees' \
+'keygen:Generate a post-quantum signing key and its .pub file' \
+'sign:Sign a checksum manifest with a private key' \
+'verify-signature:Authenticate a manifest with a trusted public key' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'xsum help commands' commands "$@"
+}
+(( $+functions[_xsum__subcmd__help__subcmd__diff_commands] )) ||
+_xsum__subcmd__help__subcmd__diff_commands() {
+    local commands; commands=()
+    _describe -t commands 'xsum help diff commands' commands "$@"
+}
+(( $+functions[_xsum__subcmd__help__subcmd__help_commands] )) ||
+_xsum__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'xsum help help commands' commands "$@"
+}
+(( $+functions[_xsum__subcmd__help__subcmd__keygen_commands] )) ||
+_xsum__subcmd__help__subcmd__keygen_commands() {
+    local commands; commands=()
+    _describe -t commands 'xsum help keygen commands' commands "$@"
+}
+(( $+functions[_xsum__subcmd__help__subcmd__sign_commands] )) ||
+_xsum__subcmd__help__subcmd__sign_commands() {
+    local commands; commands=()
+    _describe -t commands 'xsum help sign commands' commands "$@"
+}
+(( $+functions[_xsum__subcmd__help__subcmd__verify-signature_commands] )) ||
+_xsum__subcmd__help__subcmd__verify-signature_commands() {
+    local commands; commands=()
+    _describe -t commands 'xsum help verify-signature commands' commands "$@"
+}
+(( $+functions[_xsum__subcmd__keygen_commands] )) ||
+_xsum__subcmd__keygen_commands() {
+    local commands; commands=()
+    _describe -t commands 'xsum keygen commands' commands "$@"
+}
+(( $+functions[_xsum__subcmd__sign_commands] )) ||
+_xsum__subcmd__sign_commands() {
+    local commands; commands=()
+    _describe -t commands 'xsum sign commands' commands "$@"
+}
+(( $+functions[_xsum__subcmd__verify-signature_commands] )) ||
+_xsum__subcmd__verify-signature_commands() {
+    local commands; commands=()
+    _describe -t commands 'xsum verify-signature commands' commands "$@"
+}
+
+if [ "$funcstack[1]" = "_xsum" ]; then
+    _xsum "$@"
+else
+    compdef _xsum xsum
+fi

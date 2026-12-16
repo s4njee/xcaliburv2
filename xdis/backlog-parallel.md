@@ -221,6 +221,9 @@ This is the largest gap. GNU parallel moves files over ssh only when told (`--tr
   - `--cpus-per-task N` (or `cpus = N` in a job file) reserves N slots per task.
   - A worker never runs more than its slots' worth.
   - The live view shows tasks and slots separately.
+  *AV1 slice:* `xdis av1 --cpus-per-task N` reserves CPU slots for each chunk against the
+  coordinator and SSH host budgets. Its progress log separates running chunks from booked slots.
+  The E9 scheduler, job-file `cpus` and the full-screen dashboard remain open.
 - **P6.2: Resource limits like parallel's.** *AC:*
   - `--load MAX` starts no task on a host whose load average exceeds MAX.
   - `--memfree SIZE` starts none while free memory is below SIZE; `--memsuspend SIZE` suspends tasks with SIGSTOP

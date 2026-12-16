@@ -53,6 +53,33 @@ impl History {
         !self.forward.is_empty()
     }
 
+    /// The Back steps, the nearest first: what Back's menu lists (UI-11).
+    pub fn back_visits(&self) -> impl Iterator<Item = &Visit> {
+        self.back.iter().rev()
+    }
+
+    /// The Forward steps, the nearest first.
+    pub fn forward_visits(&self) -> impl Iterator<Item = &Visit> {
+        self.forward.iter().rev()
+    }
+
+    /// `steps` Back steps at once, as Back pressed that many times: each folder passed over
+    /// goes on the Forward stack as it was left. `None`, changing nothing, past the end.
+    pub fn jump_back(&mut self, current: Visit, steps: usize) -> Option<Visit> {
+        if steps == 0 || steps > self.back.len() {
+            return None;
+        }
+        (0..steps).try_fold(current, |at, _| self.back(at))
+    }
+
+    /// `steps` Forward steps at once; see [`History::jump_back`].
+    pub fn jump_forward(&mut self, current: Visit, steps: usize) -> Option<Visit> {
+        if steps == 0 || steps > self.forward.len() {
+            return None;
+        }
+        (0..steps).try_fold(current, |at, _| self.forward(at))
+    }
+
     /// How many Back steps there are, to [`History::truncate`] to later.
     pub fn depth(&self) -> usize {
         self.back.len()
@@ -100,6 +127,43 @@ mod tests {
         // A new visit drops Forward.
         h.leave(visit("/a/x", &[], 0.));
         assert!(!h.can_go_forward());
+    }
+
+    #[test]
+    fn jumps_pass_over_folders_as_single_steps_would() {
+        let mut h = History::default();
+        h.leave(visit("/a", &["/a/1"], 10.));
+        h.leave(visit("/b", &["/b/1"], 20.));
+        h.leave(visit("/c", &["/c/1"], 30.));
+        let paths = |visits: Vec<&Visit>| -> Vec<PathBuf> {
+            visits.into_iter().map(|v| v.path.clone()).collect()
+        };
+        assert_eq!(
+            paths(h.back_visits().collect()),
+            [PathBuf::from("/c"), "/b".into(), "/a".into()]
+        );
+
+        // Past the end, or no steps: nothing changes.
+        assert!(h.jump_back(visit("/d", &[], 0.), 4).is_none());
+        assert!(h.jump_back(visit("/d", &[], 0.), 0).is_none());
+        assert_eq!(h.depth(), 3);
+
+        let at = h.jump_back(visit("/d", &["/d/1"], 40.), 2).unwrap();
+        assert_eq!(at, visit("/b", &["/b/1"], 20.));
+        assert_eq!(h.depth(), 1);
+        // Forward lists /c and then /d, each as it was left.
+        assert_eq!(
+            h.forward_visits().cloned().collect::<Vec<_>>(),
+            [visit("/c", &["/c/1"], 30.), visit("/d", &["/d/1"], 40.)]
+        );
+
+        let at = h.jump_forward(visit("/b", &[], 0.), 2).unwrap();
+        assert_eq!(at, visit("/d", &["/d/1"], 40.));
+        assert!(!h.can_go_forward());
+        assert_eq!(
+            paths(h.back_visits().collect()),
+            [PathBuf::from("/c"), "/b".into(), "/a".into()]
+        );
     }
 
     #[test]

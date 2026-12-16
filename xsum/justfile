@@ -1,0 +1,8 @@
+build:
+    cargo build --locked -p xsum
+
+test:
+    cargo test --locked -p xsum
+
+run *args:
+    cargo run --locked -p xsum -- {{args}}

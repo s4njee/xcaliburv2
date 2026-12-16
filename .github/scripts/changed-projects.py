@@ -32,8 +32,16 @@ PROJECTS = {
                         "apt": "multicall", "features": "--features multicall"},
     "xc": {"run": "-p xc-cli --bin xc", "deny": True, "fmt": True, "apt": "archive"},
     "xdis": {"run": "-p xdis --bin xdis", "deny": False, "fmt": False, "apt": "base"},
+    "xdis2": {"run": "-p xdis-cli --bin xdis2", "deny": True, "fmt": True, "apt": "xs"},
+    "xdu": {"run": "-p xdu --bin xdu", "deny": True, "fmt": True, "apt": "base"},
+    "xnet": {"run": "-p xnet --bin xnet", "deny": True, "fmt": True, "apt": "base"},
+    "xon": {"run": "-p xon --bin xon", "deny": True, "fmt": True, "apt": "multicall"},
     "xq": {"run": "-p xq --bin xq", "deny": True, "fmt": True, "apt": "base"},
     "xs": {"run": "-p xs-rs --bin xs-rs", "deny": False, "fmt": False, "apt": "xs"},
+    "xsend": {"run": "-p xsend --bin xsend", "deny": True, "fmt": True, "apt": "xs"},
+    "xsh": {"run": "-p xsh --bin xsh", "deny": True, "fmt": True, "apt": "xs"},
+    "xsum": {"run": "-p xsum --bin xsum", "deny": True, "fmt": True, "apt": "base"},
+    "xt": {"run": "-p xt --bin xt", "deny": True, "fmt": True, "apt": "base"},
     "xtop": {"run": "-p xtop", "deny": False, "fmt": True, "apt": "base"},
     # xv is left out until its Streetlight API (probe, client_fingerprint) is on Streetlight's
     # master: it builds only against a local checkout today (xcalibur plan.md, MONO-12).
@@ -44,9 +52,9 @@ PROJECTS = {
 # The generated man pages and completions (plan.md CONTRACT-2): each of these projects' tests
 # checks its own against its command line, so a change there checks them all.
 DOCS_FOLDERS = ("man/", "completions/")
-DOCS_PROJECTS = ("xc", "xdis", "xq", "xs", "xtop")
+DOCS_PROJECTS = ("xc", "xdis", "xdis2", "xdu", "xnet", "xon", "xq", "xs", "xsend", "xsum", "xt", "xtop")
 # Files whose change can affect every project.
-WORKSPACE_FILES = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".github/")
+WORKSPACE_FILES = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/", ".github/")
 # Crates kept out of CI's default build (heavy or throwaway), matching the workspace's default-members.
 SKIP_CRATES = {"xs-helper", "xx-spikes", "xsv5"}
 

@@ -11,6 +11,17 @@ use xc_core::error::Context;
 
 const EXAMPLES: usize = 3;
 
+#[derive(Debug)]
+pub(crate) struct StrictWarnings;
+
+impl std::fmt::Display for StrictWarnings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("--strict refuses to continue after a warning")
+    }
+}
+
+impl std::error::Error for StrictWarnings {}
+
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
     Unreadable,
@@ -136,9 +147,8 @@ pub fn check() -> xc_core::Result<()> {
                 return Err(Error::from(error).context("writing the warnings file"));
             }
             if log.strict && !log.counts.is_empty() {
-                return Err(Error::invalid_request(
-                    "--strict refuses to continue after a warning",
-                ));
+                return Err(Error::from(io::Error::other(StrictWarnings))
+                    .with_kind(xc_core::ErrorKind::InvalidRequest));
             }
         }
         Ok(())

@@ -153,6 +153,11 @@ pub struct App {
     pub preset_name: String,
     pub expanded: bool,
     pub resource_scroll: usize,
+    /// The other machine whose snapshots these are. Its processes cannot be signalled from here.
+    pub remote: Option<String>,
+    /// Opened from the overview, where Esc returns.
+    pub nested: bool,
+    pub back: bool,
     latest_processes: Option<Vec<Process>>,
     all_disk: crate::model::IoStats,
     auto_select_first_cpu: bool,
@@ -210,6 +215,9 @@ impl App {
             preset_name: String::new(),
             expanded: false,
             resource_scroll: 0,
+            remote: None,
+            nested: false,
+            back: false,
             latest_processes: None,
             all_disk: Default::default(),
             auto_select_first_cpu: true,
@@ -703,6 +711,14 @@ impl App {
                         self.searching = true;
                         self.focus = Focus::Processes;
                     }
+                    KeyCode::Esc
+                        if self.nested
+                            && !self.expanded
+                            && self.notice.is_none()
+                            && self.query.is_empty() =>
+                    {
+                        self.back = true;
+                    }
                     KeyCode::Esc => {
                         self.expanded = false;
                         self.notice = None;
@@ -841,6 +857,12 @@ impl App {
     }
 
     fn open_action(&mut self, target: Option<Process>) {
+        if let Some(name) = &self.remote {
+            self.notice = Some(format!(
+                "Process actions work only on this machine, not on {name}"
+            ));
+            return;
+        }
         if target.is_none() {
             self.notice = Some("Process exited or no process is selected".into());
             return;

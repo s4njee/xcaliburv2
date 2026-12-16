@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use xc_core::Sink;
 use xc_core::archive::Format;
 use xc_core::codec::Filter;
+use xc_core::job::{self, Convert, Request};
 use xc_core::progress::{self, Event, Observer, Phase, Progress};
 
 fn formats() -> Vec<(Format, &'static str)> {
@@ -64,6 +65,41 @@ fn collect(format: Format, tree: &Path, destination: &Path) -> Vec<Event> {
     }));
     create(format, tree, destination, &progress);
     events.lock().unwrap().clone()
+}
+
+#[test]
+fn conversion_keeps_staging_separate_from_output_counters() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (tree, total) = tree(scratch.path());
+    let archive = scratch.path().join("source.tar");
+    create(
+        Format::Tar(Filter::None),
+        &tree,
+        &archive,
+        &Progress::default(),
+    );
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = events.clone();
+    let progress = Progress::new(Arc::new(move |event: Event| {
+        sink.lock().unwrap().push(event);
+    }));
+    job::run(
+        &Request::Convert(Convert {
+            archive,
+            output: scratch.path().join("converted.tar.gz"),
+            format: None,
+            level: None,
+            overwrite: false,
+        }),
+        None,
+        &progress,
+    )
+    .unwrap();
+
+    let events = events.lock().unwrap();
+    assert_eq!(events[0], Event::Phase(Phase::StagingConversion));
+    check_stream("conversion output", &events[1..], total, true);
 }
 
 /// Every property a consumer may rely on, checked on one stream. `complete`

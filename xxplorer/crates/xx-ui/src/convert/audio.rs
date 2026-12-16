@@ -512,7 +512,7 @@ impl Convert {
             .when(!no_audio && !self.audio.rows.is_empty(), |d| d.child(
                 div().id("convert-audio-scroll").overflow_x_scroll().w_full().child(
                     div().id("convert-audio-table").role(Role::Table).aria_label("Audio tracks")
-                        .w(px(COLUMNS.iter().sum::<f32>() + 74.)).rounded(px(5.)).border_1().border_color(p.border)
+                        .w(px(COLUMNS.iter().sum::<f32>() + 74.)).rounded(p.corner(5.)).border_1().border_color(p.border)
                         .child(row_shell().id("convert-audio-columns").role(Role::Row)
                             .bg(p.surface).min_h(px(28.)).text_color(p.text_muted).text_size(px(11.))
                             .children(HEADINGS.iter().enumerate().map(|(i, title)|

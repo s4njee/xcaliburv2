@@ -533,6 +533,10 @@ accept a selection. Selected test scope stays disabled until xc supports it.
 M4 recheck on 2026-12-06: the sibling checkout is still at `dcabd39`. The desktop and
 polish stories can proceed on `2f71a40`; the remaining engine gaps stay staged.
 
+The in-tree xc now supplies EXT-1. Extract To uses its selected-member request and can
+restore a hard link whose target is outside the selection. The EXT-1 re-root option keeps
+the directory structure below each selected root. Flatten still requires engine support.
+
 ### 5.2 Design control → engine call
 
 Legend: ✅ works on today's engine · 🟡 interim in xt-core until the xc story lands ·
@@ -547,9 +551,9 @@ Legend: ✅ works on today's engine · 🟡 interim in xt-core until the xc stor
 | Status chips Solid, AES, Recovery, volumes | BRW-5, FMT-1 | 🟡 show only facts supplied by xc |
 | Find in archive | xc index and xt-core filtering | ✅ |
 | Extract To / Extract Here / Extract… | `Request::Extract { destination, members, strip_components, keep_going, conflicts }` | ✅ |
-| Extract: Selected (n) | `members` | ✅ |
+| Extract: Selected (n) | `Request::ExtractSelected` with raw member paths | ✅ |
 | Paths: Keep | default | ✅ |
-| Paths: Flatten | EXT-1 re-root | ⛔ |
+| Paths: Flatten | Engine support for discarding each member's directory path | ⛔ |
 | Paths: Absolute | — | 🚫 conflicts with confinement (§10 Q4) |
 | If exists: Ask / Replace / Replace if newer / Skip / Keep both | `OnConflict` + API-6 | ✅ API available; UI wiring in M2 |
 | If exists: Rename existing | — | 🚫 |
@@ -592,7 +596,7 @@ Legend: ✅ works on today's engine · 🟡 interim in xt-core until the xc stor
 | Repair / Protect | — | 🚫 |
 | Convert | `Request::Convert { archive, output, format, level, overwrite }` | ✅ (extracts to temp internally until CRT-5) |
 | View / Open member | BRW-4 (interim: temp extract of one member + `open_url`) | 🟡 |
-| Drag out of the list | BRW-4 + EXT-1 (interim: temp extract on drag start, small selections) | 🟡 |
+| Drag out of the list | BRW-4 + EXT-1, bounded staging from the open index | ✅ |
 | Thumbnails view | BRW-4 | ⛔ (or 🟡 with temp extract, capped size) |
 | Volumes list in Info | FMT-1 | ⛔ |
 | Recent archives / Favorites | GUI | ✅ |
@@ -1137,3 +1141,34 @@ tree (XR-1) vs list (XR-2) vs details (XR-3) once XB-3 exists; dialogs XE-4/XE-5
 | 2026-12-06 | For XD-3 bare streams, prefer xc's real archive index and otherwise use its single-file Decompress job when the bare suffix and codec signature agree. A compressed empty file is still a stream. Headless tests cover real output, non-UTF-8 paths, history, and overwrite checks. Do not advertise stream types until desktop routing is verified. |
 | 2026-12-06 | XD-3 passed local acceptance. Advertise bare stream types only up to the compiled codecs and keep their UI distinct from archive member lists. Native KWin opened gzip, bzip2, xz, and Zstandard through the installed association. Dolphin Extract Here and a browser overwrite both produced exact output, preserved the source, and wrote Decompress records. In a mixed batch, a stream conflict asks for replacement while keeping the selected destination. |
 | 2026-12-09 | BLACKBIRD: the theme, decorations, scale, widgets, `bb` components and fonts move to the suite's kit, `crates/gui/blackbird`, shared with xxplorer; xt-ui's copies are deleted. xxtract stays Blackbird with its red accent; `XCAL_XXTRACT_THEME` picks another of the kit's themes (`blackbird-light`, `dark`, `light`, `high-contrast`, or `system`, which follows the desktop), and `XCAL_XXTRACT_SCALE` replaces `XXTRACT_SCALE` (still read). Toolbar labels widen their button rather than wrap in the wider Geist. |
+| 2026-12-11 | XD-4 adds a Settings dialog with Apply and Cancel, per-archive view overrides, extraction defaults, configurable byte limits for temporary copies, and a keyring switch. Extract Here respects the saved conflict policy. The installer uses Cargo's reported executable path in the monorepo. |
+| 2026-12-11 | M4 release verification covered Settings, a native KWin Main artboard comparison, a real full destination and archive removal, and 100k-entry browsing. Prewarming progress fonts and keeping the existing window size for Extract Here brought all three 1 GB runs under the 8 ms frame target. See `docs/m4-verification.md` for measured results and open quality gates. |
+| 2026-12-11 | Extraction preparation owns its cancellation token and releases an unused empty wrapper on stop. Confined replacement of an existing regular file now stages the new contents in the same directory and publishes them after a successful write. Real archive and stream cancellation tests preserve the original bytes. A 144 Hz virtual run reached 140.56 fps on the 100k-entry ZIP, with a 22.66 ms worst main-thread frame. |
+| 2026-12-11 | Native keyboard checks verified Replace, Stop extracting, and opening and cancelling the GTK portal chooser. Engine tests also cancel during Test, output finalization, codec flush, and the RAR helper phases. Five fresh virtual KWin sessions submitted the first buffer in under 200 ms. D-Bus opening the 100k-entry ZIP in a running browser populated the list in 462.4–486.0 ms. |
+| 2026-12-11 | Reuse xc's DOS-to-local-time conversion for consecutive ZIP timestamps that match. The 100k-entry benchmark spent 10.4–15.6 ms opening the index after the change, down from 228.9–250.1 ms. An alternating desktop run showed the populated list in 116.8–175.8 ms after the change. |
+| 2026-12-11 | Reuse the tree builder's child lookup, compare numeric name runs in place, and move safe labels into the row snapshot. Three alternating desktop runs populated the complete 100k-entry ZIP in 73.7–87.4 ms, with identical benchmark pixels. The Add dialog now stops any source snapshot for a requested Trash handoff when it closes. |
+| 2026-12-11 | Tab closure and refresh now cancel pending tree and folder work. New list and search requests cancel the previous view worker. A private 144 Hz compositor reported 60.0 and 63.8 presented commits per second for the updated metadata cells under concurrent host load. The display-rate and 8 ms checks stay open. |
+| 2026-12-11 | Paint the fixed-width Details metadata in one canvas per row. In alternating private 144 Hz runs on the 100k-entry ZIP, the updated build presented 95.29–110.15 commits per second, compared with 59.54–71.82 on the baseline. KWin captures at the Main artboard and with narrow columns at 125% app scale matched pixel for pixel. |
+| 2026-12-11 | Group the clipped Details metadata glyphs in one paint layer per row. The paired 144 Hz runs used about 5% less main-thread CPU per draw. Display-rate presentation and the 8 ms gate remain open. |
+| 2026-12-11 | Recognize ZIP members written with Unix permissions and no file type. Bump the xc browse cache version and verify F3 opens a byte-for-byte copy of a file written by Python's `zipfile.writestr`. |
+| 2026-12-11 | Replace pending job questions with `Cancelling…` as soon as the engine accepts a stop. In three private Wayland runs, the browser observed `Cancelled` within 99 ms of clicking Cancel during a 1 GB extraction. |
+| 2026-12-11 | Honor a stop requested after output has already been published. Keep the successful result on screen and stop automatic verification, Trash handoff, and the rest of the batch. |
+| 2026-12-11 | Check cancellation while reading holes in sparse TAR members. Two native Test replays recorded Cancelled within 97 ms on a 128 GiB logical member. Sparse extraction cancellation preserved the existing file, and retry restored the member. |
+| 2026-12-11 | Draw the Details filename and extension badge together. Two paired 144 Hz runs presented 112.65 and 126.58 commits per second, up from 105.53 and 100.32. KWin captures matched at both checked scales. The physical-display and 8 ms checks remain open. |
+| 2026-12-11 | Keep the existing Details renderer after testing a shared text layout cache and a combined row canvas. The cache slowed varied metadata, and the combined canvas had mixed results in both run orders. Stage local executable updates beside the destination and verify that an interrupted copy preserves the prior installation. |
+| 2026-12-11 | Report conversion staging separately from encoding. Cancel during staging preserved both archives and removed temporary files in two native runs. A successful conversion verified the ZIP CRCs for all 1,250 files. |
+| 2026-12-11 | Measure actual Wayland presentations while scrolling the 100k-entry ZIP. The private 144 Hz probe measured 133.07 presentations per second, with a 20.33 ms slowest draw. The physical 143.933 Hz test waited for desktop idle and did not launch. Both performance gates remain open. |
+| 2026-12-11 | Make the Folder and Details pane dividers keyboard reachable and expose their widths through AT-SPI. KWin applied and saved width changes from AT-SPI. Private Wayland captured both focus rings, and the normal window passed the keyboard and persistence test. |
+| 2026-12-11 | Give the Details headers one Tab stop with arrow navigation, sorting, width adjustment, and a keyboard route to the visibility menu. Private Wayland saved width and visibility changes and scrolled the focused Method column into view. The resting KWin layout matched the prior build and the Main artboard pane borders. |
+| 2026-12-11 | Keep the current Details renderer after testing three ways to cull metadata before text shaping on the varied 100k-entry ZIP. Each raised main-thread CPU per draw at default column widths. The existing renderer already clips glyph painting. |
+| 2026-12-11 | Separate scene construction from graphics submission with an instrumented release. KWin hardware feedback on the physical 143.933 Hz output measured 143.67 and 121.28 presentations per second, with maximum draws of 10.19 and 15.41 ms. Scene construction used the most CPU in all slow draws. Continue performance work in scene construction and keep both gates open. |
+| 2026-12-11 | Revert the blank lock-cell experiment. Replacing it with padding matched KWin pixels, including mixed lock states, but did not consistently reduce layout and prepaint CPU time at default widths. |
+| 2026-12-11 | Expose Details metadata as AT-SPI table cells, with visible column indexes and virtual row positions. Native KWin verified all nine cells after accessibility was enabled in an open window and eight when Size was hidden. |
+| 2026-12-11 | Open the archive entry context menu with Shift+F10 or the Menu key. Retain a multi-selection when the cursor is part of it. Otherwise use the focused entry, or the first visible entry when there is no cursor. Native Wayland verified menu activation and focus restoration in all three list views. |
+| 2026-12-11 | Use the current viewport and row height for Page Up and Page Down in all three views. The GPUI regression exercises Shift selection after resizing the window and keeps the scrolled location when switching views without a focused entry. |
+| 2026-12-11 | Report deferred hard links and directory metadata as Finishing extraction. Cancel stopped a 1,800-link job within 154 ms in both native runs and preserved the extracted target. Retrying forward hard links into the same folder remains open. |
+| 2026-12-11 | Queue forward hard links during replacement and resolve them after restoring the archive's target entries. A native retry over cancelled output restored all 1,800 aliases to the restored target inode. |
+| 2026-12-11 | Revert the Details row shaping cache. The same-draw probe measured about 0.14 ms less shaping CPU per 30 visible rows. Full scroll presentation did not improve across paired runs. |
+| 2026-12-11 | Run Extract To with selected items through xc's indexed extraction request. Keep raw paths and conflict settings in job history. Native Wayland restored a selected hard link from its unselected archive target and preserved the stale local file with the target's name. |
+| 2026-12-11 | Stage drag-out by entry ID from the open archive index. Count logical bytes after xc resolves hard links, including the bytes materialized for targets outside the selection. View and Open also check the resolved payload size before making a temporary copy. |
+| 2026-12-11 | Record the single-root-folder check when opening the archive index. Two private Wayland replays on a flat 100,000-entry ZIP reduced median warm Extract To response from 38.43 and 40.07 ms to 23.63 and 30.11 ms. |

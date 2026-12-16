@@ -209,6 +209,7 @@ impl<F: Fs> Shared<F> {
     }
 
     fn work(&self) {
+        let _local = xx_core::cloud::no_downloads();
         loop {
             let job = {
                 let mut q = self.lock_queue();

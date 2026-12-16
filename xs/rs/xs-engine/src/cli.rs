@@ -14,12 +14,19 @@ use crate::protocol::Options;
 #[derive(Clone, Debug, Default)]
 pub struct Cli {
     pub server: bool,
+    pub receiver_sandbox: Option<std::path::PathBuf>,
+    pub force_device: bool,
+    pub no_verify: bool,
     pub options: Options,
     pub rsh: Option<OsString>,
     pub rsync_path: Option<OsString>,
+    /// Parallel data lanes on an explicit xsh transfer.
+    pub xsh_lanes: Option<usize>,
     pub files_from: Option<OsString>,
     /// A library run's `--files-from` list, given in memory (`api::Transfer::files`).
     pub files_from_content: Option<Vec<u8>>,
+    /// Filter input consumed while parsing. A fallback must get the same stdin.
+    pub(crate) filter_stdin: Option<Vec<u8>>,
     pub paths: Vec<OsString>,
     /// `-v`'s count, or -1 with `-q`.
     pub verbose: i64,
@@ -28,14 +35,19 @@ pub struct Cli {
     pub quiet: bool,
     pub help: bool,
     pub version: bool,
-    /// `--install HOST`: put this version on HOST instead of transferring.
+    /// `--install HOST`: install a release on HOST instead of transferring.
     pub install: Option<OsString>,
+    pub upgrade: bool,
+    pub insecure_mirror: bool,
+    /// `--direct` / `--no-direct`; unset leaves it to `direct` in the host's `[host.xs]` table.
+    pub direct: Option<bool>,
     /// `--fallback` / `--no-fallback`; unset leaves it to `$XSYNC_FALLBACK`.
     pub fallback: Option<bool>,
     /// `--require-pq` / `--no-require-pq`: the connection must use a post-quantum key exchange,
-    /// or fail (ssh's `KexAlgorithms`, xs-helper's XS_HELPER_REQUIRE_PQ). Unset leaves it to
-    /// `$XSYNC_REQUIRE_PQ`.
+    /// or fail (ssh's `KexAlgorithms`, xs-helper's XS_HELPER_REQUIRE_PQ). The environment
+    /// fills this in when an explicit flag is absent.
     pub require_pq: Option<bool>,
+    pub(crate) pq_defaults: Vec<crate::transport::PqRule>,
     recursive_setting: i8,
     relative_explicit: bool,
     dirs_explicit: bool,
@@ -102,8 +114,11 @@ impl Cli {
             "from0" => self.options.from0 = on,
             "links" => self.options.links = on,
             "copy-links" => self.options.copy_links = on,
+            "safe-links" => self.options.safe_links = on,
             "perms" => self.options.perms = on,
             "times" => self.options.times = on,
+            "omit-dir-times" => self.options.omit_dir_times = on,
+            "omit-link-times" => self.options.omit_link_times = on,
             "group" => self.options.group = on,
             "owner" => self.options.owner = on,
             "devices" => self.options.devices = on,
@@ -135,7 +150,10 @@ impl Cli {
             }
             "list-only" => self.options.list_only = on,
             "dry-run" => self.options.dry_run = on,
+            "inplace" => self.options.inplace = on,
             "partial" => self.options.partial = on,
+            "mkpath" => self.options.mkpath = on,
+            "prune-empty-dirs" => self.options.prune_empty = on,
             "whole-file" | "W" => self.options.whole_file = on,
             "ignore-times" => self.options.ignore_times = on,
             "8-bit-output" => self.options.raw_names = on,
@@ -178,7 +196,10 @@ impl Cli {
             "journal" => self.options.journal = on,
             "dest-index" => self.options.dest_index = on,
             "watch" => self.watch = on,
-            "direct" => self.options.direct = on,
+            "direct" => {
+                self.direct = Some(on);
+                self.options.direct = on;
+            }
             "executability" => self.options.executability = on,
             "atimes" | "U" => {
                 if !on {
@@ -291,6 +312,10 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
             cli.server = true;
             continue;
         }
+        if s == "--browse" {
+            // `xs-rs --browse` alone is served before parsing (lib.rs `main`).
+            return Err("--browse takes no other options or paths".into());
+        }
         if s == "--help" {
             cli.help = true;
             continue;
@@ -301,11 +326,22 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
         }
         if let Some(long) = s.strip_prefix("--") {
             let (name, inline) = match long.split_once('=') {
-                Some((name, value)) => (name, Some(OsString::from(value))),
+                Some((name, _)) => {
+                    let value = arg.as_bytes().splitn(2, |&byte| byte == b'=').nth(1).unwrap();
+                    (name, Some(OsStr::from_bytes(value).to_owned()))
+                }
                 None => (long, None),
             };
             if unsupported(name) {
                 return Err(format!("--{} is not supported by xs", name.strip_prefix("no-").unwrap_or(name)));
+            }
+            if inline.is_none() && matches!(name, "force-device" | "no-verify") {
+                if name == "force-device" {
+                    cli.force_device = true;
+                } else {
+                    cli.no_verify = true;
+                }
+                continue;
             }
             if name == "jobs" {
                 let value = match inline {
@@ -315,15 +351,16 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 cli.set_jobs(&value)?;
                 continue;
             }
-            if name == "rsh" || name == "rsync-path" {
+            if matches!(name, "rsh" | "rsync-path" | "receiver-sandbox") {
                 let value = match inline {
                     Some(value) => value,
                     None => iter.next().ok_or_else(|| format!("--{name} needs a value"))?,
                 };
-                if name == "rsh" {
-                    cli.rsh = Some(value);
-                } else {
-                    cli.rsync_path = Some(value);
+                match name {
+                    "rsh" => cli.rsh = Some(value),
+                    "rsync-path" => cli.rsync_path = Some(value),
+                    _ if !value.is_empty() => cli.receiver_sandbox = Some(value.into()),
+                    _ => return Err("--receiver-sandbox needs a directory".into()),
                 }
                 continue;
             }
@@ -363,16 +400,17 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 }
                 continue;
             }
-            if name == "bwlimit" || name == "timeout" {
+            if matches!(name, "bwlimit" | "timeout" | "max-size" | "min-size") {
                 let value = match inline {
                     Some(value) => value,
                     None => iter.next().ok_or_else(|| format!("--{name} needs a value"))?,
                 };
                 let value = text(&value);
-                if name == "bwlimit" {
-                    cli.options.bwlimit = xs_wire::io_control::parse_rate(&value)?;
-                } else {
-                    cli.options.timeout = xs_wire::io_control::parse_timeout(&value)?;
+                match name {
+                    "bwlimit" => cli.options.bwlimit = xs_wire::io_control::parse_rate(&value)?,
+                    "timeout" => cli.options.timeout = xs_wire::io_control::parse_timeout(&value)?,
+                    "max-size" => cli.options.max_size = xs_wire::io_control::parse_size(&value, name)?,
+                    _ => cli.options.min_size = xs_wire::io_control::parse_size(&value, name)?,
                 }
                 continue;
             }
@@ -469,13 +507,27 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 cli.options.cvs_exclude = true;
                 continue;
             }
-            if matches!(name, "filter" | "exclude" | "include") {
+            if matches!(name, "filter" | "exclude" | "include" | "include-from" | "exclude-from") {
                 let value = match inline {
                     Some(value) => value,
                     None => iter.next().ok_or_else(|| format!("--{name} needs a value"))?,
                 };
                 let result = match name {
                     "filter" => cli.options.filters.add_filter(value.as_bytes()),
+                    "include-from" | "exclude-from" => {
+                        use std::io::Read;
+                        let content = if value == "-" {
+                            let mut input = Vec::new();
+                            std::io::stdin().lock().read_to_end(&mut input)
+                                .map_err(|error| format!("--{name}: {error}"))?;
+                            cli.options.filters.read_patterns(&input, name == "include-from", cli.options.from0)?;
+                            cli.filter_stdin.get_or_insert(input);
+                            continue;
+                        } else {
+                            std::fs::read(&value).map_err(|error| format!("--{name}: {}: {error}", value.to_string_lossy()))?
+                        };
+                        cli.options.filters.read_patterns(&content, name == "include-from", cli.options.from0)
+                    }
                     "include" => {
                         let _ = cli.options.filters.add_old_style(value.as_bytes(), true);
                         Ok(())
@@ -496,6 +548,14 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 cli.install = Some(value);
                 continue;
             }
+            if name == "upgrade" && inline.is_none() {
+                cli.upgrade = true;
+                continue;
+            }
+            if name == "insecure-mirror" && inline.is_none() {
+                cli.insecure_mirror = true;
+                continue;
+            }
             if name == "watch-delay" {
                 let value = match inline {
                     Some(value) => value,
@@ -514,7 +574,18 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                     None => iter.next().ok_or_else(|| "--direct-port needs a value".to_string())?,
                 };
                 cli.options.direct_port = text(&value).parse().map_err(|_| "--direct-port needs a port number".to_string())?;
+                cli.direct = Some(true);
                 cli.options.direct = true;
+                continue;
+            }
+            if name == "lanes" {
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| "--lanes needs a value".to_string())?,
+                };
+                let count = text(&value).parse::<usize>().ok().filter(|&count| count <= 16)
+                    .ok_or_else(|| "--lanes needs a number from 0 to 16".to_string())?;
+                cli.xsh_lanes = Some(count);
                 continue;
             }
             if name == "watch-child" {
@@ -550,12 +621,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
             }
             // Options xs itself supports but this port does not implement yet are
             // refused rather than silently doing something else.
-            if matches!(
-                name,
-                "max-size"
-                    | "min-size"
-                    | "link-dest"
-            ) {
+            if name == "link-dest" {
                 return Err(format!("--{name} is not supported by xs-rs"));
             }
             if name == "chmod" {
@@ -610,8 +676,11 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 | "dirs"
                 | "links"
                 | "copy-links"
+                | "safe-links"
                 | "perms"
                 | "times"
+                | "omit-dir-times"
+                | "omit-link-times"
                 | "group"
                 | "owner"
                 | "devices"
@@ -626,6 +695,9 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 | "X"
                 | "acls"
                 | "dry-run"
+                | "inplace"
+                | "mkpath"
+                | "prune-empty-dirs"
                 | "partial"
                 | "8-bit-output"
                 | "local-peer"
@@ -723,10 +795,10 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                     'N' => return Err("-N/--crtimes is not supported on this platform".into()),
                     'c' => cli.options.checksum = true,
                     'x' => cli.options.one_fs = cli.options.one_fs.saturating_add(1),
-                    'O' => return Err("-O/--omit-dir-times is not supported by xs-rs yet".into()),
-                    'J' => return Err("-J/--omit-link-times is not supported by xs-rs yet".into()),
+                    'O' => cli.options.omit_dir_times = true,
+                    'J' => cli.options.omit_link_times = true,
                     'S' => cli.options.sparse = true,
-                    'm' => return Err("-m/--prune-empty-dirs is not supported by xs-rs yet".into()),
+                    'm' => cli.options.prune_empty = true,
                     'A' => {
                         cli.options.acls = true;
                         cli.options.perms = true;
@@ -820,6 +892,15 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
     if cli.install.is_some() && !cli.paths.is_empty() {
         return Err("--install takes a host and no paths".into());
     }
+    if cli.upgrade && (cli.install.is_some() || cli.server || !cli.paths.is_empty()) {
+        return Err("--upgrade takes no paths and runs separately from --install or --server".into());
+    }
+    if cli.insecure_mirror && cli.install.is_none() && !cli.upgrade {
+        return Err("--insecure-mirror requires --install or --upgrade".into());
+    }
+    if cli.receiver_sandbox.is_some() && (!cli.server || cli.options.object_store || cli.install.is_some()) {
+        return Err("--receiver-sandbox requires a filesystem --server".into());
+    }
     // One path and no destination lists it, as rsync does; an explicit --list-only
     // ignores a destination given anyway.
     if !cli.server && cli.install.is_none() && cli.paths.len() == 1 {
@@ -870,18 +951,20 @@ pub struct RemoteSpec {
     /// `iroh:ID/PATH` or `iroh:ID:PATH`: `host` is the peer's xs-helper ID, reached over iroh
     /// with `xs-helper connect` as the remote shell (F8).
     pub iroh: bool,
+    /// `xsh:PEER/PATH` or `xsh:PEER:PATH`: an identity pinned in xsh's trust store.
+    pub xsh: bool,
 }
 
 /// `iroh:` then the peer's ID, then `/PATH` (from the peer's home directory) or `:PATH` (as
 /// ssh's `host:PATH`, so it may be absolute). Nothing after the ID is the home directory.
-fn parse_iroh(rest: &[u8]) -> RemoteSpec {
+fn parse_key_address(rest: &[u8], xsh: bool) -> RemoteSpec {
     let split = rest.iter().position(|&b| b == b'/' || b == b':');
     let (id, path) = match split {
         Some(at) => (&rest[..at], &rest[at + 1..]),
         None => (rest, &[][..]),
     };
     let path = if path.is_empty() { b".".to_vec() } else { path.to_vec() };
-    RemoteSpec { remote: true, host: id.to_vec(), path, iroh: true }
+    RemoteSpec { remote: true, host: id.to_vec(), path, iroh: !xsh, xsh }
 }
 
 /// `s3://BUCKET/PREFIX`: object storage (F12), which objstore.rs serves.
@@ -892,10 +975,25 @@ pub fn object_url(arg: &OsStr) -> bool {
 pub fn parse_remote(arg: &OsStr) -> RemoteSpec {
     let bytes = arg.as_bytes();
     if object_url(arg) {
-        return RemoteSpec { remote: true, host: Vec::new(), path: bytes.to_vec(), iroh: false };
+        return RemoteSpec { remote: true, host: Vec::new(), path: bytes.to_vec(), iroh: false, xsh: false };
     }
     if bytes.starts_with(b"rsync://") {
-        return RemoteSpec { remote: true, host: Vec::new(), path: Vec::new(), iroh: false };
+        return RemoteSpec { remote: true, host: Vec::new(), path: Vec::new(), iroh: false, xsh: false };
+    }
+    // An IPv6 host must be bracketed in host:path syntax. OpenSSH takes the host without brackets.
+    let host_start = bytes.iter().position(|&b| matches!(b, b'@' | b'[' | b':' | b'/'))
+        .filter(|&i| bytes[i] == b'@').map_or(0, |i| i + 1);
+    if let Some(end) = bytes[host_start..].strip_prefix(b"[")
+        .and_then(|address| address.windows(2).position(|part| part == b"]:"))
+    {
+        let end = host_start + 1 + end;
+        let address = &bytes[host_start + 1..end];
+        if address.contains(&b':') && !address.contains(&b'/') {
+            let host = [&bytes[..host_start], address].concat();
+            let path = &bytes[end + 2..];
+            let path = if path.is_empty() { b"." } else { path };
+            return RemoteSpec { remote: true, host, path: path.to_vec(), iroh: false, xsh: false };
+        }
     }
     for (i, &ch) in bytes.iter().enumerate() {
         if ch == b'/' {
@@ -903,19 +1001,21 @@ pub fn parse_remote(arg: &OsStr) -> RemoteSpec {
         }
         if ch == b':' {
             if i + 1 < bytes.len() && bytes[i + 1] == b':' {
-                return RemoteSpec { remote: true, host: bytes[..i].to_vec(), path: bytes[i + 2..].to_vec(), iroh: false };
+                return RemoteSpec { remote: true, host: bytes[..i].to_vec(), path: bytes[i + 2..].to_vec(), iroh: false, xsh: false };
             }
-            if &bytes[..i] == b"iroh" {
-                return parse_iroh(&bytes[i + 1..]);
+            match &bytes[..i] {
+                b"iroh" => return parse_key_address(&bytes[i + 1..], false),
+                b"xsh" => return parse_key_address(&bytes[i + 1..], true),
+                _ => {}
             }
             let mut path = bytes[i + 1..].to_vec();
             if path.is_empty() {
                 path.push(b'.');
             }
-            return RemoteSpec { remote: true, host: bytes[..i].to_vec(), path, iroh: false };
+            return RemoteSpec { remote: true, host: bytes[..i].to_vec(), path, iroh: false, xsh: false };
         }
     }
-    RemoteSpec { remote: false, host: bytes.to_vec(), path: bytes.to_vec(), iroh: false }
+    RemoteSpec { remote: false, host: bytes.to_vec(), path: bytes.to_vec(), iroh: false, xsh: false }
 }
 
 pub fn split_words(command: &OsStr) -> Vec<OsString> {
@@ -991,6 +1091,20 @@ mod tests {
     }
 
     #[test]
+    fn bracketed_ipv6_addresses_are_ssh_hosts() {
+        for (arg, host, path) in [
+            ("[fd00::5]:/tmp/tree", "fd00::5", "/tmp/tree"),
+            ("user@[fe80::1%eth0]:tree", "user@fe80::1%eth0", "tree"),
+            ("[::1]:", "::1", "."),
+        ] {
+            let spec = parse_remote(OsStr::new(arg));
+            assert!(spec.remote && !spec.iroh, "{arg}");
+            assert_eq!(spec.host, host.as_bytes(), "{arg}");
+            assert_eq!(spec.path, path.as_bytes(), "{arg}");
+        }
+    }
+
+    #[test]
     fn iroh_addresses_name_the_peer_and_a_path() {
         let spec = |text: &str| {
             let spec = parse_remote(OsStr::new(text));
@@ -1047,12 +1161,8 @@ mod tests {
     }
 
     #[test]
-    fn flags_that_change_a_transfer_are_refused_until_implemented() {
-        for option in ["-O", "-J", "-m", "-axhPO", "-avuJ"] {
-            let error = parse(args(&[option, "src", "dst"])).unwrap_err();
-            assert!(error.contains("not supported by xs-rs"), "{option}: {error}");
-        }
-        for option in ["-ah", "-u", "-c", "-x", "-xx", "-avuc", "-aS", "--no-W"] {
+    fn transfer_flags_and_delete_timing() {
+        for option in ["-ah", "-u", "-c", "-x", "-xx", "-avuc", "-aS", "--no-W", "-axhPO", "-avuJ", "-avm", "--mkpath"] {
             assert!(parse(args(&[option, "src", "dst"])).is_ok(), "{option}");
         }
         assert_eq!(parse(args(&["-axx", "src", "dst"])).unwrap().options.one_fs, 2);

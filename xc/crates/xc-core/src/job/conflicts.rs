@@ -111,6 +111,22 @@ impl Read for Replay<'_> {
 }
 
 impl EntryContent for Replay<'_> {
+    fn extraction_digest(&self) -> Option<&crate::manifest::ExtractionDigest> {
+        self.original.extraction_digest()
+    }
+
+    fn write_file_within(&mut self, output: &mut File, size: u64) -> io::Result<u64> {
+        match &self.staged {
+            None => self.original.write_file_within(output, size),
+            // Staged whole already: refuse it before copying if it is too big.
+            Some(file) if file.metadata()?.len() > size => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the member holds more bytes than its stated size",
+            )),
+            Some(_) => self.write_file(output),
+        }
+    }
+
     fn write_file(&mut self, output: &mut File) -> io::Result<u64> {
         let Some(file) = &mut self.staged else {
             return self.original.write_file(output);

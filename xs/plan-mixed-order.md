@@ -39,7 +39,7 @@ How to read the result:
     compares listings (`transfer/receiver.rs`);
   - large files read by one worker each, in walk order (`transfer/sender.rs`).
 - **`T_mix` ≈ max(`T_s`, `T_l`).** xs-rs already overlaps the parts, and no reordering can help.
-  Close [backlog-optimize.md](backlog-optimize.md) §8's "Mixed" row with that answer.
+  Close `MX1` in [backlog.md](backlog.md) (the "Mixed" row of the optimize backlog's §8) with that answer.
 
 ## The machines (checked 2026-12-09)
 
@@ -228,7 +228,7 @@ gets its own experiment against `concurrent` as the target.
 - Steps 1–2 go to `benchmarks/results/lab/macapollo/ceilings-2026-12.md`.
 - MX1's report says which of the three readings in "The question" it supports, with the overlap
   score per cell.
-- Add the answer to [backlog-optimize.md](backlog-optimize.md) §8.
+- Add the answer to `MX1` in [backlog.md](backlog.md).
 
 ## Not in scope
 

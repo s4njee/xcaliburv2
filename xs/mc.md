@@ -89,6 +89,13 @@ Over a plain byte stream (ssh, stdio, `--local-peer`) the access session is not
 offered in the first version (§8). Everything a phone and a Pi need runs over
 iroh.
 
+*2026-12-15:* a read-only session over a plain byte stream now exists apart from
+role `A`: `xs-rs --browse` (`xs/rs/xs-browse`), started through ssh like
+`xs-rs --server`, with request ids and CANCEL on one stream (STAT, LIST, READ,
+STATFS). xxplorer mounts it for its remote view (xxplorer `plan.md` §11). It is
+the ssh counterpart this section leaves out, not role `A`: no feature bit, no
+exports or pairing, and the remote user's own permissions.
+
 ### 3.2 Requests
 
 Each request stream carries one request frame from the client and one or more

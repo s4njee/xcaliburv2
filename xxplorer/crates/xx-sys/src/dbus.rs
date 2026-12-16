@@ -48,14 +48,17 @@ pub enum Request {
 }
 
 /// Whether `item` is a server address Connect to Server takes (`smb:`, `cifs:`, `nfs:`,
-/// `sftp:`), rather than a path or `file:` URI.
+/// `sftp:`, and `xs:` on Linux), rather than a path or `file:` URI.
 pub fn is_server_address(item: &str) -> bool {
     let Some((scheme, _)) = item.split_once("://") else {
         return false;
     };
-    ["smb", "cifs", "nfs", "sftp"]
-        .iter()
-        .any(|known| scheme.eq_ignore_ascii_case(known))
+    let known: &[&str] = if cfg!(target_os = "linux") {
+        &["smb", "cifs", "nfs", "sftp", "xs"]
+    } else {
+        &["smb", "cifs", "nfs", "sftp"]
+    };
+    known.iter().any(|known| scheme.eq_ignore_ascii_case(known))
 }
 
 /// Connect requests for the server addresses among `items` (the rest are paths).
@@ -340,6 +343,11 @@ mod tests {
         for other in ["file:///tmp", "/tmp/smb://x", "https://nas/", "smb:nas"] {
             assert!(!is_server_address(other), "{other}");
         }
+        // xs browsing needs FUSE, so only Linux takes its addresses.
+        assert_eq!(
+            is_server_address("xs://mac/Users"),
+            cfg!(target_os = "linux")
+        );
         let items = vec!["smb://nas/media".to_owned(), "/tmp".to_owned()];
         assert_eq!(
             connects(&items, "tok"),
@@ -357,6 +365,7 @@ mod tests {
 /// Ask whichever file manager owns `org.freedesktop.FileManager1` to show `paths` selected in
 /// their folders (`ShowItems`), or their Properties (`ShowItemProperties`). Used where xxplorer
 /// isn't the caller's own process: the standalone Disk Usage app (plan-ncdu.md §9.2).
+#[cfg(target_os = "linux")]
 pub fn file_manager_show(paths: &[PathBuf], properties: bool) -> anyhow::Result<()> {
     let uris: Vec<String> = paths
         .iter()
@@ -380,20 +389,94 @@ pub fn file_manager_show(paths: &[PathBuf], properties: bool) -> anyhow::Result<
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+pub fn file_manager_show(paths: &[PathBuf], properties: bool) -> anyhow::Result<()> {
+    let mut command;
+    if properties {
+        command = std::process::Command::new("/usr/bin/osascript");
+        command.args([
+            "-e",
+            "on run itemsToShow",
+            "-e",
+            "tell application \"Finder\"",
+            "-e",
+            "repeat with p in itemsToShow",
+            "-e",
+            "open information window of (POSIX file p as alias)",
+            "-e",
+            "end repeat",
+            "-e",
+            "activate",
+            "-e",
+            "end tell",
+            "-e",
+            "end run",
+            "--",
+        ]);
+    } else {
+        command = std::process::Command::new("/usr/bin/open");
+        command.args(["-R", "--"]);
+    }
+    let output = command.args(paths).output()?;
+    anyhow::ensure!(
+        output.status.success(),
+        "Finder: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(())
+}
+
 pub const DU_NAME: &str = "dev.xxplorer.DiskUsage";
 pub const DU_PATH: &str = "/dev/xxplorer/DiskUsage";
 pub const DU_IFACE: &str = "dev.xxplorer.DiskUsage1";
 
+/// Per-window command-line choices over the shared disk usage settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DiskUsageOverrides {
+    pub apparent: bool,
+    pub one_filesystem: Option<bool>,
+    pub exclude: Vec<String>,
+}
+
+pub struct DiskUsageScan {
+    pub path: PathBuf,
+    pub overrides: DiskUsageOverrides,
+}
+
 struct DiskUsageService {
-    tx: async_channel::Sender<PathBuf>,
+    tx: async_channel::Sender<DiskUsageScan>,
     locations: LocationsSnapshot,
 }
 
 #[interface(name = "dev.xxplorer.DiskUsage1")]
 impl DiskUsageService {
-    /// Open a window analyzing `path` (a second `xxdu` launch forwards here).
+    /// Open a window analyzing `path` with the shared settings.
     fn analyze(&self, path: String) {
-        let _ = self.tx.try_send(PathBuf::from(path));
+        let _ = self.tx.try_send(DiskUsageScan {
+            path: PathBuf::from(path),
+            overrides: DiskUsageOverrides::default(),
+        });
+    }
+
+    /// Open a window with per-scan overrides. The path is a byte array for Unix names.
+    fn analyze_with_options(
+        &self,
+        path: Vec<u8>,
+        apparent: bool,
+        override_filesystem: bool,
+        one_filesystem: bool,
+        exclude: Vec<String>,
+    ) {
+        use std::os::unix::ffi::OsStringExt;
+
+        let _ = self.tx.try_send(DiskUsageScan {
+            path: PathBuf::from(std::ffi::OsString::from_vec(path)),
+            overrides: DiskUsageOverrides {
+                apparent,
+                one_filesystem: override_filesystem.then_some(one_filesystem),
+                exclude,
+            },
+        });
     }
 
     /// One `du` line per window, as `dev.xxplorer.Xxplorer1.Locations` has for disk usage
@@ -404,23 +487,38 @@ impl DiskUsageService {
 }
 
 /// The standalone Disk Usage app's single instance: `Ok(Some(connection))` when this process
-/// now owns the name and serves `Analyze` into `tx` (keep the connection alive); `Ok(None)`
-/// when another instance owns it and `path` was handed to it (this launch should exit).
+/// now owns the name and serves scan requests into `tx` (keep the connection alive); `Ok(None)`
+/// when another instance owns it and the scan was handed to it (this launch should exit).
 pub fn disk_usage_instance(
     path: &std::path::Path,
-    tx: async_channel::Sender<PathBuf>,
+    overrides: &DiskUsageOverrides,
+    tx: async_channel::Sender<DiskUsageScan>,
     locations: LocationsSnapshot,
 ) -> anyhow::Result<Option<Connection>> {
     let conn = Connection::session()?;
     let dbus = zbus::blocking::fdo::DBusProxy::new(&conn)?;
     if dbus.name_has_owner(DU_NAME.try_into()?)? {
-        conn.call_method(
-            Some(DU_NAME),
-            DU_PATH,
-            Some(DU_IFACE),
-            "Analyze",
-            &(path.to_string_lossy().into_owned(),),
-        )?;
+        if *overrides == DiskUsageOverrides::default()
+            && let Some(path) = path.to_str()
+        {
+            conn.call_method(Some(DU_NAME), DU_PATH, Some(DU_IFACE), "Analyze", &(path,))?;
+        } else {
+            use std::os::unix::ffi::OsStrExt;
+
+            conn.call_method(
+                Some(DU_NAME),
+                DU_PATH,
+                Some(DU_IFACE),
+                "AnalyzeWithOptions",
+                &(
+                    path.as_os_str().as_bytes(),
+                    overrides.apparent,
+                    overrides.one_filesystem.is_some(),
+                    overrides.one_filesystem.unwrap_or_default(),
+                    &overrides.exclude,
+                ),
+            )?;
+        }
         return Ok(None);
     }
     let conn = connection::Builder::session()?

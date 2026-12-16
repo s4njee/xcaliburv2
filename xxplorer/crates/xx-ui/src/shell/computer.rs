@@ -102,8 +102,12 @@ fn name_of(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-/// A drive's type in a word: USB, ZFS, SMB, NFS, SFTP, or its filesystem.
+/// A drive's type in a word or two: what it is (USB stick, SD card, disk image…), else ZFS,
+/// SMB, NFS, SFTP or its filesystem.
 fn drive_kind(v: &Volume) -> String {
+    if v.kind == VolumeKind::Local && v.media != xx_sys::mounts::Media::Disk {
+        return v.media.label().into();
+    }
     if v.removable {
         return "USB".into();
     }
@@ -139,7 +143,7 @@ impl Shell {
             loaded: false,
         });
         let load = cx.background_spawn(async {
-            let all = xx_desktop::recent::all(&xx_desktop::xdg::data_home());
+            let all = crate::recents::all();
             xx_desktop::recent::files(&all, RECENT_LIMIT)
         });
         cx.spawn(async move |this, cx| {
@@ -361,11 +365,11 @@ impl Shell {
             .h(px(24.))
             .flex()
             .items_center()
-            .rounded(px(4.))
+            .rounded(p.corner(4.))
             .text_size(px(12.))
             .text_color(p.text_muted)
             .cursor_pointer()
-            .hover(|s| s.bg(p.muted).text_color(p.text))
+            .hover(|s| s.bg(p.hover).text_color(p.text))
             .child(label)
     }
 
@@ -387,9 +391,9 @@ impl Shell {
                     .bg(p.surface)
                     .border_1()
                     .border_color(p.border)
-                    .rounded(px(if p.dense { 4. } else { 8. }))
+                    .rounded(p.corner(if p.dense { 4. } else { 8. }))
                     .cursor_pointer()
-                    .hover(|s| s.bg(p.muted))
+                    .hover(|s| s.bg(p.hover))
                     .child(icon("folder", 20., p.folder).flex_none())
                     .child(
                         div()
@@ -436,9 +440,9 @@ impl Shell {
                 .bg(p.surface)
                 .border_1()
                 .border_color(p.border)
-                .rounded(px(if p.dense { 4. } else { 8. }))
+                .rounded(p.corner(if p.dense { 4. } else { 8. }))
                 .cursor_pointer()
-                .hover(|s| s.bg(p.muted))
+                .hover(|s| s.bg(p.hover))
         };
         let chip = |text: String| {
             div()
@@ -446,7 +450,7 @@ impl Shell {
                 .h(px(16.))
                 .flex()
                 .items_center()
-                .rounded(px(2.))
+                .rounded(p.corner(2.))
                 .bg(p.muted)
                 .text_size(px(10.5))
                 .text_color(p.text_muted)
@@ -454,13 +458,7 @@ impl Shell {
         };
         let mut cards: Vec<AnyElement> = Vec::new();
         for (i, v) in volumes.into_iter().enumerate() {
-            let glyph = if v.locked {
-                "lock"
-            } else if v.kind == VolumeKind::Network {
-                "globe"
-            } else {
-                "drive"
-            };
+            let glyph = super::devices::volume_glyph(&v);
             let removable = self.removal_label(&v, cx).is_some();
             let (open, eject) = (v.clone(), v.clone());
             let usage = v.usage.map(|(avail, total)| {
@@ -476,6 +474,9 @@ impl Shell {
                     if full { " · nearly full" } else { "" }
                 ),
                 (Some(_), None) => "Mounted".into(),
+                (None, _) if xx_sys::drives::unreadable(&v).is_some() => {
+                    "Can't be read on a Mac".into()
+                }
                 (None, _) if v.locked => "Locked: click to unlock".into(),
                 (None, _) => "Not mounted: click to mount".into(),
             };
@@ -512,7 +513,7 @@ impl Shell {
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .rounded(px(4.))
+                                        .rounded(p.corner(4.))
                                         .hover(|s| s.bg(p.border))
                                         .child(icon("eject", 14., p.text_muted))
                                         .on_click(cx.listener(
@@ -526,10 +527,10 @@ impl Shell {
                     )
                     .when_some(usage, |d, (_, _, used)| {
                         d.child(
-                            div().h(px(4.)).rounded_full().bg(p.muted).child(
+                            div().h(px(4.)).rounded(p.corner(2.)).bg(p.muted).child(
                                 div()
                                     .h(px(4.))
-                                    .rounded_full()
+                                    .rounded(p.corner(2.))
                                     .bg(if full { p.danger } else { p.text_muted })
                                     .w(gpui::relative(used)),
                             ),
@@ -672,7 +673,7 @@ impl Shell {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded(px(4.))
+                            .rounded(p.corner(4.))
                             .hover(|s| s.bg(p.border))
                             .child(icon("close", 12., p.text_muted))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -742,7 +743,7 @@ impl Shell {
                             .role(Role::Button)
                             .aria_label("Open file location")
                             .text_size(px(11.5))
-                            .text_color(p.accent)
+                            .text_color(p.link)
                             .opacity(0.)
                             .group_hover("computer-row", |s| s.opacity(1.))
                             .cursor_pointer()
@@ -822,7 +823,7 @@ impl Shell {
 fn visible_volumes(cx: &gpui::App) -> Vec<Volume> {
     let places = crate::places::get(cx);
     let show_all = crate::places::show_all(cx);
-    crate::volumes::list(cx)
+    crate::volumes::listed(cx)
         .into_iter()
         .filter(|v| super::sidebar::volume_visibility(v, &places, show_all).shown)
         .collect()
@@ -835,7 +836,7 @@ fn pinned_folders(cx: &gpui::App) -> Vec<(String, PathBuf)> {
         .iter()
         .filter(|place| !place.hidden)
         .filter_map(|place| match &place.target {
-            PlaceTarget::Path(path) => Some((place.title.clone(), path.clone())),
+            PlaceTarget::Path(path) => Some((crate::places::label(place), path.clone())),
             _ => None,
         })
         .collect()
@@ -850,7 +851,7 @@ fn saved_servers(cx: &gpui::App) -> Vec<Server> {
         .filter_map(|place| match &place.target {
             PlaceTarget::Other(address) if xx_sys::network::Server::parse(address).is_ok() => {
                 Some(Server {
-                    title: place.title.clone(),
+                    title: crate::places::label(place),
                     address: address.clone(),
                 })
             }
@@ -879,9 +880,9 @@ fn page_row(
         .gap(px(8.))
         .px(px(10.))
         .when(p.dense && selected_bg, |d| d.bg(p.row_alt))
-        .rounded(px(if p.dense { 0. } else { 4. }))
+        .rounded(p.corner(if p.dense { 0. } else { 4. }))
         .cursor_pointer()
-        .hover(|s| s.bg(p.muted))
+        .hover(|s| s.bg(p.hover))
         .group("computer-row")
         .child(icon(glyph, 16., p.folder).flex_none())
         .child(
@@ -931,6 +932,10 @@ mod tests {
             can_unmount: false,
             can_eject: false,
             locked: false,
+            drive: None,
+            image: false,
+            media: xx_sys::mounts::Media::Disk,
+            read_only: false,
             pool: None,
         };
         assert_eq!(drive_kind(&volume("vfat", true)), "USB");

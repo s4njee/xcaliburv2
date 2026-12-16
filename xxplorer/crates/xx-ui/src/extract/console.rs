@@ -149,7 +149,8 @@ impl Default for Console {
 
 impl Render for Console {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let c = palette(cx).console;
+        let p = palette(cx);
+        let c = p.console;
         let first_error = self.first_error();
         // Rows are built for the visible range only, reading the buffer in place (no copy of
         // 50,000 lines per frame).
@@ -197,7 +198,7 @@ impl Render for Console {
                             );
                         if Some(i) == first_error {
                             // The first error stands out (the design: error at 15 % behind it).
-                            row = row.bg(c.error.opacity(0.15)).rounded(px(3.));
+                            row = row.bg(c.error.opacity(0.15)).rounded(p.corner(3.));
                         }
                         row
                     })
@@ -215,9 +216,9 @@ impl Render for Console {
             .h(px(260.))
             .w_full()
             .bg(c.background)
-            .rounded(px(8.))
+            .rounded(p.corner(8.))
             .p(px(8.))
-            .font_family(crate::assets::MONO)
+            .font_family(crate::theme::mono())
             .text_size(px(12.))
             .line_height(px(18.))
             .on_scroll_wheel(cx.listener(|this, e: &gpui::ScrollWheelEvent, _, cx| {
@@ -239,7 +240,7 @@ impl Render for Console {
                         .px(px(10.))
                         .flex()
                         .items_center()
-                        .rounded(px(12.))
+                        .rounded(p.corner(12.))
                         .bg(c.muted.opacity(0.35))
                         .text_color(c.text)
                         .font_family(palette(cx).font)

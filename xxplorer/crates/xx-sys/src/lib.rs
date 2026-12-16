@@ -1,19 +1,82 @@
 //! System integration (plan §6.1): the session-bus service that makes xxplorer single-instance
 //! and the system file manager, plus xdg-activation tokens for apps we launch (§6.2).
 
+#[cfg(target_os = "linux")]
 pub mod activation;
+#[cfg(target_os = "macos")]
+pub mod activation {
+    pub fn request_token(_: &str) -> Option<String> {
+        None
+    }
+
+    /// Put an opened file among the system's recent ones (MAC-S9). Main thread.
+    pub fn note_recent(file: &std::path::Path) {
+        use objc2_app_kit::NSDocumentController;
+        use objc2_foundation::NSURL;
+        let main = objc2::MainThreadMarker::new();
+        if let (Some(main), Some(url)) = (main, NSURL::from_file_path(file)) {
+            NSDocumentController::sharedDocumentController(main).noteNewRecentDocumentURL(&url);
+        }
+    }
+}
+pub mod apfs;
+#[cfg(target_os = "macos")]
+pub mod app_info;
+pub mod appearance;
 pub mod ark_dnd;
+#[cfg(target_os = "linux")]
 pub mod clipboard;
+#[cfg(target_os = "macos")]
+#[path = "clipboard_macos.rs"]
+pub mod clipboard;
+pub mod cloud;
 pub mod dbus;
+pub mod diskutil;
+pub mod downloads;
 pub mod drive_tools;
+pub mod drives;
+pub mod feedback;
+#[cfg(target_os = "macos")]
+pub mod finder_sidebar;
 pub mod format;
+#[cfg(target_os = "macos")]
+pub mod get_info;
+pub mod icons;
+#[cfg(target_os = "macos")]
+pub mod image_text;
+#[cfg(target_os = "macos")]
+pub mod imager;
+pub mod images;
 pub mod inhibit;
 pub mod jobview;
+pub mod login_servers;
+#[cfg(target_os = "macos")]
+pub mod media;
 pub mod mounts;
+pub mod nearby;
 pub mod network;
 pub mod nfs;
 pub mod notifications;
+#[cfg(target_os = "macos")]
+pub mod openers;
+#[cfg(target_os = "macos")]
+pub mod pictures;
+#[cfg(target_os = "linux")]
+pub mod print;
+#[cfg(target_os = "macos")]
+pub mod quick_look;
+#[cfg(target_os = "macos")]
+pub mod quick_look_view;
+#[cfg(target_os = "macos")]
+pub mod scripting;
 pub mod send_to;
+#[cfg(target_os = "macos")]
+pub mod services;
+pub mod share_sheet;
+#[cfg(target_os = "macos")]
+pub mod spotlight;
+pub mod tags;
+pub mod timemachine;
 pub mod udisks;
 pub mod wake;
 pub mod zfs;
@@ -21,7 +84,12 @@ pub mod zfs;
 /// The session bus for outgoing calls (job views, notifications), connected on first use and
 /// shared. `None` without a session bus.
 pub fn session_bus() -> Option<zbus::blocking::Connection> {
-    static BUS: std::sync::LazyLock<Option<zbus::blocking::Connection>> =
-        std::sync::LazyLock::new(|| zbus::blocking::Connection::session().ok());
-    BUS.clone()
+    #[cfg(target_os = "linux")]
+    {
+        static BUS: std::sync::LazyLock<Option<zbus::blocking::Connection>> =
+            std::sync::LazyLock::new(|| zbus::blocking::Connection::session().ok());
+        BUS.clone()
+    }
+    #[cfg(target_os = "macos")]
+    None
 }

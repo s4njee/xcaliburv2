@@ -50,11 +50,7 @@ pub fn run(opts: &Options, out: &mut impl Write) -> anyhow::Result<bool> {
             }
         };
         if let Some(fp) = &report.fingerprint {
-            writeln!(out, "  fingerprint {}", fp.id)?;
-            let width = fp.fields.keys().map(|k| k.chars().count()).max().unwrap_or(0);
-            for (k, v) in &fp.fields {
-                writeln!(out, "    {k:width$}  {v}")?;
-            }
+            write_fingerprint(out, fp)?;
         }
         for p in &report.problems {
             writeln!(out, "  PROBLEM: {p}")?;
@@ -110,6 +106,16 @@ pub fn run(opts: &Options, out: &mut impl Write) -> anyhow::Result<bool> {
         }
     }
     Ok(ok)
+}
+
+/// Prints the canonical fields of a fingerprint collected by a doctor or a fleet probe.
+pub fn write_fingerprint(out: &mut impl Write, fp: &Fingerprint) -> std::io::Result<()> {
+    writeln!(out, "  fingerprint {}", fp.id)?;
+    let width = fp.fields.keys().map(|key| key.chars().count()).max().unwrap_or(0);
+    for (key, value) in &fp.fields {
+        writeln!(out, "    {key:width$}  {value}")?;
+    }
+    Ok(())
 }
 
 fn check_local(opts: &Options, spec: &WorkerSpec, session: &str, out: &mut impl Write) -> Report {

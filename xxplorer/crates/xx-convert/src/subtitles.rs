@@ -565,14 +565,13 @@ mod tests {
     fn subtitle_reader_refuses_fifo_and_oversized_files() {
         let dir = tempfile::tempdir().unwrap();
         let fifo = dir.path().join("fifo.srt");
-        rustix::fs::mknodat(
-            rustix::fs::CWD,
-            &fifo,
-            rustix::fs::FileType::Fifo,
-            rustix::fs::Mode::RUSR,
-            0,
-        )
-        .unwrap();
+        assert!(
+            Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
         assert!(read_bounded(&fifo, MAX_SUBTITLE_BYTES).is_err());
         let large = dir.path().join("large.srt");
         File::create(&large)

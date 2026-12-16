@@ -9,19 +9,33 @@
 //! `XX_PROBE_NO_INPLACE=1` skips the checks that open an existing file for writing without
 //! truncating it (GVfs NFS hangs the whole mount on that open).
 
+#[cfg(target_os = "macos")]
+fn main() {
+    eprintln!("This probe uses Linux filesystems and system calls.");
+}
+
+#[cfg(target_os = "linux")]
 use std::ffi::OsString;
+#[cfg(target_os = "linux")]
 use std::fs;
+#[cfg(target_os = "linux")]
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
+#[cfg(target_os = "linux")]
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+#[cfg(target_os = "linux")]
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
 use std::time::Instant;
 
+#[cfg(target_os = "linux")]
 use rustix::fs::{self as rfs, CWD, OFlags, RenameFlags, XattrFlags};
 
+#[cfg(target_os = "linux")]
 fn line(name: &str, verdict: &str, detail: impl AsRef<str>) {
     println!("{name}\t{verdict}\t{}", detail.as_ref());
 }
 
+#[cfg(target_os = "linux")]
 fn check(name: &str, result: io::Result<String>) {
     match result {
         Ok(detail) => line(name, "ok", detail),
@@ -29,6 +43,7 @@ fn check(name: &str, result: io::Result<String>) {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn errno(r: rustix::io::Result<()>) -> String {
     match r {
         Ok(()) => "succeeded".into(),
@@ -36,10 +51,12 @@ fn errno(r: rustix::io::Result<()>) -> String {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn rename(from: &Path, to: &Path, flags: RenameFlags) -> rustix::io::Result<()> {
     rfs::renameat_with(CWD, from, CWD, to, flags)
 }
 
+#[cfg(target_os = "linux")]
 fn main() -> anyhow::Result<()> {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     anyhow::ensure!(

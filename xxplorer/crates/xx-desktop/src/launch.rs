@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::apps::DesktopEntry;
+use xx_core::terminal::TerminalApp;
 
 /// Split an Exec value into arguments. Double-quoted arguments may contain spaces and the
 /// escapes `\"`, `` \` ``, `\$`, `\\`; everything else is whitespace-separated.
@@ -221,7 +222,7 @@ pub fn launch(entry: &DesktopEntry, files: &[PathBuf], opts: &Launch) -> io::Res
     opts.app_id = entry.id.clone();
     for argv in argvs {
         let argv = if entry.terminal {
-            let mut t: Vec<OsString> = terminal_command(None).into_iter().map(Into::into).collect();
+            let mut t = terminal_command(None);
             t.push("-e".into());
             t.extend(argv);
             t
@@ -238,7 +239,7 @@ pub fn launch(entry: &DesktopEntry, files: &[PathBuf], opts: &Launch) -> io::Res
 /// The user's terminal: `TerminalApplication` from kdeglobals, else `$TERMINAL`, else the first
 /// installed of konsole/alacritty/kitty/foot/xterm. With `dir`, adds that terminal's
 /// working-directory flag where one is known (we also set the process cwd).
-pub fn terminal_command(dir: Option<&Path>) -> Vec<String> {
+pub fn terminal_command(dir: Option<&Path>) -> Vec<OsString> {
     let from_kde = std::fs::read_to_string(crate::xdg::config_home().join("kdeglobals"))
         .ok()
         .and_then(|t| {
@@ -270,43 +271,167 @@ pub fn terminal_command(dir: Option<&Path>) -> Vec<String> {
                 .unwrap_or("xterm");
             vec![t.to_string()]
         });
-    let mut v = base;
-    if let Some(d) = dir {
-        let prog = Path::new(&v[0])
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned());
-        let flag = match prog.as_deref() {
-            Some("konsole") => Some("--workdir"),
-            Some("alacritty" | "wezterm") => Some("--working-directory"),
-            Some("kitty") => Some("--directory"),
-            Some("foot") => Some("--working-directory"),
-            _ => None,
-        };
-        if let Some(f) = flag {
-            v.push(f.into());
-            v.push(d.display().to_string());
-        }
+    let args = base.into_iter().map(Into::into).collect();
+    match dir {
+        Some(dir) => terminal_directory_args(args, dir),
+        None => args,
     }
-    v
 }
 
-/// Open a terminal in `dir`.
-pub fn open_terminal(dir: &Path, token: Option<String>) -> io::Result<()> {
-    let argv = terminal_command(Some(dir));
+fn terminal_directory_args(mut argv: Vec<OsString>, dir: &Path) -> Vec<OsString> {
+    let program = Path::new(&argv[0]).file_name().and_then(OsStr::to_str);
+    let option = match program {
+        Some("konsole") => "--workdir",
+        Some("alacritty" | "foot") => "--working-directory",
+        Some("kitty") => "--directory",
+        Some("wezterm") if argv.len() == 1 => {
+            argv.push("start".into());
+            "--cwd"
+        }
+        Some("wezterm") if argv[1] == "start" => "--cwd",
+        Some("ghostty" | "gnome-terminal") => {
+            let mut arg = OsString::from("--working-directory=");
+            arg.push(dir);
+            argv.push(arg);
+            return argv;
+        }
+        _ => return argv,
+    };
+    argv.push(option.into());
+    argv.push(dir.as_os_str().into());
+    argv
+}
+
+#[cfg(target_os = "linux")]
+fn terminal_available(program: &OsStr) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let path = Path::new(program);
+    let executable = |path: &Path| {
+        path.metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    };
+    if path.components().count() > 1 {
+        executable(path)
+    } else {
+        std::env::var_os("PATH").is_some_and(|value| {
+            std::env::split_paths(&value).any(|p| executable(&p.join(program)))
+        })
+    }
+}
+
+/// Open the selected interactive terminal in `dir` without shell interpolation.
+#[cfg(target_os = "linux")]
+pub fn open_terminal(dir: &Path, app: TerminalApp, token: Option<String>) -> io::Result<()> {
+    let argv = if app == TerminalApp::Automatic {
+        terminal_command(Some(dir))
+    } else {
+        terminal_directory_args(vec![app.token().into()], dir)
+    };
+    if !terminal_available(&argv[0]) {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!(
+                "{} isn't installed or isn't on PATH",
+                argv[0].to_string_lossy()
+            ),
+        ));
+    }
     let opts = Launch {
         cwd: Some(dir.to_path_buf()),
         activation_token: token,
         app_id: "terminal".into(),
     };
     match command(&argv, &opts) {
-        Some(cmd) => spawn_detached(cmd),
+        Some(mut cmd) => {
+            // Unlike a generic launch, Open Terminal Here must not fall back to a different cwd.
+            cmd.current_dir(dir);
+            spawn_detached(cmd)
+        }
         None => Err(io::Error::other("no terminal")),
     }
+}
+
+/// What `open` is asked for: apps that take a folder as a document get it as one; the others
+/// are started as a new instance with their own working-directory option.
+#[cfg(target_os = "macos")]
+fn terminal_open_args(app: TerminalApp, dir: &Path) -> Vec<OsString> {
+    let name = app.label();
+    let mut args: Vec<OsString> = match app {
+        TerminalApp::Alacritty | TerminalApp::Kitty | TerminalApp::WezTerm => {
+            let own = terminal_directory_args(vec![app.token().into()], dir);
+            let mut args: Vec<OsString> = ["-n", "-a", name, "--args"].map(Into::into).into();
+            args.extend(own.into_iter().skip(1));
+            return args;
+        }
+        _ => ["-a", name, "--"].map(Into::into).into(),
+    };
+    args.push(dir.as_os_str().into());
+    args
+}
+
+#[cfg(target_os = "macos")]
+pub fn open_terminal(dir: &Path, app: TerminalApp, _: Option<String>) -> io::Result<()> {
+    let output = Command::new("/usr/bin/open")
+        .args(terminal_open_args(app, dir))
+        .output()?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let name = app.label();
+    let missing = String::from_utf8_lossy(&output.stderr).contains("Unable to find application");
+    Err(io::Error::other(if missing {
+        format!("{name} isn't installed")
+    } else {
+        format!("{name} did not open ({})", output.status)
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_directory_arguments_preserve_raw_paths() {
+        use std::os::unix::ffi::OsStrExt;
+        let path = Path::new(OsStr::from_bytes(b"/folder with ; shell bytes \xff"));
+        assert_eq!(
+            terminal_directory_args(vec!["konsole".into()], path),
+            [
+                OsStr::new("konsole"),
+                OsStr::new("--workdir"),
+                path.as_os_str()
+            ]
+        );
+        assert_eq!(
+            terminal_directory_args(vec!["wezterm".into()], path),
+            [
+                OsStr::new("wezterm"),
+                OsStr::new("start"),
+                OsStr::new("--cwd"),
+                path.as_os_str()
+            ]
+        );
+        assert_eq!(
+            terminal_directory_args(vec!["ghostty".into()], path)[1].as_bytes(),
+            b"--working-directory=/folder with ; shell bytes \xff"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_terminals_get_the_folder_as_they_take_it() {
+        let dir = Path::new("/a b");
+        let args = |app| terminal_open_args(app, dir);
+        assert_eq!(
+            args(TerminalApp::Automatic),
+            ["-a", "Terminal", "--", "/a b"]
+        );
+        assert_eq!(args(TerminalApp::ITerm), ["-a", "iTerm", "--", "/a b"]);
+        assert_eq!(
+            args(TerminalApp::WezTerm),
+            ["-n", "-a", "WezTerm", "--args", "start", "--cwd", "/a b"]
+        );
+    }
 
     fn entry(exec: &str) -> DesktopEntry {
         DesktopEntry {

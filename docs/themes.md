@@ -10,6 +10,7 @@ widget written once looks right in every theme and every app.
 | **Blackbird light** | Blackbird's surfaces in cool greys, with darker text and accents | IBM Plex | Per app, a darker shade |
 | **Dark** | mkit's shadcn dark | Geist | Near-white, or the desktop's |
 | **Light** | Metal Light: Finder's grey metal round white content | Geist | Blue, or the desktop's |
+| **macOS dark**, **macOS light** | Finder on macOS Tahoe: a floating sidebar card, toolbar buttons in capsules, striped rounded rows, selections filled blue with white text (xxplorer has the shape; other apps get the colours) | The system's on a Mac, Inter elsewhere | The system's selection blue, or one picked; on a Mac the system's accent |
 | **High contrast** | mkit's: black, white and pure hues, thicker borders | Geist | Yellow |
 
 **System** follows the desktop: Dark when it is dark, Light when it is light.
@@ -21,12 +22,13 @@ Every theme, with every accent, keeps body text, muted text, chips and status co
 
 | App | Where | Values |
 | --- | --- | --- |
-| xxplorer | Settings → Appearance, or `theme` in `~/.config/xxplorer/config.toml`; `XXPLORER_THEME` overrides both | `system` (default), `blackbird`, `blackbird-light`, `dark`, `light`, `high-contrast` |
+| xxplorer | Settings → Appearance, or `theme` in `~/.config/xxplorer/config.toml`; `XXPLORER_THEME` overrides both | `system` (default), `blackbird`, `blackbird-light`, `dark`, `light`, `macos-dark`, `macos-light`, `high-contrast` |
 | xxtract | `XCAL_XXTRACT_THEME` (or `XXTRACT_THEME`) | the same; the default is `blackbird` |
 
 Names from before BLACKBIRD still work: `shadcn-dark` and `dark-chrome` read as `dark`,
 `shadcn-light` and `metal-light` as `light`. In xxplorer, the desktop's accent colour (Plasma's)
-replaces the theme's in Dark and Light, but never Blackbird's amber or high contrast's colours.
+replaces the theme's in Dark and Light, but never Blackbird's amber or high contrast's colours;
+the macOS themes keep their blue until a colour is picked in Settings.
 
 ## Blackbird
 

@@ -632,6 +632,136 @@ impl UDisks {
     }
 }
 
+/// A Mac drive's health from `diskutil info -plist` of its whole disk (MAC-D11): the SMART
+/// verdict, and for NVMe the health log macOS passes on ("may vary, not guaranteed", so each
+/// value is shown only when it is there). `None` when the Mac reads nothing at all (USB sticks,
+/// disk images): the Drive tab is then hidden rather than shown empty.
+pub fn mac_health(id: &str, info: &plist::Dictionary) -> Option<Health> {
+    use plist::Value;
+    let status = info
+        .get("SMARTStatus")
+        .and_then(Value::as_string)
+        .unwrap_or_default();
+    let keys = info
+        .get("SMARTDeviceSpecificKeysMayVaryNotGuaranteed")
+        .and_then(Value::as_dictionary);
+    let num = |key: &str| {
+        keys.and_then(|k| k.get(key))
+            .and_then(Value::as_unsigned_integer)
+    };
+    let temperature_c = num("TEMPERATURE")
+        .filter(|k| *k > 0)
+        .map(|k| k as f64 - 273.15);
+    let worn_percent = num("PERCENTAGE_USED").map(|w| w.min(255) as u8);
+    let power_on_hours = num("POWER_ON_HOURS_0");
+    let mut critical = Vec::new();
+    if num("CRITICAL_WARNING").is_some_and(|w| w != 0) {
+        critical.push("critical".to_owned());
+    }
+    if let (Some(spare), Some(threshold)) =
+        (num("AVAILABLE_SPARE"), num("AVAILABLE_SPARE_THRESHOLD"))
+        && spare < threshold
+    {
+        critical.push("spare".to_owned());
+    }
+    let verdict = match status {
+        "Failing" => Verdict::Failing("macOS reports the drive is failing; back it up now".into()),
+        "Verified" if keys.is_some() => nvme_verdict(
+            &critical,
+            worn_percent,
+            num("MEDIA_ERRORS_0").unwrap_or(0),
+            "",
+        ),
+        "Verified" => Verdict::Good,
+        _ => Verdict::Unknown,
+    };
+    if verdict == Verdict::Unknown && temperature_c.is_none() && power_on_hours.is_none() {
+        return None;
+    }
+    let solid = info.get("SolidState").and_then(Value::as_boolean);
+    Some(Health {
+        object: id.to_owned(),
+        name: info
+            .get("MediaName")
+            .and_then(Value::as_string)
+            .unwrap_or(id)
+            .trim()
+            .to_owned(),
+        serial: String::new(),
+        rotational: solid.map(|s| !s),
+        temperature_c,
+        power_on_hours,
+        worn_percent,
+        selftest: None,
+        verdict,
+    })
+}
+
+/// The Drive tab on a Mac (MAC-D11): the health of the drives under a mounted volume, an APFS
+/// volume's through its container's physical stores. No scrub, and no trim: macOS trims its
+/// own SSDs and offers no switch for others here.
+#[cfg(target_os = "macos")]
+pub fn mac_drive_tools(mount: &Path) -> Option<Tools> {
+    use plist::Value;
+    let info = |what: &str| -> Option<plist::Dictionary> {
+        let out = std::process::Command::new("/usr/sbin/diskutil")
+            .args(["info", "-plist", what])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        Value::from_reader(std::io::Cursor::new(out.stdout))
+            .ok()?
+            .into_dictionary()
+    };
+    let text = |d: &plist::Dictionary, key: &str| {
+        d.get(key)
+            .and_then(Value::as_string)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let volume = info(&mount.to_string_lossy())?;
+    // Volumes are mounted where diskutil says; a folder inside one isn't a volume.
+    if Path::new(&text(&volume, "MountPoint")) != mount {
+        return None;
+    }
+    let stores: Vec<String> = match volume.get("APFSPhysicalStores").and_then(Value::as_array) {
+        Some(stores) => stores
+            .iter()
+            .filter_map(Value::as_dictionary)
+            .map(|s| text(s, "APFSPhysicalStore"))
+            .collect(),
+        None => vec![text(&volume, "DeviceIdentifier")],
+    };
+    let mut wholes: Vec<String> = Vec::new();
+    for store in stores {
+        if let Some(whole) = info(&store).map(|i| text(&i, "ParentWholeDisk"))
+            && !whole.is_empty()
+            && !wholes.contains(&whole)
+        {
+            wholes.push(whole);
+        }
+    }
+    let drives: Vec<Health> = wholes
+        .iter()
+        .filter_map(|whole| mac_health(whole, &info(whole)?))
+        .collect();
+    if drives.is_empty() {
+        return None;
+    }
+    Some(Tools {
+        mount: mount.to_owned(),
+        volume: Volume::Other {
+            fs_type: text(&volume, "FilesystemType"),
+        },
+        drives,
+        scrub: None,
+        trim: None,
+    })
+}
+
 /// `pkexec /bin/sh -c SCRIPT sh VALUE`: the value is a positional parameter, never script text.
 fn sh(script: &str, value: OsString) -> Vec<OsString> {
     vec![
@@ -690,6 +820,71 @@ pub fn run(args: &[OsString], what: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+
+    /// The startup disk's health, read from diskutil; a folder inside it has no Drive tab.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "reads this Mac's drives"]
+    fn this_macs_startup_drive() {
+        let tools = mac_drive_tools(Path::new("/")).unwrap();
+        eprintln!("{tools:#?}");
+        assert_eq!(tools.drives.len(), 1);
+        assert_eq!(tools.drives[0].object, "disk0");
+        assert_ne!(tools.drives[0].verdict, Verdict::Unknown);
+        assert_eq!(mac_drive_tools(Path::new("/Users")), None);
+    }
+
+    #[test]
+    fn a_macs_drive_health() {
+        let info = |xml: &str| {
+            plist::Value::from_reader(std::io::Cursor::new(xml.as_bytes()))
+                .unwrap()
+                .into_dictionary()
+                .unwrap()
+        };
+        // The MacBook's internal SSD, trimmed from `diskutil info -plist disk0`.
+        let ssd = info(
+            r#"<plist version="1.0"><dict><key>MediaName</key><string>APPLE SSD AP4096R</string>
+<key>SolidState</key><true/><key>SMARTStatus</key><string>Verified</string>
+<key>SMARTDeviceSpecificKeysMayVaryNotGuaranteed</key><dict>
+<key>TEMPERATURE</key><integer>309</integer><key>PERCENTAGE_USED</key><integer>6</integer>
+<key>POWER_ON_HOURS_0</key><integer>10146</integer><key>MEDIA_ERRORS_0</key><integer>0</integer>
+<key>AVAILABLE_SPARE</key><integer>100</integer><key>AVAILABLE_SPARE_THRESHOLD</key><integer>99</integer>
+</dict></dict></plist>"#,
+        );
+        let h = mac_health("disk0", &ssd).unwrap();
+        assert_eq!(h.name, "APPLE SSD AP4096R");
+        assert_eq!(h.verdict, Verdict::Good);
+        assert_eq!(h.rotational, Some(false));
+        assert_eq!(h.worn_percent, Some(6));
+        assert_eq!(h.power_on_hours, Some(10146));
+        assert!((h.temperature_c.unwrap() - 35.85).abs() < 0.01);
+
+        // Spare below its threshold: the drive says it is failing.
+        let low = info(
+            r#"<plist version="1.0"><dict><key>SMARTStatus</key><string>Verified</string>
+<key>SMARTDeviceSpecificKeysMayVaryNotGuaranteed</key><dict>
+<key>AVAILABLE_SPARE</key><integer>5</integer><key>AVAILABLE_SPARE_THRESHOLD</key><integer>10</integer>
+</dict></dict></plist>"#,
+        );
+        assert!(matches!(
+            mac_health("disk4", &low).unwrap().verdict,
+            Verdict::Failing(_)
+        ));
+        // macOS's own verdict.
+        let failing = info(
+            r#"<plist version="1.0"><dict><key>SMARTStatus</key><string>Failing</string></dict></plist>"#,
+        );
+        assert!(matches!(
+            mac_health("disk5", &failing).unwrap().verdict,
+            Verdict::Failing(_)
+        ));
+        // A USB stick tells nothing: no Drive tab.
+        let stick = info(
+            r#"<plist version="1.0"><dict><key>SMARTStatus</key><string>Not Supported</string></dict></plist>"#,
+        );
+        assert_eq!(mac_health("disk6", &stick), None);
+    }
     use super::*;
     use jiff::civil::date;
 

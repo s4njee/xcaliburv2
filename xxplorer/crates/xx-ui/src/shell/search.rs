@@ -46,6 +46,39 @@ pub(super) enum Source {
     },
 }
 
+/// Where a search looks (MAC-X2): below the folder, or on the whole Mac with Spotlight. The
+/// last one picked holds for the next search, as in Finder.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum SearchScope {
+    #[default]
+    Folder,
+    Mac,
+}
+
+/// What a search runs.
+enum Job {
+    /// A typed query, planned by the setting: an index or a walk of `root`.
+    Typed {
+        setting: xx_core::config::SearchIndex,
+        root: std::path::PathBuf,
+        /// This Mac: Spotlight or nothing.
+        mac_wide: bool,
+    },
+    /// A Smart Folder's Spotlight query, in each of its folders (`/` for the whole Mac).
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    Raw {
+        raw: String,
+        roots: Vec<std::path::PathBuf>,
+    },
+}
+
+/// A Smart Folder on screen (MAC-X3): its name, and what of its query our language can't say.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Smart {
+    pub name: String,
+    pub left_out: Vec<String>,
+}
+
 /// What the search thread sends: how it searches, then results as they come.
 enum Found {
     Source(Source),
@@ -62,6 +95,8 @@ pub(super) struct SearchRun {
     /// Set when the walk ends: what it saw and how long it took.
     pub finished: Option<(xx_search::Stats, Duration)>,
     pub source: Source,
+    /// The Smart Folder being shown, if it is one.
+    pub smart: Option<Smart>,
 }
 
 impl Shell {
@@ -89,9 +124,11 @@ impl Shell {
 
     /// Whether the shown search came from an index and can be run again live.
     pub(super) fn search_from_index(&self) -> bool {
-        self.searching
-            .as_ref()
-            .is_some_and(|run| matches!(run.source, Source::Index { .. }))
+        self.searching.as_ref().is_some_and(|run| {
+            matches!(run.source, Source::Index { .. })
+                && run.smart.is_none()
+                && self.search_scope == SearchScope::Folder
+        })
     }
 
     /// A tag's files (M7, plan §6.9): the ones xxplorer knows show at once, then a search of
@@ -109,6 +146,7 @@ impl Shell {
         self.search
             .update(cx, |field, cx| field.set_query(text.clone(), cx));
         let seed = crate::tags::known_paths(tag, cx);
+        self.of_tag = true;
         self.start_search_seeded(&text, seed, false, cx);
     }
 
@@ -131,42 +169,118 @@ impl Shell {
                 return;
             }
         };
+        // This Mac (MAC-X2): Spotlight, on every volume it indexes.
+        let mac_wide = crate::words::MAC && self.search_scope == SearchScope::Mac;
+        if live && mac_wide {
+            self.status_notice("This Mac is searched with Spotlight".into(), cx);
+            return;
+        }
+        let setting = if live {
+            xx_core::config::SearchIndex::Walk
+        } else if mac_wide {
+            xx_core::config::SearchIndex::Spotlight
+        } else {
+            crate::settings::general(cx).search_index
+        };
+        let root = if mac_wide {
+            std::path::PathBuf::from("/")
+        } else {
+            self.location.clone()
+        };
+        self.run_search(
+            text,
+            query,
+            Job::Typed {
+                setting,
+                root,
+                mac_wide,
+            },
+            seed,
+            None,
+            cx,
+        );
+    }
+
+    /// Run a search: typed, or a Smart Folder's own Spotlight query. Results stream into the
+    /// list; the status bar says what answered.
+    fn run_search(
+        &mut self,
+        text: &str,
+        query: xx_search::Query,
+        job: Job,
+        seed: Vec<std::path::PathBuf>,
+        smart: Option<Smart>,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg_attr(target_os = "linux", allow(unused_variables))]
+        let of_tag = std::mem::take(&mut self.of_tag);
         if self.is_trash() {
             self.status_notice("Search doesn't look inside the Trash".into(), cx);
             return;
         }
         let (generation, cancel) = self.begin_run(text, None, cx);
-
-        let root = self.location.clone();
+        if let Some(run) = &mut self.searching {
+            run.smart = smart;
+        }
         let options = xx_search::Options {
             hidden: self.show_hidden,
             ..xx_search::Options::default()
-        };
-        let setting = if live {
-            xx_core::config::SearchIndex::Walk
-        } else {
-            crate::settings::general(cx).search_index
         };
         let mime = cx.try_global::<Desktop>().map(|d| d.mime.clone());
         let (tx, rx) = async_channel::unbounded::<Found>();
         let walk_cancel = cancel.clone();
         let tag = tag_of(&query);
+        // Only from the sidebar: a search typed into the field is about the folder it is in.
+        #[cfg(target_os = "macos")]
+        let spotlight = tag.clone().filter(|_| of_tag);
         let walk = cx.background_spawn(async move {
-            let plan = xx_search::index::plan(
-                setting,
-                &root,
-                &query,
-                &options,
-                &xx_search::index::Indexes::detect(),
-            );
-            let _ = tx.send_blocking(Found::Source(match &plan {
-                Plan::Walk { why } => Source::Walk { why: why.clone() },
-                Plan::Index(run) => Source::Index {
+            let indexes = xx_search::index::Indexes::detect();
+            let (plans, mac_wide) = match job {
+                Job::Typed {
+                    setting,
+                    root,
+                    mac_wide,
+                } => {
+                    let plan = xx_search::index::plan(setting, &root, &query, &options, &indexes);
+                    (vec![(root, plan)], mac_wide)
+                }
+                Job::Raw { raw, roots } => {
+                    let plans = roots
+                        .into_iter()
+                        .map(|root| {
+                            let real =
+                                std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+                            let run = xx_search::index::spotlight_run(&raw, &real);
+                            (root, Plan::Index(run))
+                        })
+                        .collect();
+                    (plans, false)
+                }
+            };
+            let source = match plans.first().map(|(_, plan)| plan) {
+                Some(Plan::Walk { why }) => Source::Walk { why: why.clone() },
+                Some(Plan::Index(run)) => Source::Index {
                     backend: run.backend,
                     updated: run.updated,
                 },
-            }));
+                None => Source::Walk { why: None },
+            };
+            let _ = tx.send_blocking(Found::Source(source));
+            if mac_wide && let Some((_, Plan::Walk { why })) = plans.first() {
+                let why = why.clone().unwrap_or_default();
+                let error = anyhow::anyhow!("This Mac is searched with Spotlight, and {why}");
+                return (Err(error), Vec::new());
+            }
             // Known files first, if they still match.
+            #[cfg(target_os = "macos")]
+            let seed = {
+                let mut seed = seed;
+                // Spotlight knows where a tag is, on every drive it indexes.
+                if let Some(tag) = &spotlight {
+                    seed.extend(xx_sys::tags::files(Some(tag)));
+                }
+                seed
+            };
             let mut probe = xx_search::FileProbe::new(options.content_limit);
             let seeded: std::collections::HashSet<std::path::PathBuf> = seed
                 .into_iter()
@@ -216,20 +330,32 @@ impl Shell {
                     .collect();
                 let _ = tx.send_blocking(Found::Batch(batch));
             };
-            let stats = match &plan {
-                Plan::Index(run) => xx_search::index::search_index(
-                    run,
-                    &root,
-                    &query,
-                    &options,
-                    &walk_cancel,
-                    &sink,
-                ),
-                Plan::Walk { .. } => {
-                    xx_search::search(&root, &query, &options, &walk_cancel, &sink)
+            let mut total = xx_search::Stats::default();
+            for (root, plan) in &plans {
+                let stats = match plan {
+                    Plan::Index(run) => xx_search::index::search_index(
+                        run,
+                        root,
+                        &query,
+                        &options,
+                        &walk_cancel,
+                        &sink,
+                    ),
+                    Plan::Walk { .. } => {
+                        xx_search::search(root, &query, &options, &walk_cancel, &sink)
+                    }
+                };
+                match stats {
+                    Ok(stats) => {
+                        total.visited += stats.visited;
+                        total.matched += stats.matched;
+                        total.errors += stats.errors;
+                        total.cancelled |= stats.cancelled;
+                    }
+                    Err(error) => return (Err(error), found.into_inner().unwrap_or_default()),
                 }
-            };
-            (stats, found.into_inner().unwrap_or_default())
+            }
+            (Ok(total), found.into_inner().unwrap_or_default())
         });
         cx.spawn(async move |this, cx| {
             while let Ok(found) = rx.recv().await {
@@ -244,7 +370,10 @@ impl Shell {
                                     run.source = source;
                                 }
                             }
-                            Found::Batch(batch) => this.listing.add_batch(batch),
+                            Found::Batch(batch) => {
+                                crate::tags::see(&batch, cx);
+                                this.listing.add_batch(batch);
+                            }
                         }
                         this.publish(cx);
                         cx.notify();
@@ -274,6 +403,7 @@ impl Shell {
                     }
                     Err(error) => this.status_notice(format!("Search failed · {error:#}"), cx),
                 }
+                this.follow_cloud(cx);
                 this.publish(cx);
                 cx.notify();
             });
@@ -281,6 +411,90 @@ impl Shell {
         .detach();
         self.publish(cx);
         cx.notify();
+    }
+
+    /// Open a Smart Folder (MAC-X3): one xxplorer saved reruns its query as typed; one from
+    /// Finder runs Spotlight's own query, so the results are Finder's, and the field shows as
+    /// much of it as our language can say.
+    #[cfg(target_os = "macos")]
+    pub(super) fn open_smart_folder(&mut self, file: &std::path::Path, cx: &mut Context<Self>) {
+        use xx_core::smart_folder::{Scope, read, translate};
+        let folder = match read(file) {
+            Ok(folder) => folder,
+            Err(error) => {
+                self.status_notice(format!("Couldn't read the Smart Folder · {error:#}"), cx);
+                return;
+            }
+        };
+        let home = xx_desktop::xdg::home();
+        if let Some(ours) = folder.ours.clone() {
+            let (root, scope) = match folder.scopes.as_slice() {
+                [Scope::Folder(path)] => (path.clone(), SearchScope::Folder),
+                [Scope::Home] => (home, SearchScope::Folder),
+                _ => (home, SearchScope::Mac),
+            };
+            self.search_scope = scope;
+            if self.location != root {
+                self.navigate(root, cx);
+            }
+            self.search
+                .update(cx, |field, cx| field.set_query(ours.clone(), cx));
+            self.start_search(&ours, cx);
+            return;
+        }
+        let translation = translate(&folder.raw_query);
+        let mut left_out = translation.left_out;
+        let mut roots = Vec::new();
+        for scope in &folder.scopes {
+            match scope {
+                Scope::Computer => roots.push(std::path::PathBuf::from("/")),
+                Scope::Home => roots.push(home.clone()),
+                Scope::Folder(path) => roots.push(path.clone()),
+                Scope::Other(name) => left_out.push(format!("the scope {name}")),
+            }
+        }
+        let place = match roots.as_slice() {
+            [path] if path.as_os_str() != "/" && path.is_dir() => path.clone(),
+            _ => home,
+        };
+        self.search_scope = if roots.iter().any(|root| root.as_os_str() == "/") {
+            SearchScope::Mac
+        } else {
+            SearchScope::Folder
+        };
+        if self.location != place {
+            self.navigate(place, cx);
+        }
+        let raw = if folder.user_files_only {
+            // Finder's "user files only": not the system's own.
+            format!(
+                "({}) && (kMDItemSupportFileType != \"MDSystemFile\")",
+                folder.raw_query
+            )
+        } else {
+            folder.raw_query.clone()
+        };
+        let shown = if translation.text.is_empty() {
+            folder.name.clone()
+        } else {
+            translation.text.clone()
+        };
+        self.search.update(cx, |field, cx| {
+            field.set_query(translation.text.clone(), cx)
+        });
+        let smart = Smart {
+            name: folder.name.clone(),
+            left_out,
+        };
+        let query = xx_search::Query::default();
+        self.run_search(
+            &shown,
+            query,
+            Job::Raw { raw, roots },
+            Vec::new(),
+            Some(smart),
+            cx,
+        );
     }
 
     /// Stop the folder listing (or an earlier search) and start a list of items from many
@@ -302,6 +516,7 @@ impl Shell {
         crate::thumbnails::forget_pending(cx);
         self.notice = None;
         self.listing.clear();
+        self.forget_cloud();
         self.listing.set_filter("");
         self.pending_updates.clear();
         self.pending_select.clear();
@@ -322,6 +537,7 @@ impl Shell {
             started: Instant::now(),
             finished: None,
             source: Source::Pending,
+            smart: None,
         });
         (self.generation, cancel)
     }
@@ -349,7 +565,7 @@ impl Shell {
         self.listing.set_sort(self.settings.sort);
         let mime = cx.try_global::<Desktop>().map(|d| d.mime.clone());
         let load = cx.background_spawn(async move {
-            let all = xx_desktop::recent::all(&xx_desktop::xdg::data_home());
+            let all = crate::recents::all();
             let list = match kind {
                 Recents::Files => xx_desktop::recent::files(&all, 200),
                 Recents::Locations => xx_desktop::recent::folders(&all, &home, 100),
@@ -374,6 +590,7 @@ impl Shell {
                 if let Some(run) = &mut this.searching {
                     run.finished = Some((xx_search::Stats::default(), run.started.elapsed()));
                 }
+                this.follow_cloud(cx);
                 this.publish(cx);
                 cx.notify();
             });
@@ -427,7 +644,16 @@ impl Shell {
                 format!("{n} {what}")
             });
         }
-        let found = format!("{n} found");
+        let found = match &run.smart {
+            Some(smart) => format!("“{}” · {n} found", smart.name),
+            None => format!("{n} found"),
+        };
+        let left_out = run
+            .smart
+            .as_ref()
+            .filter(|smart| !smart.left_out.is_empty())
+            .map(|smart| format!(" · not shown as terms: {}", smart.left_out.join("; ")))
+            .unwrap_or_default();
         let index = match &run.source {
             Source::Index { backend, updated } => Some(match updated {
                 Some(time) => format!(
@@ -447,6 +673,11 @@ impl Shell {
                 _ => format!("Searching for “{}”… {found}", run.text),
             },
             Some((stats, _)) if stats.cancelled => format!("Search stopped · {found}"),
+            Some((_, took)) if run.smart.is_some() => format!(
+                "{found} · from the {} · {}{left_out}",
+                index.unwrap_or_default(),
+                seconds(took)
+            ),
             Some((_, took)) if index.is_some() => format!(
                 "{found} for “{}” · from the {} · {}",
                 run.text,
@@ -489,5 +720,217 @@ fn tag_of(query: &xx_search::Query) -> Option<String> {
             _ => None,
         },
         _ => None,
+    }
+}
+
+/// A token menu's keys (the first is written) and its choices: the value, and its label.
+type TokenGroup = (
+    &'static [&'static str],
+    &'static [(&'static str, &'static str)],
+);
+
+/// The token menus (MAC-X2): the keys a pick replaces, and the choices, `""` for any.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+fn token_group(key: &str) -> Option<TokenGroup> {
+    Some(match key {
+        "kind" => (
+            &["kind", "type"],
+            &[
+                ("", "Any kind"),
+                ("folder", "Folder"),
+                ("document", "Document"),
+                ("image", "Image"),
+                ("video", "Movie"),
+                ("audio", "Music"),
+                ("archive", "Archive"),
+                ("code", "Code"),
+                ("diskimage", "Disk image"),
+            ],
+        ),
+        "modified" => (
+            &["modified", "date"],
+            &[
+                ("", "Any date"),
+                ("today", "Today"),
+                ("yesterday", "Yesterday"),
+                ("this-week", "This week"),
+                ("last-week", "Last week"),
+                ("this-month", "This month"),
+                ("this-year", "This year"),
+                ("last-year", "Last year"),
+            ],
+        ),
+        "tag" => (&["tag"], &[("", "Any tag")]),
+        _ => return None,
+    })
+}
+
+#[cfg(target_os = "macos")]
+impl Shell {
+    /// The bar over a search's results (MAC-X2), as Finder's: where it looks, This Mac or the
+    /// folder, then menus for kind, tag and date, which write the same terms the field takes,
+    /// and Save.
+    pub(super) fn render_search_bar(
+        &self,
+        p: crate::theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        use gpui::{InteractiveElement, IntoElement, ParentElement, Styled, div};
+        use mkit::button::{Button, Size as ButtonSize, Variant};
+        let run = self.searching.as_ref().filter(|run| run.recent.is_none())?;
+        let px = crate::scale::px;
+        let folder = self
+            .location
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "/".into());
+        let scope = |id: usize, label: String, which: SearchScope| {
+            let on = self.search_scope == which;
+            Button::new(label)
+                .id(id)
+                .size(ButtonSize::Small)
+                .variant(if on {
+                    Variant::Secondary
+                } else {
+                    Variant::Ghost
+                })
+                .on_click(cx.listener(move |this, _, _, cx| this.set_search_scope(which, cx)))
+        };
+        let menu = |id: usize, key: &'static str| {
+            let (keys, choices) = token_group(key).unwrap_or((&[], &[]));
+            let picked = xx_search::query::token(&run.text, keys);
+            let label = match &picked {
+                None => choices.first().map_or("Any", |(_, label)| label).to_owned(),
+                Some(value) => choices
+                    .iter()
+                    .find(|(token, _)| token.eq_ignore_ascii_case(value))
+                    .map_or_else(|| value.clone(), |(_, label)| (*label).to_owned()),
+            };
+            Button::new(format!("{label} ▾"))
+                .id(id)
+                .size(ButtonSize::Small)
+                .variant(if picked.is_some() {
+                    Variant::Secondary
+                } else {
+                    Variant::Outline
+                })
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.open_token_menu(key, window, cx)),
+                )
+        };
+        let can_save = run.smart.is_none();
+        Some(
+            div()
+                .id("search-bar")
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .h(px(36.))
+                .px(px(12.))
+                .border_b_1()
+                .border_color(p.border)
+                .child(div().text_color(p.text_muted).child("Search:"))
+                .child(scope(1, "This Mac".into(), SearchScope::Mac))
+                .child(scope(2, format!("“{folder}”"), SearchScope::Folder))
+                .child(div().flex_1())
+                .child(menu(3, "kind"))
+                .child(menu(4, "tag"))
+                .child(menu(5, "modified"))
+                .child(
+                    Button::new("Save")
+                        .id(6)
+                        .size(ButtonSize::Small)
+                        .variant(Variant::Outline)
+                        .disabled(!can_save)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if let Some(run) = &this.searching {
+                                let folder = match this.search_scope {
+                                    SearchScope::Mac => std::path::PathBuf::from("/"),
+                                    SearchScope::Folder => this.location.clone(),
+                                };
+                                let query = run.text.clone();
+                                this.prompt_save_search(folder, query, window, cx);
+                            }
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn set_search_scope(&mut self, scope: SearchScope, cx: &mut Context<Self>) {
+        if self.search_scope == scope {
+            return;
+        }
+        self.search_scope = scope;
+        if let Some(text) = self
+            .searching
+            .as_ref()
+            .filter(|run| run.recent.is_none())
+            .map(|run| run.text.clone())
+        {
+            self.start_search(&text, cx);
+        }
+    }
+
+    fn open_token_menu(
+        &mut self,
+        key: &'static str,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((keys, choices)) = token_group(key) else {
+            return;
+        };
+        let text = self
+            .searching
+            .as_ref()
+            .map(|run| run.text.clone())
+            .unwrap_or_default();
+        let picked = xx_search::query::token(&text, keys).unwrap_or_default();
+        let mut choices: Vec<(String, String)> = choices
+            .iter()
+            .map(|(token, label)| ((*token).to_owned(), (*label).to_owned()))
+            .collect();
+        if key == "tag" {
+            choices.extend(
+                crate::tags::list(cx)
+                    .into_iter()
+                    .map(|(name, _)| (name.clone(), name)),
+            );
+        }
+        let items = choices
+            .into_iter()
+            .map(|(token, label)| {
+                let on = token.eq_ignore_ascii_case(&picked);
+                mkit::context_menu::MenuItem::new(format!("search-token:{key}:{token}"), label)
+                    .checked(on)
+            })
+            .collect();
+        let at = window.mouse_position();
+        self.show_menu(items, Vec::new(), at, window, cx);
+    }
+
+    /// A pick from a token menu: the query with that term, run again.
+    pub(super) fn pick_search_token(&mut self, pick: &str, cx: &mut Context<Self>) {
+        let Some((key, value)) = pick.split_once(':') else {
+            return;
+        };
+        let Some((keys, _)) = token_group(key) else {
+            return;
+        };
+        let text = self
+            .searching
+            .as_ref()
+            .map(|run| run.text.clone())
+            .unwrap_or_default();
+        let text = xx_search::query::with_token(&text, keys, (!value.is_empty()).then_some(value));
+        self.search
+            .update(cx, |field, cx| field.set_query(text.clone(), cx));
+        if text.trim().is_empty() {
+            self.end_search(cx);
+        } else {
+            self.start_search(&text, cx);
+        }
     }
 }

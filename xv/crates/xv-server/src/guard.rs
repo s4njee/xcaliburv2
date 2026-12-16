@@ -5,15 +5,30 @@
 //! its own input back while someone else is driving this desktop. That is what breaks the loop
 //! when two machines control each other through windows on both screens.
 
-use std::sync::Arc;
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use streetlight_host_core::desktop::{DesktopPlatform, StreamFormat};
-use streetlight_proto::control::{ClipboardAction, ClipboardReply, InputEvent};
+use streetlight_host_core::desktop::{DesktopPlatform, Service, SessionEnd, StreamFormat};
+use streetlight_proto::control::{
+    AppDetails, ClipboardAction, ClipboardReply, InputEvent, WakeTarget,
+};
+
+type WakeSender = fn(&[WakeTarget]) -> Result<bool, String>;
+
+struct LockPolicy {
+    should_lock: Box<dyn Fn(SocketAddr) -> bool + Send + Sync>,
+    schedule: Mutex<crate::leave_lock::LeaveLock>,
+}
 
 pub struct Guard {
     inner: Arc<dyn DesktopPlatform>,
+    clipboard: Option<bool>,
+    wake_sender: Option<WakeSender>,
+    lock_policy: Option<LockPolicy>,
+    service: std::sync::OnceLock<std::sync::Weak<Service>>,
+    own_viewer: Option<Box<dyn Fn(&str) -> bool + Send + Sync>>,
     /// Input is dropped: the viewer is this machine.
     blocked: AtomicBool,
     /// A session started and nobody has said yet whether its viewer is this machine.
@@ -27,11 +42,80 @@ impl Guard {
     pub fn new(inner: Arc<dyn DesktopPlatform>) -> Self {
         Self {
             inner,
+            clipboard: None,
+            wake_sender: None,
+            lock_policy: None,
+            service: std::sync::OnceLock::new(),
+            own_viewer: None,
             blocked: AtomicBool::new(false),
             undecided: AtomicBool::new(false),
             started: Instant::now(),
             last_input: AtomicU64::new(0),
         }
+    }
+
+    pub fn with_clipboard(mut self, enabled: bool) -> Self {
+        self.clipboard = Some(enabled && xv_clipboard::available());
+        self
+    }
+
+    pub fn with_own_viewer(
+        mut self,
+        matches: impl Fn(&str) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.own_viewer = Some(Box::new(matches));
+        self
+    }
+
+    pub fn with_wake_sender(mut self, sender: WakeSender) -> Self {
+        self.wake_sender = Some(sender);
+        self
+    }
+
+    pub fn with_lock_on_leave(
+        mut self,
+        should_lock: impl Fn(SocketAddr) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.lock_policy = Some(LockPolicy {
+            should_lock: Box::new(should_lock),
+            schedule: Mutex::default(),
+        });
+        self
+    }
+
+    pub fn lock_pending(&self) -> bool {
+        self.lock_policy
+            .as_ref()
+            .is_some_and(|lock| lock.schedule.lock().unwrap().deadline().is_some())
+    }
+
+    pub fn lock_when_due(&self, service: &Service) {
+        let Some(lock) = &self.lock_policy else {
+            return;
+        };
+        let deadline = lock.schedule.lock().unwrap().deadline();
+        if deadline.is_none_or(|when| when > Instant::now()) {
+            return;
+        }
+        service.try_while_idle(|| self.lock_due());
+    }
+
+    /// Runs the due action. The caller must prevent another stream from starting.
+    pub fn lock_due(&self) {
+        if let Some(lock) = &self.lock_policy
+            && lock.schedule.lock().unwrap().take_due(Instant::now())
+        {
+            match crate::leave_lock::lock_desktop() {
+                Ok(()) => tracing::info!("requested desktop lock after the viewer left"),
+                Err(error) => {
+                    tracing::warn!(%error, "could not lock the desktop after the viewer left")
+                }
+            }
+        }
+    }
+
+    pub fn bind_service(&self, service: &Arc<Service>) {
+        let _ = self.service.set(Arc::downgrade(service));
     }
 
     /// Says whether the current session's viewer is this machine; until then its input waits.
@@ -42,6 +126,17 @@ impl Guard {
 
     pub fn blocked(&self) -> bool {
         self.blocked.load(Ordering::Acquire)
+    }
+
+    fn admit_input(&self) -> bool {
+        if self.blocked.load(Ordering::Acquire) || self.undecided.load(Ordering::Acquire) {
+            return false;
+        }
+        self.last_input.store(
+            self.started.elapsed().as_millis() as u64 + 1,
+            Ordering::Relaxed,
+        );
+        true
     }
 
     /// How long ago input was last injected here.
@@ -67,23 +162,165 @@ impl DesktopPlatform for Guard {
         self.inner.stop(epoch)
     }
 
-    fn input(&self, epoch: u64, event: InputEvent) {
-        if self.blocked.load(Ordering::Acquire) || self.undecided.load(Ordering::Acquire) {
-            return;
+    fn session_ready(&self, epoch: u64, peer: SocketAddr) {
+        if let Some(lock) = &self.lock_policy {
+            let enabled = (lock.should_lock)(peer);
+            lock.schedule.lock().unwrap().started(epoch, enabled);
         }
-        self.last_input.store(
-            self.started.elapsed().as_millis() as u64 + 1,
-            Ordering::Relaxed,
-        );
-        self.inner.input(epoch, event)
+        self.inner.session_ready(epoch, peer);
+    }
+
+    fn session_ended(&self, epoch: u64, reason: SessionEnd) {
+        if let Some(lock) = &self.lock_policy {
+            lock.schedule
+                .lock()
+                .unwrap()
+                .ended(epoch, reason, Instant::now());
+        }
+        self.inner.session_ended(epoch, reason);
+    }
+
+    fn supports_apps(&self) -> bool {
+        self.inner.supports_apps()
+    }
+
+    fn supports_wake_relay(&self) -> bool {
+        self.wake_sender.is_some()
+    }
+
+    fn supports_curtain(&self) -> bool {
+        self.inner.supports_curtain()
+    }
+
+    fn supports_input_only(&self) -> bool {
+        self.inner.supports_input_only()
+    }
+
+    fn start_input_only(&self, epoch: u64, fingerprint: &str) -> Result<(), String> {
+        if let Some(matches) = &self.own_viewer {
+            if matches(fingerprint) {
+                return Err(
+                    "this computer's own viewer is not allowed to control it through KVM".into(),
+                );
+            }
+            self.decide(false);
+        } else {
+            self.undecided.store(true, Ordering::Release);
+        }
+        self.inner.start_input_only(epoch, fingerprint)
+    }
+
+    fn input_only(&self, epoch: u64, event: InputEvent) {
+        if self.admit_input() {
+            self.inner.input_only(epoch, event);
+        }
+    }
+
+    fn stop_input_only(&self, epoch: u64) {
+        self.inner.stop_input_only(epoch);
+    }
+    fn send_wake(&self, targets: &[WakeTarget]) -> Result<bool, String> {
+        match self.wake_sender {
+            Some(sender) => sender(targets),
+            None => Ok(false),
+        }
+    }
+
+    fn app_details(&self) -> Vec<AppDetails> {
+        self.inner.app_details()
+    }
+
+    fn app_capture_limits(&self, app: &AppDetails) -> Option<(u32, u32)> {
+        self.inner.app_capture_limits(app)
+    }
+
+    fn app_capture_supports_color(
+        &self,
+        app: &AppDetails,
+        color: streetlight_proto::control::ColorSpace,
+    ) -> bool {
+        self.inner.app_capture_supports_color(app, color)
+    }
+
+    fn capture_path(&self) -> Option<&'static str> {
+        self.inner.capture_path()
+    }
+
+    fn start_app(
+        &self,
+        epoch: u64,
+        format: &StreamFormat,
+        app: &AppDetails,
+        allowed: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
+        self.undecided.store(true, Ordering::Release);
+        self.inner.start_app(epoch, format, app, allowed)
+    }
+
+    fn input(&self, epoch: u64, event: InputEvent) {
+        if self.admit_input() {
+            self.inner.input(epoch, event);
+        }
+    }
+
+    fn accepts_gamepads(&self) -> bool {
+        self.inner.accepts_gamepads()
+    }
+
+    fn audio_channels(&self) -> u8 {
+        self.inner.audio_channels()
+    }
+
+    fn virtual_display_limit(&self) -> Option<(u32, u32)> {
+        self.inner.virtual_display_limit()
+    }
+
+    fn supports_h264_444(&self) -> bool {
+        self.inner.supports_h264_444()
+    }
+
+    fn supports_dragged_file(&self) -> bool {
+        self.inner.supports_dragged_file()
+    }
+
+    fn take_dragged_file(&self, epoch: u64) -> Option<std::path::PathBuf> {
+        if self.blocked.load(Ordering::Acquire) || self.undecided.load(Ordering::Acquire) {
+            return None;
+        }
+        self.inner.take_dragged_file(epoch)
     }
 
     fn clipboard_available(&self) -> bool {
-        self.inner.clipboard_available()
+        self.clipboard
+            .unwrap_or_else(|| self.inner.clipboard_available())
+    }
+
+    fn rich_clipboard_available(&self) -> bool {
+        self.clipboard
+            .unwrap_or_else(|| self.inner.rich_clipboard_available())
     }
 
     fn clipboard(&self, epoch: u64, action: ClipboardAction) -> ClipboardReply {
-        self.inner.clipboard(epoch, action)
+        let Some(enabled) = self.clipboard else {
+            return self.inner.clipboard(epoch, action);
+        };
+        if !enabled {
+            return ClipboardReply::Unavailable;
+        }
+        let writing = action.is_write();
+        xv_clipboard::exchange(action, || {
+            #[cfg(windows)]
+            if !crate::platform::user_desktop() {
+                return false;
+            }
+            !self.blocked.load(Ordering::Acquire)
+                && !self.undecided.load(Ordering::Acquire)
+                && self
+                    .service
+                    .get()
+                    .and_then(std::sync::Weak::upgrade)
+                    .is_some_and(|service| service.clipboard_allowed(epoch, writing))
+        })
     }
 }
 
@@ -101,8 +338,14 @@ mod tests {
             height: 64,
             fps: 30,
             codec: streetlight_proto::control::Codec::H264,
+            color: streetlight_proto::control::ColorSpace::Sdr709,
+            hdr_metadata: None,
+            hardware_required: false,
             audio: false,
+            audio_channels: 0,
             displays: Vec::new(),
+            layout: None,
+            curtain: None,
         };
         guard.start(1, &format).unwrap();
         let key = InputEvent::Key {

@@ -224,7 +224,7 @@ impl Convert {
             .child(self.row(
                 "Output",
                 match output {
-                    Ok(output) => div().font_family(crate::assets::MONO).child(output),
+                    Ok(output) => div().font_family(crate::theme::mono()).child(output),
                     Err(error) => div().text_color(p.text_muted).child(error.to_string()),
                 },
                 cx,

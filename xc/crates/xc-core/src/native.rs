@@ -666,14 +666,19 @@ pub(crate) fn read_entry(
 pub fn visit(
     file: File,
     format: Format,
+    stored_names: bool,
     mut visit: impl FnMut(&Entry, &mut dyn Read) -> Result<()>,
-) -> Result<()> {
+) -> Result<Option<String>> {
     let _locale = Utf8Locale::select()?;
     // ZIP names not marked UTF-8 arrive as bytes in an unknown code page:
     // guess it once for the whole archive (backlog BRW-6).
-    let zip = (format == Format::Zip).then(|| crate::browse::zip_name_encoding(&file));
+    let zip =
+        (format == Format::Zip && !stored_names).then(|| crate::browse::zip_name_encoding(&file));
     // SAFETY: A null pointer or a NUL-terminated string from libarchive.
     let named = |utf8: *const c_char, raw: *const c_char| unsafe {
+        if stored_names {
+            return path(raw).or_else(|| path(utf8));
+        }
         match zip {
             Some(encoding) => (!raw.is_null()).then(|| {
                 PathBuf::from(crate::browse::zip_name(
@@ -777,9 +782,15 @@ pub fn visit(
                 .with_context(|| format!("reading archive member {}", entry.path.display()))?;
         }
     }
-    // SAFETY: This live handle is finished reading, and the file descriptor is still valid.
-    read_status(a, unsafe { archive_read_close(a.as_ptr()) })?;
-    Ok(())
+    // SAFETY: This live handle still owns the detected format name and the file descriptor is valid.
+    let format_name = unsafe {
+        let name = archive_format_name(a.as_ptr());
+        let detected =
+            (!name.is_null()).then(|| CStr::from_ptr(name).to_string_lossy().into_owned());
+        read_status(a, archive_read_close(a.as_ptr()))?;
+        detected
+    };
+    Ok(format_name)
 }
 
 struct Sink<'a> {

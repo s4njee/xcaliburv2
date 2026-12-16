@@ -1,5 +1,7 @@
 //! Details view (plan §3.2 "List view"): sortable header, configurable columns, 32 px rows.
 
+use std::collections::HashSet;
+
 use crate::scale::px;
 use gpui::{
     AnyElement, ClickEvent, Context, ElementId, FontWeight, InteractiveElement, IntoElement,
@@ -11,10 +13,10 @@ use xx_core::{Column, Entry, SortKey, format_size};
 
 use super::Shell;
 use super::column_layout::ResizeTarget;
-use super::views::{LIST_PAD_X, LIST_PAD_Y};
-use crate::assets::MONO;
+use super::gestures::up_and_down;
+use super::views::{LIST_PAD_X, LIST_PAD_Y, Line, Lines};
 use crate::theme::Palette;
-use crate::widgets::{icon, inset_bar};
+use crate::widgets::{icon, row_fill};
 
 /// How a row's dates are written: in the setting's style (B16), relative to `now`.
 struct Dates {
@@ -34,18 +36,15 @@ impl Dates {
 fn cell_text(e: &Entry, c: Column, dates: &Dates) -> String {
     match c {
         Column::Modified => dates.text(e.modified),
+        // A folder: its item count or size, as `[files] folder_size` says (S4).
         Column::Size => {
             if e.is_dir {
-                "—".into()
+                e.meta()
             } else {
                 format_size(e.size)
             }
         }
-        Column::Kind => e
-            .type_name
-            .as_deref()
-            .map(str::to_string)
-            .unwrap_or_else(|| if e.is_dir { "Folder" } else { "File" }.into()),
+        Column::Kind => kind_text(e).to_owned(),
         Column::Permissions => e.permissions(),
         Column::Extension => e
             .path
@@ -63,6 +62,9 @@ fn cell_text(e: &Entry, c: Column, dates: &Dates) -> String {
             .map(|t| {
                 // "~/Documents", as Dolphin shows it; full paths elsewhere.
                 let folder = t.folder();
+                if folder.as_os_str().is_empty() {
+                    return "—".into();
+                }
                 match folder.strip_prefix(xx_desktop::xdg::home()) {
                     Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
                     Ok(rest) => format!("~/{}", rest.to_string_lossy()),
@@ -71,11 +73,45 @@ fn cell_text(e: &Entry, c: Column, dates: &Dates) -> String {
             })
             .unwrap_or_else(|| "—".into()),
         Column::Deleted => dates.text(e.trash.as_ref().and_then(|t| t.deleted)),
+        Column::CloudStatus => e
+            .cloud_state()
+            .map(|state| state.label().to_owned())
+            .unwrap_or_default(),
         c => media_text(e, c, dates),
     }
 }
 
 /// Quantities line up on the right, as Size does.
+fn kind_text(e: &Entry) -> &str {
+    (e.type_name.as_deref()).unwrap_or(if e.is_dir { "Folder" } else { "File" })
+}
+
+/// What a fitted Kind width depends on: the listing (its generation and length) and the font.
+pub(super) type KindFitKey = (u64, usize, u32, &'static str);
+
+/// UI-4: Kind grows to fit its longest text up to this, when the user hasn't sized it.
+const KIND_FIT_MAX: f32 = 300.;
+/// What Name keeps before Kind grows into it.
+const NAME_KEEP: f32 = 260.;
+
+/// `text` as rows set it, in design units.
+fn text_width(window: &Window, text: &str, p: Palette) -> f32 {
+    let run = gpui::TextRun {
+        len: text.len(),
+        font: gpui::font(p.font),
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    crate::scale::units(
+        window
+            .text_system()
+            .shape_line(text.to_owned().into(), px(p.text_size.0), &[run], None)
+            .width,
+    )
+}
+
 fn right_aligned(c: Column) -> bool {
     matches!(
         c,
@@ -123,13 +159,55 @@ impl Render for DraggedColumn {
             .text_color(p.text)
             .border_1()
             .border_color(p.border)
-            .rounded(px(4.))
+            .rounded(p.corner(4.))
             .px(px(8.))
             .child(self.0.label())
     }
 }
 
+/// The cloud badges' column: a badge, or the header's cloud and sort arrow.
+const BADGE_COLUMN: f32 = 28.;
+
 impl Shell {
+    /// The header of the badges' column: a cloud, which sorts by status.
+    fn cloud_header(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let key = SortKey::Column(Column::CloudStatus);
+        let sort = self.settings.sort;
+        let active = sort.key == key;
+        let color = if active { p.text } else { p.text_muted };
+        let cell = div()
+            .id("cloud-column")
+            .debug_selector(|| "cloud-column".into())
+            .role(Role::ColumnHeader)
+            .aria_label(key.label())
+            .when(active, |d| {
+                d.aria_description(if sort.descending {
+                    "Sorted descending"
+                } else {
+                    "Sorted ascending"
+                })
+            })
+            .w(px(BADGE_COLUMN))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .child(icon("cloud-line", 14., color))
+            .when(active, |d| {
+                let arrow = if sort.descending {
+                    "chevron-up"
+                } else {
+                    "chevron-down"
+                };
+                d.child(icon(arrow, 12., color))
+            })
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_sort_key(key, cx)));
+        div()
+            .flex_none()
+            .child(crate::widgets::tip(key.label(), cell))
+    }
+
     fn header_cell(
         &self,
         key: SortKey,
@@ -182,7 +260,75 @@ impl Shell {
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_sort_key(key, cx)))
     }
 
-    pub(super) fn render_list_view(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+    /// A List view column's width: the user's, else Kind fitted to its text (UI-4), else the
+    /// column's default.
+    fn details_width(&self, c: Column) -> u16 {
+        if c == Column::Kind
+            && self.settings.chosen_column_width(c).is_none()
+            && let Some((_, fitted)) = self.kind_fit.get()
+        {
+            return fitted.min(self.kind_room());
+        }
+        self.settings.column_width(c)
+    }
+
+    /// The most Kind may take and still leave Name [`NAME_KEEP`]: the pane's width less the
+    /// other columns, their gaps and the padding. Never less than Kind's default.
+    fn kind_room(&self) -> u16 {
+        let columns = &self.settings.columns;
+        let mut others: f32 = (columns.iter())
+            .filter(|c| **c != Column::Kind)
+            .map(|c| f32::from(self.settings.column_width(*c)) + 12.)
+            .sum();
+        if self.has_cloud_column() {
+            others += BADGE_COLUMN + 12.;
+        }
+        let room = crate::scale::units(self.view_bounds.size.width)
+            - 2. * LIST_PAD_X
+            - 24.
+            - 12.
+            - others
+            - NAME_KEEP;
+        room.max(f32::from(Column::Kind.default_width())).round() as u16
+    }
+
+    /// Fit Kind to the widest kind listed (UI-4): Kind clipped ("Tar archive (gzip-com…")
+    /// while Name had room to give. Measured once per listing, not every frame.
+    fn fit_kind(&self, p: Palette, window: &Window) {
+        if !self.settings.columns.contains(&Column::Kind)
+            || self.settings.chosen_column_width(Column::Kind).is_some()
+        {
+            return;
+        }
+        let key = (
+            self.generation,
+            self.listing.len(),
+            p.text_size.0.to_bits(),
+            p.font,
+        );
+        if self.kind_fit.get().is_some_and(|(k, _)| k == key) {
+            return;
+        }
+        let mut seen = HashSet::new();
+        let mut widest: f32 = 0.;
+        for e in self.listing.entries() {
+            let text = kind_text(e);
+            if seen.insert(text) {
+                widest = widest.max(text_width(window, text, p));
+            }
+        }
+        let default = f32::from(Column::Kind.default_width());
+        let fitted = (widest.ceil() + 2.).clamp(default, KIND_FIT_MAX) as u16;
+        self.kind_fit.set(Some((key, fitted)));
+    }
+
+    pub(super) fn render_list_view(
+        &self,
+        p: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.fit_kind(p, window);
         let columns = &self.settings.columns;
         let mut header = div()
             .id("list-header")
@@ -190,16 +336,22 @@ impl Shell {
             .aria_row_index(0)
             .flex()
             .flex_none()
-            .h(px(if p.dense { 28. } else { 32. }))
+            .h(px(if p.mac {
+                26.
+            } else if p.dense || p.panels {
+                28.
+            } else {
+                32.
+            }))
             .items_center()
             .gap(px(12.))
             .px(px(12.))
             .mx(px(LIST_PAD_X))
             .mt(px(LIST_PAD_Y))
-            .text_size(px(if p.dense { 11. } else { 12. }))
-            .text_color(p.text_muted)
+            .text_size(px(if p.dense || p.mac { 11. } else { 12. }))
+            .text_color(p.text_faint)
             .bg(p.toolbar_fill())
-            .rounded_t(px(4.))
+            .rounded_t(p.corner(4.))
             .border_b_1()
             .border_color(p.border)
             .on_mouse_down(
@@ -210,8 +362,12 @@ impl Shell {
                 }),
             )
             .child(self.header_cell(SortKey::Name, p, cx).flex_1().min_w_0());
+        let badges = self.has_cloud_column();
+        if badges {
+            header = header.child(self.cloud_header(p, cx));
+        }
         for &c in columns {
-            let width = self.settings.column_width(c);
+            let width = self.details_width(c);
             header = header.child(
                 self.header_cell(SortKey::Column(c), p, cx)
                     .relative()
@@ -234,29 +390,53 @@ impl Shell {
         }
 
         let (row_h, icon_size) = self.row_size();
+        let lines = self.lines();
         let list = uniform_list(
             "files",
-            self.listing.len(),
+            lines.as_ref().map_or(self.listing.len(), Lines::len),
             cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                let Some(lines) = &lines else {
+                    this.cloud.on_screen = range.clone();
+                    return range
+                        .map(|ix| {
+                            this.render_row(ix, row_h, icon_size, p, cx)
+                                .into_any_element()
+                        })
+                        .collect::<Vec<_>>();
+                };
+                this.cloud.on_screen = lines.place_range(&range);
                 range
-                    .map(|ix| this.render_row(ix, row_h, icon_size, p, cx))
-                    .collect::<Vec<_>>()
+                    .map(|line| match lines.at(line) {
+                        Line::Items(row, _) => this
+                            .render_row(row.start, row_h, icon_size, p, cx)
+                            .into_any_element(),
+                        Line::Heading(number) => this
+                            .group_heading(&lines.sections[number], p)
+                            .h(px(row_h))
+                            .px(px(8.))
+                            .into_any_element(),
+                    })
+                    .collect()
             }),
         )
         .track_scroll(&self.scroll)
+        .map(up_and_down)
         .size_full()
         .px(px(LIST_PAD_X))
         .pb(px(LIST_PAD_Y));
 
-        let column_width: f32 = columns
+        let mut column_width: f32 = columns
             .iter()
-            .map(|c| f32::from(self.settings.column_width(*c)) + 12.)
+            .map(|c| f32::from(self.details_width(*c)) + 12.)
             .sum();
+        if badges {
+            column_width += BADGE_COLUMN + 12.;
+        }
         let table = div()
             .id("details")
             .role(Role::Table)
             .aria_label(super::folder_label(&self.location))
-            .aria_column_count(columns.len() + 1)
+            .aria_column_count(columns.len() + 1 + usize::from(badges))
             .aria_row_count(self.listing.len() + 1)
             .w_full()
             .min_w(px((160. + column_width).max(620.)))
@@ -280,12 +460,20 @@ impl Shell {
                     .child(self.view_overlay(p, cx)),
             );
         div()
-            .id("details-scroll")
+            .relative()
             .flex()
             .flex_1()
             .min_h_0()
-            .overflow_x_scroll()
-            .child(table)
+            .child(
+                div()
+                    .id("details-scroll")
+                    .flex()
+                    .size_full()
+                    .overflow_x_scroll()
+                    .child(table),
+            )
+            // Anchor the vertical thumb to the visible viewport, not the wider table.
+            .child(self.view_scrollbar(p))
             .into_any_element()
     }
 
@@ -319,18 +507,32 @@ impl Shell {
             .items_center()
             .gap(px(12.))
             .px(px(12.))
-            .rounded(px(if p.dense { 0. } else { 4. }))
             .group(super::views::ITEM_GROUP)
             .when(single, |d| d.cursor_pointer())
             .when(!single, |d| d.cursor_default())
-            // Blackbird's striped rows.
-            .when(p.dense && !selected && ix % 2 == 1, |d| d.bg(p.row_alt))
-            .when(selected, |d| {
-                d.bg(p.selected)
-                    .font_weight(FontWeight::MEDIUM)
-                    .shadow(vec![inset_bar(p.selection)])
+            // Blackbird's and Finder's striped rows; Finder's are rounded, as its selection is.
+            .when((p.dense || p.mac) && !selected && ix % 2 == 1, |d| {
+                d.bg(p.row_alt)
             })
-            .when(!selected, |d| d.hover(|s| s.bg(p.muted.opacity(0.5))))
+            .when(p.mac, |d| d.rounded(px(p.row_radius)))
+            .when(p.panels, |d| {
+                d.relative()
+                    .rounded(px(p.row_radius))
+                    .text_color(if selected { p.text } else { p.name })
+                    .children(row_fill(selected, super::views::ITEM_GROUP, p))
+            })
+            .when(selected && !p.panels, |d| {
+                d.bg(p.item_selected)
+                    .font_weight(p.selected_weight())
+                    .shadow(p.bar())
+                    .when_some(p.item_selected_text, |d, text| d.text_color(text))
+            })
+            .when(!selected && !p.panels, |d| d.hover(|s| s.bg(p.row_hover)))
+            // UI-25: just appeared or changed; under the row's contents.
+            .when_some(
+                self.fresh_glow(&e.path, px(p.row_radius), p, cx),
+                |d, glow| d.relative().child(glow),
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseDownEvent, _, _| this.item_pressed = true),
@@ -368,19 +570,24 @@ impl Shell {
                             true => self.inline_rename_editor(cx),
                             false => None,
                         }
-                        .unwrap_or_else(|| {
-                            div()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
-                                .child(super::shown_name(e, cx))
-                                .into_any_element()
-                        }),
-                    ),
+                        .unwrap_or_else(|| super::name_line(e, cx).into_any_element()),
+                    )
+                    .children(crate::tags::dots(&e.tags, 11., p.background)),
             );
+        if self.has_cloud_column() {
+            row = row.child(
+                div()
+                    .id("cloud-cell")
+                    .role(Role::Cell)
+                    .w(px(BADGE_COLUMN))
+                    .flex_none()
+                    .flex()
+                    .justify_center()
+                    .children(super::cloud::badge(e, p, cx)),
+            );
+        }
         row = self.entry_drag(row, &e.path, e.is_dir, cx);
-        if e.is_dir {
+        if super::browsable_folder(e) {
             row = Self::folder_drop(
                 Self::spring_target(row, e.path.clone(), cx),
                 e.path.clone(),
@@ -424,17 +631,58 @@ impl Shell {
                     .id(c.token())
                     .role(Role::Cell)
                     .aria_label(text.clone())
-                    .w(px(f32::from(self.settings.column_width(*c))))
+                    .w(px(f32::from(self.details_width(*c))))
                     .flex_none()
                     .overflow_hidden()
                     .text_ellipsis()
                     .whitespace_nowrap()
-                    .text_color(p.text_muted)
+                    .text_color(match p.item_selected_detail {
+                        Some(detail) if selected => detail,
+                        _ => p.text_faint,
+                    })
                     .when(right_aligned(*c), |d| d.flex().justify_end())
-                    .when(mono, |d| d.font_family(MONO).text_size(px(12.)))
+                    .when(mono, |d| {
+                        d.font_family(crate::theme::figures()).text_size(px(12.))
+                    })
                     .child(text),
             );
         }
         row
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Bounds, point, size};
+
+    /// UI-4: Kind takes its fitted width while Name keeps room, never less than its default,
+    /// and a width the user dragged wins.
+    #[gpui::test]
+    fn kind_fits_unless_name_needs_the_room_or_the_user_sized_it(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            crate::theme::apply(
+                crate::theme::ThemeChoice::Dark,
+                gpui::WindowAppearance::Dark,
+                cx,
+            );
+            cx.set_global(crate::Views(xx_core::ViewStore::default()));
+        });
+        let path = dir.path().to_path_buf();
+        let (shell, visual) = cx.add_window_view(|_, cx| Shell::new(path, cx));
+        visual.run_until_parked();
+        shell.update(visual, |s, _| {
+            let wide = |w: f32| Bounds::new(point(px(0.), px(0.)), size(px(w), px(600.)));
+            let default = Column::Kind.default_width();
+            s.kind_fit.set(Some(((0, 0, 0, ""), 230)));
+            s.view_bounds = wide(1100.);
+            assert_eq!(s.details_width(Column::Kind), 230);
+            s.view_bounds = wide(560.);
+            assert_eq!(s.details_width(Column::Kind), default);
+            s.view_bounds = wide(1100.);
+            s.settings.set_column_width(Column::Kind, 120);
+            assert_eq!(s.details_width(Column::Kind), 120);
+        });
     }
 }

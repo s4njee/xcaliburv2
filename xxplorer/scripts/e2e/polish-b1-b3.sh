@@ -43,9 +43,9 @@ if [[ "${1:-}" == --nested ]]; then
     # Back is the first header button after the 220 px sidebar.
     ptr move 245 20 wait 100 move 247 22 wait 100 move 249 24 wait 1500
     grim "$out/b2-tooltip.png"
-    # shadcn dark draws the tooltip as a light pill on the dark header; nothing is there without it.
+    # High contrast draws the tooltip as white text in a frame; the strip is black without it.
     fill=$(magick "$out/b2-tooltip.png" -crop 60x14+262+36 -colorspace gray -format '%[fx:mean]' info:)
-    if awk -v f="$fill" 'BEGIN { exit !(f > 0.6) }'; then
+    if awk -v f="$fill" 'BEGIN { exit !(f > 0.1) }'; then
         echo "PASS B2 Back shows its tooltip after the hover delay" >> "$W/report"
     else
         echo "FAIL B2 no tooltip under Back (mean $fill)" >> "$W/report"
@@ -82,8 +82,8 @@ XML
 export XDG_RUNTIME_DIR="$W/runtime" XDG_CACHE_HOME="$W/xdg/cache" XDG_STATE_HOME="$W/xdg/state" \
     XDG_DATA_HOME="$W/xdg/data" XDG_CONFIG_HOME="$W/xdg/config" W \
     WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER=pixman XDG_CURRENT_DESKTOP=labwc \
-    XXPLORER_THEME=shadcn-dark XXPLORER_MULTI_INSTANCE=1
-# The design's own sizes (the default is 90 %, B13), which the coordinates below assume.
+    XXPLORER_THEME=high-contrast XXPLORER_MULTI_INSTANCE=1
+# The design's own sizes (the default is 85 %, B13), which the coordinates below assume.
 export XXPLORER_SCALE=100
 unset WAYLAND_DISPLAY DISPLAY XXPLORER_FILEMANAGER1
 printf -v startup '%q --nested %q' "$0" "$out"

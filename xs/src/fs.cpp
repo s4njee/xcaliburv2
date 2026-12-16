@@ -588,6 +588,19 @@ void src_path_of(const DirWork& w, u32 i, std::string& out) {
   }
 }
 
+void reserve_directory_metadata(std::atomic<size_t>& used, size_t bytes) {
+  constexpr size_t limit = 256 << 20;
+  size_t total = used.load(std::memory_order_relaxed);
+  do {
+    if (bytes > limit - total) {
+      // Other generators can reach the same limit while the fatal reply drains.
+      static std::mutex exhausted;
+      std::lock_guard<std::mutex> report(exhausted);
+      die(RERR_PROTOCOL, "protocol error: directory metadata exceeds its transfer memory limit");
+    }
+  } while (!used.compare_exchange_weak(total, total + bytes, std::memory_order_relaxed));
+}
+
 namespace {
 
 struct DeleteCandidate { std::string path, rel, parent; u8 type; std::shared_ptr<const FilterList> filters; };
@@ -595,6 +608,7 @@ struct DeleteScan {
   std::string path, rel;
   std::vector<std::string> names;
   std::shared_ptr<const ReceiverFilterNode> node;
+  std::atomic<size_t>* directory_metadata;
 };
 struct FinalDirectory {
   std::string path, rel, source;
@@ -960,7 +974,13 @@ void generate(DirWork& w, Worker& t) {
     }
   }
   if (o.del && o.delete_after && !w.no_delete && w.rename_to.empty()) {
-    DeleteScan scan{w.dst_path, w.rel, {}, w.receiver_filter_node};
+    if (w.directory_metadata) {
+      size_t bytes = sizeof(DeleteScan) * 2 + w.dst_path.size() * 2 + w.rel.size() + n * sizeof(std::string);
+      for (size_t i = 0; i < n; ++i)
+        if (!(src.e[i].item_flags & IF_PRUNED)) bytes += std::strlen(w.dst_name((u32)i));
+      reserve_directory_metadata(*w.directory_metadata, bytes);
+    }
+    DeleteScan scan{w.dst_path, w.rel, {}, w.receiver_filter_node, w.directory_metadata};
     scan.names.reserve(n);
     for (size_t i = 0; i < n; ++i)
       if (!(src.e[i].item_flags & IF_PRUNED)) scan.names.emplace_back(w.dst_name((u32)i));
@@ -999,6 +1019,8 @@ void generate(DirWork& w, Worker& t) {
     std::string absolute;
     if (filters.has_absolute()) absolute = FilterList::absolute_path(path);
     if (filters.protected_from_deletion(rel, d.type == T_DIR, o.delete_excluded, false, absolute)) return;
+    if (w.directory_metadata)
+      reserve_directory_metadata(*w.directory_metadata, 2 * sizeof(DeleteCandidate) + path.size() + rel.size() + w.dst_path.size());
     std::lock_guard<std::mutex> lock(final_mu);
     delete_candidates.push_back({path, rel, w.dst_path, d.type, w.receiver_filter});
   };
@@ -1470,8 +1492,11 @@ retry_destination:
 void finish_dir(DirWork& w) {
   const Options& o = g_opt;
   if (!w.has_attrs || o.dry_run) return;
+  const auto& source = w.attr_source.empty() ? w.src_path : w.attr_source;
+  if (w.directory_metadata)
+    reserve_directory_metadata(*w.directory_metadata, 2 * sizeof(FinalDirectory) + w.dst_path.size() + w.rel.size() + source.size());
   std::lock_guard<std::mutex> lock(final_mu);
-  final_directories.push_back({w.dst_path, w.rel, w.attr_source.empty() ? w.src_path : w.attr_source,
+  final_directories.push_back({w.dst_path, w.rel, source,
                                w.attrs, w.mode_ok, w.time_ok, w.modified.load(), w.directory_reported, w.app_directory});
 }
 
@@ -1522,6 +1547,8 @@ void finalize_tree() {
           if (parallel_delete) {
             // Resolve all parent merge contexts before workers can remove the
             // merge files themselves during delete-after.
+            if (scan.directory_metadata)
+              reserve_directory_metadata(*scan.directory_metadata, 2 * sizeof(DeleteCandidate) + path.size() + rel.size() + scan.path.size());
             delete_candidates.push_back({path, rel, scan.path, entry.type, context});
             continue;
           }

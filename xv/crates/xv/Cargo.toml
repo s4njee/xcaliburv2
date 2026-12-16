@@ -23,6 +23,8 @@ default = ["linux-server"]
 linux-server = ["xv-server/streetlight-linux"]
 
 [dependencies]
+xv-keymap.workspace = true
+xv-clipboard.workspace = true
 streetlight-proto.workspace = true
 xv-server.workspace = true
 xv-viewer.workspace = true
@@ -33,14 +35,29 @@ serde = { workspace = true, features = ["derive"] }
 toml = { workspace = true, features = ["default"] }
 clap = { workspace = true, features = ["derive", "env", "wrap_help"] }
 clap_complete.workspace = true
+crossterm = { workspace = true, features = ["events", "windows"] }
 directories.workspace = true
 tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
 serde_json.workspace = true
 ctrlc = { workspace = true, features = ["termination"] }
 gethostname.workspace = true
+hex.workspace = true
 clap_mangen.workspace = true
 if-addrs.workspace = true
-
-[dev-dependencies]
+network-interface = "2.0.5"
+ffmpeg-sys-next = { workspace = true, features = ["avcodec"] }
 tempfile.workspace = true
+x-term.workspace = true
+x509-parser = "0.18"
+iroh = { workspace = true, features = ["tls-aws-lc-rs", "platform-verifier"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "macros", "sync"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { version = "0.13", default-features = false, features = ["tokio", "input_capture"] }
+futures-util = "0.3"
+reis = { version = "0.7.1", default-features = false, features = ["tokio"] }
+x11rb = { version = "0.13", features = ["xfixes", "xinput"] }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

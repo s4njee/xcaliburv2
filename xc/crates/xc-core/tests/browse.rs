@@ -69,6 +69,7 @@ fn rich_zip() -> Vec<u8> {
     dir.external = (0o40755) << 16;
     let mut link = zip::Member::file("link", b"dir/plain.txt");
     link.external = (0o120777) << 16;
+    link.dos.1 += 1;
     let mut locked = zip::Member::file("locked.txt", b"secret!!");
     locked.flags = 1;
     let mut unicode = zip::Member::file("caf?.txt", b"");
@@ -144,6 +145,10 @@ fn zip_entries_carry_every_field_zip_stores() {
     assert_eq!(link.kind, EntryKind::Symlink);
     assert_eq!(link.link_target.as_deref(), Some("dir/plain.txt"));
     assert_eq!(link.mode, Some(0o777));
+    assert_eq!(
+        link.modified.unwrap().seconds - directory.modified.unwrap().seconds,
+        2
+    );
 
     assert!(by_name(&entries, "locked.txt").encrypted);
 
@@ -154,7 +159,54 @@ fn zip_entries_carry_every_field_zip_stores() {
     let big = by_name(&entries, "zip64.bin");
     assert_eq!((big.size, big.packed_size), (10, Some(10)));
     // Without an extended timestamp, the MS-DOS time, as local time.
-    assert!(big.modified.is_some());
+    assert_eq!(big.modified, directory.modified);
+}
+
+#[test]
+fn zip_with_unix_permissions_alone_can_still_store_regular_files_and_directories() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("permissions-only.zip");
+    let mut file = zip::Member::file("note.txt", b"ordinary file");
+    file.external = 0o600 << 16;
+    let mut folder = zip::Member::file("folder", b"");
+    folder.external = (0o700 << 16) | 0x10;
+    fs::write(&path, zip::build(&[file, folder], b"", b"")).unwrap();
+
+    let index = ArchiveIndex::open(&path).unwrap();
+    let file = index.entry(EntryId(0)).unwrap();
+    assert_eq!((file.kind, file.mode), (EntryKind::File, Some(0o600)));
+    let folder = index.entry(EntryId(1)).unwrap();
+    assert_eq!(
+        (folder.kind, folder.mode),
+        (EntryKind::Directory, Some(0o700))
+    );
+    let mut contents = Vec::new();
+    index
+        .read(file.id)
+        .unwrap()
+        .read_to_end(&mut contents)
+        .unwrap();
+    assert_eq!(contents, b"ordinary file");
+}
+
+#[test]
+fn cancelled_tree_preparation_can_be_retried() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tree.zip");
+    fs::write(&path, rich_zip()).unwrap();
+    let mut index = ArchiveIndex::open(&path).unwrap();
+    let index_bytes = index.memory_bytes();
+
+    let token = CancelToken::new();
+    token.cancel();
+    let err = cancel::scope(&token, || index.prepare_tree()).unwrap_err();
+    assert!(err.is_cancelled());
+    assert_eq!(index.memory_bytes(), index_bytes);
+
+    index.prepare_tree().unwrap();
+    assert!(index.memory_bytes() > index_bytes);
+    let tree = index.tree();
+    assert!(tree.lookup("dir/plain.txt").is_some());
 }
 
 #[test]

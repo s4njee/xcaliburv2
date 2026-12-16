@@ -18,6 +18,8 @@ const AMBIENT: &[&str] = &[
     "XC_MEMORY_LIMIT",
     "XC_CREATE_FORMAT",
     "XC_CREATE_VERIFY",
+    "XC_CREATE_MANIFEST",
+    "XCAL_XC_CREATE_MANIFEST",
     "XC_COMPRESS_FORMAT",
     "XC_EXTRACT_ON_CONFLICT",
     "XC_LEVEL_ZSTD",
@@ -278,6 +280,7 @@ fn the_example_file_documents_every_setting_and_sets_nothing() {
         "threads",
         "memory-limit",
         "[create]",
+        "# manifest = false",
         "[extract]",
         "[level]",
         "zstd",
@@ -292,6 +295,104 @@ fn the_example_file_documents_every_setting_and_sets_nothing() {
         "{}",
         stdout(&output)
     );
+}
+
+#[test]
+fn create_manifest_follows_defaults_and_overrides_for_named_archives() {
+    let s = Scratch::new();
+    let file = s.config("[create]\nmanifest = true\n");
+    let plan = s.ok(Some(&file), &[], &["config", "--json"]);
+    let plan: serde_json::Value = serde_json::from_slice(&plan.stdout).unwrap();
+    let manifest = plan["settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|setting| setting["name"] == "create.manifest")
+        .unwrap();
+    assert_eq!(manifest["value"], "true");
+    assert!(manifest["source"].as_str().unwrap().contains("config file"));
+
+    let off = [("XC_CREATE_MANIFEST", "false")];
+    let on = [("XCAL_XC_CREATE_MANIFEST", "true")];
+    for (name, config, vars, flags, creates_manifest) in [
+        ("built-in", None, &[][..], &[][..], false),
+        ("configured", Some(file.as_path()), &[], &[], true),
+        (
+            "ignore-config",
+            Some(file.as_path()),
+            &[],
+            &["--no-config"],
+            false,
+        ),
+        ("legacy-env", Some(file.as_path()), &off, &[], false),
+        ("suite-env", None, &on, &[], true),
+        ("enable", Some(file.as_path()), &off, &["--manifest"], true),
+        (
+            "disable",
+            Some(file.as_path()),
+            &on,
+            &["--no-manifest"],
+            false,
+        ),
+        (
+            "last-enable",
+            None,
+            &[],
+            &["--no-manifest", "--manifest"],
+            true,
+        ),
+        (
+            "last-disable",
+            None,
+            &[],
+            &["--manifest", "--no-manifest"],
+            false,
+        ),
+    ] {
+        let archive = format!("{name}.tar.zst");
+        let sidecar = s.path(&format!("{archive}.manifest"));
+        s.create(config, vars, &archive, flags);
+        assert_eq!(sidecar.exists(), creates_manifest, "{name}");
+        if creates_manifest {
+            let generated = s.ok(None, &[], &["manifest", &archive]);
+            assert_eq!(fs::read(sidecar).unwrap(), generated.stdout, "{name}");
+        }
+    }
+
+    let stream = s.ok(
+        Some(&file),
+        &[],
+        &["create", "-", "--format", "tar", "data"],
+    );
+    assert_eq!(&stream.stdout[257..262], b"ustar");
+    let explicit = s.xc(Some(&file), &[], &["create", "-", "data", "--manifest"]);
+    assert!(!explicit.status.success(), "{explicit:?}");
+    assert!(stderr(&explicit).contains("--manifest needs a named archive"));
+}
+
+#[test]
+fn checksum_sidecar_keeps_its_format_with_and_without_a_manifest_default() {
+    use xc_core::stream::tap::{Sha256, Tap};
+
+    let s = Scratch::new();
+    let file = s.config("[create]\nmanifest = true\n");
+    for (name, config) in [
+        ("legacy.tar.zst", None),
+        ("both.tar.zst", Some(file.as_path())),
+    ] {
+        let archive = s.create(config, &[], name, &["--checksum"]);
+        let mut digest = Sha256::default();
+        digest.update(&archive);
+        assert_eq!(
+            fs::read_to_string(s.path(&format!("{name}.sha256"))).unwrap(),
+            format!("{:x}  {name}\n", digest.finish())
+        );
+        assert_eq!(
+            s.path(&format!("{name}.manifest")).exists(),
+            config.is_some()
+        );
+        s.ok(config, &[], &["verify", name]);
+    }
 }
 
 #[test]

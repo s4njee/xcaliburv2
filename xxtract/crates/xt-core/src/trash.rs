@@ -10,6 +10,7 @@ use std::{
 
 use rustix::fs::OFlags;
 use serde::{Deserialize, Serialize};
+use xc_core::cancel;
 use xc_core::job::{JobResult, Outcome, Status};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,6 +123,7 @@ impl SourceTree {
         let mut pending = vec![PathBuf::new()];
         let mut entries = BTreeMap::new();
         while let Some(relative) = pending.pop() {
+            cancel::check()?;
             let item = path.join(&relative);
             // Preserve links as links, including in directories.
             let meta = fs::symlink_metadata(if relative.as_os_str().is_empty() {
@@ -131,6 +133,7 @@ impl SourceTree {
             })?;
             if meta.is_dir() {
                 for child in fs::read_dir(&item)? {
+                    cancel::check()?;
                     pending.push(relative.join(child?.file_name()));
                 }
             } else if !meta.is_file() && !meta.is_symlink() {
@@ -161,6 +164,7 @@ impl TrashBatch {
         // Canonicalize the parent but not the leaf, so Trash moves a symlink
         // itself rather than whatever it currently refers to.
         fn normalized(path: &Path) -> io::Result<PathBuf> {
+            cancel::check()?;
             let name = path
                 .file_name()
                 .ok_or_else(|| io::Error::other("Cannot move a filesystem root to Trash."))?;
@@ -312,5 +316,22 @@ mod tests {
         fs::write(&archive, b"edited output").unwrap();
         let (moved, result) = plan.move_checked(&stamp, |_| panic!("output changed"));
         assert!(moved.is_empty() && result.is_err());
+    }
+
+    #[test]
+    fn capture_stops_when_create_preparation_is_cancelled() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        let archive = root.path().join("out.zip");
+        fs::write(&source, b"original").unwrap();
+        let token = cancel::CancelToken::new();
+        token.cancel();
+        let result = cancel::scope(&token, || {
+            TrashBatch::capture(std::slice::from_ref(&source), &archive)
+        });
+        let error = result.err().expect("cancelled capture must stop");
+        assert!(xc_core::Error::from(error).is_cancelled());
+        assert_eq!(fs::read(source).unwrap(), b"original");
+        assert!(!archive.exists());
     }
 }

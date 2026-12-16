@@ -82,7 +82,12 @@ impl Diagnostic {
     pub fn report(&self) {
         if crate::events::on() {
             let (code, message, hint) = self.parts();
-            crate::events::error(code, &message, hint.as_deref());
+            let fingerprint = match self.error.kind() {
+                ErrorKind::UnknownSigner { fingerprint }
+                | ErrorKind::SignerOutOfScope { fingerprint } => Some(fingerprint.as_str()),
+                _ => None,
+            };
+            crate::events::error(code, &message, hint.as_deref(), fingerprint);
             return;
         }
         let layers: Vec<_> = self
@@ -259,6 +264,10 @@ pub fn archive_error(path: &Path, error: Error) -> Diagnostic {
 }
 
 pub fn extract_error(path: &Path, error: Error) -> Diagnostic {
+    if let ErrorKind::LimitExceeded { limit } = error.kind() {
+        let hint = crate::limits_args::hint(limit);
+        return Diagnostic::with_hint(error, hint);
+    }
     if *error.kind() == ErrorKind::Conflict {
         let hint = if error.member().is_some() {
             "Use --overwrite to replace existing files, --skip-existing to keep them, or -C another/dir to extract elsewhere."
@@ -272,6 +281,10 @@ pub fn extract_error(path: &Path, error: Error) -> Diagnostic {
 }
 
 fn read_error(path: &Path, error: Error, raw: bool) -> Diagnostic {
+    if let ErrorKind::LimitExceeded { limit } = error.kind() {
+        let hint = crate::limits_args::hint(limit);
+        return Diagnostic::with_hint(error, hint);
+    }
     let name = if path == Path::new("-") {
         "standard input".into()
     } else {

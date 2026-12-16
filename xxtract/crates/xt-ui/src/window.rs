@@ -291,6 +291,106 @@ mod tests {
     use super::*;
 
     #[gpui::test]
+    fn keyboard_resizes_both_panes_and_saves_widths(cx: &mut gpui::TestAppContext) {
+        use crate::browser_tests::{fixture, wait_for_job_state};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Layout.tar");
+        fixture(&path, &["folder/member.txt"]);
+        cx.update(crate::init);
+        let (main, cx) =
+            cx.add_window_view(|window, cx| MainWindow::new(false, vec![path], window, cx));
+        let view = main.read_with(cx, |main, _| main.browser.as_ref().unwrap().browser.clone());
+        cx.simulate_resize(gpui::size(gpui::px(1360.), gpui::px(900.)));
+        wait_for_job_state(&view, cx, |browser| {
+            browser.tab().unwrap().session().is_some()
+        });
+
+        let (send, receive) = std::sync::mpsc::channel();
+        view.update(cx, |browser, _| browser.state_writer = Some(send));
+        let list = view.read_with(cx, |browser, _| browser.list_focus.clone());
+        cx.update(|window, app| list.focus(window, app));
+        let folder_divider = cx.debug_bounds("folder-splitter").unwrap().origin.x;
+        let details_divider = cx.debug_bounds("details-splitter").unwrap().origin.x;
+
+        cx.simulate_keystrokes("shift-tab right");
+        assert!(cx.debug_bounds("folder-splitter").unwrap().origin.x > folder_divider);
+        cx.simulate_keystrokes("home left");
+        assert_eq!(view.read_with(cx, |browser, _| browser.folder_width), 180.);
+        cx.simulate_keystrokes("end right left tab");
+        assert!(cx.update(|window, _| list.is_focused(window)));
+        assert_eq!(view.read_with(cx, |browser, _| browser.folder_width), 344.);
+
+        cx.simulate_keystrokes("tab tab left");
+        assert!(cx.debug_bounds("details-splitter").unwrap().origin.x < details_divider);
+        cx.simulate_keystrokes("end left");
+        assert_eq!(view.read_with(cx, |browser, _| browser.details_width), 420.);
+        cx.simulate_keystrokes("home right left shift-tab shift-tab");
+        assert!(cx.update(|window, _| list.is_focused(window)));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+        let saved = receive.try_iter().last().unwrap().settings;
+        assert_eq!((saved.folder_width, saved.details_width), (344., 256.));
+    }
+
+    #[gpui::test]
+    fn keyboard_sorts_resizes_and_reveals_details_columns(cx: &mut gpui::TestAppContext) {
+        use crate::browser_tests::{fixture, wait_for_job_state};
+        use xt_core::browse::Column;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Columns.tar");
+        fixture(&path, &["folder/member.txt", "other.txt"]);
+        cx.update(crate::init);
+        let (main, cx) =
+            cx.add_window_view(|window, cx| MainWindow::new(false, vec![path], window, cx));
+        let view = main.read_with(cx, |main, _| main.browser.as_ref().unwrap().browser.clone());
+        cx.simulate_resize(gpui::size(gpui::px(1120.), gpui::px(900.)));
+        wait_for_job_state(&view, cx, |browser| {
+            browser.tab().unwrap().view.rows.len() == 2
+        });
+        let (list, header) = view.read_with(cx, |browser, _| {
+            (browser.list_focus.clone(), browser.column_focus.clone())
+        });
+        cx.update(|window, app| list.focus(window, app));
+        cx.simulate_keystrokes("tab right enter shift-right");
+        assert!(cx.update(|window, _| header.is_focused(window)));
+        view.read_with(cx, |browser, _| {
+            let tab = browser.tab().unwrap();
+            assert_eq!(tab.sort.column, Column::Size);
+            assert!(!tab.sort.descending);
+            assert_eq!(browser.col_widths[browser.focused_column()], 100.);
+        });
+        cx.simulate_keystrokes("space shift-left shift-f10");
+        cx.run_until_parked();
+        view.read_with(cx, |browser, _| {
+            assert!(browser.tab().unwrap().sort.descending);
+            assert_eq!(browser.col_widths[browser.focused_column()], 84.);
+            assert!(browser.dropdown.is_some());
+        });
+        cx.simulate_keystrokes("down enter escape");
+        assert!(cx.update(|window, _| header.is_focused(window)));
+        view.read_with(cx, |browser, _| {
+            assert!(browser.col_hidden[2]);
+            assert_eq!(Column::ALL[browser.focused_column()], Column::Name);
+        });
+
+        cx.simulate_keystrokes("right right right right right right shift-right enter");
+        view.read_with(cx, |browser, _| {
+            assert_eq!(Column::ALL[browser.focused_column()], Column::Method);
+            assert_eq!(browser.tab().unwrap().sort.column, Column::Method);
+            assert_eq!(browser.col_widths[browser.focused_column()], 108.);
+            assert!(browser.column_scroll.offset().x < gpui::px(0.));
+        });
+        let last = cx.debug_bounds("archive-column-8").unwrap();
+        let viewport = cx.debug_bounds("files-pane").unwrap();
+        assert!(last.left() >= viewport.left() && last.right() <= viewport.right());
+        cx.simulate_keystrokes("shift-tab");
+        assert!(cx.update(|window, _| list.is_focused(window)));
+    }
+
+    #[gpui::test]
     fn gallery_metrics_and_keyboard_focus(cx: &mut gpui::TestAppContext) {
         cx.update(super::super::init);
         let (_, cx) =

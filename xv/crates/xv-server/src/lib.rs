@@ -10,6 +10,15 @@ pub use streetlight_host_core::desktop;
 pub mod fake;
 pub mod guard;
 pub mod held;
+mod leave_lock;
+#[cfg(any(windows, all(target_os = "linux", feature = "streetlight-linux")))]
+mod steam;
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", feature = "streetlight-linux")
+))]
+mod window;
 
 use std::path::Path;
 
@@ -27,6 +36,7 @@ pub fn service_config(name: &str, data_dir: &Path, width: u32, height: u32) -> d
     let mut config = desktop::Config::new(name, data_dir, width, height);
     config.control_port = CONTROL_PORT;
     config.media_port = MEDIA_PORT;
+    config.live_video_quality = true;
     config.mdns_service = MDNS_SERVICE.into();
     config.mdns_txt.insert("impl".into(), "xv".into());
     config

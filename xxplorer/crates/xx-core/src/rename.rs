@@ -1,6 +1,8 @@
 //! Rules for renaming in place (polish backlog B4): which names can be edited as text, which
 //! part of a name is preselected, and whether a typed name can be used.
 
+pub mod batch;
+
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 

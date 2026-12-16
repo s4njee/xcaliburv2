@@ -255,7 +255,7 @@ impl Convert {
                     .items_center()
                     .gap(px(8.))
                     .p(px(24.))
-                    .rounded(px(5.))
+                    .rounded(p.corner(5.))
                     .border_1()
                     .border_color(p.border)
                     .bg(p.surface)
@@ -266,7 +266,7 @@ impl Convert {
                     .child(import()),
             )
         } else {
-            panel.child(div().flex().flex_col().rounded(px(4.)).border_1().border_color(p.border).bg(p.surface)
+            panel.child(div().flex().flex_col().rounded(p.corner(4.)).border_1().border_color(p.border).bg(p.surface)
                 .children(self.subtitle_editor.rows.iter().map(|r| {
                     let supported = r.info.can_keep(tools, container, trimmed || r.sidecar() || r.track.burn);
                     let burn = r.info.can_burn(tools, codec);

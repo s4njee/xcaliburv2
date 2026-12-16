@@ -19,11 +19,31 @@ impl UserMessage {
 
     pub fn for_report(path: &Path, report: &ErrorReport) -> Self {
         let code = report.kind.code();
-        let (title, description, action) = copy(code).unwrap_or((
-            "Archive operation failed",
-            "The operation did not finish.",
-            "Try again or check the engine log.",
-        ));
+        if matches!(&report.kind, ErrorKind::LimitExceeded { limit }
+            if limit == crate::member_run::TEMP_COPY_LIMIT)
+        {
+            return Self {
+                title: "Temporary copy too large",
+                body: crate::fmt::label(&report.message),
+                action: "Use Extract to…".into(),
+                code,
+            };
+        }
+        let missing = matches!(report.kind, ErrorKind::Io { os_error: Some(errno), .. }
+            if std::io::Error::from_raw_os_error(errno).kind() == std::io::ErrorKind::NotFound);
+        let (title, description, action) = if missing {
+            (
+                "File or folder not found",
+                "The file or folder xc tried to access no longer exists.",
+                "Refresh the archive or choose another path.",
+            )
+        } else {
+            copy(code).unwrap_or((
+                "Archive operation failed",
+                "The operation did not finish.",
+                "Try again or check the engine log.",
+            ))
+        };
         let archive = report.archive.as_deref().unwrap_or(path);
         let archive = crate::fmt::label(&archive.to_string_lossy());
         let mut body = format!("“{archive}” — {description}");
@@ -77,6 +97,16 @@ fn copy(code: &str) -> Option<(&'static str, &'static str, &'static str)> {
             "Wrong password",
             "The supplied password did not unlock the archive.",
             "Check the password and retry.",
+        ),
+        "unknown_signer" => (
+            "Archive signer is unknown",
+            "The signing key has no matching trust entry.",
+            "Verify the signing key before adding it to xc's trust store.",
+        ),
+        "signer_out_of_scope" => (
+            "Trust rule does not cover this archive",
+            "The signing key is known, but its trust rule does not cover this archive.",
+            "Check the archive name and the trust rule for the signer.",
         ),
         "corrupt" => (
             "Archive is damaged",

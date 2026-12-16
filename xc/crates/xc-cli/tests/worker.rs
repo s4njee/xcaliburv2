@@ -103,6 +103,7 @@ fn scenarios(inputs: &Path, root: &Path) -> Vec<(&'static str, Request)> {
                 strip_components: 0,
                 members: vec![],
                 keep_going: false,
+                limits: Default::default(),
             }),
         ),
         (
@@ -114,6 +115,7 @@ fn scenarios(inputs: &Path, root: &Path) -> Vec<(&'static str, Request)> {
                 strip_components: 0,
                 members: vec![],
                 keep_going: true,
+                limits: Default::default(),
             }),
         ),
         (
@@ -258,6 +260,7 @@ fn questions_are_asked_and_answered_through_the_worker() {
         strip_components: strip,
         members: vec![],
         keep_going: false,
+        limits: Default::default(),
     });
     let mut asked = 0;
     let result = collect(

@@ -23,9 +23,10 @@ use toml_edit::{Array, DocumentMut, Item, Table, value};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Preset {
     /// The built-in bindings, as Dolphin's.
-    #[default]
+    #[cfg_attr(target_os = "linux", default)]
     Dolphin,
     /// Finder's habits with Cmd as Ctrl: Enter renames, Ctrl+Down opens, Ctrl+I is Properties.
+    #[cfg_attr(target_os = "macos", default)]
     Finder,
     /// Windows File Explorer's: Alt+P preview, Ctrl+E or F3 search, Alt+D the location bar,
     /// Ctrl+D Recycle, Ctrl+Shift+2/6 icons/details.
@@ -51,6 +52,7 @@ impl Preset {
 
     pub fn label(self) -> &'static str {
         match self {
+            Preset::Dolphin if cfg!(target_os = "macos") => "xxplorer on Linux",
             Preset::Dolphin => "Dolphin",
             Preset::Finder => "Finder",
             Preset::Explorer => "Windows Explorer",
@@ -119,6 +121,25 @@ impl Preset {
     }
 }
 
+/// Where the Finder preset goes further on a Mac, whose Cmd leaves room for every one of
+/// Finder's own shortcuts (MAC-A4). `ctrl` stands for Cmd, as in [`Preset::changes`].
+/// With Shift held a symbol can arrive as itself, so both spellings are given.
+const FINDER_ON_MAC: &[(&str, &[&str])] = &[
+    // ⇧⌘A, ⇧⌘F, ⇧⌘U, ⇧⌘G and ⇧⌘P are Finder's Applications, Recents, Utilities, Go to Folder
+    // and preview; what had those keys moves over.
+    ("ClearSelection", &["ctrl-alt-a", "escape"]),
+    ("InvertSelection", &["ctrl-alt-shift-a"]),
+    ("SearchBelow", &["ctrl-alt-f"]),
+    ("AnalyzeDiskUsage", &["ctrl-alt-u"]),
+    ("EditLocation", &["ctrl-shift-g", "ctrl-l"]),
+    ("TogglePreview", &["ctrl-shift-p", "ctrl-alt-i"]),
+    ("OpenPalette", &["ctrl-shift-k"]),
+    // F5 copies to the other pane while the view is split, and a menu can show it once.
+    ("Reload", &["ctrl-alt-r", "f5"]),
+    // ⌘I is Get Info, and ⌘R shows an alias's original.
+    ("FocusSearch", &["ctrl-f"]),
+];
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Keymap {
     file: PathBuf,
@@ -128,7 +149,7 @@ pub struct Keymap {
 }
 
 impl Keymap {
-    /// Read `file`; a missing or unreadable file is the Dolphin preset with no changes.
+    /// Read `file`; a missing or unreadable file uses the platform’s default preset.
     pub fn load(file: PathBuf) -> Self {
         let doc = std::fs::read_to_string(&file)
             .ok()
@@ -174,6 +195,11 @@ impl Keymap {
             .preset
             .changes()
             .iter()
+            .chain(
+                FINDER_ON_MAC
+                    .iter()
+                    .filter(|_| cfg!(target_os = "macos") && self.preset == Preset::Finder),
+            )
             .map(|(action, keys)| {
                 (
                     (*action).to_owned(),
@@ -220,13 +246,7 @@ impl Keymap {
 
 /// The default file: `$XDG_CONFIG_HOME/xxplorer/keymap.toml`.
 pub fn default_file() -> PathBuf {
-    std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
-        })
-        .join("xxplorer/keymap.toml")
+    crate::paths::config_home().join("xxplorer/keymap.toml")
 }
 
 #[cfg(test)]
@@ -234,10 +254,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn missing_file_is_dolphin_with_no_changes() {
+    fn missing_file_uses_the_platform_default_without_overrides() {
         let map = Keymap::load(PathBuf::from("/nonexistent/keymap.toml"));
+        #[cfg(target_os = "linux")]
         assert_eq!(map.preset, Preset::Dolphin);
-        assert!(map.resolved().is_empty());
+        #[cfg(target_os = "macos")]
+        assert_eq!(map.preset, Preset::Finder);
+        assert!(map.overrides.is_empty());
     }
 
     #[test]

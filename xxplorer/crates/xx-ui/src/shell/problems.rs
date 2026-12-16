@@ -198,7 +198,7 @@ impl Shell {
     }
 
     /// An attached but unmounted drive that `path` would be on: the one remembered for this
-    /// folder, or one whose automount folder (`/run/media/$USER/LABEL`) the path is inside.
+    /// folder, or one whose automount folder (`/run/media/$USER/LABEL`, `/Volumes/LABEL`) the path is inside.
     fn unmounted_volume(&self, path: &Path, volumes: &[Volume]) -> Option<Volume> {
         if let Some(home) = &self.home_volume
             && home.volume.kind != VolumeKind::Network
@@ -220,8 +220,7 @@ impl Shell {
                 ..home.volume.clone()
             }));
         }
-        let user = std::env::var_os("USER")?;
-        let media = Path::new("/run/media").join(user);
+        let media = media_folder()?;
         let label = path.strip_prefix(&media).ok()?.components().next()?;
         volumes
             .iter()
@@ -243,7 +242,7 @@ impl Shell {
         let diagnosis = current.diagnosis.clone();
         let ic = match &problem.kind {
             Kind::Moved | Kind::Missing | Kind::StartupGone => "folder",
-            Kind::Denied => "lock",
+            Kind::Denied | Kind::TrashHidden => "lock",
             Kind::Unmounted { .. } => "drive",
             Kind::Disconnected { .. } | Kind::NotResponding { .. } => "globe",
             Kind::Failed(_) => "close",
@@ -385,6 +384,9 @@ impl Shell {
             }
             Remedy::Mount => self.mount_and_return(path, window, cx),
             Remedy::Disconnect => self.disconnect_current(window, cx),
+            Remedy::AllowFullDiskAccess => cx.open_url(
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles",
+            ),
         }
     }
 
@@ -403,9 +405,10 @@ impl Shell {
             .and_then(|m| path.strip_prefix(m).ok())
             .map(Path::to_path_buf)
             .or_else(|| {
-                // /run/media/$USER/LABEL/inside
-                path.components()
-                    .skip(5)
+                path.strip_prefix(media_folder()?)
+                    .ok()?
+                    .components()
+                    .skip(1)
                     .map(|c| c.as_os_str())
                     .collect::<PathBuf>()
                     .into()
@@ -418,9 +421,7 @@ impl Shell {
         };
         self.status_notice(format!("Mounting {}…", v.label), cx);
         let label = v.label.clone();
-        let task = cx.background_spawn(async move {
-            xx_sys::udisks::UDisks::system().and_then(|u| u.mount(&block))
-        });
+        let task = cx.background_spawn(async move { xx_sys::drives::mount(&block) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| match result {
@@ -437,9 +438,15 @@ impl Shell {
     }
 }
 
-/// Whether two volume entries are the same udisks2 block device.
+/// The folder that drives are mounted in.
+fn media_folder() -> Option<PathBuf> {
+    crate::volumes::media_folder()
+}
+
+/// Whether two volume entries are the same block device. The Mac gives a name like `disk4s1`
+/// to the next drive once this one is gone.
 fn same_drive(a: &Volume, b: &Volume) -> bool {
-    a.block.is_some() && a.block == b.block
+    a.block.is_some() && a.block == b.block && (cfg!(target_os = "linux") || a.label == b.label)
 }
 
 #[cfg(test)]
@@ -464,6 +471,10 @@ mod tests {
             can_unmount: true,
             can_eject: false,
             locked: false,
+            drive: None,
+            image: false,
+            media: xx_sys::mounts::Media::Disk,
+            read_only: false,
             pool: None,
         }
     }
@@ -498,7 +509,7 @@ mod tests {
         let share = volume(VolumeKind::Network, "me@mars", Some(dir.path()), None);
         let (shell, visual) = shell_on(dir.path(), vec![share], cx);
         shell.update(visual, |s, cx| {
-            s.listing_failed(&std::io::Error::from_raw_os_error(107), cx)
+            s.listing_failed(&std::io::Error::from(rustix::io::Errno::NOTCONN), cx)
         });
         assert_eq!(
             kind(&shell, visual),

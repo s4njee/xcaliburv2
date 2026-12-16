@@ -93,6 +93,8 @@ pub struct HiddenPrefs {
     pub last: bool,
     /// Globs matched against names; a match counts as hidden.
     pub patterns: Vec<String>,
+    /// Mac: Ctrl+H also shows macOS's own files ([`system_file`]).
+    pub system_files: bool,
 }
 
 impl Default for HiddenPrefs {
@@ -104,6 +106,7 @@ impl Default for HiddenPrefs {
             honour_hidden_file: true,
             last: true,
             patterns: Vec::new(),
+            system_files: false,
         }
     }
 }
@@ -114,6 +117,7 @@ pub struct HiddenRules {
     folders: HiddenFolders,
     honour_hidden_file: bool,
     patterns: Vec<glob::Pattern>,
+    system_files: bool,
 }
 
 /// The default settings' rules: dotfiles and `.hidden`, dot-folders shown with the rest.
@@ -134,6 +138,7 @@ impl HiddenRules {
                 .iter()
                 .filter_map(|p| glob::Pattern::new(p).ok())
                 .collect(),
+            system_files: prefs.system_files || !cfg!(target_os = "macos"),
         }
     }
 
@@ -161,10 +166,30 @@ impl HiddenRules {
     }
 
     /// Whether an item is listed: not hidden, or hidden items are shown and it isn't one of the
-    /// always-hidden. A share's placeholder for a deleted file still open is never listed.
+    /// always-hidden. A share's placeholder for a deleted file still open is never listed, and
+    /// macOS's own files only if asked for.
     pub fn shown(&self, name: &str, is_dir: bool, hidden: bool, show_hidden: bool) -> bool {
-        (!hidden || (show_hidden && !self.always_hidden(name, is_dir))) && !share_placeholder(name)
+        (!hidden || (show_hidden && !self.always_hidden(name, is_dir)))
+            && !share_placeholder(name)
+            && (self.system_files || !system_file(name))
     }
+}
+
+/// A file macOS keeps for itself in the user's folders (MAC-F6): how Finder shows a folder, the
+/// attributes of the file beside it (`._name`), a disk's search index and the like.
+pub fn system_file(name: &str) -> bool {
+    name.starts_with("._")
+        || matches!(
+            name,
+            ".DS_Store"
+                | ".localized"
+                | ".Spotlight-V100"
+                | ".fseventsd"
+                | ".Trashes"
+                | ".TemporaryItems"
+                | ".DocumentRevisions-V100"
+                | ".apdisk"
+        )
 }
 
 /// A name a network filesystem gives a file that was deleted while still open, until it is
@@ -290,6 +315,24 @@ mod tests {
 
     fn listed(names: &[&str]) -> HashSet<String> {
         names.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn system_files_show_only_when_asked_on_a_mac() {
+        let mac = cfg!(target_os = "macos");
+        let quiet = HiddenRules::default();
+        let asked = HiddenRules::new(&HiddenPrefs {
+            system_files: true,
+            ..HiddenPrefs::default()
+        });
+        for name in ["._photo.jpg", ".DS_Store", ".localized", ".Spotlight-V100"] {
+            assert_eq!(quiet.shown(name, false, true, true), !mac, "{name}");
+            assert!(asked.shown(name, false, true, true), "{name}");
+            assert!(!asked.shown(name, false, true, false), "{name}");
+        }
+        for name in [".bashrc", ".DS_Store.txt", "_photo.jpg"] {
+            assert!(quiet.shown(name, false, true, true), "{name}");
+        }
     }
 
     #[test]

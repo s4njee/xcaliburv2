@@ -15,6 +15,8 @@ const PORTMAP: u32 = 100_000;
 const PORTMAP_PORT: u16 = 111;
 const PMAPPROC_GETPORT: u32 = 3;
 const MOUNT: u32 = 100_005;
+const MOUNTPROC3_MNT: u32 = 1;
+const MOUNTPROC3_UMNT: u32 = 3;
 const MOUNTPROC3_EXPORT: u32 = 5;
 const IPPROTO_TCP: u32 = 6;
 /// Replies are small; a server answering with more than this is not one to trust.
@@ -98,6 +100,67 @@ pub fn exports_at(
 ) -> Result<Vec<Export>, Error> {
     let started = Instant::now();
     let left = || deadline.saturating_sub(started.elapsed());
+    let mount = mount_service(host, portmapper, left())?;
+    let reply = call(host, mount, MOUNT, 3, MOUNTPROC3_EXPORT, &[], left())?;
+    parse_exports(&reply)
+        .ok_or_else(|| Error::Protocol(host.to_owned(), "an export list that doesn't parse".into()))
+}
+
+/// What a server answers when asked for an exported folder, as a mount asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MountAnswer {
+    Granted,
+    /// MOUNT's status: 13 (access) when the export's hosts leave this computer out, or when it
+    /// is `secure` and the asking port isn't a privileged one.
+    Refused(u32),
+}
+
+/// Whether `host` would let this computer mount `path`, asked from an ordinary port: what a
+/// macOS user's NFS mount does, so a refusal comes back in milliseconds rather than after
+/// minutes of the mount retrying. A granted folder is released again at once.
+pub fn would_mount(host: &str, path: &[u8], deadline: Duration) -> Result<MountAnswer, Error> {
+    let started = Instant::now();
+    let left = || deadline.saturating_sub(started.elapsed());
+    let portmapper = (host, PORTMAP_PORT)
+        .to_socket_addrs()
+        .map_err(|_| Error::UnknownHost(host.to_owned()))?
+        .next()
+        .ok_or_else(|| Error::UnknownHost(host.to_owned()))?;
+    would_mount_at(host, portmapper, path, left())
+}
+
+/// [`would_mount`] with the portmapper at `portmapper`.
+pub fn would_mount_at(
+    host: &str,
+    portmapper: SocketAddr,
+    path: &[u8],
+    deadline: Duration,
+) -> Result<MountAnswer, Error> {
+    let started = Instant::now();
+    let left = || deadline.saturating_sub(started.elapsed());
+    let mount = mount_service(host, portmapper, left())?;
+    let mut dirpath = Vec::new();
+    put_opaque(&mut dirpath, path);
+    let reply = call(host, mount, MOUNT, 3, MOUNTPROC3_MNT, &dirpath, left())?;
+    let status = Reader::new(&reply)
+        .u32()
+        .ok_or_else(|| Error::Protocol(host.to_owned(), "a short MOUNT reply".into()))?;
+    if status != 0 {
+        return Ok(MountAnswer::Refused(status));
+    }
+    // Only a courtesy: the server's list of who has what mounted.
+    let _ = call(host, mount, MOUNT, 3, MOUNTPROC3_UMNT, &dirpath, left());
+    Ok(MountAnswer::Granted)
+}
+
+/// The address of `host`'s MOUNT service (version 3, TCP), from its portmapper.
+fn mount_service(
+    host: &str,
+    portmapper: SocketAddr,
+    deadline: Duration,
+) -> Result<SocketAddr, Error> {
+    let started = Instant::now();
+    let left = || deadline.saturating_sub(started.elapsed());
     let mut getport = Vec::new();
     for word in [MOUNT, 3, IPPROTO_TCP, 0] {
         put_u32(&mut getport, word);
@@ -118,10 +181,7 @@ pub fn exports_at(
         .ok()
         .filter(|port| *port != 0)
         .ok_or_else(|| Error::NoMountService(host.to_owned()))?;
-    let mount = SocketAddr::new(portmapper.ip(), port);
-    let reply = call(host, mount, MOUNT, 3, MOUNTPROC3_EXPORT, &[], left())?;
-    parse_exports(&reply)
-        .ok_or_else(|| Error::Protocol(host.to_owned(), "an export list that doesn't parse".into()))
+    Ok(SocketAddr::new(portmapper.ip(), port))
 }
 
 /// The export holding `path` (bytes, absolute): the longest whose path is `path` or a folder
@@ -268,6 +328,12 @@ fn parse_exports(results: &[u8]) -> Option<Vec<Export>> {
     Some(exports)
 }
 
+fn put_opaque(out: &mut Vec<u8>, data: &[u8]) {
+    put_u32(out, data.len() as u32);
+    out.extend_from_slice(data);
+    out.resize(out.len().next_multiple_of(4), 0);
+}
+
 fn put_u32(out: &mut Vec<u8>, word: u32) {
     out.extend_from_slice(&word.to_be_bytes());
 }
@@ -404,6 +470,50 @@ mod tests {
         );
         *port.lock().unwrap() = address.port();
         address
+    }
+
+    #[test]
+    fn a_mount_is_asked_for_and_released_or_refused() {
+        for (status, expected) in [(0, MountAnswer::Granted), (13, MountAnswer::Refused(13))] {
+            let port = std::sync::Arc::new(std::sync::Mutex::new(0u16));
+            let at = port.clone();
+            let released = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let told = released.clone();
+            let mut answers: Vec<Answer> = vec![
+                Box::new(move |program, procedure, xid| {
+                    assert_eq!((program, procedure), (PORTMAP, PMAPPROC_GETPORT));
+                    let mut out = Vec::new();
+                    put_u32(&mut out, u32::from(*at.lock().unwrap()));
+                    reply(xid, 0, &out)
+                }),
+                Box::new(move |program, procedure, xid| {
+                    assert_eq!((program, procedure), (MOUNT, MOUNTPROC3_MNT));
+                    let mut out = Vec::new();
+                    put_u32(&mut out, status);
+                    if status == 0 {
+                        opaque(&mut out, b"handle");
+                        put_u32(&mut out, 1);
+                        put_u32(&mut out, 1);
+                    }
+                    reply(xid, 0, &out)
+                }),
+            ];
+            if status == 0 {
+                answers.push(Box::new(move |program, procedure, xid| {
+                    assert_eq!((program, procedure), (MOUNT, MOUNTPROC3_UMNT));
+                    told.store(true, std::sync::atomic::Ordering::SeqCst);
+                    reply(xid, 0, &[])
+                }));
+            }
+            let address = serve(answers, 1);
+            *port.lock().unwrap() = address.port();
+            let answer = would_mount_at("nas", address, b"/srv/media", Duration::from_secs(5));
+            assert_eq!(answer.unwrap(), expected);
+            assert_eq!(
+                released.load(std::sync::atomic::Ordering::SeqCst),
+                status == 0
+            );
+        }
     }
 
     #[test]

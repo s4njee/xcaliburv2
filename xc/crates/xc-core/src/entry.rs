@@ -6,6 +6,7 @@ pub(crate) mod selinux;
 pub use extract::check_symlink;
 pub use extract::{Destination, DestinationError, Existing};
 pub use extract::{ExtractPolicy, Extractor, Restore};
+pub(crate) use extract::{open_comparison_file, open_directory};
 
 use crate::Error;
 use crate::ErrorKind;
@@ -14,7 +15,7 @@ use crate::error::{Context, Result, ensure, fail, require};
 use filetime::FileTime;
 use std::ffi::OsStr;
 use std::fs::{self, File, Metadata};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
@@ -38,13 +39,175 @@ pub struct Entry {
 
 /// A member's logical byte stream, with optional sparse writes to regular files.
 pub trait EntryContent: Read {
-    fn write_file(&mut self, file: &mut File) -> io::Result<u64>;
+    fn write_file(&mut self, file: &mut File) -> io::Result<u64> {
+        self.write_to(&mut FileOutput {
+            file,
+            observer: None,
+            limit: None,
+        })
+    }
+
+    /// As [`EntryContent::write_file`], refusing to write more than `size` bytes, sparse holes
+    /// included: a header that understates a member can't fill the disk (EXT-4).
+    fn write_file_within(&mut self, file: &mut File, size: u64) -> io::Result<u64> {
+        self.write_to(&mut FileOutput::bounded(file, size))
+    }
+
+    #[doc(hidden)]
+    fn write_to(&mut self, output: &mut FileOutput<'_>) -> io::Result<u64> {
+        crate::copy(&mut &mut *self, output)
+    }
+
+    #[doc(hidden)]
+    fn extraction_digest(&self) -> Option<&crate::manifest::ExtractionDigest> {
+        None
+    }
 }
 
-impl EntryContent for &mut dyn Read {
-    fn write_file(&mut self, file: &mut File) -> io::Result<u64> {
-        crate::copy(self, file)
+impl EntryContent for &mut dyn Read {}
+
+trait FileObserver {
+    fn bytes(&mut self, bytes: &[u8]);
+    fn zeros(&mut self, len: u64) -> io::Result<()>;
+}
+
+impl<T: crate::stream::tap::Tap> FileObserver for T {
+    fn bytes(&mut self, bytes: &[u8]) {
+        self.update(bytes);
     }
+
+    fn zeros(&mut self, len: u64) -> io::Result<()> {
+        self.update_zeros(len)
+    }
+}
+
+/// The logical bytes of an extracted file, with optional observation of data and holes.
+#[doc(hidden)]
+pub struct FileOutput<'a> {
+    file: &'a mut File,
+    observer: Option<&'a mut dyn FileObserver>,
+    limit: Option<OutputLimit>,
+}
+
+struct OutputLimit {
+    size: u64,
+    position: u64,
+}
+
+impl<'a> FileOutput<'a> {
+    pub(crate) fn observing(file: &'a mut File, tap: &'a mut impl crate::stream::tap::Tap) -> Self {
+        Self {
+            file,
+            observer: Some(tap),
+            limit: None,
+        }
+    }
+
+    pub(crate) fn observing_within(
+        file: &'a mut File,
+        tap: &'a mut impl crate::stream::tap::Tap,
+        size: u64,
+    ) -> Self {
+        Self {
+            file,
+            observer: Some(tap),
+            limit: Some(OutputLimit { size, position: 0 }),
+        }
+    }
+
+    pub(crate) fn bounded(file: &'a mut File, size: u64) -> Self {
+        Self {
+            file,
+            observer: None,
+            limit: Some(OutputLimit { size, position: 0 }),
+        }
+    }
+
+    pub(crate) fn hole(&mut self, len: u64) -> io::Result<()> {
+        self.check_room(len)?;
+        let offset = i64::try_from(len)
+            .map_err(|_| io::Error::other("sparse hole exceeds supported file size"))?;
+        self.file.seek(SeekFrom::Current(offset))?;
+        self.advance(len);
+        if let Some(observer) = &mut self.observer {
+            observer.zeros(len)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn set_len(&self, size: u64) -> io::Result<()> {
+        if self.limit.as_ref().is_some_and(|limit| size > limit.size) {
+            return Err(Self::oversized());
+        }
+        self.file.set_len(size)
+    }
+
+    fn check_room(&self, size: u64) -> io::Result<()> {
+        if self
+            .limit
+            .as_ref()
+            .is_some_and(|limit| size > limit.size - limit.position)
+        {
+            return Err(Self::oversized());
+        }
+        Ok(())
+    }
+
+    fn advance(&mut self, size: u64) {
+        if let Some(limit) = &mut self.limit {
+            limit.position += size;
+        }
+    }
+
+    fn oversized() -> io::Error {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the member holds more bytes than its stated size",
+        )
+    }
+}
+
+impl Write for FileOutput<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.check_room(bytes.len() as u64)?;
+        let n = self.file.write(bytes)?;
+        self.advance(n as u64);
+        if let Some(observer) = &mut self.observer {
+            observer.bytes(&bytes[..n]);
+        }
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn bounded_extraction_output_counts_data_and_sparse_holes() {
+    let mut file = tempfile::tempfile().unwrap();
+    let mut output = FileOutput::bounded(&mut file, 5);
+    output.write_all(b"ab").unwrap();
+    output.hole(2).unwrap();
+    assert_eq!(
+        output.write(b"cd").unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert_eq!(
+        output.hole(2).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert_eq!(
+        output.set_len(6).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+    output.write_all(b"e").unwrap();
+    output.set_len(5).unwrap();
+    file.rewind().unwrap();
+    let mut contents = Vec::new();
+    file.read_to_end(&mut contents).unwrap();
+    assert_eq!(contents, b"ab\0\0e");
 }
 
 #[derive(Clone, Debug)]

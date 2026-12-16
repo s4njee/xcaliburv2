@@ -20,12 +20,20 @@ use std::io::{BufRead, BufReader};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::net::UnixDatagram;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+/// Set the provider on the HTTP agent so embedded users can choose their own process default.
+pub fn http_tls_config() -> ureq::tls::TlsConfig {
+    let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    ureq::tls::TlsConfig::builder().unversioned_rustls_crypto_provider(provider).build()
+}
 
 /// What ssh's log showed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -40,9 +48,56 @@ pub struct Seen {
     pub ssh_warned: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct XshInfo {
+    pub peer: String,
+    pub fingerprint: String,
+    /// Full authenticated peer key when the connector supports the v2 report.
+    pub key: Option<String>,
+    pub path: &'static str,
+    pub rtt_micros: Option<u64>,
+    pub data_transport: &'static str,
+    pub lanes: u8,
+    pub requested_lanes: u8,
+    pub adaptive: bool,
+    pub ktls: bool,
+}
+
+/// The transport that reported a handshake for a transfer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransportKind {
+    Ssh,
+    Iroh,
+    Xsh,
+}
+
+impl TransportKind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Ssh => "ssh",
+            Self::Iroh => "iroh",
+            Self::Xsh => "xsh",
+        }
+    }
+}
+
+/// Negotiation details observed by the local transport. Absent fields were unavailable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransportInfo {
+    pub kind: TransportKind,
+    pub kex: Option<String>,
+    pub cipher: Option<String>,
+    pub post_quantum: Option<bool>,
+    pub shared: bool,
+    pub xsh: Option<XshInfo>,
+}
+
 /// One run's ssh log (`context::Context::ssh`).
 pub(crate) struct State {
-    seen: Mutex<Option<Seen>>,
+    seen: Mutex<Option<Arc<Mutex<Seen>>>>,
+    endpoint: Mutex<EndpointReports>,
+    relay_hops: Mutex<Option<RelayHops>>,
+    ssh_selected: AtomicBool,
     relay: Mutex<Option<JoinHandle<()>>>,
     /// The user has not turned ssh's weak-crypto warning off (`WarnWeakCrypto no`).
     warn_weak: AtomicBool,
@@ -50,14 +105,50 @@ pub(crate) struct State {
     fifo_dir: Mutex<Option<PathBuf>>,
 }
 
+#[derive(Default)]
+struct EndpointReports {
+    info: Option<TransportInfo>,
+    socket: Option<UnixDatagram>,
+}
+
 impl State {
     pub(crate) fn new() -> State {
-        State { seen: Mutex::new(None), relay: Mutex::new(None), warn_weak: AtomicBool::new(true), fifo_dir: Mutex::new(None) }
+        State {
+            seen: Mutex::new(None),
+            endpoint: Mutex::new(EndpointReports::default()),
+            relay_hops: Mutex::new(None),
+            ssh_selected: AtomicBool::new(false),
+            relay: Mutex::new(None),
+            warn_weak: AtomicBool::new(true),
+            fifo_dir: Mutex::new(None),
+        }
     }
 }
 
 fn state<R>(f: impl FnOnce(&State) -> R) -> R {
     crate::context::with(|context| f(&context.ssh))
+}
+
+pub(crate) type RelayHops = [(&'static str, Option<TransportInfo>); 2];
+
+pub(crate) fn record_relay(source: Option<TransportInfo>, destination: Option<TransportInfo>) {
+    state(|state| *state.relay_hops.lock().unwrap() = Some([("source", source), ("destination", destination)]));
+}
+
+pub(crate) fn relay_hops() -> Option<RelayHops> {
+    state(|state| state.relay_hops.lock().unwrap().clone())
+}
+
+pub(crate) fn begin_peer() {
+    state(|state| {
+        *state.seen.lock().unwrap() = None;
+        *state.endpoint.lock().unwrap() = EndpointReports::default();
+        state.ssh_selected.store(false, Relaxed);
+    });
+}
+
+pub(crate) fn select_ssh() {
+    state(|state| state.ssh_selected.store(true, Relaxed));
 }
 
 /// The lines DEBUG1 adds that carry no `debug1:` prefix (ssh's VERBOSE level).
@@ -108,13 +199,18 @@ pub struct Watch {
     /// of file before ssh has opened the FIFO. Dropped at ssh's first line.
     keeper: Option<File>,
     level: Level,
+    path: PathBuf,
 }
 
 fn remove_fifo() {
     if let Some(dir) = state(|state| state.fifo_dir.lock().unwrap().take()) {
-        let _ = std::fs::remove_file(dir.join("log"));
-        let _ = std::fs::remove_dir(&dir);
+        remove_fifo_dir(&dir);
     }
+}
+
+fn remove_fifo_dir(dir: &std::path::Path) {
+    let _ = std::fs::remove_file(dir.join("log"));
+    let _ = std::fs::remove_dir(dir);
 }
 
 unsafe extern "C" {
@@ -175,15 +271,18 @@ pub fn watch(command: &mut Command, words: &[OsString], config: Option<&[u8]>) -
         command.arg("-o").arg("LogLevel=DEBUG1");
     }
     command.arg("-E").arg(&path);
-    Some(Watch { reader: Some(reader), keeper: Some(keeper), level })
+    Some(Watch { reader: Some(reader), keeper: Some(keeper), level, path })
 }
 
 impl Watch {
     /// After ssh has started: read its log.
     pub fn start(mut self) {
         let (Some(reader), keeper, level) = (self.reader.take(), self.keeper.take(), self.level) else { return };
-        state(|state| *state.seen.lock().unwrap() = Some(Seen::default()));
-        let thread = std::thread::Builder::new().name("ssh-log".into()).spawn(crate::context::wrap(move || relay(reader, keeper, level)));
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        state(|state| *state.seen.lock().unwrap() = Some(seen.clone()));
+        let path = self.path.clone();
+        let thread = std::thread::Builder::new().name("ssh-log".into())
+            .spawn(crate::context::wrap(move || relay(reader, keeper, level, seen, path)));
         if let Ok(thread) = thread {
             state(|state| *state.relay.lock().unwrap() = Some(thread));
         }
@@ -199,14 +298,16 @@ impl Drop for Watch {
     }
 }
 
-fn relay(reader: File, mut keeper: Option<File>, level: Level) {
+fn relay(reader: File, mut keeper: Option<File>, level: Level, seen: Arc<Mutex<Seen>>, path: PathBuf) {
     for line in BufReader::new(reader).split(b'\n') {
         // ssh has the FIFO open: the end of file is now ssh's.
         if keeper.take().is_some() {
-            remove_fifo();
+            if let Some(dir) = path.parent() {
+                remove_fifo_dir(dir);
+            }
         }
         let Ok(line) = line else { break };
-        let pass = state(|state| take(&line, level, state.seen.lock().unwrap().get_or_insert_with(Seen::default)));
+        let pass = take(&line, level, &mut seen.lock().unwrap());
         if pass {
             let mut text = line;
             text.push(b'\n');
@@ -268,12 +369,137 @@ pub fn post_quantum(kex: &str) -> bool {
 
 /// What this run's ssh negotiated, if it was watched.
 pub fn seen() -> Option<Seen> {
-    state(|state| state.seen.lock().unwrap().clone())
+    let seen = state(|state| state.seen.lock().unwrap().clone())?;
+    let value = seen.lock().unwrap().clone();
+    Some(value)
+}
+
+/// A separate local socket keeps remote stderr out of the handshake report. An older helper
+/// may ignore it, so the engine reads it without blocking after the wire HELLO arrives.
+pub fn helper_report_socket(command: &mut Command) -> std::io::Result<(UnixDatagram, UnixDatagram)> {
+    let (reader, writer) = UnixDatagram::pair()?;
+    reader.set_nonblocking(true)?;
+    let fd = writer.as_raw_fd();
+    command.env("XS_HELPER_TRANSPORT_FD", fd.to_string());
+    // SAFETY: the child calls fcntl on the socket kept open by its parent through spawn.
+    unsafe { command.pre_exec(move || crate::ffi::inheritable(fd, true)) };
+    Ok((reader, writer))
+}
+
+pub fn read_endpoint_report(socket: UnixDatagram, kind: TransportKind) {
+    let info = receive_endpoint_report(&socket, kind);
+    state(|state| {
+        *state.endpoint.lock().unwrap() = EndpointReports {
+            info, socket: (kind == TransportKind::Xsh).then_some(socket),
+        };
+    });
+}
+
+fn receive_endpoint_report(socket: &UnixDatagram, kind: TransportKind) -> Option<TransportInfo> {
+    let mut bytes = [0; 512];
+    let length = socket.recv(&mut bytes).ok()?;
+    (kind == TransportKind::Xsh).then(|| parse_xsh_report(&bytes[..length])).flatten()
+        .or_else(|| parse_helper_report(&bytes[..length]).map(|(group, pq)| TransportInfo {
+            kind, kex: Some(group), cipher: None, post_quantum: Some(pq), shared: false, xsh: None,
+        }))
+}
+
+fn endpoint_info() -> Option<TransportInfo> {
+    state(|state| {
+        let mut endpoint = state.endpoint.lock().unwrap();
+        while let Some(info) = endpoint.socket.as_ref().and_then(|socket| receive_endpoint_report(socket, TransportKind::Xsh)) {
+            endpoint.info = Some(info);
+        }
+        endpoint.info.clone()
+    })
+}
+
+fn parse_xsh_report(bytes: &[u8]) -> Option<TransportInfo> {
+    let mut fields = std::str::from_utf8(bytes).ok()?.split_ascii_whitespace();
+    let version = fields.next()?;
+    let group = fields.next()?;
+    let peer = fields.next()?;
+    let fingerprint = fields.next()?;
+    let path = fields.next()?;
+    let rtt = fields.next()?;
+    let mode = fields.next()?;
+    let lanes = fields.next()?;
+    let requested = fields.next()?;
+    let cipher = fields.next()?;
+    let key = match (version, fields.next()) {
+        ("v1", None) => None,
+        ("v2", Some(key)) if key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            let mut bytes = [0; 32];
+            for (offset, byte) in bytes.iter_mut().enumerate() {
+                *byte = u8::from_str_radix(&key[2 * offset..2 * offset + 2], 16).ok()?;
+            }
+            let digest = blake3::hash(&bytes).to_hex();
+            if x_term::fmt::peer_fingerprint(digest.as_str())?.as_str() != fingerprint {
+                return None;
+            }
+            Some(key.to_ascii_lowercase())
+        }
+        _ => return None,
+    };
+    let adaptive = match fields.next() {
+        None => false,
+        Some("adaptive") if key.is_some() => true,
+        _ => return None,
+    };
+    if fields.next().is_some() || group != "X25519MLKEM768" { return None; }
+    let path = match path {
+        "direct" => "direct",
+        "punched" => "punched",
+        "relayed" => "relayed",
+        "unknown" => "unknown",
+        _ => return None,
+    };
+    let lanes: u8 = lanes.parse().ok()?;
+    let requested_lanes: u8 = requested.parse().ok()?;
+    let (data_transport, cipher) = match (mode, lanes, cipher) {
+        ("control", 0, "-") => ("quic_control", None),
+        ("quic", 1..=16, "-") => ("quic", None),
+        ("tcp", 1..=16, "AES-256-GCM" | "ChaCha20-Poly1305") => ("tcp", Some(cipher.to_string())),
+        _ => return None,
+    };
+    if requested_lanes > 16 || lanes > requested_lanes {
+        return None;
+    }
+    let rtt_micros = if rtt == "-" { None } else { Some(rtt.parse().ok()?) };
+    Some(TransportInfo {
+        kind: TransportKind::Xsh, kex: Some(group.into()), cipher, post_quantum: Some(true), shared: false,
+        xsh: Some(XshInfo {
+            peer: peer.into(), fingerprint: fingerprint.into(), key, path, rtt_micros,
+            data_transport, lanes, requested_lanes, adaptive, ktls: false,
+        }),
+    })
+}
+
+fn parse_helper_report(bytes: &[u8]) -> Option<(String, bool)> {
+    let (group, pq) = std::str::from_utf8(bytes).ok()?.split_once(' ')?;
+    if group.is_empty() || !group.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_') {
+        return None;
+    }
+    Some((group.into(), pq.parse().ok()?))
 }
 
 /// One line for `-v` and `--stats`: `ssh mlkem768x25519-sha256 (post-quantum), cipher aes128-gcm`.
 pub fn describe() -> Option<String> {
-    describe_seen(&seen()?)
+    if let Some(info) = endpoint_info() {
+        let class = if info.post_quantum == Some(true) { "post-quantum" } else { "classical" };
+        return Some(format!("{} {} ({class})", info.kind.name(), info.kex.as_deref()?));
+    }
+    seen().as_ref().and_then(describe_seen)
+        .or_else(|| state(|state| state.ssh_selected.load(Relaxed)).then(|| "ssh".into()))
+}
+
+pub(crate) fn describe_relay_hop(info: &TransportInfo) -> String {
+    if info.kind == TransportKind::Ssh {
+        let seen = Seen { kex: info.kex.clone(), cipher: info.cipher.clone(), shared: info.shared, ..Seen::default() };
+        return describe_seen(&seen).unwrap_or_else(|| "ssh".into());
+    }
+    let class = if info.post_quantum == Some(true) { "post-quantum" } else { "classical" };
+    info.kex.as_deref().map_or_else(|| info.kind.name().into(), |kex| format!("{} {kex} ({class})", info.kind.name()))
 }
 
 fn describe_seen(seen: &Seen) -> Option<String> {
@@ -288,32 +514,129 @@ fn describe_seen(seen: &Seen) -> Option<String> {
     }
 }
 
-/// The `transport` member of `--progress=json`'s `done` event: an object, or `null`
-/// when the transport was not ssh or ssh's log was not watched.
+/// The `transport` member of progress events. Unknown negotiation fields are `null`.
 pub fn json() -> String {
-    let Some(seen) = seen() else { return "null".to_string() };
-    let quote = |value: &Option<String>| match value {
-        Some(value) => format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\"")),
-        None => "null".to_string(),
-    };
-    let pq = match &seen.kex {
-        Some(kex) => post_quantum(kex).to_string(),
-        None => "null".to_string(),
-    };
+    json_info(info().as_ref())
+}
+
+pub(crate) fn json_info(info: Option<&TransportInfo>) -> String {
+    use x_term::event::quote;
+    let Some(info) = info else { return "null".to_string() };
+    let kind = info.kind.name();
+    let value = |text: &Option<String>| text.as_deref().map_or_else(|| "null".to_string(), quote);
+    let pq = info.post_quantum.map_or("null", |pq| if pq { "true" } else { "false" });
+    let xsh = info.xsh.as_ref().map_or_else(String::new, |info| {
+        let rtt = info.rtt_micros.map_or_else(|| "null".into(), |rtt| rtt.to_string());
+        let reason = match (info.data_transport, info.requested_lanes) {
+            ("tcp", _) if info.adaptive => "adaptive_tcp_lanes",
+            ("tcp", _) => "tcp_lanes_requested",
+            ("quic", _) => "tcp_unavailable",
+            (_, 0) => "single_stream_requested",
+            _ => "peer_declined_lanes",
+        };
+        format!(
+            ",\"peer\":{},\"fingerprint\":{},\"key\":{},\"path\":\"{}\",\"rtt_micros\":{rtt},\"data_transport\":\"{}\",\"lanes\":{},\"requested_lanes\":{},\"adaptive\":{},\"ktls\":{},\"reason\":\"{reason}\"",
+            quote(&info.peer), quote(&info.fingerprint), value(&info.key), info.path, info.data_transport,
+            info.lanes, info.requested_lanes, info.adaptive, info.ktls,
+        )
+    });
     format!(
-        "{{\"kind\":\"ssh\",\"kex\":{},\"cipher\":{},\"post_quantum\":{pq},\"shared\":{}}}",
-        quote(&seen.kex),
-        quote(&seen.cipher),
-        seen.shared
+        "{{\"kind\":\"{kind}\",\"kex\":{},\"cipher\":{},\"post_quantum\":{pq},\"shared\":{}{xsh}}}",
+        value(&info.kex),
+        value(&info.cipher),
+        info.shared
     )
+}
+
+/// Capture negotiation before opening the next peer clears its temporary handshake state.
+pub(crate) fn snapshot() -> Option<TransportInfo> {
+    if state(|state| state.ssh_selected.load(Relaxed)) {
+        settled();
+    }
+    info()
+}
+
+pub fn info() -> Option<TransportInfo> {
+    if let Some(info) = endpoint_info() {
+        return Some(info);
+    }
+    let seen = seen().or_else(|| state(|state| state.ssh_selected.load(Relaxed)).then(Seen::default))?;
+    Some(TransportInfo {
+        kind: TransportKind::Ssh,
+        post_quantum: seen.kex.as_deref().map(post_quantum),
+        kex: seen.kex,
+        cipher: seen.cipher,
+        shared: seen.shared,
+        xsh: None,
+    })
 }
 
 // --require-pq (backlog-crypto K4).
 
-/// `--require-pq`, else `$XSYNC_REQUIRE_PQ` (1, yes or true).
-pub fn require_pq(cli: &crate::cli::Cli) -> bool {
+#[derive(Clone, Debug)]
+pub(crate) struct PqRule {
+    hosts: Vec<OsString>,
+    required: bool,
+}
+
+/// Read the personal policy shared by transfers and `--install`.
+pub(crate) fn load_pq_defaults(cli: &mut crate::cli::Cli) -> std::io::Result<()> {
+    if cli.require_pq.is_some() {
+        return Ok(());
+    }
+    if let Some(value) = std::env::var_os("XSYNC_REQUIRE_PQ") {
+        cli.require_pq = Some(matches!(value.as_bytes().to_ascii_lowercase().as_slice(), b"1" | b"yes" | b"true"));
+        return Ok(());
+    }
+    let explicit = std::env::var_os("XSYNC_CONFIG");
+    let path = match &explicit {
+        Some(path) if path.is_empty() => return Ok(()),
+        Some(path) => PathBuf::from(path),
+        None => {
+            let dir = std::env::var_os("XDG_CONFIG_HOME")
+                .filter(|path| !path.is_empty())
+                .map(PathBuf::from)
+                .or_else(|| std::env::var_os("HOME").filter(|path| !path.is_empty()).map(|home| PathBuf::from(home).join(".config")));
+            let Some(dir) = dir else { return Ok(()) };
+            dir.join("xsync/config")
+        }
+    };
+    let content = match std::fs::read(&path) {
+        Ok(content) => content,
+        Err(error) if explicit.is_none() && error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(std::io::Error::new(error.kind(), format!("reading {}: {error}", path.display()))),
+    };
+    for (index, line) in content.split(|&byte| byte == b'\n').enumerate() {
+        let mut words = line.split(|byte| byte.is_ascii_whitespace()).filter(|word| !word.is_empty());
+        let (required, for_hosts) = match words.next() {
+            Some(b"--require-pq") => (true, false),
+            Some(b"--no-require-pq") => (false, false),
+            Some(b"--require-pq-for") => (true, true),
+            Some(b"--no-require-pq-for") => (false, true),
+            _ => continue,
+        };
+        let hosts: Vec<_> = words.map(|host| OsStr::from_bytes(host).to_os_string()).collect();
+        if hosts.is_empty() == for_hosts {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("{} line {}: use --require-pq without arguments or --require-pq-for followed by host names (or their --no- forms)", path.display(), index + 1),
+            ));
+        }
+        cli.pq_defaults.push(PqRule { hosts, required });
+    }
+    Ok(())
+}
+
+/// The explicit flag or environment default wins over the last matching personal rule.
+pub fn require_pq(cli: &crate::cli::Cli, host: &[u8]) -> bool {
     cli.require_pq.unwrap_or_else(|| {
-        std::env::var("XSYNC_REQUIRE_PQ").is_ok_and(|value| matches!(value.to_ascii_lowercase().as_str(), "1" | "yes" | "true"))
+        let bare = host.rsplit(|&byte| byte == b'@').next().unwrap_or(host);
+        cli.pq_defaults.iter().rev().find(|rule| {
+            rule.hosts.is_empty() || rule.hosts.iter().any(|name| {
+                let name = name.as_bytes();
+                name.eq_ignore_ascii_case(host) || name.eq_ignore_ascii_case(bare)
+            })
+        }).is_some_and(|rule| rule.required)
     })
 }
 
@@ -333,16 +656,17 @@ pub fn refuse_kex_in_e(words: &[OsString]) -> std::io::Result<()> {
     Ok(())
 }
 
-/// With `--require-pq` and ssh's log not watched (`-q`, a quiet `LogLevel`, `-E`): a fresh
-/// connection is held to the exchanges by `KexAlgorithms`, but a ControlMaster connection
-/// it reuses is not, and nothing would show which one ran.
-pub fn unwatched_pq_check(config: Option<&[u8]>) -> std::io::Result<()> {
-    let shared = config.and_then(|config| config_value(config, b"controlpath")).is_some_and(|path| path != b"none");
-    if shared {
-        return Err(refuse(
-            "--require-pq cannot confirm the key exchange: ssh's log is quiet and a ControlMaster connection could be reused (add -o ControlPath=none to -e, or raise ssh's LogLevel)".to_string(),
-        ));
+/// Old helpers ignore XS_HELPER_REQUIRE_PQ, so check the local executable before sending anything.
+pub fn require_pq_of_helper(command: &mut Command) -> std::io::Result<()> {
+    let capability = Command::new(command.get_program())
+        .arg("supports-require-pq")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    if !capability.is_ok_and(|output| output.status.success() && output.stdout == b"X25519MLKEM768\n") {
+        return Err(refuse("--require-pq needs xs-helper with X25519MLKEM768 enforcement; update the local helper".into()));
     }
+    command.env("XS_HELPER_REQUIRE_PQ", "1");
     Ok(())
 }
 
@@ -352,7 +676,7 @@ fn settled() -> Option<Seen> {
     let deadline = Instant::now() + Duration::from_millis(500);
     loop {
         let seen = seen()?;
-        if seen.kex.is_some() || seen.shared || Instant::now() >= deadline {
+        if (seen.kex.is_some() && seen.cipher.is_some()) || seen.shared || Instant::now() >= deadline {
             return Some(seen);
         }
         std::thread::sleep(Duration::from_millis(5));
@@ -361,13 +685,13 @@ fn settled() -> Option<Seen> {
 
 /// After HELLO with `--require-pq`: the reason to stop, if the exchange was not post-quantum.
 pub fn confirm_pq(host: &str) -> Option<String> {
-    // Not watched: `unwatched_pq_check` and KexAlgorithms already decided.
+    // SSH must make a fresh connection using KexAlgorithms even when we cannot watch it.
     let seen = settled()?;
     match &seen.kex {
         Some(kex) if post_quantum(kex) => None,
         Some(kex) => Some(format!("{host} negotiated a classical key exchange ({kex}); --require-pq refuses it")),
         None if seen.shared => Some(format!(
-            "this transfer to {host} reused an existing ControlMaster connection, whose key exchange xs-rs cannot see; --require-pq refuses it (add -o ControlPath=none to -e, or close the master with ssh -O exit)"
+            "this transfer to {host} reused an existing ControlMaster connection; --require-pq requires a fresh key exchange"
         )),
         None => Some(format!("ssh did not report the key exchange with {host}; --require-pq refuses the transfer")),
     }
@@ -408,6 +732,19 @@ pub fn refusal(host: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xsh_reports_accept_old_connectors_and_validate_the_complete_key() {
+        let key = "00".repeat(32);
+        let fingerprint = x_term::fmt::peer_fingerprint(blake3::hash(&[0; 32]).to_hex().as_str()).unwrap();
+        let fields = format!("X25519MLKEM768 peer {fingerprint} direct - control 0 0 -");
+        let v1 = parse_xsh_report(format!("v1 {fields}").as_bytes()).unwrap();
+        assert_eq!(v1.xsh.unwrap().key, None);
+        let v2 = parse_xsh_report(format!("v2 {fields} {key}").as_bytes()).unwrap();
+        assert_eq!(v2.xsh.unwrap().key.as_deref(), Some(key.as_str()));
+        assert!(parse_xsh_report(format!("v2 {fields} {}", "ff".repeat(32)).as_bytes()).is_none());
+        assert!(parse_xsh_report(format!("v2 {fields} {key} extra").as_bytes()).is_none());
+    }
 
     fn words(text: &str) -> Vec<OsString> {
         text.split(' ').map(OsString::from).collect()
@@ -482,9 +819,6 @@ mod tests {
         assert!(refuse_kex_in_e(&words("ssh -o KexAlgorithms=curve25519-sha256")).is_err());
         assert!(refuse_kex_in_e(&words("ssh -oKEXALGORITHMS=+diffie-hellman-group1-sha1")).is_err());
         assert!(refuse_kex_in_e(&words("ssh -p 22")).is_ok());
-        assert!(unwatched_pq_check(Some(b"controlpath /tmp/cm\n")).is_err());
-        assert!(unwatched_pq_check(Some(b"controlpath none\n")).is_ok());
-        assert!(unwatched_pq_check(Some(b"user me\n")).is_ok());
     }
 
     #[test]

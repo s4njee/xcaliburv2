@@ -27,6 +27,9 @@ x-config.workspace = true
 xc-core.workspace = true
 x-term.workspace = true
 xct.workspace = true
+age.workspace = true
+aws-lc-rs.workspace = true
+base64.workspace = true
 clap = { workspace = true, features = ["derive"] }
 console.workspace = true
 rustix = { workspace = true, features = ["fs"] }
@@ -35,20 +38,39 @@ encoding_rs.workspace = true
 filetime.workspace = true
 globset.workspace = true
 libc.workspace = true
+minisign.workspace = true
+qrcode = { workspace = true, features = ["std"] }
 ratatui = { workspace = true, features = ["crossterm"] }
 regex.workspace = true
+rpassword.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
+slh-dsa = { workspace = true, features = ["zeroize"] }
 shlex.workspace = true
 strsim.workspace = true
 tempfile.workspace = true
 ureq = { workspace = true, features = ["rustls"] }
 zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
 toml = { workspace = true, features = ["parse", "serde", "std"] }
+zeroize.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+async-io.workspace = true
+futures-lite.workspace = true
+oo7 = { workspace = true, features = ["async-std", "native_crypto"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3.7"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3.6.3", features = ["windows-native"] }
 
 [dev-dependencies]
+blake3.workspace = true
 flate2.workspace = true
+hex.workspace = true
+jsonschema = { version = "0.60.2", default-features = false }
 x-docs.workspace = true
 libc.workspace = true
 tar = { workspace = true, features = ["default"] }

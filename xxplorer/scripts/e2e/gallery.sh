@@ -117,7 +117,11 @@ if [[ "${1:-}" == --nested ]]; then
     pos=$(find_word gallery-homelist more 230) || fail "the more folder"
     ptr move $pos right-click
     sleep 0.6
-    pos=$(find_word gallery-menu 'Gallery' 230) || fail "the folder menu offers Add to Gallery"
+    # Add to Gallery is under Tools (backlog-ui.md UI-6).
+    pos=$(find_word gallery-menu 'Tools' 230) || fail "the folder menu has Tools"
+    ptr move $pos click
+    sleep 0.5
+    pos=$(find_word gallery-tools 'Gallery' 230) || fail "the folder menu's Tools offers Add to Gallery"
     ptr move $pos click
     sleep 0.5
     grep -q "$h/more" "$W/xdg/config/xxplorer/config.toml" ||
@@ -192,7 +196,7 @@ cc -I "$W" "$root/spikes/dnd/virtual-pointer.c" "$W/pointer.c" -lwayland-client 
 export XDG_RUNTIME_DIR="$W/runtime" XDG_CACHE_HOME="$W/xdg/cache" XDG_STATE_HOME="$W/xdg/state" \
     XDG_DATA_HOME="$W/xdg/data" XDG_CONFIG_HOME="$W/xdg/config" HOME="$h" W \
     WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER=pixman XDG_CURRENT_DESKTOP=labwc \
-    XXPLORER_THEME=shadcn-dark XXPLORER_SCALE=100
+    XXPLORER_THEME=high-contrast XXPLORER_SCALE=100
 unset WAYLAND_DISPLAY DISPLAY XXPLORER_FILEMANAGER1 XXPLORER_MULTI_INSTANCE
 printf -v startup '%q --nested %q' "$0" "$out"
 timeout 180s dbus-run-session --config-file="$root/scripts/e2e/session.conf" -- \

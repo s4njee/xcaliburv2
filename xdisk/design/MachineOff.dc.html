@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>A machine that does not answer</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="xxdisk.css">
+<link rel="stylesheet" href="ds/blackbird/components/bundle.css">
+<script src="ds/blackbird/components/bundle.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0b0c0d}
+a{color:#9097c1}a:hover{color:#e8eaed}
+</style>
+</helmet>
+<div style="box-sizing: border-box; padding: 40px; background: var(--bg-canvas); font-family: var(--font-sans); color: var(--text-body); font-variant-numeric: tabular-nums;">
+<div style="max-width: 1280px; margin: 0 auto; min-height: 760px; display: flex; flex-direction: column; background: var(--bg-app); border: 1px solid var(--border-window); border-radius: var(--radius-native-window); box-shadow: var(--shadow-window); overflow: hidden;">
+<header style="min-height: var(--h-native-toolbar); display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; box-sizing: border-box; background: var(--bg-toolbar); border-bottom: 1px solid var(--border-default);">
+  <div style="display: flex; align-items: center; gap: 8px;">
+    <span aria-hidden="true" style="width: 12px; height: 12px; border: 2px solid var(--accent-ink); border-radius: 2px; display: inline-block;"></span>
+    <span style="font-size: 13px; font-weight: 600; letter-spacing: 0.04em; color: var(--text-primary);">Drives</span>
+  </div>
+  <div style="display: flex; gap: 4px; margin-left: 8px;"><x-import component-from-global-scope="Blackbird.IconButton" native="{{yes}}" label="Back">‹</x-import><x-import component-from-global-scope="Blackbird.IconButton" native="{{yes}}" label="Forward" disabled="{{yes}}">›</x-import></div>
+  <nav aria-label="Location" style="display: flex; align-items: center; gap: 6px; font-size: 13px; padding: 0 6px; min-width: 0; flex: 1 1 200px;"><span aria-current="page" style="color: var(--text-primary); font-weight: 600;">desktop</span><span aria-hidden="true" style="color: var(--text-dim);">›</span><span aria-current="page" style="color: var(--text-primary); font-weight: 600;">Overview</span></nav>
+  <div style="width: 280px;"><x-import component-from-global-scope="Blackbird.TextField" glyph="⌕" placeholder="Search drives and serial numbers   Ctrl+F"></x-import></div>
+  <div style="display: flex; gap: 4px;"><x-import component-from-global-scope="Blackbird.IconButton" native="{{yes}}" label="Read again">⟳</x-import><x-import component-from-global-scope="Blackbird.IconButton" native="{{yes}}" label="More">⋯</x-import></div>
+  <div style="display: flex; gap: 4px; margin-left: 6px; padding-left: 10px; border-left: 1px solid var(--border-default);"><x-import component-from-global-scope="Blackbird.IconButton" label="Minimize">–</x-import><x-import component-from-global-scope="Blackbird.IconButton" label="Maximize">▢</x-import><x-import component-from-global-scope="Blackbird.IconButton" label="Close window">✕</x-import></div>
+</header>
+<div style="flex: 1; display: flex; flex-wrap: wrap;">
+<aside aria-label="Machines and drives" style="flex: 1 1 228px; max-width: 100%; box-sizing: border-box; background: var(--bg-sidebar); border-right: 1px solid var(--border-default); padding: 10px 10px 16px; display: flex; flex-direction: column; gap: 2px;"><div style="font-size: 11px; font-weight: 600; color: var(--text-dim); padding: 4px 8px;">Machines</div><a class="bb-side bb-native" href="Main.dc.html"><span class="bb-side-label">workstation</span><svg role="img" aria-label="Watch" width="10" height="10" viewBox="0 0 12 12" style="flex: none; display: block;"><path d="M6 0.8 L11.6 10.8 H0.4 Z" fill="var(--status-warn)"></path></svg></a><a class="bb-side bb-native" href="MachineOff.dc.html" style="background: var(--bg-control-active); color: var(--text-primary); font-weight: 500;"><span class="bb-side-label">desktop</span><svg role="img" aria-label="Unknown" width="10" height="10" viewBox="0 0 12 12" style="flex: none; display: block;"><circle cx="6" cy="6" r="4" fill="none" stroke="var(--text-dim)" stroke-width="1.6"></circle></svg></a><a class="bb-side bb-native" href="Main.dc.html"><span class="bb-side-label">macbook</span><svg role="img" aria-label="OK" width="10" height="10" viewBox="0 0 12 12" style="flex: none; display: block;"><circle cx="6" cy="6" r="4.5" fill="var(--status-ok)"></circle></svg></a><div style="font-size: 11px; font-weight: 600; color: var(--text-dim); padding: 14px 8px 4px;">desktop</div><a class="bb-side bb-native" href="MachineOff.dc.html" aria-current="true"><span class="bb-side-label">Overview</span></a><a class="bb-side bb-native" href="MachineOff.dc.html"><span class="bb-side-label">All drives</span><span class="bb-side-count">1</span></a><div style="font-size: 11px; font-weight: 600; color: var(--text-dim); padding: 14px 8px 4px;">Drives</div><a class="bb-side bb-native" href="MachineOff.dc.html"><span class="bb-side-label">Kingston 1 TB</span><svg role="img" aria-label="OK" width="10" height="10" viewBox="0 0 12 12" style="flex: none; display: block;"><circle cx="6" cy="6" r="4.5" fill="var(--status-ok)"></circle></svg></a></aside>
+<main style="flex: 999 1 560px; min-width: 0; box-sizing: border-box; padding: 20px; display: flex; flex-direction: column; gap: 22px;">
+<div style="border: 1px solid var(--border-default); border-radius: var(--radius-card); background: var(--bg-chrome); "><div style="display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 16px;"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 12 12" style="flex: none; display: block;"><circle cx="6" cy="6" r="4" fill="none" stroke="var(--text-dim)" stroke-width="1.6"></circle></svg><div style="flex: 1 1 320px; display: flex; flex-direction: column; gap: 2px;"><h1 style="margin: 0; font-size: 14px; line-height: 20px; font-weight: 600; color: var(--text-primary);">desktop did not answer</h1><span style="font-size: 12px; color: var(--text-muted);">No connection over ssh after 10 seconds. It may be off or asleep.</span></div><x-import component-from-global-scope="Blackbird.Button" variant="primary" size="lg">Try again</x-import></div></div><section style="display: flex; flex-direction: column; gap: 10px;"><div style="display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px;"><h2 style="margin: 0; font-size: 14px; line-height: 20px; font-weight: 600; color: var(--text-primary);">Last report</h2><span style="font-size: 12px; color: var(--status-warn);">Yesterday at 21:04, 13 hours old</span></div><div style="display: flex; flex-wrap: wrap; align-items: stretch; gap: 12px;"><a href="MachineOff.dc.html" style="box-sizing: border-box; width: 250px; max-width: 100%; display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border: 1px solid var(--border-default); border-radius: var(--radius-card); background: var(--bg-chrome); text-decoration: none;">
+  <span style="display: flex; align-items: center; gap: 8px;"><svg role="img" aria-label="OK" width="11" height="11" viewBox="0 0 12 12" style="flex: none; display: block;"><circle cx="6" cy="6" r="4.5" fill="var(--status-ok)"></circle></svg><span style="flex: 1; font-size: 13px; font-weight: 500; color: var(--text-primary);">Kingston 1 TB</span><x-import component-from-global-scope="Blackbird.LabelChip">NVMe</x-import></span>
+  <span style="font-size: 12px; color: var(--text-body);">9% worn · 34 °C</span><span style="font-size: 12px; color: var(--text-dim);">612 GB free · /</span></a></div></section><p style="margin: 0; max-width: 560px; font-size: 12px; line-height: 18px; color: var(--text-dim);">Nothing was wrong then. Drives asks again every minute while this window is open.</p>
+</main>
+</div>
+<footer style="min-height: 28px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 18px; padding: 0 14px; background: var(--bg-toolbar); border-top: 1px solid var(--border-default); font-size: 11px; color: var(--text-dim);"><span>1 drive · last report from yesterday</span><span>Tried 20 seconds ago</span></footer>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1360,"height":840}}'>
+class Component extends DCLogic {
+  renderVals() { return { yes: true }; }
+}
+</script>
+</body>
+</html>

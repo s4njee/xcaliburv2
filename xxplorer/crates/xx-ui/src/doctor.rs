@@ -75,7 +75,8 @@ pub(crate) fn open(
     let p = crate::theme::palette(cx);
     let window_id = window.window_handle().window_id();
     let headline = diagnosis.headline();
-    let details = diagnosis.details();
+    let mut details = diagnosis.details();
+    details.extend(refusals(&diagnosis));
     let steps: Vec<(String, String, String, bool)> = diagnosis
         .steps
         .iter()
@@ -183,10 +184,10 @@ pub(crate) fn open(
                                 .flex_col()
                                 .gap(px(2.))
                                 .p(px(8.))
-                                .rounded(px(6.))
+                                .rounded(p.corner(6.))
                                 .border_1()
                                 .border_color(p.border)
-                                .font_family(crate::assets::MONO)
+                                .font_family(crate::theme::mono())
                                 .text_size(px(12.))
                                 .children(steps.iter().map(|(name, perms, owner, ok)| {
                                     div()
@@ -224,6 +225,33 @@ pub(crate) fn open(
     });
     cx.set_global(DoctorUi(Some(doctor)));
     cx.refresh_windows();
+}
+
+/// Rules in the access lists of the item and its folder that refuse something to somebody: on a
+/// Mac they win over the permissions (MAC-S4).
+#[cfg(target_os = "macos")]
+fn refusals(diagnosis: &Diagnosis) -> Vec<String> {
+    let item = diagnosis.target.as_path();
+    let folder = item.parent().filter(|_| diagnosis.need == Need::Remove);
+    let mut lines = Vec::new();
+    for path in std::iter::once(item).chain(folder) {
+        for rule in xx_ops::access_rules(path).unwrap_or_default() {
+            if !rule.allow {
+                lines.push(format!(
+                    "“{}” has a rule that {} may not {}. Get Info ▸ Permissions lists it.",
+                    step_name(path),
+                    rule.who,
+                    rule.rights()
+                ));
+            }
+        }
+    }
+    lines
+}
+
+#[cfg(target_os = "linux")]
+fn refusals(_: &Diagnosis) -> Vec<String> {
+    Vec::new()
 }
 
 /// A folder's name in the chain; `/` for the root.

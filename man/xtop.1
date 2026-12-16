@@ -8,12 +8,20 @@ xtop \- compact terminal resource monitor
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxtop\fR [\fB\-\-interval\fR] [\fB\-\-interface\fR] [\fB\-\-fixture\fR] [\fB\-\-btop\-theme\fR] [\fB\-\-theme\fR] [\fB\-\-config\fR] [\fB\-\-list\-themes\fR] [\fB\-\-layout\fR] [\fB\-\-color\fR] [\fB\-\-ascii\fR] [\fB\-\-no\-mouse\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] 
+\fBxtop\fR [\fB\-\-interval\fR] [\fB\-\-interface\fR] [\fB\-\-host\fR] [\fB\-\-hosts\fR] [\fB\-\-sample\fR] [\fB\-\-fixture\fR] [\fB\-\-btop\-theme\fR] [\fB\-\-theme\fR] [\fB\-\-config\fR] [\fB\-\-list\-themes\fR] [\fB\-\-layout\fR] [\fB\-\-color\fR] [\fB\-\-ascii\fR] [\fB\-\-no\-mouse\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] 
 .SH DESCRIPTION
 .B xtop
 is a compact terminal resource monitor for macOS and Linux: CPU and GPU panels across the top,
 memory, disks and network down the left, and a process table beside them. It needs a terminal
 of at least 40 by 12; 120 by 40 shows everything.
+.PP
+.B \-\-host
+shows another machine on the same screen, and
+.B \-\-hosts
+a panel for each machine. They run
+.B xtop \-\-sample
+there over ssh, or over xsh for a host with \fBtransport = "xsh"\fR in hosts.toml. A machine paired
+with xsh that has no xtop still shows its totals. Process actions work only on this machine.
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH OPTIONS
@@ -23,6 +31,15 @@ Sampling interval: 0.5, 1, 2, or 5 (default: 1)
 .TP
 \fB\-\-interface\fR \fI<IF>\fR
 Network interface (default: automatic selection)
+.TP
+\fB\-\-host\fR \fI<HOST>\fR
+Watch another machine, over ssh or xsh
+.TP
+\fB\-\-hosts\fR \fI<WHICH>\fR
+Show a panel for each machine: all, or names and @groups from hosts.toml, as in apollo,@gpu
+.TP
+\fB\-\-sample\fR \fI<WHAT>\fR
+Write samples for another xtop to stdout until stdin ends: full, or host for the machine\*(Aqs totals
 .TP
 \fB\-\-fixture\fR
 Display deterministic sample data instead of live metrics
@@ -71,7 +88,7 @@ Show the keys.
 Select a process.
 .TP
 .B Enter
-Show the selected process's detail.
+Show the selected process in detail, or open the selected machine. Esc goes back.
 .SH FILES
 .TP
 .I ~/.config/xcalibur/xtop.yaml

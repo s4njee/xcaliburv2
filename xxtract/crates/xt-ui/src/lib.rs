@@ -24,6 +24,7 @@ mod member_drag_ui;
 mod member_ui;
 mod password_input;
 mod password_ui;
+mod settings_ui;
 mod thumbnail;
 mod window;
 mod window_activation;

@@ -30,9 +30,14 @@ const LONG_WITH_VALUE: &[&str] = &[
     "log-format",
     "filter",
     "exclude",
+    "exclude-from",
     "include",
+    "include-from",
+    "max-size",
+    "min-size",
     "files-from",
     "jobs",
+    "lanes",
     "chmod",
     "info",
     "direct-port",
@@ -41,6 +46,7 @@ const LONG_WITH_VALUE: &[&str] = &[
 /// Long options rsync does not have: dropped, with their value.
 const XS_ONLY: &[&str] = &[
     "jobs",
+    "lanes",
     "atomic",
     "clone",
     "fallback",
@@ -146,7 +152,7 @@ fn find_rsync() -> Option<PathBuf> {
 }
 
 /// Replace this process with rsync, or return the exit code when that is not possible.
-/// `stdin` is what `--files-from=-` already read, which rsync is given again.
+/// Replay stdin when a filter or `--files-from=-` has already consumed it.
 pub fn run_rsync(cli: &Cli, reason: &str, strict_code: i32, stdin: Option<&[u8]>) -> i32 {
     if !enabled(cli) {
         eprintln!("xs-rs: {reason}");
@@ -164,7 +170,7 @@ pub fn run_rsync(cli: &Cli, reason: &str, strict_code: i32, stdin: Option<&[u8]>
     eprintln!("xs-rs: falling back to rsync: {reason}");
     let mut command = Command::new(&rsync);
     command.args(rsync_arguments(&args));
-    if let Some(content) = stdin {
+    if let Some(content) = cli.filter_stdin.as_deref().or(stdin) {
         match replay(content) {
             Ok(file) => {
                 command.stdin(file);
@@ -183,10 +189,8 @@ pub fn run_rsync(cli: &Cli, reason: &str, strict_code: i32, stdin: Option<&[u8]>
 }
 
 /// An unlinked temporary file holding `content`, positioned at its start.
-fn replay(content: &[u8]) -> io::Result<fs::File> {
-    let path = std::env::temp_dir().join(format!("xs-rs-stdin-{}", std::process::id()));
-    let mut file = fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path)?;
-    let _ = fs::remove_file(&path);
+pub(crate) fn replay(content: &[u8]) -> io::Result<fs::File> {
+    let mut file = tempfile::tempfile()?;
     file.write_all(content)?;
     file.rewind()?;
     Ok(file)
@@ -212,7 +216,8 @@ mod tests {
         assert_eq!(strip(&["--no-fallback", "--fallback", "--no-atomic", "--clone", "--no-auto-compress", "x"]), ["x"]);
         assert_eq!(strip(&["--exclude", "--jobs", "--rsh=ssh", "x"]), ["--exclude", "--jobs", "--rsh=ssh", "x"]);
         assert_eq!(strip(&["--progress=json", "-P"]), ["--progress", "-P"]);
-        assert_eq!(strip(&["--direct", "--direct-port", "7400", "--direct-port=7401", "x"]), ["x"]);
+        assert_eq!(strip(&["--direct", "--direct-port", "7400", "--direct-port=7401", "--no-direct", "x"]), ["x"]);
+        assert_eq!(strip(&["--lanes", "3", "--lanes=4", "x"]), ["x"]);
         assert_eq!(strip(&["-a", "--", "-j", "--jobs"]), ["-a", "--", "-j", "--jobs"]);
         assert_eq!(strip(&["-f", "- *.o", "-j2"]), ["-f", "- *.o"]);
     }

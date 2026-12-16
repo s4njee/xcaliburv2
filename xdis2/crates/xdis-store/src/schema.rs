@@ -1,0 +1,198 @@
+//! `fleet.db`'s migrations. Append; never edit a released one.
+
+pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8];
+
+/// Version 1: every table of plan.md §4.3. Hosts and staged sources are used from phase 2.
+const V1: &str = r#"
+CREATE TABLE queues (
+    name TEXT PRIMARY KEY,
+    priority INTEGER NOT NULL DEFAULT 0,
+    weight INTEGER NOT NULL DEFAULT 1 CHECK (weight >= 1),
+    open INTEGER NOT NULL DEFAULT 1 CHECK (open >= 1),
+    prepare_ahead INTEGER NOT NULL DEFAULT 1 CHECK (prepare_ahead >= 0),
+    hosts TEXT,
+    profile TEXT
+) STRICT;
+
+CREATE TABLE titles (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    queue TEXT NOT NULL REFERENCES queues (name),
+    recipe TEXT,
+    added_ms INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE jobs (
+    id INTEGER PRIMARY KEY,
+    title INTEGER NOT NULL REFERENCES titles (id),
+    identity TEXT NOT NULL,
+    video_key TEXT NOT NULL,
+    spec TEXT NOT NULL,
+    source BLOB NOT NULL,
+    output BLOB NOT NULL,
+    xq_id INTEGER,
+    state TEXT NOT NULL CHECK (state IN
+        ('added', 'preparing', 'ready', 'open', 'muxing', 'published', 'failed', 'stopped', 'withdrawn')),
+    error TEXT,
+    published_size INTEGER,
+    published_xxh3 TEXT,
+    added_ms INTEGER NOT NULL,
+    started_ms INTEGER,
+    ended_ms INTEGER
+) STRICT;
+CREATE UNIQUE INDEX jobs_live_identity ON jobs (identity) WHERE state != 'withdrawn';
+CREATE UNIQUE INDEX jobs_live_output ON jobs (output) WHERE state != 'withdrawn';
+CREATE INDEX jobs_state ON jobs (state);
+
+CREATE TABLE tasks (
+    id INTEGER PRIMARY KEY,
+    job INTEGER NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('index', 'encode', 'audio', 'subs', 'mux')),
+    ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
+    start_frame INTEGER,
+    frames INTEGER,
+    state TEXT NOT NULL CHECK (state IN ('planned', 'leased', 'running', 'returned', 'verified', 'failed')),
+    host TEXT,
+    epoch INTEGER NOT NULL DEFAULT 0,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    failure_class TEXT,
+    error TEXT,
+    started_ms INTEGER,
+    ended_ms INTEGER,
+    UNIQUE (job, kind, ordinal)
+) STRICT;
+CREATE INDEX tasks_state ON tasks (state);
+
+CREATE TABLE artifacts (
+    task INTEGER PRIMARY KEY REFERENCES tasks (id) ON DELETE CASCADE,
+    host TEXT NOT NULL,
+    path BLOB NOT NULL,
+    size INTEGER NOT NULL,
+    xxh3 TEXT NOT NULL,
+    at_ms INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE hosts (
+    name TEXT PRIMARY KEY,
+    slots INTEGER NOT NULL CHECK (slots BETWEEN 0 AND 32),
+    min_free_mib INTEGER NOT NULL DEFAULT 0,
+    state TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active', 'draining', 'offline')),
+    facts TEXT
+) STRICT;
+
+CREATE TABLE staged (
+    job INTEGER NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
+    host TEXT NOT NULL,
+    source_key TEXT NOT NULL,
+    state TEXT NOT NULL,
+    PRIMARY KEY (job, host)
+) STRICT;
+
+CREATE TABLE intents (
+    job INTEGER PRIMARY KEY REFERENCES jobs (id),
+    part BLOB NOT NULL,
+    target BLOB NOT NULL,
+    size INTEGER NOT NULL,
+    xxh3 TEXT NOT NULL,
+    created_ms INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    at_ms INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    job INTEGER,
+    body TEXT NOT NULL
+) STRICT;
+"#;
+
+const V2: &str = r#"
+CREATE TABLE source_cache (
+    host TEXT NOT NULL REFERENCES hosts (name),
+    source_key TEXT NOT NULL,
+    path BLOB NOT NULL,
+    index_task INTEGER REFERENCES tasks (id) ON DELETE SET NULL,
+    PRIMARY KEY (host, source_key)
+) STRICT;
+
+CREATE TABLE file_placements (
+    job INTEGER PRIMARY KEY REFERENCES jobs (id) ON DELETE CASCADE,
+    host TEXT NOT NULL REFERENCES hosts (name)
+) STRICT;
+"#;
+
+const V3: &str = r#"
+ALTER TABLE source_cache ADD COLUMN last_used_ms INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE source_cache ADD COLUMN evicting INTEGER NOT NULL DEFAULT 0 CHECK (evicting IN (0, 1));
+UPDATE source_cache SET last_used_ms = COALESCE(
+    (SELECT ended_ms FROM tasks WHERE id = source_cache.index_task), 0
+);
+"#;
+
+const V4: &str = r#"
+ALTER TABLE queues ADD COLUMN removed INTEGER NOT NULL DEFAULT 0 CHECK (removed IN (0, 1));
+ALTER TABLE jobs ADD COLUMN queue_override TEXT REFERENCES queues (name);
+ALTER TABLE jobs ADD COLUMN xq_socket BLOB;
+CREATE UNIQUE INDEX jobs_xq_id ON jobs (COALESCE(xq_socket, X''), xq_id) WHERE xq_id IS NOT NULL;
+
+CREATE TABLE queue_submissions (
+    key TEXT PRIMARY KEY,
+    queue TEXT NOT NULL REFERENCES queues (name),
+    request TEXT NOT NULL
+) STRICT;
+CREATE TABLE queue_submission_jobs (
+    submission TEXT NOT NULL REFERENCES queue_submissions (key) ON DELETE CASCADE,
+    ordinal INTEGER NOT NULL,
+    job INTEGER NOT NULL UNIQUE REFERENCES jobs (id),
+    created INTEGER NOT NULL CHECK (created IN (0, 1)),
+    PRIMARY KEY (submission, ordinal)
+) STRICT;
+
+CREATE TABLE withdrawn_releases (
+    job INTEGER NOT NULL REFERENCES jobs (id),
+    host TEXT NOT NULL REFERENCES hosts (name),
+    PRIMARY KEY (job, host)
+) STRICT;
+"#;
+
+const V5: &str = r#"
+ALTER TABLE withdrawn_releases RENAME TO scratch_releases;
+CREATE TABLE mux_placements (
+    job INTEGER PRIMARY KEY REFERENCES jobs (id) ON DELETE CASCADE,
+    host TEXT NOT NULL REFERENCES hosts (name),
+    remote INTEGER NOT NULL CHECK (remote IN (0, 1))
+) STRICT;
+"#;
+
+const V6: &str = r#"
+CREATE TABLE host_outages (
+    host TEXT PRIMARY KEY REFERENCES hosts (name),
+    since_ms INTEGER NOT NULL,
+    notified INTEGER NOT NULL DEFAULT 0 CHECK (notified IN (0, 1))
+) STRICT;
+
+CREATE TABLE busy_queues (
+    socket BLOB NOT NULL,
+    queue TEXT NOT NULL REFERENCES queues (name),
+    PRIMARY KEY (socket, queue)
+) STRICT;
+"#;
+
+const V7: &str = r#"
+CREATE TABLE task_capability_failures (
+    task INTEGER NOT NULL REFERENCES tasks (id) ON DELETE CASCADE,
+    host TEXT NOT NULL REFERENCES hosts (name),
+    error TEXT NOT NULL,
+    PRIMARY KEY (task, host)
+) STRICT;
+"#;
+
+/// `slots` and `min_free_mib` stay the values in force. `file_*` are hosts.toml's values at the
+/// last start, NULL until a coordinator that knows about them has started once; the flags say
+/// that the value in force is a live change on top of the file.
+const V8: &str = r#"
+ALTER TABLE hosts ADD COLUMN file_slots INTEGER CHECK (file_slots BETWEEN 0 AND 32);
+ALTER TABLE hosts ADD COLUMN file_min_free_mib INTEGER;
+ALTER TABLE hosts ADD COLUMN slots_override INTEGER NOT NULL DEFAULT 0 CHECK (slots_override IN (0, 1));
+ALTER TABLE hosts ADD COLUMN min_free_override INTEGER NOT NULL DEFAULT 0 CHECK (min_free_override IN (0, 1));
+"#;

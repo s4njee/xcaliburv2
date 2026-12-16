@@ -69,6 +69,7 @@ impl Fixture {
             strip_components: self.strip,
             members: vec![],
             keep_going: false,
+            limits: Default::default(),
         })
     }
 

@@ -508,6 +508,19 @@ pub(crate) enum Detail {
 /// lines, rendered in `style`.
 pub fn render(snapshot: &Snapshot, columns: usize, rows: usize, style: Style) -> Vec<String> {
     let columns = columns.max(20);
+    if let Some(video) = &snapshot.video {
+        let mut lines = vec![video_title(snapshot), video_totals(snapshot, video)];
+        lines.extend(video.hosts.iter().map(video_host));
+        let mut label = Line::default();
+        label.push(Ink::Live, "open videos");
+        lines.push(label);
+        lines.extend(video_chunks(video, columns, rows.saturating_sub(lines.len())));
+        return lines
+            .iter()
+            .take(rows)
+            .map(|line| line.render(style.palette, columns, style.unicode))
+            .collect();
+    }
     let mut lines = Vec::new();
     for detail in [Detail::Full, Detail::NoCores, Detail::Compact] {
         lines = build(snapshot, columns, detail, UNIT_ROWS, style);
@@ -525,6 +538,122 @@ pub fn render(snapshot: &Snapshot, columns: usize, rows: usize, style: Style) ->
         .iter()
         .map(|l| l.render(style.palette, columns, style.unicode))
         .collect()
+}
+
+pub(crate) fn video_title(snapshot: &Snapshot) -> Line {
+    let mut line = Line::default();
+    line.push(Ink::Live, "xdis av1")
+        .push(Ink::Dim, format!("  {}", snapshot.state));
+    line
+}
+
+pub(crate) fn video_totals(snapshot: &Snapshot, video: &crate::display::VideoRow) -> Line {
+    let mut line = Line::default();
+    line.push(
+        Ink::Plain,
+        format!("{}/{} frames encoded", video.frames_encoded, video.frames_total),
+    )
+    .push(Ink::Rate, format!("  {:.1} fps", video.fps))
+    .push(Ink::Done, format!("  {} verified", video.frames_verified));
+    if let Some(eta) = snapshot.eta {
+        line.push(Ink::Time, format!("  encode ETA {}", hms(eta)));
+    }
+    line
+}
+
+pub(crate) fn video_host(host: &crate::display::VideoHost) -> Line {
+    let mut line = Line::default();
+    line.push(Ink::Live, host.name.clone()).push(
+        Ink::Dim,
+        format!(
+            "  {}/{} tasks  {}/{} slots",
+            host.active, host.tasks, host.reserved, host.slots
+        ),
+    );
+    line
+}
+
+fn chunk_glyph(phase: crate::display::ChunkPhase) -> (Ink, char, u8) {
+    use crate::display::ChunkPhase::*;
+    match phase {
+        Planned => (Ink::Dim, '.', 1),
+        Pushing | Prefetching => (Ink::Rate, '^', 3),
+        Pushed | Buffered => (Ink::Plain, '+', 3),
+        Encoding => (Ink::Fill, 'E', 5),
+        Pulling => (Ink::Rate, 'v', 4),
+        Pulled => (Ink::Plain, 'o', 4),
+        Verified => (Ink::Done, '#', 0),
+        Failed => (Ink::Failed, '!', 6),
+    }
+}
+
+pub(crate) fn video_chunks(video: &crate::display::VideoRow, width: usize, room: usize) -> Vec<Line> {
+    use crate::display::ChunkPhase::{Failed, Planned, Verified};
+    let n = video.chunks.len();
+    let verified = video.chunks.iter().filter(|c| c.phase == Verified).count();
+    let mut label = Line::default();
+    label
+        .push(Ink::Live, format!("{verified}/{n} chunks  "))
+        .push(Ink::Plain, video.name.clone());
+    let mut lines = vec![label];
+    let per_cell = n.div_ceil(width.max(1)).max(1);
+    let mut strip = Line::default();
+    for group in video.chunks.chunks(per_cell) {
+        let (ink, glyph, _) = group
+            .iter()
+            .map(|c| chunk_glyph(c.phase))
+            .max_by_key(|(_, _, rank)| *rank)
+            .unwrap();
+        strip.push(ink, glyph.to_string());
+    }
+    lines.push(strip);
+    let mut legend = Line::default();
+    legend.push(Ink::Dim, ". planned  ^ uploading  + ready  E encoding");
+    lines.push(legend);
+    let mut legend = Line::default();
+    legend.push(Ink::Dim, "v pulling  o pulled  # verified  ! failed");
+    if per_cell > 1 {
+        legend.push(Ink::Dim, format!("  {per_cell} chunks/cell"));
+    }
+    lines.push(legend);
+    if video.active_files.len() > 1 {
+        for file in video.active_files.iter().take(3) {
+            let mut line = Line::default();
+            line.push(Ink::Plain, file.name.clone())
+                .push(Ink::Live, format!("  {}", file.host))
+                .push(Ink::Dim, format!("  {}", file.state.to_lowercase()));
+            lines.push(line);
+        }
+        if video.active_files.len() > 3 {
+            let mut line = Line::default();
+            line.push(Ink::Dim, format!("+ {} active files", video.active_files.len() - 3));
+            lines.push(line);
+        }
+    }
+    for c in video
+        .chunks
+        .iter()
+        .filter(|c| !matches!(c.phase, Planned | Verified))
+        .take(room.saturating_sub(lines.len()))
+    {
+        let mut line = Line::default();
+        let ink = if c.phase == Failed {
+            Ink::Failed
+        } else {
+            Ink::Plain
+        };
+        let label = c.rendition.as_ref().zip(c.rendition_chunk)
+            .map_or_else(|| format!("#{:03}", c.index), |(name, chunk)| format!("{name} #{chunk:03}"));
+        line.push(ink, format!("{label}  {}  ", c.phase.name()))
+            .push(Ink::Live, c.host.as_deref().unwrap_or("-").to_owned());
+        if let Some(fps) = c.fps {
+            line.push(Ink::Rate, format!("  {:.1} fps", fps));
+        }
+        line.push(Ink::Dim, format!("  {}/{} frames", c.frames, c.total));
+        lines.push(line);
+    }
+    lines.truncate(room);
+    lines
 }
 
 /// Open archives shown at most; the rest are counted.
@@ -1214,6 +1343,7 @@ mod tests {
             }],
             questions: 0,
             selected: None,
+            video: None,
         }
     }
 
@@ -1301,11 +1431,10 @@ mod tests {
 
         // Connected machines keep their colours.
         let (_, live) = panel_parts(&s.workers[0], 100, Detail::Full, Style::PLAIN);
-        assert!(
-            live.iter()
-                .flat_map(|l| l.0.iter())
-                .any(|(ink, _)| *ink != Ink::Dim)
-        );
+        assert!(live
+            .iter()
+            .flat_map(|l| l.0.iter())
+            .any(|(ink, _)| *ink != Ink::Dim));
     }
 
     #[test]

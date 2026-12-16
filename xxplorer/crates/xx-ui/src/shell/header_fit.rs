@@ -10,18 +10,19 @@
 pub(super) const DRAG: f32 = 48.;
 /// Header padding, left 12 + right 8.
 const PADDING: f32 = 20.;
-const GAP: f32 = 8.;
-/// Back and Forward, 32 each with a 2 px gap.
-const NAV: f32 = 66.;
-const SIDEBAR_BUTTON: f32 = 32.;
-/// Three 32 px segments, 2 px gaps and 2 px padding.
-const SWITCHER: f32 = 104.;
-const MORE: f32 = 32.;
+pub(super) const GAP: f32 = 8.;
+const GAP_COUNT: f32 = 4.;
+/// Up, Back and Forward share one width and two 2 px gaps.
+const NAV_BUTTON: f32 = 32.;
+const NAV_GAPS: f32 = 4.;
+const ICON_BUTTON: f32 = 32.;
+const SPLIT_WITH_LABEL: f32 = 76.;
+/// Four 32 px segments, 2 px gaps and 2 px padding.
+const SWITCHER: f32 = 138.;
 /// Margin 4, border 1, padding 8, three 24 px controls with 8 px gaps.
-const WINDOW_CONTROLS: f32 = 101.;
+pub(super) const WINDOW_CONTROLS: f32 = 101.;
 pub(super) const SEARCH_FULL: f32 = 220.;
 pub(super) const SEARCH_NARROW: f32 = 160.;
-pub(super) const SEARCH_BUTTON: f32 = 32.;
 
 /// Chevron (14) with the row's 2 px gap on each side.
 pub(super) const SEPARATOR: f32 = 18.;
@@ -41,11 +42,11 @@ pub(super) enum Search {
 }
 
 impl Search {
-    pub(super) fn width(self) -> f32 {
+    pub(super) fn width(self, icon_button_width: f32) -> f32 {
         match self {
             Self::Full => SEARCH_FULL,
             Self::Narrow => SEARCH_NARROW,
-            Self::Button => SEARCH_BUTTON,
+            Self::Button => icon_button_width,
         }
     }
 }
@@ -56,13 +57,50 @@ pub(super) struct Header {
     pub switcher: bool,
     /// The breadcrumb's width, drag space included.
     pub breadcrumb: f32,
+    pub nav_button_width: f32,
+    pub icon_button_width: f32,
+    pub gap: f32,
+    pub split_width: Option<f32>,
+}
+
+impl Header {
+    pub(super) fn split_labeled(self) -> bool {
+        self.split_width == Some(SPLIT_WITH_LABEL)
+    }
 }
 
 /// Lay out a header `width` px wide. `crumbs` are the path segments' widths, current last.
-pub(super) fn header(width: f32, sidebar_button: bool, crumbs: &[f32]) -> Header {
+pub(super) fn header(
+    width: f32,
+    sidebar_button: bool,
+    split_button: bool,
+    crumbs: &[f32],
+) -> Header {
     let all = row_width(crumbs);
     let current = crumbs.last().copied().unwrap_or_default();
     let wanted = DRAG + all.min(ELLIPSIS + SEPARATOR + current.min(CURRENT_WANTED));
+    let base = |gap, nav, icon| {
+        // Gaps between nav, breadcrumb, search, More and the window controls.
+        PADDING
+            + WINDOW_CONTROLS
+            + nav * 3.
+            + NAV_GAPS
+            + icon
+            + GAP_COUNT * gap
+            + if sidebar_button { icon + gap } else { 0. }
+    };
+    let smallest = base(GAP, NAV_BUTTON, ICON_BUTTON)
+        + ICON_BUTTON
+        + if split_button { ICON_BUTTON + GAP } else { 0. };
+    // Keep Split visible even when the toolbar is at its minimum width.
+    let (gap, nav_button_width, icon_button_width) = if width - smallest >= DRAG + CURRENT_MIN {
+        (GAP, NAV_BUTTON, ICON_BUTTON)
+    } else if split_button {
+        (4., 26., 28.)
+    } else {
+        (GAP, 28., ICON_BUTTON)
+    };
+    let base = base(gap, nav_button_width, icon_button_width);
     let tiers = [
         (Search::Full, true),
         (Search::Narrow, true),
@@ -71,26 +109,32 @@ pub(super) fn header(width: f32, sidebar_button: bool, crumbs: &[f32]) -> Header
     ];
     let mut layout = None;
     for (search, switcher) in tiers {
-        let mut fixed = PADDING + NAV + search.width() + MORE + WINDOW_CONTROLS;
-        // Gaps between nav, breadcrumb, search, More and the window controls.
-        let mut children = 5.;
-        if sidebar_button {
-            fixed += SIDEBAR_BUTTON;
-            children += 1.;
-        }
-        if switcher {
-            fixed += SWITCHER;
-            children += 1.;
-        }
-        fixed += GAP * (children - 1.);
-        let candidate = Header {
-            search,
-            switcher,
-            breadcrumb: (width - fixed).max(0.),
-        };
-        layout = Some(candidate);
-        if candidate.breadcrumb >= wanted {
-            break;
+        for labeled in [true, false] {
+            if labeled && !split_button {
+                continue;
+            }
+            let split_width = split_button.then_some(if labeled {
+                SPLIT_WITH_LABEL
+            } else {
+                icon_button_width
+            });
+            let fixed = base
+                + search.width(icon_button_width)
+                + if switcher { SWITCHER + gap } else { 0. }
+                + split_width.map_or(0., |width| width + gap);
+            let candidate = Header {
+                search,
+                switcher,
+                breadcrumb: (width - fixed).max(0.),
+                nav_button_width,
+                icon_button_width,
+                gap,
+                split_width,
+            };
+            if candidate.breadcrumb >= wanted {
+                return candidate;
+            }
+            layout = Some(candidate);
         }
     }
     layout.expect("at least one tier")
@@ -98,7 +142,11 @@ pub(super) fn header(width: f32, sidebar_button: bool, crumbs: &[f32]) -> Header
 
 /// Width of crumbs laid out in a row.
 fn row_width(crumbs: &[f32]) -> f32 {
-    crumbs.iter().sum::<f32>() + SEPARATOR * crumbs.len().saturating_sub(1) as f32
+    row_width_with(crumbs, SEPARATOR)
+}
+
+fn row_width_with(crumbs: &[f32], separator: f32) -> f32 {
+    crumbs.iter().sum::<f32>() + separator * crumbs.len().saturating_sub(1) as f32
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -115,8 +163,21 @@ pub(super) struct Crumbs {
 /// Which segments fit in `space` px (drag space already taken off). The current folder is
 /// always shown; leading segments fold into the "…" menu, nearest-to-current kept longest.
 pub(super) fn crumbs(widths: &[f32], space: f32) -> Crumbs {
+    fold(widths, space, SEPARATOR, ELLIPSIS, CURRENT_MIN)
+}
+
+/// [`crumbs`] for any row of segments: `separator` is the space between two segments,
+/// `ellipsis` the "…" that stands for the folded ones, and below `current_min` the current
+/// segment is shown alone. The status bar's path uses it with its own sizes (UI-2).
+pub(super) fn fold(
+    widths: &[f32],
+    space: f32,
+    separator: f32,
+    ellipsis: f32,
+    current_min: f32,
+) -> Crumbs {
     let n = widths.len();
-    if n == 0 || row_width(widths) <= space {
+    if n == 0 || row_width_with(widths, separator) <= space {
         return Crumbs {
             first: 0,
             ellipsis: false,
@@ -124,8 +185,8 @@ pub(super) fn crumbs(widths: &[f32], space: f32) -> Crumbs {
         };
     }
     let current = widths[n - 1];
-    let lead = ELLIPSIS + SEPARATOR;
-    if space - lead < CURRENT_MIN.min(current) {
+    let lead = ellipsis + separator;
+    if space - lead < current_min.min(current) {
         return Crumbs {
             first: n - 1,
             ellipsis: false,
@@ -135,7 +196,7 @@ pub(super) fn crumbs(widths: &[f32], space: f32) -> Crumbs {
     let mut used = lead + current;
     let mut first = n - 1;
     while first > 0 {
-        let next = widths[first - 1] + SEPARATOR;
+        let next = widths[first - 1] + separator;
         if used + next > space {
             break;
         }
@@ -153,12 +214,26 @@ pub(super) fn crumbs(widths: &[f32], space: f32) -> Crumbs {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_long_status_path_keeps_its_end() {
+        // "/", "tmp", "claude-1000", "a-very-long-folder", "home", "Pictures": 6 px separators.
+        let widths = [8., 24., 70., 120., 34., 52.];
+        assert_eq!(fold(&widths, 400., 6., 10., 40.).first, 0);
+        let fit = fold(&widths, 150., 6., 10., 40.);
+        // "…", "claude-1000"'s 70 doesn't fit after "home" and "Pictures": 10+6+52+6+34 = 108.
+        assert_eq!((fit.first, fit.ellipsis), (4, true));
+        // Too narrow even for "… › Pictures": the current folder alone, truncated.
+        let fit = fold(&widths, 40., 6., 10., 40.);
+        assert_eq!((fit.first, fit.ellipsis, fit.current_max), (5, false, 40.));
+    }
+
     const PATH: [f32; 6] = [70., 90., 60., 50., 120., 50.];
 
     #[test]
     fn everything_fits_on_a_wide_header() {
-        let h = header(1200., false, &PATH);
+        let h = header(1324., false, true, &PATH);
         assert_eq!((h.search, h.switcher), (Search::Full, true));
+        assert!(h.split_labeled());
         let c = crumbs(&PATH, h.breadcrumb - DRAG);
         assert_eq!((c.first, c.ellipsis), (0, false));
         assert!(h.breadcrumb - DRAG >= row_width(&PATH));
@@ -175,12 +250,15 @@ mod tests {
 
     #[test]
     fn the_search_field_gives_way_before_the_current_folder() {
-        // 1000 px window minus the 220 px sidebar.
-        let wide = header(780., false, &PATH);
+        // 1040 px window minus the 220 px sidebar.
+        let wide = header(820., false, false, &PATH);
         assert_eq!(wide.search, Search::Full);
-        let middle = header(580., false, &PATH);
+        let middle = header(620., false, false, &PATH);
         assert_eq!((middle.search, middle.switcher), (Search::Button, true));
         assert!(middle.breadcrumb >= DRAG + ELLIPSIS + SEPARATOR + 50.);
+        let narrow = header(580., false, false, &PATH);
+        assert_eq!((narrow.search, narrow.switcher), (Search::Button, false));
+        assert_eq!(narrow.nav_button_width, NAV_BUTTON);
     }
 
     #[test]
@@ -188,14 +266,16 @@ mod tests {
         // 640 px window with the 220 px sidebar, and 640 px with the Show sidebar button.
         for (width, button) in [(420., false), (640., true)] {
             let long = [70., 90., 60., 50., 120., 300.];
-            let h = header(width, button, &long);
+            let h = header(width, button, true, &long);
             assert!(h.breadcrumb >= DRAG + CURRENT_MIN, "{width}: {h:?}");
             let c = crumbs(&long, h.breadcrumb - DRAG);
             assert_eq!(c.first, long.len() - 1, "{width}: only the current folder");
             assert!(c.current_max >= CURRENT_MIN);
         }
-        let narrow = header(420., false, &PATH);
+        let narrow = header(420., false, true, &PATH);
         assert_eq!((narrow.search, narrow.switcher), (Search::Button, false));
+        assert_eq!(narrow.split_width, Some(narrow.icon_button_width));
+        assert!(!narrow.split_labeled());
     }
 
     #[test]

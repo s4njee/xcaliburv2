@@ -145,7 +145,7 @@ export XDG_RUNTIME_DIR="$W/runtime" XDG_CACHE_HOME="$W/xdg/cache" XDG_STATE_HOME
     XDG_DATA_HOME="$W/xdg/data" XDG_DATA_DIRS="$W/xdg/sysdata" \
     XDG_CONFIG_HOME="$W/xdg/config" HOME="$H" W \
     WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER=pixman XDG_CURRENT_DESKTOP=labwc \
-    XXPLORER_THEME=shadcn-dark XXPLORER_SCALE=100 PATH="$W/bin:$PATH"
+    XXPLORER_THEME=light XXPLORER_SCALE=100 PATH="$W/bin:$PATH"
 unset WAYLAND_DISPLAY DISPLAY XXPLORER_FILEMANAGER1 XXPLORER_MULTI_INSTANCE
 printf -v startup '%q --nested %q' "$0" "$out"
 timeout 120s dbus-run-session --config-file="$root/scripts/e2e/session.conf" -- \

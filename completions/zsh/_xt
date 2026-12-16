@@ -1,0 +1,62 @@
+#compdef xt
+
+autoload -U is-at-least
+
+_xt() {
+    typeset -A opt_args
+    typeset -a _arguments_options
+    local ret=1
+
+    if is-at-least 5.2; then
+        _arguments_options=(-s -S -C)
+    else
+        _arguments_options=(-s -C)
+    fi
+
+    local context curcontext="$curcontext" state line
+    _arguments "${_arguments_options[@]}" : \
+'()*-x+[Start the command arguments (equivalent to --)]:COMMAND:_default' \
+'-k+[Stop the command after this duration]:TIMEOUT:_default' \
+'--timeout=[Stop the command after this duration]:TIMEOUT:_default' \
+'--grace=[Time between sending TERM and KILL]:GRACE:_default' \
+'--count=[Stop after launching N runs]:COUNT:_default' \
+'--until=[Stop launching repeat runs at this time]:TIME:_default' \
+'--notify=[Notify the desktop or an ntfy topic (use --notify=TARGET)]::NOTIFY:_default' \
+'--progress=[Choose the progress display]:PROGRESS:(auto always never json)' \
+'--color=[Choose when to use color]:COLOR:_default' \
+'--awake[Exclude suspended time from duration timers]' \
+'--skip-missed[Skip an absolute timer missed during suspend or a clock jump]' \
+'-y[Run a timer more than 24 hours away without an interactive prompt]' \
+'--yes[Run a timer more than 24 hours away without an interactive prompt]' \
+'--overlap[Launch repeat runs even when another run is active]' \
+'--diff[Watch output and highlight changes between runs]' \
+'--exit-on-change[Stop the watch when output changes]' \
+'--exit-on-success[Stop the watch after a successful run]' \
+'--restart[Restart a file-triggered command on another change]' \
+'--all[Include paths ignored by .gitignore]' \
+'--detach[Hand a one-shot job to the user service manager]' \
+'(--notify)-n[Notify the desktop when the command ends]' \
+'--dry-run[Show what would run]' \
+'-q[Suppress informational messages]' \
+'--quiet[Suppress informational messages]' \
+'-v[Report starts and skipped runs]' \
+'--verbose[Report starts and skipped runs]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+'*::schedule -- Time, trigger and paths, or a detached-timer operation:_default' \
+&& ret=0
+}
+
+(( $+functions[_xt_commands] )) ||
+_xt_commands() {
+    local commands; commands=()
+    _describe -t commands 'xt commands' commands "$@"
+}
+
+if [ "$funcstack[1]" = "_xt" ]; then
+    _xt "$@"
+else
+    compdef _xt xt
+fi

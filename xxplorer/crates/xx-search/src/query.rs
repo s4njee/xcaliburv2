@@ -15,6 +15,7 @@
 //! | `tag:invoice` | the file has that tag (`user.xdg.tags`) |
 //! | `content:"total due"` | the file's text contains it (case-insensitive) |
 //! | `hidden:yes` / `hidden:no` | dot names |
+//! | `comment:holiday`, `author:smith`, `camera:canon` | the Finder comment, the authors, the camera's make or model contain it (case-insensitive): Spotlight's on a Mac (MAC-X4); on Linux only `comment:`, from `user.xdg.comment` |
 
 use std::ffi::OsStr;
 use std::path::Path;
@@ -23,6 +24,7 @@ use std::time::SystemTime;
 use anyhow::{Context, bail};
 use globset::{GlobBuilder, GlobMatcher};
 use jiff::{Span, Timestamp, Zoned, civil, tz::TimeZone};
+use xx_core::names::{composed, matching};
 use xx_du::classes::Class;
 
 /// A parsed query. Every term must hold.
@@ -63,6 +65,29 @@ pub enum Test {
     /// The file's text contains this (case-insensitive).
     Content(String),
     Hidden(bool),
+    /// Metadata contains this, lowercased (MAC-X4).
+    Meta(Field, String),
+}
+
+/// Metadata a query can ask about (MAC-X4).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Field {
+    /// Finder's comment, or `user.xdg.comment` on Linux.
+    Comment,
+    Author,
+    /// The camera's make and model.
+    Camera,
+}
+
+impl Field {
+    /// Spotlight's attributes for it: the value is found in any of them.
+    pub fn spotlight(self) -> &'static [&'static str] {
+        match self {
+            Field::Comment => &["kMDItemFinderComment"],
+            Field::Author => &["kMDItemAuthors"],
+            Field::Camera => &["kMDItemAcquisitionMake", "kMDItemAcquisitionModel"],
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -87,6 +112,10 @@ pub struct Candidate<'a> {
 pub trait Probe {
     fn tags(&mut self, path: &Path) -> Vec<String>;
     fn contains(&mut self, path: &Path, needle: &str) -> bool;
+    /// The file's `field`, as text; none where it can't be read here.
+    fn meta(&mut self, _path: &Path, _field: Field) -> Option<String> {
+        None
+    }
 }
 
 impl Query {
@@ -113,7 +142,7 @@ impl Query {
     /// Whether `candidate` matches. Cheap tests run first, so tags and content are read only
     /// for files every other term already accepts.
     pub fn matches(&self, candidate: &Candidate, probe: &mut dyn Probe) -> bool {
-        let costly = |test: &Test| matches!(test, Test::Tag(_) | Test::Content(_));
+        let costly = |test: &Test| matches!(test, Test::Tag(_) | Test::Content(_) | Test::Meta(..));
         for pass in [false, true] {
             for term in self.terms.iter().filter(|term| costly(&term.test) == pass) {
                 if term.test.holds(candidate, probe) == term.negated {
@@ -127,10 +156,13 @@ impl Query {
 
 impl Test {
     fn holds(&self, c: &Candidate, probe: &mut dyn Probe) -> bool {
-        let name = || c.name.to_string_lossy().to_lowercase();
+        let name = || matching(&c.name.to_string_lossy());
         match self {
             Test::Name(part) => name().contains(part.as_str()),
-            Test::Glob(glob) => glob.is_match(c.name),
+            Test::Glob(glob) => match c.name.to_str() {
+                Some(name) => glob.is_match(&*composed(name)),
+                None => glob.is_match(c.name),
+            },
             Test::Ext(list) => extension(c.name).is_some_and(|ext| list.contains(&ext)),
             Test::Kind(Kind::Folder) => c.is_dir,
             Test::Kind(Kind::File) => !c.is_dir,
@@ -146,19 +178,15 @@ impl Test {
                 .is_some_and(|time| {
                     from.is_none_or(|from| time >= from) && to.is_none_or(|to| time < to)
                 }),
-            Test::Path(part) => c
-                .path
-                .to_string_lossy()
-                .to_lowercase()
-                .contains(part.as_str()),
-            Test::Tag(tag) => probe
-                .tags(c.path)
-                .iter()
-                .any(|have| have.to_lowercase() == *tag),
+            Test::Path(part) => matching(&c.path.to_string_lossy()).contains(part.as_str()),
+            Test::Tag(tag) => probe.tags(c.path).iter().any(|have| matching(have) == *tag),
             Test::Content(needle) => !c.is_dir && probe.contains(c.path, needle),
             Test::Hidden(hidden) => {
                 std::os::unix::ffi::OsStrExt::as_bytes(c.name).starts_with(b".") == *hidden
             }
+            Test::Meta(field, part) => probe
+                .meta(c.path, *field)
+                .is_some_and(|value| matching(&value).contains(part.as_str())),
         }
     }
 }
@@ -167,6 +195,54 @@ fn extension(name: &OsStr) -> Option<String> {
     let name = name.to_string_lossy();
     let (stem, ext) = name.rsplit_once('.')?;
     (!stem.is_empty() && !ext.is_empty()).then(|| ext.to_lowercase())
+}
+
+/// The value of the first `key:` term without `-` in `text`, for any of `keys` (MAC-X2: what a
+/// token menu shows as picked). Quotes are gone from it.
+pub fn token(text: &str, keys: &[&str]) -> Option<String> {
+    tokens(text).ok()?.into_iter().find_map(|token| {
+        let (key, value) = token.split_once(':')?;
+        keys.iter()
+            .any(|k| k.eq_ignore_ascii_case(key))
+            .then(|| value.to_owned())
+    })
+}
+
+/// `text` with every `key:` term without `-` for `keys` taken out, then `keys[0]:value` added
+/// when `value` is given: what picking from a token menu (MAC-X2) types. So the menus and the
+/// query language give the same results. Quotes go back round what has spaces.
+pub fn with_token(text: &str, keys: &[&str], value: Option<&str>) -> String {
+    let Ok(list) = tokens(text) else {
+        // A missing quote: leave the text to say so.
+        return text.to_owned();
+    };
+    let mut out: Vec<String> = list
+        .into_iter()
+        .filter(|token| {
+            token
+                .split_once(':')
+                .is_none_or(|(key, _)| !keys.iter().any(|k| k.eq_ignore_ascii_case(key)))
+        })
+        .map(|token| requote(&token))
+        .collect();
+    if let (Some(key), Some(value)) = (keys.first(), value) {
+        out.push(requote(&format!("{key}:{value}")));
+    }
+    out.join(" ")
+}
+
+/// A token as it would be typed: `key:"a b"`, `"a b"`, or as it is.
+fn requote(token: &str) -> String {
+    if !token.contains(char::is_whitespace) {
+        return token.to_owned();
+    }
+    match token.split_once(':') {
+        Some((key, value)) if is_key(key.trim_start_matches('-')) => format!("{key}:\"{value}\""),
+        _ => match token.strip_prefix('-') {
+            Some(rest) => format!("-\"{rest}\""),
+            None => format!("\"{token}\""),
+        },
+    }
 }
 
 /// Split on spaces outside double quotes. `key:"a b"` stays one token, quotes removed.
@@ -220,9 +296,9 @@ fn term(token: &str, now: &Zoned) -> anyhow::Result<Term> {
     Ok(Term { negated, test })
 }
 
-const KEYS: [&str; 12] = [
+const KEYS: [&str; 15] = [
     "name", "ext", "kind", "type", "size", "modified", "date", "path", "in", "tag", "content",
-    "hidden",
+    "hidden", "comment", "author", "camera",
 ];
 
 fn is_key(key: &str) -> bool {
@@ -231,14 +307,14 @@ fn is_key(key: &str) -> bool {
 
 fn name_test(text: &str) -> anyhow::Result<Test> {
     if text.contains(['*', '?', '[']) {
-        let glob = GlobBuilder::new(text)
+        let glob = GlobBuilder::new(&composed(text))
             .case_insensitive(true)
             .literal_separator(true)
             .build()
             .with_context(|| format!("“{text}” isn't a valid pattern"))?;
         Ok(Test::Glob(glob.compile_matcher()))
     } else {
-        Ok(Test::Name(text.to_lowercase()))
+        Ok(Test::Name(matching(text)))
     }
 }
 
@@ -261,9 +337,12 @@ fn filter(key: &str, value: &str, now: &Zoned) -> anyhow::Result<Test> {
             let (from, to) = date(value, now)?;
             Test::Modified { from, to }
         }
-        "path" | "in" => Test::Path(value.to_lowercase()),
-        "tag" => Test::Tag(value.to_lowercase()),
+        "path" | "in" => Test::Path(matching(value)),
+        "tag" => Test::Tag(matching(value)),
         "content" | "contains" => Test::Content(value.to_owned()),
+        "comment" => Test::Meta(Field::Comment, matching(value)),
+        "author" => Test::Meta(Field::Author, matching(value)),
+        "camera" => Test::Meta(Field::Camera, matching(value)),
         "hidden" => Test::Hidden(match value.to_lowercase().as_str() {
             "yes" | "true" | "1" => true,
             "no" | "false" | "0" => false,
@@ -497,6 +576,47 @@ mod tests {
         fn contains(&mut self, _: &Path, needle: &str) -> bool {
             needle == "total"
         }
+        fn meta(&mut self, _: &Path, field: Field) -> Option<String> {
+            (field == Field::Camera).then(|| "Canon EOS R5".into())
+        }
+    }
+
+    #[test]
+    fn token_menus_rewrite_their_terms() {
+        let kinds = ["kind", "type"];
+        assert_eq!(
+            with_token("report", &kinds, Some("image")),
+            "report kind:image"
+        );
+        assert_eq!(
+            with_token(
+                "type:video \"q3 report\" -kind:folder",
+                &kinds,
+                Some("image")
+            ),
+            "\"q3 report\" -kind:folder kind:image",
+            "the menu's term replaces typed ones; a typed `-` term stays"
+        );
+        assert_eq!(with_token("report kind:image", &kinds, None), "report");
+        assert_eq!(
+            with_token("tag:\"to do\"", &["tag"], Some("big plans")),
+            "tag:\"big plans\""
+        );
+        assert_eq!(token("report KIND:image", &kinds).as_deref(), Some("image"));
+        assert_eq!(token("tag:\"to do\"", &["tag"]).as_deref(), Some("to do"));
+        assert_eq!(token("report", &kinds), None);
+        assert_eq!(with_token("\"open", &kinds, Some("image")), "\"open");
+    }
+
+    #[test]
+    fn metadata_terms_read_the_field() {
+        let f = file("/p/a.jpg", 1, "2026-01-01T00:00:00Z");
+        assert!(hit(&q("camera:eos"), &f));
+        assert!(hit(&q("CAMERA:\"eos r5\""), &f));
+        assert!(!hit(&q("camera:nikon"), &f));
+        assert!(!hit(&q("author:smith"), &f), "no author here");
+        assert!(hit(&q("-comment:holiday"), &f));
+        assert!(Query::parse("comment:", &now()).is_err());
     }
 
     /// Wednesday 2026-12-02 10:00 UTC.
@@ -534,6 +654,26 @@ mod tests {
         assert!(!hit(&q("q4 report"), &f));
         assert!(!hit(&q("-report"), &f));
         assert!(hit(&q("-draft report"), &f));
+    }
+
+    #[test]
+    fn accents_match_however_they_are_written() {
+        for stored in [
+            "/p/caf\u{e9}/r\u{e9}sum\u{e9}.txt",
+            "/p/cafe\u{301}/re\u{301}sume\u{301}.txt",
+        ] {
+            let f = file(stored, 10, "2026-11-30T12:00:00Z");
+            for text in [
+                "R\u{c9}SUM\u{c9}",
+                "re\u{301}sume\u{301}",
+                "*sum\u{e9}.t?t",
+                "*sume\u{301}.t?t",
+                "path:cafe\u{301}",
+            ] {
+                assert!(hit(&q(text), &f), "{text:?} in {stored:?}");
+            }
+            assert!(!hit(&q("resume"), &f));
+        }
     }
 
     #[test]

@@ -3,7 +3,7 @@ use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use xx_ops::{Job, JobProgress, Transfer, Trash, UndoHistory, pending_jobs};
+use xx_ops::{Job, JobProgress, OperationKind, Transfer, Trash, UndoHistory, pending_jobs};
 
 struct Fixture {
     _root: tempfile::TempDir,
@@ -15,7 +15,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let source = root.path().join("source");
         let target = root.path().join("target");
         let jobs = root.path().join("jobs");
@@ -134,7 +134,11 @@ fn undo_if_latest_refuses_when_something_newer_was_done() {
 #[test]
 fn undo_copy_preserves_sources_and_moves_byte_safe_copies_to_trash() {
     let f = Fixture::new();
-    let name = OsStr::from_bytes(b"entry-\xff");
+    let name = if cfg!(target_os = "macos") {
+        OsStr::new("entry-日本語")
+    } else {
+        OsStr::from_bytes(b"entry-\xff")
+    };
     let source = f.source.join("folder");
     fs::create_dir(&source).unwrap();
     fs::write(source.join(name), b"source").unwrap();
@@ -143,7 +147,7 @@ fn undo_copy_preserves_sources_and_moves_byte_safe_copies_to_trash() {
     assert_eq!(fs::read(source.join(name)).unwrap(), b"source");
     assert!(!f.target.join("folder").exists());
     let trash = f.trash.entries().unwrap();
-    assert_eq!(trash[0].original, f.target.join("folder"));
+    assert_eq!(trash[0].original, Some(f.target.join("folder")));
     assert_eq!(fs::read(trash[0].path.join(name)).unwrap(), b"source");
     assert_eq!(f.undo().unwrap(), None);
 }
@@ -298,4 +302,67 @@ fn overwrite_does_not_create_an_inverse() {
     drop(job);
     assert_eq!(f.undo().unwrap(), None);
     assert_eq!(fs::read(f.target.join("item")).unwrap(), b"new");
+}
+
+#[test]
+fn the_last_operation_is_the_one_undo_takes_back() {
+    let f = Fixture::new();
+    let history = UndoHistory::new(&f.jobs);
+    let last = || {
+        let last = history.last_operation().unwrap()?;
+        Some((last.kind, last.count, last.name))
+    };
+    assert_eq!(last(), None);
+    let (one, two) = (
+        f.source.join("one"),
+        f.source.join(OsStr::from_bytes(b"two\xff")),
+    );
+    fs::write(&one, b"1").unwrap();
+    // A Mac's disk refuses names that aren't UTF-8.
+    let two = if fs::write(&two, b"2").is_ok() {
+        two
+    } else {
+        fs::write(f.source.join("two"), b"2").unwrap();
+        f.source.join("two")
+    };
+
+    f.transfer(&[two.clone(), one.clone()], Transfer::Copy);
+    let name = two.file_name().unwrap().to_owned();
+    let copied = Some((OperationKind::Copy, 2, name));
+    assert_eq!(last(), copied);
+    f.rename(&[("one", "uno")]);
+    assert_eq!(last(), Some((OperationKind::Rename, 1, "one".into())));
+    history.make_folder(&f.source, OsStr::new("new")).unwrap();
+    assert_eq!(last(), Some((OperationKind::Create, 1, "new".into())));
+    let (trashed, errors) = history.trash(&f.trash, &[f.source.join("uno")]);
+    assert_eq!((trashed, errors.len()), (1, 0));
+    assert_eq!(last(), Some((OperationKind::Trash, 1, "uno".into())));
+
+    // Asking changed nothing, and each Undo moves on to the one before it.
+    for kind in [
+        OperationKind::Trash,
+        OperationKind::Create,
+        OperationKind::Rename,
+    ] {
+        assert_eq!(last().unwrap().0, kind);
+        assert_eq!(history.undo(&f.trash).unwrap(), Some(1));
+    }
+    assert_eq!(last(), copied);
+    assert_eq!(history.undo(&f.trash).unwrap(), Some(2));
+    assert_eq!(last(), None);
+}
+
+#[test]
+fn a_running_job_is_never_the_last_operation() {
+    let f = Fixture::new();
+    let history = UndoHistory::new(&f.jobs);
+    fs::write(f.source.join("done"), b"1").unwrap();
+    fs::write(f.source.join("running"), b"2").unwrap();
+    f.transfer(&[f.source.join("done")], Transfer::Copy);
+    let files = [f.source.join("running")];
+    let job = Job::create(&f.jobs, &files, &f.target, Transfer::Move, quiet).unwrap();
+    assert_eq!(history.last_operation().unwrap().unwrap().name, "done");
+    drop(job);
+    // Interrupted before it did anything: still nothing to take back.
+    assert_eq!(history.last_operation().unwrap().unwrap().name, "done");
 }

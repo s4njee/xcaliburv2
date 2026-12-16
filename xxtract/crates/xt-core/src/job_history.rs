@@ -12,7 +12,7 @@ use std::{
 use xc_core::{
     diagnostics::Warning,
     error::{ErrorKind, ErrorReport},
-    job::{JobResult, Request},
+    job::{Extract, JobResult, MemberSelector, Request},
 };
 
 const VERSION: u32 = 1;
@@ -65,11 +65,13 @@ impl JobHistory {
     // escape arbitrary Unix bytes in those same fields, preserving retries.
     fn map_paths(&mut self, map: fn(&mut PathBuf) -> io::Result<()>) -> io::Result<()> {
         match &mut self.request {
-            Request::Extract(request) => {
-                map(&mut request.archive)?;
-                map(&mut request.destination)?;
-                for member in &mut request.members {
-                    map(member)?;
+            Request::Extract(request) => map_extraction_paths(request, map)?,
+            Request::ExtractSelected(request) => {
+                map_extraction_paths(&mut request.extract, map)?;
+                for selector in &mut request.selection {
+                    if let MemberSelector::Path(path) | MemberSelector::Tree(path) = selector {
+                        map(path)?;
+                    }
                 }
             }
             Request::Create(request) => {
@@ -120,6 +122,18 @@ impl JobHistory {
         }
         Ok(())
     }
+}
+
+fn map_extraction_paths(
+    request: &mut Extract,
+    map: fn(&mut PathBuf) -> io::Result<()>,
+) -> io::Result<()> {
+    map(&mut request.archive)?;
+    map(&mut request.destination)?;
+    for member in &mut request.members {
+        map(member)?;
+    }
+    Ok(())
 }
 
 fn map_error_paths(
@@ -184,7 +198,7 @@ mod tests {
     use super::*;
     use std::{os::unix::fs::PermissionsExt, time::Duration};
     use xc_core::{
-        job::{EntryReport, Extract, Outcome, Status},
+        job::{EntryReport, ExtractSelected, Outcome, Status},
         questions::OnConflict,
     };
 
@@ -204,6 +218,7 @@ mod tests {
             conflicts: OnConflict::Ask,
             strip_components: 1,
             keep_going: true,
+            limits: Default::default(),
         });
         let report = EntryReport {
             path: failed.clone(),
@@ -254,5 +269,20 @@ mod tests {
                 .kind(),
             io::ErrorKind::AlreadyExists
         );
+
+        let Request::Extract(extract) = request else {
+            unreachable!()
+        };
+        let selected = Request::ExtractSelected(ExtractSelected {
+            extract,
+            selection: vec![
+                MemberSelector::Path(raw(b"alias-\xfb")),
+                MemberSelector::Tree(raw(b"folder-\xfc")),
+            ],
+            re_root: false,
+        });
+        let selected_file = temp.path().join("selected.json");
+        JobHistory::write(&selected_file, &selected, &result).unwrap();
+        assert_eq!(JobHistory::read(&selected_file).unwrap().request, selected);
     }
 }

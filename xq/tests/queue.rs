@@ -193,6 +193,63 @@ impl Drop for Queue {
 }
 
 #[test]
+fn batch_submission_rolls_back_and_replays_across_a_daemon_restart() {
+    use xq::ledger::NewJob;
+    use xq::proto::{Request, Response, receive, send};
+
+    let q = Queue::new();
+    q.ok(&["pause"]);
+    let submit = |key: &str, names: &[&str]| {
+        let jobs = names
+            .iter()
+            .map(|name| NewJob {
+                group: "batch".into(),
+                name: Some((*name).into()),
+                argv: vec![b"/bin/true".to_vec()],
+                cwd: b"/".to_vec(),
+                ..NewJob::default()
+            })
+            .collect();
+        let mut stream = std::os::unix::net::UnixStream::connect(q.path("state/xq.sock")).unwrap();
+        send(
+            &mut stream,
+            &Request::Submit {
+                key: key.into(),
+                slots: 2,
+                jobs,
+            },
+        )
+        .unwrap();
+        receive::<Response>(&mut stream).unwrap()
+    };
+    assert!(matches!(
+        submit("bad", &["same", "same"]),
+        Response::Error { .. }
+    ));
+    assert!(q.queue()["jobs"].as_array().unwrap().is_empty());
+    assert!(
+        q.queue()["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|group| group["name"] != "batch")
+    );
+    let Response::Submitted { ids } = submit("abc", &["one", "two"]) else {
+        panic!("the valid batch was rejected");
+    };
+    assert_eq!(ids.len(), 2);
+    q.stop();
+    q.ok(&["list"]);
+    assert!(
+        matches!(submit("abc", &["one", "two"]), Response::Submitted { ids: repeated } if repeated == ids)
+    );
+    assert_eq!(q.queue()["jobs"].as_array().unwrap().len(), 2);
+    assert!(q.queue()["groups"].as_array().unwrap().iter().any(|group| {
+        group["name"] == "batch" && group["slots"] == 2 && group["paused"] == true
+    }));
+}
+
+#[test]
 fn jobs_run_in_order_in_the_folder_and_environment_they_were_added_from() {
     let q = Queue::new();
     let first = q.add(&[

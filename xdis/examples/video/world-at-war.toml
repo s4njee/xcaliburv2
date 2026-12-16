@@ -1,0 +1,31 @@
+name = "The World at War"
+input = ["/media/documentary/The World at War"]
+output = "/media/encodes/The World at War"
+
+[video]
+schedule = "chunks"
+deinterlace = "auto" # QTGMC for interlaced titles, no deinterlacing for progressive titles
+crf = 23
+preset = 4
+lp = 3
+
+[audio]
+mode = "copy" # keep both English lossless mixes instead of converting them to Opus
+tracks = [0, 1]
+
+[subtitles]
+mode = "copy" # keep the original English SDH track in this recipe
+
+[tools]
+qtgmc_runtime = "~/.local/share/xdis-war"
+
+[[workers]]
+name = "freya"
+slots = 5
+min_free_mib = 7000
+
+[[workers]]
+name = "apollo"
+host = "apollo"
+slots = 4
+min_free_mib = 4500

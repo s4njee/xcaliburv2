@@ -3,9 +3,9 @@
 
 pub use blackbird::scale::*;
 
-/// The scale at Plasma's default font size (the owner's choice, 2026-11-30): the design's
-/// sizes read large beside Plasma's own apps at 100 %.
-pub const DEFAULT: f32 = 0.9;
+/// The scale at Plasma's default font size, in every theme (the owner's choice, 2026-12-14;
+/// 90 % before): the design's sizes read large beside Plasma's own apps at 100 %.
+pub const DEFAULT: f32 = 0.85;
 
 /// The scale for Plasma's general font size: [`DEFAULT`] at Plasma's 10 pt, growing in
 /// proportion, in steps of 5 %, clamped to [`MIN`]..=[`MAX`]. None (Plasma's default font, or
@@ -28,12 +28,12 @@ mod tests {
 
     #[test]
     fn font_sizes_become_scales_in_steps() {
-        // 90 % at Plasma's default 10 pt, in proportion from there.
-        assert_eq!(for_font_points(None), 0.9);
-        assert_eq!(for_font_points(Some(10.)), 0.9);
-        assert_eq!(for_font_points(Some(11.)), 1.0);
-        assert_eq!(for_font_points(Some(12.)), 1.1);
-        assert_eq!(for_font_points(Some(14.)), 1.25);
+        // 85 % at Plasma's default 10 pt, in proportion from there.
+        assert_eq!(for_font_points(None), 0.85);
+        assert_eq!(for_font_points(Some(10.)), 0.85);
+        assert_eq!(for_font_points(Some(11.)), 0.95);
+        assert_eq!(for_font_points(Some(12.)), 1.0);
+        assert_eq!(for_font_points(Some(14.)), 1.2);
         assert_eq!(for_font_points(Some(6.)), MIN);
         assert_eq!(for_font_points(Some(30.)), MAX);
     }

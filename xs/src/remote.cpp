@@ -57,7 +57,46 @@ constexpr size_t HDR = 5;                  // u32 payload length + u8 type
 constexpr size_t BLOCK_TARGET = 1 << 20;   // raw bytes per DATA frame
 constexpr size_t SMALL_MAX = 512 << 10;    // files up to this size are packed into shared blocks
 constexpr size_t DATA_PREFIX = HDR + 1 + 8;
+// Keep these receiver bounds in sync with the Rust transfer reader.
+constexpr size_t MAX_DATA_BODY = 8 << 20;
+constexpr size_t MAX_DIR_BODY = 64 << 20;
+constexpr size_t MAX_DIR_ENTRIES = 1 << 18;
+constexpr size_t MAX_DIR_ID = (1 << 20) - 1;
+constexpr size_t MAX_VERIFIED_LIST_BYTES = 64 << 20;
+constexpr size_t MAX_PENDING_XATTR_BYTES = 128 << 20;
+constexpr size_t MAX_PENDING_XATTR_VALUES = 1 << 16;
 const char MAGIC[] = "XSYNC\x01";
+
+// A directory remains charged as long as the reader's registry or a worker owns it.
+struct DirectoryCharge {
+  std::atomic<size_t>& used;
+  size_t bytes = 0;
+
+  explicit DirectoryCharge(std::atomic<size_t>& used) : used(used) {}
+  DirectoryCharge(const DirectoryCharge&) = delete;
+  DirectoryCharge& operator=(const DirectoryCharge&) = delete;
+  ~DirectoryCharge() { release(bytes); }
+
+  void reserve(size_t amount) {
+    reserve_directory_metadata(used, amount);
+    bytes += amount;
+  }
+
+  void release(size_t amount) {
+    used.fetch_sub(amount, std::memory_order_relaxed);
+    bytes -= amount;
+  }
+};
+
+size_t frame_limit(u8 type) {
+  switch (type) {
+    case F_DIR: return MAX_DIR_BODY + 31;
+    case F_DATA: return MAX_DATA_BODY + 19;
+    case F_DELTA_SIGNATURE: return (size_t)DELTA_MAX_BLOCKS * 12 + 64 + 31;
+    case F_LIST_ENTRY: case F_OUTPUT: return 3 * MAX_PATH_BYTES + 64;
+    default: return 8 << 20;
+  }
+}
 
 bool resume_enabled() { return g_opt.partial && (g_opt.peer_features & PF_RESUME); }
 bool structured_output() { return g_opt.peer_features & PF_OUTPUT; }
@@ -160,7 +199,7 @@ struct RBuf {
   bool empty() const { return p >= e; }
 };
 
-XattrSet get_xattrs(RBuf& r) {
+XattrSet get_xattrs(RBuf& r, DirectoryCharge* charge = nullptr) {
   XattrSet attrs;
   u8 complete = r.byte();
   u64 count = r.var();
@@ -168,6 +207,7 @@ XattrSet get_xattrs(RBuf& r) {
   // constructing maps, and reject ambiguous names before any destination work.
   if (r.bad || complete > 1 || count > 65536 || count > (u64)(r.e - r.p) / 2 || (!complete && count))
     die(RERR_PROTOCOL, "protocol error: malformed xattr list");
+  if (charge) charge->reserve(count * 2 * sizeof(std::pair<std::string, XattrValue>));
   attrs.complete = complete;
   for (u64 i = 0; i < count; ++i) {
     auto name = r.str();
@@ -498,7 +538,7 @@ struct Conn {
       if (type == F_APP_CONTROL && (!(g_opt.peer_features & PF_APP_CONTROLS) || len > 1024*1024)) die(RERR_PROTOCOL, "invalid app control frame");
       if (type == F_APP_EVENT && (!(g_opt.peer_features & PF_APP_EVENTS) || len > 1024*1024))
         die(RERR_PROTOCOL, "protocol error: unnegotiated or oversized app event");
-      if (len > (1u << 30)) die(RERR_PROTOCOL, "protocol error: oversized frame");
+      if (len > frame_limit(type)) die(RERR_PROTOCOL, "protocol error: oversized frame");
       if (type == F_PROGRESS && (len > (g_opt.peer_features & PF_APP_EVENTS ? 40u : g_opt.peer_features & PF_STAGE_METRICS ? 30u : 20u) || !(g_opt.peer_features & PF_PROGRESS_ACK)))
         die(RERR_PROTOCOL, "protocol error: oversized or unnegotiated progress acknowledgment");
       if (type == F_STAGE && (len > 20 || !(g_opt.peer_features & PF_STAGE_METRICS)))
@@ -705,13 +745,15 @@ std::mutex xattr_values_mu;
 std::unordered_map<u64, ReceivedXattr> xattr_values;
 u64 last_xattr_id = 0;
 size_t active_xattr_values = 0;
+size_t pending_xattr_bytes = 0;
 void receive_xattr_value(u8 type, std::string_view payload) {
   RBuf r(payload);
   u64 id = r.var();
   std::lock_guard<std::mutex> lock(xattr_values_mu);
   if (type == F_XATTR_START) {
     u64 size = r.var();
-    if (r.bad || !r.empty() || !id || id != last_xattr_id + 1 || !size || size > INT64_MAX || xattr_values.size() >= 1048576 || active_xattr_values >= MAX_WORKERS)
+    if (r.bad || !r.empty() || !id || id != last_xattr_id + 1 || !size || size > MAX_PENDING_XATTR_BYTES - pending_xattr_bytes ||
+        xattr_values.size() >= MAX_PENDING_XATTR_VALUES || active_xattr_values >= MAX_WORKERS)
       die(RERR_PROTOCOL, "protocol error: invalid xattr value start");
     ReceivedXattr value;
     if (!XattrValue::allocate(size, value.value)) die(RERR_FILEIO, "store received extended attributes: %s", errstr(errno).c_str());
@@ -719,6 +761,7 @@ void receive_xattr_value(u8 type, std::string_view payload) {
     if (!value.hash) die(RERR_FILEIO, "allocate xattr checksum state");
     XXH3_64bits_reset(value.hash.get());
     xattr_values.emplace(id, std::move(value));
+    pending_xattr_bytes += size;
     last_xattr_id = id;
     ++active_xattr_values;
     return;
@@ -751,6 +794,7 @@ XattrValue take_xattr_value(u64 id) {
   auto it = xattr_values.find(id);
   if (it == xattr_values.end() || it->second.hash) die(RERR_PROTOCOL, "protocol error: unknown or incomplete xattr value reference");
   auto value = std::move(it->second.value);
+  pending_xattr_bytes -= value.size();
   xattr_values.erase(it);
   return value;
 }
@@ -860,20 +904,31 @@ bool pack(std::string& f, std::string_view raw, Worker& w) {
   return true;
 }
 
-std::string_view unpack(std::string_view in, bool compressed, std::string& scratch, Worker& w, size_t limit = 1u << 30) {
+std::string_view unpack(std::string_view in, bool compressed, std::string& scratch, Worker& w, size_t limit) {
   if (!compressed) {
     if (in.size() > limit) die(RERR_PROTOCOL, "protocol error: oversized frame body");
     return in;
   }
-  if (!(g_opt.peer_features & PF_ZSTD)) die(RERR_PROTOCOL, "compressed data without negotiated zstd support");
+  if (!(g_opt.peer_features & PF_ZSTD)) die(RERR_PROTOCOL, "protocol error: compressed data without negotiated zstd support");
   RBuf r(in);
-  size_t raw = (size_t)r.var();
+  u64 raw = r.var();
   std::string_view z = r.rest();
   if (r.bad || raw > limit) die(RERR_PROTOCOL, "protocol error: bad compressed frame");
+  u64 size = ZSTD_getFrameContentSize(z.data(), z.size());
+  if (size == ZSTD_CONTENTSIZE_ERROR || (size != ZSTD_CONTENTSIZE_UNKNOWN && size != raw) || z.size() < 6 ||
+      !z.starts_with(std::string_view("\x28\xb5\x2f\xfd", 4)))
+    die(RERR_PROTOCOL, "protocol error: invalid zstd frame size");
+  // RFC 8878 window descriptor. The one-shot decoder does not use windowLogMax.
+  u8 descriptor = (u8)z[5];
+  u64 base = 1ull << (10 + (descriptor >> 3));
+  u64 window = (z[4] & (1 << 5)) ? size : base + (base / 8) * (descriptor & 7);
+  if (window > limit) die(RERR_PROTOCOL, "protocol error: oversized zstd window");
+  if (ZSTD_findFrameCompressedSize(z.data(), z.size()) != z.size())
+    die(RERR_PROTOCOL, "protocol error: expected one complete zstd frame");
   if (!w.zd) w.zd = ZSTD_createDCtx();
   scratch.resize(raw);
   size_t n = ZSTD_decompressDCtx((ZSTD_DCtx*)w.zd, scratch.data(), raw, z.data(), z.size());
-  if (ZSTD_isError(n) || n != raw) die(RERR_STREAMIO, "decompression failed: corrupt data stream");
+  if (ZSTD_isError(n) || n != raw) die(RERR_PROTOCOL, "protocol error: zstd frame did not decompress to its advertised size");
   return scratch;
 }
 
@@ -1835,9 +1890,11 @@ struct Sender {
 // ---------------------------------------------------------------- receiver
 
 struct RDir {
+  DirectoryCharge charge;
   DirWork w;
   u32 id = 0, parent_plus1 = 0, pidx = 0;
   u8 flags = 0;
+  size_t encoded_bytes = 0;
   bool gen_done = false;        // guarded by Receiver::dmu
   bool children_known = false;  // negotiated count, or legacy LIST_END
   u64 children_remaining = 0, children_seen = 0, children_expected = 0;
@@ -1847,6 +1904,8 @@ struct RDir {
   // Mutable transfer state is guarded by Receiver::bmu.
   std::unordered_set<u32> delta_requested, completed;
   std::unordered_map<u32, std::shared_ptr<DeltaBasis>> bases;
+
+  explicit RDir(std::atomic<size_t>& bytes) : charge(bytes) {}
 };
 
 struct BigFile {
@@ -1872,6 +1931,8 @@ struct BigFile {
 
 struct Receiver {
   Conn& c;
+  // Outlives the registry and worker pool, which own directory charges.
+  std::atomic<size_t> directory_bytes{0};
   Pool pool;
   IdMaps ids;
   std::string dest;
@@ -2022,11 +2083,24 @@ struct Receiver {
   void parse_dir(RDir* d, std::string& payload, Worker& t) {
     const Options& o = g_opt;
     DirWork& w = d->w;
+    w.directory_metadata = &directory_bytes;
     RBuf h(payload);
     h.var(), h.var(), h.var(), h.byte();
-    static thread_local std::string scratch;
-    RBuf r(unpack(h.rest(), d->flags & DF_ZSTD, scratch, t));
-    w.rel = std::string(r.str());
+    auto body = h.rest();
+    RBuf size_reader(body);
+    bool compressed = d->flags & DF_ZSTD;
+    u64 raw_size = compressed ? size_reader.var() : body.size();
+    if (size_reader.bad || raw_size > MAX_DIR_BODY) die(RERR_PROTOCOL, "protocol error: oversized directory body");
+    // The decoded bytes bound the strings copied into the directory. Compressed
+    // input also needs temporary scratch, released when the parser returns.
+    d->charge.reserve(raw_size);
+    DirectoryCharge scratch_charge(directory_bytes);
+    if (compressed) scratch_charge.reserve(raw_size);
+    std::string scratch;
+    RBuf r(unpack(body, compressed, scratch, t, MAX_DIR_BODY));
+    auto rel = r.str();
+    if (rel.size() > MAX_PATH_BYTES) die(RERR_PROTOCOL, "protocol error: oversized directory path");
+    w.rel = rel;
     w.attrs.type = T_DIR;
     w.attrs.mode = (u32)r.var();
     w.attrs.mtime = r.svar();
@@ -2038,11 +2112,13 @@ struct Receiver {
     if (o.peer_features & PF_FILEFLAGS) w.attrs.fileflags = get_fileflags(r);
     if (o.peer_features & PF_DIR_OUTPUT) {
       w.attrs.size = (i64)r.var();
-      w.attr_source = r.str();
+      auto source = r.str();
+      if (source.size() > MAX_PATH_BYTES) die(RERR_PROTOCOL, "protocol error: oversized directory source path");
+      w.attr_source = source;
       if (w.attrs.size < 0) die(RERR_PROTOCOL, "protocol error: negative directory size");
     }
     if (o.peer_features & PF_XATTRS) {
-      w.attrs_xattrs = get_xattrs(r);
+      w.attrs_xattrs = get_xattrs(r, &d->charge);
     }
     if (o.peer_features & PF_NATIVE_ACL) {
       get_acls(r, w.attrs_xattrs, T_DIR);
@@ -2055,16 +2131,23 @@ struct Receiver {
     if (o.peer_features & PF_DIR_CHILDREN) {
       u64 count = r.var();
       std::lock_guard<std::mutex> lock(dmu);
-      if (r.bad || count > (1u << 28) || d->children_seen > count)
+      if (r.bad || count > MAX_DIR_ENTRIES || d->children_seen > count)
         die(RERR_PROTOCOL, "protocol error: bad directory child count");
       d->children_remaining = count;
       d->children_expected = count;
       d->children_known = true;
     }
-    size_t n = (size_t)r.var();
-    if (r.bad || n > (1u << 28)) die(RERR_PROTOCOL, "protocol error: bad DIR frame");
+    u64 n = r.var();
+    if (r.bad || n > MAX_DIR_ENTRIES || n > (size_t)(r.e - r.p) / 6)
+      die(RERR_PROTOCOL, "protocol error: bad DIR entry count");
     if ((o.peer_features & PF_DIR_CHILDREN) && d->children_expected > n)
       die(RERR_PROTOCOL, "protocol error: directory child count exceeds listing");
+    // Account for entry storage and the generator's comparison and NEED records.
+    size_t per_entry = sizeof(Entry) + 128;
+    if (metadata_enabled()) per_entry += sizeof(XattrSet);
+    if (structured_output()) per_entry += sizeof(std::string);
+    if (o.peer_features & (PF_CVS_FILTERS | PF_RELATIVE | PF_FILES_FROM)) per_entry += sizeof(std::string);
+    d->charge.reserve(n * per_entry);
     DirList& l = w.src;
     l.e.resize(n);
     if (metadata_enabled()) w.src_xattrs.resize(n);
@@ -2076,7 +2159,8 @@ struct Receiver {
       Entry& e = l.e[i];
       std::string_view nm = r.str();
       // Never let a hostile or buggy sender escape the destination directory.
-      if (nm.empty() || nm == "." || nm == ".." || nm.find('/') != std::string_view::npos || nm.find('\0') != std::string_view::npos)
+      if (nm.empty() || nm.size() > MAX_COMPONENT_BYTES || nm == "." || nm == ".." || nm.find('/') != std::string_view::npos ||
+          nm.find('\0') != std::string_view::npos)
         die(RERR_PROTOCOL, "protocol error: unsafe file name from sender");
       e.name_off = l.add_str(nm);
       e.name_len = (u16)nm.size();
@@ -2096,7 +2180,8 @@ struct Receiver {
           break;
         case T_LNK: {
           auto target = r.str();
-          if (target.find('\0') != std::string_view::npos) die(RERR_PROTOCOL, "protocol error: NUL in symlink target");
+          if (target.size() > MAX_PATH_BYTES || target.find('\0') != std::string_view::npos)
+            die(RERR_PROTOCOL, "protocol error: invalid symlink target");
           e.link_off = l.add_str(target);
           break;
         }
@@ -2118,16 +2203,19 @@ struct Receiver {
       }
       if (structured_output()) {
         if (e.type != T_REG) e.size = (i64)r.var();
-        w.output_sources[i] = r.str();
+        auto source = r.str();
+        if (source.size() > MAX_PATH_BYTES) die(RERR_PROTOCOL, "protocol error: oversized output source path");
+        w.output_sources[i] = source;
         if (e.size < 0) die(RERR_PROTOCOL, "protocol error: negative file size");
       }
       if (o.peer_features & (PF_CVS_FILTERS | PF_RELATIVE | PF_FILES_FROM)) {
-        filter_sources[i] = r.str();
-        if (filter_sources[i].find('\0') != std::string::npos)
-          die(RERR_PROTOCOL, "protocol error: NUL in filter source path");
+        auto source = r.str();
+        if (source.size() > MAX_PATH_BYTES || source.find('\0') != std::string_view::npos)
+          die(RERR_PROTOCOL, "protocol error: invalid filter source path");
+        filter_sources[i] = source;
       }
       if (o.peer_features & PF_XATTRS) {
-        w.src_xattrs[i] = get_xattrs(r);
+        w.src_xattrs[i] = get_xattrs(r, &d->charge);
       }
       if (o.peer_features & PF_NATIVE_ACL) {
         get_acls(r, w.src_xattrs[i], e.type);
@@ -2170,6 +2258,9 @@ struct Receiver {
       if ((entry.type != T_DIR && entry.type != T_NONE) || w.rel != rel_join(parent->w.rel, parent->w.src.name_sv(entry)))
         die(RERR_PROTOCOL, "protocol error: inconsistent directory path");
     }
+    std::string().swap(payload);
+    d->charge.release(d->encoded_bytes);
+    d->encoded_bytes = 0;
   }
 
   void generate_dir(RDir* d, Worker& t) {
@@ -2200,6 +2291,7 @@ struct Receiver {
       w.time_ok = pe.flags & EF_TIME_OK;
       w.app_directory = p->w.app_items.empty() ? ItemPtr{} : p->w.app_items[d->pidx];
     }
+    d->charge.reserve(w.dst_path.capacity());
     w.pending.store(1);
     std::string f = new_frame(F_NEED);
     put_var(f, d->id);
@@ -2271,7 +2363,6 @@ struct Receiver {
     for (auto& task : staged) {
       auto* directory = static_cast<RDir*>(task.ptr);
       parse_dir(directory, task.s, worker);
-      std::string().swap(task.s);
       directories.push_back(&directory->w);
     }
     if (g_opt.prune_empty) prune_empty_directories(directories, dest.empty() ? "." : dest);
@@ -2314,7 +2405,7 @@ struct Receiver {
     u64 want;
     memcpy(&want, payload.data() + 1, 8);
     static thread_local std::string scratch;
-    std::string_view raw = unpack(std::string_view(payload).substr(9), payload[0] & 1, scratch, t);
+    std::string_view raw = unpack(std::string_view(payload).substr(9), payload[0] & 1, scratch, t, MAX_DATA_BODY);
     g_stats.compression_raw.fetch_add(raw.size());
     g_stats.compression_wire.fetch_add(payload.size() - 9);
     if (XXH3_64bits(raw.data(), raw.size()) != want) {
@@ -2569,18 +2660,19 @@ struct Receiver {
   void on_dir(std::string& payload) {
     if (list_end.load()) die(RERR_PROTOCOL, "protocol error: DIR after LIST_END");
     RBuf h(payload);
-    auto d = std::make_shared<RDir>();
-    d->id = (u32)h.var();
-    d->parent_plus1 = (u32)h.var();
-    d->pidx = (u32)h.var();
+    auto d = std::make_shared<RDir>(directory_bytes);
+    u64 id = h.var(), parent = h.var(), index = h.var();
     d->flags = h.byte();
-    if (h.bad || d->id > (1u << 28) || ((d->parent_plus1 == 0) != (d->id == 0)))
+    if (h.bad || id > MAX_DIR_ID || parent > MAX_DIR_ID + 1 || index >= MAX_DIR_ENTRIES || ((parent == 0) != (id == 0)))
       die(RERR_PROTOCOL, "protocol error: bad DIR header");
+    d->id = (u32)id, d->parent_plus1 = (u32)parent, d->pidx = (u32)index;
     Task t;
     t.kind = K_GEN;
     t.ptr = d.get();
     t.owner = d;
     t.s = std::move(payload);
+    d->encoded_bytes = t.s.capacity();
+    d->charge.reserve(sizeof(RDir) + sizeof(Task) + d->encoded_bytes);
     gens.fetch_add(1);
     {
       std::lock_guard<std::mutex> lk(dmu);
@@ -2757,6 +2849,7 @@ int receive_listing(Conn& c) {
   u64 count = 0;
   const bool verify = (g_opt.relative || g_opt.files_from_set || g_opt.filters.has_cvs()) && !g_opt.filters.trusts_sender_filters();
   std::vector<ListingEntry> pending;
+  size_t pending_bytes = 0;
   u8 type;
   std::string payload;
   for (;;) {
@@ -2796,13 +2889,16 @@ int receive_listing(Conn& c) {
     if (g_opt.peer_features & (PF_CVS_FILTERS | PF_RELATIVE | PF_FILES_FROM)) entry.source = r.str();
     if (r.bad || !r.empty() || !listing_path_valid(entry.path) || mode > 07777 ||
         entry.attrs.type < T_REG || entry.attrs.type > T_BLK || entry.attrs.size < 0 ||
-        entry.target.size() > (1 << 20) || entry.target.find('\0') != entry.target.npos ||
-        entry.source.find('\0') != entry.source.npos ||
+        entry.target.size() > MAX_PATH_BYTES || entry.target.find('\0') != entry.target.npos ||
+        entry.source.size() > MAX_PATH_BYTES || entry.source.find('\0') != entry.source.npos ||
         (entry.attrs.type != T_LNK && !entry.target.empty()))
       die(RERR_PROTOCOL, "protocol error: malformed listing entry");
     entry.attrs.mode = incoming_mode(entry.attrs.mode, entry.attrs.type);
-    if (verify || g_opt.prune_empty || g_opt.file_requests) pending.push_back(std::move(entry));
-    else listing_output(entry);
+    if (verify || g_opt.prune_empty || g_opt.file_requests) {
+      pending_bytes += sizeof(ListingEntry) + entry.path.size() + entry.target.size() + entry.source.size();
+      if (pending_bytes > MAX_VERIFIED_LIST_BYTES) die(RERR_PROTOCOL, "protocol error: verified listing exceeds its memory limit");
+      pending.push_back(std::move(entry));
+    } else listing_output(entry);
     ++count;
   }
 }
@@ -3328,7 +3424,11 @@ int run_server(const AppServer* app) {
   std::vector<std::string> paths;
   size_t n = (size_t)r.var();
   if (app && n > 1024) die(RERR_PROTOCOL, "protocol error: too many app transfer paths");
-  for (size_t i = 0; i < n && !r.bad; i++) paths.push_back(app ? std::string(r.str()) : expand_remote_home(std::string(r.str())));
+  for (size_t i = 0; i < n && !r.bad; i++) {
+    auto path = r.str();
+    if (path.size() > MAX_PATH_BYTES) die(RERR_PROTOCOL, "protocol error: oversized hello path");
+    paths.push_back(app ? std::string(path) : expand_remote_home(std::string(path)));
+  }
   if (r.bad || paths.empty() || !r.empty()) die(RERR_PROTOCOL, "protocol error: truncated or trailing hello");
   if (app) {
     if ((role == 'R') != app->receiving || paths != app->paths)

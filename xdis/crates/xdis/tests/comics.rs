@@ -2354,6 +2354,125 @@ fn xd_resumes_after_ctrl_c_and_reruns_after_completion() {
 }
 
 #[test]
+fn a_one_slot_worker_starts_a_large_encode_during_the_previous_pull() {
+    use std::fs::{self, FileTimes};
+    use std::time::{Duration, Instant};
+
+    let Some(env) = remote_env() else { return };
+    let config = env.path().join("xdis.toml");
+    let one_slot = fs::read_to_string(&config)
+        .unwrap()
+        .replace("slots = 2", "slots = 1");
+    fs::write(&config, one_slot).unwrap();
+    let gate = r#"case " $* " in
+  *" --server "*)
+    if [ -f "$FIRST_DONE" ] && mkdir "$PULL_HELD" 2>/dev/null; then
+      i=0
+      while [ ! -f "$RELEASE_PULL" ] && [ "$i" -lt 900 ]; do
+        sleep 0.05
+        i=$((i + 1))
+      done
+    fi ;;
+esac
+"#;
+    script(
+        &env.path().join("fakessh"),
+        &FAKE_SSH.replace("exec sh -c", &format!("{gate}exec sh -c")),
+    );
+    let input = env.lib();
+    fs::write(input.join("first.bin"), b"first").unwrap();
+    let next = input.join("second.bin");
+    fs::File::create(&next)
+        .unwrap()
+        .set_len(xdis_transport::LARGE_FILE)
+        .unwrap();
+    let job = env.path().join("job.toml");
+    fs::write(
+        &job,
+        r#"kind = "command"
+match = ["*.bin"]
+output_extension = "out"
+command = ["sh", "-c", "printf finished > \"$2\"; case \"$1\" in *first.bin) touch \"$FIRST_DONE\" ;; *) touch \"$SECOND_STARTED\" ;; esac", "sh", "{input}", "{output}"]
+"#,
+    )
+    .unwrap();
+    let space = env.path().join("space");
+    // Enough for the first file, not enough for the second until the first pull is held open.
+    fs::write(&space, "500000000 3000000000").unwrap();
+    let first = env.path().join("first-done");
+    let held = env.path().join("pull-held");
+    let release = env.path().join("release-pull");
+    let second = env.path().join("second-started");
+    let (key, ssh) = ssh_vars(&env);
+    let mut child = env.start(
+        &[
+            "run",
+            "command",
+            "--job",
+            job.to_str().unwrap(),
+            "library",
+            "--in-place",
+            "--worker",
+            "far",
+        ],
+        &[
+            (key, &ssh),
+            ("XDIS_TEST_SCRATCH_SPACE_FILE", space.to_str().unwrap()),
+            ("FIRST_DONE", first.to_str().unwrap()),
+            ("PULL_HELD", held.to_str().unwrap()),
+            ("RELEASE_PULL", release.to_str().unwrap()),
+            ("SECOND_STARTED", second.to_str().unwrap()),
+        ],
+    );
+    let wait_for = |path: &Path, seconds| {
+        let until = Instant::now() + Duration::from_secs(seconds);
+        while !path.exists() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        path.exists()
+    };
+    let overlapping = (|| -> std::io::Result<bool> {
+        if !wait_for(&held, 30) {
+            return Ok(false);
+        }
+        // Model an already-prefetched source. Preserve its size and mtime so xs-rs takes its
+        // ordinary no-copy path instead of sending a gigabyte of sparse test data.
+        let run = fs::read_dir(input.join(".xdis/runs"))?
+            .next()
+            .unwrap()?
+            .file_name();
+        let unit = fs::read_dir(input.join(".xdis/runs").join(&run).join("units"))?
+            .filter_map(Result::ok)
+            .find(|e| e.path().join("tasks/0/second.bin").is_file())
+            .ok_or_else(|| std::io::Error::other("second input was not staged"))?
+            .file_name();
+        let session = fs::read_dir(env.path().join("remote").join(run))?
+            .filter_map(Result::ok)
+            .find(|e| e.path().join("in").is_dir())
+            .ok_or_else(|| std::io::Error::other("remote session was not opened"))?;
+        let staged = session.path().join("in").join(unit).join("tasks/0");
+        fs::create_dir_all(&staged)?;
+        let sparse = fs::File::create(staged.join("second.bin"))?;
+        sparse.set_len(xdis_transport::LARGE_FILE)?;
+        sparse.set_times(FileTimes::new().set_modified(fs::metadata(&next)?.modified()?))?;
+        fs::write(&space, "2500000000 3000000000")?;
+        Ok(wait_for(&second, 15) && !input.join("first.out").exists())
+    })();
+    fs::write(&release, b"").unwrap();
+    if !matches!(overlapping, Ok(true)) {
+        let _ = child.kill();
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        matches!(overlapping, Ok(true)),
+        "{overlapping:?}\n{}",
+        stderr(&output)
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(input.join("first.out").is_file() && input.join("second.out").is_file());
+}
+
+#[test]
 fn pushes_wait_for_scratch_space_on_the_worker() {
     let Some(env) = remote_env() else { return };
     text_files(&env, 4);

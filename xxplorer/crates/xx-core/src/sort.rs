@@ -1,8 +1,16 @@
 //! Natural ("file2" < "file10"), case-insensitive name ordering (plan §4.3).
 //!
-//! Locale-aware collation (ICU) replaces the case folding here in M1; the digit-run logic stays.
+//! The two ways to write an accent sort together. On the Mac accents only decide between names
+//! whose letters are equal, as in Finder ("Übung" is with the U's); elsewhere an accented
+//! letter comes after z.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
+
+use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::is_combining_mark;
+
+use crate::names::composed;
 
 /// Compare two names naturally: runs of ASCII digits compare by numeric value, everything else
 /// by case-folded characters, with the raw strings as the final tie-break so the order is total.
@@ -14,10 +22,40 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
 /// by value ("file2" < "file10"); `case_sensitive` orders capitals before small letters ("B"
 /// < "a") instead of folding case. The raw strings break ties, so the order is total.
 pub fn name_cmp(a: &str, b: &str, natural: bool, case_sensitive: bool) -> Ordering {
+    let letters_first = cfg!(target_os = "macos") && !case_sensitive;
+    cmp_by(a, b, natural, case_sensitive, letters_first)
+}
+
+fn cmp_by(a: &str, b: &str, natural: bool, case_sensitive: bool, letters_first: bool) -> Ordering {
+    let ord = if a.is_ascii() && b.is_ascii() {
+        chars_cmp(a, b, natural, case_sensitive)
+    } else {
+        let (a, b) = (composed(a), composed(b));
+        let letters = if letters_first {
+            chars_cmp(&letters(&a), &letters(&b), natural, case_sensitive)
+        } else {
+            Ordering::Equal
+        };
+        letters.then_with(|| chars_cmp(&a, &b, natural, case_sensitive))
+    };
+    ord.then_with(|| a.cmp(b))
+}
+
+/// `text` without its accents.
+fn letters(text: &str) -> Cow<'_, str> {
+    // Nothing below this has one.
+    if text.chars().all(|c| c < '\u{c0}') {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(text.nfd().filter(|c| !is_combining_mark(*c)).collect())
+    }
+}
+
+fn chars_cmp(a: &str, b: &str, natural: bool, case_sensitive: bool) -> Ordering {
     let (mut ai, mut bi) = (a.char_indices().peekable(), b.char_indices().peekable());
     loop {
         match (ai.peek().copied(), bi.peek().copied()) {
-            (None, None) => return a.cmp(b),
+            (None, None) => return Ordering::Equal,
             (None, Some(_)) => return Ordering::Less,
             (Some(_), None) => return Ordering::Greater,
             (Some((sa, ca)), Some((sb, cb))) => {
@@ -90,10 +128,21 @@ mod tests {
     }
 
     #[test]
-    fn unicode_is_fine() {
+    fn accents_sort_together_however_they_are_written() {
+        let by = |letters_first| {
+            let mut v = vec!["U\u{308}b", "Zebra", "Ubz", "\u{dc}bc", "Uba", "\u{dc}ba"];
+            v.sort_by(|a, b| cmp_by(a, b, true, false, letters_first));
+            v
+        };
+        let (composed, decomposed) = (["\u{dc}ba", "\u{dc}bc"], "U\u{308}b");
         assert_eq!(
-            sorted(vec!["Überweisung", "apfel", "Zebra"]),
-            vec!["apfel", "Zebra", "Überweisung"]
+            by(false),
+            ["Uba", "Ubz", "Zebra", decomposed, composed[0], composed[1]]
+        );
+        // As Finder does.
+        assert_eq!(
+            by(true),
+            [decomposed, "Uba", composed[0], composed[1], "Ubz", "Zebra"]
         );
     }
 

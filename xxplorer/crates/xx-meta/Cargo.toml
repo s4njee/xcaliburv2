@@ -17,6 +17,9 @@ lopdf.workspace = true
 quick-xml.workspace = true
 zip = { workspace = true, features = ["bzip2", "deflate-flate2-zlib-rs", "deflate64", "lzma", "xz", "zstd"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+xx-sys.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
 image = { workspace = true, features = ["bmp", "gif", "ico", "jpeg", "png", "qoi", "tiff", "webp"] }

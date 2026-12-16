@@ -45,6 +45,16 @@ pub fn init(cx: &mut App) {
         }
     };
     watcher.set_dirs([dir.as_path()]);
+    #[cfg(target_os = "macos")]
+    if !file.exists() {
+        let first = change(|file| Ok(import_finder(file)? > 0), cx);
+        cx.background_spawn(async move {
+            if let Err(error) = first.await {
+                tracing::warn!("Finder's favourites: {error}");
+            }
+        })
+        .detach();
+    }
     cx.spawn(async move |cx| {
         let _watcher = watcher;
         while rx.recv().await.is_ok() {
@@ -55,6 +65,17 @@ pub fn init(cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// Add the folders of Finder's sidebar that aren't in ours: by itself when there is no list of
+/// places yet, and from the sidebar's menu (MAC-S5). iCloud Drive has a section of its own.
+#[cfg(target_os = "macos")]
+pub(crate) fn import_finder(file: &Path) -> std::io::Result<usize> {
+    let cloud = xx_desktop::xdg::home().join("Library/Mobile Documents");
+    let folders: Vec<_> = (xx_sys::finder_sidebar::favourites().into_iter())
+        .filter(|path| !path.starts_with(&cloud))
+        .collect();
+    xx_desktop::places::import_folders(file, &folders)
 }
 
 pub fn get(cx: &App) -> Arc<Places> {
@@ -99,4 +120,15 @@ pub fn change(
         cx.update(|cx| set(places, cx));
         Ok(())
     })
+}
+
+/// A place's title, in the user's language if it is still the folder's own name (MAC-F11).
+pub(crate) fn label(place: &xx_desktop::places::Place) -> String {
+    if let xx_desktop::places::PlaceTarget::Path(path) = &place.target
+        && path.file_name() == Some(std::ffi::OsStr::new(&place.title))
+        && let Some(name) = xx_core::localized::shown_folder_name(path)
+    {
+        return name;
+    }
+    place.title.clone()
 }

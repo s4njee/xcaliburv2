@@ -23,6 +23,10 @@ impl Secret {
         secret.0.push(0);
         Ok(secret)
     }
+    #[doc(hidden)]
+    pub fn expose(&self) -> &[u8] {
+        &self.0[..self.0.len() - 1]
+    }
     #[cfg(feature = "libarchive")]
     pub(crate) fn as_ptr(&self) -> *const libc::c_char {
         self.0.as_ptr().cast()

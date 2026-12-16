@@ -57,9 +57,13 @@ pub fn warning(kind: &str, message: &str) {
     with(|run| run.events.warning(message, &[("kind", kind.into())]));
 }
 
-/// The error that ended the run: its stable code (`not_an_archive`…), its message and a hint.
-pub fn error(code: &str, message: &str, hint: Option<&str>) {
-    let fields: Vec<(&str, Value)> = hint.map(|h| ("hint", h.into())).into_iter().collect();
+/// The error that ended the run, with optional recovery and signer information.
+pub fn error(code: &str, message: &str, hint: Option<&str>, fingerprint: Option<&str>) {
+    let fields: Vec<(&str, Value)> = hint
+        .map(|hint| ("hint", hint.into()))
+        .into_iter()
+        .chain(fingerprint.map(|fingerprint| ("fingerprint", fingerprint.into())))
+        .collect();
     with(|run| run.events.error(code, message, &fields));
 }
 

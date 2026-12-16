@@ -1,6 +1,7 @@
 //! shared-mime-info lookups (plan §6.2): MIME type from a file name via `globs2`, then from
 //! content via `magic` when no glob matches, aliases, subclass parents, and the human comment
-//! ("TOML document") from the per-type XML.
+//! ("TOML document") from the per-type XML. Systems without that database (macOS) get the types
+//! in `mime_builtin.txt`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -13,6 +14,9 @@ use crate::magic::{self, Magic};
 
 pub const DIRECTORY: &str = "inode/directory";
 pub const OCTET_STREAM: &str = "application/octet-stream";
+
+/// The types used when the system has no shared-mime-info database.
+const BUILTIN: &str = include_str!("mime_builtin.txt");
 
 #[derive(Debug, Clone)]
 struct Glob {
@@ -41,16 +45,127 @@ pub struct MimeDb {
     /// Parsed on first use: most folders never need it.
     magic: OnceLock<Magic>,
     interned: Mutex<HashSet<Arc<str>>>,
+    /// On a Mac: what the system says about types the built-in table doesn't have.
+    #[cfg(target_os = "macos")]
+    system: Option<System>,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct System {
+    /// By extension in lower case.
+    types: Mutex<HashMap<String, Option<Arc<crate::uti::SystemType>>>>,
+    /// Finder's kinds, by extension and whether it's a folder.
+    kinds: Mutex<HashMap<(String, bool), Option<String>>>,
+}
+
+#[cfg(target_os = "macos")]
+impl System {
+    fn by_extension(&self, name: &str) -> Option<Arc<crate::uti::SystemType>> {
+        let extension = extension(name)?.to_lowercase();
+        let mut types = self.types.lock().unwrap();
+        (types.entry(extension))
+            .or_insert_with_key(|extension| crate::uti::for_extension(extension).map(Arc::new))
+            .clone()
+    }
+
+    fn by_mime(&self, mime: &str) -> Option<Arc<crate::uti::SystemType>> {
+        let types = self.types.lock().unwrap();
+        types.values().flatten().find(|t| t.mime == mime).cloned()
+    }
+
+    /// Finder's word for what `e` is; `None` where it has nothing to say but "Document".
+    fn kind(&self, e: &Entry) -> Option<String> {
+        if e.is_symlink {
+            return Some("Alias".into());
+        }
+        let Some(extension) = extension(&e.display_name) else {
+            // Nothing to go by but the item itself.
+            let program = e.is_regular_file() && e.mode & 0o111 != 0;
+            return program.then(|| crate::uti::kind(&e.path)).flatten();
+        };
+        if !e.is_dir && self.by_extension(&e.display_name).is_none() {
+            return None;
+        }
+        let key = (extension.to_lowercase(), e.is_dir);
+        if let Some(known) = self.kinds.lock().unwrap().get(&key) {
+            return known.clone();
+        }
+        let kind = crate::uti::kind(&e.path);
+        // Asked again for the next one if this item has just gone.
+        if kind.is_some() {
+            self.kinds.lock().unwrap().insert(key, kind.clone());
+        }
+        kind
+    }
+}
+
+/// `png` of `a.png`; none for `.profile`.
+#[cfg(target_os = "macos")]
+fn extension(name: &str) -> Option<&str> {
+    let (stem, extension) = name.rsplit_once('.')?;
+    (!stem.is_empty() && !extension.is_empty()).then_some(extension)
 }
 
 impl MimeDb {
-    /// Load from `$XDG_DATA_HOME/mime` and each `$XDG_DATA_DIRS/mime`.
+    /// Load from `$XDG_DATA_HOME/mime` and each `$XDG_DATA_DIRS/mime`, or the built-in types
+    /// if none of them has any.
     pub fn load() -> Self {
-        Self::load_from(
+        Self::load_or_builtin(
             crate::xdg::data_search_path()
                 .into_iter()
                 .map(|d| d.join("mime")),
         )
+    }
+
+    fn load_or_builtin(dirs: impl IntoIterator<Item = PathBuf>) -> Self {
+        let mut db = Self::load_from(dirs);
+        if db.suffix.is_empty() && db.literal.is_empty() && db.other.is_empty() {
+            db.add_builtin();
+        }
+        db
+    }
+
+    fn add_builtin(&mut self) {
+        for line in BUILTIN.lines() {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let mut fields = line.split('|');
+            let mut next = || fields.next().unwrap_or_default();
+            let (mime, comment, parents, icon, patterns) = (next(), next(), next(), next(), next());
+            for pattern in patterns.split_whitespace() {
+                self.add_glob(Glob {
+                    weight: 50,
+                    mime: mime.into(),
+                    pattern: pattern.into(),
+                    case_sensitive: false,
+                });
+            }
+            if !parents.is_empty() {
+                let parents = parents.split_whitespace().map(String::from).collect();
+                self.parents.insert(mime.into(), parents);
+            }
+            if !icon.is_empty() {
+                self.generic_icons.insert(mime.into(), icon.into());
+            }
+            self.comments
+                .get_mut()
+                .unwrap()
+                .insert(mime.into(), Some(comment.into()));
+        }
+        self.magic = OnceLock::from(Magic::builtin());
+        #[cfg(target_os = "macos")]
+        {
+            self.system = Some(System::default());
+        }
+    }
+
+    /// The type an installed app declares for a name the table doesn't know.
+    #[cfg(target_os = "macos")]
+    fn system_type(&self, name: &str) -> Option<String> {
+        let found = self.system.as_ref()?.by_extension(name)?;
+        Some(found.mime.clone())
     }
 
     pub fn load_from(dirs: impl IntoIterator<Item = PathBuf>) -> Self {
@@ -208,15 +323,24 @@ impl MimeDb {
             .file_name()
             .map(|n| n.to_string_lossy())
             .unwrap_or_default();
-        self.guess_from_name(&name)
-            .map(|m| self.canonical(m).to_string())
-            .unwrap_or_else(|| OCTET_STREAM.into())
+        let guess = self
+            .guess_from_name(&name)
+            .map(|m| self.canonical(m).to_string());
+        #[cfg(target_os = "macos")]
+        let guess = guess.or_else(|| self.system_type(&name));
+        guess.unwrap_or_else(|| OCTET_STREAM.into())
     }
 
     /// Direct parents per `subclasses`, plus the implicit ones from the spec
     /// (`text/*` → `text/plain`, everything non-dir → `application/octet-stream`).
     pub fn parents(&self, mime: &str) -> Vec<String> {
         let mut v = self.parents.get(mime).cloned().unwrap_or_default();
+        #[cfg(target_os = "macos")]
+        if v.is_empty()
+            && let Some(found) = self.system.as_ref().and_then(|system| system.by_mime(mime))
+        {
+            v.extend(found.parents.iter().filter(|p| *p != mime).cloned());
+        }
         if mime.starts_with("text/") && mime != "text/plain" && !v.iter().any(|p| p == "text/plain")
         {
             v.push("text/plain".into());
@@ -303,6 +427,10 @@ impl MimeDb {
         if !e.is_regular_file() {
             return OCTET_STREAM.into();
         }
+        #[cfg(target_os = "macos")]
+        if let Some(mime) = self.system_type(&e.display_name) {
+            return mime;
+        }
         if e.size == 0 {
             return "application/x-zerosize".into();
         }
@@ -359,8 +487,16 @@ impl MimeDb {
 
     /// Fill `mime`, `type_name` and a better `kind` for an entry (lister and watcher threads).
     pub fn annotate(&self, e: &mut Entry) {
+        if e.is_alias {
+            // Neither its name nor its contents say what it is, only its original does.
+            e.type_name = Some(self.intern("Alias"));
+            e.mime = Some(self.intern(OCTET_STREAM));
+            return;
+        }
         let mime = self.guess_entry(e);
         let name = self.describe(&mime, &e.display_name);
+        #[cfg(target_os = "macos")]
+        let name = (self.system.as_ref().and_then(|system| system.kind(e))).unwrap_or(name);
         if e.kind == EntryKind::Other
             && let Some(k) = EntryKind::from_mime(&mime)
         {
@@ -380,6 +516,12 @@ impl MimeDb {
             && let Some(c) = self.comment(mime)
         {
             return c;
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(found) = self.system.as_ref().and_then(|system| system.by_mime(mime))
+            && let Some(comment) = &found.comment
+        {
+            return comment.clone();
         }
         match name.rsplit_once('.') {
             Some((stem, ext)) if !stem.is_empty() => format!("{} file", ext.to_uppercase()),
@@ -447,6 +589,117 @@ mod tests {
     }
 
     #[test]
+    fn builtin_types_stand_in_for_a_missing_database() {
+        let empty = tempfile::tempdir().unwrap();
+        let db = MimeDb::load_or_builtin([empty.path().join("mime")]);
+        for (name, mime, comment) in [
+            ("IMG_1.JPG", "image/jpeg", "JPEG image"),
+            ("clip.mov", "video/quicktime", "QuickTime video"),
+            ("Cargo.toml", "application/toml", "TOML document"),
+            ("main.swift", "text/x-swift", "Swift source code"),
+            (
+                "x.tar.gz",
+                "application/x-compressed-tar",
+                "tar archive (gzip-compressed)",
+            ),
+            ("Makefile", "text/x-makefile", "Makefile"),
+        ] {
+            assert_eq!(db.guess(Path::new(name), false), mime);
+            assert_eq!(db.describe(mime, name), comment);
+        }
+        assert_eq!(
+            db.ancestry("application/x-ipynb+json"),
+            [
+                "application/x-ipynb+json",
+                "application/json",
+                "text/plain",
+                OCTET_STREAM
+            ]
+        );
+        // Content decides for names without a known extension.
+        assert_eq!(db.sniff(b"\x89PNG\r\n\x1a\n\0\0"), "image/png");
+        assert_eq!(db.sniff(b"RIFF\x10\0\0\0WEBPVP8 "), "image/webp");
+        assert_eq!(db.sniff(b"RIFF\x10\0\0\0????"), OCTET_STREAM);
+        assert_eq!(db.sniff(b"#!/bin/sh\necho"), "text/x-shellscript");
+        assert_eq!(
+            db.sniff(b"\xcf\xfa\xed\xfe\x0c\0\0\x01"),
+            "application/x-mach-binary"
+        );
+        assert_eq!(db.sniff(b"plain words"), "text/plain");
+
+        // A database that has types replaces the built-in ones.
+        let (d, _) = fixture();
+        let db = MimeDb::load_or_builtin([d.path().join("mime")]);
+        assert_eq!(db.guess_from_name("a.png"), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn kinds_match_finders_and_apps_add_types() {
+        let empty = tempfile::tempdir().unwrap();
+        let db = MimeDb::load_or_builtin([empty.path().join("mime")]);
+        let folder = tempfile::tempdir().unwrap();
+        let entry = |name: &str| {
+            let mut e = xx_core::fs::stat_entry(&folder.path().join(name)).unwrap();
+            db.annotate(&mut e);
+            e
+        };
+        for name in [
+            "a.mov",
+            "b.scptd",
+            "c.rs",
+            "d",
+            "e.scpt",
+            "f.zzq",
+            "g.applescript",
+        ] {
+            std::fs::write(folder.path().join(name), "words").unwrap();
+        }
+        std::os::unix::fs::symlink("a.mov", folder.path().join("link.mov")).unwrap();
+        std::fs::create_dir(folder.path().join("b.app")).unwrap();
+        std::fs::create_dir(folder.path().join("2026.12")).unwrap();
+        for name in ["a.mov", "e.scpt", "g.applescript", "b.app", "2026.12"] {
+            let finder = crate::uti::kind(&folder.path().join(name)).unwrap();
+            assert_eq!(entry(name).type_name.as_deref(), Some(&*finder), "{name}");
+        }
+        assert_eq!(entry("link.mov").type_name.as_deref(), Some("Alias"));
+        assert_eq!(entry("link.mov").mime.as_deref(), Some("video/quicktime"));
+        // Finder only says "Document" to these.
+        assert_eq!(entry("c.rs").type_name.as_deref(), Some("Rust source code"));
+        assert_eq!(entry("f.zzq").mime.as_deref(), Some("text/plain"));
+        let script = entry("g.applescript");
+        let ancestry = db.ancestry(script.mime.as_deref().unwrap());
+        assert!(
+            ancestry.iter().any(|mime| mime == "text/plain"),
+            "{ancestry:?}"
+        );
+    }
+
+    /// A mistyped line in `mime_builtin.txt` would only lose that type.
+    #[test]
+    fn builtin_table_is_well_formed() {
+        let mut db = MimeDb::default();
+        db.add_builtin();
+        let mut patterns = HashSet::new();
+        let mut without_icon = Vec::new();
+        for line in BUILTIN.lines() {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let fields: Vec<&str> = line.split('|').collect();
+            assert_eq!(fields.len(), 5, "{line}");
+            assert!(fields[0].contains('/') && !fields[1].is_empty(), "{line}");
+            for pattern in fields[4].split_whitespace() {
+                assert!(patterns.insert(pattern), "{pattern} is listed twice");
+            }
+            if crate::kind_icons::pick(&db.icon_names(fields[0])) == "unknown" {
+                without_icon.push(fields[0]);
+            }
+        }
+        assert!(without_icon.is_empty(), "no icon for {without_icon:?}");
+    }
+
+    #[test]
     fn entries_by_mode_glob_then_content() {
         let (d, _) = fixture();
         let m = d.path().join("mime");
@@ -479,14 +732,13 @@ mod tests {
             "application/toml"
         );
         let fifo = dir.path().join("fifo");
-        rustix::fs::mknodat(
-            rustix::fs::CWD,
-            &fifo,
-            rustix::fs::FileType::Fifo,
-            rustix::fs::Mode::from_raw_mode(0o600),
-            0,
-        )
-        .unwrap();
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
         let fe = xx_core::fs::stat_entry(&fifo).unwrap();
         assert_eq!(db.guess_entry(&fe), "inode/fifo");
         let mut e = entry("pic2", b"\x89PNG....");

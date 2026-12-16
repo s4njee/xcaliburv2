@@ -1,16 +1,17 @@
 //! Named archive publication and read-back verification.
 use crate::diagnostics::{self, Result};
 use crate::progress::{self, Job, Kind, Mode};
-use sha2::{Digest, Sha256};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, Write};
+use std::io::{self, BufWriter, Read, Seek, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use xc_core::archive::{self, Format};
 use xc_core::entry::{self, Source, WalkDecision, WalkSettings};
 use xc_core::error::Context;
 use xc_core::job::{Create, Request};
+use xc_core::manifest::{self, ArchiveWriter};
+use xc_core::stream::tap::{Sha256, TapWriter};
 use xc_core::{Error, ErrorKind};
 
 #[derive(clap::Args, Default)]
@@ -24,6 +25,20 @@ pub(crate) struct Options {
     /// Write a SHA-256 checksum to ARCHIVE.sha256.
     #[arg(long)]
     pub checksum: bool,
+    /// Write archive and member digests to ARCHIVE.manifest. Defaults to BLAKE3.
+    #[arg(long, overrides_with = "no_manifest")]
+    pub manifest: bool,
+    /// Skip manifest creation, even when create.manifest is set.
+    #[arg(long, overrides_with = "manifest", conflicts_with_all = ["algorithms", "outboard"])]
+    pub no_manifest: bool,
+    /// Sign the manifest with a managed key name or key file prefix. Implies --manifest.
+    #[arg(long, value_name = "KEY", conflicts_with_all = ["no_manifest", "split_size", "encrypt"])]
+    pub sign: Option<PathBuf>,
+    /// Also sign with the selected algorithm.
+    #[arg(long, value_enum, requires = "sign", value_name = "ALGORITHM")]
+    pub sign_also: Option<crate::signing::AdditionalSignature>,
+    #[command(flatten)]
+    pub hashes: crate::manifest_args::HashOptions,
     /// Use desktop-compatible ZIP names and metadata.
     #[arg(long = "for", value_enum, value_name = "PLATFORM")]
     pub profile: Option<crate::zip_portable::Profile>,
@@ -33,7 +48,7 @@ pub(crate) struct Options {
     /// Print the exact encoded byte count for the receiver of a pipe.
     #[arg(long)]
     pub print_size_hint: bool,
-    /// Sort entries and normalize release metadata using SOURCE_DATE_EPOCH.
+    /// Normalize release metadata using SOURCE_DATE_EPOCH. With --sign, also write SHA256SUMS.
     #[arg(long)]
     pub reproducible: bool,
     /// Prepend this relative path to member names.
@@ -45,14 +60,20 @@ pub(crate) struct Options {
     /// Write independent tar shards of at most this size (for example 1G).
     #[arg(long, value_parser = crate::shards::parse, value_name = "SIZE")]
     pub split_size: Option<u64>,
-    /// Encrypt a ZIP with AES or the legacy ZipCrypto method.
+    /// Encrypt a ZIP with AES or the legacy ZipCrypto method, or put the whole archive in an
+    /// age file (age, a preview), as a name ending in .age does.
     #[arg(long, value_enum)]
     pub encrypt: Option<crate::passwd::Encryption>,
     #[command(flatten)]
     pub password: crate::passwd::Input,
+    #[command(flatten)]
+    pub age: crate::age_args::Seal,
+    /// Who the archive is encrypted to, once the keys are read.
+    #[arg(skip)]
+    pub sealing: Option<xc_core::envelope::Seal>,
 }
 
-fn suffixed(path: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn suffixed(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(suffix);
     name.into()
@@ -60,6 +81,10 @@ fn suffixed(path: &Path, suffix: &str) -> PathBuf {
 
 pub fn checksum_path(path: &Path) -> PathBuf {
     suffixed(path, ".sha256")
+}
+
+pub(crate) fn manifest_path(path: &Path) -> PathBuf {
+    suffixed(path, ".manifest")
 }
 
 pub fn expand_name(path: &Path) -> xc_core::Result<PathBuf> {
@@ -281,29 +306,21 @@ pub(crate) fn publish(
     Ok(())
 }
 
-pub(crate) struct Hashing<W> {
-    writer: W,
-    hash: Sha256,
-}
+pub(crate) struct Hashing<W>(TapWriter<W, Sha256>);
 impl<W: Write> Write for Hashing<W> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let n = self.writer.write(bytes)?;
-        self.hash.update(&bytes[..n]);
-        Ok(n)
+        self.0.write(bytes)
     }
     fn flush(&mut self) -> io::Result<()> {
-        self.writer.flush()
+        self.0.flush()
     }
 }
 impl<W> Hashing<W> {
     pub(crate) fn new(writer: W) -> Self {
-        Self {
-            writer,
-            hash: Sha256::new(),
-        }
+        Self(TapWriter::new(writer, Sha256::default()))
     }
     pub(crate) fn hex(self) -> String {
-        format!("{:x}", self.hash.finalize())
+        format!("{:x}", self.0.finish().1)
     }
 }
 
@@ -334,34 +351,61 @@ pub(crate) fn checksum_file(
     digest: &str,
 ) -> xc_core::Result<tempfile::NamedTempFile> {
     let mut sidecar = tempfile::NamedTempFile::new_in(xc_core::parent_of(archive))?;
-    let leaf = archive
-        .file_name()
-        .unwrap_or_else(|| OsStr::new("archive"))
-        .as_bytes();
-    let escaped = leaf.iter().any(|b| b"\\\n\r".contains(b));
-    if escaped {
-        sidecar.write_all(b"\\")?;
-    }
-    write!(sidecar, "{digest}  ")?;
-    for &byte in leaf {
-        match byte {
-            b'\\' => sidecar.write_all(b"\\\\")?,
-            b'\n' => sidecar.write_all(b"\\n")?,
-            b'\r' => sidecar.write_all(b"\\r")?,
-            _ => sidecar.write_all(&[byte])?,
-        }
-    }
-    sidecar.write_all(b"\n")?;
+    write_checksum(&mut sidecar, archive, digest)?;
     sidecar.as_file().sync_all()?;
     Ok(sidecar)
 }
 
-pub(crate) fn create(request: Create, mut options: Options, mode: Mode) -> Result<()> {
-    // create.verify applies to named archives; --verify on stdout stays an
-    // error.
-    let named = request.archive != Path::new("-");
-    options.verify =
-        !options.no_verify && (options.verify || (named && crate::config::get().create_verify()));
+fn write_checksum(output: &mut dyn Write, path: &Path, digest: &str) -> io::Result<()> {
+    let leaf = path.file_name().unwrap_or_else(|| OsStr::new("archive"));
+    manifest::write_checksum_line(output, digest, leaf.as_bytes())
+}
+
+fn stage_release_sums(
+    archive: &Path,
+    digest: &str,
+    sidecars: [(&Path, &tempfile::NamedTempFile); 3],
+) -> xc_core::Result<tempfile::NamedTempFile> {
+    let mut sums = tempfile::NamedTempFile::new_in(xc_core::parent_of(archive))?;
+    write_checksum(sums.as_file_mut(), archive, digest)?;
+    for (path, file) in sidecars {
+        write_checksum(sums.as_file_mut(), path, &sha256(&mut file.reopen()?)?)?;
+    }
+    sums.as_file().sync_all()?;
+    Ok(sums)
+}
+
+pub(crate) fn create(mut request: Create, mut options: Options, mode: Mode) -> Result<()> {
+    // PQ1.1: a name ending in .age, or --encrypt age, puts the archive in an age file.
+    let inner = crate::age_args::inner_name(&request.archive);
+    let sealed = inner.is_some() || matches!(options.encrypt, Some(crate::passwd::Encryption::Age));
+    if !sealed && options.age.given() {
+        return Err(diagnostics::Diagnostic::with_hint(
+            Error::invalid_request("-r, -R and --work-factor are for age-encrypted archives"),
+            "Name the archive NAME.tar.zst.age, or add --encrypt age.",
+        ));
+    }
+    if sealed {
+        seal_request(&mut request, &mut options, inner.as_deref())?;
+    }
+    // Configured verification and manifests apply to named archives only.
+    let named = request.archive != Path::new("-") && !sealed;
+    let settings = crate::config::get();
+    options.verify = !options.no_verify && (options.verify || (named && settings.create_verify()));
+    options.manifest = !options.no_manifest
+        && (options.manifest
+            || options.sign.is_some()
+            || options.hashes.is_explicit()
+            || (named && settings.create_manifest()));
+    if options.sign.is_some() {
+        if !named {
+            return Err(Error::invalid_request("--sign needs a named archive").into());
+        }
+        return create_inner(request, options, mode);
+    }
+    if sealed {
+        return create_inner(request, options, mode);
+    }
     if options.encrypt.is_some() {
         if request
             .format
@@ -384,6 +428,63 @@ pub(crate) fn create(request: Create, mut options: Options, mode: Mode) -> Resul
     })
 }
 
+/// Check that an age-encrypted archive asks for nothing that would leave plaintext beside it,
+/// settle its format from the name inside `.age`, and read who it is encrypted to.
+fn seal_request(request: &mut Create, options: &mut Options, inner: Option<&Path>) -> Result<()> {
+    options.encrypt = None;
+    let refused = [
+        (options.sign.is_some(), "--sign"),
+        (
+            options.manifest || options.hashes.is_explicit(),
+            "--manifest",
+        ),
+        (options.verify, "--verify"),
+        (options.split_size.is_some(), "--split-size"),
+        (options.profile.is_some(), "--for"),
+        (
+            options.print_size_hint && request.archive == Path::new("-"),
+            "--print-size-hint to standard output",
+        ),
+    ];
+    if let Some((_, flag)) = refused.iter().find(|(given, _)| *given) {
+        return Err(diagnostics::Diagnostic::with_hint(
+            Error::invalid_request(format!(
+                "{flag} is not available for encrypted archives yet"
+            )),
+            "Its output would hold member names or plaintext outside the encryption.",
+        ));
+    }
+    if request.format.is_none() {
+        request.format = inner
+            .and_then(Format::from_path)
+            .or_else(|| crate::config::get().create_format())
+            .or(Some(Format::Tar(xc_core::codec::Filter::Zstd)));
+    }
+    if !matches!(request.format, Some(Format::Tar(_))) {
+        return Err(diagnostics::Diagnostic::with_hint(
+            Error::invalid_request("an age-encrypted archive holds a tar archive for now"),
+            "Name it NAME.tar.zst.age, or encrypt a ZIP with --encrypt aes.",
+        ));
+    }
+    options.sealing = Some(options.age.sealing(&options.password, &request.archive)?);
+    Ok(())
+}
+
+/// Write the archive through `encode` into `output`, inside age when `sealing` says so.
+fn sealed_write(
+    sealing: Option<&xc_core::envelope::Seal>,
+    output: &mut dyn Write,
+    encode: &mut dyn FnMut(&mut dyn Write) -> xc_core::Result<()>,
+) -> xc_core::Result<()> {
+    let Some(seal) = sealing else {
+        return encode(output);
+    };
+    let mut sealed = seal.wrap(output)?;
+    encode(&mut sealed)?;
+    sealed.finish()?;
+    Ok(())
+}
+
 fn create_inner(mut request: Create, options: Options, mode: Mode) -> Result<()> {
     request.archive = expand_name(&request.archive)?;
     if options.git {
@@ -403,7 +504,9 @@ fn create_inner(mut request: Create, options: Options, mode: Mode) -> Result<()>
     if request.level.is_none() {
         request.level = settings.level(format);
     }
-    explain_plan(format, request.level);
+    if !options.manifest {
+        explain_plan(format, request.level);
+    }
     let progress = progress::terminal(
         mode,
         Job {
@@ -417,7 +520,7 @@ fn create_inner(mut request: Create, options: Options, mode: Mode) -> Result<()>
     let splitting = options.split_size.is_some();
     let before = fs::symlink_metadata(&request.archive).ok();
     let output = run_create(&request, options, format, &progress);
-    let (verified, checksummed, shard_counts) = output.map_err(|error| {
+    let creation = output.map_err(|error| {
         if !error.is_cancelled() {
             return diagnostics::job_error(&Request::Create(request.clone()), error);
         }
@@ -439,7 +542,7 @@ fn create_inner(mut request: Create, options: Options, mode: Mode) -> Result<()>
         };
         diagnostics::Diagnostic::interrupted(error, message)
     })?;
-    if let Some((count, oversized)) = shard_counts {
+    if let Some((count, oversized)) = creation.shard_counts {
         let mut message = format!("Created {count} independent shards");
         if oversized != 0 {
             message.push_str(&format!(
@@ -447,16 +550,22 @@ fn create_inner(mut request: Create, options: Options, mode: Mode) -> Result<()>
             ));
         }
         progress.finish_named(&message);
-    } else if verified.is_some() || checksummed {
+    } else if creation.verified.is_some() || creation.checksummed || creation.signed {
         let mut message = format!(
             "Created {}",
             crate::listing::safe(&request.archive.to_string_lossy())
         );
-        if let Some(count) = verified {
+        if let Some(count) = creation.verified {
             message.push_str(&format!(", verified {count} entries"));
         }
-        if checksummed {
+        if creation.checksummed {
             message.push_str(", wrote SHA-256 checksum");
+        }
+        if creation.signed {
+            message.push_str(", signed manifest");
+        }
+        if creation.release_sums {
+            message.push_str(", wrote SHA256SUMS");
         }
         progress.finish_named(&message);
     } else {
@@ -465,7 +574,14 @@ fn create_inner(mut request: Create, options: Options, mode: Mode) -> Result<()>
     Ok(())
 }
 
-type Creation = (Option<u64>, bool, Option<(usize, usize)>);
+#[derive(Default)]
+struct Creation {
+    verified: Option<u64>,
+    checksummed: bool,
+    signed: bool,
+    release_sums: bool,
+    shard_counts: Option<(usize, usize)>,
+}
 
 fn run_create(
     request: &Create,
@@ -475,10 +591,22 @@ fn run_create(
 ) -> xc_core::Result<Creation> {
     let progress = display.progress();
     let named = request.archive != Path::new("-");
+    let requested_hashes = options.hashes.selection();
+    let member_options = options.hashes.member_options(requested_hashes.as_deref());
+    member_options.validate()?;
+    if member_options.outboard && options.encrypt.is_some() {
+        return Err(Error::invalid_request(
+            "--outboard requires access to member bytes during manifest creation",
+        ));
+    }
+    let algorithms = member_options.algorithms;
     if options.split_size.is_some() && (!named || !matches!(format, Format::Tar(_))) {
         return Err(Error::invalid_request(
             "--split-size needs a named tar archive",
         ));
+    }
+    if options.manifest && !named {
+        return Err(Error::invalid_request("--manifest needs a named archive"));
     }
     let epoch = options
         .reproducible
@@ -501,17 +629,59 @@ fn run_create(
     let output = xc_core::canonical_output(&request.archive)?;
     let sidecar = (options.checksum && options.split_size.is_none())
         .then(|| checksum_path(output.as_deref().expect("named output")));
-    if let Some(output) = output.as_ref().filter(|_| options.split_size.is_none()) {
-        check_output(output, request.overwrite)?;
-    }
-    if let Some(sidecar) = &sidecar {
-        check_output(sidecar, request.overwrite)?;
-    }
+    let manifest_path = (options.manifest && options.split_size.is_none())
+        .then(|| manifest_path(output.as_deref().expect("named output")));
+    let signature_paths = options.sign.as_ref().map(|_| {
+        crate::signing::Sidecars::new(
+            manifest_path
+                .as_deref()
+                .expect("signing requests a manifest"),
+        )
+    });
+    let sums_path = (options.sign.is_some() && options.reproducible).then(|| {
+        output
+            .as_ref()
+            .expect("named output")
+            .with_file_name("SHA256SUMS")
+    });
+    let extra_paths = signature_paths
+        .iter()
+        .flat_map(|paths| [paths.hybrid.as_path(), paths.minisign.as_path()])
+        .chain(sums_path.as_deref());
+    let signed_bundle = if let Some(paths) = &signature_paths {
+        let output = output.as_deref().expect("named output");
+        if sums_path.as_deref() == Some(output) {
+            return Err(Error::invalid_request(
+                "release archive cannot be named SHA256SUMS",
+            ));
+        }
+        let sides = manifest_path
+            .as_deref()
+            .into_iter()
+            .chain([paths.hybrid.as_path(), paths.minisign.as_path()])
+            .chain(sidecar.as_deref())
+            .chain(sums_path.as_deref());
+        Some(crate::rewrite::Bundle::new(
+            output,
+            sides,
+            request.overwrite,
+        )?)
+    } else {
+        if let Some(output) = output.as_ref().filter(|_| options.split_size.is_none()) {
+            check_output(output, request.overwrite)?;
+        }
+        for path in sidecar.iter().chain(&manifest_path) {
+            check_output(path, request.overwrite)?;
+        }
+        None
+    };
     let avoid: Vec<&Path> = output
         .as_deref()
         .filter(|_| options.split_size.is_none())
         .into_iter()
         .chain(sidecar.as_deref())
+        .chain(manifest_path.as_deref())
+        .chain(extra_paths)
         .collect();
     let roots = crate::release::roots(&request.sources, options.prefix.as_deref())?;
     use std::os::fd::AsFd;
@@ -574,14 +744,35 @@ fn run_create(
                 epoch,
                 verify: options.verify,
                 checksum: options.checksum,
+                manifest: options.manifest.then_some(member_options),
                 overwrite: request.overwrite,
             },
             progress,
         )?;
-        return Ok((None, options.checksum, Some(counts)));
+        return Ok(Creation {
+            checksummed: options.checksum,
+            shard_counts: Some(counts),
+            ..Creation::default()
+        });
     }
     let Some(output) = &output else {
         let mut writer = crate::stdout::stdout();
+        if let Some(seal) = &options.sealing {
+            let mut sealed = seal.wrap(&mut writer)?;
+            crate::release::write(
+                format,
+                &mut progress.writer(&mut sealed),
+                request.level,
+                &sources,
+                progress,
+                epoch,
+                None,
+            )?;
+            sealed.finish()?;
+            writer.flush()?;
+            progress.finish();
+            return Ok(Creation::default());
+        }
         if custom_zip || options.print_size_hint {
             let mut staged = tempfile::tempfile()?;
             if custom_zip {
@@ -600,6 +791,7 @@ fn run_create(
                     &sources,
                     progress,
                     epoch,
+                    None,
                 )?;
             }
             crate::warnings::check()?;
@@ -616,11 +808,12 @@ fn run_create(
                 &sources,
                 progress,
                 epoch,
+                None,
             )?;
         }
         writer.flush()?;
         progress.finish();
-        return Ok((None, false, None));
+        return Ok(Creation::default());
     };
     let mut stage =
         tempfile::NamedTempFile::new_in(xc_core::parent_of(output)).with_context(|| {
@@ -629,6 +822,54 @@ fn run_create(
                 request.archive.display()
             )
         })?;
+    let mut manifest = None;
+    let mut staged_archive_hash = None;
+    let mut encode = |output: &mut dyn Write| -> xc_core::Result<()> {
+        let Some(path) = &manifest_path else {
+            crate::release::write(
+                format,
+                &mut progress.writer(&mut *output),
+                request.level,
+                &sources,
+                progress,
+                epoch,
+                None,
+            )?;
+            output.flush()?;
+            return Ok(());
+        };
+        if matches!(format, Format::Tar(_)) {
+            manifest = Some(write_tar_manifest(
+                output,
+                path,
+                format,
+                request.level,
+                &sources,
+                progress,
+                epoch,
+                member_options,
+            )?);
+            return Ok(());
+        }
+        let mut writer = BufWriter::with_capacity(
+            128 * 1024,
+            ArchiveWriter::with_algorithms(output, algorithms),
+        );
+        crate::release::write(
+            format,
+            &mut progress.writer(&mut writer),
+            request.level,
+            &sources,
+            progress,
+            epoch,
+            None,
+        )?;
+        let mut writer = writer.into_inner().map_err(|error| error.into_error())?;
+        writer.flush()?;
+        staged_archive_hash = Some(writer.finish().1);
+        Ok(())
+    };
+    let needs_digest = options.verify || options.checksum || sums_path.is_some();
     let digest = if custom_zip {
         crate::zip_portable::write(
             stage.as_file_mut(),
@@ -637,36 +878,53 @@ fn run_create(
             progress,
             options.profile,
         )?;
-        if options.verify || options.checksum {
+        if options.manifest {
+            stage.as_file_mut().rewind()?;
+            let mut archive = ArchiveWriter::with_algorithms(io::sink(), algorithms);
+            let digest = if needs_digest {
+                let mut hashing = Hashing::new(&mut archive);
+                xc_core::copy(stage.as_file_mut(), &mut hashing)?;
+                Some(hashing.hex())
+            } else {
+                xc_core::copy(stage.as_file_mut(), &mut archive)?;
+                None
+            };
+            staged_archive_hash = Some(archive.finish().1);
+            digest
+        } else if needs_digest {
             stage.as_file_mut().rewind()?;
             Some(sha256(stage.as_file_mut())?)
         } else {
             None
         }
-    } else if options.verify || options.checksum {
+    } else if needs_digest {
         let mut writer = Hashing::new(stage.as_file_mut());
-        crate::release::write(
-            format,
-            &mut progress.writer(&mut writer),
-            request.level,
-            &sources,
-            progress,
-            epoch,
-        )?;
-        writer.flush()?;
+        sealed_write(options.sealing.as_ref(), &mut writer, &mut encode)?;
         Some(writer.hex())
     } else {
-        crate::release::write(
-            format,
-            &mut progress.writer(stage.as_file_mut()),
-            request.level,
-            &sources,
-            progress,
-            epoch,
-        )?;
-        stage.flush()?;
+        sealed_write(options.sealing.as_ref(), stage.as_file_mut(), &mut encode)?;
         None
     };
+    if let (Some(path), Some(archive)) = (&manifest_path, staged_archive_hash) {
+        let mut records = BufWriter::new(tempfile::tempfile()?);
+        if options.encrypt.is_none() {
+            manifest::write_native_members(
+                File::open(stage.path())?,
+                format,
+                member_options,
+                &mut records,
+            )?;
+        }
+        manifest = Some(stage_manifest(
+            path,
+            format,
+            request.level,
+            epoch,
+            archive,
+            member_options.outboard,
+            records,
+        )?);
+    }
     let verified = if options.verify {
         let n = inspect_build(stage.path(), digest.as_deref().expect("computed digest"))?;
         let expected = sources
@@ -689,7 +947,7 @@ fn run_create(
         .as_ref()
         .map(|_| checksum_file(output, digest.as_deref().expect("computed digest")))
         .transpose()?;
-    if options.verify || options.checksum {
+    if options.verify || options.checksum || options.manifest {
         stage.as_file().sync_all()?;
     }
     let hint = if options.print_size_hint {
@@ -697,59 +955,155 @@ fn run_create(
     } else {
         None
     };
-    publish(stage, output, request.overwrite)?;
-    if let (Some(checksum), Some(path)) = (checksum, sidecar) {
-        publish(checksum, &path, request.overwrite)?;
+    if let Some(bundle) = signed_bundle {
+        let key = options.sign.as_deref().expect("signed output has a key");
+        let paths = signature_paths.as_ref().expect("signature output paths");
+        let manifest_path = manifest_path.as_deref().expect("manifest output path");
+        let mut manifest = manifest.expect("staged manifest");
+        let (hybrid, minisign) = crate::signing::stage_signatures(
+            manifest.as_file_mut(),
+            output,
+            key,
+            &options.password,
+            options.sign_also,
+        )?;
+        let sums = if sums_path.is_some() {
+            Some(stage_release_sums(
+                output,
+                digest.as_deref().expect("computed digest"),
+                [
+                    (manifest_path, &manifest),
+                    (&paths.hybrid, &hybrid),
+                    (&paths.minisign, &minisign),
+                ],
+            )?)
+        } else {
+            None
+        };
+        let mut sides = vec![manifest, hybrid, minisign];
+        sides.extend(checksum);
+        sides.extend(sums);
+        bundle.publish(stage, sides, || Ok(()))?;
+    } else {
+        publish(stage, output, request.overwrite)?;
+        if let (Some(checksum), Some(path)) = (checksum, sidecar) {
+            publish(checksum, &path, request.overwrite)?;
+        }
+        if let (Some(manifest), Some(path)) = (manifest, manifest_path) {
+            publish(manifest, &path, request.overwrite)?;
+        }
     }
     progress.finish();
     if let Some(hint) = hint {
         print_hint(hint);
     }
-    Ok((verified, options.checksum, None))
+    Ok(Creation {
+        verified,
+        checksummed: options.checksum,
+        signed: options.sign.is_some(),
+        release_sums: sums_path.is_some(),
+        ..Creation::default()
+    })
+}
+
+pub(crate) fn write_tar_manifest(
+    output: &mut dyn Write,
+    path: &Path,
+    format: Format,
+    level: Option<u32>,
+    sources: &[Source],
+    progress: &xc_core::progress::Progress,
+    epoch: Option<filetime::FileTime>,
+    options: manifest::MemberOptions<'_>,
+) -> xc_core::Result<tempfile::NamedTempFile> {
+    let algorithms = options.algorithms;
+    let mut records = BufWriter::new(tempfile::tempfile()?);
+    let mut writer = BufWriter::with_capacity(
+        128 * 1024,
+        ArchiveWriter::with_algorithms(output, algorithms),
+    );
+    let mut record = |member| manifest::write_member(&mut records, &member, algorithms);
+    let index = crate::release::write(
+        format,
+        &mut progress.writer(&mut writer),
+        level,
+        sources,
+        progress,
+        epoch,
+        Some(xc_core::tarball::ManifestMembers {
+            options,
+            hash_threads: 1,
+            visit: &mut record,
+        }),
+    )?;
+    let mut writer = writer.into_inner().map_err(|error| error.into_error())?;
+    writer.flush()?;
+    let (output, archive) = writer.finish();
+    let mut sidecar = stage_manifest(
+        path,
+        format,
+        level,
+        epoch,
+        archive,
+        options.outboard,
+        records,
+    )?;
+    if let Some(index) = index {
+        let size = sidecar.as_file().metadata()?.len();
+        sidecar.as_file_mut().rewind()?;
+        index.append_manifest(output, sidecar.as_file_mut(), size)?;
+        output.flush()?;
+    }
+    Ok(sidecar)
+}
+
+fn stage_manifest(
+    path: &Path,
+    format: Format,
+    level: Option<u32>,
+    epoch: Option<filetime::FileTime>,
+    archive: manifest::Archive,
+    outboard: bool,
+    records: BufWriter<File>,
+) -> xc_core::Result<tempfile::NamedTempFile> {
+    let header = manifest_header(format, level, epoch, archive, outboard);
+    let mut records = records.into_inner().map_err(|error| error.into_error())?;
+    records.rewind()?;
+    let mut manifest = tempfile::NamedTempFile::new_in(xc_core::parent_of(path))?;
+    manifest::write_header(manifest.as_file_mut(), &header)?;
+    xc_core::copy(&mut records, manifest.as_file_mut())?;
+    manifest.as_file().sync_all()?;
+    Ok(manifest)
+}
+
+pub(crate) fn manifest_header(
+    format: Format,
+    level: Option<u32>,
+    epoch: Option<filetime::FileTime>,
+    archive: manifest::Archive,
+    outboard: bool,
+) -> manifest::Header {
+    let mut settings = std::collections::BTreeMap::new();
+    if let Some(level) = level {
+        settings.insert("level".into(), level.into());
+    }
+    if let Some(epoch) = epoch {
+        settings.insert("source_date_epoch".into(), epoch.unix_seconds().into());
+    }
+    let mut header = manifest::Header {
+        algorithms: archive.digests.keys().copied().collect(),
+        archive,
+        format: format.suffixes()[0][1..].into(),
+        settings,
+        version: manifest::VERSION,
+        extensions: Default::default(),
+    };
+    header.record_outboard_policy(outboard);
+    header
 }
 
 fn print_hint(bytes: u64) {
     let _ = writeln!(io::stderr().lock(), "xc: --size-hint {bytes}");
-}
-
-pub fn verify(archive: &Path, progress: &xc_core::progress::Progress) -> Result<()> {
-    if archive == Path::new("-") {
-        return Err(Error::invalid_request("xc verify needs a named archive").into());
-    }
-    let sidecar = checksum_path(archive);
-    let mut input =
-        File::open(&sidecar).with_context(|| format!("opening checksum {}", sidecar.display()))?;
-    let mut bytes = Vec::new();
-    (&mut input).take(8193).read_to_end(&mut bytes)?;
-    let line = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
-    let line = line.strip_prefix(b"\\").unwrap_or(line);
-    let expected = line
-        .get(..64)
-        .filter(|value| value.iter().all(u8::is_ascii_hexdigit));
-    let expected = expected
-        .filter(|_| line.get(64).is_none_or(|byte| byte.is_ascii_whitespace()))
-        .filter(|_| bytes.len() <= 8192 && !line.contains(&b'\n'))
-        .ok_or_else(|| {
-            Error::invalid_request(format!(
-                "{} does not contain a single SHA-256 record",
-                sidecar.display()
-            ))
-        })?;
-    let archive_file =
-        File::open(archive).with_context(|| format!("opening {}", archive.display()))?;
-    progress.begin(
-        Some(archive_file.metadata()?.len()),
-        xc_core::progress::Phase::Reading,
-    );
-    let actual = sha256(&mut progress.reader(archive_file))?;
-    if !actual.as_bytes().eq_ignore_ascii_case(expected) {
-        return Err(Error::corrupt(format!(
-            "{}: SHA-256 checksum did not match",
-            archive.display()
-        ))
-        .into());
-    }
-    Ok(())
 }
 
 #[cfg(test)]

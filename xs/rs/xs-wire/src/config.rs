@@ -24,6 +24,7 @@ fn one(payload: &[u8]) -> Result<(), DecodeError> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Config {
+    DeltaSeed(std::num::NonZeroU64),
     Io { bwlimit: u64, timeout: u64 },
     Compress { explicit_level: bool, skip_compress: Vec<u8> },
     Xattr(u8),
@@ -42,6 +43,7 @@ pub enum Config {
 impl Config {
     fn meta(&self) -> (u8, u64) {
         match self {
+            Self::DeltaSeed(_) => (frame_type::DELTA_SEED, feature::DELTA_SEED),
             Self::Io { .. } => (frame_type::IO_CONFIG, feature::IO_CONTROL),
             Self::Compress { .. } => (frame_type::COMPRESS_CONFIG, feature::COMPRESS_POLICY),
             Self::Xattr(_) => (frame_type::XATTR_CONFIG, feature::XATTRS),
@@ -61,6 +63,7 @@ impl Config {
     pub fn encode(&self) -> Frame {
         let mut e = Encoder::new();
         match self {
+            Self::DeltaSeed(seed) => e.raw(&seed.get().to_le_bytes()),
             Self::Io { bwlimit, timeout } => e.var(*bwlimit).var(*timeout),
             Self::Compress { explicit_level, skip_compress } => e.byte(*explicit_level as u8).str(skip_compress),
             Self::Xattr(mode) => e.byte(*mode),
@@ -93,6 +96,15 @@ impl Config {
 
     pub fn decode(kind: u8, payload: &[u8], features: u64) -> Result<Self, DecodeError> {
         let config = match kind {
+            frame_type::DELTA_SEED => {
+                let bytes = payload.try_into().map_err(|_| bad("malformed delta checksum seed"))?;
+                let seed = std::num::NonZeroU64::new(u64::from_le_bytes(bytes))
+                    .ok_or_else(|| bad("zero delta checksum seed"))?;
+                if features & feature::DELTA == 0 {
+                    return Err(bad("delta checksum seed requires delta support"));
+                }
+                Self::DeltaSeed(seed)
+            }
             frame_type::IO_CONFIG => io(payload)?,
             frame_type::COMPRESS_CONFIG => compress(payload)?,
             frame_type::XATTR_CONFIG => match payload {
@@ -270,6 +282,7 @@ mod tests {
 
     #[test]
     fn every_configuration_has_the_bytes_run_client_writes() {
+        case!(Config::DeltaSeed(std::num::NonZeroU64::new(0x0807_0605_0403_0201).unwrap()), 71, [1, 2, 3, 4, 5, 6, 7, 8]);
         case!(Config::Io { bwlimit: 1 << 20, timeout: 60 }, 17, [0x80, 0x80, 0x40, 0x3c]);
         case!(
             Config::Compress { explicit_level: true, skip_compress: b"gz/zip".to_vec() },
@@ -303,6 +316,10 @@ mod tests {
 
     #[test]
     fn hostile_or_unnegotiated_configurations_are_refused() {
+        assert!(Config::decode(frame_type::DELTA_SEED, &[0; 8], FEATURES).is_err());
+        assert!(Config::decode(frame_type::DELTA_SEED, &[1; 7], FEATURES).is_err());
+        assert!(Config::decode(frame_type::DELTA_SEED, &[1; 8], feature::DELTA).is_err());
+        assert!(Config::decode(frame_type::DELTA_SEED, &[1; 8], feature::DELTA_SEED).is_err());
         assert!(Config::decode(17, &[0, 0], feature::CORE).is_err());
         assert!(Config::decode(37, &[0, 3, b'a', 0, b'b'], FEATURES).is_err());
         assert!(Config::decode(37, &[0, 2, b'[', b']'], FEATURES).is_err());

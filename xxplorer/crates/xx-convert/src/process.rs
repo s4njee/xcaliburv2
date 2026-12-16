@@ -74,18 +74,22 @@ pub(crate) fn supervise_io(
     mut on_line: impl FnMut(&str) -> bool,
 ) -> Result<Capture> {
     control.check()?;
-    // SAFETY: the child hook calls only Linux syscalls and constructs errors from errno.
+    // SAFETY: the child hook calls only async-signal-safe system functions.
     unsafe {
+        #[cfg(target_os = "linux")]
         let parent = libc::getpid();
         command.process_group(0).pre_exec(move || {
+            #[cfg(target_os = "linux")]
             if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) != 0 {
                 return Err(io::Error::last_os_error());
             }
+            #[cfg(target_os = "linux")]
             if libc::getppid() != parent {
                 return Err(io::Error::from_raw_os_error(libc::ESRCH));
             }
             if low_priority {
                 libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+                #[cfg(target_os = "linux")]
                 libc::syscall(libc::SYS_ioprio_set, 1, 0, 3 << 13);
             }
             Ok(())

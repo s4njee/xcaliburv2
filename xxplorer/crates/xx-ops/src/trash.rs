@@ -1,4 +1,9 @@
-//! Freedesktop Trash directories and byte-safe .trashinfo records.
+//! The Trash: macOS's own on a Mac (`system`), and elsewhere freedesktop Trash directories with
+//! byte-safe .trashinfo records. Until December 2026 the Mac app used the freedesktop one too,
+//! so it is still read there.
+
+#[cfg(target_os = "macos")]
+mod system;
 
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
@@ -12,11 +17,73 @@ use anyhow::{Context, bail, ensure};
 use rustix::process::geteuid;
 
 use crate::control::Reservation;
+use crate::locked::{self, Locked};
 use crate::tree::{Dir, PinnedDir, Stamp};
 
 #[derive(Clone, Debug)]
 pub struct Trash {
     home: PathBuf,
+    unlock: bool,
+    backend: Backend,
+}
+
+#[derive(Clone, Debug)]
+enum Backend {
+    Folder,
+    /// Looking only at these volumes, in tests.
+    #[cfg(target_os = "macos")]
+    System(Option<Vec<PathBuf>>),
+}
+
+/// The disk `.0` is on has no Trash: a read-only disk, or most network shares. The only way to
+/// remove something there is to delete it. Nothing was changed.
+#[derive(Clone, Debug)]
+pub struct NoTrash(pub PathBuf);
+
+impl std::fmt::Display for NoTrash {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = self.0.file_name().unwrap_or(self.0.as_os_str());
+        write!(f, "There is no Trash for “{}”", name.to_string_lossy())
+    }
+}
+
+impl std::error::Error for NoTrash {}
+
+/// macOS hides the Trash from apps without Full Disk Access.
+#[derive(Clone, Debug)]
+pub struct TrashHidden;
+
+impl std::fmt::Display for TrashHidden {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("macOS shows the Trash only to apps with Full Disk Access")
+    }
+}
+
+impl std::error::Error for TrashHidden {}
+
+/// Which of `paths` can't go to a Trash, because their disk has none. Asked before trashing on a
+/// Mac; on Linux the attempt itself says so.
+pub fn without_trash(paths: &[PathBuf]) -> Vec<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = paths;
+        Vec::new()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut folders = std::collections::HashMap::new();
+        let mut lacks = |path: &Path| {
+            let folder = path.parent()?;
+            Some(*folders.entry(folder.to_owned()).or_insert_with(|| {
+                system::folder_for(folder).is_err_and(|err| err.is::<NoTrash>())
+            }))
+        };
+        paths
+            .iter()
+            .filter(|path| lacks(path) == Some(true))
+            .cloned()
+            .collect()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -28,11 +95,52 @@ struct TrashDirectory {
 #[derive(Clone, Debug)]
 pub struct TrashEntry {
     pub path: PathBuf,
-    pub original: PathBuf,
+    /// Where it was, if that is known. macOS doesn't note it for items moved in by hand.
+    pub original: Option<PathBuf>,
     pub deletion_date: String,
-    directory: TrashDirectory,
     identity: Stamp,
-    marker: OsString,
+    place: Place,
+}
+
+#[derive(Clone, Debug)]
+enum Place {
+    Folder {
+        directory: TrashDirectory,
+        marker: OsString,
+    },
+    #[cfg(target_os = "macos")]
+    System,
+}
+
+impl TrashEntry {
+    /// The folder the item is in, and the marker to remove once it has left.
+    fn open(&self) -> anyhow::Result<(Dir, Option<(Dir, &OsStr)>)> {
+        match &self.place {
+            Place::Folder { directory, marker } => {
+                let (files, info) = directory.open(false)?;
+                let (original, date) = directory.read_marker(&info, marker)?;
+                ensure!(
+                    Some(original) == self.original && date == self.deletion_date,
+                    "Trash metadata changed"
+                );
+                Ok((files, Some((info, marker))))
+            }
+            #[cfg(target_os = "macos")]
+            Place::System => {
+                let folder = self.path.parent().context("Missing Trash folder")?;
+                Ok((Dir::open_search(folder)?, None))
+            }
+        }
+    }
+
+    /// macOS adds attributes to an item after it is in its Trash, which changes the ctime.
+    fn is(&self, found: Stamp) -> bool {
+        match self.place {
+            Place::Folder { .. } => self.identity == found,
+            #[cfg(target_os = "macos")]
+            Place::System => self.identity.matches_after_rename(found),
+        }
+    }
 }
 
 pub(crate) struct Trashed {
@@ -43,10 +151,61 @@ pub(crate) struct Trashed {
 type PrepareMove<'a> = &'a mut dyn FnMut(&Path) -> anyhow::Result<()>;
 
 impl Trash {
+    /// The freedesktop Trash under `data_home`.
     pub fn new(data_home: &Path) -> Self {
         Self {
             home: data_home.join("Trash"),
+            unlock: false,
+            backend: Backend::Folder,
         }
+    }
+
+    /// The Trash this computer uses: the system's on a Mac, the freedesktop one elsewhere.
+    pub fn system(data_home: &Path) -> Self {
+        let trash = Self::new(data_home);
+        #[cfg(target_os = "macos")]
+        let trash = Self {
+            backend: Backend::System(None),
+            ..trash
+        };
+        trash
+    }
+
+    /// The system's Trash, but listing only what is on `volume`.
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn on_volume(data_home: &Path, volume: &Path) -> Self {
+        Self {
+            backend: Backend::System(Some(vec![volume.to_owned()])),
+            ..Self::new(data_home)
+        }
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn forget_origins(volume: &Path) {
+        system::forget(volume);
+    }
+
+    fn is_system(&self) -> bool {
+        match self.backend {
+            Backend::Folder => false,
+            #[cfg(target_os = "macos")]
+            Backend::System(_) => true,
+        }
+    }
+
+    /// The user agreed to trash, or delete, locked items too. A trashed item stays locked.
+    pub fn unlocking(mut self) -> Self {
+        self.unlock = true;
+        self
+    }
+
+    /// How many locked items deleting `entries` would include.
+    pub fn locked(&self, entries: &[TrashEntry]) -> usize {
+        let count = |entry: &TrashEntry| {
+            let (files, _) = entry.open().ok()?;
+            locked::count(&files, entry.path.file_name()?).ok()
+        };
+        entries.iter().filter_map(count).sum()
     }
 
     pub fn put(&self, path: &Path) -> anyhow::Result<PathBuf> {
@@ -88,9 +247,56 @@ impl Trash {
         source: &PinnedDir,
         name: &OsStr,
         identity: Stamp,
+        verify: impl FnMut(&Dir, &OsStr, Stamp) -> anyhow::Result<()>,
+        prepare: Option<PrepareMove<'_>>,
+    ) -> anyhow::Result<Trashed> {
+        let parent = source.open()?;
+        locked::refuse_folder(&parent, &source.path.0)?;
+        ensure!(parent.stamp(name)? == Some(identity), "Source changed");
+        let flags = locked::flags(&parent, name)?;
+        if flags == 0 {
+            return self
+                .move_in(source, name, identity, 0, verify, prepare)
+                .map_err(|err| locked::explain(&parent, name, err));
+        }
+        if !self.unlock {
+            return Err(Locked::item(source.path.0.join(name)).into());
+        }
+        let unlocked = locked::unlock(&parent, name, identity)?;
+        self.move_in(source, name, unlocked, flags, verify, prepare)
+            .map_err(|err| {
+                relock_if_there(&parent, name, unlocked, flags);
+                locked::explain(&parent, name, err)
+            })
+    }
+
+    /// `flags` is the lock to put back once the item is in the Trash.
+    fn move_in(
+        &self,
+        source: &PinnedDir,
+        name: &OsStr,
+        identity: Stamp,
+        flags: u32,
         mut verify: impl FnMut(&Dir, &OsStr, Stamp) -> anyhow::Result<()>,
         mut prepare: Option<PrepareMove<'_>>,
     ) -> anyhow::Result<Trashed> {
+        #[cfg(target_os = "macos")]
+        if self.is_system() {
+            let dev = identity.inode.dev;
+            let _device = Reservation::acquire(HashSet::from([dev]), || Ok(()))?;
+            let (files, key, mut trashed) =
+                system::move_in(source, name, identity, &mut verify, prepare)?;
+            if flags != 0 {
+                // It is in the Trash either way, as below.
+                let _ = locked::relock(&files, &key, flags);
+            }
+            if let Some(now) = files.stamp(&key)?
+                && trashed.identity.matches_after_rename(now)
+            {
+                trashed.identity = now;
+            }
+            return Ok(trashed);
+        }
         let parent = source.open()?;
         let original = source.path.0.join(name);
         ensure!(
@@ -173,11 +379,21 @@ impl Trash {
                         info.sync()?;
                         return Err(error);
                     }
+                    let mut identity = result?;
+                    if flags != 0 {
+                        // It is in the Trash either way, so a lock that won't go back on is
+                        // no reason to report a failure.
+                        let _ = locked::relock(&files, &key, flags);
+                        identity = files
+                            .stamp(&key)?
+                            .filter(|stamp| identity.matches_after_rename(*stamp))
+                            .context("Item changed while it was moved to the Trash")?;
+                    }
                     files.sync()?;
                     parent.sync()?;
                     return Ok(Trashed {
                         path: stored,
-                        identity: result?,
+                        identity,
                     });
                 }
                 Err(err) => {
@@ -229,6 +445,84 @@ impl Trash {
     }
 
     pub fn entries(&self) -> anyhow::Result<Vec<TrashEntry>> {
+        let mut entries = match &self.backend {
+            Backend::Folder => self.folder_entries()?,
+            #[cfg(target_os = "macos")]
+            Backend::System(volumes) => {
+                let mut entries = system::entries(volumes.as_deref())?;
+                for entry in &mut entries {
+                    // It came from xxplorer's old Trash. Nothing should go back there.
+                    entry.original.take_if(|at| at.starts_with(&self.home));
+                }
+                entries
+            }
+        };
+        entries.sort_by(|a, b| {
+            b.deletion_date
+                .cmp(&a.deletion_date)
+                .then_with(|| a.path.cmp(&b.path))
+        });
+        Ok(entries)
+    }
+
+    /// What is still in the Trash the Mac app used before it used the system's. Always empty
+    /// on Linux, where that one is the Trash.
+    pub fn old_items(&self) -> anyhow::Result<Vec<TrashEntry>> {
+        if self.is_system() {
+            self.folder_entries()
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
+    /// Move [`old_items`](Self::old_items) to the system's Trash. An item goes back to its old
+    /// place for a moment, so that Put Back knows it. If that place is gone or taken, the item
+    /// is moved anyway, without a Put Back.
+    pub fn adopt_old_items(&self) -> (usize, Vec<anyhow::Error>) {
+        let entries = match self.old_items() {
+            Ok(entries) => entries,
+            Err(error) => return (0, vec![error]),
+        };
+        let mut errors = Vec::new();
+        for entry in &entries {
+            if let Err(error) = self.adopt(entry) {
+                let name = entry.path.file_name().unwrap_or_default().to_string_lossy();
+                errors.push(error.context(format!("“{name}” stays in the old Trash")));
+            }
+        }
+        (entries.len() - errors.len(), errors)
+    }
+
+    fn adopt(&self, entry: &TrashEntry) -> anyhow::Result<()> {
+        // They were trashed on purpose, locked or not.
+        let trash = self.clone().unlocking();
+        let old = Self {
+            backend: Backend::Folder,
+            ..trash.clone()
+        };
+        if let Ok(original) = old.restore(entry) {
+            if let Err(error) = trash.put(&original) {
+                old.put(&original)
+                    .with_context(|| format!("It is back at {}", original.display()))?;
+                return Err(error);
+            }
+            return Ok(());
+        }
+        let (files, marker) = entry.open()?;
+        let name = entry.path.file_name().context("Missing Trash filename")?;
+        ensure!(
+            files.stamp(name)? == Some(entry.identity),
+            "Trash entry changed"
+        );
+        trash.put(&entry.path)?;
+        if let Some((info, marker)) = marker {
+            info.unlink(marker)?;
+            info.sync()?;
+        }
+        Ok(())
+    }
+
+    fn folder_entries(&self) -> anyhow::Result<Vec<TrashEntry>> {
         let uid = geteuid().as_raw();
         let mut directories = vec![TrashDirectory {
             base: self.home.clone(),
@@ -261,21 +555,18 @@ impl Trash {
                     if paths.insert(path.clone()) {
                         entries.push(TrashEntry {
                             path,
-                            original,
+                            original: Some(original),
                             deletion_date,
-                            directory: directory.clone(),
                             identity,
-                            marker,
+                            place: Place::Folder {
+                                directory: directory.clone(),
+                                marker,
+                            },
                         });
                     }
                 }
             }
         }
-        entries.sort_by(|a, b| {
-            b.deletion_date
-                .cmp(&a.deletion_date)
-                .then_with(|| a.path.cmp(&b.path))
-        });
         Ok(entries)
     }
 
@@ -289,6 +580,10 @@ impl Trash {
         stamp: Stamp,
         renamed: bool,
     ) -> anyhow::Result<Option<TrashEntry>> {
+        #[cfg(target_os = "macos")]
+        if system::holds(stored) {
+            return system::find(stored, original, stamp);
+        }
         let metadata = match fs::symlink_metadata(stored) {
             Ok(metadata) => metadata,
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -299,9 +594,13 @@ impl Trash {
             stamp == found || (renamed && stamp.matches_after_rename(found)),
             "Recorded Trash item changed"
         );
-        self.entries()?
+        self.folder_entries()?
             .into_iter()
-            .find(|item| item.path == stored && item.original == original && item.identity == found)
+            .find(|item| {
+                item.path == stored
+                    && item.original.as_deref() == Some(original)
+                    && item.identity == found
+            })
             .context("Recorded Trash marker is missing or changed")
             .map(Some)
     }
@@ -318,9 +617,16 @@ impl Trash {
         name: &OsStr,
     ) -> anyhow::Result<Stamp> {
         let original_path = original.path.0.join(name);
-        if let Some(entry) = self.entries()?.into_iter().find(|entry| {
-            entry.path == path && entry.identity == identity && entry.original == original_path
-        }) {
+        #[cfg(target_os = "macos")]
+        let entry = if system::holds(path) {
+            // Finder may have renamed it meanwhile.
+            system::find(path, &original_path, identity)?
+        } else {
+            self.recorded_entry(path, identity, &original_path)?
+        };
+        #[cfg(target_os = "linux")]
+        let entry = self.recorded_entry(path, identity, &original_path)?;
+        if let Some(entry) = entry {
             return self
                 .restore_checked(&entry, Some(original))
                 .map(|(_, stamp)| stamp);
@@ -342,6 +648,34 @@ impl Trash {
                 bail!("Recorded Trash item changed");
             }
         }
+    }
+
+    /// Whether the item recorded as `path` with `identity`, from `original`, is still in this
+    /// Trash, untouched: what Redo checks before it brings anything back (V15).
+    pub(crate) fn holds_recorded(
+        &self,
+        path: &Path,
+        identity: Stamp,
+        original: &Path,
+    ) -> anyhow::Result<bool> {
+        #[cfg(target_os = "macos")]
+        if system::holds(path) {
+            return Ok(system::find(path, original, identity)?.is_some());
+        }
+        Ok(self.recorded_entry(path, identity, original)?.is_some())
+    }
+
+    fn recorded_entry(
+        &self,
+        path: &Path,
+        identity: Stamp,
+        original: &Path,
+    ) -> anyhow::Result<Option<TrashEntry>> {
+        Ok(self.folder_entries()?.into_iter().find(|entry| {
+            entry.path == path
+                && entry.identity == identity
+                && entry.original.as_deref() == Some(original)
+        }))
     }
 
     fn restore_checked(
@@ -367,13 +701,11 @@ impl Trash {
         recorded_parent: Option<&PinnedDir>,
         strict: bool,
     ) -> anyhow::Result<(PathBuf, Stamp)> {
-        let (files, info) = entry.directory.open(false)?;
-        let (original, date) = entry.directory.read_marker(&info, &entry.marker)?;
-        ensure!(
-            original == entry.original && date == entry.deletion_date,
-            "Trash metadata changed"
-        );
-        xx_core::shares::refuse_writes(&original)?;
+        let (files, marker) = entry.open()?;
+        let original = entry.original.as_deref().context(
+            "macOS didn't note where this item came from. Copy it to the folder you want instead",
+        )?;
+        xx_core::shares::refuse_writes(original)?;
         let name = entry.path.file_name().context("Missing Trash filename")?;
         let destination =
             PinnedDir::resolve(original.parent().context("Missing original folder")?)?;
@@ -383,14 +715,17 @@ impl Trash {
                 "Original folder changed"
             );
         }
-        if let Some(volume) = &entry.directory.volume {
+        if let Place::Folder { directory, .. } = &entry.place
+            && let Some(volume) = &directory.volume
+        {
             ensure!(
                 destination.path.0.starts_with(volume),
                 "Original folder leaves the source volume"
             );
         }
         let target = destination.open()?;
-        let identity = files
+        locked::refuse_folder(&target, &destination.path.0)?;
+        let mut identity = files
             .stamp(name)?
             .context("Item is no longer in the Trash")?;
         let _device = Reservation::acquire(
@@ -399,19 +734,34 @@ impl Trash {
         )?;
         let target_name = original.file_name().context("Missing original filename")?;
         ensure!(
-            identity == entry.identity && files.stamp(name)? == Some(identity),
+            entry.is(identity) && files.stamp(name)? == Some(identity),
             "Trash entry changed"
         );
+        // Restoring puts things back as they were, so a lock needs no question.
+        let flags = locked::flags(&files, name)?;
+        if flags != 0 {
+            identity = locked::unlock(&files, name, identity)?;
+        }
+        // exFAT has no exclusive rename, and the system's Trash takes items there too.
+        let strict = strict && matches!(entry.place, Place::Folder { .. });
         let moved = if strict {
             crate::publish_noreplace(&files, Path::new(name), &target, Path::new(target_name))
         } else {
             files.rename(name, &target, target_name)
         };
+        if moved.is_err() {
+            relock_if_there(&files, name, identity, flags);
+        }
         moved.context("Restoring item from the Trash")?;
-        let restored = target
-            .stamp(target_name)?
-            .filter(|stamp| identity.matches_after_rename(*stamp));
-        let Some(restored) = restored else {
+        let restored = || -> io::Result<Option<Stamp>> {
+            Ok(target
+                .stamp(target_name)?
+                .filter(|stamp| identity.matches_after_rename(*stamp)))
+        };
+        if flags != 0 && restored()?.is_some() {
+            let _ = locked::relock(&target, target_name, flags);
+        }
+        let Some(restored) = restored()? else {
             target
                 .rename(target_name, &files, name)
                 .context("Could not return the changed item to the Trash")?;
@@ -419,29 +769,39 @@ impl Trash {
         };
         target.sync()?;
         files.sync()?;
-        info.unlink(&entry.marker)?;
-        info.sync()?;
+        if let Some((info, marker)) = marker {
+            info.unlink(marker)?;
+            info.sync()?;
+        }
         Ok((destination.path.0.join(target_name), restored))
     }
 
     pub fn delete(&self, entry: &TrashEntry) -> anyhow::Result<()> {
-        let (files, info) = entry.directory.open(false)?;
-        let (original, date) = entry.directory.read_marker(&info, &entry.marker)?;
-        ensure!(
-            original == entry.original && date == entry.deletion_date,
-            "Trash metadata changed"
-        );
+        let (files, marker) = entry.open()?;
         let _device = Reservation::acquire(HashSet::from([files.inode()?.dev]), || Ok(()))?;
         let name = entry.path.file_name().context("Missing Trash filename")?;
         ensure!(
-            files.stamp(name)? == Some(entry.identity),
+            files.stamp(name)?.is_some_and(|found| entry.is(found)),
             "Trash entry changed"
         );
-        files.erase(name)?;
+        crate::mutations::erase(&files, name, entry.path.clone(), self.unlock)?;
         files.sync()?;
-        info.unlink(&entry.marker)?;
-        info.sync()?;
+        if let Some((info, marker)) = marker {
+            info.unlink(marker)?;
+            info.sync()?;
+        }
         Ok(())
+    }
+}
+
+/// After a failed move: lock the item again if it is still where it was.
+fn relock_if_there(dir: &Dir, name: &OsStr, unlocked: Stamp, flags: u32) {
+    if flags != 0
+        && dir
+            .stamp(name)
+            .is_ok_and(|now| now.is_some_and(|now| unlocked.matches_after_rename(now)))
+    {
+        let _ = locked::relock(dir, name, flags);
     }
 }
 
@@ -578,7 +938,10 @@ fn decode(encoded: &str) -> anyhow::Result<Vec<u8>> {
 
 fn key_name(name: &OsStr, attempt: u64) -> OsString {
     let name = name.as_bytes();
-    let mut key = name[..name.len().min(200)].to_vec();
+    let end = name.len().min(200);
+    #[cfg(target_os = "macos")]
+    let end = std::str::from_utf8(name).map_or(end, |utf8| utf8.floor_char_boundary(end));
+    let mut key = name[..end].to_vec();
     if attempt != 0 {
         key.extend(format!(".{attempt}").bytes());
     }
@@ -597,6 +960,16 @@ fn shared_trash(root: &Path, uid: u32) -> Option<PathBuf> {
     (metadata.is_dir() && metadata.mode() & 0o1000 != 0).then(|| shared.join(uid.to_string()))
 }
 
+#[cfg(target_os = "macos")]
+fn mount_roots() -> anyhow::Result<Vec<PathBuf>> {
+    Ok(xx_core::fs::system_mounts()?
+        .into_iter()
+        .filter(|mount| mount.local)
+        .map(|mount| mount.path)
+        .collect())
+}
+
+#[cfg(target_os = "linux")]
 fn mount_roots() -> anyhow::Result<Vec<PathBuf>> {
     let data = fs::read("/proc/self/mountinfo")?;
     let mut roots = Vec::new();
@@ -632,8 +1005,13 @@ mod tests {
 
     #[test]
     fn trash_and_restore_preserve_byte_names_and_never_replace() {
-        let temp = tempfile::tempdir().unwrap();
-        let original = temp.path().join(OsStr::from_bytes(b"a-\xff\n %"));
+        let temp = crate::test_tempdir();
+        let name = if cfg!(target_os = "macos") {
+            OsStr::new("日本語\n %")
+        } else {
+            OsStr::from_bytes(b"a-\xff\n %")
+        };
+        let original = temp.path().join(name);
         fs::write(&original, b"original").unwrap();
         let trash = Trash::new(&temp.path().join("data"));
         let target = trash.put(&original).unwrap();
@@ -641,7 +1019,7 @@ mod tests {
         assert_eq!(fs::read(&target).unwrap(), b"original");
         let entries = trash.entries().unwrap();
         let entry = entries.iter().find(|entry| entry.path == target).unwrap();
-        assert_eq!(entry.original, original);
+        assert_eq!(entry.original.as_ref(), Some(&original));
         fs::write(&original, b"replacement").unwrap();
         assert!(trash.restore(entry).is_err());
         assert_eq!(fs::read(&original).unwrap(), b"replacement");
@@ -656,7 +1034,7 @@ mod tests {
     #[test]
     fn a_readable_trash_is_used_and_a_writable_one_refused() {
         use std::os::unix::fs::PermissionsExt;
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::test_tempdir();
         let data = temp.path().join("data");
         let base = data.join("Trash");
         for dir in [base.join("files"), base.join("info")] {
@@ -690,7 +1068,7 @@ mod tests {
 
     #[test]
     fn permanent_removal_from_trash_does_not_follow_links() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::test_tempdir();
         let outside = temp.path().join("outside");
         fs::create_dir(&outside).unwrap();
         fs::write(outside.join("keep"), b"outside").unwrap();

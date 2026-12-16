@@ -5,6 +5,7 @@ use crate::archive::Format;
 use crate::browse::{Access, ArchiveIndex, EntryId, EntryKind, OpenOptions};
 use crate::codec::Filter;
 use crate::entry::{self, Entry, Kind};
+use crate::manifest::{ExtractionVerifier, VerifiedContent};
 use crate::progress::{Phase, Progress};
 use crate::questions::OnConflict;
 use crate::{Error, Result};
@@ -17,6 +18,7 @@ use std::fs::File;
 use std::io::{self, BufReader, Read, Seek};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Extract an explicit selection using the following destination and conflict policies.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,20 +92,6 @@ enum Selector {
 }
 
 impl Selector {
-    fn matches(&self, id: EntryId, name: &Path) -> bool {
-        match self {
-            Self::Literal { path, subtree } => {
-                if *subtree {
-                    name.starts_with(path)
-                } else {
-                    name == path
-                }
-            }
-            Self::Glob(matcher) => matcher.is_match(name),
-            Self::Id(selected) => *selected == id,
-        }
-    }
-
     fn parent<'a>(&'a self, name: &'a Path) -> Option<&'a Path> {
         match self {
             Self::Literal { path, .. } => path.parent(),
@@ -113,10 +101,64 @@ impl Selector {
     }
 }
 
+#[derive(Default)]
+struct SelectorIndex<'a> {
+    paths: HashMap<&'a Path, Vec<usize>>,
+    trees: HashMap<&'a Path, Vec<usize>>,
+    ids: HashMap<EntryId, Vec<usize>>,
+    globs: Vec<(usize, &'a GlobMatcher)>,
+}
+
+impl<'a> SelectorIndex<'a> {
+    fn new(selectors: &'a [Selector]) -> Result<Self> {
+        let mut index = Self::default();
+        for (i, selector) in selectors.iter().enumerate() {
+            crate::check_interrupt()?;
+            match selector {
+                Selector::Literal {
+                    path,
+                    subtree: false,
+                } => index.paths.entry(path).or_default().push(i),
+                Selector::Literal {
+                    path,
+                    subtree: true,
+                } => index.trees.entry(path).or_default().push(i),
+                Selector::Id(id) => index.ids.entry(*id).or_default().push(i),
+                Selector::Glob(glob) => index.globs.push((i, glob)),
+            }
+        }
+        Ok(index)
+    }
+
+    /// Mark every matching selector and return the earliest one for re-rooting.
+    fn find(&self, id: EntryId, name: &Path, matched: &mut [bool]) -> Option<usize> {
+        self.paths
+            .get(name)
+            .into_iter()
+            .flatten()
+            .copied()
+            .chain(self.ids.get(&id).into_iter().flatten().copied())
+            .chain(
+                name.ancestors()
+                    .chain([Path::new("")])
+                    .filter_map(|path| self.trees.get(path))
+                    .flatten()
+                    .copied(),
+            )
+            .chain(
+                self.globs
+                    .iter()
+                    .filter_map(|&(i, matcher)| matcher.is_match(name).then_some(i)),
+            )
+            .inspect(|&i| matched[i] = true)
+            .min()
+    }
+}
+
 /// A resolved extraction selection tied to the opened archive.
 #[doc(hidden)]
 pub struct Selected {
-    index: ArchiveIndex,
+    index: Arc<ArchiveIndex>,
     rows: Vec<Row>,
 }
 
@@ -126,6 +168,28 @@ struct Row {
     entry: Entry,
     contents: Option<EntryId>,
     sparse: bool,
+}
+
+pub(super) struct BoundedContent<'a> {
+    pub(super) input: &'a mut dyn entry::EntryContent,
+    pub(super) size: u64,
+}
+
+impl Read for BoundedContent<'_> {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        self.input.read(output)
+    }
+}
+
+impl entry::EntryContent for BoundedContent<'_> {
+    fn write_file(&mut self, file: &mut File) -> io::Result<u64> {
+        self.input
+            .write_to(&mut entry::FileOutput::bounded(file, self.size))
+    }
+
+    fn write_file_within(&mut self, file: &mut File, size: u64) -> io::Result<u64> {
+        self.input.write_file_within(file, size.min(self.size))
+    }
 }
 
 fn source(path: &Path) -> Result<File> {
@@ -152,7 +216,24 @@ impl Selected {
         let file = source(&request.extract.archive)?;
         // Extraction owns the final progress event.
         progress.phase(Phase::Scanning);
-        let index = ArchiveIndex::open_file(&request.extract.archive, file, &OpenOptions::new())?;
+        let index = Arc::new(ArchiveIndex::open_file(
+            &request.extract.archive,
+            file,
+            &OpenOptions::new(),
+        )?);
+        Self::resolve(index, request, &selectors)
+    }
+
+    pub(super) fn for_members(index: Arc<ArchiveIndex>, request: &ExtractSelected) -> Result<Self> {
+        Self::resolve(index, request, &request.selectors()?)
+    }
+
+    fn resolve(
+        index: Arc<ArchiveIndex>,
+        request: &ExtractSelected,
+        selectors: &[Selector],
+    ) -> Result<Self> {
+        let lookup = SelectorIndex::new(selectors)?;
         let mut selected = Vec::new();
         let mut matched = vec![false; selectors.len()];
         for info in index.entries() {
@@ -164,14 +245,8 @@ impl Selected {
                 .ok()
                 .and_then(Option::as_deref)
                 .unwrap_or(&member.path);
-            let mut matching = None;
-            for (selector, matched) in selectors.iter().zip(&mut matched) {
-                if selector.matches(info.id, name) {
-                    *matched = true;
-                    matching.get_or_insert(selector);
-                }
-            }
-            if let Some(selector) = matching {
+            if let Some(selector) = lookup.find(info.id, name, &mut matched) {
+                let selector = &selectors[selector];
                 let normalized = normalized?.unwrap_or_default();
                 let normalized = normalized.as_path();
                 let name = if request.re_root {
@@ -210,6 +285,32 @@ impl Selected {
             index,
             rows: selected,
         })
+    }
+
+    pub(super) fn check_limits(&self, max_entries: u64, mut remaining: u64) -> Result<()> {
+        if self.rows.len() as u64 > max_entries {
+            return Err(Error::new(
+                crate::ErrorKind::LimitExceeded {
+                    limit: "extraction entries".into(),
+                },
+                format!("select at most {max_entries} archive entries"),
+            ));
+        }
+        let max_bytes = remaining;
+        for row in &self.rows {
+            crate::check_interrupt()?;
+            if matches!(row.entry.kind, Kind::File) {
+                remaining = remaining.checked_sub(row.entry.size).ok_or_else(|| {
+                    Error::new(
+                        crate::ErrorKind::LimitExceeded {
+                            limit: "extraction bytes".into(),
+                        },
+                        format!("the selection would write more than {max_bytes} bytes"),
+                    )
+                })?;
+            }
+        }
+        Ok(())
     }
 
     fn resolve_hardlinks(
@@ -330,9 +431,15 @@ impl Selected {
         &self,
         progress: &Progress,
         skip_mac_metadata: bool,
+        verify_manifest: bool,
         visit: &mut RestoreVisitor<'_>,
     ) -> Result<()> {
-        let file = self.index.extraction_input()?;
+        let mut file = self.index.extraction_input()?;
+        let verifier = if verify_manifest {
+            ExtractionVerifier::load(self.index.path(), Some(&mut file))?
+        } else {
+            None
+        };
         let indexed = self.rows.iter().all(|row| {
             !row.sparse
                 && row.contents.is_none_or(|id| {
@@ -346,7 +453,7 @@ impl Selected {
             progress.begin(None, Phase::Extracting);
             for row in &self.rows {
                 if !skip_mac_metadata || !entry::is_mac_metadata(&row.original) {
-                    self.restore(row, visit, None, progress)?;
+                    self.restore(row, visit, None, progress, verifier.as_ref())?;
                 }
             }
             return Ok(());
@@ -364,7 +471,7 @@ impl Selected {
                     );
                 }
                 if !skip_mac_metadata || !entry::is_mac_metadata(&row.original) {
-                    self.restore(row, visit, Some(data), progress)?;
+                    self.restore(row, visit, Some(data), progress, verifier.as_ref())?;
                 }
             }
             Ok(())
@@ -405,20 +512,35 @@ impl Selected {
         visit: &mut RestoreVisitor<'_>,
         stream: Option<&mut dyn entry::EntryContent>,
         progress: &Progress,
+        verifier: Option<&ExtractionVerifier>,
     ) -> Result<()> {
         crate::check_interrupt()?;
+        let digest = if let Some(verifier) = verifier {
+            let info = self.index.entry(row.id).expect("selected record");
+            let original = self.index.extraction_entry(&info);
+            verifier.member(row.id.0 as usize, &original)?
+        } else {
+            None
+        };
+        let mut restore = |data: &mut dyn entry::EntryContent| {
+            if let Some(digest) = &digest {
+                visit(&row.entry, &mut VerifiedContent::new(data, digest))
+            } else {
+                visit(&row.entry, data)
+            }
+        };
         let Some(id) = row.contents else {
             let mut empty: &mut dyn Read = &mut io::empty();
-            return visit(&row.entry, &mut empty);
+            return restore(&mut empty);
         };
         if id == row.id
             && let Some(stream) = stream
         {
-            return visit(&row.entry, stream);
+            return restore(stream);
         }
         let mut input = progress.reader(self.index.read(id)?);
         let mut data: &mut dyn Read = &mut input;
-        visit(&row.entry, &mut data)
+        restore(&mut data)
     }
 }
 

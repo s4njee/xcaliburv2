@@ -1,0 +1,19 @@
+[package]
+name = "xdis-wire"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Versioned messages for xdis2 fleet sessions"
+
+[dependencies]
+x-hosts.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+xdis-core = { path = "../xdis-core" }
+
+[lints.rust]
+unsafe_code = "forbid"
+[lints.clippy]
+all = { level = "warn", priority = -1 }

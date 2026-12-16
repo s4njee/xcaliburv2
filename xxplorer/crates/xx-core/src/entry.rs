@@ -77,7 +77,8 @@ impl EntryKind {
     }
 }
 
-/// One listed item. Names are bytes on Linux; `display_name` is the lossy UTF-8 form.
+/// One listed item. Names are bytes on Linux; `display_name` is the lossy UTF-8 form,
+/// or the name in the user's language for some folders on a Mac ([`crate::localized`]).
 #[derive(Debug, Clone)]
 pub struct Entry {
     pub path: PathBuf,
@@ -94,25 +95,38 @@ pub struct Entry {
     /// `st_mode` of the target (of the link itself when dangling); 0 when unknown.
     pub mode: u32,
     pub is_symlink: bool,
+    /// A Finder alias. Its `kind` is the original's, if that is at hand ([`crate::alias`]).
+    pub is_alias: bool,
+    /// "Hide extension" is ticked for it in Finder (MAC-S3).
+    pub hides_extension: bool,
+    /// Finder's tags, with their colours (MAC-S1). Not read on Linux, where they aren't drawn.
+    pub tags: Vec<crate::tags::Tag>,
     /// MIME type and its human description ("TOML document"), filled off the UI thread by the
     /// desktop layer. Interned, so 100k entries share a few hundred strings.
     pub mime: Option<Arc<str>>,
     pub type_name: Option<Arc<str>>,
     /// Folders: number of visible items inside, counted in the background.
     pub child_count: Option<u32>,
+    /// Folders: the size of everything inside, when folders show their size (S4).
+    pub dir_size: Option<u64>,
     /// Items in Trash: where they came from and when (B8). Boxed: most entries have none.
     pub trash: Option<Box<TrashInfo>>,
     /// A dotfile or listed in the folder's `.hidden`; drawn translucent when shown (B10).
     pub hidden: bool,
     /// A folder another filesystem is mounted on (its device differs from its parent's).
     pub mount_point: bool,
+    /// Its contents are in the cloud, not on this computer ([`crate::cloud`]).
+    pub online_only: bool,
+    /// How it stands with its cloud provider (MAC-C2), asked for in the background. None: not a
+    /// cloud item, or not asked yet.
+    pub cloud: Option<crate::cloud::CloudStatus>,
     /// Media and document metadata for the extra list columns, read in the background only
     /// while such a column is shown or sorted on. None: not read yet.
     pub media: Option<Arc<crate::media::Media>>,
 }
 
-/// The name as drawn under `[files] extensions` (S2). Folders and dotfiles keep their whole
-/// name; `known(mime)` says whether an app opens that type (for `hide-known`).
+/// The name as drawn under `[files] extensions` (S2), or without its extension if the item itself
+/// asks for that. Folders and dotfiles keep their whole name, except apps on a Mac; `known(mime)` says whether an app opens that type (for `hide-known`).
 pub fn shown_name(
     e: &Entry,
     extensions: crate::config::Extensions,
@@ -121,10 +135,13 @@ pub fn shown_name(
     use crate::config::Extensions;
     let name = e.display_name.as_str();
     let stem = match name.rfind('.') {
-        Some(dot) if dot > 0 && dot + 1 < name.len() && !e.is_dir => &name[..dot],
+        Some(dot) if dot > 0 && dot + 1 < name.len() && (!e.is_dir || e.hides_extension) => {
+            &name[..dot]
+        }
         _ => return name,
     };
     let hide = match extensions {
+        _ if e.hides_extension => true,
         Extensions::Show => false,
         Extensions::HideAll => true,
         Extensions::HideKnown => e
@@ -162,6 +179,7 @@ impl Identity {
 /// A trashed item's `.trashinfo` (FreeDesktop Trash spec), for the Trash view's columns.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrashInfo {
+    /// Empty if nobody noted it (macOS, for items moved in by hand).
     pub original: PathBuf,
     pub deleted: Option<SystemTime>,
 }
@@ -203,14 +221,29 @@ impl Entry {
             group: None,
             mode: 0,
             is_symlink: false,
+            is_alias: false,
+            hides_extension: false,
+            tags: Vec::new(),
             mime: None,
             type_name: None,
             child_count: None,
+            dir_size: None,
             trash: None,
             hidden: false,
             mount_point: false,
+            online_only: false,
+            cloud: None,
             media: None,
         }
+    }
+
+    /// How the item stands with its cloud provider. Whether the contents are here is known as
+    /// soon as the item is listed; the rest comes later.
+    pub fn cloud_state(&self) -> Option<crate::cloud::CloudState> {
+        let known = self.cloud.as_ref().map(|status| status.state);
+        known.or(self
+            .online_only
+            .then_some(crate::cloud::CloudState::OnlineOnly))
     }
 
     /// Whether `who` can read this (a folder: list and enter it). Unknown modes count as
@@ -240,9 +273,13 @@ impl Entry {
         format_permissions(self.mode)
     }
 
-    /// The icon view's meta line: "14 items" for folders, the size for files.
+    /// The icon view's meta line: "14 items" (or, measured, the size of what is inside) for
+    /// folders, the size for files.
     pub fn meta(&self) -> String {
         if self.is_dir {
+            if let Some(bytes) = self.dir_size {
+                return format_size(bytes);
+            }
             match self.child_count {
                 Some(1) => "1 item".into(),
                 Some(n) => format!("{n} items"),
@@ -304,6 +341,9 @@ impl Entry {
 /// Human size in the design's format: "1.2 KB", "182.4 MB", "3.4 GB" (decimal units, as
 /// Dolphin's default).
 pub fn format_size(bytes: u64) -> String {
+    if cfg!(target_os = "macos") {
+        return finder_size(bytes, crate::dates::decimal_point());
+    }
     const UNITS: [&str; 5] = ["KB", "MB", "GB", "TB", "PB"];
     if bytes < 1000 {
         return format!("{bytes} B");
@@ -315,6 +355,48 @@ pub fn format_size(bytes: u64) -> String {
         unit += 1;
     }
     format!("{value:.1} {}", UNITS[unit])
+}
+
+/// As Finder writes it (MAC-A17): whole kilobytes, one decimal for megabytes, two from
+/// gigabytes on, and none that are zeros.
+pub fn finder_size(bytes: u64, point: &str) -> String {
+    const UNITS: [(&str, u128, usize); 5] = [
+        ("KB", 1_000, 0),
+        ("MB", 1_000_000, 1),
+        ("GB", 1_000_000_000, 2),
+        ("TB", 1_000_000_000_000, 2),
+        ("PB", 1_000_000_000_000_000, 2),
+    ];
+    match bytes {
+        0 => return "Zero KB".into(),
+        1 => return "1 byte".into(),
+        2..1_000 => return format!("{bytes} bytes"),
+        _ => {}
+    }
+    // The first unit in which it stays below 1,000 once rounded.
+    let rounded = |(_, unit, places): (&str, u128, usize)| {
+        let scale = 10_u128.pow(places as u32);
+        let (whole, rest) = (
+            u128::from(bytes) * scale / unit,
+            u128::from(bytes) * scale % unit,
+        );
+        let up = rest * 2 >= unit;
+        (whole + u128::from(up), scale)
+    };
+    let unit = (UNITS.into_iter())
+        .find(|unit| {
+            let (value, scale) = rounded(*unit);
+            value < 1_000 * scale
+        })
+        .unwrap_or(UNITS[4]);
+    let (value, scale) = rounded(unit);
+    let mut text = (value / scale).to_string();
+    if unit.2 > 0 && value % scale > 0 {
+        let decimals = format!("{:0width$}", value % scale, width = unit.2);
+        text.push_str(point);
+        text.push_str(decimals.trim_end_matches('0'));
+    }
+    format!("{text} {}", unit.0)
 }
 
 /// A count with thousands grouped: "16,083,361".
@@ -343,6 +425,71 @@ pub fn format_count_short(n: u64) -> String {
 #[cfg(test)]
 mod readable_tests {
     use super::*;
+
+    #[test]
+    fn sizes_as_finder_writes_them() {
+        for (bytes, shown) in [
+            (0, "Zero KB"),
+            (1, "1 byte"),
+            (999, "999 bytes"),
+            (1_200, "1 KB"),
+            (182_400, "182 KB"),
+            (999_600, "1 MB"),
+            (1_250_000, "1.3 MB"),
+            (182_400_000, "182.4 MB"),
+            (3_456_000_000, "3.46 GB"),
+            (3_500_000_000, "3.5 GB"),
+        ] {
+            assert_eq!(finder_size(bytes, "."), shown);
+        }
+        assert_eq!(finder_size(1_500_000, ","), "1,5 MB");
+    }
+
+    /// Against Foundation's own formatter, which Finder uses.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn sizes_match_macos_to_the_digit() {
+        use objc2_foundation::{NSByteCountFormatter, NSByteCountFormatterCountStyle as Style};
+        let mut bytes = 0_u64;
+        let mut wrong = Vec::new();
+        let halves = [
+            1_250_000,
+            1_350_000,
+            2_345_000_000,
+            2_355_000_000,
+            999_500,
+            999_950_000,
+        ];
+        for step in 0..20_000_u64 {
+            let after = bytes;
+            if let Some(half) = (step as usize)
+                .checked_sub(19_990)
+                .and_then(|i| halves.get(i))
+            {
+                bytes = *half;
+            }
+            let theirs =
+                NSByteCountFormatter::stringFromByteCount_countStyle(bytes as i64, Style::File)
+                    .to_string()
+                    .replace(['\u{a0}', '\u{202f}'], " ");
+            let ours = finder_size(bytes, crate::dates::decimal_point());
+            if ours != theirs {
+                wrong.push((bytes, ours, theirs));
+            }
+            // Every size up to 2,000, then ever larger ones, up to petabytes.
+            bytes = if step < 2_000 {
+                after + 1
+            } else {
+                after + after / 700 + step % 13
+            };
+        }
+        assert!(
+            wrong.is_empty(),
+            "{} wrong: {:?}",
+            wrong.len(),
+            &wrong[..wrong.len().min(12)]
+        );
+    }
 
     fn with(mode: u32, owner: u32, group: u32, dir: bool) -> Entry {
         let mut e = Entry::new(PathBuf::from("/x"), dir, 0, None);
@@ -460,8 +607,10 @@ mod tests {
 
     #[test]
     fn sizes_match_design() {
-        assert_eq!(format_size(612), "612 B");
-        assert_eq!(format_size(1_200), "1.2 KB");
+        if cfg!(not(target_os = "macos")) {
+            assert_eq!(format_size(612), "612 B");
+            assert_eq!(format_size(1_200), "1.2 KB");
+        }
         assert_eq!(format_size(182_400_000), "182.4 MB");
         assert_eq!(format_size(3_400_000_000), "3.4 GB");
         assert_eq!(format_count(0), "0");

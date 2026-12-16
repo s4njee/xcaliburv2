@@ -3,17 +3,19 @@
 //! The stream is shown in a window (E8, in `xv-viewer`) until it is closed, Ctrl+C, or the
 //! server goes away. The hidden `--headless` flag counts frames without a window, for tests.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use xv_viewer::core::{
-    Client, ClientCaps, Codec, ColorSpace, ConnectOptions, DisplayRequest, DisplayTarget,
-    IdentityChanged, MediaSink, PairOutcome, StreamRequest, VideoFrame, Welcome,
+    AppInfo, Client, ClientCaps, Codec, ColorSpace, ConnectOptions, DisplayRequest, DisplayTarget,
+    IdentityChanged, MediaSink, PairOutcome, StreamInfo, StreamRequest, VideoFrame, VideoProfile,
+    Welcome,
 };
 
-use crate::config::{Paths, ViewerDefaults};
+use crate::config::Paths;
 use crate::exit::{Code, fail};
 use crate::hosts::{Hosts, short_fingerprint};
 use crate::{reconnect, route};
@@ -23,10 +25,31 @@ use xv_viewer::core::KeyframeRequester;
 /// What to view and how: the command line merged over `config.toml`.
 #[derive(Debug, Clone, Default)]
 pub struct Options {
+    pub mode: crate::config::Mode,
+    pub immediate: bool,
+    pub audio_buffer_ms: u16,
+    pub gamepads: bool,
+    pub menu_buttons: Option<[String; 2]>,
+    pub menu_hold_ms: Option<u16>,
+    pub remote: Option<crate::remote::PeerConfig>,
+    pub keymap: Option<crate::config::KeyMap>,
+    pub clipboard: bool,
+    pub clipboard_background: bool,
+    pub other_presentation: Option<xv_viewer::PresentationProfile>,
+    pub vsync: Option<xv_viewer::render::Vsync>,
     pub display: Option<String>,
+    pub match_displays: bool,
     pub codec: Option<String>,
+    pub bit_depth: Option<u8>,
+    pub hdr: bool,
+    pub tone_map: bool,
     pub bitrate: Option<String>,
     pub fps: Option<u32>,
+    pub size: Option<(u32, u32)>,
+    pub resize_remote: bool,
+    pub curtain: Option<streetlight_proto::control::CurtainMode>,
+    pub display_scale: Option<f32>,
+    pub app: Option<String>,
     pub view_only: bool,
     pub audio: bool,
     pub audio_device: Option<String>,
@@ -37,6 +60,7 @@ pub struct Options {
     pub stats_every: Option<Duration>,
     pub stats_json: Option<std::path::PathBuf>,
     pub software_decode: bool,
+    pub kms: bool,
     pub headless: bool,
     /// Give up on an unanswered pairing after this long.
     pub pair_timeout: Duration,
@@ -46,12 +70,65 @@ pub struct Options {
 }
 
 impl Options {
-    pub fn new(flags: &crate::cli::ViewArgs, defaults: ViewerDefaults, quiet: bool) -> Self {
+    pub fn new(
+        flags: &crate::cli::ViewArgs,
+        config: &crate::config::Config,
+        host: &str,
+        quiet: bool,
+    ) -> Self {
+        let profile = config.viewer_profile(
+            host,
+            flags
+                .mode
+                .or(flags.kms.then_some(crate::config::Mode::Play)),
+        );
+        let alternate = config.viewer_profile(host, Some(profile.mode.other()));
+        let defaults = profile.settings;
         Self {
-            display: flags.display.clone().or(defaults.display),
-            codec: defaults.codec,
+            mode: profile.mode,
+            vsync: flags.vsync,
+            immediate: defaults.immediate.unwrap_or(false),
+            gamepads: defaults.gamepads.unwrap_or(false),
+            menu_buttons: defaults.menu_buttons,
+            menu_hold_ms: defaults.menu_hold_ms,
+            remote: defaults.remote,
+            keymap: defaults.keymap,
+            clipboard: !flags.no_clipboard && defaults.clipboard.unwrap_or(true),
+            clipboard_background: defaults.clipboard_background.unwrap_or(false),
+            audio_buffer_ms: defaults
+                .audio_buffer_ms
+                .unwrap_or(xv_viewer::audio::DEFAULT_BUFFER_MS),
+            other_presentation: Some(xv_viewer::PresentationProfile {
+                name: alternate.mode.name(),
+                relative_pointer: alternate.mode == crate::config::Mode::Play,
+                gamepads: alternate.settings.gamepads.unwrap_or(false),
+                immediate: alternate.settings.immediate.unwrap_or_default(),
+                audio_buffer_ms: alternate
+                    .settings
+                    .audio_buffer_ms
+                    .unwrap_or(xv_viewer::audio::DEFAULT_BUFFER_MS),
+            }),
+            display: if flags.curtain {
+                None
+            } else {
+                flags.display.clone().or(defaults.display)
+            },
+            match_displays: flags.displays.is_some(),
+            codec: flags.codec.clone().or(defaults.codec),
+            bit_depth: flags.bit_depth.or(defaults.bit_depth),
+            hdr: flags.hdr,
+            tone_map: flags.tone_map,
             bitrate: defaults.bitrate,
-            fps: defaults.fps,
+            fps: flags.fps.or(defaults.fps),
+            size: flags.size,
+            resize_remote: flags.resize_remote,
+            curtain: flags
+                .curtain
+                .then_some(streetlight_proto::control::CurtainMode {
+                    local_input: flags.curtain_local_input,
+                }),
+            display_scale: None,
+            app: None,
             view_only: flags.view_only || defaults.view_only.unwrap_or(false),
             audio: !flags.no_audio && defaults.audio.unwrap_or(true),
             audio_device: flags.audio_device.clone().or(defaults.audio_device),
@@ -61,6 +138,7 @@ impl Options {
             stats_every: flags.stats_every.map(Duration::from_secs_f64),
             stats_json: flags.stats_json.clone(),
             software_decode: flags.software_decode,
+            kms: flags.kms,
             headless: flags.headless,
             pair_timeout: Duration::from_secs(flags.pair_timeout.unwrap_or(60)),
             via: flags.via.clone(),
@@ -84,7 +162,7 @@ pub struct Ticket {
     pub pin: String,
 }
 
-fn resolve(host: &str, hosts: &Hosts) -> Result<Target> {
+fn resolve(host: &str, hosts: &Hosts, remote: bool) -> Result<Target> {
     if let Some(saved) = hosts.find(host)? {
         return Ok(Target {
             label: saved.name.clone(),
@@ -93,6 +171,13 @@ fn resolve(host: &str, hosts: &Hosts) -> Result<Target> {
         });
     }
     let address = crate::addr::with_port(host, crate::cli::CONTROL_PORT);
+    if remote {
+        return Ok(Target {
+            label: host.into(),
+            address,
+            saved: None,
+        });
+    }
     let resolves =
         || std::net::ToSocketAddrs::to_socket_addrs(&address).is_ok_and(|mut a| a.next().is_some());
     if !crate::addr::is_ip(&address) && !resolves() {
@@ -121,28 +206,153 @@ fn resolve(host: &str, hosts: &Hosts) -> Result<Target> {
     })
 }
 
+fn automatic_decode_profiles(opts: &Options) -> &'static [VideoProfile] {
+    if opts.software_decode {
+        return &[];
+    }
+    #[cfg(target_os = "linux")]
+    if opts.kms {
+        return xv_viewer::kms::decode_profiles();
+    }
+    xv_viewer::decode::automatic_profiles()
+}
+
 fn caps(opts: &Options) -> ClientCaps {
+    let bit_depth = if opts.hdr {
+        10
+    } else {
+        opts.bit_depth.unwrap_or(8)
+    };
+    let (max_width, max_height) = if opts.match_displays {
+        let limit = streetlight_proto::display_layout::MAX_LAYOUT_EDGE;
+        (limit, limit)
+    } else {
+        (3840, 2160)
+    };
     ClientCaps {
-        codecs: vec![Codec::H264],
-        hdr: false,
-        max_width: 3840,
-        max_height: 2160,
-        max_fps: 120,
+        codecs: match parse_codec(opts.codec.as_deref().unwrap_or("auto")) {
+            Ok(Codec::Auto) => [Codec::Av1, Codec::Hevc, Codec::H264]
+                .into_iter()
+                .filter(|codec| {
+                    automatic_decode_profiles(opts).iter().any(|profile| {
+                        profile.bit_depth() == bit_depth && profile.codec() == *codec
+                    })
+                })
+                .collect(),
+            Ok(Codec::H264444) => vec![Codec::H264],
+            Ok(codec) => vec![codec],
+            Err(_) => Vec::new(),
+        },
+        hdr: opts.hdr,
+        max_width,
+        max_height,
+        max_fps: opts.fps.unwrap_or(120).max(120),
         cursor_metadata: false,
-        audio_channels: if opts.audio { 2 } else { 0 },
+        audio_channels: if opts.audio { 8 } else { 0 },
     }
 }
 
 pub fn parse_codec(text: &str) -> Result<Codec> {
     match text.to_ascii_lowercase().as_str() {
         "h264" | "h.264" | "avc" => Ok(Codec::H264),
+        "h264-444" => Ok(Codec::H264444),
         "h265" | "h.265" | "hevc" => Ok(Codec::Hevc),
         "av1" => Ok(Codec::Av1),
         "auto" => Ok(Codec::Auto),
         _ => Err(fail(
             Code::Usage,
-            format!("unknown codec \"{text}\" (h264, hevc, av1 or auto)"),
+            format!("unknown codec \"{text}\" (h264, h264-444, hevc, av1 or auto)"),
         )),
+    }
+}
+
+pub(crate) fn negotiate_request(
+    client: &Client,
+    request: StreamRequest,
+    caps: &ClientCaps,
+    decoder_profiles: &[VideoProfile],
+) -> Result<(StreamRequest, Option<VideoProfile>)> {
+    let requested = request.codec;
+    let bit_depth = request.color.bit_depth();
+    if request.color == ColorSpace::Hdr10 && !client.supports_hdr10_capture() {
+        return Err(fail(
+            Code::NoCodec,
+            "the server did not advertise HDR10 capture",
+        ));
+    }
+    let mut request = client.compatible_request(request, caps);
+    // Keep display compatibility, but never substitute an explicitly requested codec.
+    request.codec = requested;
+    let profile = if requested == Codec::Auto || bit_depth == 10 {
+        let encoders = client
+            .video_capabilities(decoder_profiles.to_vec())
+            .map_err(|error| {
+                let hint = if bit_depth == 10 {
+                    "10-bit streaming requires a server that reports 10-bit encoding support"
+                } else {
+                    "choose a codec with --codec to allow software"
+                };
+                fail(Code::NoCodec, format!("{error}; {hint}"))
+            })?;
+        if requested == Codec::Auto {
+            let common =
+                streetlight_proto::video_caps::common_sdr(&encoders, decoder_profiles, bit_depth);
+            Some(common.into_iter().find(|profile| caps.codecs.contains(&profile.codec())).ok_or_else(|| {
+                fail(Code::NoCodec, format!("no shared {bit_depth}-bit hardware codec; choose a codec with --codec to allow software decoding"))
+            })?)
+        } else {
+            if !encoders
+                .iter()
+                .any(|profile| profile.codec() == requested && profile.bit_depth() == 10)
+            {
+                return Err(fail(
+                    Code::NoCodec,
+                    format!("the server has no 10-bit {} encoder", codec_name(requested)),
+                ));
+            }
+            None
+        }
+    } else {
+        None
+    };
+    Ok((request, profile))
+}
+
+pub(crate) fn confirm_stream(
+    request: &StreamRequest,
+    profile: Option<VideoProfile>,
+    info: &StreamInfo,
+) -> Result<()> {
+    let expected = profile.map_or(request.codec, VideoProfile::codec);
+    if info.codec != expected || info.color != request.color {
+        return Err(fail(
+            Code::NoCodec,
+            format!(
+                "expected {} {:?}, server started {} {:?}",
+                codec_name(expected),
+                request.color,
+                codec_name(info.codec),
+                info.color,
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn selection_reason(profile: Option<VideoProfile>, color: ColorSpace) -> String {
+    let reason = match profile {
+        Some(profile) => format!(
+            "highest-priority shared hardware profile, {} {}-bit",
+            profile.name(),
+            profile.bit_depth()
+        ),
+        None if color == ColorSpace::Sdr70910 => "explicit codec selection, 10-bit SDR".into(),
+        None => "explicit codec selection".into(),
+    };
+    if color == ColorSpace::Hdr10 {
+        format!("{reason}, HDR10")
+    } else {
+        reason
     }
 }
 
@@ -166,12 +376,14 @@ pub fn parse_bitrate(text: &str) -> Result<u32> {
 fn codec_name(codec: Codec) -> &'static str {
     match codec {
         Codec::H264 => "H.264",
+        Codec::H264444 => "H.264 4:4:4",
         Codec::Hevc => "HEVC",
         Codec::Av1 => "AV1",
         Codec::Auto => "auto",
     }
 }
 
+#[derive(Default)]
 struct Counter {
     frames: Arc<AtomicU64>,
     bytes: Arc<AtomicU64>,
@@ -206,7 +418,8 @@ fn connect_error(err: anyhow::Error, target: &Target, hosts: &Hosts) -> anyhow::
             format!(
                 "the server at {} is not the one saved as \"{name}\".\n  saved:     {}\n  presented: {}\n\
                  It may have been reinstalled, or something else is answering at that address. Compare the \
-                 fingerprint `xv server status` prints there. If it is right, run `xv hosts forget {name}` \
+                 full certificate fingerprint from `xv server status --json` on that machine. If it matches the \
+                 presented fingerprint, run `xv hosts forget {name}` \
                  and connect again to pair",
                 target.address,
                 expected
@@ -226,13 +439,15 @@ fn connect_error(err: anyhow::Error, target: &Target, hosts: &Hosts) -> anyhow::
     )
 }
 
-/// The whole fingerprint in groups of four.
+/// Include the full pin in an identity-change diagnostic for out-of-band comparison.
 fn group_fingerprint(fp: &str) -> String {
-    fp.as_bytes()
+    let full = fp
+        .as_bytes()
         .chunks(4)
         .map(|c| String::from_utf8_lossy(c).into_owned())
         .collect::<Vec<_>>()
-        .join(" ")
+        .join(" ");
+    format!("{} ({full})", short_fingerprint(fp))
 }
 
 fn start_error(err: anyhow::Error) -> anyhow::Error {
@@ -262,7 +477,7 @@ pub fn run(paths: &Paths, host: &str, opts: &Options) -> Result<()> {
         return Ok(());
     }
     let viewer_dir = paths.ensure(&paths.viewer_dir())?;
-    let target = resolve(host, &Hosts::load(&viewer_dir))?;
+    let target = resolve(host, &Hosts::load(&viewer_dir), opts.remote.is_some())?;
     view(paths, target, opts, None)
 }
 
@@ -279,79 +494,156 @@ pub fn view(
         }
     };
     let viewer_dir = paths.ensure(&paths.viewer_dir())?;
-    let mut hosts = Hosts::load(&viewer_dir);
     let via = opts.via.as_deref().map(route::Via::parse);
-    // A saved host is looked for by identity on every route it may be on (BL-102, BL-103).
-    let routes = match (&ticket, &target.saved) {
-        (None, Some(saved)) => {
-            let chosen = find_routes(&target, saved, &viewer_dir, via.as_ref(), &hosts)?;
-            target.address = chosen[0].addr.clone();
-            chosen
-        }
-        _ => {
-            if let Some(route::Via::Address(a)) = &via {
-                target.address = a.clone();
-            }
-            Vec::new()
-        }
-    };
-    let request = build_request(opts)?;
+    crate::signal::install();
+    let routes = routes_to(
+        &mut target,
+        paths,
+        via.as_ref(),
+        ticket.as_ref(),
+        Some(&say),
+        opts.remote.as_ref(),
+    )?;
+    if opts.audio && !(5..=200).contains(&opts.audio_buffer_ms) {
+        return Err(fail(
+            Code::Usage,
+            "audio_buffer_ms should be between 5 and 200",
+        ));
+    }
     let hold = Arc::new(AtomicBool::new(false));
+    #[cfg(not(target_os = "linux"))]
+    if opts.kms {
+        return Err(fail(Code::Usage, "--kms requires Linux"));
+    }
+    #[cfg(target_os = "linux")]
+    let mut kms = if opts.kms {
+        if opts.bit_depth.is_some_and(|depth| depth != 8)
+            || !matches!(
+                parse_codec(opts.codec.as_deref().unwrap_or("auto"))?,
+                Codec::Auto | Codec::Hevc
+            )
+        {
+            return Err(fail(Code::NoCodec, "--kms requires 8-bit HEVC"));
+        }
+        if xv_viewer::kms::decode_profiles().is_empty() {
+            return Err(fail(
+                Code::NoCodec,
+                "direct TV playback requires Raspberry Pi's V4L2 Request HEVC decoder",
+            ));
+        }
+        Some(xv_viewer::kms::Viewer::new(window_options(
+            opts,
+            &target.label,
+            hold.clone(),
+        )?)?)
+    } else {
+        None
+    };
     // Open the window's event loop first, so a missing graphical session fails before pairing.
-    let mut window = if opts.headless {
+    let mut window = if opts.headless || opts.kms {
         None
     } else {
         Some(xv_viewer::Viewer::new(window_options(
             opts,
             &target.label,
             hold.clone(),
-        ))?)
+        )?)?)
     };
-    let connect_opts = ConnectOptions {
-        host: target.address.clone(),
-        client_name: crate::this_computer(),
-        data_dir: viewer_dir.clone(),
-        caps: caps(opts),
-    };
-
-    say(match routes.first() {
-        Some(r) => format!(
-            "connecting to {} ({}, {})…",
-            target.label,
-            target.address,
-            r.describe()
-        ),
-        None => format!("connecting to {} ({})…", target.label, target.address),
-    });
-    let expected = ticket
-        .as_ref()
-        .map(|t| t.fingerprint.clone())
-        .or_else(|| target.saved.as_ref().map(|s| s.fingerprint.clone()));
-    let (client, welcome) = Client::connect_pinned(connect_opts, expected.as_deref())
-        .map_err(|e| connect_error(e, &target, &hosts))?;
-    if !welcome.paired {
-        // Paired, or let in as a guest: either way the session goes on over this connection.
-        pair(
-            &client,
-            &welcome,
-            ticket.as_ref().map(|t| t.pin.as_str()),
-            opts.pair_timeout,
-            &say,
-        )?;
+    let mut options = opts.clone();
+    #[cfg(target_os = "linux")]
+    if let Some(kms) = &kms {
+        let (w, h, fps) = kms.metrics();
+        options.size.get_or_insert((w, h));
+        options.fps.get_or_insert(fps.clamp(1, 60));
+        options.display_scale = Some(1.0);
     }
-    hosts = Hosts::load(&viewer_dir);
-    hosts.note_typed_address(&welcome.host_fingerprint, &target.address)?;
-    if let Some((chosen, others)) = routes.split_first()
-        && let Err(e) =
-            route::Routes::load(&viewer_dir).remember(&welcome.host_fingerprint, chosen, others)
+    let matched = if options.match_displays {
+        let viewer = window
+            .as_mut()
+            .ok_or_else(|| fail(Code::Usage, "--displays match needs a graphical viewer"))?;
+        let layout = viewer
+            .match_layout()
+            .map_err(|e| fail(Code::Usage, format!("cannot match viewer monitors: {e:#}")))?;
+        options.size = Some(layout.frame_size().ok_or_else(|| {
+            fail(
+                Code::Usage,
+                "the viewer's monitor arrangement exceeds the 8192-pixel capture limit",
+            )
+        })?);
+        Some(DisplayTarget::Match(layout))
+    } else {
+        None
+    };
+    let auto_rate = options.mode == crate::config::Mode::Play && options.fps.is_none();
+    if (auto_rate || options.resize_remote)
+        && let Some(window) = window.as_mut()
+        && let Some(metrics) = window.display_metrics()?
     {
-        tracing::debug!("routes.json: {e:#}");
+        if auto_rate {
+            options.fps = metrics.refresh_hz;
+        }
+        if options.resize_remote {
+            options.display_scale = Some(metrics.scale);
+            if options.size.is_none() {
+                // Reserve space for desktop decorations in windowed mode.
+                let initial = |pixels: u32, max| {
+                    let pixels = if options.fullscreen {
+                        pixels
+                    } else {
+                        pixels.saturating_mul(9) / 10
+                    };
+                    pixels.clamp(64, max) & !1
+                };
+                options.size = Some((initial(metrics.size.0, 3840), initial(metrics.size.1, 2160)));
+            }
+        }
     }
-    say(format!(
-        "connected to \"{}\" ({})",
-        welcome.host_name,
-        short_fingerprint(&welcome.host_fingerprint)
-    ));
+    let opts = &options;
+    let mut request = build_request(opts)?;
+    let viewer_caps = caps(opts);
+    if request.codec == Codec::Auto && viewer_caps.codecs.is_empty() {
+        return Err(fail(
+            Code::NoCodec,
+            "no supported hardware decoder; choose a codec with --codec to allow software",
+        ));
+    }
+    tracing::debug!(
+        mode = opts.mode.name(),
+        fps = request.display.fps,
+        width = request.display.width,
+        height = request.display.height,
+        scale = request.display.scale,
+        virtual_display = request.display.virtual_display,
+        "stream requested"
+    );
+    let (client, welcome, connection) =
+        connect_to(&target, &viewer_dir, routes, opts, ticket.as_ref(), &say)?;
+    if matched.is_some() && !client.supports_display_layout() {
+        return Err(fail(
+            Code::Usage,
+            format!("{} does not support --displays match", target.label),
+        ));
+    }
+    if opts.resize_remote
+        && welcome
+            .capabilities
+            .as_ref()
+            .is_some_and(|caps| !caps.virtual_display)
+    {
+        return Err(fail(
+            Code::Usage,
+            format!("{} does not offer virtual displays", target.label),
+        ));
+    }
+    if let Some(query) = &opts.app {
+        let apps = client
+            .apps()
+            .context("cannot list launchable apps on the server")?;
+        remember_apps(&viewer_dir, &welcome.host_fingerprint, &apps);
+        let app = select_app(query, &apps, &target.label)?;
+        say(format!("starting {} on {}", app.name, target.label));
+        request.app = Some(app.id.clone());
+    }
 
     // Viewing this computer's own server: control would chase its own pointer (BL-108).
     let mut own = opts.clone();
@@ -363,6 +655,10 @@ pub fn view(
         if let Some(w) = window.as_mut() {
             w.force_view_only();
         }
+        #[cfg(target_os = "linux")]
+        if let Some(viewer) = kms.as_mut() {
+            viewer.force_view_only();
+        }
         say(
             "this is this computer's own xv server: view only, since control would chase its own pointer"
                 .into(),
@@ -370,25 +666,44 @@ pub fn view(
     }
     let opts = &own;
 
-    let display = select_display(&client, opts.display.as_deref())?;
+    let display = if matched.is_some() {
+        matched
+    } else {
+        select_display(&client, opts.display.as_deref())?
+    };
     // What a reconnection needs (BL-101). Not for `xv ssh`, whose server ends with the session.
-    let plan = ticket.is_none().then(|| reconnect::Plan {
+    let decoder_profiles = if request.codec == Codec::Auto {
+        automatic_decode_profiles(opts)
+    } else {
+        &[]
+    };
+    let plan = reconnect::Plan {
         label: target.label.clone(),
         fingerprint: welcome.host_fingerprint.clone(),
         known: std::iter::once(target.address.clone())
             .chain(target.saved.iter().flat_map(|s| s.known.clone()))
             .collect(),
         via: via.clone(),
+        remote: opts.remote.clone(),
         viewer_dir: viewer_dir.clone(),
-        caps: caps(opts),
+        caps: viewer_caps.clone(),
+        decoder_profiles: decoder_profiles.to_vec(),
         request: request.clone(),
         display: display.clone(),
+        curtain: opts.curtain,
         view_only: opts.view_only,
         quiet: opts.quiet,
-    });
-    let request = client.compatible_request(request, &caps(opts));
+        reconnect: ticket.is_none(),
+    };
+    let (mut request, profile) =
+        negotiate_request(&client, request, &viewer_caps, decoder_profiles)?;
+    if connection.prepare_video(&client, &mut request) {
+        say(format!(
+            "starting off-LAN video at {} kbit/s ceiling",
+            request.bitrate_kbps
+        ));
+    }
     let client = Arc::new(client);
-    let address = target.address.clone();
     crate::signal::install();
     let done = Arc::new(AtomicBool::new(false));
     let watcher = (!opts.view_only).then(|| {
@@ -398,10 +713,20 @@ pub fn view(
     let session = Session {
         client,
         request,
+        profile,
         display,
         plan,
-        address,
+        connection,
     };
+    #[cfg(target_os = "linux")]
+    let result = match kms {
+        Some(viewer) => show_kms(session, viewer, opts, &say),
+        None => match window {
+            Some(window) => show(session, window, opts, &say),
+            None => count(session, opts, &say),
+        },
+    };
+    #[cfg(not(target_os = "linux"))]
     let result = match window {
         Some(window) => show(session, window, opts, &say),
         None => count(session, opts, &say),
@@ -411,6 +736,426 @@ pub fn view(
         let _ = w.join();
     }
     result
+}
+
+enum Dial {
+    Native(Vec<route::Route>),
+    Remote(crate::remote::Tunnel),
+}
+
+fn routes_to(
+    target: &mut Target,
+    paths: &Paths,
+    via: Option<&route::Via>,
+    ticket: Option<&Ticket>,
+    wake: Option<&dyn Fn(String)>,
+    remote: Option<&crate::remote::PeerConfig>,
+) -> Result<Dial> {
+    let viewer_dir = paths.viewer_dir();
+    let remote = remote.filter(|_| ticket.is_none() && via.is_none());
+    let saved = target.saved.as_ref().filter(|_| ticket.is_none());
+    let known = saved.map_or_else(Vec::new, |saved| {
+        std::iter::once(target.address.clone())
+            .chain(saved.known.clone())
+            .collect()
+    });
+    let mut found = if let Some(saved) = saved {
+        match route::find(&saved.fingerprint, &known, &viewer_dir, via, true) {
+            route::Found::Routes(routes) => {
+                target.address = routes[0].addr.clone();
+                return Ok(Dial::Native(routes));
+            }
+            found => found,
+        }
+    } else {
+        route::Found::Nothing(Vec::new())
+    };
+    let remote_error = match remote {
+        Some(remote) => match crate::remote::Tunnel::connect(remote, &viewer_dir) {
+            Ok(tunnel) => return Ok(Dial::Remote(tunnel)),
+            Err(error) => Some(error),
+        },
+        None => None,
+    };
+    if let (Some(saved), Some(say)) = (saved, wake)
+        && !saved.wake_targets.is_empty()
+        && (matches!(found, route::Found::Nothing(_)) || remote.is_some())
+        && let Some(woken) = crate::wake::wait(paths, saved, &known, via, remote, say)?
+    {
+        match woken {
+            crate::wake::Woken::Remote(tunnel) => return Ok(Dial::Remote(tunnel)),
+            crate::wake::Woken::Native(result) => found = result,
+        }
+    }
+    if let Some(saved) = saved {
+        match checked_routes(target, saved, &known, via, &Hosts::load(&viewer_dir), found) {
+            Ok(routes) => {
+                target.address = routes[0].addr.clone();
+                return Ok(Dial::Native(routes));
+            }
+            Err(error)
+                if remote_error.is_none()
+                    || crate::exit::code_of(&error) == Code::IdentityChanged.number() =>
+            {
+                return Err(error);
+            }
+            Err(_) => {}
+        }
+    }
+    if let Some(error) = remote_error {
+        return Err(fail(
+            Code::Unreachable,
+            format!("cannot reach {} over iroh: {error:#}", target.label),
+        ));
+    }
+    if let Some(route::Via::Address(a)) = via {
+        target.address = a.clone();
+    }
+    Ok(Dial::Native(Vec::new()))
+}
+
+pub(crate) fn connect_input_only(
+    paths: &Paths,
+    config: &crate::config::Config,
+    host: &str,
+) -> Result<(Client, reconnect::Connection, bool)> {
+    let viewer_dir = paths.ensure(&paths.viewer_dir())?;
+    let hosts = Hosts::load(&viewer_dir);
+    let profile = config.viewer_profile(host, None).settings;
+    let mut target = resolve(host, &hosts, profile.remote.is_some())?;
+    let saved = target.saved.as_ref().ok_or_else(|| {
+        fail(
+            Code::PermissionDenied,
+            "pair with this desktop before using xv kvm",
+        )
+    })?;
+    let fingerprint = saved.fingerprint.clone();
+    if crate::serve::own_server_fingerprint(paths).as_deref() == Some(&fingerprint) {
+        return Err(fail(Code::Usage, "xv kvm needs a second computer"));
+    }
+    let dial = routes_to(
+        &mut target,
+        paths,
+        None,
+        None,
+        None,
+        profile.remote.as_ref(),
+    )?;
+    let options = ConnectOptions {
+        host: target.address.clone(),
+        client_name: crate::this_computer(),
+        data_dir: viewer_dir,
+        caps: ClientCaps {
+            codecs: Vec::new(),
+            max_width: 0,
+            max_height: 0,
+            max_fps: 0,
+            cursor_metadata: false,
+            audio_channels: 0,
+            hdr: false,
+        },
+    };
+    let (client, welcome, tunnel) = match dial {
+        Dial::Remote(tunnel) => {
+            let (client, welcome) = tunnel
+                .client(options, Some(&fingerprint))
+                .map_err(|error| connect_error(error, &target, &hosts))?;
+            (client, welcome, Some(tunnel))
+        }
+        Dial::Native(_) => {
+            let (client, welcome) = Client::connect_pinned(options, Some(&fingerprint))
+                .map_err(|error| connect_error(error, &target, &hosts))?;
+            (client, welcome, None)
+        }
+    };
+    if !welcome.paired {
+        return Err(fail(
+            Code::PermissionDenied,
+            "pair with this desktop before using xv kvm",
+        ));
+    }
+    Ok((
+        client,
+        reconnect::Connection {
+            address: target.address,
+            tunnel,
+        },
+        profile.clipboard.unwrap_or(true),
+    ))
+}
+
+fn connect_to(
+    target: &Target,
+    viewer_dir: &Path,
+    route: Dial,
+    opts: &Options,
+    ticket: Option<&Ticket>,
+    say: &impl Fn(String),
+) -> Result<(Client, Welcome, reconnect::Connection)> {
+    let connect_opts = ConnectOptions {
+        host: target.address.clone(),
+        client_name: crate::this_computer(),
+        data_dir: viewer_dir.to_path_buf(),
+        caps: caps(opts),
+    };
+
+    say(match &route {
+        Dial::Remote(tunnel) => format!("connecting to {} ({})…", target.label, tunnel.path()),
+        Dial::Native(routes) if let Some(r) = routes.first() => format!(
+            "connecting to {} ({}, {})…",
+            target.label,
+            target.address,
+            r.describe()
+        ),
+        Dial::Native(_) => format!("connecting to {} ({})…", target.label, target.address),
+    });
+    let expected = ticket
+        .map(|t| t.fingerprint.clone())
+        .or_else(|| target.saved.as_ref().map(|s| s.fingerprint.clone()));
+    let (client, welcome) = match &route {
+        Dial::Remote(tunnel) => tunnel.client(connect_opts, expected.as_deref()),
+        Dial::Native(_) => Client::connect_pinned(connect_opts, expected.as_deref()),
+    }
+    .map_err(|e| connect_error(e, target, &Hosts::load(viewer_dir)))?;
+    if !welcome.paired {
+        // Paired, or let in as a guest: either way the session goes on over this connection.
+        pair(
+            &client,
+            &welcome,
+            ticket.map(|t| t.pin.as_str()),
+            opts.pair_timeout,
+            say,
+        )?;
+    }
+    let mut hosts = Hosts::load(viewer_dir);
+    match &route {
+        Dial::Remote(_) if target.saved.is_none() => {
+            hosts.note_remote_alias(&welcome.host_fingerprint, &target.address, &target.label)?;
+        }
+        Dial::Native(_) => hosts.note_typed_address(&welcome.host_fingerprint, &target.address)?,
+        Dial::Remote(_) => {}
+    }
+    match client.wake_targets() {
+        Ok(Some(targets)) => {
+            if let Err(error) =
+                Hosts::load(viewer_dir).remember_wake(&welcome.host_fingerprint, targets)
+            {
+                tracing::debug!(%error, "could not save wake targets");
+            }
+        }
+        Ok(None) => {}
+        Err(error) => tracing::debug!(%error, "wake targets unavailable"),
+    }
+    if let Dial::Native(routes) = &route
+        && let Some((chosen, others)) = routes.split_first()
+        && let Err(e) =
+            route::Routes::load(viewer_dir).remember(&welcome.host_fingerprint, chosen, others)
+    {
+        tracing::debug!("routes.json: {e:#}");
+    }
+    let (tunnel, description) = match route {
+        Dial::Native(_) => (None, String::new()),
+        Dial::Remote(tunnel) => {
+            let description = format!(", {}", tunnel.path());
+            (Some(tunnel), description)
+        }
+    };
+    say(format!(
+        "connected to \"{}\" ({}{description})",
+        welcome.host_name,
+        short_fingerprint(&welcome.host_fingerprint)
+    ));
+    Ok((
+        client,
+        welcome,
+        reconnect::Connection {
+            address: target.address.clone(),
+            tunnel,
+        },
+    ))
+}
+
+pub enum FileExchange {
+    Send(Vec<PathBuf>),
+    Receive(PathBuf),
+}
+
+/// Open a desktop session for the transfer without a viewer window or input.
+pub fn exchange_files(
+    paths: &Paths,
+    host: &str,
+    opts: &Options,
+    exchange: FileExchange,
+) -> Result<()> {
+    use std::cell::Cell;
+    use streetlight_proto::transfer::{Direction, FILE_TRANSFER};
+    use xv_viewer::core::FILE_WAITING_FOR_HOST;
+
+    let say = |text: String| {
+        if !opts.quiet {
+            eprintln!("{text}");
+        }
+    };
+    let viewer_dir = paths.ensure(&paths.viewer_dir())?;
+    let mut target = resolve(host, &Hosts::load(&viewer_dir), opts.remote.is_some())?;
+    let routes = routes_to(&mut target, paths, None, None, None, opts.remote.as_ref())?;
+    let options = Options {
+        pair_timeout: opts.pair_timeout,
+        codec: Some("h264".into()),
+        size: Some((320, 180)),
+        fps: Some(10),
+        bitrate: Some("1m".into()),
+        ..Options::default()
+    };
+    crate::signal::install();
+    let (client, welcome, connection) =
+        connect_to(&target, &viewer_dir, routes, &options, None, &say)?;
+    anyhow::ensure!(
+        welcome
+            .capabilities
+            .as_ref()
+            .is_some_and(|caps| caps.extensions.contains(&FILE_TRANSFER)),
+        "host does not support file transfer"
+    );
+    client.set_local_input_enabled(false);
+    let mut request = client.compatible_request(build_request(&options)?, &caps(&options));
+    if connection.tunnel.is_some() {
+        crate::remote::fit_media_datagram(&mut request);
+    }
+    let info = client
+        .start(request, Counter::default())
+        .map_err(start_error)?;
+    let epoch = u64::from_le_bytes(info.token[..8].try_into().unwrap()).max(1);
+    let last = Cell::new(None);
+    let progress = |phase: u8, done: u64, total: u64| {
+        if crate::signal::stopping() {
+            return false;
+        }
+        let step = if total == 0 {
+            100
+        } else {
+            done.saturating_mul(100) / total
+        };
+        let previous = last.get();
+        if previous.is_none_or(|(old_phase, old_step)| {
+            old_phase != phase || step >= old_step + 10 || (step == 100 && step != old_step)
+        }) {
+            last.set(Some((phase, step)));
+            if phase == FILE_WAITING_FOR_HOST {
+                say("Waiting for the host to approve the destination.".into());
+            } else {
+                say(format!("{done}/{total} bytes"));
+            }
+        }
+        true
+    };
+    let result = (|| {
+        let direction = match &exchange {
+            FileExchange::Send(_) => Direction::ToHost,
+            FileExchange::Receive(_) => Direction::ToViewer,
+        };
+        anyhow::ensure!(
+            client
+                .permissions()
+                .is_some_and(|grant| direction.allowed(grant)),
+            "file transfer permission not granted"
+        );
+        match exchange {
+            FileExchange::Send(sources) => {
+                for source in sources {
+                    last.set(None);
+                    let source = std::path::absolute(source)?;
+                    say(format!("Offering {}", source.display()));
+                    client.send_file_at(epoch, &source, &progress)?;
+                    say(format!("Sent {}", source.display()));
+                }
+            }
+            FileExchange::Receive(directory) => {
+                let directory = std::path::absolute(directory)?;
+                say("Waiting for a file offer from the host.".into());
+                let deadline = Instant::now() + Duration::from_secs(110);
+                let offer = loop {
+                    anyhow::ensure!(!crate::signal::stopping(), "file transfer cancelled");
+                    if let Some(offer) = client.offered_file_at(epoch)? {
+                        break offer;
+                    }
+                    anyhow::ensure!(Instant::now() < deadline, "no file offer from the host");
+                    std::thread::sleep(Duration::from_millis(200));
+                };
+                say(format!("Receiving {:?}", offer.manifest.name));
+                client.receive_file_at(epoch, &offer, &directory, &progress)?;
+                say(format!(
+                    "Saved to {}",
+                    directory.join(&offer.manifest.name).display()
+                ));
+            }
+        }
+        Ok(())
+    })();
+    client.stop();
+    client.disconnect();
+    result
+}
+
+pub fn list_apps(paths: &Paths, host: &str, opts: &Options, json: bool) -> Result<()> {
+    let viewer_dir = paths.ensure(&paths.viewer_dir())?;
+    let mut target = resolve(host, &Hosts::load(&viewer_dir), opts.remote.is_some())?;
+    let routes = routes_to(&mut target, paths, None, None, None, opts.remote.as_ref())?;
+    let say = |text| {
+        if !opts.quiet {
+            eprintln!("{text}");
+        }
+    };
+    let (client, welcome, _connection) =
+        connect_to(&target, &viewer_dir, routes, opts, None, &say)?;
+    let apps = client
+        .app_details()
+        .context("cannot list launchable apps on the server");
+    client.disconnect();
+    let apps = apps?;
+    let saved: Vec<_> = apps.iter().cloned().map(AppInfo::from).collect();
+    remember_apps(&viewer_dir, &welcome.host_fingerprint, &saved);
+    for app in apps {
+        if json {
+            let mut entry = serde_json::json!({ "id": app.id, "name": app.name });
+            if let Some(uri) = app.launch_uri {
+                entry["launch_uri"] = uri.into();
+            }
+            if let Some(url) = app.artwork_url {
+                entry["artwork_url"] = url.into();
+            }
+            println!("{}", entry);
+        } else {
+            println!("{}\t{}", app.id, app.name);
+        }
+    }
+    Ok(())
+}
+
+fn remember_apps(viewer_dir: &std::path::Path, fingerprint: &str, apps: &[AppInfo]) {
+    if let Err(error) = Hosts::load(viewer_dir).remember_apps(fingerprint, apps) {
+        tracing::debug!(%error, "could not save the host's app list");
+    }
+}
+
+fn select_app<'a>(query: &str, apps: &'a [AppInfo], host: &str) -> Result<&'a AppInfo> {
+    if let Some(exact) = apps.iter().find(|app| app.id == query) {
+        return Ok(exact);
+    }
+    let mut matches = apps
+        .iter()
+        .filter(|app| app.name.eq_ignore_ascii_case(query));
+    match (matches.next(), matches.next()) {
+        (Some(app), None) => Ok(app),
+        (Some(_), Some(_)) => Err(fail(
+            Code::Usage,
+            format!("more than one app is named {query:?}; use an ID from `xv apps {host}`"),
+        )),
+        _ => Err(fail(
+            Code::Usage,
+            format!("{host} has no app named {query:?}; see `xv apps {host}`"),
+        )),
+    }
 }
 
 /// What a short headless stream received, for `xv doctor`.
@@ -424,6 +1169,7 @@ pub struct Trial {
 /// server is an error.
 pub fn trial_stream(paths: &Paths, address: &str, fingerprint: Option<&str>) -> Result<Trial> {
     let opts = Options {
+        codec: Some("h264".into()),
         audio: false,
         quiet: true,
         ..Default::default()
@@ -497,16 +1243,15 @@ fn hold_while_controlled(server_dir: &std::path::Path, hold: &AtomicBool, done: 
 
 /// The routes on which `saved` answers with its pinned identity, best first; or the reason why
 /// there are none.
-fn find_routes(
+fn checked_routes(
     target: &Target,
     saved: &crate::hosts::Saved,
-    viewer_dir: &std::path::Path,
+    known: &[String],
     via: Option<&route::Via>,
     hosts: &Hosts,
+    found: route::Found,
 ) -> Result<Vec<route::Route>> {
-    let mut known = vec![target.address.clone()];
-    known.extend(saved.known.iter().cloned());
-    match route::find(&saved.fingerprint, &known, viewer_dir, via, true) {
+    match found {
         route::Found::Routes(routes) => Ok(routes),
         route::Found::Others(others) => {
             // An address this host is saved at answers as another server: treat it as the
@@ -559,21 +1304,49 @@ fn find_routes(
     }
 }
 
-fn window_options(opts: &Options, label: &str, hold: Arc<AtomicBool>) -> xv_viewer::Options {
-    xv_viewer::Options {
+fn window_options(
+    opts: &Options,
+    label: &str,
+    hold: Arc<AtomicBool>,
+) -> Result<xv_viewer::Options> {
+    let keymap = opts
+        .keymap
+        .as_ref()
+        .map(crate::config::KeyMap::compile)
+        .transpose()?
+        .unwrap_or_default();
+    Ok(xv_viewer::Options {
         title: format!("xv — {label}"),
         view_only: opts.view_only,
+        keymap,
+        clipboard: opts.clipboard,
+        clipboard_background: opts.clipboard_background,
         fullscreen: opts.fullscreen,
         hardware_decode: !opts.software_decode,
+        require_hardware_decode: parse_codec(opts.codec.as_deref().unwrap_or("auto"))?
+            == Codec::Auto,
         audio: opts.audio,
         audio_device: opts.audio_device.clone(),
+        presentation: xv_viewer::PresentationProfile {
+            name: opts.mode.name(),
+            relative_pointer: opts.mode == crate::config::Mode::Play,
+            gamepads: opts.gamepads,
+            audio_buffer_ms: opts.audio_buffer_ms,
+            immediate: opts.immediate,
+        },
+        menu_shortcut: xv_viewer::MenuShortcut::new(opts.menu_buttons.as_ref(), opts.menu_hold_ms)
+            .map_err(|e| fail(Code::Usage, e.to_string()))?,
+        other_presentation: opts.other_presentation,
+        vsync: opts.vsync,
+        tone_map: opts.tone_map,
+        fit_to_stream: opts.resize_remote,
         frames: opts.frames,
         duration: opts.duration,
         stats_every: opts.stats_every,
         stats_json: opts.stats_json.clone(),
         quiet: opts.quiet,
         input_hold: hold,
-    }
+    })
 }
 
 fn mode(client: &Client, opts: &Options) -> &'static str {
@@ -589,10 +1362,10 @@ fn mode(client: &Client, opts: &Options) -> &'static str {
 struct Session {
     client: Arc<Client>,
     request: StreamRequest,
+    profile: Option<VideoProfile>,
     display: Option<DisplayTarget>,
-    plan: Option<reconnect::Plan>,
-    /// The address in use.
-    address: String,
+    plan: reconnect::Plan,
+    connection: reconnect::Connection,
 }
 
 /// Starts the stream with `sink`, then keeps the link up from another thread while `run` goes.
@@ -606,35 +1379,48 @@ fn supervised<S: MediaSink, T>(
     let Session {
         client,
         request,
+        profile,
         display,
         plan,
-        address,
+        mut connection,
     } = session;
     let info = client
-        .start_display(request, display, make_sink(client.keyframe_requester()))
+        .start_session(
+            request.clone(),
+            display,
+            opts.curtain,
+            make_sink(client.keyframe_requester()),
+        )
         .map_err(start_error)?;
+    if let Err(error) = confirm_stream(&request, profile, &info) {
+        client.stop();
+        client.disconnect();
+        return Err(error);
+    }
     client.set_local_input_enabled(!opts.view_only);
     say(format!(
-        "streaming {}×{}@{} {} {}",
+        "streaming {}×{}@{} {} {} ({})",
         info.width,
         info.height,
         info.fps,
         codec_name(info.codec),
-        mode(&client, opts)
+        mode(&client, opts),
+        selection_reason(profile, info.color),
     ));
-    let link = Link::new(client, info, plan.is_some());
+    let link = Link::new(client, info, true);
+    link.set_play(opts.mode == crate::config::Mode::Play);
+    link.set_frame_rate_prompt_available(!opts.headless);
     let done = Arc::new(AtomicBool::new(false));
-    let supervisor = plan.map(|plan| {
+    let supervisor = {
         let (link, done) = (link.clone(), done.clone());
         std::thread::spawn(move || {
-            reconnect::supervise(&link, &plan, &make_sink, address, &done);
+            reconnect::supervise(&link, &plan, &make_sink, &mut connection, &done);
+            connection
         })
-    });
+    };
     let out = run(&link);
     done.store(true, Ordering::Relaxed);
-    if let Some(s) = supervisor {
-        let _ = s.join();
-    }
+    let _connection = supervisor.join().ok();
     let client = link.client();
     client.stop();
     client.disconnect();
@@ -663,6 +1449,28 @@ fn show(
     say(format!(
         "{} frames decoded, {} decode errors, {} lost and {} recovered",
         stats.frames_decoded, stats.decode_errors, stats.frames_lost, stats.frames_recovered
+    ));
+    match ended? {
+        xv_viewer::Ended::Lost(reason) => Err(fail(Code::ConnectionLost, reason)),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn show_kms(
+    session: Session,
+    viewer: xv_viewer::kms::Viewer,
+    opts: &Options,
+    say: &dyn Fn(String),
+) -> Result<()> {
+    let sinks = viewer.sinks();
+    let (ended, link) = supervised(session, opts, say, sinks, |link| {
+        viewer.run(link, crate::signal::stopping)
+    })?;
+    let stats = link.client().stats();
+    say(format!(
+        "{} KMS frames presented, {} decode errors, {} lost",
+        stats.frames_presented, stats.decode_errors, stats.frames_lost
     ));
     match ended? {
         xv_viewer::Ended::Lost(reason) => Err(fail(Code::ConnectionLost, reason)),
@@ -765,12 +1573,20 @@ fn pair(
 }
 
 fn build_request(opts: &Options) -> Result<StreamRequest> {
-    let codec = opts
-        .codec
-        .as_deref()
-        .map(parse_codec)
-        .transpose()?
-        .unwrap_or(Codec::H264);
+    let codec = parse_codec(opts.codec.as_deref().unwrap_or("auto"))?;
+    let color = if opts.hdr {
+        if !matches!(codec, Codec::Auto | Codec::Av1 | Codec::Hevc) {
+            return Err(fail(Code::Usage, "HDR10 uses HEVC or AV1"));
+        }
+        ColorSpace::Hdr10
+    } else {
+        match opts.bit_depth.unwrap_or(8) {
+            8 => ColorSpace::Sdr709,
+            10 if matches!(codec, Codec::Auto | Codec::Av1 | Codec::Hevc) => ColorSpace::Sdr70910,
+            10 => return Err(fail(Code::Usage, "10-bit SDR uses HEVC or AV1")),
+            _ => return Err(fail(Code::Usage, "bit depth must be 8 or 10")),
+        }
+    };
     let bitrate_kbps = opts
         .bitrate
         .as_deref()
@@ -784,16 +1600,17 @@ fn build_request(opts: &Options) -> Result<StreamRequest> {
             format!("fps {fps} should be between 1 and 240"),
         ));
     }
+    let (width, height) = opts.size.unwrap_or((1920, 1080));
     Ok(StreamRequest {
         display: DisplayRequest {
-            width: 1920,
-            height: 1080,
+            width,
+            height,
             fps,
-            scale: 1.0,
-            virtual_display: false,
+            scale: opts.display_scale.unwrap_or(1.0),
+            virtual_display: opts.resize_remote || opts.match_displays || opts.curtain.is_some(),
         },
         codec,
-        color: ColorSpace::Sdr709,
+        color,
         bitrate_kbps,
         fec_percent: 20,
         max_shard_bytes: 1200,
@@ -846,6 +1663,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hdr_playback_and_transport_keep_sdr_as_the_default() {
+        let mut opts = Options {
+            codec: Some("hevc".into()),
+            ..Default::default()
+        };
+        assert_eq!(build_request(&opts).unwrap().color, ColorSpace::Sdr709);
+        assert!(!caps(&opts).hdr);
+        opts.hdr = true;
+        assert_eq!(build_request(&opts).unwrap().color, ColorSpace::Hdr10);
+        opts.headless = true;
+        assert_eq!(build_request(&opts).unwrap().color, ColorSpace::Hdr10);
+        assert!(caps(&opts).hdr);
+        opts.codec = Some("h264".into());
+        assert!(build_request(&opts).is_err());
+    }
+
+    #[test]
+    fn virtual_display_request_preserves_pixels_and_scale() {
+        let opts = Options {
+            size: Some((2280, 1280)),
+            display_scale: Some(1.5),
+            resize_remote: true,
+            ..Default::default()
+        };
+        let display = build_request(&opts).unwrap().display;
+        assert!(display.virtual_display);
+        assert_eq!(
+            (display.width, display.height, display.scale),
+            (2280, 1280, 1.5)
+        );
+    }
+
+    #[test]
     fn bitrates() {
         assert_eq!(parse_bitrate("20M").unwrap(), 20_000);
         assert_eq!(parse_bitrate("800k").unwrap(), 800);
@@ -877,6 +1727,10 @@ mod tests {
                     pending: None,
                     viewer: None,
                     stream: None,
+                    encoder: None,
+                    hardware_encode_profiles: Vec::new(),
+                    input_integrity: None,
+                    last_blocked_input_window: None,
                     devices: 0,
                     input_ms_ago: Some(r.load(Ordering::Relaxed)),
                     own_viewer: false,

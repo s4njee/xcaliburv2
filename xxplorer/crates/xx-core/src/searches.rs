@@ -71,13 +71,7 @@ impl SavedSearches {
 
 /// The default file: `$XDG_DATA_HOME/xxplorer/searches.toml`.
 pub fn default_file() -> PathBuf {
-    std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share")
-        })
-        .join("xxplorer/searches.toml")
+    crate::paths::data_home().join("xxplorer/searches.toml")
 }
 
 fn parse(doc: &DocumentMut) -> Vec<SavedSearch> {

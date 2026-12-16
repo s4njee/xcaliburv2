@@ -1,16 +1,17 @@
 //! What the Properties dialog shows (plan §5 "Metadata"): folder sizes, checksums, and owner
 //! and group names. All of it reads the filesystem, so callers run it off the UI thread.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read};
-use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use md5::Md5;
-use rustix::fs::OFlags;
+use rustix::fs::{AtFlags, Dir, FileType, OFlags, statat};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
 
@@ -33,6 +34,7 @@ pub struct DirSize {
 /// filesystems mounted inside are skipped (a folder size of `/` shouldn't include every mounted drive). `progress`
 /// is called about every 100 ms; setting `cancel` stops early with the partial count.
 pub fn dir_size(root: &Path, cancel: &AtomicBool, mut progress: impl FnMut(&DirSize)) -> DirSize {
+    let _local = crate::cloud::no_downloads();
     let mut total = DirSize::default();
     let Ok(meta) = fs::symlink_metadata(root) else {
         total.unreadable = 1;
@@ -61,10 +63,10 @@ pub fn dir_size(root: &Path, cancel: &AtomicBool, mut progress: impl FnMut(&DirS
             if (meta.dev(), meta.ino()) != (dev, ino) {
                 return Err(io::Error::other("Folder changed while calculating size"));
             }
-            let entries = fs::read_dir(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
+            let entries = Dir::read_from(&file)?;
             Ok::<_, io::Error>((file, entries))
         })();
-        let Ok((_folder, entries)) = rd else {
+        let Ok((folder, entries)) = rd else {
             total.unreadable += 1;
             continue;
         };
@@ -72,22 +74,35 @@ pub fn dir_size(root: &Path, cancel: &AtomicBool, mut progress: impl FnMut(&DirS
             if cancel.load(Ordering::Relaxed) {
                 break 'walk;
             }
-            let Ok((name, m)) = e.and_then(|e| Ok((e.file_name(), e.metadata()?))) else {
+            let Ok(entry) = e else {
                 total.unreadable += 1;
                 continue;
             };
-            if m.is_dir() {
-                if m.dev() == dev {
+            let bytes = entry.file_name().to_bytes();
+            if matches!(bytes, b"." | b"..") {
+                continue;
+            }
+            let name = OsStr::from_bytes(bytes);
+            let Ok(m) = statat(&folder, name, AtFlags::SYMLINK_NOFOLLOW) else {
+                total.unreadable += 1;
+                continue;
+            };
+            #[cfg(target_os = "linux")]
+            let entry_dev = m.st_dev;
+            #[cfg(target_os = "macos")]
+            let entry_dev = u64::from(m.st_dev as u32);
+            if FileType::from_raw_mode(m.st_mode) == FileType::Directory {
+                if entry_dev == dev {
                     total.dirs += 1;
-                    stack.push((dir.join(name), m.ino()));
+                    stack.push((dir.join(name), m.st_ino));
                 }
-            } else if m.dev() == dev {
+            } else if entry_dev == dev {
                 total.files += 1;
-                total.bytes = total.bytes.saturating_add(m.len());
-                if m.nlink() <= 1 || seen_links.insert((m.dev(), m.ino())) {
+                total.bytes = total.bytes.saturating_add(m.st_size.max(0) as u64);
+                if m.st_nlink <= 1 || seen_links.insert((entry_dev, m.st_ino)) {
                     total.allocated = total
                         .allocated
-                        .saturating_add(m.blocks().saturating_mul(512));
+                        .saturating_add((m.st_blocks.max(0) as u64).saturating_mul(512));
                 }
             }
             if last.elapsed() > Duration::from_millis(100) {
@@ -110,12 +125,15 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// MD5, SHA-1 and SHA-256 in one pass over the file. `progress` gets bytes read so far.
+/// MD5, SHA-1 and SHA-256 in one pass over the file. `progress` gets bytes read so far. An
+/// online-only file is refused, not downloaded.
 pub fn checksums(
     path: &Path,
     cancel: &AtomicBool,
     mut progress: impl FnMut(u64),
 ) -> io::Result<Checksums> {
+    let _local = crate::cloud::no_downloads();
+    crate::cloud::local(path)?;
     let mut f = fs::OpenOptions::new()
         .read(true)
         .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)

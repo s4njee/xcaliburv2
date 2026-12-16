@@ -21,7 +21,9 @@ pub use wire::{FilterEvent, FilterIo};
 use crate::ErrorKind;
 use crate::entry::{Entry, Kind, Source, SourceFailure};
 use crate::error::{Context, Result, ensure, require};
+use crate::manifest;
 use crate::progress::Progress;
+use crate::stream::tap::{Tap, TapReader};
 use std::borrow::Borrow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
@@ -102,6 +104,7 @@ pub fn create(
             read_failure: None,
             completed_source: None,
             label: None,
+            manifest_member: None,
         },
     )
 }
@@ -119,6 +122,14 @@ pub struct CreateSettings<'a> {
     /// Reports the source index after its member has been stored successfully.
     pub completed_source: Option<&'a mut dyn FnMut(usize)>,
     pub label: Option<&'a ArchiveLabel>,
+    /// Record successfully written members of a GNU tar archive.
+    pub manifest_member: Option<ManifestMembers<'a>>,
+}
+
+pub struct ManifestMembers<'a> {
+    pub options: manifest::MemberOptions<'a>,
+    pub hash_threads: usize,
+    pub visit: &'a mut ManifestMemberVisitor<'a>,
 }
 
 #[derive(Clone, Copy)]
@@ -191,7 +202,17 @@ pub fn create_streaming<S: Borrow<Source>>(
         mut read_failure,
         mut completed_source,
         label,
+        mut manifest_member,
     } = settings;
+    let mut member_hashing = manifest::MemberHashing::new(
+        manifest_member
+            .as_ref()
+            .map_or(1, |recorder| recorder.hash_threads),
+    );
+    ensure!(
+        manifest_member.is_none() || style == Style::Gnu && read_failure.is_none(),
+        "manifest recording requires GNU tar with strict source reads"
+    );
     let mut output = Meter {
         inner: output,
         written: 0,
@@ -201,6 +222,7 @@ pub fn create_streaming<S: Borrow<Source>>(
     }
     let mut archive = Builder::new(&mut output);
     let mut links: HashMap<Inode, (PathBuf, bool)> = HashMap::new();
+    let mut tapped_buffer = Vec::new();
     for (index, source) in sources.into_iter().enumerate() {
         crate::check_interrupt()?;
         let source = source?;
@@ -494,6 +516,11 @@ pub fn create_streaming<S: Borrow<Source>>(
                 tracking.write_body(name, member_start, start, header.entry_size()?);
             }
         }
+        let mut member_tap = manifest_member
+            .as_ref()
+            .filter(|_| matches!(kind, Kind::File))
+            .map(|recorder| member_hashing.start(size, recorder.options))
+            .transpose()?;
         if let Some((mut file, opened)) = file.take() {
             let is_sparse = sparse.is_some();
             let failure = if let Some((sparse, prefix)) = sparse.zip(prefix) {
@@ -506,8 +533,13 @@ pub fn create_streaming<S: Borrow<Source>>(
                         0
                     })
                     .context("sparse archive size overflow")?;
-                let data = prefix.as_slice().chain(sparse.read_from(&mut file));
-                match append_source(&mut archive, &header, data, stored, recover)? {
+                let mut extents = sparse.read_from(&mut file, member_tap.as_mut());
+                let data = prefix.as_slice().chain(&mut extents);
+                let failure = append_source(&mut archive, &header, data, stored, recover)?;
+                if failure.is_none() {
+                    extents.finish()?;
+                }
+                match failure {
                     Some(SourceFailure::Read { error, offset, .. })
                         if error.kind() == io::ErrorKind::UnexpectedEof =>
                     {
@@ -525,13 +557,20 @@ pub fn create_streaming<S: Borrow<Source>>(
                 }
             } else {
                 progress.file(&entry.path, Some(size));
-                append_source(
-                    &mut archive,
-                    &header,
-                    progress.reader(&mut file),
-                    size,
-                    recover,
-                )?
+                let reader = progress.reader(&mut file);
+                if let Some(tap) = member_tap.as_mut() {
+                    let chunk_size = tap.preferred_buffer();
+                    append_tapped(
+                        archive.get_mut(),
+                        &header,
+                        TapReader::new(reader, tap),
+                        size,
+                        &mut tapped_buffer,
+                        chunk_size,
+                    )?
+                } else {
+                    append_source(&mut archive, &header, reader, size, recover)?
+                }
             };
             match failure.or_else(|| {
                 source
@@ -549,6 +588,38 @@ pub fn create_streaming<S: Borrow<Source>>(
             archive.append(&header, data.as_slice())?;
         } else {
             archive.append(&header, io::empty())?;
+        }
+        if let Some(recorder) = &mut manifest_member {
+            let kind = match kind {
+                Kind::File => manifest::Kind::File,
+                Kind::Directory => manifest::Kind::Directory,
+                Kind::Symlink(_) => manifest::Kind::Symlink,
+                Kind::Hardlink(_) => manifest::Kind::Hardlink,
+                Kind::Unsupported => unreachable!(),
+            };
+            let mtime = header_timestamp(&header)?;
+            let integrity = member_tap.map(Tap::finish).transpose()?.unwrap_or_default();
+            (recorder.visit)(manifest::Member {
+                atime: None,
+                ctime: None,
+                digests: integrity.digests,
+                extensions: integrity.extensions,
+                gid: Some(header.gid()?),
+                kind,
+                link: link.map(manifest::encode_path),
+                mode: Some(header.mode()? & 0o7777),
+                mtime: Some(manifest::Timestamp {
+                    seconds: mtime.unix_seconds(),
+                    nanos: mtime.nanoseconds(),
+                }),
+                path: manifest::encode_path(path_value.as_os_str()),
+                size: if kind == manifest::Kind::File {
+                    size
+                } else {
+                    0
+                },
+                uid: Some(header.uid()?),
+            })?;
         }
         if let Some(tracking) = tracking {
             tracking.clear();
@@ -575,6 +646,7 @@ pub fn create_streaming<S: Borrow<Source>>(
 
 pub type HeaderVisitor<'a> = dyn FnMut(&Entry, &Header, &Pax, u64) -> Result<()> + 'a;
 pub type SourceReporter<'a> = dyn FnMut(&Source, SourceFailure) -> Result<()> + 'a;
+pub type ManifestMemberVisitor<'a> = dyn FnMut(manifest::Member) -> Result<()> + 'a;
 
 fn report_source_failure(
     reporter: &mut Option<&mut SourceReporter<'_>>,
@@ -603,6 +675,30 @@ fn append_source(
         archive.append(header, &mut data)?;
         Ok((data.limit() != 0).then(|| SourceFailure::Shrunk(data.limit())))
     }
+}
+
+fn append_tapped(
+    output: &mut dyn Write,
+    header: &Header,
+    reader: impl Read,
+    size: u64,
+    buffer: &mut Vec<u8>,
+    chunk_size: usize,
+) -> Result<Option<SourceFailure>> {
+    // The caller has finished the GNU header, including any long-name records.
+    // Reuse the buffer across members and feed the tap whole BLAKE3 subtrees.
+    let capacity = size.min(chunk_size as u64) as usize;
+    if buffer.len() < capacity {
+        buffer.resize(capacity, 0);
+    }
+    output.write_all(header.as_bytes())?;
+    let written = crate::copy_buffered(&mut reader.take(size), output, &mut buffer[..capacity])?;
+    if written != size {
+        return Ok(Some(SourceFailure::Shrunk(size - written)));
+    }
+    let padding = (volume::BLOCK - size % volume::BLOCK) % volume::BLOCK;
+    output.write_all(&[0; volume::BLOCK as usize][..padding as usize])?;
+    Ok(None)
 }
 
 use std::os::unix::ffi::OsStrExt;

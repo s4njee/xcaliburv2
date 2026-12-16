@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Build a locally runnable XXplorer.app. Run from any directory on a Mac.
+set -euo pipefail
+
+if [[ $(uname -s) != Darwin ]]; then
+    echo "Bundle xxplorer on macOS with Xcode installed." >&2
+    exit 1
+fi
+
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+cd "$root"
+
+profile=release
+cargo_args=(--release)
+case "${1:-}" in
+    --debug) profile=debug; cargo_args=(); shift ;;
+esac
+if (( $# > 1 )); then
+    echo "Usage: $0 [--debug] [OUTPUT_DIRECTORY]" >&2
+    exit 2
+fi
+target="${CARGO_TARGET_DIR:-$root/target}"
+destination="${1:-$target/macos}"
+mkdir -p "$destination"
+destination="$(cd "$destination" && pwd)"
+app="$destination/XXplorer.app"
+if [[ -e "$app" ]]; then
+    echo "Bundle already exists: $app. Choose a new output directory." >&2
+    exit 1
+fi
+
+cargo build --locked -p xxplorer --bins --target-dir "$target" ${cargo_args[@]+"${cargo_args[@]}"}
+staging="$(mktemp -d "$destination/.xxplorer.XXXXXX")"
+trap 'rm -rf -- "$staging"' EXIT
+bundle="$staging/XXplorer.app"
+contents="$bundle/Contents"
+mkdir -p "$contents/MacOS" "$contents/Resources" "$staging/XXplorer.iconset"
+for program in xxplorer xxdu xxplorer-thumbnailer; do
+    install -m 755 "$target/$profile/$program" "$contents/MacOS/$program"
+done
+version="$(sed -n 's/^version = "\(.*\)"$/\1/p' xxplorer/crates/xxplorer/Cargo.toml)"
+cat > "$contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>dev.xxplorer.Xxplorer</string>
+  <key>CFBundleName</key><string>xxplorer</string>
+  <key>CFBundleDisplayName</key><string>xxplorer</string>
+  <key>CFBundleExecutable</key><string>xxplorer</string>
+  <key>CFBundleIconFile</key><string>XXplorer</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>$version</string>
+  <key>CFBundleVersion</key><string>$version</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSAppleEventsUsageDescription</key><string>Comments you write in Get Info are handed to Finder, so that it shows them too.</string>
+  <key>NSAppleScriptEnabled</key><true/>
+  <key>OSAScriptingDefinition</key><string>xxplorer.sdef</string>
+  <key>LSEnvironment</key>
+  <dict>
+    <key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin</string>
+  </dict>
+  <key>CFBundleDocumentTypes</key>
+  <array><dict>
+    <key>CFBundleTypeName</key><string>Folder</string>
+    <key>CFBundleTypeRole</key><string>Viewer</string>
+    <key>LSItemContentTypes</key><array><string>public.folder</string></array>
+    <key>LSHandlerRank</key><string>Alternate</string>
+  </dict></array>
+</dict>
+</plist>
+PLIST
+
+icon="$root/xxplorer/assets/icons/macos/dev.xxplorer.Xxplorer.png"
+for size in 16 32 128 256 512; do
+    sips -z "$size" "$size" "$icon" --out "$staging/XXplorer.iconset/icon_${size}x${size}.png" >/dev/null
+    sips -z "$((size * 2))" "$((size * 2))" "$icon" --out "$staging/XXplorer.iconset/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns "$staging/XXplorer.iconset" -o "$contents/Resources/XXplorer.icns"
+cp "$root/xxplorer/assets/macos/xxplorer.sdef" "$contents/Resources/"
+plutil -lint "$contents/Info.plist"
+for program in xxdu xxplorer-thumbnailer; do
+    codesign --force --sign - "$contents/MacOS/$program"
+done
+codesign --force --sign - "$bundle"
+codesign --verify --deep --strict "$bundle"
+mv "$bundle" "$app"
+printf '%s\n' "$app"

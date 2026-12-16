@@ -294,7 +294,7 @@ fn office_open_xml_props() {
     );
     let junk = d.path().join("junk.docx");
     std::fs::write(&junk, b"not a zip").unwrap();
-    assert!(read(&junk, Format::Office).is_empty());
+    assert_eq!(read(&junk, Format::Office), Media::default());
 }
 
 #[test]

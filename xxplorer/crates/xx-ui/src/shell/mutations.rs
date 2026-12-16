@@ -16,7 +16,10 @@ use mkit::dialog::{Dialog, OpenChanged};
 use mkit::text_field::TextField;
 
 use super::Shell;
+use super::pairs::{self, Then};
 use crate::theme::Palette;
+use xx_core::access::Need;
+use xx_sys::feedback::Sound;
 
 /// Key context for a form whose Enter submits it (file-operation prompts, the Extract
 /// dialog's password).
@@ -34,7 +37,9 @@ pub(super) fn key_bindings() -> [gpui::KeyBinding; 1] {
 
 pub(super) struct Prompt {
     pub dialog: Entity<Dialog>,
-    _dismissed: Subscription,
+    /// Drawn over the whole window rather than the pane.
+    pub window_wide: bool,
+    _dismissed: Vec<Subscription>,
 }
 
 #[derive(Clone)]
@@ -42,7 +47,9 @@ enum Intent {
     Folder(PathBuf),
     ServerTrust {
         server: xx_sys::network::Server,
-        key: xx_sys::network::sftp::HostKey,
+        key: Box<xx_sys::network::sftp::HostKey>,
+        credentials: Option<xx_sys::network::Credentials>,
+        destination: super::network::ConnectDestination,
     },
     Archive {
         action: xx_ops::archive::Action,
@@ -57,16 +64,31 @@ enum Intent {
         directory: PathBuf,
         path: PathBuf,
     },
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     BatchRename {
         directory: PathBuf,
         paths: Vec<PathBuf>,
     },
-    /// Move to the Trash, when `[confirm] trash` asks first (S8).
-    Trash(Vec<PathBuf>),
-    Delete(Vec<xx_ops::ErasePlan>),
+    /// Move to the Trash, when `[confirm] trash` asks first (S8),
+    /// or when some of them are `locked`, which always asks.
+    /// `cloud`: the provider that has some of them, so they go from every device.
+    Trash {
+        paths: Vec<PathBuf>,
+        locked: Vec<PathBuf>,
+        cloud: Option<String>,
+    },
+    /// `locked` counts the locked items, also those inside folders. `no_trash`: they were to be
+    /// trashed, but their disk has no Trash, so this always asks.
+    Delete {
+        plans: Vec<xx_ops::ErasePlan>,
+        locked: usize,
+        no_trash: bool,
+        cloud: Option<String>,
+    },
     DeleteTrash {
         entries: Vec<xx_ops::TrashEntry>,
         empty: bool,
+        locked: usize,
     },
     /// Dolphin's Edit… on a Places entry: its label and location (B12).
     EditPlace(xx_desktop::places::Place),
@@ -75,11 +97,22 @@ enum Intent {
         directory: PathBuf,
         url: bool,
     },
+    /// An alias whose original can't be found (MAC-F10).
+    BrokenAlias(PathBuf),
     /// LUKS passphrase for a udisks2 block (masked; passed straight to udisks2).
     Unlock {
         block: String,
         label: String,
     },
+    /// A disk image to make from a folder (MAC-D7).
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    DiskImage {
+        folder: PathBuf,
+        format: xx_sys::images::Format,
+    },
+    /// An encrypted disk image the system didn't ask about (MAC-D2).
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    UnlockImage(PathBuf),
     /// A drive's filesystem label (research.md "Rename the drive label").
     RenameDrive {
         block: String,
@@ -89,6 +122,12 @@ enum Intent {
     },
     /// A new tag for the selected items (M7).
     NewTag(Vec<PathBuf>),
+    /// Moving or trashing `paths` leaves `others` behind (MAC-Q6).
+    Halves {
+        paths: Vec<PathBuf>,
+        others: Vec<PathBuf>,
+        then: Then,
+    },
     /// A folder to add to the Gallery (2026-12-03).
     GalleryFolder,
     /// Name the search on screen and keep it in the sidebar (M7).
@@ -106,6 +145,29 @@ pub(crate) fn trash_changed(cx: &mut App) {
     cx.set_global(TrashChanged);
 }
 
+/// A rename finished cleanly in this folder (UI-32): the pane that started it offers Undo.
+struct RenameFinished(PathBuf);
+impl Global for RenameFinished {}
+
+pub(crate) fn rename_finished(folder: PathBuf, cx: &mut App) {
+    cx.set_global(RenameFinished(folder));
+}
+
+/// "Renamed “a.txt” to “b.txt”", or "Renamed 3 items".
+fn renamed_words(mappings: &[(PathBuf, OsString)]) -> String {
+    match mappings {
+        [(path, name)] => format!(
+            "Renamed “{}” to “{}”",
+            path.file_name().unwrap_or_default().to_string_lossy(),
+            name.to_string_lossy()
+        ),
+        _ => format!(
+            "Renamed {} items",
+            xx_core::format_count(mappings.len() as u64)
+        ),
+    }
+}
+
 /// What an undo did, for the status bar or a finished job's card.
 pub(crate) fn undo_notice(result: &anyhow::Result<Option<usize>>) -> String {
     match result {
@@ -113,6 +175,15 @@ pub(crate) fn undo_notice(result: &anyhow::Result<Option<usize>>) -> String {
         Ok(Some(count)) => format!("Undid the last file operation for {count} items"),
         Ok(None) => "No file operation to undo".into(),
         Err(error) => format!("Could not undo · {error:#}"),
+    }
+}
+
+pub(crate) fn redo_notice(result: &anyhow::Result<Option<usize>>) -> String {
+    match result {
+        Ok(Some(1)) => "Redid the last undone file operation".into(),
+        Ok(Some(count)) => format!("Redid the last undone file operation for {count} items"),
+        Ok(None) => "No undone file operation to redo".into(),
+        Err(error) => format!("Could not redo · {error:#}. Nothing was changed"),
     }
 }
 
@@ -137,15 +208,31 @@ fn dont_ask_again(
     .detach();
 }
 
+const TAGS_SHOWN: &str = crate::words::pick(
+    "Tags show in the sidebar and in Dolphin.",
+    "Tags show in the sidebar and in Finder.",
+);
+
 impl Shell {
     pub(super) fn prompt_server_trust(
         &mut self,
         server: xx_sys::network::Server,
         key: xx_sys::network::sftp::HostKey,
+        credentials: Option<xx_sys::network::Credentials>,
+        destination: super::network::ConnectDestination,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.prompt(Intent::ServerTrust { server, key }, window, cx);
+        self.prompt(
+            Intent::ServerTrust {
+                server,
+                key: Box::new(key),
+                credentials,
+                destination,
+            },
+            window,
+            cx,
+        );
     }
 
     pub(super) fn prompt_compress(
@@ -183,6 +270,38 @@ impl Shell {
         self.location == xx_desktop::places::trash_files_dir()
     }
 
+    /// Rename through the operations panel, and say so with Undo once it's done (UI-32).
+    pub(super) fn rename_with_undo(
+        &mut self,
+        directory: PathBuf,
+        mappings: Vec<(PathBuf, OsString)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.rename_note = Some((directory.clone(), renamed_words(&mappings)));
+        crate::operations::rename(directory, mappings, cx);
+    }
+
+    pub(super) fn observe_renames(cx: &mut Context<Self>) {
+        cx.observe_global::<RenameFinished>(|this, cx| {
+            let folder = &cx.global::<RenameFinished>().0;
+            let Some((_, text)) = this.rename_note.take_if(|(dir, _)| dir == folder) else {
+                return;
+            };
+            let last = cx.background_spawn(async {
+                xx_ops::UndoHistory::new(crate::operations::job_directory()).last_operation()
+            });
+            cx.spawn(async move |this, cx| {
+                let last = last.await;
+                let _ = this.update(cx, |this, cx| match last {
+                    Ok(Some(last)) => this.status_undoable(text, last, cx),
+                    _ => this.status_confirm(text, cx),
+                });
+            })
+            .detach();
+        })
+        .detach();
+    }
+
     pub(super) fn observe_trash(cx: &mut Context<Self>) {
         cx.observe_global::<TrashChanged>(|this, cx| {
             if this.visible && this.is_trash() {
@@ -196,10 +315,15 @@ impl Shell {
         let data = xx_desktop::xdg::data_home();
         let mime = cx.try_global::<crate::Desktop>().map(|d| d.mime.clone());
         let task = cx.background_spawn(async move {
-            let trash = xx_ops::Trash::new(&data);
+            let trash = xx_ops::Trash::system(&data);
+            let old = trash.old_items().map_or(0, |items| items.len());
+            let items = match trash.entries() {
+                Ok(items) => items,
+                Err(error) => return (Err(error), old),
+            };
             let mut folders = Vec::new();
             let mut entries = Vec::new();
-            for item in trash.entries()? {
+            for item in items {
                 let Some(mut entry) = xx_core::fs::stat_entry(&item.path) else {
                     continue;
                 };
@@ -207,30 +331,31 @@ impl Shell {
                     folders.push(parent.to_owned());
                 }
                 super::annotate(&mut entry, mime.as_deref());
-                if let Some(name) = item.original.file_name() {
+                if let Some(name) = item.original.as_deref().and_then(Path::file_name) {
                     entry.display_name = name.to_string_lossy().into_owned();
                 }
                 entry.trash = Some(Box::new(xx_core::entry::TrashInfo::new(
-                    item.original.clone(),
+                    item.original.unwrap_or_default(),
                     &item.deletion_date,
                 )));
                 entries.push(entry);
             }
-            let home = data.join("Trash/files");
+            let home = xx_desktop::places::trash_files_dir();
             if home.is_dir() {
                 folders.push(home);
             }
             folders.sort();
             folders.dedup();
-            Ok::<_, anyhow::Error>((entries, folders))
+            (Ok::<_, anyhow::Error>((entries, folders)), old)
         });
         cx.spawn(async move |this, cx| {
-            let result = task.await;
+            let (result, old) = task.await;
             let _ = this.update(cx, |this, cx| {
                 if this.generation != generation {
                     return;
                 }
                 this.listing.loading = false;
+                this.old_trash = old;
                 match result {
                     Ok((entries, folders)) => {
                         if let Some(watcher) = &mut this.watcher {
@@ -241,13 +366,12 @@ impl Shell {
                     }
                     Err(error) => {
                         let location = this.location.clone();
-                        this.set_problem(
-                            xx_core::problem::Problem::new(
-                                xx_core::problem::Kind::Failed(format!("{error:#}")),
-                                location,
-                            ),
-                            cx,
-                        )
+                        let kind = if error.is::<xx_ops::TrashHidden>() {
+                            xx_core::problem::Kind::TrashHidden
+                        } else {
+                            xx_core::problem::Kind::Failed(format!("{error:#}"))
+                        };
+                        this.set_problem(xx_core::problem::Problem::new(kind, location), cx)
                     }
                 }
                 this.pending_select.clear();
@@ -278,9 +402,49 @@ impl Shell {
         choices.push(MenuItem::new("new-link", "Link to file or folder…"));
         choices.push(MenuItem::new("new-url-link", "Link to location (URL)…"));
         vec![
-            MenuItem::new("new-folder", "New folder…").shortcut("Ctrl+Shift+N"),
+            MenuItem::new("new-folder", "New folder…")
+                .shortcut(crate::words::pick("Ctrl+Shift+N", "")),
             MenuItem::new("new-file-menu", "New file").submenu(choices),
         ]
+    }
+
+    /// Offers to move what is left in xxplorer's old Trash, once, to the system's.
+    pub(super) fn render_old_trash(
+        &self,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.is_trash() || self.old_trash == 0 {
+            return None;
+        }
+        let text = match self.old_trash {
+            1 => "1 item is in xxplorer's old Trash, which Finder can't see.".to_owned(),
+            n => format!("{n} items are in xxplorer's old Trash, which Finder can't see."),
+        };
+        Some(
+            div()
+                .id("old-trash-bar")
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .h(px(44.))
+                .px(px(12.))
+                .border_b_1()
+                .border_color(p.border)
+                .child(div().flex_1().min_w_0().child(text))
+                .child(
+                    Button::new("Move to the Trash")
+                        .id(1)
+                        .size(ButtonSize::Small)
+                        .variant(Variant::Outline)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.old_trash = 0;
+                            this.run_trash(TrashCommand::AdoptOld, false, cx);
+                        })),
+                )
+                .into_any_element(),
+        )
     }
 
     /// The bar at the top of Trash (B8), as Dolphin has: what's here, Restore for the selection
@@ -362,19 +526,69 @@ impl Shell {
         items
     }
 
-    /// On a read-only share (N6), say so instead of asking for a name that can't be used.
-    fn refused_read_only(&mut self, path: &Path, cx: &mut Context<Self>) -> bool {
-        let refused = xx_core::shares::read_only_share(path);
-        if refused {
-            self.status_notice(xx_core::shares::ReadOnlyShare.to_string(), cx);
+    /// On a read-only share (N6) or drive (MAC-E9), or where macOS lets nobody change anything (MAC-F9), say so
+    /// instead of asking for a name that can't be used.
+    pub(super) fn refused(
+        &mut self,
+        path: &Path,
+        need: xx_core::access::Need,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let reason = crate::volumes::read_only_reason(path, cx)
+            .or_else(|| xx_core::access::refused_by_system(path, need));
+        let refused = reason.is_some();
+        if let Some(reason) = reason {
+            self.status_notice(reason, cx);
         }
         refused
     }
 
     pub(super) fn new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_trash() && !self.refused_read_only(&self.location.clone(), cx) {
+        if !self.is_trash() && !self.refused(&self.location.clone(), Need::Create, cx) {
             self.prompt(Intent::Folder(self.location.clone()), window, cx);
         }
+    }
+
+    /// Finder's New Folder with Selection (⌃⌘N): the selected items move into a folder made
+    /// for them here, which is then named.
+    pub(super) fn folder_with_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let items = self.selected_paths();
+        let here = self.location.clone();
+        if items.is_empty()
+            || self.is_trash()
+            || self.is_searching()
+            || self.refused(&here, Need::Create, cx)
+            || (items.iter()).any(|path| self.refused(path, Need::Remove, cx))
+        {
+            return;
+        }
+        let source = here.clone();
+        let task = cx.background_spawn(async move {
+            let history = xx_ops::UndoHistory::new(crate::operations::job_directory());
+            let names = std::iter::once("New Folder With Items".to_owned())
+                .chain((2..100).map(|n| format!("New Folder With Items {n}")));
+            for name in names {
+                if std::fs::symlink_metadata(source.join(&name)).is_err() {
+                    return history.make_folder_for_items(&source, OsStr::new(&name));
+                }
+            }
+            anyhow::bail!("there are too many folders with that name")
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |shell, window, cx| match result {
+                Ok(folder) => {
+                    shell.move_files(items, folder.clone(), window, cx);
+                    if shell.location == here {
+                        shell.load(here, vec![folder], cx);
+                    }
+                }
+                Err(error) => {
+                    shell.status_notice(format!("Could not create a folder · {error:#}"), cx)
+                }
+            });
+        })
+        .detach();
     }
 
     pub(super) fn new_file(
@@ -383,7 +597,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.is_trash() && !self.refused_read_only(&self.location.clone(), cx) {
+        if !self.is_trash() && !self.refused(&self.location.clone(), Need::Create, cx) {
             self.prompt(
                 Intent::File {
                     directory: self.location.clone(),
@@ -401,7 +615,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.is_trash() || paths.iter().any(|path| self.refused_read_only(path, cx)) {
+        if self.is_trash() || (paths.iter()).any(|path| self.refused(path, Need::Remove, cx)) {
             return;
         }
         match paths.as_slice() {
@@ -415,6 +629,9 @@ impl Shell {
                 window,
                 cx,
             ),
+            #[cfg(target_os = "macos")]
+            _ => self.prompt_batch_rename(paths, window, cx),
+            #[cfg(target_os = "linux")]
             _ => self.prompt(
                 Intent::BatchRename {
                     directory: self.location.clone(),
@@ -432,40 +649,57 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !paths.is_empty() {
-            self.prepare_delete(Some(paths), self.is_trash(), window, cx);
+        if !paths.is_empty()
+            && !paths
+                .iter()
+                .any(|path| self.refused(path, Need::Remove, cx))
+        {
+            self.prepare_delete(Some(paths), self.is_trash(), false, window, cx);
         }
     }
 
     pub(super) fn confirm_empty_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.prepare_delete(None, true, window, cx);
+        self.prepare_delete(None, true, false, window, cx);
     }
 
     fn prepare_delete(
         &mut self,
         paths: Option<Vec<PathBuf>>,
         in_trash: bool,
+        no_trash: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let location = self.location.clone();
         let task = cx.background_spawn(async move {
             if in_trash {
-                let trash = xx_ops::Trash::new(&xx_desktop::xdg::data_home());
+                let trash = xx_ops::Trash::system(&xx_desktop::xdg::data_home());
                 let mut entries = trash.entries()?;
                 let empty = paths.is_none();
                 if let Some(paths) = paths {
                     entries.retain(|entry| paths.contains(&entry.path));
                 }
                 anyhow::ensure!(!entries.is_empty(), "There are no matching Trash items");
-                Ok(Intent::DeleteTrash { entries, empty })
+                let locked = trash.locked(&entries);
+                Ok(Intent::DeleteTrash {
+                    entries,
+                    empty,
+                    locked,
+                })
             } else {
+                let paths = xx_ops::without_companions(&paths.unwrap_or_default());
+                let cloud = xx_sys::cloud::provider_of(&paths, &xx_desktop::xdg::home());
                 let plans = paths
-                    .unwrap_or_default()
                     .iter()
                     .map(|path| xx_ops::ErasePlan::prepare(path))
                     .collect::<anyhow::Result<Vec<_>>>()?;
-                Ok::<_, anyhow::Error>(Intent::Delete(plans))
+                let locked = plans.iter().map(xx_ops::ErasePlan::locked).sum();
+                Ok::<_, anyhow::Error>(Intent::Delete {
+                    plans,
+                    locked,
+                    no_trash,
+                    cloud,
+                })
             }
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -495,13 +729,84 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if paths.is_empty() {
+        if paths.is_empty()
+            || paths
+                .iter()
+                .any(|path| self.refused(path, Need::Remove, cx))
+        {
             return;
         }
-        if crate::settings::general(cx).confirm_trash {
-            self.prompt(Intent::Trash(paths), window, cx);
+        self.with_other_halves(paths, Then::Trash, window, cx);
+    }
+
+    pub(super) fn ask_about_halves(
+        &mut self,
+        paths: Vec<PathBuf>,
+        others: Vec<PathBuf>,
+        then: Then,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let intent = Intent::Halves {
+            paths,
+            others,
+            then,
+        };
+        self.prompt(intent, window, cx);
+    }
+
+    /// [`Self::trash_items`] once it is clear what goes.
+    pub(super) fn trash_whole(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Only a Mac has locked items, or can tell beforehand that a disk has no Trash. Looking
+        // may wait for a slow disk.
+        if cfg!(target_os = "linux") && !xx_sys::cloud::available() {
+            self.trash_checked(paths, Vec::new(), None, window, cx);
+            return;
+        }
+        let task = cx.background_spawn(async move {
+            let paths = xx_ops::without_companions(&paths);
+            let locked = xx_ops::locked_items(&paths);
+            let no_trash = xx_ops::without_trash(&paths).len() == paths.len();
+            let cloud = xx_sys::cloud::provider_of(&paths, &xx_desktop::xdg::home());
+            (paths, locked, no_trash, cloud)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (paths, locked, no_trash, cloud) = task.await;
+            let _ = cx.update(|window, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    if no_trash {
+                        this.prepare_delete(Some(paths), false, true, window, cx);
+                    } else {
+                        this.trash_checked(paths, locked, cloud, window, cx);
+                    }
+                });
+            });
+        })
+        .detach();
+    }
+
+    fn trash_checked(
+        &mut self,
+        paths: Vec<PathBuf>,
+        locked: Vec<PathBuf>,
+        cloud: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let intent = Intent::Trash {
+            paths,
+            locked,
+            cloud,
+        };
+        if Self::asks(&intent, cx) {
+            self.prompt(intent, window, cx);
         } else {
-            self.run_trash(TrashCommand::Put(paths), cx);
+            self.submit(&intent, &[], window, cx);
         }
     }
 
@@ -509,16 +814,30 @@ impl Shell {
     fn asks(intent: &Intent, cx: &App) -> bool {
         let prefs = crate::settings::general(cx);
         match intent {
-            Intent::Delete(_) | Intent::DeleteTrash { empty: false, .. } => prefs.confirm_delete,
-            Intent::DeleteTrash { empty: true, .. } => prefs.confirm_empty_trash,
-            Intent::Trash(_) => prefs.confirm_trash,
+            Intent::Delete { no_trash: true, .. } => true,
+            Intent::Delete { locked, .. }
+            | Intent::DeleteTrash {
+                empty: false,
+                locked,
+                ..
+            } => prefs.confirm_delete || *locked > 0,
+            Intent::DeleteTrash {
+                empty: true,
+                locked,
+                ..
+            } => prefs.confirm_empty_trash || *locked > 0,
+            Intent::Trash { locked, cloud, .. } => {
+                prefs.confirm_trash
+                    || !locked.is_empty()
+                    || (cloud.is_some() && prefs.confirm_cloud_trash)
+            }
             _ => true,
         }
     }
 
     pub(super) fn restore_trash(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         if self.is_trash() && !paths.is_empty() {
-            self.run_trash(TrashCommand::Restore(paths), cx);
+            self.run_trash(TrashCommand::Restore(paths), false, cx);
         }
     }
 
@@ -583,6 +902,16 @@ impl Shell {
                     ("Location", xx_desktop::places::location_text(place)),
                 ],
             ),
+            Intent::BrokenAlias(path) => (
+                "Original not found",
+                Some(format!(
+                    "What “{}” leads to was deleted, or is on a disk that isn't connected. You \
+                     can choose something else for it to lead to.",
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                )),
+                "Choose…",
+                Vec::new(),
+            ),
             Intent::Link { url: false, .. } => (
                 "Link to file or folder",
                 Some("A symbolic link here that points to another file or folder.".into()),
@@ -607,12 +936,9 @@ impl Shell {
             Intent::NewTag(paths) => (
                 "New tag",
                 Some(if paths.len() == 1 {
-                    "Tag the selected item. Tags show in the sidebar and in Dolphin.".to_owned()
+                    format!("Tag the selected item. {}", TAGS_SHOWN)
                 } else {
-                    format!(
-                        "Tag the {} selected items. Tags show in the sidebar and in Dolphin.",
-                        paths.len()
-                    )
+                    format!("Tag the {} selected items. {TAGS_SHOWN}", paths.len())
                 }),
                 "Add",
                 vec![("Tag", String::new())],
@@ -644,56 +970,139 @@ impl Shell {
                 "Rename",
                 vec![("Name", label.clone())],
             ),
+            Intent::DiskImage { folder, format } => (
+                "New disk image",
+                Some(format!(
+                    "A {} image of “{}”, saved beside it. With a password, it is encrypted \
+                     (AES-256); without one, anyone can open it.",
+                    format.label().to_lowercase(),
+                    folder.file_name().unwrap_or_default().to_string_lossy()
+                )),
+                "Create",
+                vec![
+                    (
+                        "Name",
+                        format!(
+                            "{}.{}",
+                            folder.file_name().unwrap_or_default().to_string_lossy(),
+                            format.extension()
+                        ),
+                    ),
+                    ("Password", String::new()),
+                    ("Verify password", String::new()),
+                ],
+            ),
+            Intent::UnlockImage(image) => (
+                "Open encrypted disk image",
+                Some(format!(
+                    "Enter the password for “{}”.",
+                    image.file_name().unwrap_or_default().to_string_lossy()
+                )),
+                "Open",
+                vec![("Password", String::new())],
+            ),
             Intent::Unlock { label, .. } => (
                 "Unlock encrypted volume",
                 Some(format!("Enter the passphrase for {label}.")),
                 "Unlock",
                 vec![("Passphrase", String::new())],
             ),
-            Intent::Trash(paths) => (
+            Intent::Halves {
+                paths,
+                others,
+                then,
+            } => {
+                let title = match then {
+                    Then::Move(_) => "Move",
+                    Then::Trash => "Move to Trash",
+                };
+                (
+                    title,
+                    Some(pairs::question(paths, others)),
+                    title,
+                    Vec::new(),
+                )
+            }
+            Intent::Trash {
+                paths,
+                locked,
+                cloud,
+            } => (
                 "Move to Trash",
-                Some(format!(
-                    "Move {} selected {} to the Trash?",
-                    paths.len(),
-                    if paths.len() == 1 { "item" } else { "items" }
-                )),
+                Some(
+                    trash_question(paths.len(), locked)
+                        + &cloud_note(cloud.as_deref(), paths.len()),
+                ),
                 "Move to Trash",
                 Vec::new(),
             ),
-            Intent::Delete(paths) => (
+            Intent::Delete {
+                plans,
+                locked,
+                no_trash,
+                cloud,
+            } => (
                 "Delete permanently",
                 Some(format!(
-                    "Permanently delete {} selected {}?",
-                    paths.len(),
-                    if paths.len() == 1 { "item" } else { "items" }
+                    "{}Permanently delete {} selected {}?{}{}",
+                    if *no_trash {
+                        "This disk has no Trash. "
+                    } else {
+                        ""
+                    },
+                    plans.len(),
+                    if plans.len() == 1 { "item" } else { "items" },
+                    locked_note(*locked),
+                    cloud_note(cloud.as_deref(), plans.len())
                 )),
                 "Delete",
                 Vec::new(),
             ),
-            Intent::DeleteTrash { entries, empty } => (
+            Intent::DeleteTrash {
+                entries,
+                empty,
+                locked,
+            } => (
                 if *empty {
                     "Empty Trash"
                 } else {
                     "Delete permanently"
                 },
                 Some(format!(
-                    "Permanently delete {} {} from the Trash?",
+                    "Permanently delete {} {} from the Trash?{}",
                     entries.len(),
-                    if entries.len() == 1 { "item" } else { "items" }
+                    if entries.len() == 1 { "item" } else { "items" },
+                    locked_note(*locked)
                 )),
                 if *empty { "Empty Trash" } else { "Delete" },
                 Vec::new(),
             ),
         };
-        let destructive = matches!(intent, Intent::Delete(_) | Intent::DeleteTrash { .. });
+        let destructive = matches!(intent, Intent::Delete { .. } | Intent::DeleteTrash { .. });
         let requires_button = matches!(intent, Intent::ServerTrust { .. });
-        let checkbox = match &intent {
-            Intent::Trash(_) | Intent::Delete(_) | Intent::DeleteTrash { .. } => {
-                Some("Don't ask again")
-            }
+        // Locked items, and disks without a Trash, are always asked about, so there the promise
+        // would be false.
+        let halves = match &intent {
+            Intent::Halves { others, .. } if others.len() == 1 => Some("Take it along"),
+            Intent::Halves { .. } => Some("Take them along"),
             _ => None,
+        };
+        let checkbox = match &intent {
+            Intent::Trash { locked, .. } => locked.is_empty(),
+            Intent::Delete {
+                locked, no_trash, ..
+            } => *locked == 0 && !no_trash,
+            Intent::DeleteTrash { locked, .. } => *locked == 0,
+            _ => false,
         }
-        .map(|label| cx.new(|_| Checkbox::new(label, false)));
+        .then_some("Don't ask again")
+        .or(halves)
+        // MAC-D4: as Finder's unlock dialog offers.
+        .or(
+            (crate::words::MAC && matches!(intent, Intent::Unlock { .. }))
+                .then_some("Remember this password in my keychain"),
+        )
+        .map(|label| cx.new(|_| Checkbox::new(label, halves.is_some())));
         // With more than one field, each gets a visible caption (TextField's label is only
         // for screen readers).
         let captions: Vec<&'static str> = if fields.len() > 1 {
@@ -702,14 +1111,26 @@ impl Shell {
             Vec::new()
         };
         let muted = crate::theme::palette(cx).text_muted;
+        // Rename selects the name without its extension, as renaming in place does (UI-31).
+        let stem_of = |value: &str| match &intent {
+            Intent::Rename { path, .. } => Some(xx_core::rename::stem_end_utf16(
+                value,
+                std::fs::metadata(path).is_ok_and(|m| m.is_dir()),
+            )),
+            _ => None,
+        };
         let fields: Vec<_> = fields
             .into_iter()
             .map(|(label, value)| {
-                let secure = matches!(label, "Password" | "Passphrase");
+                let secure = matches!(label, "Password" | "Verify password" | "Passphrase");
+                let stem = stem_of(&value);
                 let field = cx.new(|cx| TextField::new(cx).with_label(label).secure(secure));
                 field.update(cx, |field, cx| {
                     field.set_value(value, cx);
-                    field.select_all();
+                    match stem {
+                        Some(end) => field.select_utf16(0..end),
+                        None => field.select_all(),
+                    }
                 });
                 field
             })
@@ -817,7 +1238,8 @@ impl Shell {
         );
         self.file_prompt = Some(Prompt {
             dialog: dialog.clone(),
-            _dismissed: dismissed,
+            window_wide: requires_button,
+            _dismissed: vec![dismissed],
         });
         window.on_next_frame(move |window, _| {
             window.on_next_frame(move |window, cx| {
@@ -859,14 +1281,12 @@ impl Shell {
                     use xx_desktop::executables::{Decision, decide};
                     // KIO (behind xdg-open on Plasma) refuses to "launch" an executable file,
                     // even to open it: a program opens in its type's default app directly.
-                    let app = kind.as_deref().and_then(|mime| {
-                        let d = cx.try_global::<super::Desktop>()?;
-                        d.apps.default_for(&d.mime, mime).cloned()
-                    });
+                    let app =
+                        (kind.as_deref()).and_then(|mime| crate::openers::default(&path, mime, cx));
                     match decide(setting, program, untrusted) {
                         Decision::Open if program.is_none() => super::open_file(&path, cx),
                         Decision::Open => match app {
-                            Some(app) => this.launch_entry(app, vec![path], cx),
+                            Some(app) => this.open_with(&app.id, vec![path], cx),
                             None => this.prompt_run(path, untrusted, None, window, cx),
                         },
                         Decision::Run => this.run_program(path, false, cx),
@@ -895,7 +1315,7 @@ impl Shell {
         &mut self,
         path: PathBuf,
         untrusted: bool,
-        app: Option<xx_desktop::apps::DesktopEntry>,
+        app: Option<crate::openers::Opener>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -941,7 +1361,7 @@ impl Shell {
                     match (choice, app) {
                         (Choice::Run, _) => shell.run_program(path, false, cx),
                         (Choice::Terminal, _) => shell.run_program(path, true, cx),
-                        (Choice::Open, Some(app)) => shell.launch_entry(app, vec![path], cx),
+                        (Choice::Open, Some(app)) => shell.open_with(&app.id, vec![path], cx),
                         (Choice::Open, None) => {}
                     }
                 });
@@ -1015,7 +1435,8 @@ impl Shell {
         );
         self.file_prompt = Some(Prompt {
             dialog: dialog.clone(),
-            _dismissed: dismissed,
+            window_wide: false,
+            _dismissed: vec![dismissed],
         });
         window.on_next_frame(move |window, _| {
             window.on_next_frame(move |window, cx| {
@@ -1041,11 +1462,20 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.is_trash() || self.refused_read_only(&self.location.clone(), cx) {
+        if self.is_trash() || self.refused(&self.location.clone(), Need::Create, cx) {
             return;
         }
         let directory = self.location.clone();
         self.prompt(Intent::Link { directory, url }, window, cx);
+    }
+
+    pub(super) fn ask_for_original(
+        &mut self,
+        alias: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.prompt(Intent::BrokenAlias(alias), window, cx);
     }
 
     /// Open with ▸ Other Application… (B11): every installed app, to open `targets` with.
@@ -1058,12 +1488,8 @@ impl Shell {
         if targets.is_empty() {
             return;
         }
-        let options: Vec<mkit::select::OptionItem> = cx
-            .global::<crate::Desktop>()
-            .apps
-            .all()
-            .into_iter()
-            .map(|a| mkit::select::OptionItem::new(a.id.clone(), a.name.clone()))
+        let options: Vec<mkit::select::OptionItem> = (crate::openers::all(cx).into_iter())
+            .map(|app| mkit::select::OptionItem::new(app.id, app.name))
             .collect();
         if options.is_empty() {
             self.status_notice("No applications are installed".into(), cx);
@@ -1082,12 +1508,16 @@ impl Shell {
         let open = cx.weak_entity();
         let close = cx.weak_entity();
         let chosen = select.clone();
+        // As Finder's own dialog has it; only a Mac can remember an app for one file.
+        let always = cfg!(target_os = "macos")
+            .then(|| cx.new(|_| Checkbox::new("Always open with this app", false)));
         let dialog = cx.new(move |cx| {
             let mut dialog = Dialog::with_content("Open with", move || {
                 let open = open.clone();
                 let close = close.clone();
                 let chosen = chosen.clone();
                 let targets = targets.clone();
+                let always = always.clone();
                 div()
                     .flex()
                     .flex_col()
@@ -1095,6 +1525,7 @@ impl Shell {
                     .w(px(360.))
                     .child(format!("Choose an application to open {what}."))
                     .child(chosen.clone())
+                    .children(always.clone())
                     .child(
                         div()
                             .flex()
@@ -1113,9 +1544,14 @@ impl Shell {
                             .child(Button::new("Open").id(1).on_activate(move |window, cx| {
                                 let app = chosen.read(cx).value().map(str::to_owned);
                                 let targets = targets.clone();
+                                let always =
+                                    (always.as_ref()).is_some_and(|a| a.read(cx).is_checked());
                                 let _ = open.update(cx, |shell, cx| {
                                     shell.dismiss_prompt(window, cx);
                                     if let Some(app) = app {
+                                        if always {
+                                            shell.always_open_with(&app, &targets, cx);
+                                        }
                                         shell.open_with(&app, targets, cx);
                                     }
                                 });
@@ -1125,7 +1561,18 @@ impl Shell {
             dialog.set_open(true, cx);
             dialog
         });
-        let dismissed = cx.subscribe_in(
+        self.show_dialog(dialog, Vec::new(), window, cx);
+    }
+
+    /// Show `dialog` over this pane until it is closed.
+    pub(super) fn show_dialog(
+        &mut self,
+        dialog: Entity<Dialog>,
+        mut subscriptions: Vec<Subscription>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        subscriptions.push(cx.subscribe_in(
             &dialog,
             window,
             |shell, _, event: &OpenChanged, window, cx| {
@@ -1133,12 +1580,37 @@ impl Shell {
                     shell.dismiss_prompt(window, cx);
                 }
             },
-        );
+        ));
         self.file_prompt = Some(Prompt {
             dialog,
-            _dismissed: dismissed,
+            window_wide: false,
+            _dismissed: subscriptions,
         });
         cx.notify();
+    }
+
+    /// These files open with `app` from now on, in Finder too (MAC-S2).
+    fn always_open_with(&mut self, app: &str, files: &[PathBuf], cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        {
+            use xx_sys::openers::{Scope, set_default};
+            let answers: Vec<_> = (files.iter())
+                .map(|file| set_default(Path::new(app), file, Scope::File))
+                .collect();
+            cx.spawn(async move |this, cx| {
+                for answer in answers {
+                    if let Ok(Err(why)) = answer.recv().await {
+                        let _ = this.update(cx, |this, cx| {
+                            this.status_notice(format!("The app wasn't remembered · {why}"), cx);
+                        });
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+        #[cfg(target_os = "linux")]
+        let _ = (app, files, cx);
     }
 
     pub(super) fn prompt_gallery_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1176,6 +1648,77 @@ impl Shell {
         self.prompt(Intent::Unlock { block, label }, window, cx);
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn prompt_disk_image(
+        &mut self,
+        folder: PathBuf,
+        format: xx_sys::images::Format,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.prompt(Intent::DiskImage { folder, format }, window, cx);
+    }
+
+    /// The dialog's name and passwords, checked, as a job (MAC-D7).
+    #[cfg(target_os = "macos")]
+    fn make_disk_image(
+        &mut self,
+        folder: &Path,
+        format: xx_sys::images::Format,
+        values: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        use xx_sys::images::{Create, Encryption};
+        let [name, password, verify, ..] = values else {
+            return;
+        };
+        if password != verify {
+            self.status_notice(
+                "The two passwords aren't the same; nothing was made".into(),
+                cx,
+            );
+            return;
+        }
+        let name = name.trim();
+        if name.contains('/') || name.starts_with('.') {
+            self.status_notice(format!("“{name}” can't be a file name"), cx);
+            return;
+        }
+        let extension = format!(".{}", format.extension());
+        let file = if name.to_lowercase().ends_with(&extension) {
+            name.to_owned()
+        } else {
+            format!("{name}{extension}")
+        };
+        let parent = folder.parent().unwrap_or(folder);
+        let request = Create {
+            folder: folder.to_owned(),
+            output: parent.join(&file),
+            volume_name: folder
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            format,
+            encryption: (!password.is_empty()).then(|| (Encryption::Aes256, password.clone())),
+        };
+        if std::fs::symlink_metadata(&request.output).is_ok() {
+            self.status_notice(format!("“{file}” already exists; nothing was made"), cx);
+            return;
+        }
+        crate::operations::enqueue_disk_image(request, cx);
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn prompt_image_password(
+        &mut self,
+        image: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.prompt(Intent::UnlockImage(image), window, cx);
+    }
+
     pub(super) fn prompt_rename_drive(
         &mut self,
         v: &xx_sys::mounts::Volume,
@@ -1197,7 +1740,7 @@ impl Shell {
         self.prompt(intent, window, cx);
     }
 
-    fn dismiss_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn dismiss_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.file_prompt = None;
         window.focus(&self.list_focus, cx);
         cx.notify();
@@ -1216,8 +1759,20 @@ impl Shell {
         }
         self.dismiss_prompt(window, cx);
         match intent {
-            Intent::ServerTrust { server, key } => {
-                self.connect_server(server.clone(), None, Some(key.clone()), window, cx);
+            Intent::ServerTrust {
+                server,
+                key,
+                credentials,
+                destination,
+            } => {
+                self.connect_server(
+                    server.clone(),
+                    credentials.clone(),
+                    Some((**key).clone()),
+                    *destination,
+                    window,
+                    cx,
+                );
             }
             Intent::Archive {
                 action, directory, ..
@@ -1251,6 +1806,18 @@ impl Shell {
                     move |file| xx_desktop::places::edit_place(file, &target, &title, &href),
                     cx,
                 );
+            }
+            Intent::BrokenAlias(path) => self.choose_original(path.clone(), cx),
+            Intent::Halves {
+                paths,
+                others,
+                then,
+            } => {
+                let mut paths = paths.clone();
+                if values.last().map(String::as_str) == Some("true") {
+                    paths.extend_from_slice(others);
+                }
+                self.go_on(paths, then.clone(), window, cx);
             }
             Intent::Link { directory, url } => {
                 let name = parse_name(first);
@@ -1295,9 +1862,23 @@ impl Shell {
                     folder: folder.clone(),
                     query: query.clone(),
                 };
+                // On a Mac it is a Smart Folder too, which Finder opens (MAC-X3).
+                #[cfg(target_os = "macos")]
+                let finder = crate::searches::save_smart_folder(&search);
+                #[cfg(not(target_os = "macos"))]
+                let finder: Result<(), String> = Ok(());
                 match crate::searches::add(search, cx) {
                     Ok(()) => {
-                        self.status_notice(format!("Saved “{}” under Searches", first.trim()), cx)
+                        let mut text = format!("Saved “{}” under Searches", first.trim());
+                        if crate::words::MAC {
+                            match finder {
+                                Ok(()) => text.push_str(", and as a Smart Folder for Finder"),
+                                Err(why) => {
+                                    text.push_str(&format!("; not as a Smart Folder: {why}"))
+                                }
+                            }
+                        }
+                        self.status_notice(text, cx)
                     }
                     Err(error) => {
                         self.status_notice(format!("Couldn't save the search · {error}"), cx)
@@ -1305,7 +1886,28 @@ impl Shell {
                 }
             }
             Intent::Unlock { block, label } => {
-                self.unlock_volume(block.clone(), label.clone(), first.to_string(), cx);
+                // MAC-D4: the checkbox's value comes last.
+                let remember =
+                    values.len() > 1 && values.last().map(String::as_str) == Some("true");
+                self.unlock_volume(
+                    block.clone(),
+                    label.clone(),
+                    first.to_string(),
+                    remember,
+                    cx,
+                );
+            }
+            Intent::DiskImage { folder, format } => {
+                #[cfg(target_os = "macos")]
+                self.make_disk_image(folder, *format, values, cx);
+                #[cfg(target_os = "linux")]
+                let _ = (folder, format);
+            }
+            Intent::UnlockImage(image) => {
+                #[cfg(target_os = "macos")]
+                self.open_disk_image(image.clone(), Some(first.to_string()), window, cx);
+                #[cfg(target_os = "linux")]
+                let _ = image;
             }
             Intent::RenameDrive {
                 block,
@@ -1333,7 +1935,7 @@ impl Shell {
             Intent::Rename { directory, path } => {
                 let name = parse_name(first);
                 if path.file_name() != Some(&name) {
-                    crate::operations::rename(directory.clone(), vec![(path.clone(), name)], cx);
+                    self.rename_with_undo(directory.clone(), vec![(path.clone(), name)], cx);
                 }
             }
             Intent::BatchRename { directory, paths } => {
@@ -1350,24 +1952,41 @@ impl Shell {
                 if mappings.is_empty() {
                     self.status_notice("No filenames matched".into(), cx);
                 } else {
-                    crate::operations::rename(directory.clone(), mappings, cx);
+                    self.rename_with_undo(directory.clone(), mappings, cx);
                 }
             }
-            Intent::Trash(paths) => {
-                dont_ask_again(values, |p| p.confirm_trash = false, cx);
-                self.run_trash(TrashCommand::Put(paths.clone()), cx)
+            Intent::Trash {
+                paths,
+                locked,
+                cloud,
+            } => {
+                let cloud = cloud.is_some();
+                dont_ask_again(
+                    values,
+                    |p| {
+                        p.confirm_trash = false;
+                        // Only what this question was about.
+                        p.confirm_cloud_trash &= !cloud;
+                    },
+                    cx,
+                );
+                self.run_trash(TrashCommand::Put(paths.clone()), !locked.is_empty(), cx)
             }
-            Intent::Delete(plans) => {
+            Intent::Delete { plans, locked, .. } => {
                 dont_ask_again(values, |p| p.confirm_delete = false, cx);
-                self.run_trash(TrashCommand::Erase(plans.clone()), cx)
+                self.run_trash(TrashCommand::Erase(plans.clone()), *locked > 0, cx)
             }
-            Intent::DeleteTrash { entries, empty } => {
+            Intent::DeleteTrash {
+                entries,
+                empty,
+                locked,
+            } => {
                 if *empty {
                     dont_ask_again(values, |p| p.confirm_empty_trash = false, cx);
                 } else {
                     dont_ask_again(values, |p| p.confirm_delete = false, cx);
                 }
-                self.run_trash(TrashCommand::Delete(entries.clone()), cx)
+                self.run_trash(TrashCommand::Delete(entries.clone()), *locked > 0, cx)
             }
         }
     }
@@ -1400,6 +2019,31 @@ impl Shell {
         .detach();
     }
 
+    /// The notice's Undo (UI-32): take back the operation it reported, only if it is still the
+    /// latest; otherwise say so and change nothing.
+    pub(super) fn undo_from_notice(&mut self, cx: &mut Context<Self>) {
+        let Some(expected) = self.notice_undo.take() else {
+            return;
+        };
+        self.status_notice("Undoing…".into(), cx);
+        let task = cx.background_spawn(async move {
+            let history = xx_ops::UndoHistory::new(crate::operations::job_directory());
+            let trash = xx_ops::Trash::system(&xx_desktop::xdg::data_home());
+            if history.last_operation()?.as_ref() != Some(&expected) {
+                anyhow::bail!("something newer was done since; Edit ▸ Undo takes that back");
+            }
+            history.undo(&trash)
+        });
+        cx.spawn(async move |shell, cx| {
+            let result = task.await;
+            let _ = shell.update(cx, |shell, cx| {
+                shell.status_notice(undo_notice(&result), cx);
+                trash_changed(cx);
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn undo_file_operation(&mut self, cx: &mut Context<Self>) {
         self.status_notice("Undoing last file operation…".into(), cx);
         let task = cx.background_spawn(async move {
@@ -1417,24 +2061,101 @@ impl Shell {
         .detach();
     }
 
-    fn run_trash(&mut self, command: TrashCommand, cx: &mut Context<Self>) {
-        let task = cx.background_spawn(async move { command.run() });
+    /// Ctrl+Shift+Z (V15): do again what the last Undo took back, if nothing it touches has
+    /// changed; otherwise the notice says what did, and nothing is changed.
+    pub(super) fn redo_file_operation(&mut self, cx: &mut Context<Self>) {
+        self.status_notice("Redoing…".into(), cx);
+        let task = cx.background_spawn(async move {
+            let history = xx_ops::UndoHistory::new(crate::operations::job_directory());
+            let trash = xx_ops::Trash::new(&xx_desktop::xdg::data_home());
+            let result = history.redo(&trash);
+            // Redone is undoable again: the notice offers it (UI-32).
+            let last = matches!(result, Ok(Some(_)))
+                .then(|| history.last_operation().ok().flatten())
+                .flatten();
+            (result, last)
+        });
         cx.spawn(async move |shell, cx| {
-            let (completed, errors) = task.await;
+            let (result, last) = task.await;
             let _ = shell.update(cx, |shell, cx| {
-                let notice = if let Some(error) = errors.first() {
-                    format!("{completed} finished · {error:#}")
-                } else {
-                    format!(
-                        "{completed} {} finished",
-                        if completed == 1 { "item" } else { "items" }
-                    )
+                let notice = redo_notice(&result);
+                match last {
+                    Some(last) => shell.status_undoable(notice, last, cx),
+                    None => shell.status_notice(notice, cx),
+                }
+                trash_changed(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// `unlock`: the user was asked about the locked items and agreed.
+    fn run_trash(&mut self, command: TrashCommand, unlock: bool, cx: &mut Context<Self>) {
+        let sound = match command {
+            TrashCommand::Put(_) => Some(Sound::Trashed),
+            TrashCommand::Delete(_) | TrashCommand::Erase(_) => Some(Sound::Emptied),
+            TrashCommand::Restore(_) | TrashCommand::AdoptOld => None,
+        };
+        // UI-32: Move to Trash says what went, by name for one item, and offers Undo.
+        let trashed = match &command {
+            TrashCommand::Put(paths) => Some(trashed_words(paths)),
+            _ => None,
+        };
+        let put = trashed.is_some();
+        let task = cx.background_spawn(async move {
+            let result = command.run(unlock);
+            if let Some(sound) = sound.filter(|_| result.0 > 0) {
+                xx_sys::feedback::play(sound);
+            }
+            // What Undo would take back now: this trashing, unless recording it failed.
+            let last = (put && result.0 > 0)
+                .then(|| {
+                    xx_ops::UndoHistory::new(crate::operations::job_directory())
+                        .last_operation()
+                        .ok()
+                        .flatten()
+                })
+                .flatten();
+            (result, last)
+        });
+        cx.spawn(async move |shell, cx| {
+            let ((completed, errors), last) = task.await;
+            let _ = shell.update(cx, |shell, cx| {
+                let done = match (&trashed, completed) {
+                    (Some(words), n) if n > 0 => words(n),
+                    (_, n) => format!("{n} {} finished", if n == 1 { "item" } else { "items" }),
                 };
-                shell.status_notice(notice, cx);
+                let notice = match errors.first() {
+                    Some(error) => format!("{done} · {error:#}"),
+                    None => done,
+                };
+                match last {
+                    Some(last) => shell.status_undoable(notice, last, cx),
+                    None => shell.status_notice(notice, cx),
+                }
                 cx.set_global(TrashChanged);
             });
         })
         .detach();
+    }
+}
+
+/// "Moved “notes.txt” to the Trash" for one item, "Moved 3 items to the Trash" for more (UI-32),
+/// given how many went.
+fn trashed_words(paths: &[PathBuf]) -> impl Fn(usize) -> String + Send + 'static {
+    let name = match paths {
+        [path] => path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned()),
+        _ => None,
+    };
+    move |count| match (&name, count) {
+        (Some(name), 1) => format!("Moved “{name}” to the Trash"),
+        (_, 1) => "Moved 1 item to the Trash".into(),
+        (_, n) => format!(
+            "Moved {} items to the Trash",
+            xx_core::format_count(n as u64)
+        ),
     }
 }
 
@@ -1443,11 +2164,15 @@ enum TrashCommand {
     Restore(Vec<PathBuf>),
     Delete(Vec<xx_ops::TrashEntry>),
     Erase(Vec<xx_ops::ErasePlan>),
+    AdoptOld,
 }
 
 impl TrashCommand {
-    fn run(self) -> (usize, Vec<anyhow::Error>) {
-        let trash = xx_ops::Trash::new(&xx_desktop::xdg::data_home());
+    fn run(self, unlock: bool) -> (usize, Vec<anyhow::Error>) {
+        let mut trash = xx_ops::Trash::system(&xx_desktop::xdg::data_home());
+        if unlock {
+            trash = trash.unlocking();
+        }
         let mut errors = Vec::new();
         let mut completed = 0;
         let mut track = |result: anyhow::Result<()>| match result {
@@ -1459,9 +2184,10 @@ impl TrashCommand {
                 let history = xx_ops::UndoHistory::new(crate::operations::job_directory());
                 return history.trash(&trash, &paths);
             }
+            Self::AdoptOld => return trash.adopt_old_items(),
             Self::Erase(plans) => {
                 for plan in plans {
-                    track(plan.run());
+                    track(if unlock { plan.unlocking() } else { plan }.run());
                 }
             }
             Self::Delete(entries) => {
@@ -1480,6 +2206,46 @@ impl TrashCommand {
         }
         (completed, errors)
     }
+}
+
+fn trash_question(count: usize, locked: &[PathBuf]) -> String {
+    let items = if count == 1 { "item" } else { "items" };
+    match locked {
+        [] => format!("Move {count} selected {items} to the Trash?"),
+        [path] => {
+            let name = path.file_name().unwrap_or(path.as_os_str());
+            let rest = if count == 1 {
+                "Move it to the Trash anyway?".to_owned()
+            } else {
+                format!("Move all {count} selected items to the Trash anyway?")
+            };
+            format!("“{}” is locked. {rest}", name.to_string_lossy())
+        }
+        locked if locked.len() == count => {
+            format!("All {count} selected items are locked. Move them to the Trash anyway?")
+        }
+        locked => format!(
+            "{} of the {count} selected items are locked. Move all of them to the Trash anyway?",
+            locked.len()
+        ),
+    }
+}
+
+/// Added to the question before deleting for good.
+pub(crate) fn locked_note(locked: usize) -> String {
+    match locked {
+        0 => String::new(),
+        1 => " This includes 1 locked item.".into(),
+        count => format!(" This includes {count} locked items."),
+    }
+}
+
+/// Added to the question when the items are in a cloud folder (MAC-C5).
+pub(crate) fn cloud_note(provider: Option<&str>, count: usize) -> String {
+    provider.map_or_else(String::new, |provider| {
+        let them = if count == 1 { "it" } else { "them" };
+        format!(" This also removes {them} from {provider} on your other devices.")
+    })
 }
 
 fn editable_name(name: &OsStr) -> String {
@@ -1503,7 +2269,7 @@ fn editable_name(name: &OsStr) -> String {
     result
 }
 
-fn parse_name(input: &str) -> OsString {
+pub(super) fn parse_name(input: &str) -> OsString {
     let mut rest = input.as_bytes();
     let mut out = Vec::new();
     while let Some((&byte, tail)) = rest.split_first() {
@@ -1536,7 +2302,55 @@ fn replace_bytes(mut name: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn renaming_says_what_changed() {
+        let one = [("/a/old.txt".into(), "new.txt".into())];
+        assert_eq!(super::renamed_words(&one), "Renamed “old.txt” to “new.txt”");
+        let two = [("/a/x".into(), "y".into()), ("/a/p".into(), "q".into())];
+        assert_eq!(super::renamed_words(&two), "Renamed 2 items");
+    }
+
+    #[test]
+    fn trashing_says_what_went() {
+        let one = super::trashed_words(&["/home/me/notes.txt".into()]);
+        assert_eq!(one(1), "Moved “notes.txt” to the Trash");
+        let many = super::trashed_words(&["/a".into(), "/b".into(), "/c".into()]);
+        assert_eq!(many(3), "Moved 3 items to the Trash");
+        assert_eq!(many(1), "Moved 1 item to the Trash");
+        assert_eq!(
+            super::trashed_words(&[])(1_200),
+            "Moved 1,200 items to the Trash"
+        );
+    }
+
     use super::*;
+
+    #[test]
+    fn locked_items_are_named_in_the_question() {
+        let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+        for (count, locked, text) in [
+            (1, &[][..], "Move 1 selected item to the Trash?"),
+            (1, &["/a/x"], "“x” is locked. Move it to the Trash anyway?"),
+            (
+                3,
+                &["/a/x"],
+                "“x” is locked. Move all 3 selected items to the Trash anyway?",
+            ),
+            (
+                2,
+                &["/a/x", "/a/y"],
+                "All 2 selected items are locked. Move them to the Trash anyway?",
+            ),
+            (
+                5,
+                &["/a/x", "/a/y"],
+                "2 of the 5 selected items are locked. Move all of them to the Trash anyway?",
+            ),
+        ] {
+            assert_eq!(trash_question(count, &paths(locked)), text);
+        }
+        assert_eq!(locked_note(0), "");
+    }
 
     #[test]
     fn escaped_name_round_trips_byte_names_and_backslashes() {

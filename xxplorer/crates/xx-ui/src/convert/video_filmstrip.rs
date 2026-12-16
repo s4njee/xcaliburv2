@@ -433,7 +433,7 @@ impl Convert {
                 div()
                     .h_full()
                     .w(px(if is_playhead { 2. } else { 7. }))
-                    .rounded(px(2.))
+                    .rounded(p.corner(2.))
                     .bg(if is_playhead { p.text } else { p.accent }),
             )
             .on_mouse_down(
@@ -474,7 +474,7 @@ impl Convert {
             .h(px(46.))
             .w_full()
             .overflow_hidden()
-            .rounded(px(4.))
+            .rounded(p.corner(4.))
             .border_1()
             .border_color(p.border)
             .cursor_pointer()
@@ -520,7 +520,7 @@ impl Convert {
                     .h_full()
                     .left(relative(l))
                     .w(relative((r - l).max(0.)))
-                    .rounded(px(3.))
+                    .rounded(p.corner(3.))
                     .border_1()
                     .border_color(p.accent),
             )
@@ -565,7 +565,7 @@ impl Convert {
             div()
                 .flex()
                 .justify_between()
-                .font_family(crate::assets::MONO)
+                .font_family(crate::theme::mono())
                 .text_size(px(10.))
                 .text_color(p.text_muted)
                 .children((0..=5).map(|i| {

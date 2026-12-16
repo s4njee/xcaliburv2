@@ -29,13 +29,14 @@ use super::event::{directory_event, progress_ack, taken_event};
 use super::msg_code;
 use super::outbox::{FrameOut, FrameTx};
 use super::receiver::data::decode_data;
-use super::receiver::dir::{parse_dir, ParsedDir};
+use super::receiver::dir::{file_requests, parse_dir, DirectoryBudget, DirectoryCharge, ParsedDir, unsafe_link};
 
 /// What an object store can do: no hard links, xattrs, ACLs, devices, resumed or delta
 /// transfers, and nothing a journal or index of a directory would need.
 pub const FEATURES: u64 = feature::CORE
     | feature::ZSTD
     | feature::IDMAP
+    | feature::SAFE_LINKS
     | feature::IO_CONTROL
     | feature::DIR_CHILDREN
     | feature::COMPRESS_POLICY
@@ -96,6 +97,15 @@ impl Meta {
             mtime_ns: self.mtime_ns,
             size: self.size as i64,
             ..Attrs::default()
+        }
+    }
+
+    fn use_receiver_mtime(&mut self, before: Option<&Self>) {
+        if let Some(before) = before {
+            (self.mtime, self.mtime_ns) = (before.mtime, before.mtime_ns);
+        } else {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+            (self.mtime, self.mtime_ns) = (now.as_secs() as i64, now.subsec_nanos());
         }
     }
 
@@ -464,7 +474,7 @@ fn metadata_change(opts: &Options, letter: u8, before: &Meta, after: &Meta) -> O
     let mut code = *b".f.........";
     code[1] = letter;
     let mut changed = false;
-    if opts.times && (before.mtime, before.mtime_ns) != (after.mtime, after.mtime_ns) {
+    if opts.preserve_mtime(after.kind) && (before.mtime, before.mtime_ns) != (after.mtime, after.mtime_ns) {
         if before.mtime != after.mtime {
             code[4] = b't';
         }
@@ -489,7 +499,7 @@ fn metadata_change(opts: &Options, letter: u8, before: &Meta, after: &Meta) -> O
 /// source's, the rest as it was.
 fn kept_metadata(opts: &Options, before: &Meta, attrs: &Attrs) -> Meta {
     let mut after = before.clone();
-    if opts.times {
+    if opts.preserve_mtime(before.kind) {
         (after.mtime, after.mtime_ns) = (attrs.mtime, attrs.mtime_ns);
     }
     if opts.perms {
@@ -559,6 +569,7 @@ struct UpDir {
     needed: HashSet<u32>,
     before: HashMap<u32, Meta>,
     nodelete: bool,
+    _charge: DirectoryCharge,
 }
 
 /// What the uploading workers share with the reader.
@@ -767,6 +778,7 @@ pub fn receive<R: Read, W: Write + Send + 'static>(
             prefix: &prefix,
             dirs: Vec::new(),
             seen: Vec::new(),
+            directory_budget: Arc::default(),
             ids: crate::idmap::Receiver::default(),
             large: HashMap::new(),
             single: None,
@@ -835,6 +847,7 @@ struct UpReader<'u, 'a> {
     prefix: &'u str,
     dirs: Vec<Option<UpDir>>,
     seen: Vec<bool>,
+    directory_budget: Arc<DirectoryBudget>,
     ids: crate::idmap::Receiver,
     large: HashMap<(u32, u32), Large>,
     /// A single file named as the destination (`FILE s3://BUCKET/NAME`): its key.
@@ -858,6 +871,7 @@ impl UpReader<'_, '_> {
     ) -> Result<io::Result<i32>, i32> {
         let features = self.up.features;
         let mut last = (0u64, 0u64, Instant::now());
+        let requests = file_requests(self.up.opts);
         loop {
             let frame = match protocol::read_checked(input, keepalive, features) {
                 Ok(Some(frame)) => frame,
@@ -867,7 +881,16 @@ impl UpReader<'_, '_> {
             let result = match frame.kind {
                 frame_type::DIR => {
                     let mut streams = crate::xattr::Incoming::new();
-                    match parse_dir(self.up.opts, features, &frame, &mut streams, &self.ids, &mut self.seen) {
+                    match parse_dir(
+                        self.up.opts,
+                        features,
+                        &frame,
+                        &mut streams,
+                        &self.ids,
+                        &mut self.seen,
+                        &self.directory_budget,
+                        requests.as_ref(),
+                    ) {
                         Ok(dir) => self.dir(dir),
                         Err(error) => Err(error),
                     }
@@ -908,7 +931,7 @@ impl UpReader<'_, '_> {
     fn dir(&mut self, dir: ParsedDir) -> io::Result<()> {
         let up = self.up;
         let opts = up.opts;
-        let ParsedDir { id, parent_plus1, pidx, flags, rel, attrs, attr_source, entries } = dir;
+        let ParsedDir { id, parent_plus1, pidx, flags, rel, attrs, attr_source, entries, charge, .. } = dir;
         let rel =
             String::from_utf8(rel).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "a directory name is not UTF-8"))?;
         if parent_plus1 == 0 {
@@ -1000,7 +1023,8 @@ impl UpReader<'_, '_> {
                     }
                 }
                 T_REG => {
-                    if (existing.is_some() && opts.ignore_existing) || (existing.is_none() && opts.existing) {
+                    if opts.skips_file_size(entry.size)
+                        || (existing.is_some() && opts.ignore_existing) || (existing.is_none() && opts.existing) {
                         continue;
                     }
                     let file = existing.filter(|meta| meta.kind == T_REG);
@@ -1037,6 +1061,9 @@ impl UpReader<'_, '_> {
                     }
                 }
                 T_LNK => {
+                    if opts.safe_links && unsafe_link(&entry.link, rel.as_bytes()) {
+                        continue;
+                    }
                     let link = existing.filter(|meta| meta.kind == T_LNK);
                     if link.is_some_and(|meta| meta.link == entry.link) {
                         continue;
@@ -1049,6 +1076,9 @@ impl UpReader<'_, '_> {
                     event.target = entry.link.clone();
                     let mut meta = Meta::from_attrs(T_LNK, &entry.attrs, entry.link.len() as u64);
                     meta.link = entry.link.clone();
+                    if opts.omit_link_times {
+                        meta.use_receiver_mtime(None);
+                    }
                     if opts.dry_run {
                         up.links.fetch_add(1, Ordering::Relaxed);
                         up.emit(event);
@@ -1092,6 +1122,7 @@ impl UpReader<'_, '_> {
             needed: need.iter().copied().collect(),
             before: befores,
             nodelete: flags & protocol::DF_NODELETE != 0 || self.single.is_some(),
+            _charge: charge,
         });
         up.tx.send(frame_type::NEED, frame.bytes)
     }
@@ -1100,13 +1131,17 @@ impl UpReader<'_, '_> {
     fn dir_arrived(&self, rel: &str, attrs: &Attrs, source: &[u8], created: bool) {
         let up = self.up;
         let opts = up.opts;
-        let after = Meta::from_attrs(T_DIR, attrs, 0);
+        let mut after = Meta::from_attrs(T_DIR, attrs, 0);
+        let before = up.listing.index.get(rel).filter(|meta| meta.kind == T_DIR);
+        if opts.omit_dir_times {
+            after.use_receiver_mtime(before);
+        }
         if created {
             up.dirs.fetch_add(1, Ordering::Relaxed);
             if let Some(event) = directory_event(opts, rel.as_bytes(), source, attrs, None, true) {
                 up.emit(event);
             }
-        } else if let Some(before) = up.listing.index.get(rel).filter(|meta| meta.kind == T_DIR) {
+        } else if let Some(before) = before {
             let wanted = kept_metadata(opts, before, attrs);
             if let Some(code) = metadata_change(opts, b'd', before, &wanted).filter(|_| opts.output_attrs) {
                 up.emit(taken_event(&code, rel.as_bytes(), source, file_type::DIR, 0, 0));
@@ -1682,14 +1717,15 @@ fn parse_need(payload: &[u8], dirs: &[DownDir]) -> io::Result<(u32, Vec<u32>)> {
     Ok((id, indices))
 }
 
-/// Records go out in DATA frames: flags, the records' XXH3-64, the records.
+/// Records go out in DATA frames with their checksum and flags.
 fn flush(tx: &FrameTx, block: &mut Vec<u8>) -> io::Result<()> {
     if block.is_empty() {
         return Ok(());
     }
     let mut payload = Vec::with_capacity(9 + block.len());
     payload.push(0);
-    payload.extend_from_slice(&crate::ffi::xxh3_64(block).to_le_bytes());
+    let checksum = xs_wire::algorithms::ChecksumSuite::from_features(FEATURES).frame;
+    payload.extend_from_slice(&crate::ffi::checksum64(checksum, block, 0).to_le_bytes());
     payload.extend_from_slice(block);
     block.clear();
     tx.send_bounded(frame_type::DATA, payload)

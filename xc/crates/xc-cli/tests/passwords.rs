@@ -38,8 +38,19 @@ fn aes_round_trip_reads_file_and_descriptor_and_tags_a_wrong_password() {
             "--password-file",
             "pass",
             "--verify",
+            "--manifest",
         ],
     ));
+    let sidecar = fs::read(root.join("sealed.zip.manifest")).unwrap();
+    assert_eq!(ok(run(root, &["manifest", "sealed.zip"])).stdout, sidecar);
+    let mut manifest = xc_core::manifest::Reader::new(sidecar.as_slice()).unwrap();
+    assert!(manifest.next_member().unwrap().is_none());
+    let ciphertext = fs::read(root.join("sealed.zip")).unwrap();
+    assert_eq!(manifest.header().archive.bytes, ciphertext.len() as u64);
+    assert_eq!(
+        manifest.header().archive.digests[&xc_core::manifest::Algorithm::Blake3],
+        blake3::hash(&ciphertext).to_hex().as_str()
+    );
     let wrong = run(
         root,
         &[

@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
 
+use xs_wire::algorithms::ChecksumSuite;
 use xs_wire::io_control::IoControl;
 use xs_wire::resume::ResumePrefix;
 use xs_wire::{Decoder, Encoder, OutputEvent, ProgressAck, Suffixes};
@@ -28,16 +29,58 @@ use crate::xattr;
 
 use super::msg_code;
 use super::outbox::{stopped_writer, FrameOut, FrameTx};
+use super::receiver::dir::{attrs_bytes, DirectoryBudget, DirectoryCharge};
 
 /// Where one data stream's DATA frames go: a pipe a transport handed over (`DATA_STREAMS`),
 /// or a sealed TCP connection of `--direct`.
 pub type DataOut = Box<dyn Write + Send>;
+
+#[derive(Default)]
+pub(crate) struct DataOutputs {
+    pub writers: Vec<DataOut>,
+    pub limit: Option<DataLaneLimit>,
+}
+
+/// The active prefix of the transport's data lanes. Changing it only steers
+/// future frames. The transport must let already queued frames drain on their lanes.
+#[derive(Clone)]
+pub struct DataLaneLimit(Arc<AtomicUsize>);
+
+impl Default for DataLaneLimit {
+    fn default() -> Self {
+        Self(Arc::new(AtomicUsize::new(1)))
+    }
+}
+
+impl DataLaneLimit {
+    pub fn set(&self, count: std::num::NonZeroUsize) {
+        self.0.store(count.get(), Ordering::Relaxed);
+    }
+
+    pub(super) fn available(&self, supplied: usize) -> usize {
+        self.0.load(Ordering::Relaxed).min(supplied)
+    }
+}
 
 /// Automatic compression skips listings smaller than this (explicit `-z` does not).
 const AUTO_LISTING_MIN: usize = 16 << 10;
 /// A worker carries a partial DATA block across NEEDs up to this size, then sends it:
 /// four workers can pack many one-file directories without a tiny frame each.
 const DATA_BATCH: usize = 256 << 10;
+/// Room a block has past its target, for record heads and attributes.
+const BLOCK_SLACK: usize = 64 << 10;
+/// More than a CHUNK's head takes: seven integers of at most ten bytes, and its kind.
+const CHUNK_HEAD_MAX: usize = 128;
+/// A chunk that shares its block with other records covers a multiple of this much.
+const CHUNK_STEP: usize = 128 << 10;
+/// What the data streams' queues hold together. Each has a writer of its own, and a queue
+/// only has to cover the time its reader takes to come back with more.
+const DATA_QUEUES: usize = 24 << 20;
+/// But each at least this much: two full blocks.
+const DATA_QUEUE_MIN: usize = 2 * (protocol::BLOCK_TARGET + BLOCK_SLACK);
+/// Leave work available for a new lane during the trial. On a slower link a
+/// full 48 MiB queue can keep the first lane busy for the rest of the file.
+const ADAPTIVE_QUEUE_BYTES: usize = 8 << 20;
 /// The walk lists no further while the listings sent and not yet finished hold this many
 /// entries. A listing is finished once its NEED has come back and every file it asked for
 /// has been read, which is when both ends free it: without a bound the walk runs a whole
@@ -51,6 +94,7 @@ struct SentDir {
     rel: Vec<u8>,
     /// Read tasks of its NEED not yet done; the last one finishes the listing.
     reading: AtomicUsize,
+    _listing_charge: Option<DirectoryCharge>,
 }
 
 /// xattr value streams, shared by the walk and the readers. A value's frames are queued
@@ -90,6 +134,8 @@ struct WorkState {
     tasks: VecDeque<ReadTask>,
     /// Entries in the listings sent and not yet finished (`WALK_WINDOW`).
     listed: usize,
+    /// The peer needs the complete listing before it can prune and start sending NEEDs.
+    prune_empty: bool,
     /// Tasks a worker has taken and not finished.
     active: usize,
     needs: u32,
@@ -106,7 +152,7 @@ struct WorkState {
 impl WorkState {
     /// Whether the walk may send another listing.
     fn walk_open(&self) -> bool {
-        self.listed < WALK_WINDOW || self.listed == 0
+        self.prune_empty || self.listed < WALK_WINDOW
     }
 
     /// DATA_END is due once the walk is over, every listing has had its NEED, and every read is done.
@@ -136,6 +182,7 @@ struct Sending<'a> {
     delta: bool,
     streams: SharedStreams,
     dirs: Mutex<Vec<Option<Arc<SentDir>>>>,
+    prune_budget: Option<Arc<DirectoryBudget>>,
     work: Mutex<WorkState>,
     work_changed: Condvar,
     /// Workers waiting for a delta signature, by (directory, index).
@@ -154,6 +201,7 @@ struct Sending<'a> {
     /// With `DATA_STREAMS`: one data stream per worker (`data_tx`), and their writers, which the
     /// last worker finishes before DATA_END so the receiver sees every stream end.
     data: Vec<FrameTx>,
+    data_limit: Option<DataLaneLimit>,
     data_outs: Mutex<Vec<FrameOut<DataOut>>>,
 }
 
@@ -368,8 +416,9 @@ fn walk_dir(s: &Sending, task: WalkTask) -> io::Result<()> {
         });
     }
     if opts.checksum {
+        let digest = ChecksumSuite::from_features(features).whole_file;
         for entry in entries.iter_mut().filter(|entry| entry.meta.kind == T_REG) {
-            match scan::file_sum(&entry.path) {
+            match scan::file_sum(&entry.path, digest) {
                 Ok(sum) => entry.meta.sum = sum,
                 Err(error) => crate::errors::report(
                     crate::errors::PARTIAL,
@@ -454,7 +503,16 @@ fn walk_dir(s: &Sending, task: WalkTask) -> io::Result<()> {
         }
     }
     // Known before it is sent: its NEED may come back at once.
-    let sent = Arc::new(SentDir { dest_entries: entries, rel: rel.to_vec(), reading: AtomicUsize::new(0) });
+    let listing_charge = s.prune_budget.as_ref().map(|budget| {
+        let heap = entries.iter().map(|entry| {
+            entry.path.capacity() + entry.meta.name.capacity() + entry.meta.link.capacity()
+                + entry.meta.output_source.capacity() + attrs_bytes(&entry.meta.attrs)
+                + entry.also.capacity() * std::mem::size_of::<std::path::PathBuf>()
+                + entry.also.iter().map(|path| path.capacity()).sum::<usize>()
+        }).sum::<usize>();
+        budget.reserve(std::mem::size_of::<SentDir>() + rel.len() + entries.capacity() * std::mem::size_of::<SourceEntry>() + heap)
+    }).transpose()?;
+    let sent = Arc::new(SentDir { dest_entries: entries, rel: rel.to_vec(), reading: AtomicUsize::new(0), _listing_charge: listing_charge });
     s.work.lock().unwrap().listed += sent.dest_entries.len();
     {
         let mut dirs = s.dirs.lock().unwrap();
@@ -516,6 +574,8 @@ fn encode_into(block: &mut Vec<u8>, write: impl FnOnce(&mut Encoder) -> io::Resu
 thread_local! {
     /// The sending worker this thread runs, which picks its data stream.
     static WORKER: Cell<usize> = const { Cell::new(0) };
+    /// Rotate adaptive DATA blocks even when only one worker is sending a file.
+    static NEXT_DATA_LANE: Cell<usize> = const { Cell::new(0) };
     /// An xattr value went out on the control stream since this thread's last DATA block.
     static XATTR_SENT: Cell<bool> = const { Cell::new(false) };
 }
@@ -528,6 +588,14 @@ fn data_tx<'s>(s: &'s Sending) -> &'s FrameTx {
     let xattr = XATTR_SENT.with(|sent| sent.replace(false));
     if s.data.is_empty() || xattr {
         &s.tx
+    } else if let Some(limit) = &s.data_limit {
+        let count = limit.available(s.data.len());
+        let index = NEXT_DATA_LANE.with(|next| {
+            let index = next.get();
+            next.set(index.wrapping_add(1));
+            index % count
+        });
+        &s.data[index]
     } else {
         &s.data[WORKER.with(Cell::get) % s.data.len()]
     }
@@ -539,7 +607,7 @@ fn flush_data(s: &Sending, block: &mut Vec<u8>, compress: bool) -> io::Result<()
     }
     let opts = s.opts;
     let records = &block[DATA_HEADER..];
-    let digest = ffi::xxh3_64(records);
+    let digest = ffi::checksum64(ChecksumSuite::from_features(s.features).frame, records, 0);
     let level = s.level();
     if compress && s.compressing() {
         // Compressed into a reused scratch buffer, then copied out at its own size: a queued
@@ -568,7 +636,7 @@ fn flush_data(s: &Sending, block: &mut Vec<u8>, compress: bool) -> io::Result<()
     // A full block goes as it is and the worker takes a fresh one; a small one (an idle
     // worker's flush) goes as a copy, and the worker keeps its buffer.
     let payload = if block.len() >= protocol::BLOCK_TARGET / 4 {
-        std::mem::replace(block, crate::buffers::take(protocol::BLOCK_TARGET + (64 << 10)))
+        std::mem::replace(block, crate::buffers::take(protocol::BLOCK_TARGET + BLOCK_SLACK))
     } else {
         let copy = block.clone();
         block.clear();
@@ -598,14 +666,66 @@ fn fail_record(id: u32, idx: u32) -> Encoder {
 /// One CHUNK record: the file's identity, its resume prefix (`Some` even when empty), and a
 /// slice of its bytes.
 fn chunk_record(e: &mut Encoder, id: u32, idx: u32, prefix: Option<i64>, offset: u64, planned: u64, bytes: &[u8]) {
+    chunk_head(e, id, idx, prefix, offset, planned);
+    e.str(bytes);
+    crate::progress::sent(bytes.len() as u64);
+}
+
+/// A CHUNK record up to its bytes, which follow as a string.
+fn chunk_head(e: &mut Encoder, id: u32, idx: u32, prefix: Option<i64>, offset: u64, planned: u64) {
     e.var(id as u64).var(idx as u64).byte(rec::CHUNK);
     e.var(0);
     if let Some(prefix) = prefix {
         e.var(prefix.max(0) as u64);
     }
     e.var(offset).var(planned);
-    e.str(bytes);
-    crate::progress::sent(bytes.len() as u64);
+}
+
+/// Append up to `want` bytes of `file` to `bytes`, without clearing the room first. Fewer are
+/// appended only at the file's end, or before an error.
+fn read_append(file: &mut std::fs::File, bytes: &mut Vec<u8>, want: usize) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    bytes.reserve(want);
+    let mut missing = want;
+    while missing > 0 {
+        let room = &mut bytes.spare_capacity_mut()[..missing];
+        // SAFETY: the descriptor is open, and `room` is `missing` writable bytes.
+        let read = unsafe { libc::read(file.as_raw_fd(), room.as_mut_ptr().cast(), missing) };
+        match read {
+            0 => break,
+            1.. => {
+                // SAFETY: read filled that many bytes past the old length, within the capacity.
+                unsafe { bytes.set_len(bytes.len() + read as usize) };
+                missing -= read as usize;
+            }
+            _ => {
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::Interrupted {
+                    return Err(error);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Read a small file whose listing said `size` bytes. One read that asks for a byte more and
+/// gets exactly `size` has seen the end; a file that changed is read to wherever it ends now.
+fn read_whole(file: &mut std::fs::File, size: usize, contents: &mut Vec<u8>) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    contents.reserve(size + 1);
+    let room = contents.spare_capacity_mut();
+    // SAFETY: the descriptor is open, and `room` has at least `size + 1` writable bytes.
+    let read = unsafe { libc::read(file.as_raw_fd(), room.as_mut_ptr().cast(), size + 1) };
+    if read > 0 {
+        // SAFETY: read filled that many bytes past the old length, within the capacity.
+        unsafe { contents.set_len(contents.len() + read as usize) };
+    }
+    if read == size as isize {
+        return Ok(());
+    }
+    // An error is met again here, and reported.
+    file.read_to_end(contents).map(|_| ())
 }
 
 /// Ask the receiver for a file's delta signature and wait for it; only this worker waits.
@@ -633,9 +753,10 @@ fn send_large(
     let (opts, resume) = (s.opts, s.resume);
     let planned = entry.meta.size.max(0) as u64;
     let mut prefix = if resume {
+        let digest = ChecksumSuite::from_features(s.features).resume_prefix;
         offered
             .filter(|p| p.size <= planned as i64)
-            .and_then(|p| crate::resume::source_prefix(&entry.path, p))
+            .and_then(|p| crate::resume::source_prefix(&entry.path, p, digest))
             .unwrap_or_default()
     } else {
         ResumePrefix::default()
@@ -697,50 +818,58 @@ fn send_large(
             return flush_data(s, block, compress);
         }
     };
-    let mut buffer = crate::buffers::take(protocol::BLOCK_TARGET);
-    buffer.resize(protocol::BLOCK_TARGET, 0);
     let mut offset = prefix.size.max(0) as u64;
     if offset > 0 && file.seek(SeekFrom::Start(offset)).is_err() {
         prefix = ResumePrefix::default();
         offset = 0;
     }
     let mut failed = false;
-    loop {
-        let want = (planned.saturating_sub(offset)).min(buffer.len() as u64) as usize;
-        if want == 0 {
-            break;
+    while offset < planned && !failed {
+        // Read into the block itself: a whole target's worth, or what is left of a block that
+        // already holds records, in steps that keep the file's offsets aligned.
+        let room = (protocol::BLOCK_TARGET + BLOCK_SLACK).saturating_sub(block.len() + CHUNK_HEAD_MAX);
+        let room = if room >= protocol::BLOCK_TARGET { protocol::BLOCK_TARGET } else { room & !(CHUNK_STEP - 1) };
+        let want = (planned - offset).min(room as u64) as usize;
+        if want == 0 || (want < CHUNK_STEP && (want as u64) < planned - offset) {
+            flush_data(s, block, compress)?;
+            continue;
         }
-        let mut got = 0;
-        while got < want {
-            match file.read(&mut buffer[got..want]) {
-                Ok(0) => break,
-                Ok(n) => got += n,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) => {
-                    crate::errors::read_failed(&entry.path, &error);
-                    failed = true;
-                    break;
-                }
-            }
+        if block.capacity() < protocol::BLOCK_TARGET + BLOCK_SLACK {
+            let held = std::mem::replace(block, crate::buffers::take(protocol::BLOCK_TARGET + BLOCK_SLACK));
+            block.extend_from_slice(&held);
         }
-        if got == 0 {
-            failed = true;
-            break;
-        }
+        let start = block.len();
         encode_into(block, |e| {
-            chunk_record(e, id, idx, resume.then_some(prefix.size), offset, planned, &buffer[..got]);
+            chunk_head(e, id, idx, resume.then_some(prefix.size), offset, planned);
+            e.var(want as u64);
             Ok(())
         })?;
+        let body = block.len();
+        if let Err(error) = read_append(&mut file, block, want) {
+            crate::errors::read_failed(&entry.path, &error);
+            failed = true;
+        }
+        let got = block.len() - body;
+        if got < want {
+            // The file shrank or could not be read: say again how much there is.
+            failed = true;
+            let bytes = block.split_off(body);
+            block.truncate(start);
+            if got == 0 {
+                break;
+            }
+            encode_into(block, |e| {
+                chunk_head(e, id, idx, resume.then_some(prefix.size), offset, planned);
+                e.str(&bytes);
+                Ok(())
+            })?;
+        }
+        crate::progress::sent(got as u64);
         offset += got as u64;
-        if block.len() >= protocol::BLOCK_TARGET || failed {
+        if block.len() >= protocol::BLOCK_TARGET {
             flush_data(s, block, compress)?;
         }
-        if failed {
-            break;
-        }
     }
-    crate::buffers::give(buffer);
-    flush_data(s, block, compress)?;
     let mut e = Encoder::new();
     e.var(id as u64).var(idx as u64).byte(rec::END);
     e.var(0);
@@ -750,8 +879,9 @@ fn send_large(
     let complete = !failed && offset == planned;
     e.var(offset).byte(if complete { 0 } else { 2 });
     put_record_attrs(s, &mut e, &entry.meta.attrs)?;
+    // Not flushed: the next file's records share the block, or the idle worker sends it.
     record(e, block);
-    flush_data(s, block, compress)
+    Ok(())
 }
 
 /// `Sender::read_one`'s delta branch: one LITERAL or COPY record per emitted op,
@@ -767,8 +897,9 @@ fn send_delta(
     signature: &DeltaSignature,
     planned: u64,
 ) -> io::Result<()> {
+    let checksums = ChecksumSuite::from_features(s.features).delta;
     let matched = match crate::scan::open_source(&entry.path) {
-        Ok(file) => crate::delta::match_file(&file, planned as i64, signature, |offset, first, count, literal| {
+        Ok(file) => crate::delta::match_file(&file, planned as i64, signature, checksums, s.opts.delta_seed, |offset, first, count, literal| {
             let mut e = Encoder::new();
             e.var(id as u64).var(idx as u64).byte(if count != 0 { rec::COPY } else { rec::LITERAL });
             e.var(0).var(offset.max(0) as u64).var(planned);
@@ -804,7 +935,7 @@ fn send_delta(
     e.var(id as u64).var(idx as u64).byte(rec::DELTA_END);
     e.var(0).var(processed.max(0) as u64).byte(status);
     put_record_attrs(s, &mut e, &entry.meta.attrs)?;
-    e.raw(&sum[0].to_le_bytes()).raw(&sum[1].to_le_bytes());
+    checksums.digest.put(&mut e, sum);
     record(e, block);
     flush_data(s, block, compress)
 }
@@ -827,7 +958,7 @@ fn send_task(s: &Sending, task: &ReadTask, block: &mut Vec<u8>, contents: &mut V
         if entry.meta.size <= protocol::SMALL_MAX as i64 {
             // Read into the worker's reused buffer, then once into the block (`read_one`).
             contents.clear();
-            match crate::scan::open_source(&entry.path).and_then(|mut file| file.read_to_end(&mut *contents)) {
+            match crate::scan::open_source(&entry.path).and_then(|mut file| read_whole(&mut file, entry.meta.size as usize, contents)) {
                 Ok(_) => {
                     encode_into(block, |e| {
                         e.var(id as u64).var(idx as u64).byte(rec::WHOLE);
@@ -854,7 +985,6 @@ fn send_task(s: &Sending, task: &ReadTask, block: &mut Vec<u8>, contents: &mut V
                 }
             }
         } else {
-            flush_data(s, block, s.compress && !block_skip)?;
             let _row = crate::progress::sending(&scan::join_rel(&task.dir.rel, &entry.meta.name), entry.meta.size);
             send_large(
                 s,
@@ -889,6 +1019,7 @@ enum SendJob {
 /// first for everyone once 64 are queued (`q1_soft_limit`).
 fn send_worker(s: &Sending, prefers_walk: bool, worker: usize) {
     WORKER.with(|cell| cell.set(worker));
+    NEXT_DATA_LANE.with(|cell| cell.set(worker));
     let mut block = Vec::new();
     let mut contents = Vec::new();
     loop {
@@ -980,6 +1111,7 @@ fn send_worker(s: &Sending, prefers_walk: bool, worker: usize) {
 fn queue_need(s: &Sending, payload: &[u8]) -> io::Result<()> {
     let mut d = Decoder::new(payload);
     let id = u32::try_from(d.var().map_err(decode_err)?).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad NEED id"))?;
+    let pruned = if s.features & feature::PRUNE_EMPTY != 0 { d.var().map_err(decode_err)? } else { 0 };
     let count = usize::try_from(d.var().map_err(decode_err)?)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad NEED count"))?;
     let dir = s
@@ -989,6 +1121,13 @@ fn queue_need(s: &Sending, payload: &[u8]) -> io::Result<()> {
         .get_mut(id as usize)
         .and_then(Option::take)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "protocol error: bad NEED directory"))?;
+    if pruned != 0 {
+        let dirs = dir.dest_entries.iter().filter(|entry| entry.meta.kind == T_DIR).count();
+        if pruned > dirs as u64 {
+            return bad("protocol error: bad pruned directory count");
+        }
+        crate::progress::stats().dirs_seen.fetch_sub(pruned, Ordering::Relaxed);
+    }
     let mut indices = Vec::with_capacity(count.min(dir.dest_entries.len()));
     let mut eligible = Vec::with_capacity(indices.capacity());
     let mut prefixes = HashMap::new();
@@ -1083,26 +1222,34 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
     sources: &[OsString],
     control: Arc<IoControl>,
     local_output: Option<&mut Output>,
-    data_out: Vec<DataOut>,
+    data_out: DataOutputs,
 ) -> io::Result<i32> {
-    crate::scan::OPEN_NOATIME.store(opts.open_noatime, std::sync::atomic::Ordering::Relaxed);
+    crate::context::with(|ctx| ctx.open_noatime.store(opts.open_noatime, std::sync::atomic::Ordering::Relaxed));
     let link = Arc::new(CompressionLink::new());
     let output = FrameOut::new(output, Some(link.clone()), control.clone());
-    // Each data stream has its own writer thread, and its own I/O control: keep-alives and the
-    // writer-active flag belong to the control stream.
+    output.route_diagnostics();
+    // Data streams have independent writer activity and one shared rate limit.
+    // Keep-alives belong to the control stream.
+    let queue_bytes = if data_out.limit.is_some() {
+        ADAPTIVE_QUEUE_BYTES
+    } else {
+        (DATA_QUEUES / data_out.writers.len().max(1)).max(DATA_QUEUE_MIN)
+    };
     let data_outs: Vec<FrameOut<DataOut>> = if features & (feature::DATA_STREAMS | feature::DIRECT_TCP) != 0 {
-        data_out.into_iter().map(|file| FrameOut::new(file, Some(link.clone()), Arc::new(IoControl::new()))).collect()
+        data_out.writers.into_iter().map(|file| {
+            FrameOut::with_budget(file, Some(link.clone()), Arc::new(control.data_lane()), queue_bytes)
+        }).collect()
     } else {
         Vec::new()
     };
     let keepalive = features & feature::IO_CONTROL != 0;
     let mut mark: Option<Vec<u8>> = None;
-    loop {
+    let destination = loop {
         let Some(frame) = protocol::read_checked(input, keepalive, features)? else {
             return Ok(12);
         };
         match frame.kind {
-            frame_type::DEST => break,
+            frame_type::DEST => break frame.payload,
             frame_type::JOURNAL if features & feature::JOURNAL != 0 && frame.payload.len() <= crate::journal::MARK_MAX => {
                 mark = Some(frame.payload);
             }
@@ -1114,7 +1261,13 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
             frame_type::IDMAP => {}
             _ => return bad(format!("protocol error: unexpected frame {} before F_DEST", frame.kind)),
         }
-    }
+    };
+    let guarded = crate::source_guard::SourceGuard::from_payload(&destination, sources)?.map(|guard| {
+        let mut options = opts.clone();
+        options.source_guard = Some(guard);
+        options
+    });
+    let opts = guarded.as_ref().unwrap_or(opts);
     let (sources, skipped) = scan::skip_directories(sources, opts);
     for text in skipped {
         // Said here on a local copy or a push; a server's goes to the client to say.
@@ -1135,9 +1288,9 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
     let root = if opts.relative || opts.files_from_set {
         let names = if opts.files_from_set { Some(opts.file_names.as_slice()) } else { None };
         scan::build_selection(sources, names, opts, &opts.filters)?
-    } else if let Some(changes) = journal.as_ref().and_then(|run| run.changes()) {
+    } else if let Some(changes) = journal.as_ref().and_then(|run| run.changes()).filter(|_| !opts.prune_empty) {
         scan::build_partial(std::path::Path::new(&sources[0]), &changes.complete, &changes.walk, opts, &opts.filters)?
-    } else if let Some(batch) = opts.watch_changes.as_ref().filter(|_| local_output.is_some()) {
+    } else if let Some(batch) = opts.watch_changes.as_ref().filter(|_| local_output.is_some() && !opts.prune_empty) {
         scan::build_partial(std::path::Path::new(&sources[0]), &batch.complete, &batch.walk, opts, &opts.filters)?
     } else {
         scan::build_root(sources, opts)?
@@ -1156,6 +1309,7 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
     if root.single {
         flags |= protocol::DF_SINGLE;
     }
+    let prune_empty = features & feature::PRUNE_EMPTY != 0;
     let s = Sending {
         tx: output.tx(),
         opts,
@@ -1167,7 +1321,8 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
         delta: features & feature::DELTA != 0,
         streams: SharedStreams(Mutex::new(xattr::Streams::new())),
         dirs: Mutex::new(Vec::new()),
-        work: Mutex::new(WorkState::default()),
+        prune_budget: prune_empty.then(Arc::default),
+        work: Mutex::new(WorkState { prune_empty, ..WorkState::default() }),
         work_changed: Condvar::new(),
         replies: Mutex::new(HashMap::new()),
         failed: Mutex::new(false),
@@ -1177,6 +1332,7 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
         next_dir: AtomicU32::new(0),
         ids: Mutex::new(idmap::Sender::default()),
         data: data_outs.iter().map(FrameOut::tx).collect(),
+        data_limit: data_out.limit,
         data_outs: Mutex::new(data_outs),
     };
     let jobs = crate::parallel::sender_jobs(opts.jobs);
@@ -1298,5 +1454,34 @@ fn read_replies<R: Read>(s: &Sending, input: &mut R, keepalive: bool, mut local_
                 return Ok(2);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod read_tests {
+    use super::*;
+
+    #[test]
+    fn a_small_file_is_read_to_its_end_whatever_the_listing_said() {
+        let mut file = tempfile::tempfile().unwrap();
+        let text: Vec<u8> = (0..50_000u32).map(|n| n as u8).collect();
+        file.write_all(&text).unwrap();
+        for listed in [0, 1, text.len() - 1, text.len(), text.len() + 1, text.len() * 2] {
+            file.rewind().unwrap();
+            let mut contents = Vec::new();
+            read_whole(&mut file, listed, &mut contents).unwrap();
+            assert!(contents == text, "listed as {listed} bytes");
+        }
+    }
+
+    #[test]
+    fn a_block_gets_what_the_file_still_has() {
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(b"abcdef").unwrap();
+        file.rewind().unwrap();
+        let mut block = b"head".to_vec();
+        read_append(&mut file, &mut block, 4).unwrap();
+        read_append(&mut file, &mut block, 4).unwrap();
+        assert_eq!(block, b"headabcdef");
     }
 }

@@ -3,6 +3,14 @@
 is a compact terminal resource monitor for macOS and Linux: CPU and GPU panels across the top,
 memory, disks and network down the left, and a process table beside them. It needs a terminal
 of at least 40 by 12; 120 by 40 shows everything.
+.PP
+.B \-\-host
+shows another machine on the same screen, and
+.B \-\-hosts
+a panel for each machine. They run
+.B xtop \-\-sample
+there over ssh, or over xsh for a host with \fBtransport = "xsh"\fR in hosts.toml. A machine paired
+with xsh that has no xtop still shows its totals. Process actions work only on this machine.
 .SH KEYS
 .TP
 .BR t ", " T
@@ -18,7 +26,7 @@ Show the keys.
 Select a process.
 .TP
 .B Enter
-Show the selected process's detail.
+Show the selected process in detail, or open the selected machine. Esc goes back.
 .SH FILES
 .TP
 .I ~/.config/xcalibur/xtop.yaml

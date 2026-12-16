@@ -370,6 +370,9 @@ pub(crate) fn scan<R: Read + Seek>(
     let mut fixed = [0u8; 46];
     let mut variable = Vec::new();
     let mut read = 0u64;
+    // Many ZIP writers give adjacent members the same local timestamp.
+    // Reuse its conversion so mktime need not check the time zone again.
+    let mut previous_dos_time = None;
     loop {
         crate::check_interrupt()?;
         match central.read_exact(&mut fixed) {
@@ -418,7 +421,11 @@ pub(crate) fn scan<R: Read + Seek>(
 
         let unix = made_by >> 8 == 3 || made_by >> 8 == 19;
         let mode = unix.then_some(attributes >> 16).filter(|&mode| mode != 0);
-        let file_type = mode.map(|mode| u64::from(mode) & u64::from(libc::S_IFMT));
+        // Some writers (including zipfile.writestr in Python) store only
+        // permission bits. In that case use the name and DOS attributes.
+        let file_type = mode
+            .map(|mode| u64::from(mode) & u64::from(libc::S_IFMT))
+            .filter(|&kind| kind != 0);
         let kind = if file_type == Some(u64::from(libc::S_IFLNK)) {
             kind::SYMLINK
         } else if name.ends_with(b"/")
@@ -484,10 +491,14 @@ pub(crate) fn scan<R: Read + Seek>(
                 record.set_time(which, *seconds, *nanos);
             }
         }
-        if record.time(Time::Modified).is_none()
-            && let Some(seconds) = dos_time(date, time)
-        {
-            record.set_time(Time::Modified, seconds, 0);
+        if record.time(Time::Modified).is_none() {
+            let key = (date, time);
+            if previous_dos_time.is_none_or(|(previous, _)| previous != key) {
+                previous_dos_time = Some((key, dos_time(date, time)));
+            }
+            if let Some((_, Some(seconds))) = previous_dos_time {
+                record.set_time(Time::Modified, seconds, 0);
+            }
         }
         let comment = extra.unicode_comment.as_deref().unwrap_or(comment);
         builder.comment(&mut record, comment);
@@ -572,7 +583,11 @@ pub(crate) fn decoder<'a>(
         DEFLATE => Box::new(flate2::read::DeflateDecoder::new(raw)),
         BZIP2 => Box::new(bzip2::read::BzDecoder::new(raw)),
         ZSTD => Box::new(zstd::stream::read::Decoder::new(raw)?),
-        XZ => Box::new(xz2::read::XzDecoder::new(raw)),
+        XZ => {
+            let stream = xz2::stream::Stream::new_stream_decoder(crate::job::DECODER_MEMORY, 0)
+                .map_err(|error| Error::corrupt(format!("XZ: {error}")))?;
+            Box::new(xz2::read::XzDecoder::new_stream(raw, stream))
+        }
         LZMA => {
             // ZIP's LZMA header: version (2), properties length (2),
             // properties. liblzma's "alone" format wants the properties and
@@ -589,7 +604,7 @@ pub(crate) fn decoder<'a>(
             raw.read_exact(&mut alone[..5])
                 .map_err(|_| Error::truncated("ZIP LZMA header is cut short"))?;
             alone[5..].copy_from_slice(&record.size.to_le_bytes());
-            let stream = xz2::stream::Stream::new_lzma_decoder(u64::MAX)
+            let stream = xz2::stream::Stream::new_lzma_decoder(crate::job::DECODER_MEMORY)
                 .map_err(|error| Error::corrupt(format!("LZMA: {error}")))?;
             Box::new(xz2::read::XzDecoder::new_stream(
                 std::io::Cursor::new(alone).chain(raw),

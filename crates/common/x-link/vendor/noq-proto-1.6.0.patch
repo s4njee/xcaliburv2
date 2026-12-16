@@ -1,0 +1,117 @@
+diff -ru a/src/connection/mod.rs b/src/connection/mod.rs
+--- a/src/connection/mod.rs
++++ b/src/connection/mod.rs
+@@ -223,6 +223,10 @@
+     // Queued non-retransmittable 1-RTT data
+     /// If the CONNECTION_CLOSE frame needs to be sent
+     connection_close_pending: bool,
++    /// The last space that has sent its part of the pending CONNECTION_CLOSE.
++    ///
++    /// The spaces need several calls to `poll_transmit` if they do not fit in one transmit.
++    connection_close_sent: Option<SpaceKind>,
+ 
+     //
+     // ACK frequency
+@@ -406,6 +410,7 @@
+             timers: TimerTable::default(),
+             authentication_failures: 0,
+             connection_close_pending: false,
++            connection_close_sent: None,
+ 
+             ack_frequency: AckFrequencyState::new(get_max_ack_delay(
+                 &TransportParameters::default(),
+@@ -1478,6 +1483,13 @@
+         // Whether the current datagram needs to be padded to a certain size.
+         mut pad_datagram: PadDatagram,
+     ) -> PollPathSpaceStatus {
++        // An earlier call has sent the CONNECTION_CLOSE of this space. The next ones follow.
++        if connection_close_pending && self.connection_close_sent >= Some(space_id.kind()) {
++            return PollPathSpaceStatus::NothingToSend {
++                path_blocked: PathBlocked::No,
++            };
++        }
++
+         // Keep track of the last packet number we wrote. If None we did not write any
+         // packets.
+         let mut last_packet_number = None;
+@@ -1730,14 +1742,15 @@
+                     // Don't send another close packet. Even with multipath we only send
+                     // CONNECTION_CLOSE on a single path since we expect our paths to work.
+                     self.connection_close_pending = false;
++                    self.connection_close_sent = None;
++                } else {
++                    self.connection_close_sent = Some(space_id.kind());
+                 }
+                 // Send a close frame in every possible space for robustness, per
+                 // RFC9000 "Immediate Close during the Handshake". Don't bother trying
+                 // to send anything else.
+-                // TODO(flub): We need to keep track of per-space pending CONNECTION_CLOSE to
+-                //    be able to send these across multiple calls to poll_transmit. And also
+-                //    add space checks for CONNECTION_CLOSE in space_can_send so it would
+-                //    stop a GSO batch if the datagram is too small for another
++                // TODO(flub): We need to add space checks for CONNECTION_CLOSE in space_can_send
++                //    so it would stop a GSO batch if the datagram is too small for another
+                 //    CONNECTION_CLOSE packet.
+ 
+                 // If what is left of this datagram is too small for another packet, finish
+diff -ru a/src/tests/mod.rs b/src/tests/mod.rs
+--- a/src/tests/mod.rs
++++ b/src/tests/mod.rs
+@@ -5542,6 +5542,35 @@
+     );
+ }
+ 
++/// Without segmentation offload, the CONNECTION_CLOSE packets of a handshake need more than one
++/// call. Each space sends its own once, instead of starting over with the Initial space whenever
++/// pacing allows another datagram.
++#[test]
++fn close_during_handshake_sends_one_packet_per_space() {
++    let _guard = subscribe();
++    let mut pair = Pair::default();
++    let client_ch = pair.begin_connect(client_config());
++    pair.drive_client();
++    pair.drive_server();
++
++    let now = pair.time;
++    pair.client.drive_incoming(now);
++    let events = pair.client.conn_events.remove(&client_ch);
++    let conn = pair.client.connections.get_mut(&client_ch).unwrap();
++    for event in events.unwrap_or_default() {
++        conn.handle_event(event);
++    }
++    conn.close(now, VarInt::from_u32(42), Bytes::from_static(b"bye"));
++
++    let mut sent = 0;
++    let mut buf = Vec::new();
++    while conn.poll_transmit(now, NonZeroUsize::MIN, &mut buf).is_some() {
++        sent += 1;
++        assert!(sent < 10, "the close is sent again and again");
++    }
++    assert_eq!(sent, 2, "one for the Initial space, one for the others");
++}
++
+ /// Snapshot test to prevent accidentally skipping code-paths related to `sent_packets` stats.
+ #[test]
+ fn sent_packets_stats_snapshot_test() {
+diff -ru a/src/crypto/rustls.rs b/src/crypto/rustls.rs
+--- a/src/crypto/rustls.rs
++++ b/src/crypto/rustls.rs
+@@ -73,6 +73,7 @@
+                 .inner
+                 .negotiated_key_exchange_group()
+                 .map(|kx| kx.name()),
++            negotiated_cipher_suite: self.inner.negotiated_cipher_suite().map(|suite| suite.suite()),
+         }))
+     }
+ 
+@@ -275,6 +276,10 @@
+     ///
+     /// `None` until the handshake has completed.
+     pub negotiated_key_exchange_group: Option<rustls::NamedGroup>,
++    /// The cipher suite negotiated with the peer. Useful for logging and metrics.
++    ///
++    /// `None` until the handshake has completed.
++    pub negotiated_cipher_suite: Option<rustls::CipherSuite>,
+ }
+ 
+ /// A QUIC-compatible TLS client configuration

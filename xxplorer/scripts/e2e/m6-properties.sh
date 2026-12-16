@@ -12,7 +12,7 @@ echo "Fixture and screenshots: $work"
 : "${XXPLORER_KWIN_BUS:?Set XXPLORER_KWIN_BUS before starting the private bus}"
 unset XXPLORER_FILEMANAGER1 XXPLORER_MULTI_INSTANCE
 export XDG_STATE_HOME="$work/state" XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data"
-export XDG_CACHE_HOME="$work/cache" XDG_DATA_DIRS="$work/system" XXPLORER_THEME=shadcn-dark
+export XDG_CACHE_HOME="$work/cache" XDG_DATA_DIRS="$work/system" XXPLORER_THEME=light
 folder="$work/files"
 file="$folder/example.txt"
 mkdir -p "$folder" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME/applications" \

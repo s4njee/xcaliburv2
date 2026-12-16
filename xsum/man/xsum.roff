@@ -1,0 +1,32 @@
+.SH FILE TREES
+Use \fBxsum \-r DIRECTORY > MANIFEST\fR to record a directory.
+Manifest names are relative to DIRECTORY. Use
+\fBxsum \-c MANIFEST \-\-root DIRECTORY\fR to check it.
+The default BLAKE3 manifest matches the b3sum line format used by XXBackup.
+Other digest algorithms add an xsum header. xsum preserves raw Unix path bytes.
+Only regular files are included. Symlinks and special files are skipped.
+.PP
+Verification reports missing, extra and changed files. Use
+\fB\-\-listed\-only\fR to verify a partial manifest.
+For an exact comparison, use \fBxsum diff LEFT RIGHT\fR.
+The \fB\-\-quick\fR option trusts equal sizes and modification times.
+A remote tree uses \fIhost:directory\fR. The remote xsum peer exchanges
+metadata and checksums with xs-wire framing over xsh or SSH.
+Register the xsum stdio service on the paired daemon to use xsh.
+Set the host's \fBtransport\fR to \fBxsh\fR to require it.
+.SH SIGNATURES
+\fBxsum keygen \-o KEY\fR makes a private key and KEY.pub.
+The default is ML-DSA-65. Other choices are ML-DSA-44,
+ML-DSA-87, and SLH-DSA-SHA2-192f.
+\fBxsum sign MANIFEST \-\-key KEY \-o SIGNATURE\fR signs the manifest.
+Use \fBxsum verify-signature\fR to authenticate it. With \fB\-c\fR,
+supply \fB\-\-public\-key\fR and \fB\-\-signature\fR to authenticate
+the manifest before verifying the tree.
+.SH ENVIRONMENT
+\fBXCAL_HOSTS\fR sets the suite's hosts.toml file.
+\fBXS_XSH_BIN\fR names the local xsh connector.
+\fBXCAL_XSUM_REMOTE_BIN\fR names the xsum executable to run over SSH.
+\fBRAYON_NUM_THREADS\fR can override the default number of hashing threads.
+.SH EXIT STATUS
+0 indicates success, 1 a comparison difference or runtime error, and 2
+invalid command-line usage.

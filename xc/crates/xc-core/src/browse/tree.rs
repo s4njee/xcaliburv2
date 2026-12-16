@@ -12,6 +12,7 @@ use crate::questions::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::convert::Infallible;
 
 /// A node of an archive's tree ([`TreeView`]): a directory or a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -242,7 +243,12 @@ fn empty_node(parent: u32, name: u32, name_len: u32, unsafe_name: Option<UnsafeN
 impl Tree {
     /// Build the tree of `store`, whose entries are named `names`, in
     /// entry order.
-    pub fn build(store: &Store, names: &[impl AsRef<str>]) -> Self {
+    pub fn build<E>(
+        store: &Store,
+        names: &[impl AsRef<str>],
+        check: impl Fn() -> Result<(), E>,
+    ) -> Result<Self, E> {
+        check()?;
         let mut tree = Tree {
             nodes: vec![empty_node(NONE, 0, 0, None)],
             node_of: Vec::with_capacity(names.len()),
@@ -252,25 +258,24 @@ impl Tree {
         let mut lookup: HashMap<(u32, &str), u32> = HashMap::with_capacity(names.len());
         let mut kids: Vec<Vec<u32>> = vec![Vec::new()];
         for (at, name) in names.iter().enumerate() {
+            if at.is_multiple_of(256) {
+                check()?;
+            }
             let mut node = 0u32;
             for part in components(name.as_ref()) {
-                node = match lookup.get(&(node, part)) {
-                    Some(&child) => child,
-                    None => {
-                        let child = tree.nodes.len() as u32;
-                        let start = tree.names.len() as u32;
-                        tree.names.push_str(part);
-                        let flagged = tree.nodes[node as usize]
-                            .unsafe_name
-                            .or_else(|| unsafe_component(part));
-                        tree.nodes
-                            .push(empty_node(node, start, part.len() as u32, flagged));
-                        kids[node as usize].push(child);
-                        kids.push(Vec::new());
-                        lookup.insert((node, part), child);
-                        child
-                    }
-                };
+                node = *lookup.entry((node, part)).or_insert_with(|| {
+                    let child = tree.nodes.len() as u32;
+                    let start = tree.names.len() as u32;
+                    tree.names.push_str(part);
+                    let flagged = tree.nodes[node as usize]
+                        .unsafe_name
+                        .or_else(|| unsafe_component(part));
+                    tree.nodes
+                        .push(empty_node(node, start, part.len() as u32, flagged));
+                    kids[node as usize].push(child);
+                    kids.push(Vec::new());
+                    child
+                });
             }
             let slot = &mut tree.nodes[node as usize];
             if slot.entry != NONE {
@@ -288,6 +293,9 @@ impl Tree {
         // name so that a lookup is a binary search.
         tree.children.reserve(tree.nodes.len().saturating_sub(1));
         for (at, mut list) in kids.into_iter().enumerate() {
+            if at.is_multiple_of(256) || list.len() >= 256 {
+                check()?;
+            }
             list.sort_unstable_by(|&a, &b| {
                 tree.name(&tree.nodes[a as usize])
                     .cmp(tree.name(&tree.nodes[b as usize]))
@@ -299,6 +307,9 @@ impl Tree {
         // Sizes and counts, children before parents: every child was
         // created after its parent.
         for at in (0..tree.nodes.len()).rev() {
+            if at.is_multiple_of(256) {
+                check()?;
+            }
             let node = tree.nodes[at];
             let (mut entries, mut size, mut packed) = (node.entries, node.size, node.packed);
             if node.entry != NONE {
@@ -331,7 +342,7 @@ impl Tree {
         }
         tree.nodes.shrink_to_fit();
         tree.names.shrink_to_fit();
-        tree
+        Ok(tree)
     }
 
     pub fn len(&self) -> usize {
@@ -386,39 +397,35 @@ impl std::fmt::Debug for TreeView<'_> {
 
 /// Compare names as people do: ignoring case, with runs of digits compared
 /// by value, so `file2` comes before `file10`.
-fn natural(a: &str, b: &str) -> Ordering {
-    let mut a = a.chars().peekable();
-    let mut b = b.chars().peekable();
-    loop {
-        match (a.peek().copied(), b.peek().copied()) {
-            (None, None) => return Ordering::Equal,
-            (None, Some(_)) => return Ordering::Less,
-            (Some(_), None) => return Ordering::Greater,
-            (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
-                let mut left = String::new();
-                while let Some(digit) = a.next_if(char::is_ascii_digit) {
-                    left.push(digit);
-                }
-                let mut right = String::new();
-                while let Some(digit) = b.next_if(char::is_ascii_digit) {
-                    right.push(digit);
-                }
-                let (l, r) = (left.trim_start_matches('0'), right.trim_start_matches('0'));
-                let order = l.len().cmp(&r.len()).then_with(|| l.cmp(r));
-                if order != Ordering::Equal {
-                    return order;
-                }
-            }
-            (Some(x), Some(y)) => {
-                let order = x.to_lowercase().cmp(y.to_lowercase());
-                if order != Ordering::Equal {
-                    return order;
-                }
-                a.next();
-                b.next();
-            }
+fn natural(mut a: &str, mut b: &str) -> Ordering {
+    while let ([x, ..], [y, ..]) = (a.as_bytes(), b.as_bytes()) {
+        let order = if x.is_ascii_digit() && y.is_ascii_digit() {
+            let end = |text: &str| {
+                text.as_bytes()
+                    .iter()
+                    .position(|byte| !byte.is_ascii_digit())
+                    .unwrap_or(text.len())
+            };
+            let (left, rest_a) = a.split_at(end(a));
+            let (right, rest_b) = b.split_at(end(b));
+            let left = left.trim_start_matches('0');
+            let right = right.trim_start_matches('0');
+            (a, b) = (rest_a, rest_b);
+            left.len().cmp(&right.len()).then_with(|| left.cmp(right))
+        } else if x.is_ascii() && y.is_ascii() {
+            (a, b) = (&a[1..], &b[1..]);
+            x.to_ascii_lowercase().cmp(&y.to_ascii_lowercase())
+        } else {
+            let (mut left, mut right) = (a.chars(), b.chars());
+            let (left_char, right_char) = (left.next().unwrap(), right.next().unwrap());
+            (a, b) = (left.as_str(), right.as_str());
+            left_char.to_lowercase().cmp(right_char.to_lowercase())
+        };
+        if order != Ordering::Equal {
+            return order;
         }
     }
+    a.len().cmp(&b.len())
 }
 
 impl TreeView<'_> {
@@ -489,6 +496,12 @@ impl TreeView<'_> {
 
     /// The path of node `id`, for display.
     pub fn path(&self, id: NodeId) -> String {
+        if id.0 != 0 && id.0 != NONE {
+            let node = &self.tree.nodes[id.0 as usize];
+            if node.parent == 0 {
+                return self.tree.name(node).to_owned();
+            }
+        }
         let mut parts = Vec::new();
         let mut at = id.0;
         while at != 0 && at != NONE {
@@ -542,33 +555,61 @@ impl TreeView<'_> {
     /// The nodes directly in `directory`, sorted, filtered and paged as
     /// `options` says. Costs time in the size of that directory only.
     pub fn list(&self, directory: NodeId, options: &ListOptions) -> Page {
+        self.list_with(directory, options, false, || Ok::<_, Infallible>(()))
+            .unwrap()
+    }
+
+    /// List the directory while honoring the current job's cancellation token.
+    pub fn try_list(&self, directory: NodeId, options: &ListOptions) -> crate::Result<Page> {
+        Ok(self.list_with(directory, options, false, crate::cancel::check)?)
+    }
+
+    /// List only direct child folders in natural name order, with the
+    /// same implicit directories as a full listing. Honors cancellation.
+    pub fn try_list_directories(&self, directory: NodeId) -> crate::Result<Vec<NodeInfo>> {
+        Ok(self
+            .list_with(directory, &ListOptions::new(), true, crate::cancel::check)?
+            .nodes)
+    }
+
+    fn list_with<E>(
+        &self,
+        directory: NodeId,
+        options: &ListOptions,
+        directories_only: bool,
+        check: impl Fn() -> Result<(), E>,
+    ) -> Result<Page, E> {
+        check()?;
         let Some(node) = self.tree.nodes.get(directory.0 as usize) else {
-            return Page {
+            return Ok(Page {
                 total: 0,
                 nodes: Vec::new(),
-            };
+            });
         };
         let needle = options.filter.as_deref().map(str::to_lowercase);
-        let mut kids: Vec<u32> = self
-            .tree
-            .kids(node)
-            .iter()
-            .copied()
-            .filter(|&child| {
-                needle.as_deref().is_none_or(|needle| {
-                    self.tree
-                        .name(&self.tree.nodes[child as usize])
-                        .to_lowercase()
-                        .contains(needle)
-                })
-            })
-            .collect();
+        let children = self.tree.kids(node);
         let is_directory = |child: u32| {
             let node = &self.tree.nodes[child as usize];
             node.entry == NONE
                 || self.store.records[node.entry as usize].kind == kind::DIRECTORY
                 || node.child_count > 0
         };
+        let mut kids = Vec::new();
+        if needle.is_none() && !directories_only {
+            kids.reserve(children.len());
+        }
+        for chunk in children.chunks(256) {
+            check()?;
+            kids.extend(chunk.iter().copied().filter(|&child| {
+                (!directories_only || is_directory(child))
+                    && needle.as_deref().is_none_or(|needle| {
+                        self.tree
+                            .name(&self.tree.nodes[child as usize])
+                            .to_lowercase()
+                            .contains(needle)
+                    })
+            }));
+        }
         let modified = |child: u32| {
             let node = &self.tree.nodes[child as usize];
             (node.entry != NONE)
@@ -607,20 +648,26 @@ impl TreeView<'_> {
             } else {
                 order
             };
-            if options.directories_first {
+            if options.directories_first && !directories_only {
                 is_directory(b).cmp(&is_directory(a)).then(order)
             } else {
                 order
             }
         });
         let total = kids.len();
-        let nodes = kids
-            .into_iter()
-            .skip(options.offset)
-            .take(options.limit.unwrap_or(usize::MAX))
-            .map(|child| self.info(NodeId(child), &self.tree.nodes[child as usize]))
-            .collect();
-        Page { total, nodes }
+        let start = options.offset.min(total);
+        let end = start + options.limit.unwrap_or(usize::MAX).min(total - start);
+        let mut nodes = Vec::with_capacity(end - start);
+        for chunk in kids[start..end].chunks(256) {
+            check()?;
+            nodes.extend(
+                chunk
+                    .iter()
+                    .map(|&child| self.info(NodeId(child), &self.tree.nodes[child as usize])),
+            );
+        }
+        check()?;
+        Ok(Page { total, nodes })
     }
 }
 
@@ -638,7 +685,7 @@ mod tests {
         }
         let store = builder.finish();
         let names: Vec<String> = names.iter().map(|name| name.to_string()).collect();
-        let tree = Tree::build(&store, &names);
+        let tree = Tree::build(&store, &names, || Ok::<_, Infallible>(())).unwrap();
         (store, tree)
     }
 
@@ -647,6 +694,53 @@ mod tests {
         let mut names = vec!["file10", "File2", "file1", "a", "file02b"];
         names.sort_by(|a, b| natural(a, b));
         assert_eq!(names, ["a", "file1", "File2", "file02b", "file10"]);
+        assert_eq!(natural("É002", "é2"), Ordering::Equal);
+        assert_eq!(
+            natural("file99999999999999999999", "file100000000000000000000"),
+            Ordering::Less
+        );
+    }
+
+    #[test]
+    fn tree_construction_and_listing_stop_at_checkpoints() {
+        use std::cell::Cell;
+
+        let names: Vec<String> = (0..1024).map(|n| format!("file{n}")).collect();
+        let mut builder = Builder::default();
+        for name in &names {
+            let record = builder.record(name.as_bytes(), kind::FILE).unwrap();
+            builder.push(record).unwrap();
+        }
+        let store = builder.finish();
+        let checks = Cell::new(0);
+        let cancel = || {
+            checks.set(checks.get() + 1);
+            if checks.get() == 3 {
+                Err("cancelled")
+            } else {
+                Ok(())
+            }
+        };
+        assert_eq!(
+            Tree::build(&store, &names, cancel).unwrap_err(),
+            "cancelled"
+        );
+
+        let tree = Tree::build(&store, &names, || Ok::<_, Infallible>(())).unwrap();
+        let view = TreeView {
+            tree: &tree,
+            store: &store,
+        };
+        checks.set(0);
+        assert_eq!(
+            view.list_with(view.root(), &ListOptions::new(), false, cancel)
+                .unwrap_err(),
+            "cancelled"
+        );
+        assert_eq!(
+            view.list(view.root(), &ListOptions::new()).total,
+            names.len()
+        );
     }
 
     #[test]
@@ -662,7 +756,7 @@ mod tests {
         }
         let store = builder.finish();
         let started = Instant::now();
-        let tree = Tree::build(&store, &names);
+        let tree = Tree::build(&store, &names, || Ok::<_, Infallible>(())).unwrap();
         let build = started.elapsed();
         let view = TreeView {
             tree: &tree,

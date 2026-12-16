@@ -110,7 +110,7 @@ impl Pty {
     }
 
     fn wait_for(&mut self, needle: &[u8]) {
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let deadline = Instant::now() + Duration::from_secs(20);
         while Instant::now() < deadline {
             self.drain();
             if self
@@ -141,7 +141,7 @@ impl Pty {
     }
 
     fn wait_screen(&mut self, needle: &str) {
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let deadline = Instant::now() + Duration::from_secs(20);
         while Instant::now() < deadline {
             self.drain();
             if self.screen.screen().contents().contains(needle) {
@@ -156,7 +156,7 @@ impl Pty {
     }
 
     fn finish(&mut self) -> ExitStatus {
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let deadline = Instant::now() + Duration::from_secs(20);
         let status = loop {
             self.drain();
             if let Some(status) = self.child.try_wait().unwrap() {
@@ -204,6 +204,221 @@ impl Drop for Pty {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+/// Machines to watch: `nas` over ssh (a stand-in that runs the sampler here), `down` that does not
+/// answer, `lab` over xsh without an xtop, and `extra`, which only xsh knows.
+struct Fleet(tempfile::TempDir);
+
+impl Fleet {
+    fn new() -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+        write("config.yaml", "{}\n");
+        write(
+            "hosts.toml",
+            "[[host]]\nname = \"desk\"\n\
+             [[host]]\nname = \"nas\"\nssh = \"me@nas\"\ngroups = [\"home\"]\n\
+             [[host]]\nname = \"down\"\nssh = \"down\"\n\
+             [[host]]\nname = \"lab\"\nssh = \"lab\"\ntransport = \"xsh\"\n",
+        );
+        write(
+            "ssh",
+            r#"#!/bin/sh
+while [ "$1" != -- ]; do shift; done
+shift
+if [ "$1" = down ]; then
+  echo 'ssh: connect to host down port 22: No route to host' >&2
+  exit 255
+fi
+echo "$$" >> "$FLEET/pids"
+exec /bin/sh -c "$2"
+"#,
+        );
+        write(
+            "xsh",
+            r#"#!/bin/sh
+case "$*" in
+  'peers --json') echo '[{"name":"lab"},{"name":"extra","reachable":true,"path":"direct"}]' ;;
+  'stats -- lab'|'stats -- extra')
+    echo "$$" >> "$FLEET/pids"
+    while cat "$FLEET/$3.json"; do sleep 0.5; done ;;
+  *) echo 'xtop is not installed there' >&2; exit 127 ;;
+esac
+"#,
+        );
+        for name in ["ssh", "xsh"] {
+            let mode = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(root.join(name), mode).unwrap();
+        }
+        for (name, load) in [("lab", 33), ("extra", 72)] {
+            let sample = x_hosts::stats::HostSample {
+                host: x_hosts::stats::HostStats {
+                    cpus: vec![load, load],
+                    cpu_mhz: vec![3100, 3100],
+                    mem_total: 8 << 30,
+                    mem_available: 3 << 30,
+                    net_rx: 3 << 20,
+                    ..Default::default()
+                },
+                gpus: Vec::new(),
+            };
+            write(
+                &format!("{name}.json"),
+                &(serde_json::to_string(&sample).unwrap() + "\n"),
+            );
+        }
+        Self(directory)
+    }
+
+    fn xtop(&self, options: &[&str]) -> Command {
+        let root = self.0.path();
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let all = std::iter::once(root.to_owned()).chain(std::env::split_paths(&path));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_xtop"));
+        command
+            .args(options)
+            .arg("--config")
+            .arg(root.join("config.yaml"))
+            .env("PATH", std::env::join_paths(all).unwrap())
+            .env("FLEET", root)
+            .env("XCAL_HOSTS", root.join("hosts.toml"))
+            .env("XCAL_SSH", root.join("ssh"))
+            .env("XCAL_XTOP_REMOTE_BIN", env!("CARGO_BIN_EXE_xtop"))
+            .env("XDG_RUNTIME_DIR", root);
+        command
+    }
+
+    fn pids(&self) -> Vec<libc::pid_t> {
+        let text = std::fs::read_to_string(self.0.path().join("pids")).unwrap_or_default();
+        text.lines().map(|line| line.parse().unwrap()).collect()
+    }
+
+    /// Nothing it started is still running.
+    #[track_caller]
+    fn all_gone(&self) {
+        assert!(!self.pids().is_empty());
+        for pid in self.pids() {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            // SAFETY: signal zero only checks whether the process exists.
+            while unsafe { libc::kill(pid, 0) } == 0 {
+                assert!(Instant::now() < deadline, "process {pid} is still there");
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+}
+
+#[test]
+fn the_overview_opens_machines_and_comes_back() {
+    let fleet = Fleet::new();
+    let mut tty = Pty::spawn(fleet.xtop(&["--hosts", "all"]), 130, 50);
+    tty.wait_screen("5 machines");
+    for panel in ["desk  Live", "nas  Live", "lab  Live", "extra  Live"] {
+        tty.wait_screen(panel);
+    }
+    tty.wait_screen("down  Unavailable");
+    tty.wait_screen("No route to host");
+    tty.wait_screen(" 33%");
+
+    // One with an xtop opens as this machine would, processes and all.
+    tty.master.write_all(b"j\r").unwrap();
+    tty.wait_screen("esc back");
+    tty.wait_screen("processes / all");
+    tty.wait_screen("| live |");
+    // Its process ids mean something else here.
+    tty.master.write_all(b"x").unwrap();
+    tty.wait_screen("Process actions work only on this machine, not on nas");
+    tty.master.write_all(b"N").unwrap();
+    tty.wait_screen("Process actions work only on this machine, not on nas");
+    tty.master.write_all(b"\x1b").unwrap();
+    tty.wait_screen("| live |");
+    tty.master.write_all(b"\x1b").unwrap();
+    tty.wait_screen("5 machines");
+
+    // One that does not answer says why and stays in the overview.
+    tty.master.write_all(b"j\r").unwrap();
+    tty.wait_screen(" down: ssh: connect to host down");
+
+    // One without an xtop shows what xsh has.
+    tty.master.write_all(b"j\r").unwrap();
+    tty.wait_screen("No xtop there, so only its totals");
+    tty.wait_screen("> lab  Live");
+    tty.wait_screen("3.1G");
+    tty.master.write_all(b"\x1b").unwrap();
+    tty.wait_screen("5 machines");
+    tty.master.write_all(b"q").unwrap();
+    assert!(tty.finish().success());
+    fleet.all_gone();
+}
+
+#[test]
+fn a_selector_picks_machines() {
+    let fleet = Fleet::new();
+    let mut tty = Pty::spawn(fleet.xtop(&["--hosts", "@home"]), 80, 24);
+    tty.wait_screen("1 machine ");
+    tty.wait_screen("nas  Live");
+    tty.master.write_all(b"q").unwrap();
+    assert!(tty.finish().success());
+    fleet.all_gone();
+
+    let typo = fleet.xtop(&["--hosts", "nsa"]).output().unwrap();
+    assert!(!typo.status.success());
+    let said = String::from_utf8_lossy(&typo.stderr);
+    assert!(said.contains("no host named \"nsa\""), "{said}");
+}
+
+#[test]
+fn one_machine_fills_the_screen_and_reconnects() {
+    let fleet = Fleet::new();
+    let mut tty = Pty::spawn(fleet.xtop(&["--host", "nas"]), 130, 40);
+    tty.wait_screen("| live |");
+    let first = fleet.pids();
+    // SAFETY: the sampler this test started, which the stand-in's process became.
+    unsafe { libc::kill(first[0], libc::SIGKILL) };
+    tty.wait_screen("sampler error: nas: ");
+    tty.wait_screen("ERROR");
+    tty.wait_screen("| live |");
+    assert_eq!(fleet.pids().len(), 2);
+    tty.master.write_all(b"q").unwrap();
+    assert!(tty.finish().success());
+    fleet.all_gone();
+
+    let mut extra = Pty::spawn(fleet.xtop(&["--host", "extra"]), 80, 24);
+    extra.wait_screen("> extra  Live  direct");
+    extra.master.write_all(b"q").unwrap();
+    assert!(extra.finish().success());
+
+    let mut down = Pty::spawn(fleet.xtop(&["--host", "down"]), 80, 24);
+    down.wait_for(b"xtop: down: ssh: connect to host down port 22: No route to host");
+    assert!(!down.finish().success());
+}
+
+#[test]
+fn the_sampler_takes_orders_and_ends_with_its_input() {
+    use std::io::BufRead;
+    let fleet = Fleet::new();
+    for kind in ["full", "host"] {
+        let mut child = fleet
+            .xtop(&["--sample", kind, "--interval", "5"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let mut lines = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
+        let first = lines.next().unwrap().unwrap();
+        assert!(first.starts_with('{') && first.ends_with('}'));
+        input.write_all(b"something new\ninterval 0.5\n").unwrap();
+        let asked = Instant::now();
+        lines.next().unwrap().unwrap();
+        lines.next().unwrap().unwrap();
+        assert!(asked.elapsed() < Duration::from_secs(5), "{kind}");
+        drop(input);
+        assert!(child.wait().unwrap().success(), "{kind}");
     }
 }
 

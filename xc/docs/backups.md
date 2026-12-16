@@ -8,21 +8,34 @@ snapshot.
 ## Make a full backup and try restoring it
 
 The name placeholders use UTC. `{date}` expands to YYYY-MM-DD, `{time}` to HHMMSS, and
-`{host}` to the local hostname. Keep the archive and its `.sha256` file together.
+`{host}` to the local hostname. Keep the archive and its `.manifest` file together.
 
 ```sh
-xc create 'backup-{date}-{time}-{host}.tar.zst' project --verify --checksum --strict
-xc verify "$backup"
-xc test "$backup"
+xc create 'backup-{date}-{time}-{host}.tar.zst' project --verify --manifest --strict
+xc verify "$backup" --members
 xc extract "$backup" -C restore-drill
-diff -r project restore-drill/project
+xc verify --tree restore-drill "$backup.manifest"
 ```
 
 Set `backup` to the actual path that create produced before running the restore drill,
 and start with an empty restore directory. Restore to a scratch location rather than
 over live data. `--verify` verifies the stored bytes and reads each member before replacing
-any existing archive. `xc verify` compares the current archive to its checksum file.
-A checksum detects changes but does not authenticate either file.
+any existing archive. `--manifest` records BLAKE3 digests for the archive and its files.
+The restore drill checks the saved manifest against the archive's stored bytes,
+each member, and the files and metadata in the restored directory.
+[Archive verification](manifest.md#verifying-an-archive) ·
+[Restore verification](manifest.md#verifying-a-restored-directory)
+
+To write manifests by default for named archives, add this to the file shown by
+`xc config --path`. Use `--no-manifest` to skip a manifest for one archive.
+
+```toml
+[create]
+manifest = true
+```
+
+Scripts using SHA-256 can keep passing `--checksum`. It writes `ARCHIVE.sha256`, the file
+that `xc verify ARCHIVE` reads. You can request both sidecars in the same command.
 
 Without `--strict`, unreadable inputs are skipped and reported together on stderr.
 A scheduled backup usually wants `--strict` so an unreadable input fails the run.
@@ -32,7 +45,7 @@ A scheduled backup usually wants `--strict` so an unreadable input fails the run
 A crontab entry can invoke a script with absolute paths and a stable working directory.
 
 ```cron
-15 2 * * * cd /srv && /usr/local/bin/xc create '/backups/srv-{date}-{time}-{host}.tar.zst' project --verify --checksum --strict
+15 2 * * * cd /srv && /usr/local/bin/xc create '/backups/srv-{date}-{time}-{host}.tar.zst' project --verify --manifest --strict
 ```
 
 Alternatively, put these units in `~/.config/systemd/user/` and enable the timer with
@@ -43,7 +56,7 @@ Alternatively, put these units in `~/.config/systemd/user/` and enable the timer
 [Service]
 Type=oneshot
 WorkingDirectory=/srv
-ExecStart=/usr/local/bin/xc create /backups/srv-{date}-{time}-{host}.tar.zst project --verify --checksum --strict
+ExecStart=/usr/local/bin/xc create /backups/srv-{date}-{time}-{host}.tar.zst project --verify --manifest --strict
 ```
 
 ```ini

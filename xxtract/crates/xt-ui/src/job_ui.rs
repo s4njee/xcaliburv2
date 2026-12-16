@@ -78,6 +78,9 @@ impl JobOperation {
     fn for_request(request: &Request) -> Option<(Self, &Path, &Path)> {
         Some(match request {
             Request::Extract(r) => (Self::Extract, &r.archive, &r.destination),
+            Request::ExtractSelected(r) => {
+                (Self::Extract, &r.extract.archive, &r.extract.destination)
+            }
             Request::Decompress(r) => (Self::Decompress, &r.input, &r.output),
             Request::Create(r) => (Self::Create, &r.archive, &r.archive),
             Request::Convert(r) => (Self::Convert, &r.archive, &r.output),
@@ -181,7 +184,7 @@ pub(crate) struct JobCard {
     log_visible: bool,
     log_scroll: UniformListScrollHandle,
     confirm_cancel: bool,
-    cancelling: bool,
+    stop_requested: bool,
     apply_all: Option<QuestionId>,
     pub(crate) error: Option<String>,
     log_path: Option<PathBuf>,
@@ -194,6 +197,15 @@ pub(crate) struct JobCard {
 }
 
 impl JobCard {
+    fn mark_cancelling(&mut self, cx: &mut Context<Browser>) {
+        self.stop_requested = true;
+        self.passwords.clear_before_cancel(cx);
+    }
+
+    pub(crate) fn is_cancelling(&self) -> bool {
+        self.stop_requested && self.view.status().is_none()
+    }
+
     fn active(&self) -> bool {
         self.view.status().is_none() || matches!(self.create_step, CreateStep::Preparing)
     }
@@ -207,7 +219,7 @@ impl JobCard {
         if let Some(desktop) = &mut self.desktop {
             desktop.progress(|| {
                 let meter = &self.view.meter;
-                let info = if self.cancelling {
+                let info = if self.stop_requested {
                     "Cancelling…"
                 } else if self.view.pending_question.is_some() {
                     "Waiting for an answer in xxtract"
@@ -364,7 +376,7 @@ impl Browser {
             log_visible: true,
             log_scroll: UniformListScrollHandle::new(),
             confirm_cancel: false,
-            cancelling: false,
+            stop_requested: false,
             apply_all: None,
             error: None,
             log_path,
@@ -458,9 +470,11 @@ impl Browser {
                 browser_updated = true;
                 let status = result.status;
                 let followup = std::mem::take(&mut card.create_step);
+                // The result can already be in flight when the user asks to stop.
+                let continue_job = !card.stop_requested && !self.jobs.quit_after_cancel;
                 let will_verify = matches!(&followup, CreateStep::Verify(_))
                     && status == Status::Succeeded
-                    && !self.jobs.quit_after_cancel;
+                    && continue_job;
                 if matches!(card.operation, JobOperation::Extract) {
                     tracing::trace!(target: "xxtract::progress", job = card.id.0, ?status, "extraction finished");
                 }
@@ -485,7 +499,6 @@ impl Browser {
                     ));
                 }
                 card.confirm_cancel = false;
-                card.cancelling = false;
                 self.notice = Some(format!("{} · {}", card.name, status_label(status)));
                 match followup {
                     CreateStep::Verify(originals) if will_verify => {
@@ -502,7 +515,7 @@ impl Browser {
                     CreateStep::Testing(originals) => {
                         if safe_verification(result) {
                             self.notice = Some(format!("{} · Archive verified", card.name));
-                            if let Some(originals) = originals {
+                            if let Some(originals) = originals.filter(|_| continue_job) {
                                 card.create_step = CreateStep::OfferTrash(originals);
                             } else {
                                 card.create_step = CreateStep::Verified;
@@ -514,7 +527,9 @@ impl Browser {
                     }
                     _ => {}
                 }
-                if let JobTrash::Pending(policy, source) = std::mem::take(&mut card.trash) {
+                if let JobTrash::Pending(policy, source) = std::mem::take(&mut card.trash)
+                    && continue_job
+                {
                     if extracted_everything_requested(result) {
                         match policy {
                             TrashPolicy::Ask => card.trash = JobTrash::Ask(source),
@@ -528,6 +543,7 @@ impl Browser {
                     }
                 }
                 if status == Status::Succeeded
+                    && continue_job
                     && card.open_when_done
                     && self.desktop_flow.is_none()
                     && !cfg!(test)
@@ -535,6 +551,7 @@ impl Browser {
                     open_directory(&card.folder, cx);
                 }
                 if Some(card.id) == self.jobs.shown
+                    && continue_job
                     && card.close_when_done
                     && status == Status::Succeeded
                     && !card.offers_trash()
@@ -576,7 +593,13 @@ impl Browser {
                 && let Some(card) = self.jobs.shown().filter(|card| !card.offers_trash())
                 && let Some(status) = card.view.status()
             {
-                self.standalone_job_done(status, card.error.is_some(), window, cx);
+                self.standalone_job_done(
+                    status,
+                    card.error.is_some(),
+                    card.stop_requested,
+                    window,
+                    cx,
+                );
             }
         }
         busy
@@ -769,7 +792,7 @@ impl Browser {
     }
 
     pub(crate) fn can_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.preparing_extract {
+        if self.cancel_extraction_preparation(true, cx) {
             return false;
         }
         if self.jobs.busy() == 0 {
@@ -840,6 +863,9 @@ impl Browser {
     }
 
     pub(crate) fn dismiss_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_settings(false, window, cx) {
+            return;
+        }
         if self.close_info_dialog(window, cx) {
             return;
         }
@@ -852,7 +878,7 @@ impl Browser {
         if self.dismiss_convert(window, cx) {
             return;
         }
-        if self.preparing_extract {
+        if self.cancel_extraction_preparation(false, cx) {
             return;
         }
         if let Some(d) = self.extract_dialog.as_mut().filter(|d| d.creating_folder) {
@@ -897,7 +923,11 @@ impl Browser {
     }
 
     pub(crate) fn cancel_job(&mut self, confirmed: bool, cx: &mut Context<Self>) {
-        let Some(card) = self.jobs.shown_mut() else {
+        let Some(card) = self
+            .jobs
+            .shown_mut()
+            .filter(|card| card.active() && !card.stop_requested)
+        else {
             return;
         };
         if !confirmed && card.start.elapsed() >= Duration::from_secs(5) {
@@ -921,28 +951,39 @@ impl Browser {
             cx.notify();
             return;
         }
-        if card.view.status().is_some() || card.cancelling {
+        if card.view.status().is_some() || card.stop_requested {
             return;
         }
         card.confirm_cancel = false;
-        let result = self.jobs.runner.cancel(id);
-        card.cancelling = result.is_ok();
-        card.error = result.err().map(|e| e.to_string());
-        if card.cancelling {
-            card.passwords.clear_before_cancel(cx);
+        match self.jobs.runner.cancel(id) {
+            Ok(()) => {
+                card.mark_cancelling(cx);
+                card.error = None;
+            }
+            Err(error) => card.error = Some(error.to_string()),
         }
         cx.notify();
     }
 
     fn answer_job(&mut self, answer: Answer, cx: &mut Context<Self>) {
-        let Some(card) = self.jobs.shown() else {
+        let Some(card) = self.jobs.shown().filter(|card| !card.stop_requested) else {
             return;
         };
         let Some(question) = &card.view.pending_question else {
             return;
         };
+        let stopping = matches!(
+            answer,
+            Answer::Conflict {
+                resolution: Resolution::Cancel,
+                ..
+            }
+        );
         let result = self.jobs.runner.answer(card.id, question.id, answer);
         if let Some(card) = self.jobs.shown_mut() {
+            if stopping && result.is_ok() {
+                card.mark_cancelling(cx);
+            }
             card.error = result.err().map(|e| e.to_string());
         }
         cx.notify();
@@ -968,6 +1009,9 @@ impl Browser {
 
     pub(crate) fn render_job(&self, p: Palette, cx: &Context<Self>) -> Option<AnyElement> {
         let card = self.jobs.shown()?;
+        if card.is_cancelling() {
+            return Some(self.progress_view(card, p, cx).into_any_element());
+        }
         if let CreateStep::OfferTrash(sources) = &card.create_step {
             let count = sources.originals.paths().len();
             let body = div()
@@ -1269,7 +1313,7 @@ impl Browser {
                     |total| format!("{bytes} of {}", fmt::size(total)),
                 )
             };
-        let phase = if card.cancelling {
+        let phase = if card.is_cancelling() {
             "Cancelling…"
         } else if preparing_verification {
             "Preparing archive verification…"
@@ -1541,6 +1585,19 @@ impl Browser {
             .when_some(card.error.as_ref(), |d, error| {
                 d.child(div().text_color(p.error_text).child(error.clone()))
             })
+            .when(
+                status == Some(Status::Succeeded) && card.stop_requested,
+                |d| {
+                    d.child(
+                        div()
+                            .id("job-finished-before-stop")
+                            .debug_selector(|| "job-finished-before-stop".into())
+                            .role(Role::Status)
+                            .text_color(p.text_secondary)
+                            .child("This job finished before it could stop."),
+                    )
+                },
+            )
             .when(matches!(card.trash, JobTrash::Moving), |d| {
                 d.child("Moving the original archive to Trash…")
             })
@@ -1710,15 +1767,27 @@ impl Browser {
                     "Pause",
                     "xc does not support pausing jobs.",
                 ))
-                .child(button(
-                    "extract-job-cancel",
-                    "Cancel",
-                    Button::Danger,
-                    false,
-                    p,
-                    cx,
-                    |this, _, cx| this.cancel_job(false, cx),
-                ))
+                .when_else(
+                    card.is_cancelling(),
+                    |d| {
+                        d.child(widgets::unavailable(
+                            bb::button("extract-job-cancel", "Cancel", Button::Disabled, false, p),
+                            "Cancel",
+                            "This job is already stopping.",
+                        ))
+                    },
+                    |d| {
+                        d.child(button(
+                            "extract-job-cancel",
+                            "Cancel",
+                            Button::Danger,
+                            false,
+                            p,
+                            cx,
+                            |this, _, cx| this.cancel_job(false, cx),
+                        ))
+                    },
+                )
         };
         let content = div()
             .size_full()

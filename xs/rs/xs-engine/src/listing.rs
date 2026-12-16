@@ -5,6 +5,7 @@
 //! at once, a server streams LIST_ENTRY frames and a LIST_END, and the client prints those.
 //! Every file type is listed whatever `-l` or `-D` say, and no file is ever opened.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -12,10 +13,14 @@ use std::path::Path;
 use std::sync::Arc;
 
 use xs_wire::{Decoder, Encoder};
+use xs_wire::io_control::IoControl;
 
 use crate::filter::FilterList;
 use crate::protocol::{self, feature, frame_type, msg_kind, Options, T_BLK, T_DIR, T_LNK, T_REG};
 use crate::scan::{self, SourceEntry};
+use crate::transfer::outbox::FrameOut;
+
+const MAX_VERIFIED_LIST_BYTES: usize = 64 << 20;
 
 /// One listed entry, as LIST_ENTRY carries it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -249,13 +254,55 @@ impl Printer {
 
 /// A local listing, run in this process.
 pub fn local(sources: &[OsString], opts: &Options, printer: &Printer) -> io::Result<i32> {
-    walk(sources, opts, &mut |event| {
+    let mut pending = Vec::new();
+    let mut pending_bytes = 0;
+    let code = walk(sources, opts, &mut |event| {
         match event {
+            Event::Item(item) if opts.prune_empty => buffer_item(item, &mut pending, &mut pending_bytes)?,
             Event::Item(item) => printer.print(&item),
             Event::Note(text) => printer.note(&text),
         }
         Ok(())
-    })
+    })?;
+    print_pending(&pending, opts, printer);
+    Ok(code)
+}
+
+fn buffer_item(item: Item, pending: &mut Vec<Item>, bytes: &mut usize) -> io::Result<()> {
+    *bytes += std::mem::size_of::<Item>() + item.path.len() + item.target.len() + item.source.len();
+    if *bytes > MAX_VERIFIED_LIST_BYTES {
+        return protocol::bad("protocol error: verified listing exceeds its memory limit");
+    }
+    pending.push(item);
+    Ok(())
+}
+
+fn print_pending(pending: &[Item], opts: &Options, printer: &Printer) {
+    if !opts.prune_empty {
+        pending.iter().for_each(|item| printer.print(item));
+        return;
+    }
+    let mut directory: HashMap<&[u8], bool> = pending.iter().filter(|item| item.kind == T_DIR)
+        .map(|item| (item.path.as_slice(), item.path == b"."
+            || opts.filters.protected(&item.path, true, opts.delete_excluded, false)))
+        .collect();
+    for item in pending {
+        let mut path = item.path.as_slice();
+        if item.kind == T_DIR && !directory[path] {
+            continue;
+        }
+        while let Some(slash) = path.iter().rposition(|&byte| byte == b'/') {
+            path = &path[..slash];
+            if let Some(keep) = directory.get_mut(path) {
+                *keep = true;
+            }
+        }
+    }
+    for item in pending {
+        if item.kind != T_DIR || directory[item.path.as_slice()] {
+            printer.print(item);
+        }
+    }
 }
 
 /// Whether the peer expects each entry's source path: it judges names by its own filters.
@@ -264,7 +311,12 @@ fn carries_source(features: u64) -> bool {
 }
 
 /// The server's side: stream the listing, then LIST_END with the code and the count.
-pub fn serve<W: Write>(writer: &mut W, sources: &[OsString], opts: &Options, features: u64) -> io::Result<i32> {
+pub fn serve<W: Write + Send + 'static>(
+    writer: W, sources: &[OsString], opts: &Options, features: u64, control: Arc<IoControl>,
+) -> io::Result<i32> {
+    let output = FrameOut::new(writer, None, control);
+    output.route_diagnostics();
+    let tx = output.tx();
     let mut count = 0u64;
     let code = walk(sources, opts, &mut |event| {
         match event {
@@ -274,20 +326,20 @@ pub fn serve<W: Write>(writer: &mut W, sources: &[OsString], opts: &Options, fea
                 if carries_source(features) {
                     e.str(&item.source);
                 }
-                xs_wire::write_frame(writer, frame_type::LIST_ENTRY, &e.bytes)?;
+                tx.send_bounded(frame_type::LIST_ENTRY, e.bytes)?;
                 count += 1;
             }
             Event::Note(text) => {
                 let message = xs_wire::Message { kind: msg_kind::OUT, code: 0, text };
-                xs_wire::write_frame(writer, frame_type::MSG, &message.encode())?;
+                tx.send_bounded(frame_type::MSG, message.encode())?;
             }
         }
         Ok(())
     })?;
     let mut e = Encoder::new();
     e.var(code as u64).var(count);
-    xs_wire::write_frame(writer, frame_type::LIST_END, &e.bytes)?;
-    writer.flush()?;
+    tx.send_bounded(frame_type::LIST_END, e.bytes)?;
+    output.finish()?;
     Ok(code)
 }
 
@@ -296,31 +348,32 @@ pub fn path_valid(path: &[u8]) -> bool {
     if path == b"." {
         return true;
     }
-    if path.is_empty() || path.len() > 1 << 20 || path.contains(&0) {
+    if path.is_empty() || path.contains(&0) {
         return false;
     }
-    path.split(|&b| b == b'/').all(|part| !part.is_empty() && part != b"." && part != b"..")
+    path.split(|&b| b == b'/').all(|part| {
+        !part.is_empty() && part.len() <= protocol::MAX_COMPONENT_BYTES && part != b"." && part != b".."
+    })
 }
 
 fn decode(payload: &[u8], features: u64) -> Option<Item> {
     let mut d = Decoder::new(payload);
-    let path = d.str().ok()?.to_vec();
+    let path = protocol::path_field(&mut d, protocol::MAX_PATH_BYTES).ok()?;
     let kind = d.byte().ok()?;
     let mode = d.var().ok()?;
     let size = d.var().ok()?;
     let mtime = d.svar().ok()?;
-    let target = d.str().ok()?.to_vec();
-    let source = if carries_source(features) { d.str().ok()?.to_vec() } else { Vec::new() };
+    let target = protocol::path_field(&mut d, protocol::MAX_PATH_BYTES).ok()?;
+    let source = if carries_source(features) { protocol::path_field(&mut d, protocol::MAX_PATH_BYTES).ok()? } else { &[] };
     let valid = d.is_empty()
-        && path_valid(&path)
+        && path_valid(path)
         && mode <= 0o7777
         && (T_REG..=T_BLK).contains(&kind)
         && size <= i64::MAX as u64
-        && target.len() <= 1 << 20
         && !target.contains(&0)
         && !source.contains(&0)
         && (kind == T_LNK || target.is_empty());
-    valid.then_some(Item { path, kind, mode: mode as u32, size: size as i64, mtime, target, source })
+    valid.then(|| Item { path: path.to_vec(), kind, mode: mode as u32, size: size as i64, mtime, target: target.to_vec(), source: source.to_vec() })
 }
 
 /// The client's side of a remote listing (`receive_listing`): print each entry with this
@@ -332,6 +385,7 @@ pub fn receive<R: Read>(input: &mut R, opts: &Options, features: u64, printer: &
     let verify = opts.relative || opts.files_from_set || opts.filters.has_cvs();
     let requests = opts.files_from_set.then(|| scan::FileRequests::new(opts));
     let mut pending: Vec<Item> = Vec::new();
+    let mut pending_bytes = 0;
     let mut count = 0u64;
     loop {
         let Some(frame) = protocol::read_checked(input, keepalive, features)? else {
@@ -359,7 +413,7 @@ pub fn receive<R: Read>(input: &mut R, opts: &Options, features: u64, printer: &
                 if !d.is_empty() || code > 255 || expected != count {
                     return protocol::bad("protocol error: malformed listing completion");
                 }
-                for item in &pending {
+                for item in pending.iter().filter(|_| verify) {
                     let directory = item.kind == T_DIR;
                     let reason = if requests.as_ref().is_some_and(|requests| !requests.permits(&item.path, directory)) {
                         "unrequested"
@@ -372,9 +426,7 @@ pub fn receive<R: Read>(input: &mut R, opts: &Options, features: u64, printer: &
                     crate::progress::eprint(&format!("xs-rs: rejecting {reason} file-list name: {name}"));
                     return Ok(4);
                 }
-                for item in &pending {
-                    printer.print(item);
-                }
+                print_pending(&pending, opts, printer);
                 return Ok(code as i32);
             }
             frame_type::LIST_ENTRY => {
@@ -382,12 +434,12 @@ pub fn receive<R: Read>(input: &mut R, opts: &Options, features: u64, printer: &
                     return protocol::bad("protocol error: malformed listing entry");
                 };
                 item.mode = crate::perms::apply(&opts.chmod_rules, item.mode, item.kind) & 0o7777;
-                if verify {
-                    pending.push(item);
+                if verify || opts.prune_empty {
+                    buffer_item(item, &mut pending, &mut pending_bytes)?;
                 } else {
                     printer.print(&item);
                 }
-                count += 1;
+                count = count.checked_add(1).ok_or_else(|| protocol::io_err("listing count"))?;
             }
             other => return protocol::bad(format!("protocol error: unexpected listing frame {other}")),
         }

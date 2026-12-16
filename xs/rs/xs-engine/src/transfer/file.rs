@@ -18,6 +18,14 @@ use crate::idmap;
 use crate::protocol::{Attrs, EntryMeta, HardlinkKey, Options};
 use crate::xattr;
 
+/// The receiver maps file I/O errors with this prefix to rsync's exit code 11.
+pub(super) const WRITE_FAILED: &str = "write failed on ";
+
+pub(super) fn write_error(path: &Path, error: io::Error) -> io::Error {
+    let text = format!("{WRITE_FAILED}\"{}\": {}", path.display(), crate::errors::describe(&error));
+    io::Error::new(error.kind(), text)
+}
+
 /// What the receiver keeps of a destination entry: from a bulk listing on macOS
 /// (`getattrlistbulk`), or a stat. Its accessors are `fs::Metadata`'s; `mode` carries the
 /// type bits as `st_mode` does.
@@ -152,13 +160,15 @@ impl From<&fs::Metadata> for Stat {
 }
 
 pub(super) struct InFile {
-    /// Where the data goes: a temporary name, or with `device` the destination itself.
+    /// Where the data goes: a temporary name or the destination itself.
     pub(super) temp: PathBuf,
     /// Keeps the temporary file registered for signal cleanup while this exists.
     pub(super) _guard: Option<TempGuard>,
     /// `--write-devices`: the data is written into the existing device at the final name,
     /// which is never truncated, renamed, given attributes or removed.
     pub(super) device: bool,
+    /// `--inplace`: a regular file at the final name. Failed transfers leave the inode in place.
+    pub(super) inplace: bool,
     /// With --partial: the verified prefix a signal may keep (`kept_prefix`).
     pub(super) kept: Option<Arc<AtomicI64>>,
     pub(super) file: File,
@@ -175,7 +185,7 @@ pub(super) struct InFile {
     pub(super) before: Option<Stat>,
     pub(super) event_path: Vec<u8>,
     pub(super) link_key: Option<HardlinkKey>,
-    /// The verified destination prefix restored into the temporary output.
+    /// The verified destination prefix already in the output.
     pub(super) prefix: i64,
     pub(super) prefix_ok: bool,
     /// Incoming chunk ranges reserved before their writes finish, for overlap checks.
@@ -190,10 +200,23 @@ pub(super) struct InFile {
 }
 
 impl InFile {
-    /// Drop a failed attempt's output (never a device written in place).
+    /// Drop a failed attempt's temporary output.
     pub(super) fn discard(&self) {
-        if !self.device {
+        if self.is_temporary() {
             let _ = fs::remove_file(&self.temp);
+        }
+    }
+
+    pub(super) fn is_temporary(&self) -> bool {
+        !self.device && !self.inplace
+    }
+
+    pub(super) fn layout(&self) -> crate::sparse::Layout {
+        use crate::sparse::Layout;
+        match (crate::sparse::enabled() && !self.device, self.inplace) {
+            (false, _) => Layout::Plain,
+            (true, false) => Layout::SparseNew,
+            (true, true) => Layout::SparseExisting,
         }
     }
 
@@ -391,6 +414,8 @@ pub(super) struct DestDir {
     /// The group a file created here gets: the directory's on macOS, or on Linux when it is
     /// setgid, ours otherwise (`need_dgid`, fs.cpp). A file already in that group needs no fchown.
     new_gid: Option<u32>,
+    /// Run when the last holder lets the directory go: its needed files are all in place.
+    done: Option<Box<dyn FnOnce() + Send + Sync>>,
 }
 
 impl DestDir {
@@ -414,14 +439,42 @@ impl DestDir {
     }
 
     pub(super) fn by_path(path: &Path) -> Self {
-        Self { path: path.to_path_buf(), fd: None, new_gid: None }
+        Self { path: path.to_path_buf(), fd: None, new_gid: None, done: None }
+    }
+
+    /// Call `done` once nothing holds this directory any more.
+    pub(super) fn when_done(mut self, done: impl FnOnce() + Send + Sync + 'static) -> Self {
+        self.done = Some(Box::new(done));
+        self
+    }
+
+    pub(super) fn open_inplace(&self, name: &[u8], path: &Path, before: &Stat, read: bool) -> io::Result<File> {
+        let result = (|| {
+            let file = match self.fd.as_ref() {
+                Some(fd) => ffi::open_output_at(fd, name, read)?,
+                None => OpenOptions::new()
+                    .read(read)
+                    .write(true)
+                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                    .open(path)?,
+            };
+            let metadata = file.metadata()?;
+            if !metadata.is_file() || (metadata.dev(), metadata.ino()) != (before.dev(), before.ino()) {
+                return Err(io::Error::other("destination changed since it was listed"));
+            }
+            Ok(file)
+        })();
+        result.map_err(|error| write_error(path, error))
     }
 }
 
 impl Drop for DestDir {
     fn drop(&mut self) {
-        if self.fd.is_some() {
+        if self.fd.take().is_some() {
             OPEN_DIRS.fetch_sub(1, Ordering::Relaxed);
+        }
+        if let Some(done) = self.done.take() {
+            done();
         }
     }
 }
@@ -482,6 +535,12 @@ pub(super) fn finish_infile(infile: &mut InFile, opts: &Options) -> io::Result<b
         device_attrs(&infile.file, &infile.attrs.clone().unwrap_or_default(), opts);
         return Ok(true);
     }
+    if infile.inplace {
+        let attrs = infile.attrs.as_ref().unwrap();
+        finish_inplace(&infile.file, &infile.final_path, total as u64, attrs, opts)
+            .map_err(|error| write_error(&infile.final_path, error))?;
+        return Ok(true);
+    }
     infile.file.set_len(total as u64)?;
     if opts.sparse {
         crate::sparse::compact(&infile.file)?;
@@ -528,6 +587,38 @@ fn write_contents(file: &File, bytes: &[u8], opts: &Options) -> io::Result<()> {
     Ok(())
 }
 
+fn finish_inplace(file: &File, path: &Path, length: u64, attrs: &Attrs, opts: &Options) -> io::Result<()> {
+    let open = file.metadata()?;
+    let named = fs::symlink_metadata(path)?;
+    if (open.dev(), open.ino()) != (named.dev(), named.ino()) {
+        return Err(io::Error::other("destination changed during in-place write"));
+    }
+    file.set_len(length)?;
+    let (uid, gid) = idmap::targets(opts, attrs);
+    let uid = uid.filter(|&id| id != open.uid());
+    let gid = gid.filter(|&id| id != open.gid());
+    if uid.is_some() || gid.is_some() {
+        let _ = ffi::fchown_fd(file.as_raw_fd(), uid, gid);
+    }
+    let mode = attrs.mode & 0o7777;
+    if open.mode() & 0o7777 != mode || mode & 0o6000 != 0 {
+        file.set_permissions(fs::Permissions::from_mode(mode))?;
+    }
+    if opts.xattrs != 0 {
+        let _ = xattr::apply(&attrs.xattrs, path, crate::protocol::T_REG, &opts.filters, opts);
+    }
+    if opts.acls {
+        let _ = acls::apply(&attrs.acls, path, crate::protocol::T_REG, attrs.mode, opts);
+    }
+    if let Some((atime, mtime)) = file_times(opts, attrs) {
+        let _ = ffi::set_file_times(file, atime, mtime);
+    }
+    if opts.fsync {
+        file.sync_all()?;
+    }
+    Ok(())
+}
+
 /// Whether a small file the destination lacks may be created under its own name, without a
 /// temporary name and a rename. An interrupted copy then leaves a file whose times were never
 /// set, which the next run's quick check resends; options that would accept such a file as
@@ -538,8 +629,7 @@ pub(super) fn direct_create(opts: &Options) -> bool {
 
 /// Write a small file in `dir` with the syscalls fs.cpp makes: create, write, fchown and
 /// fchmod only when they change something, futimens, close. A file the destination lacks
-/// (`fresh`) is created under its own name; any other is written under a temporary name and
-/// renamed into place. No path is walked when the directory is open.
+/// can be created under its own name. An existing regular file can be updated in place.
 pub(super) fn write_whole(
     dir: &DestDir,
     name: &[u8],
@@ -547,10 +637,10 @@ pub(super) fn write_whole(
     attrs: &Attrs,
     bytes: &[u8],
     opts: &Options,
-    fresh: bool,
+    before: Option<&Stat>,
 ) -> io::Result<()> {
     if opts.write_devices && is_device(final_path) {
-        let file = OpenOptions::new().write(true).open(final_path)?;
+        let file = crate::disk_image::open_sync_device(final_path, bytes.len() as u64)?;
         file.write_all_at(bytes, 0)?;
         if opts.fsync {
             file.sync_all()?;
@@ -558,12 +648,22 @@ pub(super) fn write_whole(
         device_attrs(&file, attrs, opts);
         return Ok(());
     }
+    if let Some(before) = before.filter(|before| opts.inplace && before.is_file()) {
+        let file = dir.open_inplace(name, final_path, before, false)?;
+        if opts.preallocate {
+            crate::sparse::preallocate(&file, bytes.len() as u64);
+        }
+        let layout = if opts.sparse { crate::sparse::Layout::SparseExisting } else { crate::sparse::Layout::Plain };
+        return layout.write(file.as_raw_fd(), bytes, 0, |run, at| file.write_all_at(run, at))
+            .and_then(|()| finish_inplace(&file, final_path, bytes.len() as u64, attrs, opts))
+            .map_err(|error| write_error(final_path, error));
+    }
     let Some(fd) = &dir.fd else {
         return write_whole_by_path(&dir.path, name, final_path, attrs, bytes, opts);
     };
     // `attrs.mode` is already `file_mode`'s answer, with or without -p.
     let created = (attrs.mode & 0o7777) | 0o600;
-    if fresh && direct_create(opts) {
+    if before.is_none() && direct_create(opts) {
         match ffi::create_at(fd, name, created) {
             Ok(file) => {
                 // A signal removes the half-written file, as it would a temporary one.

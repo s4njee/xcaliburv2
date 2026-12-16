@@ -28,7 +28,7 @@ fn engine_tree_names_versions_safety_and_sorting() {
         &path,
         [
             (b"./album//a10.txt".to_vec(), vec![0; 10]),
-            (b"album/a2.txt".to_vec(), vec![0; 2]),
+            (b"./album/a2.txt".to_vec(), vec![0; 2]),
             (b"album/a2.txt".to_vec(), vec![0; 4]),
             (b"/root-name".to_vec(), vec![0; 1]),
             (b"contains/../flagged".to_vec(), vec![0; 1]),
@@ -60,13 +60,14 @@ fn engine_tree_names_versions_safety_and_sorting() {
     assert!(
         session
             .view(root, &Query::All, Sort::default())
+            .unwrap()
             .rows
             .iter()
             .any(|row| row.name == r"odd\nname.txt"
                 && row.unsafe_name == Some(UnsafeName::ControlCharacter))
     );
 
-    let rows = session.view(album, &Query::All, Sort::default());
+    let rows = session.view(album, &Query::All, Sort::default()).unwrap();
     assert_eq!(
         rows.rows
             .iter()
@@ -78,20 +79,51 @@ fn engine_tree_names_versions_safety_and_sorting() {
     assert_eq!(rows.rows[0].version_count, 2);
     assert_eq!(rows.rows[0].packed, None);
     assert_eq!(rows.rows[0].kind, EntryKind::File);
-    let big = session.view(
-        album,
-        &Query::All,
-        Sort {
-            column: Column::Size,
-            descending: true,
-        },
-    );
+    let big = session
+        .view(
+            album,
+            &Query::All,
+            Sort {
+                column: Column::Size,
+                descending: true,
+            },
+        )
+        .unwrap();
     assert_eq!(big.rows[0].name, "a10.txt");
-    let query = session.view(root, &Query::Archive("A2.TXT".into()), Sort::default());
+    let query = session
+        .view(root, &Query::Archive("A2.TXT".into()), Sort::default())
+        .unwrap();
     assert_eq!(query.rows.len(), 1);
     assert_eq!(query.rows[0].path, "album/a2.txt");
     assert_eq!(query.rows[0].size, 4);
-    let root_rows = session.view(root, &Query::Folder("raw-".into()), Sort::default());
+    let superseded = session
+        .view(
+            root,
+            &Query::Archive("./album/a2.txt".into()),
+            Sort::default(),
+        )
+        .unwrap();
+    assert!(superseded.rows.is_empty());
+    let raw_spelling = session
+        .view(root, &Query::Archive("album//a10".into()), Sort::default())
+        .unwrap();
+    assert_eq!(raw_spelling.rows[0].path, "album/a10.txt");
+    let root_rows = session
+        .view(root, &Query::Folder("raw-".into()), Sort::default())
+        .unwrap();
+    assert_eq!(query.within, root_rows.within);
+    assert_eq!(
+        query
+            .folders
+            .iter()
+            .map(|folder| folder.id)
+            .collect::<Vec<_>>(),
+        root_rows
+            .folders
+            .iter()
+            .map(|folder| folder.id)
+            .collect::<Vec<_>>(),
+    );
     let raw = session
         .raw_member(root_rows.rows[0].entry.unwrap())
         .unwrap();
@@ -135,11 +167,13 @@ fn large_archive_latency() {
     assert!(took.as_secs_f64() < 1.0);
     let session = ArchiveSession::open(&path).unwrap();
     let start = Instant::now();
-    let results = session.view(
-        session.root(),
-        &Query::Archive("marked".into()),
-        Sort::default(),
-    );
+    let results = session
+        .view(
+            session.root(),
+            &Query::Archive("marked".into()),
+            Sort::default(),
+        )
+        .unwrap();
     let took = start.elapsed();
     assert_eq!(results.rows.len(), 1000);
     println!("100k-entry archive search: {took:?}");

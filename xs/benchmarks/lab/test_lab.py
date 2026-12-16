@@ -19,6 +19,7 @@ import agent
 import analyze
 import conduct
 import corpus
+import crypto_refresh
 import plan
 import planner
 import preflight
@@ -67,6 +68,55 @@ def inventory(**changes):
     report = copy.deepcopy(INVENTORY)
     report.update(changes)
     return report
+
+
+class CryptoRefresh(unittest.TestCase):
+    TRACE = '''debug1: Remote protocol version 2.0, remote software version OpenSSH_9.9 jump
+debug1: kex: algorithm: curve25519-sha256
+debug1: Remote protocol version 2.0, remote software version OpenSSH_10.0p2 Debian-7+deb13u4
+debug1: kex: algorithm: mlkem768x25519-sha256
+debug1: kex: host key algorithm: ssh-ed25519
+debug1: kex: server->client cipher: aes128-gcm@openssh.com MAC: <implicit> compression: none
+debug1: kex: client->server cipher: chacha20-poly1305@openssh.com MAC: <implicit> compression: none
+'''
+
+    def test_uses_the_target_negotiation_and_fresh_connection(self):
+        reply = 'neo\nLinux\n6.18.50\nPRETTY_NAME="Debian GNU/Linux 13 (trixie)"\n'
+        with unittest.mock.patch.object(crypto_refresh.subprocess, 'run', return_value=
+                                        subprocess.CompletedProcess([], 0, reply, self.TRACE)) as ssh:
+            observed = crypto_refresh.observe(HOSTS['neo'])
+        self.assertEqual(observed['server_ssh'], 'OpenSSH_10.0p2 Debian-7+deb13u4')
+        self.assertEqual(observed['key_exchange'], 'mlkem768x25519-sha256')
+        self.assertEqual(observed['cipher_to_server'], 'chacha20-poly1305@openssh.com')
+        self.assertEqual(observed['cipher_from_server'], 'aes128-gcm@openssh.com')
+        self.assertEqual(observed['os'], 'Debian GNU/Linux 13 (trixie)')
+        for setting in ('-oStrictHostKeyChecking=yes', '-oUpdateHostKeys=no', '-oControlPath=none'):
+            self.assertIn(setting, ssh.call_args.args[0])
+
+    def test_labels_an_authentication_failure_and_rejects_the_wrong_peer(self):
+        failed = subprocess.CompletedProcess([], 255, '', self.TRACE + 'u@neo.local: Permission denied (publickey).\n')
+        wrong_peer = subprocess.CompletedProcess([], 0, 'orion\nLinux\n6.18.50\n', self.TRACE)
+        with unittest.mock.patch.object(crypto_refresh.subprocess, 'run', side_effect=[failed, wrong_peer]):
+            self.assertEqual(crypto_refresh.observe(HOSTS['neo']), {'error': 'u@neo.local: Permission denied (publickey).'})
+            self.assertEqual(crypto_refresh.observe(HOSTS['neo']), {'error': 'expected neo, got orion'})
+
+    def test_incomplete_target_negotiation_is_not_filled_in_from_the_jump_host(self):
+        target_cipher = 'debug1: kex: client->server cipher: chacha20-poly1305@openssh.com MAC: <implicit> compression: none\n'
+        trace = self.TRACE.replace(target_cipher, '')
+        jump_exchange = 'debug1: kex: algorithm: curve25519-sha256\n'
+        trace = trace.replace(jump_exchange, jump_exchange + target_cipher)
+        result = subprocess.CompletedProcess([], 0, 'neo\nLinux\n6.18.50\n', trace)
+        with unittest.mock.patch.object(crypto_refresh.subprocess, 'run', return_value=result):
+            self.assertEqual(crypto_refresh.observe(HOSTS['neo']), {'error': 'SSH did not report cipher_to_server'})
+
+    def test_compares_os_and_ssh_versions_from_successful_observations(self):
+        before = {'neo': {'os': 'Debian 12', 'kernel': '6.12', 'server_ssh': 'OpenSSH_9.2'},
+                  'mac': {'error': 'no route'}}
+        current = {'neo': {'os': 'Debian 13', 'kernel': '6.12', 'server_ssh': 'OpenSSH_10.0'},
+                   'mac': {'os': 'macOS'}}
+        crypto_refresh.compare_versions(current, before)
+        self.assertEqual(set(current['neo']['version_changes']), {'os', 'server_ssh'})
+        self.assertNotIn('version_changes', current['mac'])
 
 
 class RouteVerdicts(unittest.TestCase):
@@ -551,6 +601,22 @@ class Plans(unittest.TestCase):
     LOCAL = {'link': 'neo-local-ssd', 'corpus': ['tiny-one'], 'scenario': ['fresh'], 'direction': ['neo>neo-ssd'],
              'client': ['receiver'], 'cache': ['cold']}
 
+    def test_crypto_sentinels_plan_setup_and_both_transfer_directions(self):
+        experiments = HERE.parent / 'experiments'
+        with unittest.mock.patch.object(stage, 'load_build', return_value={'rev12': 'test', 'artifacts': {}}):
+            setup = plan.load_spec(experiments / 'S4a-ssh-setup.toml')
+            setup = plan.make_plan(setup, self.config, self.pins, 1, 'setup')
+            throughput = plan.load_spec(experiments / 'S4b-ssh-throughput.toml')
+            throughput = plan.make_plan(throughput, self.config, self.pins, 2, 'throughput')
+        self.assertEqual(len(setup['cells']), 12)
+        self.assertEqual(setup['writes'], {'freya': 0, 'orion': 4 * 19 * 2 * 3})
+        self.assertEqual({(cell['ssh_setup']['reuse'], cell['ssh_setup']['delay_ms']) for cell in setup['cells']},
+                         {(False, 0), (False, 50), (True, 0), (True, 50)})
+        self.assertIn('delayssh.py', setup['scripts'])
+        self.assertEqual({(cell['sender'], cell['client']) for cell in throughput['cells']},
+                         {('freya', 'sender'), ('orion', 'receiver')})
+        self.assertEqual(throughput['corpora']['large-text-test']['bytes'], 1 << 30)
+
     def test_local_link_plans_cp_beside_rsync_without_interfaces(self):
         arms = {'rsync': {'tool': 'rsync', 'flags': ['-aH']}, 'cp-r': {'tool': 'cp', 'flags': ['-r'], 'verify': 'content'},
                 'cp-a': {'tool': 'cp', 'flags': ['-a']}}
@@ -899,7 +965,7 @@ class AgentPieces(unittest.TestCase):
         _, _, argv, _ = agent.transfer_command(self.XS, self.CELL, self.hosts(), 'run1', 'tag', addresses)
         self.assertEqual(argv[-1], 'u@192.168.1.156:/f/work/run1/tiny-one.fresh.neo-freya.sender.warm/xs/')
         rsh = argv[argv.index('-e') + 1]
-        self.assertEqual(rsh, agent.RSH + ' -oHostKeyAlias=freya.local')
+        self.assertEqual(rsh, agent.RSH + ' -v -S none -E /n/work/run1/logs/tag.ssh -oHostKeyAlias=freya.local')
         # A pull is started by freya, which has no address recorded for neo: it uses the name.
         _, _, argv, _ = agent.transfer_command(self.XS, dict(self.CELL, client='receiver'), self.hosts(), 'run1', 'tag', addresses)
         self.assertEqual(argv[-2], 'u@neo.local:/n/corpora/tiny-one/')
@@ -916,9 +982,9 @@ class AgentPieces(unittest.TestCase):
     def test_an_arm_can_add_ssh_options(self):
         arm = dict(self.XS, ssh_options=['-c', 'aes128-gcm@openssh.com'])
         _, _, argv, _ = agent.transfer_command(arm, self.CELL, self.hosts(), 'run1', 'tag')
-        self.assertEqual(argv[argv.index('-e') + 1], agent.RSH + ' -c aes128-gcm@openssh.com')
+        self.assertEqual(argv[argv.index('-e') + 1], agent.RSH + ' -v -S none -E /n/work/run1/logs/tag.ssh -c aes128-gcm@openssh.com')
         _, _, plain, _ = agent.transfer_command(self.XS, self.CELL, self.hosts(), 'run1', 'tag')
-        self.assertEqual(plain[plain.index('-e') + 1], agent.RSH)
+        self.assertEqual(plain[plain.index('-e') + 1], agent.RSH + ' -v -S none -E /n/work/run1/logs/tag.ssh')
 
     def test_an_arm_can_choose_which_end_starts(self):
         cell = dict(self.CELL, client='arm')
@@ -1096,6 +1162,25 @@ class Analysis(unittest.TestCase):
         self.assertEqual({row['verdict'] for row in result['effects'] if not row['primary']}, {'descriptive'})
         absolute = {row['arm']: row for row in result['absolutes'] if row['metric'] == 'wall_s'}
         self.assertGreater(absolute['rsync']['geomean'], absolute['xs']['geomean'])
+
+    def test_ssh_drift_has_separate_cohorts_and_requires_a_declared_comparison(self):
+        self.run_directory('r1', self.RATIOS[:4])
+        path = self.experiment / 'r1' / 'samples.jsonl'
+        samples = analyze.records(path)
+        for row in samples:
+            if row['block'] != 0:
+                kex = 'hybrid' if row['block'] == 1 or row['arm'] == 'xs' else 'classical'
+                row['transport'] = {'kind': 'ssh', 'key_exchanges': [kex]}
+                if row['block'] == 3:
+                    row['expected_kex'] = kex
+        path.write_text(''.join(json.dumps(row) + '\n' for row in samples))
+        results = analyze.analyse([path.parent])
+        pairs = results['pairs']
+        self.assertEqual({row['block'] for row in pairs}, {0, 1, 3})
+        self.assertEqual(len({row['cell_id'] for row in pairs}), 3)
+        self.assertIn('rsync=classical, xs=hybrid', {row['ssh_exchanges'] for row in pairs})
+        self.assertEqual(results['summary']['incompatible_ssh_pairs'], 1)
+        self.assertIn('## SSH exchanges', report.render(results))
 
     def test_another_arm_can_be_the_control(self):
         self.run_directory('r1', self.RATIOS)
@@ -1593,6 +1678,11 @@ class PlannerGate(unittest.TestCase):
         'hosts': {'neo': {'builds': ['21ae6844ed20'], 'corpora': ['tiny-one', 'real-psample']},
                   'neo-ssd': {'builds': ['21ae6844ed20'], 'corpora': []}},
     }
+
+    def setUp(self):
+        # The fixtures distinguish a recorded local build from one staged at both peers.
+        catalog = {'21ae6844ed20': {'rev12': '21ae6844ed20'}, 'dd6f5121d506': {'rev12': 'dd6f5121d506'}}
+        self.enterContext(unittest.mock.patch.object(stage, 'load_build', side_effect=catalog.__getitem__))
 
     def item(self, **changes):
         base = {'id': 'try it', 'question': 'q', 'hypothesis': 'h', 'why': 'w', 'front': False, 'link': 'neo-local-ssd',

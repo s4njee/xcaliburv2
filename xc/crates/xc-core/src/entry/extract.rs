@@ -4,6 +4,7 @@ use super::{Entry, EntryContent, Kind, backup, selinux, stripped};
 use crate::Error;
 use crate::ErrorKind;
 use crate::error::{Context, Result, fail, require};
+use crate::manifest::{ExtractionDigest, VerifiedContent};
 use crate::times::set_file_handle_times;
 use cap_std::ambient_authority;
 use cap_std::fs::{Dir, Metadata, OpenOptions};
@@ -15,6 +16,7 @@ use std::io::{self, Read};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use xattr::FileExt;
 
 #[doc(hidden)]
@@ -46,13 +48,152 @@ pub struct Extractor {
     policy: ExtractPolicy,
     directories: DirectoryQueue,
     implicit_dirs: HashSet<PathBuf>,
-    links: Vec<(PathBuf, PathBuf)>,
+    published_files: Option<HashSet<PathBuf>>,
+    links: Vec<DeferredLink>,
+    checked_links: Vec<CheckedLink>,
+}
+
+struct DeferredLink {
+    path: PathBuf,
+    target: PathBuf,
+    original: Option<Metadata>,
+}
+
+struct CheckedLink {
+    path: PathBuf,
+    target: PathBuf,
+    entry: Entry,
+    restore: Restore,
+    digest: ExtractionDigest,
 }
 
 // Only xct's explicit --absolute-names opt-in selects ambient operations.
 pub enum Destination {
     Confined(Dir),
     Ambient(PathBuf),
+}
+
+// A private directory in the destination's filesystem. Keep it anchored
+// to the same parent descriptor used for publication.
+struct Replacement {
+    parent: Dir,
+    name: OsString,
+    staging: Dir,
+}
+
+impl Replacement {
+    fn new(parent: Dir) -> io::Result<Self> {
+        use cap_std::fs::{DirBuilder, DirBuilderExt};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let mut builder = DirBuilder::new();
+        builder.mode(0o700);
+        loop {
+            crate::check_interrupt()?;
+            let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+            let name = OsString::from(format!(".xc-replace-{}-{sequence}", std::process::id()));
+            match parent.create_dir_with(&name, &builder) {
+                Ok(()) => match open_directory(&parent, Path::new(&name)) {
+                    Ok(directory) => {
+                        return Ok(Self {
+                            parent,
+                            name,
+                            staging: Dir::from_std_file(directory),
+                        });
+                    }
+                    Err(error) => {
+                        let _ = parent.remove_dir(&name);
+                        return Err(error);
+                    }
+                },
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    fn open(&self, mode: u32) -> io::Result<File> {
+        use cap_std::fs::OpenOptionsExt;
+        let mut options = OpenOptions::new();
+        options
+            .write(true)
+            .create_new(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .mode(mode);
+        self.staging
+            .open_with("member", &options)
+            .map(cap_std::fs::File::into_std)
+    }
+
+    fn publish(&self, leaf: &Path, original: Option<&Metadata>) -> io::Result<()> {
+        use cap_std::fs::MetadataExt;
+        crate::check_interrupt()?;
+        let Some(original) = original else {
+            return self.publish_new(leaf);
+        };
+        let current = self.parent.symlink_metadata(leaf)?;
+        if current.dev() != original.dev()
+            || current.ino() != original.ino()
+            || current.ctime() != original.ctime()
+            || current.ctime_nsec() != original.ctime_nsec()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "destination changed during extraction",
+            ));
+        }
+        if original.is_dir() {
+            self.parent.remove_dir(leaf)?;
+            return self.publish_new(leaf);
+        }
+        self.staging.rename("member", &self.parent, leaf)
+    }
+
+    fn publish_new(&self, leaf: &Path) -> io::Result<()> {
+        #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+        match rustix::fs::renameat_with(
+            &self.staging,
+            "member",
+            &self.parent,
+            leaf,
+            rustix::fs::RenameFlags::NOREPLACE,
+        ) {
+            Ok(()) => return Ok(()),
+            Err(
+                rustix::io::Errno::NOSYS | rustix::io::Errno::INVAL | rustix::io::Errno::NOTSUP,
+            ) => {}
+            Err(error) => return Err(error.into()),
+        }
+        self.staging.hard_link("member", &self.parent, leaf)
+    }
+
+    fn publish_link(&self, leaf: &Path, original: &Metadata) -> io::Result<()> {
+        use cap_std::fs::MetadataExt;
+        let current = self.parent.symlink_metadata(leaf)?;
+        // Publishing a target or staging an alias can change the old inode's ctime.
+        if (current.dev(), current.ino()) != (original.dev(), original.ino())
+            || current.modified()? != original.modified()?
+            || (current.len(), current.mode(), current.uid(), current.gid())
+                != (
+                    original.len(),
+                    original.mode(),
+                    original.uid(),
+                    original.gid(),
+                )
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "destination changed during extraction",
+            ));
+        }
+        self.publish(leaf, Some(&current))
+    }
+}
+
+impl Drop for Replacement {
+    fn drop(&mut self) {
+        let _ = self.staging.remove_file("member");
+        let _ = self.parent.remove_dir(&self.name);
+    }
 }
 
 impl Destination {
@@ -66,19 +207,10 @@ impl Destination {
     }
 
     pub(crate) fn open_for_comparison(&self, path: &Path) -> io::Result<File> {
-        use cap_std::fs::OpenOptionsExt;
         let Self::Confined(dir) = self else {
             return Err(io::Error::other("comparison needs a confined destination"));
         };
-        let mut options = OpenOptions::new();
-        options
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-        let file = dir.open_with(path, &options)?.into_std();
-        if !file.metadata()?.is_file() {
-            return Err(io::Error::other("comparison needs a regular file"));
-        }
-        Ok(file)
+        open_comparison_file(dir, path)
     }
 
     fn metadata(&self, path: &Path) -> io::Result<Metadata> {
@@ -461,12 +593,17 @@ impl Extractor {
             } else {
                 Destination::Confined(root)
             };
+        let published_files =
+            (!policy.gnu && !policy.absolute_names && policy.existing == Existing::Replace)
+                .then(HashSet::new);
         Ok(Self {
             root,
             policy,
             directories: DirectoryQueue::default(),
             implicit_dirs,
+            published_files,
             links: Vec::new(),
+            checked_links: Vec::new(),
         })
     }
 
@@ -535,11 +672,21 @@ impl Extractor {
         };
         match result {
             Ok(()) => {
-                self.links
-                    .retain(|(dest, _)| dest != path && !(recursive && dest.starts_with(path)));
+                self.links.retain(|link| {
+                    link.path != path && !(recursive && link.path.starts_with(path))
+                });
+                self.checked_links.retain(|link| {
+                    link.path != path && !(recursive && link.path.starts_with(path))
+                });
                 self.directories.remove(path, recursive);
                 self.implicit_dirs
                     .retain(|dir| dir != path && !(recursive && dir.starts_with(path)));
+                if let Some(files) = &mut self.published_files {
+                    files.remove(path);
+                    if recursive {
+                        files.retain(|file| !file.starts_with(path));
+                    }
+                }
                 Ok(())
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -561,6 +708,22 @@ impl Extractor {
     }
 
     pub fn restore_entry(
+        &mut self,
+        entry: &Entry,
+        data: &mut dyn EntryContent,
+        restore: Restore,
+    ) -> Result<ExtractOutcome> {
+        let result = self.restore_one(entry, data, restore)?;
+        if !self.checked_links.is_empty()
+            && let Some(path) = self.member_path(&entry.path)?
+            && self.checked_links.iter().any(|link| link.target == path)
+        {
+            self.finish_checked_links(false)?;
+        }
+        Ok(result)
+    }
+
+    fn restore_one(
         &mut self,
         entry: &Entry,
         data: &mut dyn EntryContent,
@@ -618,6 +781,24 @@ impl Extractor {
         };
         if !self.policy.delay_directories {
             self.restore_directories(Some(&path))?;
+        }
+        if let (Some(target), Some(digest)) = (hardlink.as_ref(), data.extraction_digest())
+            && matches!(self.root, Destination::Confined(_))
+            && (self.policy.existing == Existing::Replace || self.existing_entry(&path)?.is_none())
+            && matches!(
+                self.root.symlink_metadata(target),
+                Err(error) if error.kind() == io::ErrorKind::NotFound
+            )
+        {
+            self.forget_links(&path);
+            self.checked_links.push(CheckedLink {
+                path,
+                target: target.clone(),
+                entry: entry.clone(),
+                restore,
+                digest: digest.clone(),
+            });
+            return Ok(ExtractOutcome::default());
         }
         let saved = if let Some(backup) = self.policy.backup.as_ref().filter(|policy| {
             !(policy.saves_directories()
@@ -684,6 +865,90 @@ impl Extractor {
             }
             other => at_destination(other, visible, operation)?,
         };
+        if let Some(target) = &hardlink
+            && data.extraction_digest().is_none()
+            && let Some(files) = &mut self.published_files
+        {
+            files.remove(path);
+            // The destination can still contain the target from an earlier extraction.
+            let target_is_ready = files.contains(target);
+            self.forget_links(path);
+            at_destination(
+                self.create_parents(crate::parent_of(path)),
+                visible,
+                operation,
+            )?;
+            if target_is_ready && self.try_hardlink(path, target, existing.as_ref())? {
+                self.record_published_file(path);
+            } else {
+                self.links.push(DeferredLink {
+                    path: path.to_owned(),
+                    target: target.clone(),
+                    original: existing,
+                });
+            }
+            return Ok(ExtractOutcome::default());
+        }
+        // Verified entries and replacements of regular files are written
+        // in private until their bytes and metadata are ready to publish.
+        let checked = data.extraction_digest().is_some()
+            && (existing.is_none() || self.policy.existing == Existing::Replace);
+        let replace_file = self.policy.existing == Existing::Replace
+            && matches!(entry.kind, Kind::File)
+            && existing.as_ref().is_some_and(Metadata::is_file);
+        if !self.policy.gnu
+            && matches!(self.root, Destination::Confined(_))
+            && (checked || replace_file)
+        {
+            if existing.is_none() {
+                at_destination(
+                    self.create_parents(crate::parent_of(path)),
+                    visible,
+                    operation,
+                )?;
+            }
+            let parent = at_destination(
+                self.root.open_dir(crate::parent_of(path)),
+                visible,
+                operation,
+            )?;
+            let leaf = path
+                .file_name()
+                .ok_or_else(|| Error::corrupt("missing replacement name"))?;
+            let workspace = at_destination(Replacement::new(parent), visible, operation)?;
+            if let (Some(target), Some(digest), Destination::Confined(root)) =
+                (&hardlink, data.extraction_digest(), &self.root)
+            {
+                at_destination(
+                    root.hard_link(target, &workspace.staging, "member"),
+                    visible,
+                    operation,
+                )?;
+                let file = at_destination(
+                    open_comparison_file(&workspace.staging, Path::new("member")),
+                    visible,
+                    operation,
+                )?;
+                digest.verify_reader(file)?;
+            } else {
+                let file = at_destination(workspace.open(entry.mode & 0o777), visible, operation)?;
+                self.write_file_contents(file, entry, data, restore, visible)?;
+            }
+            at_destination(
+                workspace.publish(Path::new(leaf), existing.as_ref()),
+                visible,
+                "Cannot publish replacement",
+            )?;
+            self.forget_links(path);
+            if matches!(entry.kind, Kind::File | Kind::Hardlink(_)) {
+                self.record_published_file(path);
+            }
+            if existing.is_some_and(|metadata| metadata.is_dir()) {
+                self.directories.remove(path, false);
+                self.implicit_dirs.remove(path);
+            }
+            return Ok(ExtractOutcome::default());
+        }
         let mut in_place = false;
         if let Some(ref existing) = existing {
             let old_dir = existing.is_dir();
@@ -806,10 +1071,13 @@ impl Extractor {
             at_destination(parent, visible, operation)?;
         }
         match &entry.kind {
-            Kind::Directory => self.create_directory(path, visible, entry, restore)?,
+            Kind::Directory => {
+                self.create_directory(path, visible, entry, restore)?;
+                self.forget_links(path);
+            }
             Kind::File => {
-                self.links.retain(|(dest, _)| dest != path);
-                let mut file = at_destination(
+                self.forget_links(path);
+                let file = at_destination(
                     self.root.open_file(path, in_place, entry.mode & 0o777),
                     visible,
                     operation,
@@ -825,24 +1093,15 @@ impl Extractor {
                     }
                     at_destination(file.set_len(0), visible, "Cannot truncate")?;
                 }
-                let result = (|| -> Result<()> {
-                    let count = data.write_file(&mut file)?;
-                    if count != entry.size {
-                        return Err(Error::corrupt(format!(
-                            "incorrect uncompressed size for {}",
-                            entry.path.display()
-                        ))
-                        .at_member(&entry.path));
-                    }
-                    self.metadata(file, entry, restore, visible)
-                })();
+                let result = self.write_file_contents(file, entry, data, restore, visible);
                 if result.is_err() && !in_place {
                     let _ = self.root.remove_file(path);
                 }
                 result?;
+                self.record_published_file(path);
             }
             Kind::Symlink(target) => {
-                self.links.retain(|(dest, _)| dest != path);
+                self.forget_links(path);
                 at_destination(self.root.symlink_contents(target, path), visible, operation)?;
                 if let Err(error) = self.symlink_metadata(path, entry, &restore) {
                     let _ = self.root.remove_file(path);
@@ -851,14 +1110,47 @@ impl Extractor {
             }
             Kind::Hardlink(_) => {
                 let target = hardlink.expect("prevalidated hardlink target");
-                self.links.retain(|(dest, _)| dest != path);
-                if !self.try_hardlink(path, &target)? {
-                    self.links.push((path.to_owned(), target));
+                self.forget_links(path);
+                if !self.try_hardlink(path, &target, None)? {
+                    self.links.push(DeferredLink {
+                        path: path.to_owned(),
+                        target,
+                        original: None,
+                    });
                 }
             }
             Kind::Unsupported => unreachable!(),
         }
         Ok(ExtractOutcome::default())
+    }
+
+    fn forget_links(&mut self, path: &Path) {
+        self.links.retain(|link| link.path != path);
+        self.checked_links.retain(|link| link.path != path);
+    }
+
+    fn record_published_file(&mut self, path: &Path) {
+        if let Some(files) = &mut self.published_files {
+            files.insert(path.to_owned());
+        }
+    }
+
+    fn write_file_contents(
+        &self,
+        mut file: File,
+        entry: &Entry,
+        data: &mut dyn EntryContent,
+        restore: Restore,
+        visible: &Path,
+    ) -> Result<()> {
+        if data.write_file_within(&mut file, entry.size)? != entry.size {
+            return Err(Error::corrupt(format!(
+                "incorrect uncompressed size for {}",
+                entry.path.display()
+            ))
+            .at_member(&entry.path));
+        }
+        self.metadata(file, entry, restore, visible)
     }
 
     fn create_directory(
@@ -903,15 +1195,23 @@ impl Extractor {
     }
 
     fn restore_directories(&mut self, before: Option<&Path>) -> Result<()> {
+        if self.directories.queue.is_empty() {
+            return Ok(());
+        }
+        crate::check_interrupt()?;
         let all = match before {
             None => self.directories.take(),
             Some(path) => {
                 let links = &self.links;
+                let checked_links = &self.checked_links;
                 self.directories.take_where(|queued| {
                     (queued.path == path
                         || queued.path != Path::new(".") && !path.starts_with(&queued.path))
-                        && !links.iter().any(|(dest, _)| {
-                            queued.path == Path::new(".") || dest.starts_with(&queued.path)
+                        && !links.iter().any(|link| {
+                            queued.path == Path::new(".") || link.path.starts_with(&queued.path)
+                        })
+                        && !checked_links.iter().any(|link| {
+                            queued.path == Path::new(".") || link.path.starts_with(&queued.path)
                         })
                 })
             }
@@ -920,6 +1220,7 @@ impl Extractor {
         all.reverse();
         all.sort_by_key(|dir| std::cmp::Reverse(dir.path.components().count()));
         for queued in all {
+            crate::check_interrupt()?;
             let file = match self.root.open_directory(&queued.path) {
                 Ok(file) => file,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
@@ -949,7 +1250,12 @@ impl Extractor {
         Ok(())
     }
 
-    fn try_hardlink(&self, path: &Path, target: &Path) -> Result<bool> {
+    fn try_hardlink(
+        &self,
+        path: &Path,
+        target: &Path,
+        original: Option<&Metadata>,
+    ) -> Result<bool> {
         match self.root.symlink_metadata(target) {
             Ok(metadata) => require!(
                 self.policy.absolute_names || metadata.is_file(),
@@ -963,7 +1269,30 @@ impl Extractor {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(e) => return Err(e.into()),
         }
-        self.root.hard_link(target, path)?;
+        if let (Some(original), Destination::Confined(root)) = (original, &self.root) {
+            let parent = self.root.open_dir(crate::parent_of(path))?;
+            let workspace = Replacement::new(parent)?;
+            root.hard_link(target, &workspace.staging, "member")?;
+            require!(
+                workspace.staging.symlink_metadata("member")?.is_file(),
+                ErrorKind::Corrupt {
+                    entry: Some(path.to_owned()),
+                    offset: None
+                },
+                "hardlink target is not a file: {}",
+                target.display()
+            );
+            let leaf = path
+                .file_name()
+                .ok_or_else(|| Error::corrupt("missing hardlink name"))?;
+            at_destination(
+                workspace.publish_link(Path::new(leaf), original),
+                &self.display_path(path),
+                "Cannot publish hardlink",
+            )?;
+        } else {
+            self.root.hard_link(target, path)?;
+        }
         Ok(true)
     }
 
@@ -1094,33 +1423,86 @@ impl Extractor {
         }
     }
 
+    pub(crate) fn has_deferred_work(&self) -> bool {
+        !self.links.is_empty()
+            || !self.checked_links.is_empty()
+            || !self.directories.queue.is_empty()
+    }
+
     pub fn finish(mut self) -> Result<()> {
+        self.finish_checked_links(true)?;
+        let mut unresolved = HashSet::with_capacity(self.links.len());
+        for link in &self.links {
+            crate::check_interrupt()?;
+            unresolved.insert(link.path.clone());
+        }
         while !self.links.is_empty() {
             let mut pending = Vec::new();
-            let mut progress = false;
-            for (dest, target) in std::mem::take(&mut self.links) {
-                if self.try_hardlink(&dest, &target)? {
-                    progress = true;
+            let count = unresolved.len();
+            for link in std::mem::take(&mut self.links) {
+                crate::check_interrupt()?;
+                if !unresolved.contains(&link.target)
+                    && self.try_hardlink(&link.path, &link.target, link.original.as_ref())?
+                {
+                    unresolved.remove(&link.path);
                 } else {
-                    pending.push((dest, target));
+                    pending.push(link);
                 }
             }
             require!(
-                progress,
+                unresolved.len() < count,
                 ErrorKind::Corrupt {
                     entry: None,
                     offset: None
                 },
                 "missing hardlink target {}",
-                pending[0].1.display()
+                pending[0].target.display()
             );
             self.links = pending;
         }
         self.restore_directories(None)
     }
+
+    fn finish_checked_links(&mut self, required: bool) -> Result<()> {
+        while !self.checked_links.is_empty() {
+            let pending = std::mem::take(&mut self.checked_links);
+            let count = pending.len();
+            for link in pending {
+                crate::check_interrupt()?;
+                let mut empty: &mut dyn Read = &mut io::empty();
+                let mut data = VerifiedContent::new(&mut empty, &link.digest);
+                self.restore_one(&link.entry, &mut data, link.restore)?;
+            }
+            if count == self.checked_links.len() {
+                if required {
+                    let missing = &self.checked_links[0];
+                    return Err(Error::corrupt(format!(
+                        "missing hardlink target {}",
+                        missing.target.display()
+                    ))
+                    .at_member(&missing.path));
+                }
+                break;
+            }
+        }
+        Ok(())
+    }
 }
 
-fn open_directory(root: &Dir, path: &Path) -> io::Result<File> {
+pub(crate) fn open_comparison_file(root: &Dir, path: &Path) -> io::Result<File> {
+    use cap_std::fs::OpenOptionsExt;
+    let mut options = OpenOptions::new();
+    options
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let file = root.open_with(path, &options)?.into_std();
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("comparison needs a regular file"));
+    }
+    Ok(file)
+}
+
+pub(crate) fn open_directory(root: &Dir, path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true);
     cap_std::fs::OpenOptionsExt::custom_flags(
@@ -1134,6 +1516,61 @@ fn open_directory(root: &Dir, path: &Path) -> io::Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replacement_refuses_to_publish_over_a_changed_destination() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = Dir::open_ambient_dir(root.path(), ambient_authority()).unwrap();
+        let leaf = Path::new("existing");
+        parent.write(leaf, b"original").unwrap();
+        let original = parent.symlink_metadata(leaf).unwrap();
+        let replacement = Replacement::new(parent.try_clone().unwrap()).unwrap();
+        use std::io::Write;
+        replacement
+            .open(0o644)
+            .unwrap()
+            .write_all(b"archive member")
+            .unwrap();
+
+        parent.rename(leaf, &parent, "moved").unwrap();
+        parent.write(leaf, b"concurrent replacement").unwrap();
+        assert_eq!(
+            replacement
+                .publish(leaf, Some(&original))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        drop(replacement);
+        assert_eq!(parent.read(leaf).unwrap(), b"concurrent replacement");
+        assert_eq!(parent.entries().unwrap().count(), 2);
+    }
+
+    #[test]
+    fn a_hardlink_keeps_the_version_of_its_target_already_restored() {
+        let root = tempfile::tempdir().unwrap();
+        let mut extractor = Extractor::new(root.path(), true, false, 0).unwrap();
+        let file = Entry {
+            path: "target".into(),
+            kind: Kind::File,
+            size: 3,
+            mode: 0o644,
+            mtime: None,
+        };
+        let link = Entry {
+            path: "alias".into(),
+            kind: Kind::Hardlink(file.path.clone()),
+            size: 0,
+            mode: 0o644,
+            mtime: None,
+        };
+        extractor.entry(&file, &mut &b"old"[..]).unwrap();
+        extractor.entry(&link, &mut io::empty()).unwrap();
+        extractor.entry(&file, &mut &b"new"[..]).unwrap();
+        extractor.finish().unwrap();
+        assert_eq!(fs::read(root.path().join("target")).unwrap(), b"new");
+        assert_eq!(fs::read(root.path().join("alias")).unwrap(), b"old");
+    }
 
     fn directory(path: &str, inode: u64) -> DirectoryRestore {
         DirectoryRestore {

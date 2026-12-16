@@ -40,7 +40,7 @@ Decisions go in `plan.md` §11, and spike results in `spikes/<name>/RESULTS.md`.
 | §10 | Settings |
 | §11 | Performance budgets |
 | §12 | Testing |
-| §13 | Milestones D0–D5 (**current: D5**, all but the owner's launcher and KWin checks; D0 and D1 done 2026-12-01, D2–D4 2026-12-02) |
+| §13 | Completed milestones D0–D5 |
 | §14 | Open questions |
 
 ---
@@ -551,7 +551,7 @@ Context menu on a tile or row:
 ## 10. Settings
 
 There will be a `[diskusage]` table in `config.toml` and a "Disk usage" section in the settings
-pane. They are added to `docs/settings-backlog.md` as new S-items when D4 starts.
+pane. They are added to `backlog.md` as new S-items when D4 starts.
 
 | Key | Default | Values |
 |---|---|---|
@@ -619,7 +619,7 @@ Release build on the owner's machine, measured in `spikes/du-scan` (D0), then ke
 
 ## 13. Milestones
 
-Each milestone ends with a demo and its exit check, as plan §9 does. **Current: D2.**
+Each milestone ends with a demo and its exit check, as plan §9 does.
 
 ### D0 — Spikes (3–4 days) — done 2026-12-01
 
@@ -864,7 +864,7 @@ trait, mount rules, classes, ncdu JSON) and a headless `xxdu` in `crates/xxplore
   - Trashing from the map frees space and Undo restores it (e2e).
   - The fault-injection test of a target changed between scan and delete passes.
 
-### D5 — `xxdu` standalone app and release (3–4 days) — done 2026-12-02 except the owner's checks
+### D5 — `xxdu` standalone app and release (3–4 days) — done 2026-12-02
 
 **Outcome:**
 
@@ -874,12 +874,13 @@ trait, mount rules, classes, ncdu JSON) and a headless `xxdu` in `crates/xxplore
   - "Show in xxplorer" and Properties call `org.freedesktop.FileManager1`
     (`xx_sys::dbus::file_manager_show`), so they go to whichever file manager owns it.
 - **Single instance:** `dev.xxplorer.DiskUsage` at `/dev/xxplorer/DiskUsage`, interface
-  `dev.xxplorer.DiskUsage1`. `Analyze(path)` opens a window (a second launch forwards and
-  exits); `Locations` gives each window's `du` line, for scripts. `XXDU_MULTI_INSTANCE` opts
-  out.
+  `dev.xxplorer.DiskUsage1`. A second launch forwards the root and scan options and exits.
+  `Analyze(path)` opens a window with the shared settings. `Locations` gives each window's
+  `du` line for scripts. `XXDU_MULTI_INSTANCE` opts out.
 - **CLI:**
   - `xxdu [--apparent] [-x|--no-one-file-system] [--exclude GLOB]... [PATH]` opens a window.
     The options override `[diskusage]` for that view (`diskusage::Overrides`).
+    Explicit filesystem or exclusion flags start a fresh scan and leave the shared cache alone.
   - `--import FILE.json` opens an ncdu export in a window, state `imported`, no scan.
   - `--export` is unchanged; D1's text summary moved from `--import` to `--summary`;
     `--compare` is unchanged.
@@ -894,6 +895,7 @@ trait, mount rules, classes, ncdu JSON) and a headless `xxdu` in `crates/xxplore
   - the map's menu ▸ Show in xxplorer reaches xxplorer through FileManager1, which shows
     `videos/` with film.mkv selected (xxplorer owns FileManager1 on that private bus only);
   - a second launch opens its window in the running instance and exits;
+  - a forwarded exclusion still applies when the shared cache already has a scan;
   - `--import` opens a window "from an ncdu export".
 - **Installed and checked on KWin (2026-12-02):**
   - `scripts/install-local.sh` (no `--default`) installed both apps. KRunner lists "Disk

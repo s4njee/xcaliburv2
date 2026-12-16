@@ -41,7 +41,7 @@ if [[ "${1:-}" == --nested ]]; then
         fail "$2 (bar $got, expected about $1)"
     }
     settings() { keys ctrl-shift-comma; sleep 0.5; }
-    close() { ptr move "${ACCENT_CLOSE_X:-913}" "${ACCENT_CLOSE_Y:-666}" click; sleep 0.4; }
+    close() { ptr move "${ACCENT_CLOSE_X:-1035}" "${ACCENT_CLOSE_Y:-104}" click; sleep 0.4; }
     "$cargo_target/debug/spike-set-scale" 1 1280 800 >/dev/null
     "$cargo_target/debug/xxplorer" "$H" >"$W/app.log" 2>&1 &
     sleep 3
@@ -55,7 +55,7 @@ if [[ "${1:-}" == --nested ]]; then
         exit
     fi
     # Swatches: Blue, Purple, Pink, Red, … 26 px apart.
-    ptr move "${ACCENT_RED_X:-728}" "${ACCENT_SWATCH_Y:-425}" click
+    ptr move "${ACCENT_RED_X:-673}" "${ACCENT_SWATCH_Y:-475}" click
     grim "$out/accent-red.png"
     close
     expect_bar 229,72,77 "the red swatch makes the accent red"
@@ -63,7 +63,7 @@ if [[ "${1:-}" == --nested ]]; then
     pass "accent: a swatch sets the accent colour, and is saved"
 
     settings
-    ptr move "${ACCENT_HEX_X:-900}" "${ACCENT_SWATCH_Y:-425}" click
+    ptr move "${ACCENT_HEX_X:-845}" "${ACCENT_SWATCH_Y:-475}" click
     keys ctrl-a
     keys shift-3 c 1 a 3 b 2
     grim "$out/accent-typed.png"
@@ -72,9 +72,9 @@ if [[ "${1:-}" == --nested ]]; then
     pass "accent: a typed colour code sets the accent"
 
     settings
-    ptr move "${ACCENT_SELECT_X:-795}" "${ACCENT_SELECT_Y:-382}" click
+    ptr move "${ACCENT_SELECT_X:-811}" "${ACCENT_SELECT_Y:-431}" click
     sleep 0.3
-    ptr move "${ACCENT_SELECT_X:-795}" "${ACCENT_THEME_Y:-461}" click
+    ptr move "${ACCENT_SELECT_X:-811}" "${ACCENT_THEME_Y:-510}" click
     close
     expect_bar 37,99,196 "Theme goes back to the theme's own blue"
     pass "accent: Theme goes back to the theme's colour"
@@ -88,6 +88,8 @@ H="$W/home"
 mkdir -p "$H/Documents" "$W/config" "$W/runtime" "$W/xdg/"{cache,state,data,config/xxplorer}
 chmod 700 "$W/runtime"
 echo notes > "$H/notes.txt"
+# The default is red, which this picks.
+printf '[appearance]\naccent = "theme"\n' > "$W/xdg/config/xxplorer/config.toml"
 reg="${CARGO_HOME:-$HOME/.cargo}/registry/src"
 build() { # NAME SOURCE PROTOCOL HEADER LIBS...
     local name=$1 source=$2 xml header=$4

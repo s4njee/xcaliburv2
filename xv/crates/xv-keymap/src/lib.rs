@@ -9,10 +9,13 @@ pub mod evdev {
     pub const KEY_ESC: u16 = 1;
     pub const KEY_LEFTCTRL: u16 = 29;
     pub const KEY_LEFTSHIFT: u16 = 42;
+    pub const KEY_RIGHTSHIFT: u16 = 54;
     pub const KEY_LEFTALT: u16 = 56;
     pub const KEY_RIGHTCTRL: u16 = 97;
     pub const KEY_RIGHTALT: u16 = 100;
+    pub const KEY_PAUSE: u16 = 119;
     pub const KEY_LEFTMETA: u16 = 125;
+    pub const KEY_RIGHTMETA: u16 = 126;
     /// The largest code the table produces.
     pub const MAX: u16 = 248;
 }
@@ -141,6 +144,68 @@ pub fn evdev_to_mac(code: u16) -> Option<u16> {
 /// macOS virtual key code → evdev.
 pub fn mac_to_evdev(key: u16) -> Option<u16> {
     MAC.iter().find(|(m, _)| *m == key).map(|(_, e)| *e)
+}
+
+/// Windows Scan Code Set 1. The high byte is 0xE0 for extended keys.
+/// Pause has an E1 sequence and is handled by the Windows injector.
+pub fn evdev_to_windows_scancode(key: u16) -> Option<u16> {
+    Some(match key {
+        1..=83 | 86..=88 => key,
+        89 => 0x73,                    // International Ro
+        92 => 0x79,                    // Convert
+        94 => 0x7b,                    // NonConvert
+        96 => 0xe01c,                  // Numpad Enter
+        97 => 0xe01d,                  // Right Ctrl
+        98 => 0xe035,                  // Numpad Divide
+        99 => 0xe037,                  // Print Screen
+        100 => 0xe038,                 // Right Alt
+        102 => 0xe047,                 // Home
+        103 => 0xe048,                 // Up
+        104 => 0xe049,                 // Page Up
+        105 => 0xe04b,                 // Left
+        106 => 0xe04d,                 // Right
+        107 => 0xe04f,                 // End
+        108 => 0xe050,                 // Down
+        109 => 0xe051,                 // Page Down
+        110 => 0xe052,                 // Insert
+        111 => 0xe053,                 // Delete
+        113 => 0xe020,                 // Mute
+        114 => 0xe02e,                 // Volume down
+        115 => 0xe030,                 // Volume up
+        117 => 0x59,                   // Numpad Equals
+        125 => 0xe05b,                 // Left Windows
+        126 => 0xe05c,                 // Right Windows
+        127 => 0xe05d,                 // Context menu
+        158 => 0xe06a,                 // Browser back
+        159 => 0xe069,                 // Browser forward
+        163 => 0xe019,                 // Media next
+        164 => 0xe022,                 // Media play/pause
+        165 => 0xe010,                 // Media previous
+        166 => 0xe024,                 // Media stop
+        183..=193 => key - 183 + 0x64, // F13–F23
+        194 => 0x76,                   // F24
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn windows_extended_keys_stay_distinct_from_keypad_and_left_modifiers() {
+    for (key, scan) in [
+        (28, 0x1c),   // Enter
+        (96, 0xe01c), // Keypad Enter
+        (29, 0x1d),   // Left Ctrl
+        (97, 0xe01d), // Right Ctrl
+        (100, 0xe038),
+        (71, 0x47),    // Keypad 7
+        (102, 0xe047), // Home
+        (125, 0xe05b),
+        (126, 0xe05c),
+    ] {
+        assert_eq!(evdev_to_windows_scancode(key), Some(scan));
+    }
+    assert_eq!(evdev_to_windows_scancode(0), None);
+    assert_eq!(evdev_to_windows_scancode(evdev::KEY_PAUSE), None); // E1 Pause is handled separately.
 }
 
 /// winit's physical key → evdev, or `None` for keys evdev has no code for.
@@ -354,6 +419,30 @@ mod mac_tests {
                 evdev_to_mac(winit_to_evdev(key).unwrap()).is_some(),
                 "{key:?}"
             );
+        }
+    }
+
+    #[cfg(feature = "winit")]
+    #[test]
+    fn international_positions_reach_the_matching_mac_virtual_keys() {
+        use winit::keyboard::KeyCode as K;
+
+        let positions = [
+            (K::AltRight, 61),
+            (K::KeyA, 0),
+            (K::KeyQ, 12),
+            (K::KeyY, 16),
+            (K::KeyZ, 6),
+            (K::Quote, 39),
+            (K::Equal, 24),
+            (K::BracketLeft, 33),
+            (K::Backslash, 42),
+            (K::IntlBackslash, 10),
+            (K::Backquote, 50),
+        ];
+        for (physical, mac) in positions {
+            let wire = winit_to_evdev(physical).unwrap();
+            assert_eq!(evdev_to_mac(wire), Some(mac), "{physical:?}");
         }
     }
 }

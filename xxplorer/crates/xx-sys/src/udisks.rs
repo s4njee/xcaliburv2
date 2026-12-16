@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use zbus::blocking::Connection;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
-use crate::mounts::{Volume, VolumeKind};
+use crate::mounts::{Media, MediaFacts, Volume, VolumeKind};
 
 pub const BUS: &str = "org.freedesktop.UDisks2";
 pub const ROOT: &str = "/org/freedesktop/UDisks2";
@@ -20,6 +20,7 @@ const BLOCK: &str = "org.freedesktop.UDisks2.Block";
 const FILESYSTEM: &str = "org.freedesktop.UDisks2.Filesystem";
 const ENCRYPTED: &str = "org.freedesktop.UDisks2.Encrypted";
 const DRIVE: &str = "org.freedesktop.UDisks2.Drive";
+const LOOP: &str = "org.freedesktop.UDisks2.Loop";
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct UBlock {
@@ -40,6 +41,8 @@ pub struct UBlock {
     pub mount_points: Option<Vec<PathBuf>>,
     /// `Some` for a LUKS container; inner `Some(path)` once unlocked.
     pub cleartext: Option<Option<String>>,
+    /// A loop device: a disk image attached as a drive.
+    pub loop_device: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -52,6 +55,9 @@ pub struct UDrive {
     pub vendor: String,
     pub model: String,
     pub connection_bus: String,
+    /// The medium in it: `thumb`, `flash_sd`, `optical_dvd`… (MAC-E3).
+    pub media: String,
+    pub optical: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -110,6 +116,8 @@ pub fn snapshot_from(objects: HashMap<OwnedObjectPath, Interfaces>) -> Snapshot 
                     vendor: str_prop(&ifaces, DRIVE, "Vendor"),
                     model: str_prop(&ifaces, DRIVE, "Model"),
                     connection_bus: str_prop(&ifaces, DRIVE, "ConnectionBus"),
+                    media: str_prop(&ifaces, DRIVE, "Media"),
+                    optical: bool_prop(&ifaces, DRIVE, "Optical"),
                 },
             );
         }
@@ -151,6 +159,7 @@ pub fn snapshot_from(objects: HashMap<OwnedObjectPath, Interfaces>) -> Snapshot 
                 .unwrap_or(0),
             mount_points,
             cleartext,
+            loop_device: ifaces.contains_key(LOOP),
         });
     }
     s.blocks.sort_by(|a, b| a.path.cmp(&b.path));
@@ -202,6 +211,20 @@ pub(crate) fn can_eject(d: &UDrive) -> bool {
     (d.ejectable || d.can_power_off) && is_removable(d)
 }
 
+/// What kind of drive a block is on (MAC-E3).
+fn media_of(drive: Option<&UDrive>, b: &UBlock) -> Media {
+    Media::guess(&MediaFacts {
+        bus: drive.map_or("", |d| &d.connection_bus),
+        media: drive.map_or("", |d| &d.media),
+        model: drive.map_or("", |d| &d.model),
+        internal: !drive.is_some_and(is_removable),
+        removable_media: drive.is_some_and(|d| d.media_removable),
+        optical: drive.is_some_and(|d| d.optical),
+        image: b.loop_device,
+        backup: false,
+    })
+}
+
 /// Enrich mounted volumes with udisks2 data and add the drives that can be mounted or
 /// unlocked. System and ignored devices that aren't mounted stay hidden, as in Dolphin.
 pub fn merge(mut volumes: Vec<Volume>, s: &Snapshot) -> Vec<Volume> {
@@ -212,6 +235,8 @@ pub fn merge(mut volumes: Vec<Volume>, s: &Snapshot) -> Vec<Volume> {
         let drive = drive_of(s, b);
         let removable = drive.is_some_and(is_removable);
         let can_eject = drive.is_some_and(can_eject);
+        let on = drive.map(|d| d.path.clone());
+        let media = media_of(drive, b);
         match (&b.mount_points, &b.cleartext) {
             (Some(points), _) if !points.is_empty() => {
                 for v in volumes.iter_mut() {
@@ -221,6 +246,8 @@ pub fn merge(mut volumes: Vec<Volume>, s: &Snapshot) -> Vec<Volume> {
                         v.can_unmount = v.kind != VolumeKind::Root
                             && (!b.hint_system || removable || v.can_unmount);
                         v.can_eject = can_eject;
+                        v.drive.clone_from(&on);
+                        v.media = media;
                         if !b.label.is_empty() && v.kind == VolumeKind::Local {
                             v.label = b.label.clone();
                         }
@@ -240,6 +267,10 @@ pub fn merge(mut volumes: Vec<Volume>, s: &Snapshot) -> Vec<Volume> {
                 can_unmount: false,
                 can_eject,
                 locked: false,
+                drive: on,
+                image: false,
+                media,
+                read_only: false,
                 pool: None,
             }),
             (None, Some(None)) if !b.hint_system || removable => volumes.push(Volume {
@@ -255,6 +286,10 @@ pub fn merge(mut volumes: Vec<Volume>, s: &Snapshot) -> Vec<Volume> {
                 can_unmount: false,
                 can_eject,
                 locked: true,
+                drive: on,
+                image: false,
+                media,
+                read_only: false,
                 pool: None,
             }),
             _ => {}

@@ -29,6 +29,7 @@ SECONDARY = ('wall_s', 'durable_s', 'cpu_s', 'rss_bytes')
 CELL_FIELDS = ('corpus', 'scenario', 'sender', 'receiver', 'client', 'link', 'cache')
 METRICS = {
     'wall_s': lambda s: s['wall_s'],
+    'setup_s': lambda s: s['setup_s'],
     'durable_s': lambda s: s['durable_s'],
     'cpu_s': lambda s: sum(s[end]['user_seconds'] + s[end]['system_seconds'] for end in ('client', 'peer')),
     'rss_bytes': lambda s: max(s['client']['max_rss_bytes'], s['peer']['max_rss_bytes']),
@@ -233,6 +234,32 @@ def load(directories):
     return cells, plans, voids
 
 
+def exchange_profile(sample):
+    transport = sample.get('transport') or {}
+    return transport.get('kind', 'unreported'), tuple(sorted(transport.get('key_exchanges') or ()))
+
+
+def exchange_cohorts(cells):
+    """Keep one evidence cohort per cell and observed set of exchanges across the arms."""
+    for cell_id, blocks in sorted(cells.items()):
+        cohorts = {}
+        for key, block in blocks.items():
+            profile = tuple(sorted((arm, *exchange_profile(sample)) for arm, sample in block.items()))
+            cohorts.setdefault(profile, {})[key] = block
+        for number, (profile, group) in enumerate(sorted(cohorts.items()), 1):
+            suffix = f'@{number}' if len(cohorts) > 1 else ''
+            evidence = ', '.join(f'{arm}={"+".join(exchanges) or kind}' for arm, kind, exchanges in profile)
+            yield cell_id, cell_id + suffix, evidence, group
+
+
+def comparable_exchange(arm, control):
+    arm_kind, arm_kex = exchange_profile(arm)
+    control_kind, control_kex = exchange_profile(control)
+    if arm_kind != 'ssh' or control_kind != 'ssh' or arm_kex == control_kex:
+        return True
+    return arm_kex == (arm.get('expected_kex'),) and control_kex == (control.get('expected_kex'),)
+
+
 def analyse(directories, delta=None, looks=1, control=None):
     """The effects, absolutes, pairs and noise tables of an experiment's runs."""
     cells, plans, voids = load(directories)
@@ -248,10 +275,15 @@ def analyse(directories, delta=None, looks=1, control=None):
     arms = [arm['name'] for arm in plan['arms'] if arm['name'] != control]
     metrics = [primary] + [metric for metric in SECONDARY if metric != primary]
     effects, absolutes, pairs, noise = [], [], [], []
-    for cell_id in sorted(cells):
-        blocks = cells[cell_id]
-        labels = {'experiment': plan['experiment'], 'kind': plan['kind'], 'cell_id': cell_id,
-                  **{field: cell_info[cell_id][field] for field in CELL_FIELDS}}
+    incompatible_pairs = 0
+    for original_id, cell_id, evidence, blocks in exchange_cohorts(cells):
+        labels = {'experiment': plan['experiment'], 'kind': plan['kind'], 'cell_id': cell_id, 'ssh_exchanges': evidence,
+                  **{field: cell_info[original_id][field] for field in CELL_FIELDS}}
+        comparable = {}
+        for arm in arms:
+            within_block = [key for key, block in blocks.items() if arm in block and control in block]
+            comparable[arm] = [key for key in within_block if comparable_exchange(blocks[key][arm], blocks[key][control])]
+            incompatible_pairs += len(within_block) - len(comparable[arm])
         for metric in metrics:
             value = lambda sample: measured(metric, sample)  # noqa: E731
             for arm in [control] + arms:
@@ -267,8 +299,7 @@ def analyse(directories, delta=None, looks=1, control=None):
                                   'geomean': math.exp(centre), 'lo': half and math.exp(centre - half),
                                   'hi': half and math.exp(centre + half)})
             for arm in arms:
-                keys = [key for key, block in blocks.items() if arm in block and control in block
-                        and value(block[arm]) and value(block[control])]
+                keys = [key for key in comparable[arm] if value(blocks[key][arm]) and value(blocks[key][control])]
                 differences = [math.log(value(blocks[key][arm])) - math.log(value(blocks[key][control])) for key in keys]
                 if not differences:
                     continue
@@ -299,6 +330,7 @@ def analyse(directories, delta=None, looks=1, control=None):
                'primary': primary, 'control': control, 'delta': delta, 'level': level, 'looks': looks,
                'runs': [p['run_id'] for p in plans], 'spec_sha256': sorted({p['spec_sha256'] for p in plans}),
                'valid_blocks': sum(len(blocks) for blocks in cells.values()), 'void_attempts': len(voids),
+               'incompatible_ssh_pairs': incompatible_pairs,
                'void_reasons': sorted({(a['void_reason'] or '')[:160] for a in voids})}
     return {'summary': summary, 'effects': effects, 'absolutes': absolutes, 'pairs': pairs, 'noise': noise}
 

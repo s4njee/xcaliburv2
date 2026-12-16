@@ -1,6 +1,6 @@
 //! The workspace owns tabs and panes. The browser in each pane owns its location and selection.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::scale::px;
 use gpui::{
@@ -15,12 +15,14 @@ use xx_ops::Transfer;
 use crate::shell::{DragFiles, PaneEvent, Shell};
 use crate::theme::{Palette, palette};
 use crate::widgets::{icon_button, tip};
+use mkit::context_menu::{ContextMenu, ItemSelected, MenuItem, OpenChanged};
 
 actions!(
     xxplorer,
     [
         NewTab,
         CloseTab,
+        ReopenClosedTab,
         NextTab,
         PreviousTab,
         NewWindow,
@@ -29,6 +31,7 @@ actions!(
         FocusOtherPane,
         CopyToOtherPane,
         MoveToOtherPane,
+        SyncPanes,
         ToggleSidebar,
         ToggleFolders,
         FocusNext,
@@ -53,12 +56,16 @@ const TABS_CONTEXT: &str = "WorkspaceTabs";
 const MIN_SPLIT: f32 = 0.2;
 const MAX_SPLIT: f32 = 0.8;
 
+/// How many closed tabs a window remembers for Reopen closed tab.
+const CLOSED_TABS: usize = 10;
+
 pub(crate) fn key_bindings() -> Vec<KeyBinding> {
     let w = Some(CONTEXT);
     let t = Some(TABS_CONTEXT);
     vec![
         KeyBinding::new("ctrl-t", NewTab, w),
         KeyBinding::new("ctrl-w", CloseTab, w),
+        KeyBinding::new("ctrl-shift-t", ReopenClosedTab, w),
         KeyBinding::new("ctrl-tab", NextTab, w),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, w),
         KeyBinding::new("ctrl-n", NewWindow, w),
@@ -123,6 +130,11 @@ struct Tab {
     /// stay, at the scanned folder, so the toolbar, sidebar and shortcuts keep working; going
     /// somewhere else in them turns the tab back into a file view.
     disk_usage: Option<(Entity<crate::diskusage::DiskUsageView>, Subscription)>,
+    /// Pinned (UI-13): narrow, before the other tabs, and kept by Close other tabs.
+    pinned: bool,
+    /// UI-16: the panes move in step. The last (left, right) folders that matched: going
+    /// somewhere in one pane takes the other to the same place relative to these.
+    in_step: Option<(PathBuf, PathBuf)>,
 }
 
 impl Tab {
@@ -165,6 +177,7 @@ impl Tab {
                 .as_ref()
                 .map(|split| split.right.view(cx))
                 .unwrap_or_default(),
+            pinned: self.pinned,
         }
     }
 }
@@ -181,8 +194,16 @@ pub struct Workspace {
     tab_spring: crate::spring::Spring<EntityId>,
     /// The tab that was selected when a drag first switched tabs.
     tab_origin: Option<EntityId>,
+    /// Tabs closed in this window, the last one last, with where each was (UI-10).
+    closed_tabs: Vec<(usize, TabState)>,
+    /// A tab's menu while open (UI-14): the menu, the tab it is for, and its subscriptions.
+    tab_menu: Option<(Entity<ContextMenu>, EntityId, [Subscription; 2])>,
+    /// The first-run card (UI-40), in the first window of a first run until closed.
+    welcome: Option<(Entity<crate::welcome::Welcome>, Subscription)>,
+    /// The tab panel's bounds in the last frame, to tell which pane a dropped tab is over.
+    panel_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     /// The settings pane while it is open (B27).
-    settings: Option<(Entity<mkit::dialog::Dialog>, Subscription)>,
+    settings: Option<(Entity<mkit::dialog::Dialog>, [Subscription; 2])>,
     /// About or Keyboard shortcuts while open (B20).
     info: Option<(Entity<mkit::dialog::Dialog>, Subscription)>,
     /// The command palette while open (M7).
@@ -192,6 +213,10 @@ pub struct Workspace {
         [Subscription; 2],
     )>,
     /// "Close N tabs?" while asking (S8).
+    /// The menu bar is brought up to date after the next frame.
+    menus_due: bool,
+    mac_lights: Option<gpui::Point<gpui::Pixels>>,
+    mac_folder: Option<PathBuf>,
     closing: Option<(Entity<mkit::dialog::Dialog>, Subscription)>,
 }
 
@@ -204,12 +229,26 @@ impl Workspace {
         use crate::palette::{Choice, CommandPalette, Item, PaletteEvent};
         let mut items: Vec<Item> = crate::about::palette_actions(cx)
             .into_iter()
-            .map(|(name, label, keys)| Item {
+            .map(|(name, label, keys, section)| Item {
                 label: label.to_owned(),
                 detail: keys,
                 choice: Choice::Action(name.to_owned()),
+                icon: section.icon().into(),
+                section: Some(section.title()),
             })
             .collect();
+        // Each page of Settings, so "theme" or "zip" finds where it is set (UI-8).
+        items.extend(
+            crate::settings_pane::SettingsPane::sections()
+                .into_iter()
+                .map(|(token, label, icon)| Item {
+                    label: format!("Settings: {label}"),
+                    detail: None,
+                    choice: Choice::Settings(token),
+                    icon: icon.into(),
+                    section: Some("Settings"),
+                }),
+        );
         let home = xx_desktop::xdg::home();
         let mut folders: Vec<PathBuf> = crate::places::get(cx)
             .places
@@ -225,7 +264,7 @@ impl Workspace {
                 folders.push(folder);
             }
         }
-        let recent = xx_desktop::recent::all(&xx_desktop::xdg::data_home());
+        let recent = crate::recents::quick(cx);
         for folder in xx_desktop::recent::folders(&recent, &home, 40) {
             if !folders.contains(&folder.path) {
                 folders.push(folder.path);
@@ -244,9 +283,12 @@ impl Workspace {
                 label,
                 detail: Some(detail),
                 choice: Choice::Folder(path),
+                icon: "icons/folder.svg".into(),
+                section: None,
             }
         }));
-        let palette = cx.new(|cx| CommandPalette::new(items, cx));
+        let recent = crate::palette::recent();
+        let palette = cx.new(|cx| CommandPalette::new(items, recent, cx));
         let body = palette.clone();
         let dialog = cx.new(move |cx| {
             let mut dialog =
@@ -271,7 +313,9 @@ impl Workspace {
                 PaletteEvent::Chose(choice) => {
                     let choice = choice.clone();
                     this.close_palette(window, cx);
+                    crate::palette::remember(&choice);
                     match choice {
+                        Choice::Settings(token) => this.open_settings_at(Some(token), window, cx),
                         Choice::Folder(path) => {
                             this.active()
                                 .browser
@@ -307,31 +351,30 @@ impl Workspace {
     }
 
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings_at(None, window, cx);
+    }
+
+    /// Settings, on the page `section` names (from the command palette) or the first.
+    fn open_settings_at(
+        &mut self,
+        section: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.settings.is_some() {
             return;
         }
         let pane = cx.new(crate::settings_pane::SettingsPane::new);
-        let close = cx.weak_entity();
+        if let Some(section) = section {
+            pane.update(cx, |pane, cx| pane.show(section, cx));
+        }
+        let close = cx.subscribe_in(
+            &pane,
+            window,
+            |this, _, _: &crate::settings_pane::Close, window, cx| this.close_settings(window, cx),
+        );
         let dialog = cx.new(move |cx| {
-            let mut dialog = mkit::dialog::Dialog::with_content("Settings", move || {
-                let close = close.clone();
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(16.))
-                    .child(pane.clone())
-                    .child(
-                        div().flex().justify_end().child(
-                            mkit::button::Button::new("Close")
-                                .id(0)
-                                .variant(mkit::button::Variant::Outline)
-                                .on_activate(move |window, cx| {
-                                    let _ = close
-                                        .update(cx, |this, cx| this.close_settings(window, cx));
-                                }),
-                        ),
-                    )
-            });
+            let mut dialog = mkit::dialog::Dialog::with_content("Settings", move || pane.clone());
             dialog.set_open(true, cx);
             dialog
         });
@@ -351,7 +394,7 @@ impl Workspace {
                 window.focus(&handle, cx);
             })
         });
-        self.settings = Some((dialog, closed));
+        self.settings = Some((dialog, [closed, close]));
         cx.notify();
     }
 
@@ -543,7 +586,7 @@ impl Workspace {
                 Self::make_tab(tab, visible, selection, window, cx)
             })
             .collect();
-        let workspace = Self {
+        let mut workspace = Self {
             tabs,
             selected: state.active_tab,
             sidebar_visible: state.sidebar_visible,
@@ -552,9 +595,16 @@ impl Workspace {
             window_title: String::new(),
             tab_spring: Default::default(),
             tab_origin: None,
+            closed_tabs: Vec::new(),
+            tab_menu: None,
+            welcome: None,
+            panel_bounds: Default::default(),
             settings: None,
             info: None,
             palette: None,
+            menus_due: false,
+            mac_lights: None,
+            mac_folder: None,
             closing: None,
         };
         // The compositor's close (Alt+F4, the task bar) asks too.
@@ -582,6 +632,22 @@ impl Workspace {
                 },
             )
             .detach();
+        }
+        if let Some(card) = crate::welcome::take(cx) {
+            let closed = cx.subscribe_in(
+                &card,
+                window,
+                |this, _, event: &crate::welcome::WelcomeEvent, window, cx| {
+                    this.welcome = None;
+                    if matches!(event, crate::welcome::WelcomeEvent::OpenSettings) {
+                        this.open_settings(window, cx);
+                    } else {
+                        this.focus_pane(window, cx);
+                    }
+                    cx.notify();
+                },
+            );
+            workspace.welcome = Some((card, closed));
         }
         workspace.sync(window, cx);
         workspace.focus_pane(window, cx);
@@ -620,6 +686,8 @@ impl Workspace {
             split,
             right_active,
             disk_usage: None,
+            pinned: state.pinned,
+            in_step: None,
         }
     }
 
@@ -662,11 +730,16 @@ impl Workspace {
                 PaneEvent::AnalyzeDiskUsage(path) => {
                     this.add_disk_usage_tab(path.clone(), window, cx)
                 }
+                PaneEvent::OpenSftpRight(path) => {
+                    this.replace_right_pane(id, path.clone(), window, cx)
+                }
                 PaneEvent::LocationChanged => {
                     this.left_disk_usage(id, cx);
+                    this.follow_in_step(id, window, cx);
                     this.publish(window, cx)
                 }
                 PaneEvent::ViewChanged => this.publish(window, cx),
+                PaneEvent::ToggleInStep => this.toggle_in_step(window, cx),
             },
         );
         let changed = cx.observe(&browser, |this, pane, cx| {
@@ -847,7 +920,12 @@ impl Workspace {
             return;
         }
         let was_active = ix == self.selected;
-        self.tabs.remove(ix);
+        let closed = self.tabs.remove(ix);
+        // A disk usage tab comes back as its folder.
+        self.closed_tabs.push((ix, closed.save(cx)));
+        if self.closed_tabs.len() > CLOSED_TABS {
+            self.closed_tabs.remove(0);
+        }
         if ix < self.selected {
             self.selected -= 1;
         } else if was_active {
@@ -860,15 +938,194 @@ impl Workspace {
         }
     }
 
+    /// Ctrl+Shift+T: the last closed tab, where it was, with its panes and their views.
+    fn reopen_closed_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((ix, state)) = self.closed_tabs.pop() else {
+            return;
+        };
+        let pinned = self.pinned_count();
+        let ix = if state.pinned {
+            ix.min(pinned)
+        } else {
+            ix.clamp(pinned, self.tabs.len())
+        };
+        let tab = Self::make_tab(state, true, Vec::new(), window, cx);
+        self.tabs.insert(ix, tab);
+        // The tab in front moved along; keep pointing at it so the switch is seen as one.
+        if ix <= self.selected {
+            self.selected += 1;
+        }
+        self.activate(ix, true, window, cx);
+    }
+
     fn move_tab(&mut self, from: usize, to: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // Pinned tabs stay before the others, and the others after them (UI-13).
+        let pinned = self.pinned_count();
+        let to = if self.tabs[from].pinned {
+            to.min(pinned - 1)
+        } else {
+            to.max(pinned)
+        };
         if from == to {
             return;
         }
+        self.reorder(from, to);
+        self.sync(window, cx);
+    }
+
+    /// Move a tab, keeping the one in front in front.
+    fn reorder(&mut self, from: usize, to: usize) {
         let selected = self.tabs[self.selected].id;
         let tab = self.tabs.remove(from);
         self.tabs.insert(to, tab);
         self.selected = self.tabs.iter().position(|tab| tab.id == selected).unwrap();
+    }
+
+    /// How many tabs are pinned: they are the first ones.
+    fn pinned_count(&self) -> usize {
+        self.tabs.iter().take_while(|tab| tab.pinned).count()
+    }
+
+    /// Pin a tab, which moves it after the pinned ones, or unpin it, which moves it to the
+    /// first place after them (UI-13).
+    fn set_pinned(&mut self, ix: usize, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs[ix].pinned == on {
+            return;
+        }
+        let pinned = self.pinned_count();
+        self.tabs[ix].pinned = on;
+        self.reorder(ix, if on { pinned } else { pinned - 1 });
         self.sync(window, cx);
+        cx.notify();
+    }
+
+    /// Close other tabs, or tabs to the right of `anchor` (UI-14). Pinned tabs stay. Each
+    /// closed tab can be reopened with Ctrl+Shift+T, the nearest first.
+    fn close_tabs_but(
+        &mut self,
+        anchor: usize,
+        to_the_right: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let kept_id = self.tabs[anchor].id;
+        let front = self.tabs[self.selected].id;
+        let closes =
+            |ix: usize, tab: &Tab| !tab.pinned && ix != anchor && (!to_the_right || ix > anchor);
+        // From the right, so each index is the tab's place when it is reopened.
+        for ix in (0..self.tabs.len()).rev() {
+            if closes(ix, &self.tabs[ix]) {
+                let closed = self.tabs.remove(ix);
+                self.closed_tabs.push((ix, closed.save(cx)));
+            }
+        }
+        let excess = self.closed_tabs.len().saturating_sub(CLOSED_TABS);
+        self.closed_tabs.drain(..excess);
+        let front_kept = self.tabs.iter().position(|tab| tab.id == front);
+        let ix = front_kept
+            .or_else(|| self.tabs.iter().position(|tab| tab.id == kept_id))
+            .unwrap_or(0);
+        self.selected = ix;
+        self.sync(window, cx);
+        self.tabs_scroll.scroll_to_item(ix);
+        if front_kept.is_none() {
+            self.focus_pane(window, cx);
+        }
+    }
+
+    /// What Close other tabs and Close tabs to the right would close from `ix`.
+    fn closable_besides(&self, ix: usize) -> (usize, usize) {
+        let others = (self.tabs.iter().enumerate())
+            .filter(|(i, tab)| *i != ix && !tab.pinned)
+            .count();
+        let right = (self.tabs.iter().skip(ix + 1))
+            .filter(|tab| !tab.pinned)
+            .count();
+        (others, right)
+    }
+
+    /// Right-click on a tab (UI-14).
+    fn open_tab_menu(
+        &mut self,
+        id: EntityId,
+        position: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ix) = self.tabs.iter().position(|tab| tab.id == id) else {
+            return;
+        };
+        let (others, right) = self.closable_besides(ix);
+        let pinned = self.tabs[ix].pinned;
+        let items = vec![
+            MenuItem::new("tab:pin", if pinned { "Unpin tab" } else { "Pin tab" }),
+            MenuItem::new("tab:copy-path", "Copy path"),
+            MenuItem::separator(),
+            MenuItem::new("tab:close", "Close tab").shortcut(crate::words::pick("Ctrl+W", "⌘W")),
+            MenuItem::new("tab:close-others", "Close other tabs").disabled(others == 0),
+            MenuItem::new("tab:close-right", "Close tabs to the right").disabled(right == 0),
+            MenuItem::separator(),
+            MenuItem::new("tab:reopen", "Reopen closed tab")
+                .shortcut(crate::words::pick("Ctrl+Shift+T", "⇧⌘T"))
+                .disabled(self.closed_tabs.is_empty()),
+        ];
+        let items = crate::keymap::mac_menu(items, cx);
+        let focus = self.tabs[self.selected]
+            .active()
+            .browser
+            .read(cx)
+            .pane_focus();
+        let menu = cx.new(|_| {
+            ContextMenu::controlled(items, true)
+                .min_width(220.)
+                .anchor_at(position)
+                .return_focus_to(&focus)
+        });
+        let picked = cx.subscribe_in(&menu, window, |this, _, ev: &ItemSelected, window, cx| {
+            this.tab_menu_item(&ev.0, window, cx);
+        });
+        let closed = cx.subscribe_in(&menu, window, |this, _, ev: &OpenChanged, window, cx| {
+            if !ev.0 && this.tab_menu.take().is_some() {
+                // Keys go back to the pane: the menu took them, and goes away.
+                this.focus_pane(window, cx);
+                cx.notify();
+            }
+        });
+        // As the pane's menus do: mkit's focus handle is live after the first frame.
+        let for_focus = menu.clone();
+        window.on_next_frame(move |window, _| {
+            window.on_next_frame(move |window, cx| {
+                let handle = gpui::Focusable::focus_handle(for_focus.read(cx), cx);
+                window.focus(&handle, cx);
+            });
+        });
+        self.tab_menu = Some((menu, id, [picked, closed]));
+        cx.notify();
+    }
+
+    fn tab_menu_item(&mut self, item: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, id, _)) = self.tab_menu.take() else {
+            return;
+        };
+        // Keys go back to the pane, as when the menu is dismissed; closing tabs may move
+        // them again.
+        self.focus_pane(window, cx);
+        cx.notify();
+        let Some(ix) = self.tabs.iter().position(|tab| tab.id == id) else {
+            return;
+        };
+        match item {
+            "tab:pin" => self.set_pinned(ix, !self.tabs[ix].pinned, window, cx),
+            "tab:copy-path" => {
+                let path = self.tabs[ix].active().path(cx);
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.display().to_string()));
+            }
+            "tab:close" => self.close_tab(ix, window, cx),
+            "tab:close-others" => self.close_tabs_but(ix, false, window, cx),
+            "tab:close-right" => self.close_tabs_but(ix, true, window, cx),
+            "tab:reopen" => self.reopen_closed_tab(window, cx),
+            _ => {}
+        }
     }
 
     fn tab_spring_moved(
@@ -954,8 +1211,75 @@ impl Workspace {
         }
     }
 
+    /// A tab dropped on the file view (UI-12) opens its folder in the pane under the pointer,
+    /// or, with one pane, beside it in split view. The dragged tab stays.
+    fn drop_tab_on_panes(&mut self, drag: &TabDrag, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(source) = self.tabs.iter().position(|tab| tab.id == drag.id) else {
+            return;
+        };
+        let path = self.tabs[source].active().path(cx);
+        let tab = &mut self.tabs[self.selected];
+        if tab.disk_usage.is_some() {
+            return;
+        }
+        match &tab.split {
+            Some(split) => {
+                let bounds = self.panel_bounds.get();
+                let ratio = split.divider.read(cx).ratio();
+                let edge = bounds.left() + bounds.size.width * ratio;
+                let right = window.mouse_position().x >= edge;
+                let pane = if right { &split.right } else { &tab.left };
+                pane.browser
+                    .update(cx, |shell, cx| shell.navigate(path, cx));
+                tab.right_active = right;
+            }
+            None if source == self.selected => return,
+            None => {
+                let right = Self::make_pane(path, true, PaneView::default(), window, cx);
+                tab.split = Some(Self::make_split(&tab.left, right, 0.5, window, cx));
+                tab.right_active = true;
+            }
+        }
+        self.sync(window, cx);
+        self.focus_pane(window, cx);
+    }
+
+    fn replace_right_pane(
+        &mut self,
+        origin: EntityId,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A connection can finish after the user switches tabs. Replace the right pane of
+        // the tab that started it, leaving the tab the user is currently using in place.
+        let Some(ix) = self
+            .tabs
+            .iter()
+            .position(|tab| tab.panes().any(|p| p.id() == origin))
+        else {
+            return;
+        };
+        let visible = ix == self.selected;
+        let tab = &mut self.tabs[ix];
+        let ratio = tab
+            .split
+            .as_ref()
+            .map_or(0.5, |split| split.divider.read(cx).ratio());
+        let right = Self::make_pane(path, visible, PaneView::default(), window, cx);
+        tab.split = Some(Self::make_split(&tab.left, right, ratio, window, cx));
+        tab.in_step = None;
+        tab.disk_usage = None;
+        tab.right_active = true;
+        self.sync(window, cx);
+        if visible {
+            self.focus_pane(window, cx);
+        }
+    }
+
     pub(crate) fn toggle_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tab = &mut self.tabs[self.selected];
+        tab.in_step = None;
         if let Some(split) = tab.split.take() {
             // The inactive pane goes (or the active one, as `[general] split_close` says).
             let keep_right = match crate::settings::general(cx).split_close {
@@ -975,6 +1299,90 @@ impl Workspace {
         self.focus_pane(window, cx);
     }
 
+    /// UI-16: keep the panes in step, or let them go their own ways. Opens the split first.
+    pub(crate) fn toggle_in_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs[self.selected].split.is_none() {
+            self.toggle_split(window, cx);
+        }
+        let tab = &mut self.tabs[self.selected];
+        let Some(split) = &tab.split else {
+            return;
+        };
+        let on = tab.in_step.is_none();
+        tab.in_step = on.then(|| (tab.left.path(cx), split.right.path(cx)));
+        let message = if on {
+            "The panes move in step"
+        } else {
+            "The panes move on their own"
+        };
+        self.active()
+            .browser
+            .update(cx, |shell, cx| shell.status_notice(message.into(), cx));
+        self.sync(window, cx);
+    }
+
+    /// UI-16: a pane of a tab in step went somewhere; take the other to the same place.
+    fn follow_in_step(&mut self, moved: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self
+            .tabs
+            .iter()
+            .find(|t| t.panes().any(|p| p.id() == moved))
+        else {
+            return;
+        };
+        let (Some(split), Some((left_was, right_was))) = (&tab.split, &tab.in_step) else {
+            return;
+        };
+        let left_moved = tab.left.id() == moved;
+        let (from, other_was, mover, other) = if left_moved {
+            (left_was, right_was, &tab.left, &split.right)
+        } else {
+            (right_was, left_was, &split.right, &tab.left)
+        };
+        let to = mover.path(cx);
+        let (mover, other, tab_id) = (mover.browser.clone(), other.browser.clone(), tab.id);
+        let Some(target) = in_step_target(from, &to, other_was) else {
+            mover.update(cx, |shell, cx| {
+                shell.status_notice("The other pane can't go there".into(), cx)
+            });
+            return;
+        };
+        // The other pane following: nothing more to do.
+        if other.read(cx).location() == target {
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let probe = target.clone();
+            let there = cx.background_spawn(async move { probe.is_dir() }).await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                // Gone on since, or out of step now: a later move decides.
+                if mover.read(cx).location() != to {
+                    return;
+                }
+                let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) else {
+                    return;
+                };
+                if tab.in_step.is_none() {
+                    return;
+                }
+                if !there {
+                    let name = target.file_name().unwrap_or(target.as_os_str());
+                    let message = format!("The other pane has no “{}”", name.to_string_lossy());
+                    mover.update(cx, |shell, cx| shell.status_notice(message, cx));
+                    return;
+                }
+                // Recorded first, so the other pane's move finds them in step.
+                tab.in_step = Some(if left_moved {
+                    (to.clone(), target.clone())
+                } else {
+                    (target.clone(), to.clone())
+                });
+                other.update(cx, |shell, cx| shell.navigate(target, cx));
+            });
+        })
+        .detach();
+    }
+
     fn focus_other(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tab = &mut self.tabs[self.selected];
         if tab.split.is_some() {
@@ -984,7 +1392,7 @@ impl Workspace {
         }
     }
 
-    fn transfer(&mut self, operation: Transfer, cx: &mut Context<Self>) {
+    fn transfer(&mut self, operation: Transfer, window: &mut Window, cx: &mut Context<Self>) {
         let tab = &self.tabs[self.selected];
         let Some(split) = &tab.split else {
             return;
@@ -1011,7 +1419,13 @@ impl Workspace {
             });
             return;
         }
-        crate::operations::enqueue(sources, destination, operation, cx);
+        if operation == Transfer::Move {
+            active.update(cx, |pane, cx| {
+                pane.move_files(sources, destination, window, cx)
+            });
+        } else {
+            crate::operations::enqueue(sources, destination, operation, cx);
+        }
     }
 
     fn pane_focused(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
@@ -1044,12 +1458,72 @@ impl Workspace {
             for pane in tab.panes() {
                 pane.browser.update(cx, |browser, cx| {
                     browser.set_visible(ix == self.selected, cx);
-                    browser.set_pane_context(pane.id() == active, tab.split.is_some(), cx);
+                    browser.set_pane_context(
+                        pane.id() == active,
+                        tab.split.is_some(),
+                        tab.in_step.is_some(),
+                        cx,
+                    );
                 });
             }
         }
         self.publish(window, cx);
         cx.notify();
+    }
+
+    /// Keep the system's window buttons level with the toolbar, whose height follows the scale
+    /// and the theme, and tell the window which folder it shows: VoiceOver and scripts read it.
+    fn follow_mac_frame(&mut self, p: crate::theme::Palette, window: &Window, cx: &App) {
+        let lights = crate::mac_frame::lights(p.panels);
+        if self.mac_lights != Some(lights) {
+            #[cfg(target_os = "macos")]
+            window.set_traffic_light_position(lights);
+            self.mac_lights = Some(lights);
+        }
+        let folder =
+            (self.tabs[self.selected].disk_usage.is_none()).then(|| self.active().path(cx));
+        if self.mac_folder != folder {
+            window.set_document_path(folder.as_deref());
+            self.mac_folder = folder;
+        }
+    }
+
+    /// The Mac's menus follow the window in front (MAC-A3). Which commands apply depends on the
+    /// focus, so this waits until the frame that shows it is there.
+    fn menus_after_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !cfg!(target_os = "macos") || self.menus_due || !window.is_window_active() {
+            return;
+        }
+        self.menus_due = true;
+        cx.on_next_frame(window, |this, window, cx| {
+            this.menus_due = false;
+            if window.is_window_active() {
+                let front = this.menu_state(window, cx);
+                #[cfg(target_os = "macos")]
+                if front.files.is_some() && !front.typing {
+                    this.active().browser.read(cx).offer_to_services();
+                } else {
+                    xx_sys::services::offer(&[]);
+                }
+                #[cfg(target_os = "macos")]
+                xx_sys::scripting::set_folder(this.mac_folder.as_ref());
+                crate::menubar::update(Some(front), cx);
+            }
+        });
+    }
+
+    pub(crate) fn menu_state(&self, window: &Window, cx: &App) -> crate::menubar::Front {
+        let tab = &self.tabs[self.selected];
+        crate::menubar::Front {
+            files: (tab.disk_usage.is_none()).then(|| self.active().browser.read(cx).menu_state()),
+            typing: window.is_action_available(&mkit::text_field::Paste, cx),
+            sidebar: self.sidebar_visible,
+            folders: self.sidebar_visible
+                && crate::sidebar_mode::get(cx) == xx_core::folder_tree::SidebarMode::Folders,
+            split: tab.split.is_some(),
+            tabs: self.tabs.len(),
+            closed_tabs: !self.closed_tabs.is_empty(),
+        }
     }
 
     fn publish(&self, window: &Window, cx: &mut Context<Self>) {
@@ -1070,6 +1544,7 @@ impl Workspace {
             tabs: self.tabs.iter().map(|tab| tab.save(cx)).collect(),
             active_tab: self.selected,
             sidebar_visible: self.sidebar_visible,
+            native: None,
             geometry: Some(Geometry {
                 x: f32::from(geometry.origin.x).round() as i32,
                 y: f32::from(geometry.origin.y).round() as i32,
@@ -1080,6 +1555,9 @@ impl Workspace {
                     WindowBounds::Maximized(_) => WindowMode::Maximized,
                     WindowBounds::Fullscreen(_) => WindowMode::Fullscreen,
                 },
+                display: (window.display(cx))
+                    .filter(|_| cfg!(target_os = "macos"))
+                    .and_then(|display| Some(display.uuid().ok()?.as_u128())),
             }),
         };
         crate::session::update(id, state, cx);
@@ -1110,10 +1588,21 @@ impl Workspace {
             .flex_none()
             .gap(px(2.))
             .px(px(8.))
-            .py(px(2.))
+            .py(px(if p.panels { 10. } else { 2. }))
             .bg(p.chrome_fill())
             .border_b_1()
             .border_color(p.border)
+            // macOS: Tahoe's tab bar, a rounded tray of equal tabs.
+            .when(p.mac, |d| {
+                d.gap(px(4.))
+                    .p(px(3.))
+                    .mx(px(8.))
+                    .mt(px(2.))
+                    .mb(px(6.))
+                    .rounded(p.corner(10.))
+                    .bg(p.row_alt)
+                    .border_0()
+            })
             .children(
                 self.tabs
                     .iter()
@@ -1127,9 +1616,16 @@ impl Workspace {
                     .flex_1()
                     .min_w(px(32.))
                     .h(px(28.))
+                    .when(p.mac, |d| d.flex_none().w(px(28.)).h(px(24.)))
                     .on_click(cx.listener(|this, e: &gpui::ClickEvent, window, cx| {
                         if e.click_count() == 2 {
                             this.add_tab(this.active().path(cx), Vec::new(), true, window, cx);
+                        }
+                    }))
+                    // A tab dropped after the last one moves to the end (UI-12).
+                    .on_drop(cx.listener(|this, drag: &TabDrag, window, cx| {
+                        if let Some(from) = this.tabs.iter().position(|tab| tab.id == drag.id) {
+                            this.move_tab(from, this.tabs.len() - 1, window, cx);
                         }
                     })),
             )
@@ -1154,6 +1650,7 @@ impl Workspace {
             tab.left.path(cx).display().to_string()
         };
         let selected = ix == self.selected;
+        let pinned = tab.pinned;
         div()
             .id(("folder-tab", id))
             .role(Role::Tab)
@@ -1162,31 +1659,58 @@ impl Workspace {
             .aria_selected(selected)
             .when(selected, |d| {
                 d.aria_active_descendant()
-                    .bg(p.background)
+                    .bg(if p.panels {
+                        p.selected
+                    } else if p.mac {
+                        p.capsule_on
+                    } else {
+                        p.background
+                    })
                     .text_color(p.text)
+                    .when(p.mac && !p.dark, |d| d.shadow_xs())
                     // Blackbird marks the active tab with an accent line along its top.
                     .when(p.dense, |d| {
                         d.shadow(vec![crate::widgets::top_bar(p.accent)])
                     })
             })
             .when(!selected, |d| {
-                d.text_color(p.text_muted).hover(|s| s.bg(p.muted))
+                d.text_color(p.text_muted).hover(|s| s.bg(p.hover))
             })
             .h(px(28.))
-            .w(px(176.))
+            .w(px(if pinned { PINNED_TAB } else { 176. }))
             .flex_none()
+            .when(p.mac, |d| {
+                d.h(px(24.))
+                    .text_size(px(12.))
+                    .when(!pinned, |d| d.flex_1().min_w(px(100.)))
+            })
             .flex()
             .items_center()
             .gap(px(4.))
             .pl(px(8.))
             .pr(px(2.))
-            .rounded(px(if p.dense { 0. } else { 4. }))
+            .rounded(p.corner(if p.dense {
+                0.
+            } else if p.panels {
+                p.row_radius
+            } else if p.mac {
+                7.
+            } else {
+                4.
+            }))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, true, window, cx)))
             .on_mouse_down(
                 MouseButton::Middle,
                 cx.listener(move |this, _, window, cx| {
                     this.close_tab(ix, window, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, e: &gpui::MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.open_tab_menu(id, e.position, window, cx);
                 }),
             )
             .on_drag(
@@ -1218,6 +1742,17 @@ impl Workspace {
                     this.tab_spring_moved(id, e.bounds, e.event.position, window, cx)
                 },
             ))
+            // A pinned tab is marked by a folder and has no close button: it is narrow, and
+            // isn't closed by accident (Ctrl+W, the middle button and its menu still close it).
+            .when(pinned, |d| {
+                d.child(
+                    gpui::svg()
+                        .path("icons/folder.svg")
+                        .flex_none()
+                        .size(px(14.))
+                        .text_color(if selected { p.accent } else { p.text_muted }),
+                )
+            })
             .child(
                 div()
                     .flex_1()
@@ -1227,18 +1762,28 @@ impl Workspace {
                     .whitespace_nowrap()
                     .child(title),
             )
-            .child(tip(
-                "Close tab (Ctrl+W)",
-                icon_button("close-tab", "close", 24., p.text_muted, p)
-                    .aria_label("Close tab")
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-                        this.close_tab(ix, window, cx);
-                    })),
-            ))
+            .when(!pinned, |d| {
+                d.child(tip(
+                    crate::keymap::hint(
+                        "Close tab",
+                        "CloseTab",
+                        crate::words::pick("Ctrl+W", ""),
+                        cx,
+                    ),
+                    icon_button("close-tab", "close", 24., p.text_muted, p)
+                        .aria_label("Close tab")
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.close_tab(ix, window, cx);
+                        })),
+                ))
+            })
     }
 }
+
+/// How wide a pinned tab is (UI-13): room for a folder mark and a few letters.
+const PINNED_TAB: f32 = 92.;
 
 #[derive(Clone)]
 struct TabDrag {
@@ -1252,7 +1797,7 @@ impl Render for TabDrag {
         div()
             .px(px(8.))
             .py(px(4.))
-            .rounded(px(4.))
+            .rounded(p.corner(4.))
             .border_1()
             .border_color(p.border)
             .text_color(p.text)
@@ -1268,11 +1813,15 @@ fn window_title(folder: &str) -> String {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
+        self.menus_after_frame(window, cx);
         // The focused pane's folder, as Dolphin titles its windows.
         let title = window_title(&self.tabs[self.selected].title(cx));
         if title != self.window_title {
             window.set_window_title(&title);
             self.window_title = title;
+        }
+        if crate::mac_frame::active() {
+            self.follow_mac_frame(p, window, cx);
         }
         let root = div()
             .id("workspace")
@@ -1282,6 +1831,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 this.close_tab(this.selected, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ReopenClosedTab, window, cx| {
+                this.reopen_closed_tab(window, cx)
             }))
             .on_action(cx.listener(|this, _: &NextTab, window, cx| {
                 this.activate(this.relative_tab(1), true, window, cx)
@@ -1318,14 +1870,17 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &ToggleSplit, window, cx| this.toggle_split(window, cx)),
             )
-            .on_action(
-                cx.listener(|this, _: &CopyToOtherPane, _, cx| this.transfer(Transfer::Copy, cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &MoveToOtherPane, _, cx| this.transfer(Transfer::Move, cx)),
-            )
+            .on_action(cx.listener(|this, _: &CopyToOtherPane, window, cx| {
+                this.transfer(Transfer::Copy, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &MoveToOtherPane, window, cx| {
+                this.transfer(Transfer::Move, window, cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &FocusOtherPane, window, cx| this.focus_other(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &SyncPanes, window, cx| this.toggle_in_step(window, cx)),
             )
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
                 this.sidebar_visible = !this.sidebar_visible;
@@ -1369,33 +1924,29 @@ impl Render for Workspace {
             }))
             .size_full()
             .flex()
-            .bg(p.background)
+            .bg(p.window)
             .text_color(p.text)
             .font_family(p.font)
-            .text_size(px(14.))
-            .line_height(px(20.));
+            .text_size(px(p.text_size.0))
+            .line_height(px(p.text_size.1));
 
-        let active = self.active().browser.clone();
+        let tab = &self.tabs[self.selected];
+        let split_open = tab.disk_usage.is_none().then_some(tab.split.is_some());
+        let active = tab.active().browser.clone();
         let (root, sidebar, toolbar) = active.update(cx, |pane, cx| {
             (
                 Shell::shell_actions(root, cx),
                 self.sidebar_visible
                     .then(|| pane.render_sidebar(p, window, cx)),
-                pane.render_header(p, !self.sidebar_visible, window, cx),
+                pane.render_header(p, !self.sidebar_visible, split_open, window, cx),
             )
         });
-        let tab = &self.tabs[self.selected];
         let browser = match (&tab.disk_usage, &tab.split) {
             (Some((du, _)), _) => du.clone().into_any_element(),
             (None, Some(split)) => split.divider.clone().into_any_element(),
             (None, None) => tab.left.browser.clone().into_any_element(),
         };
-        let main = div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .flex_col()
+        let main = crate::widgets::content_panel(p)
             .child(toolbar)
             .when(
                 self.tabs.len() > 1
@@ -1407,22 +1958,75 @@ impl Render for Workspace {
                     .id(("browser-tab", tab.id))
                     .role(Role::TabPanel)
                     .aria_label(tab.title(cx))
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
-                    .child(browser),
+                    .child(browser)
+                    .child({
+                        let measured = self.panel_bounds.clone();
+                        gpui::canvas(move |bounds, _, _| measured.set(bounds), |_, _, _, _| {})
+                            .absolute()
+                            .size_full()
+                    })
+                    .on_drop(cx.listener(|this, drag: &TabDrag, window, cx| {
+                        this.drop_tab_on_panes(drag, window, cx)
+                    })),
             )
             .children(crate::operations::view(cx));
         let dialog = crate::operations::conflict_dialog(window, cx);
         let doctor = crate::doctor::dialog(window, cx);
         let properties = active.read(cx).properties_dialog();
         let format = active.read(cx).format_dialog();
+        let photo_import = active.read(cx).photo_import_dialog();
         let archive = active.read(cx).archive_dialog();
         let extract = active.read(cx).extract_dialog();
         let convert = active.read(cx).convert_dialog();
+        let network = active.read(cx).connection_dialog();
         crate::csd::decorate(
             root.children(sidebar)
                 .child(main)
+                .when(crate::mac_frame::pretending(), |root| {
+                    root.relative().child(crate::mac_frame::stand_ins(p.panels))
+                })
+                // A tab's menu (UI-14), over a backdrop as the pane's menus are: mkit's menu
+                // doesn't stop clicks reaching what is under it.
+                .when_some(self.tab_menu.as_ref(), |root, (menu, _, _)| {
+                    let viewport = window.viewport_size();
+                    root.child(
+                        gpui::deferred(
+                            gpui::anchored()
+                                .position_mode(gpui::AnchoredPositionMode::Window)
+                                .position(gpui::Point::default())
+                                .child(
+                                    div()
+                                        .id("tab-menu-backdrop")
+                                        .w(viewport.width)
+                                        .h(viewport.height)
+                                        .occlude(),
+                                ),
+                        )
+                        .with_priority(mkit::core::overlay::layer::POPOVER - 1),
+                    )
+                    .child(menu.clone())
+                })
+                // The first-run card (UI-40), in the corner above the status bar, under
+                // dialogs and menus.
+                .when_some(self.welcome.as_ref(), |root, (card, _)| {
+                    let viewport = window.viewport_size();
+                    root.child(
+                        gpui::deferred(
+                            gpui::anchored()
+                                .position_mode(gpui::AnchoredPositionMode::Window)
+                                .position(gpui::point(
+                                    viewport.width - crate::scale::px(380.),
+                                    viewport.height - crate::scale::px(360.),
+                                ))
+                                .child(card.clone()),
+                        )
+                        .with_priority(1),
+                    )
+                })
                 .when_some(properties, |root, dialog| {
                     root.child(crate::shell::properties::overlay(dialog))
                 })
@@ -1432,10 +2036,16 @@ impl Render for Workspace {
                 .when_some(format, |root, dialog| {
                     root.child(crate::shell::properties::overlay(dialog))
                 })
+                .when_some(photo_import, |root, dialog| {
+                    root.child(crate::shell::properties::overlay(dialog))
+                })
                 .when_some(convert, |root, dialog| {
                     root.child(crate::shell::properties::overlay(dialog))
                 })
                 .when_some(extract, |root, dialog| {
+                    root.child(crate::shell::properties::overlay(dialog))
+                })
+                .when_some(network, |root, dialog| {
                     root.child(crate::shell::properties::overlay(dialog))
                 })
                 .when_some(self.settings.as_ref(), |root, (dialog, _)| {
@@ -1476,5 +2086,122 @@ struct InfoBody(fn(&App) -> gpui::AnyElement);
 impl gpui::Render for InfoBody {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         (self.0)(cx)
+    }
+}
+
+/// UI-16: where the other pane goes when one in step moves `from` → `to`, the other having
+/// been at `other`: up as many levels, then down the same names. `None` above its root.
+fn in_step_target(from: &Path, to: &Path, other: &Path) -> Option<PathBuf> {
+    let common = (from.components())
+        .zip(to.components())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let ups = from.components().count() - common;
+    let mut target = other.ancestors().nth(ups)?.to_path_buf();
+    target.extend(to.components().skip(common));
+    Some(target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panes_in_step_go_to_the_same_relative_place() {
+        let go = |from: &str, to: &str, other: &str| {
+            in_step_target(Path::new(from), Path::new(to), Path::new(other))
+        };
+        let p = |s: &str| Some(PathBuf::from(s));
+        assert_eq!(go("/a/b", "/a/b/c", "/x/y"), p("/x/y/c"));
+        assert_eq!(go("/a/b", "/a", "/x/y"), p("/x"));
+        assert_eq!(go("/a/b", "/a/d/e", "/x/y"), p("/x/d/e"));
+        assert_eq!(go("/a/b", "/", "/x/y"), p("/"));
+        assert_eq!(
+            go("/a/b/c", "/", "/x"),
+            None,
+            "the other pane is nearer the root"
+        );
+        assert_eq!(go("/a", "/a", "/x"), p("/x"));
+    }
+
+    /// UI-13 and UI-14: pinned tabs stay first through pinning, dragging and reopening, and
+    /// the bulk closes leave them open.
+    #[gpui::test]
+    fn pinned_tabs_stay_first_and_survive_bulk_closes(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let names = ["a", "b", "c", "d"];
+        for name in names {
+            std::fs::create_dir(dir.path().join(name)).unwrap();
+        }
+        cx.update(|cx| {
+            crate::theme::apply(
+                crate::theme::ThemeChoice::Dark,
+                gpui::WindowAppearance::Dark,
+                cx,
+            );
+            cx.set_global(crate::Views(xx_core::ViewStore::default()));
+        });
+        let mut state = WindowState::single(dir.path().join("a"));
+        for name in &names[1..] {
+            state.tabs.push(TabState::single(dir.path().join(name)));
+        }
+        let (workspace, visual) =
+            cx.add_window_view(|window, cx| Workspace::new(state, Vec::new(), window, cx));
+        visual.run_until_parked();
+        workspace.update_in(visual, |w, window, cx| {
+            let order = |w: &Workspace, cx: &App| -> Vec<(PathBuf, bool)> {
+                (w.tabs.iter())
+                    .map(|tab| (tab.left.path(cx), tab.pinned))
+                    .collect()
+            };
+            let at = |name: &str| dir.path().join(name);
+            // Pinning c moves it first; pinning d puts it after c.
+            w.set_pinned(2, true, window, cx);
+            w.set_pinned(3, true, window, cx);
+            assert_eq!(
+                order(w, cx),
+                [
+                    (at("c"), true),
+                    (at("d"), true),
+                    (at("a"), false),
+                    (at("b"), false)
+                ]
+            );
+            // A pinned tab can't be dragged among the others, nor the others among them.
+            w.move_tab(0, 3, window, cx);
+            assert_eq!(order(w, cx)[1], (at("c"), true));
+            w.move_tab(3, 0, window, cx);
+            assert_eq!(order(w, cx)[2], (at("b"), false));
+            // Close other tabs from b keeps the pinned ones.
+            w.close_tabs_but(2, false, window, cx);
+            assert_eq!(
+                order(w, cx),
+                [(at("d"), true), (at("c"), true), (at("b"), false)]
+            );
+            // Reopened, a goes back after the pinned tabs.
+            w.reopen_closed_tab(window, cx);
+            assert_eq!(
+                order(w, cx),
+                [
+                    (at("d"), true),
+                    (at("c"), true),
+                    (at("b"), false),
+                    (at("a"), false)
+                ]
+            );
+            // To the right of b: a closes.
+            w.close_tabs_but(2, true, window, cx);
+            assert_eq!(order(w, cx).len(), 3);
+            assert_eq!(w.closable_besides(0), (1, 1));
+            // Unpinning d moves it to the first unpinned place, after c.
+            w.set_pinned(0, false, window, cx);
+            assert_eq!(
+                order(w, cx),
+                [(at("c"), true), (at("d"), false), (at("b"), false)]
+            );
+            // Saved, pinned goes with the tab.
+            assert!(w.tabs[0].save(cx).pinned);
+            assert!(!w.tabs[1].save(cx).pinned);
+        });
     }
 }

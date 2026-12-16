@@ -1,0 +1,98 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XON 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xon \- Run a command on many hosts at once
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxon\fR [\fB\-\-put\fR] [\fB\-\-check\fR] [\fB\-\-prefix\fR] [\fB\-\-progress\fR] [\fB\-n\fR|\fB\-\-dry\-run\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIHOSTS\fR> [\fICOMMAND\fR] 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Run a command on many hosts at once
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-\-put\fR \fI<FILE>\fR
+Copy a regular file into the run directory using its basename (repeatable)
+.TP
+\fB\-\-check\fR \fI<TOOL>...\fR
+Show the installed tool paths and versions
+.TP
+\fB\-\-prefix\fR
+Stream interleaved lines with a host label
+.TP
+\fB\-\-progress\fR \fI<PROGRESS>\fR [default: auto]
+Choose when to report job progress
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+auto
+.IP \(bu 2
+always
+.IP \(bu 2
+never
+.IP \(bu 2
+json
+.RE
+.TP
+\fB\-n\fR, \fB\-\-dry\-run\fR
+Print the selected hosts and operation without running it
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+Suppress the summary when every host succeeds
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Report staging and completion as each host finishes
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+<\fIHOSTS\fR>
+Host selector from hosts.toml
+.TP
+[\fICOMMAND\fR]
+Executable and arguments passed after \-\-
+.SH HOSTS
+xon reads xcalibur's hosts.toml. Select a host, a group such as @lan,
+all, or a comma-separated expression such as all,-laptop. A host with
+no ssh destination runs on the current machine. Remote hosts use the
+suite's shared SSH connections.
+.SH COMMANDS
+Pass the command and its arguments after \fB\-\-\fR. For shell
+syntax, pass a shell explicitly, for example
+\fBxon all \-\- sh \-c 'hostname; uptime'\fR.
+Jobs run concurrently with standard input closed. The default groups
+combined output into sections in host configuration order.
+\fB\-\-prefix\fR streams labelled output, using an additional stderr label
+for that stream. \fB\-\-progress=json\fR writes the complete event stream to
+stdout, including command output and per-host exit status.
+.SH STAGING FILES
+Use \fB\-\-put FILE\fR to put a regular file under its basename in a
+private run directory. Repeat the option for more files.
+Remote files are transferred by xs-engine. The remote end requires
+a compatible xs-rs. Relative command arguments resolve in the run
+directory, which xon removes when it finishes. An interrupted SSH
+connection can prevent remote cleanup.
+.SH TOOL CHECKS
+\fB\-\-check TOOL...\fR reports each tool's path and version in xdis
+fingerprint format. xon tries \fB\-\-version\fR and then
+\fB\-version\fR. A missing tool or unavailable version fails its host
+check. A difference in versions between hosts is reported.
+.SH ENVIRONMENT
+\fBXCAL_HOSTS\fR overrides the shared hosts.toml.
+\fBXCAL_XON_REMOTE_XS_RS\fR names the remote transfer program. A host can
+override it with its xon.xs_rs setting.
+.SH EXIT STATUS
+xon returns the highest exit status from the selected hosts.
+An interrupted invocation returns 20. Invalid command lines return 2.

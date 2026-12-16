@@ -4,7 +4,7 @@
 //! lays out at another scale. The older `XXTRACT_` names still work.
 
 use blackbird::{Accent, Choice, Palette, scale, theme};
-use gpui::{App, Global, Window, WindowAppearance};
+use gpui::{App, AppContext, FontWeight, Global, Window, WindowAppearance};
 
 struct Look {
     choice: Choice,
@@ -39,6 +39,27 @@ pub fn init(cx: &mut App) {
         appearance: WindowAppearance::Dark,
     });
     apply(cx);
+
+    // Load the font faces the progress dialog introduces before it has to
+    // shape its first frame. GPUI does the platform work on a worker.
+    if !cfg!(test) {
+        let palette = *cx.global::<Palette>();
+        let fonts = [
+            gpui::font(palette.font),
+            gpui::Font {
+                weight: FontWeight::MEDIUM,
+                ..gpui::font(palette.font)
+            },
+            gpui::Font {
+                weight: FontWeight::SEMIBOLD,
+                ..gpui::font(palette.font)
+            },
+            gpui::font(palette.mono),
+        ];
+        let text = cx.text_system().clone();
+        cx.background_spawn(async move { text.prewarm_fonts(&fonts) })
+            .detach();
+    }
 }
 
 fn apply(cx: &mut App) {

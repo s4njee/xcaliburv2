@@ -38,6 +38,7 @@ fn request(archive: &Path, destination: &Path, selection: Vec<MemberSelector>) -
             strip_components: 0,
             members: Vec::new(),
             keep_going: false,
+            limits: Default::default(),
         },
         selection,
         re_root: false,
@@ -118,6 +119,8 @@ fn re_roots_and_copies_an_unselected_hardlink_target() {
         vec![
             MemberSelector::Tree("docs/deep".into()),
             MemberSelector::Path("docs/copy".into()),
+            MemberSelector::Tree("docs/deep".into()),
+            MemberSelector::Glob("docs/**".into()),
         ],
     );
     request.re_root = true;

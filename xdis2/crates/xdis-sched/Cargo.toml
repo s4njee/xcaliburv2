@@ -1,0 +1,16 @@
+[package]
+name = "xdis-sched"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "xdis2's clock-free fleet scheduler"
+
+[dependencies]
+xdis-core = { path = "../xdis-core" }
+
+[lints.rust]
+unsafe_code = "forbid"
+[lints.clippy]
+all = { level = "warn", priority = -1 }

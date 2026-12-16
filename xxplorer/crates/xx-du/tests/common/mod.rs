@@ -9,7 +9,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use xx_du::fs::{Fs, RealFs, Stat};
+use xx_du::fs::{CloneInfo, Fs, RealFs, Stat};
 
 /// The real filesystem with faults injected by path.
 #[derive(Default)]
@@ -26,6 +26,10 @@ pub struct FaultFs {
     pub stat_io_error: HashSet<PathBuf>,
     /// Stat of this path reports this device (a mount point).
     pub dev_of: HashMap<PathBuf, u64>,
+    /// This file is an APFS clone (MAC-D8).
+    pub clones: HashMap<PathBuf, CloneInfo>,
+    /// Stat of this file reports these BSD flags (a dataless iCloud file).
+    pub bsd_flags: HashMap<PathBuf, u32>,
 }
 
 pub struct FaultDir {
@@ -78,7 +82,16 @@ impl Fs for FaultFs {
         if let Some(dev) = self.dev_of.get(&path) {
             st.dev = *dev;
         }
+        if let Some(flags) = self.bsd_flags.get(&path) {
+            st.bsd_flags = *flags;
+        }
         Ok(st)
+    }
+
+    fn clone_info(&self, dir: &FaultDir, name: &[u8]) -> Option<CloneInfo> {
+        self.clones
+            .get(&dir.path.join(OsStr::from_bytes(name)))
+            .copied()
     }
 
     fn read_at(&self, dir: &FaultDir, name: &[u8], limit: usize) -> io::Result<Vec<u8>> {

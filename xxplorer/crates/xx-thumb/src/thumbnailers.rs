@@ -3,6 +3,7 @@
 //! papers for PDF, gsf-office for documents).
 
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -112,23 +113,29 @@ pub fn find<'a>(all: &'a [Thumbnailer], mimes: &[String]) -> Option<&'a Thumbnai
 }
 
 /// Expand `%i` (path), `%u` (URI), `%o` (output), `%s` (size) and `%%`.
-pub fn command(t: &Thumbnailer, input: &Path, uri: &str, output: &Path, size: u32) -> Vec<String> {
+pub fn command(
+    t: &Thumbnailer,
+    input: &Path,
+    uri: &str,
+    output: &Path,
+    size: u32,
+) -> Vec<OsString> {
     t.exec
         .iter()
         .map(|arg| {
-            let mut s = String::new();
+            let mut s = OsString::new();
             let mut it = arg.chars();
             while let Some(c) = it.next() {
                 if c != '%' {
-                    s.push(c);
+                    s.push(c.encode_utf8(&mut [0; 4]) as &str);
                     continue;
                 }
                 match it.next() {
-                    Some('i') => s.push_str(&input.to_string_lossy()),
-                    Some('u') => s.push_str(uri),
-                    Some('o') => s.push_str(&output.to_string_lossy()),
-                    Some('s') => s.push_str(&size.to_string()),
-                    Some('%') => s.push('%'),
+                    Some('i') => s.push(input),
+                    Some('u') => s.push(uri),
+                    Some('o') => s.push(output),
+                    Some('s') => s.push(size.to_string()),
+                    Some('%') => s.push("%"),
                     _ => {}
                 }
             }
@@ -138,7 +145,7 @@ pub fn command(t: &Thumbnailer, input: &Path, uri: &str, output: &Path, size: u3
 }
 
 /// Run a thumbnailer, killing it after `timeout`. It inherits the helper's rlimits.
-pub fn run(argv: &[String], timeout: Duration) -> anyhow::Result<()> {
+pub fn run(argv: &[OsString], timeout: Duration) -> anyhow::Result<()> {
     let (prog, args) = argv.split_first().context("Empty thumbnailer command")?;
     let mut child = Command::new(prog)
         .args(args)
@@ -146,19 +153,19 @@ pub fn run(argv: &[String], timeout: Duration) -> anyhow::Result<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .with_context(|| format!("Starting {prog}"))?;
+        .with_context(|| format!("Starting {}", prog.to_string_lossy()))?;
     let start = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
             if status.success() {
                 return Ok(());
             }
-            bail!("{prog} failed ({status})");
+            bail!("{} failed ({status})", prog.to_string_lossy());
         }
         if start.elapsed() > timeout {
             let _ = child.kill();
             let _ = child.wait();
-            bail!("{prog} timed out");
+            bail!("{} timed out", prog.to_string_lossy());
         }
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -234,6 +241,28 @@ mod tests {
         let mimes = ["text/markdown".to_string(), "text/plain".to_string()];
         assert_eq!(find(&all, &mimes).unwrap().id, "md");
         assert_eq!(find(&all, &mimes[1..]).unwrap().exec, ["sh", "first"]);
+    }
+
+    #[test]
+    fn thumbnailer_arguments_keep_non_unicode_paths() {
+        use std::os::unix::ffi::OsStrExt;
+        let t = parse(
+            "x",
+            "[Thumbnailer Entry]\nExec=true --input=%i %o\nMimeType=image/png;\n",
+        )
+        .unwrap();
+        let native = |bytes: &[u8]| std::ffi::OsStr::from_bytes(bytes).to_os_string();
+        let input = native(b"/images/one\xff.png");
+        let output = native(b"/tmp/output\xf0.png");
+        let argv = command(&t, Path::new(&input), "unused", Path::new(&output), 128);
+        assert_eq!(
+            argv,
+            [
+                "true".into(),
+                native(b"--input=/images/one\xff.png"),
+                output
+            ]
+        );
     }
 
     #[test]

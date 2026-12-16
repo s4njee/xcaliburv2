@@ -58,6 +58,22 @@ pub fn take(capacity: usize) -> Vec<u8> {
     Vec::with_capacity(capacity)
 }
 
+/// `len` bytes to be overwritten by a read: a kept buffer's old contents are not cleared, so
+/// reading into it costs neither the clearing nor new pages. `None` when no kept one is large
+/// enough.
+pub fn take_filled(len: usize) -> Option<Vec<u8>> {
+    if !(KEEP_MIN..=KEEP_MAX).contains(&len) {
+        return None;
+    }
+    let mut pool = POOL.lock().unwrap();
+    let index = pool.free.iter().rposition(|buffer| buffer.capacity() >= len)?;
+    let mut buffer = pool.free.swap_remove(index);
+    pool.held -= buffer.capacity();
+    drop(pool);
+    buffer.resize(len, 0);
+    Some(buffer)
+}
+
 /// Keep `buffer` for a later `take`, if it is the size worth keeping and there is room.
 pub fn give(buffer: Vec<u8>) {
     let capacity = buffer.capacity();

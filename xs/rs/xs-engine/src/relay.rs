@@ -10,7 +10,7 @@
 //! cannot reach A, the file data goes through the client, said once.
 
 use std::ffi::OsString;
-use std::io::{self, BufReader, Read, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStringExt;
 use std::sync::atomic::Ordering;
 
@@ -18,7 +18,7 @@ use xs_wire::output::{OutputEvent, ProgressAck};
 use xs_wire::{Decoder, Frame};
 
 use crate::protocol::{feature, frame_type, msg_kind};
-use crate::{cli, direct, errors, output, parallel, progress, protocol, Peer};
+use crate::{cli, direct, errors, output, progress, protocol, Peer, WireInput};
 
 /// Bits that only one end of a transfer acts on, so the two servers may differ in them:
 /// asked of the receiver (or the sender, for `--copy-devices`) as a push or pull asks.
@@ -57,28 +57,34 @@ pub(crate) fn run(cli: &mut cli::Cli, specs: &[cli::RemoteSpec], files_content: 
     let direct = cli.options.direct;
     cli.options.direct = false;
 
+    // The controller doesn't seal these streams. Ask both servers for AES hardware so
+    // the intersection reflects the two data endpoints' capabilities.
+    let direct_capabilities = if direct { feature::DIRECT_KEYS_V2 | feature::AES_HARDWARE } else { 0 };
     let receiving = crate::client_advertised(&cli.options, cli.verbose, b'R') & !NOT_RELAYED
         | feature::TOTALS
+        | direct_capabilities
         | if direct { feature::DIRECT_RELAY } else { 0 };
-    let sending =
-        crate::client_advertised(&cli.options, cli.verbose, b'S') & !NOT_RELAYED | if direct { feature::DIRECT_TCP } else { 0 };
+    let sending = crate::client_advertised(&cli.options, cli.verbose, b'S') & !NOT_RELAYED
+        | direct_capabilities
+        | if direct { feature::DIRECT_TCP } else { 0 };
     let dest_paths = [OsString::from_vec(dest.path.clone())];
     let source_paths: Vec<OsString> = sources.iter().map(|spec| OsString::from_vec(spec.path.clone())).collect();
 
     // The receiver first: the sender then asks only for what it can keep, so the two agree
     // unless the sender has less. Then the receiver is asked again, for what the sender has.
+    let transport = |iroh| if iroh { crate::PeerTransport::Iroh } else { crate::PeerTransport::Ssh };
     let open_receiver = |cli: &cli::Cli, wanted: u64| {
-        crate::open_peer(cli, &dest.host, false, dest.iroh, b'R', &dest_paths, wanted, files_content)
+        crate::open_peer(cli, &dest.host, transport(dest.iroh), b'R', &dest_paths, wanted, files_content)
     };
     let mut receiver = match open_receiver(cli, receiving)? {
         Ok(peer) => peer,
         Err(code) => return Ok(code),
     };
+    let mut destination_transport = crate::transport::snapshot();
     let mut sender = match crate::open_peer(
         cli,
         &source.host,
-        false,
-        source.iroh,
+        transport(source.iroh),
         b'S',
         &source_paths,
         sending & (receiver.features | ONE_SIDED),
@@ -90,6 +96,7 @@ pub(crate) fn run(cli: &mut cli::Cli, specs: &[cli::RemoteSpec], files_content: 
             return Ok(code);
         }
     };
+    let source_transport = crate::transport::snapshot();
     if sender.features & !ONE_SIDED != receiver.features & !ONE_SIDED {
         receiver.stop();
         receiver = match open_receiver(cli, receiving & (sender.features | ONE_SIDED))? {
@@ -99,6 +106,7 @@ pub(crate) fn run(cli: &mut cli::Cli, specs: &[cli::RemoteSpec], files_content: 
                 return Ok(code);
             }
         };
+        destination_transport = crate::transport::snapshot();
         if sender.features & !ONE_SIDED != receiver.features & !ONE_SIDED {
             eprintln!("xs-rs: protocol error: the two hosts' xs-rs could not agree on the protocol's features");
             receiver.stop();
@@ -106,6 +114,10 @@ pub(crate) fn run(cli: &mut cli::Cli, specs: &[cli::RemoteSpec], files_content: 
             return Ok(2);
         }
     }
+    cli.options.delta_seed = crate::delta::session_seed(sender.features & receiver.features).inspect_err(|_| {
+        receiver.stop();
+        sender.stop();
+    })?;
     let configured = match crate::configure_peer(&mut receiver, cli, b'R', files_content)? {
         Ok(()) => crate::configure_peer(&mut sender, cli, b'S', files_content)?,
         refused => refused,
@@ -124,6 +136,9 @@ pub(crate) fn run(cli: &mut cli::Cli, specs: &[cli::RemoteSpec], files_content: 
     } else if cli.verbose > 1 {
         eprintln!("xs-rs: file data passes through this machine");
     }
+    sender.input.get_mut().finish_setup();
+    receiver.input.get_mut().finish_setup();
+    crate::transport::record_relay(source_transport, destination_transport);
 
     if cli.verbose > 0 {
         progress::ui_write(false, b"sending incremental file list\n");
@@ -195,7 +210,7 @@ pub(crate) fn run(cli: &mut cli::Cli, specs: &[cli::RemoteSpec], files_content: 
 fn connect_direct(cli: &cli::Cli, sender: &mut Peer, receiver: &mut Peer) -> io::Result<Result<(), i32>> {
     let offering = sender.features & feature::DIRECT_TCP != 0;
     let connecting = receiver.features & feature::DIRECT_RELAY != 0;
-    let streams = (parallel::sender_jobs(cli.options.jobs) as u32).min(direct::MAX_STREAMS);
+    let streams = direct::streams(cli.options.jobs);
     let offer = if offering {
         xs_wire::write_frame(
             &mut sender.output,
@@ -204,22 +219,26 @@ fn connect_direct(cli: &cli::Cli, sender: &mut Peer, receiver: &mut Peer) -> io:
         )?;
         sender.output.flush()?;
         match answer(sender, frame_type::DIRECT_OFFER)? {
-            Ok(frame) => frame.payload,
+            Ok(payload) => Some(payload),
             Err(code) => return Ok(Err(code)),
         }
     } else {
-        direct::Offer::declined().encode()
+        None
     };
-    let address = direct::Offer::decode(&offer)?.address;
+    let address = match &offer {
+        Some(payload) => direct::Offer::parse(payload.as_ref())?.0,
+        None => None,
+    };
     let result = if connecting {
-        let mut request = streams.to_be_bytes().to_vec();
-        request.extend_from_slice(&offer);
-        xs_wire::write_frame(&mut receiver.output, frame_type::DIRECT_CONNECT, &request)?;
-        receiver.output.flush()?;
+        match offer {
+            Some(payload) => direct::relay_offer(&mut receiver.output, streams, payload.as_ref())?,
+            None => direct::Offer::declined().write(&mut receiver.output, Some(streams))?,
+        }
         let done = match answer(receiver, frame_type::DIRECT_DONE)? {
-            Ok(frame) => frame.payload,
+            Ok(payload) => payload,
             Err(code) => return Ok(Err(code)),
         };
+        let done = done.as_ref();
         match done.first() {
             Some(1) => Ok(()),
             Some(0) => Err(format!("from the receiving host, {}", String::from_utf8_lossy(&done[1..]))),
@@ -240,7 +259,8 @@ fn connect_direct(cli: &cli::Cli, sender: &mut Peer, receiver: &mut Peer) -> io:
     match result {
         Ok(()) if cli.verbose > 1 => {
             let to = address.map_or_else(String::new, |address| address.to_string());
-            eprintln!("xs-rs: --direct: file data on {streams} TCP connections from the receiving host to {to}");
+            let suite = direct::Suite::from_features(sender.features);
+            eprintln!("xs-rs: --direct: file data on {streams} TCP connections from the receiving host to {to} ({})", suite.name());
         }
         Ok(()) => {}
         Err(text) if cli.verbose >= 0 => eprintln!("xs-rs: --direct: {text}; file data passes through this machine"),
@@ -251,23 +271,23 @@ fn connect_direct(cli: &cli::Cli, sender: &mut Peer, receiver: &mut Peer) -> io:
 
 /// The frame of `kind` a server answers with, past its messages. `Err` is the exit code of
 /// a fatal message, printed.
-fn answer(peer: &mut Peer, kind: u8) -> io::Result<Result<Frame, i32>> {
+fn answer(peer: &mut Peer, kind: u8) -> io::Result<Result<direct::HandshakePayload, i32>> {
     let keepalive = peer.control.keepalive_enabled();
     loop {
-        let Some(frame) = protocol::read_checked(&mut peer.input, keepalive, peer.features)? else {
+        let Some((received, payload)) = direct::read_handshake(&mut peer.input, keepalive, peer.features)? else {
             return protocol::bad("connection closed during the direct handshake");
         };
-        if frame.kind == frame_type::MSG {
-            let message = xs_wire::Message::decode(&frame.payload).map_err(protocol::decode_err)?;
+        if received == frame_type::MSG {
+            let message = xs_wire::Message::decode(payload.as_ref()).map_err(protocol::decode_err)?;
             if let Some(code) = print_message(&message) {
                 return Ok(Err(code));
             }
             continue;
         }
-        if frame.kind != kind {
-            return protocol::bad(format!("protocol error: unexpected frame {} during the direct handshake", frame.kind));
+        if received != kind {
+            return protocol::bad(format!("protocol error: unexpected frame {received} during the direct handshake"));
         }
-        return Ok(Ok(frame));
+        return Ok(Ok(payload));
     }
 }
 
@@ -345,7 +365,7 @@ fn keep_from_receiver(frame: &Frame, ending: &mut Ending, events: &mut output::O
 /// text, so the other end stops. Once `output` cannot be written, frames are read and
 /// dropped, so the server writing them is not blocked before it sees the end.
 fn relay<R, W>(
-    input: &mut xs_wire::io_control::ActivityReader<BufReader<R>>,
+    input: &mut xs_wire::io_control::ActivityReader<WireInput<R>>,
     mut output: W,
     control: &xs_wire::io_control::IoControl,
     ending: &mut Ending,

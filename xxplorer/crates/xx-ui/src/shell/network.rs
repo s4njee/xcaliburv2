@@ -19,12 +19,12 @@ use xx_core::problem::{Kind, Problem};
 use xx_core::servers::RecentServers;
 use xx_desktop::places::PlaceTarget;
 use xx_sys::network::{
-    Authentication, Credentials, MountResult, Protocol, Server, Share, ShareList, sftp,
+    Authentication, Credentials, MountResult, Protocol, Server, Share, ShareList, Typed, sftp,
 };
 
-use super::Shell;
 use super::mutations::{AcceptFileOperation, CONTEXT as FORM_CONTEXT};
-use crate::widgets::{icon, inset_bar, stop};
+use super::{PaneEvent, Shell};
+use crate::widgets::{icon, stop};
 
 #[derive(Default)]
 struct SftpMounts(HashMap<String, sftp::Mount>);
@@ -43,12 +43,44 @@ pub(super) fn key_bindings() -> [KeyBinding; 2] {
 }
 
 enum Connection {
+    #[cfg(target_os = "macos")]
+    SystemPicker,
     Ready(PathBuf),
     Sftp(sftp::Mount),
     Authentication(Authentication),
     ReviewHost(sftp::HostKey),
     /// An SMB server without a share: what it offers, for the picker (share backlog N2).
     Shares(Vec<Share>),
+}
+
+/// The destination travels with the attempt, including sign-in or SSH host verification.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ConnectDestination {
+    CurrentPane,
+    RightPane,
+}
+
+impl ConnectDestination {
+    fn parse(self, address: &str) -> anyhow::Result<Typed> {
+        let address = address.trim();
+        if self == Self::CurrentPane {
+            return Server::parse_typed(address);
+        }
+        const HELP: &str = "Enter an SFTP address such as sftp://user@server/folder";
+        anyhow::ensure!(!address.is_empty(), "{HELP}");
+        let typed = if address.contains("://") {
+            Server::parse_typed(address)
+        } else {
+            Server::parse_typed(&format!("sftp://{address}"))
+        }
+        .map_err(|_| anyhow::anyhow!("{HELP}"))?;
+        anyhow::ensure!(typed.server.protocol() == Protocol::Sftp, "{HELP}");
+        Ok(typed)
+    }
+
+    fn shows(self, address: &str) -> bool {
+        self == Self::CurrentPane || address.starts_with("sftp://")
+    }
 }
 
 /// The dialog Connect to Server shows now: the form, the sign-in sheet, the share picker or
@@ -174,6 +206,28 @@ fn server_name(path: &Path, cx: &App) -> String {
 struct ShareRecheck(u64);
 impl Global for ShareRecheck {}
 
+/// Connect to Server's line under the address field.
+#[cfg(target_os = "linux")]
+const FORM_HINT: &str = "smb://server/share, nfs://server/export, sftp://server/folder, \
+     xs://host/folder, \\\\server\\share, or a server name";
+#[cfg(not(target_os = "linux"))]
+const FORM_HINT: &str = "smb://server/share, nfs://server/export, sftp://server/folder, \
+     \\\\server\\share, or a server name";
+
+/// The folder an xs copy last changed. The copy writes on the far side, not through the mount,
+/// so no watcher sees it: panes showing that folder list it again.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct RemoteChanged(PathBuf);
+#[cfg(target_os = "linux")]
+impl Global for RemoteChanged {}
+
+/// An xs copy onto `folder` (a folder of an xs mount) ended: panes showing it list it again.
+#[cfg(target_os = "linux")]
+pub(crate) fn remote_folder_changed(folder: PathBuf, cx: &mut App) {
+    cx.set_global(RemoteChanged(folder));
+}
+
 /// How long after a wake to let the network settle before checking shares.
 const SETTLE: Duration = Duration::from_secs(3);
 /// How long a share may take to list its folder before it counts as dropped.
@@ -201,6 +255,193 @@ pub(super) fn watch_wakes(cx: &mut App) {
     .detach();
 }
 
+/// Servers chosen to connect at login (MAC-N7): the list in xxplorer's settings folder.
+#[cfg(target_os = "macos")]
+fn login_list() -> xx_sys::login_servers::LoginServers {
+    xx_sys::login_servers::LoginServers::in_folder(&xx_desktop::xdg::config_home().join("xxplorer"))
+}
+
+/// Keep the login agent pointing at this app (it may have moved) while any server is chosen.
+#[cfg(target_os = "macos")]
+fn update_login_agent(wanted: bool) -> std::io::Result<()> {
+    let agents = xx_desktop::xdg::home().join("Library/LaunchAgents");
+    let program = std::env::current_exe()?;
+    xx_sys::login_servers::update_agent(&agents, &program, wanted).map(drop)
+}
+
+/// What failed at the last login, for the first window to say once.
+#[cfg(target_os = "macos")]
+struct LoginFailures(Option<String>);
+#[cfg(target_os = "macos")]
+impl Global for LoginFailures {}
+
+#[cfg(target_os = "macos")]
+pub(super) fn login_servers_at_start(cx: &mut App) {
+    let task = cx.background_spawn(async move {
+        if !login_list().list().is_empty()
+            && let Err(error) = update_login_agent(true)
+        {
+            tracing::warn!("the login agent wasn't updated: {error}");
+        }
+        let folder = xx_desktop::xdg::config_home().join("xxplorer");
+        let failed = xx_sys::login_servers::take_failures(&folder);
+        (!failed.is_empty()).then(|| format!("Didn't connect at login: {}", failed.join(" · ")))
+    });
+    cx.spawn(async move |cx| {
+        if let Some(text) = task.await {
+            cx.update(|cx| cx.set_global(LoginFailures(Some(text))));
+            // A window already open says it now.
+            cx.update(|cx| cx.refresh_windows());
+        }
+    })
+    .detach();
+}
+
+/// Say what failed at the last login, once, in the first window that asks.
+#[cfg(target_os = "macos")]
+pub(super) fn tell_login_failures(cx: &mut Context<Shell>) {
+    let Some(text) = cx
+        .try_global::<LoginFailures>()
+        .and_then(|failures| failures.0.clone())
+    else {
+        return;
+    };
+    cx.set_global(LoginFailures(None));
+    cx.spawn(async move |this, cx| {
+        let _ = this.update(cx, |this, cx| this.status_notice(text, cx));
+    })
+    .detach();
+}
+
+/// The server a sidebar entry stands for, when it can connect at login: a saved server, or a
+/// mounted share by its mount source.
+#[cfg(target_os = "macos")]
+pub(super) fn login_server(item: &super::sidebar::SidebarItem) -> Option<Server> {
+    use super::sidebar::SidebarItem;
+    let address = match item {
+        SidebarItem::Place(place) => match &place.target {
+            xx_desktop::places::PlaceTarget::Other(address) => Some(address.clone()),
+            _ => None,
+        },
+        SidebarItem::Volume(volume) => {
+            xx_sys::mounts::share_address(&volume.fs_type, &volume.source)
+        }
+        _ => None,
+    }?;
+    Server::parse(&address)
+        .ok()
+        .filter(xx_sys::login_servers::can_connect_at_login)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn connects_at_login(server: &Server) -> bool {
+    login_list().contains(server)
+}
+
+#[cfg(target_os = "macos")]
+impl Shell {
+    /// Connect at Login, ticked or not, from a sidebar entry's menu.
+    pub(super) fn toggle_login_server(&mut self, server: Server, cx: &mut Context<Self>) {
+        let on = !connects_at_login(&server);
+        let label = server.label();
+        let list = login_list();
+        let result = list
+            .set(&server, on)
+            .and_then(|()| update_login_agent(!list.list().is_empty()));
+        match result {
+            Ok(()) if on => self.status_confirm(format!("{label} will connect at login"), cx),
+            Ok(()) => self.status_confirm(format!("{label} won't connect at login"), cx),
+            Err(error) => {
+                self.status_notice(format!("Couldn't change Connect at Login · {error}"), cx)
+            }
+        }
+    }
+}
+
+/// `vnc://host`: Connect to Server opens it in the Mac's Screen Sharing, as Finder's does
+/// (MAC-N6). Linux has no such app to hand it to, so there it is an address like any other.
+fn screen_sharing(address: &str) -> bool {
+    cfg!(target_os = "macos")
+        && address
+            .trim()
+            .get(..6)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("vnc://"))
+}
+
+impl Shell {
+    /// Open `address` (`vnc://host`) in Screen Sharing, off the UI thread.
+    pub(super) fn share_screen(&mut self, address: String, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        {
+            let task =
+                cx.background_spawn(async move { xx_sys::network::open_screen_sharing(&address) });
+            self.report_screen_sharing(task, cx);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let _ = address;
+            self.status_notice("Screen sharing opens from a Mac".into(), cx);
+        }
+    }
+
+    /// Share the screen of `name`, a Mac nearby: Bonjour says where, then Screen Sharing opens.
+    #[cfg(target_os = "macos")]
+    pub(super) fn share_screen_of(&mut self, name: String, cx: &mut Context<Self>) {
+        self.status_notice(format!("Opening {name}’s screen…"), cx);
+        let task = cx.background_spawn(async move {
+            let address = xx_sys::nearby::screen_address(&name)?;
+            xx_sys::network::open_screen_sharing(&address)
+        });
+        self.report_screen_sharing(task, cx);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn report_screen_sharing(
+        &mut self,
+        task: gpui::Task<anyhow::Result<()>>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = task.await {
+                let _ = this.update(cx, |this, cx| this.status_notice(format!("{error:#}"), cx));
+            }
+        })
+        .detach();
+    }
+}
+
+/// The computers nearby that share files, from Bonjour (MAC-N2), for the sidebar's Network.
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+pub(super) struct Nearby(pub Vec<xx_sys::nearby::Computer>);
+#[cfg(target_os = "macos")]
+impl Global for Nearby {}
+
+/// Keep [`Nearby`] current for as long as the app runs.
+#[cfg(target_os = "macos")]
+pub(super) fn watch_nearby(cx: &mut App) {
+    let (tx, rx) = async_channel::unbounded();
+    if let Err(error) = xx_sys::nearby::watch(move |computers| {
+        let _ = tx.send_blocking(computers);
+    }) {
+        tracing::info!("not looking for computers nearby: {error}");
+        return;
+    }
+    cx.spawn(async move |cx| {
+        while let Ok(mut computers) = rx.recv().await {
+            // A burst of replies (a network coming up) draws once.
+            while let Ok(newer) = rx.try_recv() {
+                computers = newer;
+            }
+            cx.update(|cx| {
+                cx.set_global(Nearby(computers));
+                cx.refresh_windows();
+            });
+        }
+    })
+    .detach();
+}
+
 pub(super) fn can_disconnect(path: &Path, cx: &App) -> bool {
     cx.try_global::<SftpMounts>()
         .is_some_and(|mounts| mounts.0.values().any(|mount| mount.path() == path))
@@ -222,34 +463,51 @@ pub(super) fn share_for(path: &Path, cx: &App) -> Option<(String, PathBuf)> {
     let share = crate::volumes::containing(&volumes, path)?
         .mount_point
         .clone()?;
-    let name = share.file_name()?.to_string_lossy().into_owned();
-    xx_sys::mounts::gvfs_address(&name).map(|address| (address, share))
+    // A Mac share says where it came from in the mount table (MAC-N3).
+    #[cfg(target_os = "macos")]
+    {
+        let volume = crate::volumes::containing(&volumes, path)?;
+        xx_sys::mounts::share_address(&volume.fs_type, &volume.source)
+            .map(|address| (address, share))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let name = share.file_name()?.to_string_lossy().into_owned();
+        xx_sys::mounts::gvfs_address(&name).map(|address| (address, share))
+    }
 }
 
 /// A volume is going away: every tab in every window inside it moves out first (N8).
 pub(super) struct Leaving {
-    pub mount: PathBuf,
-    pub to: PathBuf,
+    /// The mount points that go, each with where its tabs move to.
+    pub moves: Vec<(PathBuf, PathBuf)>,
 }
 impl Global for Leaving {}
 
-/// Send every tab inside `mount` to the nearest local folder outside it.
-pub(super) fn leave_volume(mount: &Path, cx: &mut App) {
+/// Send every tab inside `mounts` to the nearest local folder outside.
+pub(super) fn leave_volumes(mounts: Vec<PathBuf>, cx: &mut App) {
+    if mounts.is_empty() {
+        return;
+    }
     let volumes = crate::volumes::list(cx);
-    let to = outside(mount, &volumes);
-    cx.set_global(Leaving {
-        mount: mount.to_owned(),
-        to,
-    });
+    let moves = mounts
+        .into_iter()
+        .map(|mount| {
+            let to = outside(&mount, &volumes);
+            (mount, to)
+        })
+        .collect();
+    cx.set_global(Leaving { moves });
 }
 
 /// The nearest folder above `mount` that is on a local volume: `/mnt` for `/mnt/nas`. Shares
 /// under the runtime folder (GVfs and xxplorer's SFTP mounts) go Home, as there is nothing to
-/// browse above them.
+/// browse above them; so do the Mac's drives, as Finder hides /Volumes.
 fn outside(mount: &Path, volumes: &[xx_sys::mounts::Volume]) -> PathBuf {
     let home = xx_desktop::xdg::home();
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
-    if runtime.as_ref().is_some_and(|run| mount.starts_with(run)) {
+    let volumes_folder = cfg!(target_os = "macos") && mount.starts_with("/Volumes");
+    if volumes_folder || runtime.as_ref().is_some_and(|run| mount.starts_with(run)) {
         return home;
     }
     mount
@@ -263,11 +521,25 @@ fn outside(mount: &Path, volumes: &[xx_sys::mounts::Volume]) -> PathBuf {
 }
 
 impl Shell {
+    /// Connection dialogs must cover the window so they fit even over a narrow split pane.
+    pub(crate) fn connection_dialog(&self) -> Option<Entity<Dialog>> {
+        self.network_dialog
+            .as_ref()
+            .map(|network| network.dialog.clone())
+            .or_else(|| {
+                self.file_prompt
+                    .as_ref()
+                    .filter(|prompt| prompt.window_wide)
+                    .map(|prompt| prompt.dialog.clone())
+            })
+    }
+
     pub(super) fn observe_leaving(cx: &mut Context<Self>) {
         cx.observe_global::<Leaving>(|this, cx| {
-            let leaving = cx.global::<Leaving>();
-            if this.location.starts_with(&leaving.mount) {
-                let to = leaving.to.clone();
+            let to = (cx.global::<Leaving>().moves.iter())
+                .find(|(mount, _)| this.location.starts_with(mount))
+                .map(|(_, to)| to.clone());
+            if let Some(to) = to {
                 this.navigate(to, cx);
             }
         })
@@ -339,14 +611,33 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.prompt_connect_to(address, ConnectDestination::CurrentPane, window, cx);
+    }
+
+    /// Connect via SFTP: the same form for SFTP only, and the folder opens in the right pane.
+    pub(super) fn prompt_sftp(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.prompt_connect_to(String::new(), ConnectDestination::RightPane, window, cx);
+    }
+
+    fn prompt_connect_to(
+        &mut self,
+        address: String,
+        destination: ConnectDestination,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let shell = cx.weak_entity();
-        let form = cx.new(|cx| ConnectForm::new(shell, address, cx));
+        let form = cx.new(|cx| ConnectForm::new(shell, address, destination, cx));
         let field = form.read(cx).address.clone();
         let accept = form.clone();
         let click = form.clone();
         let close = cx.weak_entity();
         let dialog = cx.new(move |cx| {
-            let mut dialog = Dialog::with_content("Connect to Server", move || {
+            let title = match destination {
+                ConnectDestination::CurrentPane => "Connect to Server",
+                ConnectDestination::RightPane => "Connect via SFTP",
+            };
+            let mut dialog = Dialog::with_content(title, move || {
                 let accept = accept.clone();
                 let click = click.clone();
                 let close = close.clone();
@@ -393,6 +684,7 @@ impl Shell {
         server: Server,
         auth: Authentication,
         attempted: Option<&Credentials>,
+        destination: ConnectDestination,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -433,7 +725,14 @@ impl Shell {
                         };
                         let _ = connect.update(cx, |shell, cx| {
                             shell.dismiss_network_dialog(window, cx);
-                            shell.connect_server(server, Some(credentials), None, window, cx);
+                            shell.connect_server(
+                                server,
+                                Some(credentials),
+                                None,
+                                destination,
+                                window,
+                                cx,
+                            );
                         });
                     }
                 };
@@ -498,7 +797,14 @@ impl Shell {
             .map(Path::to_path_buf)
             .unwrap_or_default();
         self.reconnect_to = Some(inside);
-        self.connect_server(server, None, None, window, cx);
+        self.connect_server(
+            server,
+            None,
+            None,
+            ConnectDestination::CurrentPane,
+            window,
+            cx,
+        );
         true
     }
 
@@ -518,17 +824,30 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let typed = match Server::parse_typed(address) {
+        if screen_sharing(address) {
+            return self.share_screen(address.trim().to_owned(), cx);
+        }
+        let typed = match ConnectDestination::CurrentPane.parse(address) {
             Ok(typed) => typed,
             Err(error) => return self.status_notice(format!("{error:#}"), cx),
         };
+        self.connect_typed(typed, ConnectDestination::CurrentPane, window, cx);
+    }
+
+    fn connect_typed(
+        &mut self,
+        typed: Typed,
+        destination: ConnectDestination,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let server = typed.server;
         // A password typed into the address signs in once; it is not kept anywhere.
         let credentials = typed.password.map(|password| Credentials {
             password,
             ..Credentials::default()
         });
-        self.connect_server(server, credentials, None, window, cx);
+        self.connect_server(server, credentials, None, destination, window, cx);
     }
 
     pub(super) fn connect_server(
@@ -536,18 +855,17 @@ impl Shell {
         server: Server,
         credentials: Option<Credentials>,
         accepted: Option<sftp::HostKey>,
+        destination: ConnectDestination,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.network_connecting {
-            self.status_notice("A server connection is already pending".into(), cx);
+        let Some(attempt) = self.start_connecting(cx) else {
             return;
-        }
+        };
         let existing = cx
             .try_global::<SftpMounts>()
             .and_then(|mounts| mounts.0.get(server.uri()))
             .map(|mount| mount.path().to_path_buf());
-        self.network_connecting = true;
         self.status_notice(format!("Connecting to {}…", server.label()), cx);
         let remote = server.clone();
         // The picker mounts the chosen shares with the credentials that listed them, and a
@@ -556,8 +874,10 @@ impl Shell {
         let task = cx.background_spawn(async move {
             let mounted = match (existing, remote.protocol()) {
                 (Some(path), _) => Connection::Ready(path),
-                (None, Protocol::Smb) if remote.share().is_none() => {
+                (None, Protocol::Smb | Protocol::Afp) if remote.share().is_none() => {
                     match xx_sys::network::list_smb_shares(&remote, credentials)? {
+                        #[cfg(target_os = "macos")]
+                        ShareList::SystemPicker => Connection::SystemPicker,
                         ShareList::Listed(shares) => Connection::Shares(shares),
                         ShareList::Authentication(auth) => Connection::Authentication(auth),
                     }
@@ -570,7 +890,38 @@ impl Shell {
                     Connection::Shares(xx_sys::network::list_nfs_exports(&remote)?)
                 }
                 (None, Protocol::Nfs) => Connection::Ready(xx_sys::network::mount_nfs(&remote)?),
+                #[cfg(target_os = "linux")]
+                (None, Protocol::Xs) => {
+                    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+                        .map(PathBuf::from)
+                        .filter(|path| path.is_absolute())
+                        .ok_or_else(|| {
+                            anyhow::anyhow!("XDG_RUNTIME_DIR is required for xs mounts")
+                        })?;
+                    Connection::Sftp(xx_sys::network::xs::connect(
+                        &remote,
+                        &runtime.join("xxplorer/ssh"),
+                        &runtime.join("xxplorer/xs"),
+                    )?)
+                }
+                #[cfg(target_os = "macos")]
+                (None, Protocol::Xs) => anyhow::bail!("xs browsing needs FUSE"),
+                // AFP volumes and WebDAV folders, through NetFS (MAC-N6).
+                #[cfg(target_os = "macos")]
+                (None, Protocol::Afp | Protocol::WebDav) => {
+                    match xx_sys::network::mount_netfs(&remote, credentials)? {
+                        MountResult::Mounted(path) => Connection::Ready(path),
+                        MountResult::Authentication(auth) => Connection::Authentication(auth),
+                    }
+                }
+                #[cfg(target_os = "linux")]
+                (None, Protocol::Afp | Protocol::WebDav) => {
+                    anyhow::bail!("Only a Mac connects to WebDAV and AFP")
+                }
                 (None, Protocol::Sftp) => {
+                    #[cfg(target_os = "macos")]
+                    let runtime = std::env::temp_dir();
+                    #[cfg(target_os = "linux")]
                     let runtime = std::env::var_os("XDG_RUNTIME_DIR")
                         .map(PathBuf::from)
                         .filter(|path| path.is_absolute())
@@ -615,31 +966,45 @@ impl Shell {
                     result => result,
                 });
                 let _ = this.update(cx, |this, cx| {
-                    this.network_connecting = false;
+                    // Given up on: a share that mounted after all stays in the sidebar.
+                    if !this.finish_connecting(attempt) {
+                        return;
+                    }
                     match result {
                         Ok(Connection::Ready(path)) => {
                             remember_recent(server.uri().to_owned(), cx);
                             remember_title(&path, &server, cx);
                             this.notice = None;
-                            // Reconnect returns to the folder it was in.
-                            let path = match this.reconnect_to.take() {
-                                Some(inside) => path.join(inside),
-                                None => path,
-                            };
-                            this.navigate(path, cx);
+                            match destination {
+                                ConnectDestination::CurrentPane => {
+                                    // Reconnect returns to the folder it was in.
+                                    let path = match this.reconnect_to.take() {
+                                        Some(inside) => path.join(inside),
+                                        None => path,
+                                    };
+                                    this.navigate(path, cx);
+                                }
+                                ConnectDestination::RightPane => {
+                                    cx.emit(PaneEvent::OpenSftpRight(path))
+                                }
+                            }
                         }
                         Ok(Connection::Authentication(auth)) => {
                             this.notice = None;
-                            this.prompt_server_auth(server, auth, kept.as_ref(), window, cx);
+                            this.prompt_server_auth(server, auth, kept.as_ref(), destination, window, cx);
                         }
                         Ok(Connection::ReviewHost(key)) => {
                             this.notice = None;
-                            this.prompt_server_trust(server, key, window, cx);
+                            this.prompt_server_trust(server, key, kept, destination, window, cx);
                         }
                         Ok(Connection::Shares(shares)) => {
                             this.notice = None;
                             this.prompt_choose_shares(server, shares, kept, window, cx);
                         }
+                        #[cfg(target_os = "macos")]
+                        Ok(Connection::SystemPicker) => this.status_notice(
+                            "Choose a share in the macOS connection dialog. Mounted shares appear in the sidebar.".into(), cx
+                        ),
                         Ok(Connection::Sftp(_)) => unreachable!(),
                         Err(error) => {
                             this.reconnect_to = None;
@@ -661,6 +1026,21 @@ impl Shell {
     /// again without asking (GVfs finds a remembered password, or the share takes guests),
     /// then reload the folder in place. A share that wants a sign-in gets the bar's
     /// Reconnect from the reload.
+    /// Watch for xs copies onto the folder this pane shows ([`remote_folder_changed`]).
+    #[cfg(target_os = "linux")]
+    pub(super) fn observe_remote_changes(cx: &mut Context<Self>) {
+        cx.observe_global::<RemoteChanged>(|this, cx| {
+            let ours = cx
+                .try_global::<RemoteChanged>()
+                .is_some_and(|changed| changed.0 == this.location);
+            if ours {
+                let keep = this.selected_paths();
+                this.load(this.location.clone(), keep, cx);
+            }
+        })
+        .detach();
+    }
+
     fn recheck_share(&mut self, cx: &mut Context<Self>) {
         if !self.on_share {
             return;
@@ -680,10 +1060,11 @@ impl Shell {
                 return;
             };
             let remounted = match server.protocol() {
-                Protocol::Smb => xx_sys::network::mount_smb(&server, None).map(drop),
-                Protocol::Nfs => xx_sys::network::mount_nfs(&server).map(drop),
-                // xxplorer's own SFTP mounts: the bar offers Reconnect.
-                Protocol::Sftp => Ok(()),
+                Protocol::Smb | Protocol::Nfs | Protocol::Afp | Protocol::WebDav => {
+                    xx_sys::network::remount(&server)
+                }
+                // xxplorer's own SFTP and xs mounts: the bar offers Reconnect.
+                Protocol::Sftp | Protocol::Xs => Ok(()),
             };
             if let Err(error) = remounted {
                 tracing::info!("{} not remounted: {error:#}", server.label());
@@ -704,7 +1085,11 @@ impl Shell {
     /// Free space for the status bar. On a share it is asked on a thread of its own and left
     /// out if the server doesn't answer in time (N9).
     pub(super) fn refresh_free(&mut self, cx: &mut Context<Self>) {
-        if !self.on_share {
+        self.protected = !self.on_share
+            && xx_core::access::refused_by_system(&self.location, xx_core::access::Need::Create)
+                .is_some();
+        // A Mac takes a moment to say what it could free.
+        if !self.on_share && cfg!(target_os = "linux") {
             self.free = xx_core::fs::free_space(&self.location).ok();
             return;
         }
@@ -805,7 +1190,7 @@ impl Shell {
         if let Some((root, label)) = share_root(path, cx)
             && can_disconnect(&root, cx)
         {
-            leave_volume(&root, cx);
+            leave_volumes(vec![root.clone()], cx);
             self.disconnect_server(&root, &label, cx);
             return;
         }
@@ -861,6 +1246,7 @@ impl Shell {
 /// highlighted one, else to the typed address.
 pub(super) struct ConnectForm {
     shell: WeakEntity<Shell>,
+    destination: ConnectDestination,
     address: Entity<TextField>,
     recent: RecentServers,
     recent_open: bool,
@@ -871,11 +1257,21 @@ pub(super) struct ConnectForm {
 }
 
 impl ConnectForm {
-    fn new(shell: WeakEntity<Shell>, initial: String, cx: &mut Context<Self>) -> Self {
+    fn new(
+        shell: WeakEntity<Shell>,
+        initial: String,
+        destination: ConnectDestination,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let address = cx.new(|cx| {
-            TextField::new(cx)
+            let field = TextField::new(cx)
                 .with_label("Server address")
-                .with_trailing_inset(32.)
+                .with_trailing_inset(32.);
+            if destination == ConnectDestination::RightPane {
+                field.with_placeholder("sftp://user@server/folder")
+            } else {
+                field
+            }
         });
         address.update(cx, |field, cx| {
             field.set_value(initial, cx);
@@ -888,6 +1284,7 @@ impl ConnectForm {
         });
         Self {
             shell,
+            destination,
             address,
             recent: RecentServers::load(recent_file()),
             recent_open: false,
@@ -905,7 +1302,9 @@ impl ConnectForm {
         let query = self.query(cx);
         favourites(cx)
             .into_iter()
-            .filter(|(title, address)| xx_core::servers::matches(&query, title, address))
+            .filter(|(title, address)| {
+                self.destination.shows(address) && xx_core::servers::matches(&query, title, address)
+            })
             .collect()
     }
 
@@ -914,7 +1313,9 @@ impl ConnectForm {
         self.recent
             .addresses()
             .iter()
-            .filter(|address| xx_core::servers::matches(&query, "", address))
+            .filter(|address| {
+                self.destination.shows(address) && xx_core::servers::matches(&query, "", address)
+            })
             .cloned()
             .collect()
     }
@@ -934,21 +1335,32 @@ impl ConnectForm {
         let Some(address) = address else {
             return;
         };
-        if let Err(error) = Server::parse_typed(&address) {
-            self.message = Some(format!("{error:#}"));
-            cx.notify();
+        let destination = self.destination;
+        if destination == ConnectDestination::CurrentPane && screen_sharing(&address) {
+            let _ = self.shell.update(cx, |shell, cx| {
+                shell.dismiss_network_dialog(window, cx);
+                shell.share_screen(address.trim().to_owned(), cx);
+            });
             return;
         }
+        let typed = match destination.parse(&address) {
+            Ok(typed) => typed,
+            Err(error) => {
+                self.message = Some(format!("{error:#}"));
+                cx.notify();
+                return;
+            }
+        };
         let _ = self.shell.update(cx, |shell, cx| {
             shell.dismiss_network_dialog(window, cx);
-            shell.connect_address(&address, window, cx);
+            shell.connect_typed(typed, destination, window, cx);
         });
     }
 
     /// + : keep the typed address as a favourite (a network place Dolphin shows too).
     fn add_favourite(&mut self, cx: &mut Context<Self>) {
-        let server = match Server::parse(&self.query(cx)) {
-            Ok(server) => server,
+        let server = match self.destination.parse(&self.query(cx)) {
+            Ok(typed) => typed.server,
             Err(error) => {
                 self.message = Some(format!("{error:#}"));
                 cx.notify();
@@ -1026,9 +1438,9 @@ impl ConnectForm {
                 .flex()
                 .items_center()
                 .px(px(8.))
-                .rounded(px(4.))
+                .rounded(p.corner(4.))
                 .cursor_pointer()
-                .hover(|s| s.bg(p.muted))
+                .hover(|s| s.bg(p.hover))
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
@@ -1051,7 +1463,7 @@ impl ConnectForm {
             .bg(p.surface)
             .border_1()
             .border_color(p.subtle_border)
-            .rounded(px(6.))
+            .rounded(p.corner(6.))
             .shadow_md()
             .occlude()
             .on_mouse_down_out(cx.listener(|form, _, _, cx| {
@@ -1080,10 +1492,10 @@ impl ConnectForm {
                             .flex()
                             .items_center()
                             .px(px(8.))
-                            .rounded(px(4.))
+                            .rounded(p.corner(4.))
                             .cursor_pointer()
                             .text_color(p.text_muted)
-                            .hover(|s| s.bg(p.muted))
+                            .hover(|s| s.bg(p.hover))
                             .on_click(
                                 cx.listener(|form, _: &ClickEvent, _, cx| form.clear_recent(cx)),
                             )
@@ -1111,9 +1523,9 @@ impl Render for ConnectForm {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(4.))
+                .rounded(p.corner(4.))
                 .cursor_pointer()
-                .hover(|s| s.bg(p.muted))
+                .hover(|s| s.bg(p.hover))
                 .on_mouse_down(MouseButton::Left, stop)
                 .child(icon(glyph, 16., p.text_muted))
         };
@@ -1132,12 +1544,10 @@ impl Render for ConnectForm {
                     .items_center()
                     .gap(px(8.))
                     .px(px(8.))
-                    .rounded(px(4.))
                     .cursor_pointer()
-                    .when(selected, |row| {
-                        row.bg(p.selected).shadow(vec![inset_bar(p.selection)])
-                    })
-                    .when(!selected, |row| row.hover(|s| s.bg(p.muted)))
+                    .when(selected, |row| row.bg(p.selected).shadow(p.bar()))
+                    .rounded(px(p.row_radius))
+                    .when(!selected, |row| row.hover(|s| s.bg(p.hover)))
                     .on_click(cx.listener(move |form, event: &ClickEvent, window, cx| {
                         form.highlight = Some(i);
                         cx.notify();
@@ -1235,9 +1645,9 @@ impl Render for ConnectForm {
                                     .justify_center()
                                     .border_1()
                                     .border_color(p.input_border)
-                                    .rounded(px(6.))
+                                    .rounded(p.corner(6.))
                                     .cursor_pointer()
-                                    .hover(|s| s.bg(p.muted))
+                                    .hover(|s| s.bg(p.hover))
                                     .on_mouse_down(MouseButton::Left, stop)
                                     .on_click(cx.listener(|form, _: &ClickEvent, _, cx| {
                                         form.add_favourite(cx)
@@ -1252,8 +1662,12 @@ impl Render for ConnectForm {
                             .whitespace_normal()
                             .child(message.clone()),
                         None => div().text_size(px(12.)).text_color(p.text_muted).child(
-                            "smb://server/share, nfs://server/export, sftp://server/folder, \
-                             \\\\server\\share, or a server name",
+                            if self.destination == ConnectDestination::RightPane {
+                                "Enter an SFTP address or SSH host alias. Once connected, it \
+                                 replaces the right pane."
+                            } else {
+                                FORM_HINT
+                            },
                         ),
                     }),
             )
@@ -1297,7 +1711,7 @@ impl Render for ConnectForm {
                             .p(px(4.))
                             .border_1()
                             .border_color(p.input_border)
-                            .rounded(px(6.))
+                            .rounded(p.corner(6.))
                             .when(empty, |list| {
                                 list.child(
                                     div()
@@ -1585,7 +1999,7 @@ impl Render for SharePicker {
                     .p(px(4.))
                     .border_1()
                     .border_color(p.border)
-                    .rounded(px(6.))
+                    .rounded(p.corner(6.))
                     .when(empty, |list| {
                         list.child(div().px(px(8.)).py(px(6.)).text_color(p.text_muted).child(
                             if self.nfs {
@@ -1689,6 +2103,38 @@ impl Shell {
 
     /// Mount each chosen share in turn and open the first that mounts. Shares that fail are
     /// named in the status line; a share that wants its own sign-in gets the sheet.
+    /// One connection at a time: the attempt's number, or `None` (said) while one is pending.
+    fn start_connecting(&mut self, cx: &mut Context<Self>) -> Option<u64> {
+        if self.network_connecting {
+            self.status_notice("A server connection is already pending".into(), cx);
+            return None;
+        }
+        self.network_connecting = true;
+        self.network_attempt += 1;
+        Some(self.network_attempt)
+    }
+
+    /// Whether `attempt`'s answer still matters: not if Cancel gave up on it.
+    fn finish_connecting(&mut self, attempt: u64) -> bool {
+        if attempt != self.network_attempt {
+            return false;
+        }
+        self.network_connecting = false;
+        true
+    }
+
+    /// The status bar's Cancel while a server is slow to answer: stop waiting for it. The
+    /// system's mount can't be called back, so a late success is mounted all the same and
+    /// shows in the sidebar; a late failure says nothing.
+    pub(super) fn cancel_connecting(&mut self, cx: &mut Context<Self>) {
+        if !self.network_connecting {
+            return;
+        }
+        self.network_attempt += 1;
+        self.network_connecting = false;
+        self.status_notice("Stopped waiting for the server".into(), cx);
+    }
+
     fn connect_shares(
         &mut self,
         server: Server,
@@ -1697,11 +2143,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.network_connecting {
-            self.status_notice("A server connection is already pending".into(), cx);
+        let Some(attempt) = self.start_connecting(cx) else {
             return;
-        }
-        self.network_connecting = true;
+        };
         let count = names.len();
         self.status_notice(
             format!(
@@ -1721,6 +2165,8 @@ impl Shell {
                 let share = root.with_share(&name);
                 let mounted = match share.protocol() {
                     Protocol::Nfs => xx_sys::network::mount_nfs(&share).map(MountResult::Mounted),
+                    #[cfg(target_os = "macos")]
+                    Protocol::Afp => xx_sys::network::mount_netfs(&share, credentials.clone()),
                     _ => xx_sys::network::mount_smb(&share, credentials.clone()),
                 };
                 match mounted {
@@ -1742,7 +2188,9 @@ impl Shell {
         cx.spawn_in(window, async move |this, cx| {
             let (opened, failed, sign_in) = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.network_connecting = false;
+                if !this.finish_connecting(attempt) {
+                    return;
+                }
                 this.notice = None;
                 if let Some((path, address)) = opened {
                     if let Ok(server) = Server::parse(&address) {
@@ -1755,7 +2203,14 @@ impl Shell {
                     this.status_notice(failed.join(" · "), cx);
                 }
                 if let Some((share, auth)) = sign_in {
-                    this.prompt_server_auth(share, auth, kept.as_ref(), window, cx);
+                    this.prompt_server_auth(
+                        share,
+                        auth,
+                        kept.as_ref(),
+                        ConnectDestination::CurrentPane,
+                        window,
+                        cx,
+                    );
                 }
             });
         })
@@ -1767,6 +2222,28 @@ impl Shell {
 mod tests {
     use super::*;
     use crate::volumes::Volumes;
+
+    #[test]
+    fn right_pane_addresses_default_to_sftp_and_refuse_other_protocols() {
+        let right = ConnectDestination::RightPane;
+        let typed = right.parse("  alice@my-ssh-alias:2222/project  ").unwrap();
+        assert_eq!(typed.server.uri(), "sftp://alice@my-ssh-alias:2222/project");
+        let typed = right.parse("sftp://alice:secret@host/project").unwrap();
+        assert_eq!(typed.server.uri(), "sftp://alice@host/project");
+        assert_eq!(typed.password.as_deref(), Some("secret"));
+        assert!(right.parse("smb://host/share").is_err());
+        assert!(right.parse("").is_err());
+        assert!(right.shows("sftp://host/project"));
+        assert!(!right.shows("smb://host/share"));
+        assert_eq!(
+            ConnectDestination::CurrentPane
+                .parse("host")
+                .unwrap()
+                .server
+                .protocol(),
+            Protocol::Smb
+        );
+    }
 
     fn shell_on<'a>(
         dir: &Path,
@@ -1785,8 +2262,64 @@ mod tests {
         cx.add_window_view(|_, cx| Shell::new(path, cx))
     }
 
+    /// An xs copy writes on the far side, where no watcher sees it: the pane showing the
+    /// folder it copied onto lists it again, and other panes are left alone.
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn a_pane_lists_its_folder_again_after_an_xs_copy_onto_it(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("one"), b"").unwrap();
+        let (shell, visual) = shell_on(dir.path(), cx);
+        visual.run_until_parked();
+        let count = |visual: &mut gpui::VisualTestContext| {
+            shell.read_with(visual, |s, _| s.listing.entries().len())
+        };
+        assert_eq!(count(visual), 1);
+        // Arrives behind the pane's back, as an xs push does.
+        std::fs::write(dir.path().join("two"), b"").unwrap();
+        visual.update(|_, cx| remote_folder_changed(dir.path().join("elsewhere"), cx));
+        visual.run_until_parked();
+        assert_eq!(
+            count(visual),
+            1,
+            "another folder's copy leaves this pane alone"
+        );
+        visual.update(|_, cx| remote_folder_changed(dir.path().to_path_buf(), cx));
+        visual.run_until_parked();
+        assert_eq!(count(visual), 2);
+    }
+
     /// N7: a share's root is named for people in the title and the path bar; a typed NFS
     /// address deeper than its export names the folder it opened.
+    #[gpui::test]
+    fn a_slow_server_can_be_given_up_on(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (shell, visual) = shell_on(dir.path(), cx);
+        let first = shell.update(visual, |s, cx| {
+            let attempt = s.start_connecting(cx).expect("nothing pending");
+            s.status_notice("Connecting to nas…".into(), cx);
+            attempt
+        });
+        shell.update(visual, |s, cx| {
+            assert_eq!(s.start_connecting(cx), None, "one at a time");
+            s.status_notice("Connecting to nas…".into(), cx);
+        });
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        let cancel = visual
+            .debug_bounds("notice-cancel-connect")
+            .expect("Cancel beside the notice");
+        visual.simulate_click(cancel.center(), gpui::Modifiers::none());
+        visual.run_until_parked();
+        shell.update(visual, |s, cx| {
+            assert_eq!(s.notice.as_deref(), Some("Stopped waiting for the server"));
+            assert!(!s.finish_connecting(first), "the late answer is ignored");
+            let second = s.start_connecting(cx).expect("free to connect again");
+            assert!(s.finish_connecting(second));
+        });
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(visual.debug_bounds("notice-cancel-connect").is_none());
+    }
+
     #[gpui::test]
     fn shares_are_named_for_people(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
@@ -1826,5 +2359,39 @@ mod tests {
         // A plain folder has no share.
         shell.update(visual, |s, cx| s.navigate(dir.path().to_path_buf(), cx));
         shell.read_with(visual, |s, _| assert_eq!(s.share_root, None));
+    }
+
+    /// MAC-N2: the computers Bonjour found are rows under Network, with an icon for their
+    /// kind, and they follow the list as it changes.
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn nearby_computers_are_listed_under_network(cx: &mut gpui::TestAppContext) {
+        use xx_sys::nearby::{Computer, Kind};
+        let dir = tempfile::tempdir().unwrap();
+        let (shell, visual) = shell_on(dir.path(), cx);
+        let rows = |visual: &mut gpui::VisualTestContext| {
+            shell.update(visual, |s, cx| {
+                let p = crate::theme::palette(cx);
+                s.nearby_rows(p, cx).len()
+            })
+        };
+        assert_eq!(rows(visual), 0, "none found yet");
+        let computer = |name: &str, kind| Computer {
+            name: name.into(),
+            kind,
+            address: Some(xx_sys::nearby::address(name, xx_sys::nearby::Service::Smb)),
+            screen: false,
+        };
+        visual.update(|_, cx| {
+            cx.set_global(Nearby(vec![
+                computer("FREYA", Kind::Server),
+                computer("Sam’s MacBook Pro", Kind::Laptop),
+            ]));
+            cx.refresh_windows();
+        });
+        visual.run_until_parked();
+        assert_eq!(rows(visual), 2);
+        visual.update(|_, cx| cx.set_global(Nearby(vec![computer("FREYA", Kind::Server)])));
+        assert_eq!(rows(visual), 1, "one went away");
     }
 }

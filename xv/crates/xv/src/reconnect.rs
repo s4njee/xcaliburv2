@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, bail};
 use xv_viewer::core::{
     Client, ClientCaps, ConnectOptions, DisplayTarget, KeyframeRequester, MediaSink, StreamRequest,
+    VideoProfile,
 };
 use xv_viewer::{Link, LinkState};
 
@@ -34,12 +35,16 @@ pub struct Plan {
     /// Addresses to try besides the one in use: typed, saved, remembered.
     pub known: Vec<String>,
     pub via: Option<route::Via>,
+    pub remote: Option<crate::remote::PeerConfig>,
     pub viewer_dir: PathBuf,
     pub caps: ClientCaps,
+    pub decoder_profiles: Vec<VideoProfile>,
     pub request: StreamRequest,
     pub display: Option<DisplayTarget>,
+    pub curtain: Option<streetlight_proto::control::CurtainMode>,
     pub view_only: bool,
     pub quiet: bool,
+    pub reconnect: bool,
 }
 
 impl Plan {
@@ -50,21 +55,88 @@ impl Plan {
     }
 }
 
+pub(crate) struct Connection {
+    pub address: String,
+    pub tunnel: Option<crate::remote::Tunnel>,
+}
+
+impl Connection {
+    pub fn off_lan(&self, client: &Client) -> bool {
+        match &self.tunnel {
+            Some(tunnel) => !tunnel.direct_address().is_some_and(crate::iface::on_lan),
+            None => !crate::iface::on_lan(client.host_address()),
+        }
+    }
+
+    pub fn prepare_video(&self, client: &Client, request: &mut StreamRequest) -> bool {
+        let off_lan = self.off_lan(client);
+        request.bitrate_kbps = crate::bandwidth::initial_ceiling(request.bitrate_kbps, off_lan);
+        if self.tunnel.is_some() {
+            crate::remote::fit_media_datagram(request);
+        }
+        off_lan
+    }
+}
+
 /// Watches `link` until `done` is set, reconnecting it when it dies. `address` is the one in use.
-pub fn supervise<S: MediaSink>(
+pub(crate) fn supervise<S: MediaSink>(
     link: &Link,
     plan: &Plan,
     make_sink: &dyn Fn(KeyframeRequester) -> S,
-    mut address: String,
+    current: &mut Connection,
     done: &AtomicBool,
 ) {
-    let mut watch = Watch::new(&address);
+    let mut watch = Watch::new(current);
+    let can_resize = plan.request.app.as_deref().is_none_or(|id| id == "desktop")
+        && !matches!(plan.display, Some(DisplayTarget::Match(_)));
+    let mut off_lan = current.off_lan(&link.client());
+    let mut next_watch = Instant::now();
+    let mut bandwidth = crate::bandwidth::Monitor::new(
+        plan.request.bitrate_kbps,
+        link.info().fps,
+        off_lan,
+        can_resize,
+    );
     while !done.load(Ordering::Relaxed) {
-        std::thread::sleep(Duration::from_millis(100));
         let client = link.client();
-        let Some(why) = watch.dead(&client, &address, plan) else {
+        let now = Instant::now();
+        let why = if now >= next_watch {
+            next_watch = now + Duration::from_millis(100);
+            off_lan = current.off_lan(&client);
+            if plan.reconnect {
+                watch.dead(&client, current, plan)
+            } else {
+                client.stopped_reason()
+            }
+        } else {
+            None
+        };
+        let Some(why) = why else {
+            if let Some(action) = bandwidth.poll(&client, link, off_lan, |text| plan.say(text)) {
+                let changed = resize_stream(
+                    plan,
+                    current,
+                    &client,
+                    link,
+                    make_sink,
+                    action.size,
+                    action.kbps,
+                );
+                bandwidth.resize_finished(action, changed, client.stats());
+            }
+            let interval = if link.is_play() && client.supports_play_video_quality() {
+                crate::bandwidth::PROBE_INTERVAL
+            } else {
+                Duration::from_millis(50)
+            };
+            std::thread::sleep(interval.saturating_sub(now.elapsed()));
             continue;
         };
+        link.clear_frame_rate_prompt();
+        if !plan.reconnect {
+            link.set_state(LinkState::Down(why));
+            return;
+        }
         if let Some(reason) = client.stopped_reason()
             && !client.reconnectable()
         {
@@ -84,8 +156,8 @@ pub fn supervise<S: MediaSink>(
             if done.load(Ordering::Relaxed) {
                 return;
             }
-            match attempt(plan, &address, make_sink) {
-                Ok((client, info, chosen)) => {
+            match attempt(plan, &current.address, make_sink) {
+                Ok((client, info, connection, path)) => {
                     // The server may have changed what this device may do, for example when
                     // Accessibility was allowed on a Mac (BL-106).
                     let mode = match client.permissions() {
@@ -94,20 +166,27 @@ pub fn supervise<S: MediaSink>(
                         _ => "view only: the server has not allowed control",
                     };
                     let old = link.replace(Arc::new(client), info);
+                    let previous = std::mem::replace(current, connection);
                     // Dropping a client joins its threads; not on this one.
                     std::thread::spawn(move || {
                         old.disconnect();
                         drop(old);
+                        drop(previous);
                     });
                     plan.say(format!(
-                        "reconnected to {} in {:.1} s ({}, {}), {mode}",
+                        "reconnected to {} in {:.1} s ({path}), {mode}",
                         plan.label,
                         started.elapsed().as_secs_f64(),
-                        chosen.addr,
-                        chosen.describe()
                     ));
-                    address = chosen.addr;
-                    watch = Watch::new(&address);
+                    watch = Watch::new(current);
+                    off_lan = current.off_lan(&link.client());
+                    next_watch = Instant::now();
+                    bandwidth = crate::bandwidth::Monitor::new(
+                        plan.request.bitrate_kbps,
+                        link.info().fps,
+                        off_lan,
+                        can_resize,
+                    );
                     break;
                 }
                 Err(Attempt::Fatal(why)) => {
@@ -135,33 +214,118 @@ pub fn supervise<S: MediaSink>(
     }
 }
 
+/// Reuses the current desktop selection and transport. Roll back to the last
+/// negotiated size if the selected encoder cannot start at the smaller size.
+fn resize_stream<S: MediaSink>(
+    plan: &Plan,
+    connection: &Connection,
+    client: &Arc<Client>,
+    link: &Link,
+    make_sink: &dyn Fn(KeyframeRequester) -> S,
+    size: (u32, u32),
+    kbps: u32,
+) -> bool {
+    let previous = link.info();
+    if size == (previous.width, previous.height) {
+        return true;
+    }
+    link.set_state(LinkState::Reconnecting(
+        "adjusting the stream resolution".into(),
+    ));
+    let start = |(width, height)| -> Result<_> {
+        let mut request = plan.request.clone();
+        request.display.width = width;
+        request.display.height = height;
+        request.display.fps = previous.fps;
+        request.bitrate_kbps = kbps;
+        let (mut request, profile) =
+            crate::view::negotiate_request(client, request, &plan.caps, &plan.decoder_profiles)?;
+        connection.prepare_video(client, &mut request);
+        let info = client.start_session(
+            request.clone(),
+            plan.display.clone(),
+            plan.curtain,
+            make_sink(client.keyframe_requester()),
+        )?;
+        crate::view::confirm_stream(&request, profile, &info)?;
+        Ok(info)
+    };
+    let (info, changed) = match start(size) {
+        Ok(info) => {
+            let changed = (info.width, info.height) != (previous.width, previous.height);
+            (info, changed)
+        }
+        Err(error) => {
+            plan.say(format!("could not change play resolution ({error:#})"));
+            match start((previous.width, previous.height)) {
+                Ok(info) => (info, false),
+                Err(error) => {
+                    plan.say(format!("could not restore play resolution ({error:#})"));
+                    client.disconnect();
+                    return false;
+                }
+            }
+        }
+    };
+    if changed {
+        plan.say(format!(
+            "play resolution adjusted to {}×{} at {} fps",
+            info.width, info.height, info.fps
+        ));
+    }
+    link.replace(client.clone(), info);
+    changed
+}
+
 /// How the supervisor tells a dead connection from a quiet one.
 struct Watch {
     local_ip: Option<IpAddr>,
     packets: u64,
     last_media: Instant,
     last_probe: Instant,
+    path: Option<String>,
 }
 
 impl Watch {
-    fn new(address: &str) -> Self {
-        let local_ip = address
-            .parse::<SocketAddr>()
-            .ok()
-            .and_then(crate::iface::local_ip_towards);
+    fn new(connection: &Connection) -> Self {
+        let local_ip = connection
+            .tunnel
+            .is_none()
+            .then(|| {
+                connection
+                    .address
+                    .parse::<SocketAddr>()
+                    .ok()
+                    .and_then(crate::iface::local_ip_towards)
+            })
+            .flatten();
         Self {
             local_ip,
             packets: 0,
             last_media: Instant::now(),
             last_probe: Instant::now(),
+            path: connection.tunnel.as_ref().map(crate::remote::Tunnel::path),
         }
     }
 
     /// Why the connection is dead, if it is.
-    fn dead(&mut self, client: &Client, address: &str, plan: &Plan) -> Option<String> {
+    fn dead(&mut self, client: &Client, connection: &Connection, plan: &Plan) -> Option<String> {
         if let Some(reason) = client.stopped_reason() {
             return Some(reason);
         }
+        if let Some(tunnel) = &connection.tunnel {
+            if tunnel.closed() {
+                return Some("iroh path closed".into());
+            }
+            let path = tunnel.path();
+            if self.path.as_ref() != Some(&path) {
+                plan.say(format!("path to {} changed ({path})", plan.label));
+                self.path = Some(path);
+            }
+            // iroh manages path changes. An extra native probe would share this tunnel's UDP slot.
+            return None;
+        }
+        let address = &connection.address;
         if let Some(ip) = self.local_ip
             && !crate::iface::present(ip)
         {
@@ -209,17 +373,22 @@ fn attempt<S: MediaSink>(
     plan: &Plan,
     address: &str,
     make_sink: &dyn Fn(KeyframeRequester) -> S,
-) -> Result<(Client, xv_viewer::core::StreamInfo, route::Route), Attempt> {
+) -> Result<(Client, xv_viewer::core::StreamInfo, Connection, String), Attempt> {
     let mut known = vec![address.to_string()];
     known.extend(plan.known.iter().cloned());
-    let chosen = match route::find(
+    let (chosen, tunnel) = match route::find(
         &plan.fingerprint,
         &known,
         &plan.viewer_dir,
         plan.via.as_ref(),
         true,
     ) {
-        route::Found::Routes(mut routes) => routes.remove(0),
+        route::Found::Routes(mut routes) => (Some(routes.remove(0)), None),
+        _ if let Some(remote) = plan.remote.as_ref().filter(|_| plan.via.is_none()) => {
+            let tunnel = crate::remote::Tunnel::connect(remote, &plan.viewer_dir)
+                .map_err(|e| Attempt::Retry(format!("{e:#}")))?;
+            (None, Some(tunnel))
+        }
         route::Found::Others(_) => {
             return Err(Attempt::Retry(
                 "only other servers answer where it was".into(),
@@ -227,33 +396,59 @@ fn attempt<S: MediaSink>(
         }
         route::Found::Nothing(_) => return Err(Attempt::Retry("no answer anywhere".into())),
     };
+    let address = chosen
+        .as_ref()
+        .map_or_else(|| address.to_string(), |r| r.addr.clone());
+    let connection = Connection { address, tunnel };
     let connected = (|| -> Result<_> {
-        let (client, welcome) = Client::connect_pinned(
-            ConnectOptions {
-                host: chosen.addr.clone(),
-                client_name: crate::this_computer(),
-                data_dir: plan.viewer_dir.clone(),
-                caps: plan.caps.clone(),
-            },
-            Some(&plan.fingerprint),
-        )?;
+        let options = ConnectOptions {
+            host: connection.address.clone(),
+            client_name: crate::this_computer(),
+            data_dir: plan.viewer_dir.clone(),
+            caps: plan.caps.clone(),
+        };
+        let expected = Some(plan.fingerprint.as_str());
+        let (client, welcome) = match &connection.tunnel {
+            Some(tunnel) => tunnel.client(options, expected),
+            None => Client::connect_pinned(options, expected),
+        }?;
         if !welcome.paired {
             client.disconnect();
             bail!("not paired");
         }
-        let request = client.compatible_request(plan.request.clone(), &plan.caps);
-        let info = client.start_display(
+        let (mut request, profile) = crate::view::negotiate_request(
+            &client,
+            plan.request.clone(),
+            &plan.caps,
+            &plan.decoder_profiles,
+        )?;
+        connection.prepare_video(&client, &mut request);
+        let info = client.start_session(
             request,
             plan.display.clone(),
+            plan.curtain,
             make_sink(client.keyframe_requester()),
         )?;
+        if let Err(error) = crate::view::confirm_stream(&plan.request, profile, &info) {
+            client.stop();
+            client.disconnect();
+            return Err(error);
+        }
         client.set_local_input_enabled(!plan.view_only);
         Ok((client, info))
     })();
     match connected {
         Ok((client, info)) => {
-            let _ = route::Routes::load(&plan.viewer_dir).remember(&plan.fingerprint, &chosen, &[]);
-            Ok((client, info, chosen))
+            if let Some(chosen) = &chosen {
+                let _ =
+                    route::Routes::load(&plan.viewer_dir).remember(&plan.fingerprint, chosen, &[]);
+            }
+            let path = match (&connection.tunnel, chosen) {
+                (Some(tunnel), _) => tunnel.path(),
+                (None, Some(chosen)) => format!("{}, {}", chosen.addr, chosen.describe()),
+                (None, None) => unreachable!("route selection must supply a path"),
+            };
+            Ok((client, info, connection, path))
         }
         Err(e) => {
             let text = format!("{e:#}");

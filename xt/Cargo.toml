@@ -1,0 +1,26 @@
+[package]
+name = "xt"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+description = "Run commands on a timer, a schedule, or a file change"
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+clap = { workspace = true, features = ["derive"] }
+crossterm = { workspace = true, features = ["events"] }
+ignore.workspace = true
+libc.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+signal-hook.workspace = true
+tempfile.workspace = true
+x-config.workspace = true
+x-term.workspace = true
+x-time.workspace = true
+xx-watch.workspace = true
+
+[dev-dependencies]
+x-docs.workspace = true

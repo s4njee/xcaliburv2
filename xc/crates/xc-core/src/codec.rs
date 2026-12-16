@@ -10,6 +10,8 @@ use std::path::Path;
 #[cfg(feature = "experimental-bzip3")]
 mod bzip3;
 pub(crate) mod seekable;
+#[doc(hidden)]
+pub use seekable::ZstdSeekIndex;
 
 const BZIP3_MAGIC: &[u8; 5] = b"BZ3v1";
 pub(crate) const BZIP3_MAX_BLOCK_MIB: u32 = 32;
@@ -159,7 +161,7 @@ impl Filter {
             }
             Self::Xz => {
                 let stream = xz2::stream::Stream::new_stream_decoder(
-                    256 * 1024 * 1024,
+                    crate::job::DECODER_MEMORY,
                     xz2::stream::CONCATENATED,
                 )?;
                 Box::new(xz2::read::XzDecoder::new_stream(reader, stream))
@@ -200,18 +202,46 @@ impl Filter {
         payload: impl FnOnce(&mut dyn Write) -> Result<()>,
         finalizing: impl FnOnce(),
     ) -> Result<()> {
+        self.encode_archive_with_index(output, level, payload, finalizing)?;
+        Ok(())
+    }
+
+    /// Encode a tar archive and return its index when the filter is zstd.
+    #[doc(hidden)]
+    pub fn encode_archive_with_index<W: Write>(
+        self,
+        output: W,
+        level: Option<u32>,
+        payload: impl FnOnce(&mut dyn Write) -> Result<()>,
+        finalizing: impl FnOnce(),
+    ) -> Result<Option<ZstdSeekIndex>> {
+        self.encode_archive_with_plan(output, level, None, payload, finalizing)
+    }
+
+    /// Encode using a seekable zstd plan computed alongside other archive work.
+    #[doc(hidden)]
+    pub fn encode_archive_with_plan<W: Write>(
+        self,
+        output: W,
+        level: Option<u32>,
+        plan: Option<crate::resources::Plan>,
+        payload: impl FnOnce(&mut dyn Write) -> Result<()>,
+        finalizing: impl FnOnce(),
+    ) -> Result<Option<ZstdSeekIndex>> {
         if self != Self::Zstd {
-            return self.encode(output, level, payload, finalizing);
+            self.encode(output, level, payload, finalizing)?;
+            return Ok(None);
         }
         self.check_level(level)?;
         let level = level.unwrap_or(3);
-        let plan = crate::resources::zstd_plan(level);
+        let plan = plan.unwrap_or_else(|| crate::resources::zstd_plan(level));
         let mut writer =
             seekable::Writer::new(output, level as i32, plan.frame_size, plan.threads)?;
         payload(&mut writer)?;
         finalizing();
-        writer.finish()?.flush()?;
-        Ok(())
+        let (mut output, index) = writer.finish()?;
+        output.flush()?;
+        Ok(Some(index))
     }
 
     /// Whether `level` is valid for this codec ([`Filter::levels`]). Does

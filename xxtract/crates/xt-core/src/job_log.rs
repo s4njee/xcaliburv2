@@ -150,6 +150,7 @@ fn finished_extraction_flushes_log_and_saves_history() {
         strip_components: 0,
         members: Vec::new(),
         keep_going: true,
+        limits: Default::default(),
     }));
     let jobs = tmp.path().join("jobs");
     let (path, log, mut recorder) = record(&jobs, 1);

@@ -17,6 +17,9 @@ _xtop() {
     _arguments "${_arguments_options[@]}" : \
 '*--interval=[Sampling interval\: 0.5, 1, 2, or 5 (default\: 1)]:SEC:_default' \
 '*--interface=[Network interface (default\: automatic selection)]:IF:_default' \
+'*--host=[Watch another machine, over ssh or xsh]:HOST:_default' \
+'*--hosts=[Show a panel for each machine\: all, or names and @groups from hosts.toml, as in apollo,@gpu]:WHICH:_default' \
+'*--sample=[Write samples for another xtop to stdout until stdin ends\: full, or host for the machine'\''s totals]:WHAT:_default' \
 '*--btop-theme=[Import a btop .theme file]:PATH:_default' \
 '*--theme=[Initial theme (default\: xtop, or YAML preference)]:NAME:_default' \
 '*--config=[Settings/theme YAML (default\: ~/.config/xcalibur/xtop.yaml, or ~/.config/xtop/config.yaml while only that exists)]:PATH:_default' \

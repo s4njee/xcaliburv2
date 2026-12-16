@@ -1,0 +1,109 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XDIS-LADDER 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xdis\-ladder \- Build a verified HLS or DASH rendition ladder across local and SSH workers
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxdis ladder\fR [\fB\-\-config\fR] <\fB\-\-spec\fR> [\fB\-\-db\fR] <\fB\-\-output\fR> [\fB\-\-host\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-schedule\fR] [\fB\-\-cpus\-per\-task\fR] [\fB\-\-local\-slots\fR] [\fB\-\-host\-slots\fR] [\fB\-\-host\-prefetch\fR] [\fB\-\-ffmpeg\fR] [\fB\-\-ffprobe\fR] [\fB\-\-remote\-ffmpeg\fR] [\fB\-\-lp\fR] [\fB\-\-dry\-run\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fISOURCE\fR> 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Build a verified HLS or DASH rendition ladder across local and SSH workers
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-\-config\fR \fI<FILE>\fR
+Config file (also XDIS_CONFIG) [default: ~/.config/xcalibur/xdis.toml, or ~/.config/xdis/xdis.toml while only that exists, or built\-in local\-only settings]
+.RS
+May also be specified with the \fBXCAL_XDIS_CONFIG\fR environment variable. 
+.RE
+.TP
+\fB\-\-spec\fR \fI<TOML>\fR
+TOML ladder specification
+.TP
+\fB\-\-db\fR \fI<FILE>\fR
+Ledger database (also XDIS_DB) [default: ~/.local/state/xcalibur/xdis/xdis.db, or ~/.local/state/xdis/xdis.db while only that exists]
+.RS
+May also be specified with the \fBXCAL_XDIS_DB\fR environment variable. 
+.RE
+.TP
+\fB\-\-output\fR \fI<DIR>\fR
+Where to publish a .ladder directory for each input
+.TP
+\fB\-\-host\fR \fI<DEST>\fR
+SSH destination to use alongside the coordinator; repeat for more hosts
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Debug detail in the run log (logs/RUN.log beside the ledger)
+.TP
+\fB\-\-schedule\fR \fI<SCHEDULE>\fR [default: auto]
+Fleet scheduling [auto: files for a batch, chunks for a single input]
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+auto: Schedule files for a batch and chunks for a single input
+.IP \(bu 2
+files: Pin each file\*(Aqs video work to one worker. Run files concurrently
+.IP \(bu 2
+chunks: Work on one file at a time and share its chunks across the fleet
+.RE
+.TP
+\fB\-\-cpus\-per\-task\fR \fI<N>\fR [default: 1]
+CPU slots reserved by each scheduled file or chunk. Does not change FFmpeg arguments
+.TP
+\fB\-\-local\-slots\fR \fI<N>\fR
+Coordinator\*(Aqs slot budget [default: one task\*(Aqs worth]
+.TP
+\fB\-\-host\-slots\fR \fI<DEST=N>\fR
+Slot budget for a selected SSH destination; repeat per host [default: one task\*(Aqs worth]
+.TP
+\fB\-\-host\-prefetch\fR \fI<DEST=N>\fR
+Keep up to N future chunks staged on a selected SSH worker
+.TP
+\fB\-\-ffmpeg\fR \fI<PATH>\fR [default: ffmpeg]
+FFmpeg on the coordinator
+.TP
+\fB\-\-ffprobe\fR \fI<PATH>\fR [default: ffprobe]
+FFprobe on the coordinator
+.TP
+\fB\-\-remote\-ffmpeg\fR \fI<PATH>\fR [default: ffmpeg]
+FFmpeg executable on each SSH host (must report the same version)
+.TP
+\fB\-\-lp\fR \fI<LP>\fR [default: 2]
+SVT\-AV1 parallelism level or x264/x265 thread budget per chunk
+.TP
+\fB\-\-dry\-run\fR
+Plan only without contacting workers
+.TP
+\fB\-\-progress\fR \fI<PROGRESS>\fR [default: auto]
+Live view, no terminal status, or NDJSON on stderr
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+auto: Full screen on a terminal, summary lines otherwise
+.IP \(bu 2
+always: Summary lines even when stderr is not a terminal
+.IP \(bu 2
+never: No status display
+.IP \(bu 2
+json: The suite\*(Aqs NDJSON events on stderr, in place of the display
+.RE
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+<\fISOURCE\fR>
+Input files or directories to search
+.SH "SEE ALSO"
+.BR xdis (1)

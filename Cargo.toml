@@ -7,6 +7,9 @@ members = [
     "crates/common/x-config",
     "crates/common/x-docs",
     "crates/common/x-hosts",
+    "crates/common/x-link",
+    "crates/common/x-process",
+    "crates/common/x-sockets",
     "crates/common/x-term",
     "crates/common/x-time",
     "crates/xcalibur",
@@ -20,16 +23,35 @@ members = [
     "xdis/crates/xdis-proto",
     "xdis/crates/xdis-transport",
     "xdis/crates/xdis-zip",
+    "xdis2/crates/xdis-agent",
+    "xdis2/crates/xdis-cli",
+    "xdis2/crates/xdis-core",
+    "xdis2/crates/xdis-fleet",
+    "xdis2/crates/xdis-monitor",
+    "xdis2/crates/xdis-pipeline",
+    "xdis2/crates/xdis-sched",
+    "xdis2/crates/xdis-store",
+    "xdis2/crates/xdis-wire",
+    "xs/benchmarks/crypto-primitives",
     "xs/proto/xsv5-noop",
     "xs/rs",
     "xs/rs/xs-blast",
+    "xs/rs/xs-browse",
     "xs/rs/xs-engine",
     "xs/rs/xs-helper",
     "xs/rs/xs-rs",
     "xs/rs/xs-wire",
+    "xdu",
+    "xnet",
+    "xon",
     "xq",
+    "xsend",
+    "xsh",
+    "xsum",
+    "xt",
     "xtop",
     "xv/crates/xv",
+    "xv/crates/xv-clipboard",
     "xv/crates/xv-ctl",
     "xv/crates/xv-keymap",
     "xv/crates/xv-server",
@@ -56,7 +78,7 @@ members = [
     "xxtract/crates/xxtract",
 ]
 # Not in a plain `cargo build`, so build them with -p:
-# - xs-helper pulls in iroh; the spikes and xsv5-noop are throwaway prototypes.
+# - The standalone xs-helper binary is opt-in. The spikes and xsv5-noop are throwaway prototypes.
 # - xv and xv-server: streetlight-host enables ashpd's tokio backend and GPUI enables its
 #   async-io backend, which ashpd refuses in one build (plan.md, MONO-12). `cargo build -p xv` works.
 default-members = [
@@ -64,6 +86,9 @@ default-members = [
     "crates/common/x-config",
     "crates/common/x-docs",
     "crates/common/x-hosts",
+    "crates/common/x-link",
+    "crates/common/x-process",
+    "crates/common/x-sockets",
     "crates/common/x-term",
     "crates/common/x-time",
     "crates/xcalibur",
@@ -77,11 +102,28 @@ default-members = [
     "xdis/crates/xdis-proto",
     "xdis/crates/xdis-transport",
     "xdis/crates/xdis-zip",
+    "xdis2/crates/xdis-agent",
+    "xdis2/crates/xdis-cli",
+    "xdis2/crates/xdis-core",
+    "xdis2/crates/xdis-fleet",
+    "xdis2/crates/xdis-monitor",
+    "xdis2/crates/xdis-pipeline",
+    "xdis2/crates/xdis-sched",
+    "xdis2/crates/xdis-store",
+    "xdis2/crates/xdis-wire",
     "xs/rs/xs-blast",
+    "xs/rs/xs-browse",
     "xs/rs/xs-engine",
     "xs/rs/xs-rs",
     "xs/rs/xs-wire",
+    "xdu",
+    "xnet",
+    "xon",
     "xq",
+    "xsend",
+    "xsh",
+    "xsum",
+    "xt",
     "xtop",
     "xv/crates/xv-ctl",
     "xv/crates/xv-keymap",
@@ -107,7 +149,7 @@ default-members = [
     "xxtract/crates/xxtract",
 ]
 exclude = [
-    "xs/rs/vendor", "xxplorer/vendor",
+    "xs/rs/vendor", "xxplorer/vendor", "crates/common/x-link/vendor",
     "xs/third_party",
     "xxplorer/third_party",
     "xxtract/third_party",
@@ -118,6 +160,7 @@ exclude = [
 # something else says so in its own manifest (plan.md, MONO-2).
 [workspace.dependencies]
 aes = { version = "0.8" }
+age = { version = "=0.13.0", default-features = false }
 anyhow = { version = "1.0.105" }
 ashpd = { version = "0.13", default-features = false }
 async-channel = { version = "2" }
@@ -162,9 +205,10 @@ grep-regex = { version = "0.1" }
 grep-searcher = { version = "0.1" }
 if-addrs = { version = "0.15" }
 ignore = { version = "0.4" }
+hex = { version = "0.4" }
 image = { version = "0.25.10", default-features = false }
 imagesize = { version = "0.14" }
-iroh = { version = "=1.4.1", default-features = false }
+iroh = { version = "=1.4.2", default-features = false }
 jiff = { version = "0.2" }
 kamadak-exif = { version = "0.6" }
 libc = { version = "0.2" }
@@ -174,8 +218,11 @@ lopdf = { version = "0.46", default-features = false }
 lzma-rust2 = { version = "0.23", default-features = false }
 lzma-sys = { version = "0.1" }
 md-5 = { version = "0.10" }
+minisign = { version = "=0.10.0" }
 mkit = { git = "https://github.com/s4njee/mkit", rev = "7843ec5964d357328c94771c454a4423a7ebf85f", default-features = false }
 moxcms = { version = "0.8.1", default-features = false }
+netlink-packet-core = { version = "0.9" }
+netlink-sys = { version = "0.9" }
 nix = { version = "0.32" }
 noq = { version = "=1.4.0", default-features = false }
 notify = { version = "8", default-features = false }
@@ -199,12 +246,16 @@ proptest = { version = "1" }
 pollster = { version = "1" }
 pulldown-cmark = { version = "0.13", default-features = false }
 quick-xml = { version = "0.42" }
+qrcode = { version = "0.15.0", default-features = false }
 raptorq = { version = "=2.0.1" }
 ratatui = { version = "0.30.2", default-features = false }
 raw-window-handle = { version = "0.6" }
+rand = { version = "0.10" }
+rayon = { version = "1.12" }
 regex = { version = "1.12.2" }
 resvg = { version = "0.46", default-features = false }
 ring = { version = "=0.17.14" }
+rpassword = { version = "7.5.5" }
 roxmltree = { version = "0.20" }
 rusqlite = { version = "0.41.1" }
 russh = { version = "0.65", default-features = false }
@@ -217,8 +268,11 @@ serde_yaml_ng = { version = "0.10.0" }
 sevenz-rust2 = { version = "0.21.1", default-features = false }
 sha1 = { version = "0.10" }
 sha2 = { version = "0.10" }
+sha3 = { version = "0.12" }
+shake = { version = "0.1" }
 shlex = { version = "2" }
 signal-hook = { version = "0.4.5", default-features = false }
+slh-dsa = { version = "0.2" }
 socket2 = { version = "=0.6.5" }
 ssh2-config = { version = "0.9" }
 streetlight-client-core = { git = "https://github.com/s4njee/streetlight.git", rev = "92b4f3558f3efef875a379efe3b171695874780a" }
@@ -237,6 +291,7 @@ toml = { version = "1.2.3", default-features = false }
 toml_edit = { version = "0.25" }
 tracing = { version = "0.1" }
 tracing-subscriber = { version = "0.3" }
+unicode-normalization = { version = "0.1.25" }
 unicode-segmentation = { version = "1.12.0" }
 unicode-width = { version = "0.2.2" }
 ureq = { version = "3.5.2", default-features = false }
@@ -254,12 +309,16 @@ xct = { version = "0.1.0", path = "xc/crates/xct", default-features = false }
 blackbird = { version = "0.1.0", path = "crates/gui/blackbird" }
 x-config = { version = "0.1.0", path = "crates/common/x-config" }
 x-hosts = { version = "0.1.0", path = "crates/common/x-hosts" }
+x-link = { version = "0.1.0", path = "crates/common/x-link" }
+x-process = { version = "0.1.0", path = "crates/common/x-process" }
+x-sockets = { version = "0.1.0", path = "crates/common/x-sockets" }
 x-term = { version = "0.1.0", path = "crates/common/x-term" }
 x-docs = { version = "0.1.0", path = "crates/common/x-docs" }
 x-time = { version = "0.1.0", path = "crates/common/x-time" }
 xt-core = { path = "xxtract/crates/xt-core" }
 xt-ui = { path = "xxtract/crates/xt-ui" }
 xv-ctl = { path = "xv/crates/xv-ctl" }
+xv-clipboard = { path = "xv/crates/xv-clipboard" }
 xv-keymap = { path = "xv/crates/xv-keymap" }
 xv-server = { path = "xv/crates/xv-server" }
 xv-viewer = { path = "xv/crates/xv-viewer" }
@@ -281,12 +340,18 @@ xxhash-rust = { version = "0.8.21" }
 xz2 = { version = "0.1" }
 yaml-rust2 = { version = "0.10" }
 zbus = { version = "5.19.0", default-features = false }
+zeroize = { version = "1.9" }
 zip = { version = "9.9.0", default-features = false }
 zstd = { version = "0.13", default-features = false }
 
-# xs-helper's experiment with Apple's batched UDP path (xs/rs/vendor/netwatch-0.19.3/src/udp.rs).
+# xs-helper's experiment with Apple's batched UDP path (xs/rs/vendor/netwatch-0.20.2/src/udp.rs).
 [patch.crates-io]
-netwatch = { path = "xs/rs/vendor/netwatch-0.19.3" }
+netwatch = { path = "xs/rs/vendor/netwatch-0.20.2" }
+# Lets xsh accept jumbo packets, and dial before the interfaces are listed. Both are off unless asked for.
+# The change is in crates/common/x-link/vendor/iroh-1.4.2.patch.
+iroh = { path = "crates/common/x-link/vendor/iroh-1.4.2" }
+# Sends the end of a connection once, if it comes during the handshake. The change is in crates/common/x-link/vendor/noq-proto-1.6.0.patch.
+noq-proto = { path = "crates/common/x-link/vendor/noq-proto-1.6.0" }
 # xxplorer's Wayland drag-and-drop patches (xxplorer/scripts/patch-gpui.sh regenerates the copy).
 gpui-pre-linux = { path = "xxplorer/vendor/gpui-pre-linux-0.3.5" }
 

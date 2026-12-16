@@ -20,6 +20,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Start,
+    Connection,
     Item,
     Progress,
     Warning,
@@ -32,6 +33,7 @@ impl Kind {
     pub fn name(self) -> &'static str {
         match self {
             Kind::Start => "start",
+            Kind::Connection => "connection",
             Kind::Item => "item",
             Kind::Progress => "progress",
             Kind::Warning => "warning",

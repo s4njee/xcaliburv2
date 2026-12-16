@@ -12,6 +12,7 @@ use streetlight_proto::control::InputEvent;
 #[derive(Default)]
 pub struct FakePlatform {
     active: Mutex<Option<(u64, StreamFormat)>>,
+    input_only: Mutex<Option<u64>>,
     input: Mutex<Vec<(u64, InputEvent)>>,
 }
 
@@ -54,5 +55,31 @@ impl DesktopPlatform for FakePlatform {
             input.remove(0);
         }
         input.push((epoch, event));
+    }
+
+    fn accepts_gamepads(&self) -> bool {
+        true
+    }
+
+    fn supports_input_only(&self) -> bool {
+        true
+    }
+
+    fn start_input_only(&self, epoch: u64, _fingerprint: &str) -> Result<(), String> {
+        *self.input_only.lock().unwrap() = Some(epoch);
+        Ok(())
+    }
+
+    fn input_only(&self, epoch: u64, event: InputEvent) {
+        if *self.input_only.lock().unwrap() == Some(epoch) {
+            DesktopPlatform::input(self, epoch, event);
+        }
+    }
+
+    fn stop_input_only(&self, epoch: u64) {
+        let mut active = self.input_only.lock().unwrap();
+        if *active == Some(epoch) {
+            *active = None;
+        }
     }
 }

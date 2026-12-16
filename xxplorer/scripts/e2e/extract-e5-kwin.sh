@@ -19,7 +19,7 @@ work=$(mktemp -d)
 echo "Scratch and screenshots: $work"
 unset XXPLORER_FILEMANAGER1 XXPLORER_MULTI_INSTANCE
 export XDG_STATE_HOME="$work/state" XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data"
-export XDG_CACHE_HOME="$work/cache" XXPLORER_THEME=shadcn-dark
+export XDG_CACHE_HOME="$work/cache" XXPLORER_THEME=light
 files="$work/files"
 mkdir -p "$files"
 names=()

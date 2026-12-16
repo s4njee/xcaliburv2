@@ -8,10 +8,12 @@
 //! decodes with the built-in decoders or an installed `.thumbnailer`, and writes the cache
 //! entry, or a failure entry so the file isn't retried until it changes.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
+use xx_core::cloud;
 
 use crate::cache::{self, Flavor, Lookup, Source};
 use crate::generate;
@@ -35,6 +37,7 @@ pub const EXIT_FAILED: i32 = 2;
 pub const EXIT_USAGE: i32 = 64;
 
 pub fn confine() {
+    cloud::never_download();
     use rustix::process::{Resource, Rlimit, setpriority_process, setrlimit};
     let cap = |r, v| {
         let _ = setrlimit(
@@ -65,6 +68,7 @@ pub fn generate(
     if let Lookup::Fresh(p) = cache::lookup(root, flavor, &src) {
         return Ok(Outcome::Cached(p));
     }
+    cloud::local(path)?;
     let max = flavor.size();
     let mime = mimes.first().map(String::as_str).unwrap_or_default();
     let thumb = if generate::builtin_supports(mime) {
@@ -100,8 +104,16 @@ pub fn generate(
             Ok(Outcome::Stored(p))
         }
         Err(err) => {
-            // Don't remember a failure when the file changed under us; just report it.
-            if Source::of(path).is_ok_and(|now| now == src) {
+            // Don't remember a failure when the file changed under us, or when its contents
+            // weren't here; just report it.
+            let elsewhere = err
+                .chain()
+                .filter_map(|cause| cause.downcast_ref::<std::io::Error>())
+                .any(cloud::is_refusal);
+            if !elsewhere
+                && !cloud::online_only(path)
+                && Source::of(path).is_ok_and(|now| now == src)
+            {
                 let _ = cache::store_failure(root, &src);
             }
             Err(err)
@@ -124,13 +136,26 @@ fn external(mimes: &[String], src: &Source, max: u32) -> anyhow::Result<image::R
 /// Quick Look's zoomable render: built-in decoders only, up to `FULL_SIZE` px, into
 /// `full_root` (xxplorer's own cache).
 pub fn generate_full(full_root: &Path, mime: &str, path: &Path) -> anyhow::Result<PathBuf> {
-    if !generate::builtin_supports(mime) || mime == generate::DIRECTORY {
+    let builtin = generate::builtin_supports(mime);
+    // ImageIO reads HEIC, camera raw files and more.
+    let system = cfg!(target_os = "macos") && mime.starts_with("image/") && !builtin;
+    if !(builtin || system) || mime == generate::DIRECTORY {
         bail!("No full-size renderer for {mime}");
     }
     let src = Source::of(path)?;
     if let Some(p) = cache::lookup_full(full_root, &src) {
         return Ok(p);
     }
+    cloud::local(path)?;
+    #[cfg(target_os = "macos")]
+    let img = if system {
+        let read = xx_sys::quick_look::picture(path, cache::FULL_SIZE);
+        read.and_then(|read| image::RgbaImage::from_raw(read.width, read.height, read.rgba))
+            .context("The system can't read this picture")?
+    } else {
+        generate::builtin(path, mime, cache::FULL_SIZE)?
+    };
+    #[cfg(target_os = "linux")]
     let img = generate::builtin(path, mime, cache::FULL_SIZE)?;
     Ok(cache::store_full(
         full_root,
@@ -142,9 +167,13 @@ pub fn generate_full(full_root: &Path, mime: &str, path: &Path) -> anyhow::Resul
 }
 
 /// Entry point for the helper binary. Returns the process exit code.
-pub fn main(args: &[String]) -> i32 {
+pub fn main(args: &[OsString]) -> i32 {
     let [root, flavor, mimes, path] = args else {
         eprintln!("usage: xxplorer-thumbnailer CACHE_ROOT FLAVOR MIME[;PARENT…] PATH");
+        return EXIT_USAGE;
+    };
+    let (Some(flavor), Some(mimes)) = (flavor.to_str(), mimes.to_str()) else {
+        eprintln!("Thumbnail flavor and MIME types must be text");
         return EXIT_USAGE;
     };
     if flavor == "full" {

@@ -60,11 +60,13 @@ data is tagged by `warning`, such as
 | `FinishingCompression` | Finishing compression | output only |
 | `FinalizingArchive` | Finalizing archive | output only |
 | `WritingSparseMember` | Writing sparse member | output only |
+| `StagingConversion` | Extracting files for conversion | none. Counts start when the new archive is encoded |
 | `StagingForRar` | Staging inputs for rar | none (external) |
 | `CompressingWithRar` | Compressing with rar | none (external) |
 | `VerifyingRar` | Verifying RAR archive | none (external) |
 | `Reading` | Reading | entry counts and, for tar, archive input bytes (list and test) |
 | `Extracting` | Extracting | entry counts and, for tar, archive input bytes |
+| `FinishingExtraction` | Finishing extraction | final counts while deferred hard links and directory metadata are restored |
 | `Decompressing` | Decompressing | byte counts |
 
 After an external phase, the job no longer has live input counts, rates or
@@ -192,6 +194,7 @@ EntryFinished { id: 1, entries_done: 1 }
 EntryStarted { id: 2, path: "tree/a", size: Some(200000) }
 EntryFinished { id: 2, entries_done: 2 }
 …
+Phase(FinishingExtraction)            // extraction with deferred work only
 Finished(Summary { input: 0, output: 0, entries: 3 })
 ```
 

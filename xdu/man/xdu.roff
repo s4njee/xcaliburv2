@@ -1,0 +1,48 @@
+.SH BROWSING
+\fBxdu\fR scans PATH and lists what is in it, largest first. The list can be used while the scan runs.
+.TP
+Arrow keys, \fBh j k l\fR, Enter, Backspace
+Move, open a folder and go back up.
+.TP
+\fBt\fR
+Switch between the list and a treemap.
+.TP
+\fBs n C M\fR
+Sort by size, name, items or newest. The same key again reverses the order.
+.TP
+\fBa\fR, \fBe\fR
+Switch between space on disk and file lengths; hide or show hidden items.
+.TP
+\fBi\fR, \fB!\fR, \fB?\fR
+Show details of the item, what could not be read, and all keys.
+.TP
+\fBr\fR
+Scan the folder on screen again. This also scans a folder that was skipped because it is on another filesystem.
+.TP
+\fBd\fR, \fBu\fR, \fBD\fR
+Move to the Trash, put back what was moved, and delete for good after a question.
+An item that changed since the scan is left alone.
+.TP
+\fBq\fR
+Leave.
+.SH OTHER MACHINES
+\fBxdu HOST:PATH\fR runs xdu on HOST over ssh and browses the result here, without changing anything there.
+HOST is a name from hosts.toml or anything ssh accepts. A host with \fBtransport = "xsh"\fR is reached through xsh.
+A relative PATH starts in the home folder there. Write \fB./NAME\fR for a local name with a colon.
+.SH FILES
+\fB\-o\fR writes ncdu's JSON export format and \fB\-f\fR reads it, so either program reads the other's files.
+A file that \fB\-o\fR replaces stays as it is until the new one is complete.
+.SH ENVIRONMENT
+\fBXCAL_HOSTS\fR sets the suite's hosts.toml file.
+\fBXCAL_XDU_REMOTE_BIN\fR names the xdu to run on the other machine.
+\fBXCAL_COLORS\fR and \fBXDU_COLORS\fR change colours, and \fBXCAL_THEME\fR chooses \fBdark\fR or \fBlight\fR.
+\fBNO_COLOR\fR turns colours off.
+.SH EXIT STATUS
+0 indicates success, 1 a written scan in which some folders could not be read, 2 invalid command-line usage,
+20 an interrupted run, and 64 to 78 the failures sysexits.h names.
+.SH EXAMPLES
+.nf
+xdu --exclude node_modules ~
+xdu \-o scan.json /srv
+xdu apollo:/mnt
+.fi

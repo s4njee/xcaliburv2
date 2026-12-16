@@ -8,7 +8,7 @@ xc\-extract \- Extract an archive or unpack one compressed file
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc extract\fR [\fB\-C\fR|\fB\-\-directory\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-here\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-overwrite\fR] [\fB\-\-strict\fR] [\fB\-\-skip\-existing\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-keep\-newer\fR] [\fB\-\-no\-config\fR] [\fB\-\-rename\fR] [\fB\-\-backup\fR] [\fB\-\-on\-conflict\fR] [\fB\-\-skip\-identical\fR] [\fB\-\-keep\-mac\-metadata\fR] [\fB\-\-size\-hint\fR] [\fB\-\-no\-input\fR] [\fB\-\-strip\-components\fR] [\fB\-\-glob\fR] [\fB\-\-re\-root\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> [\fIMEMBER\fR] 
+\fBxc extract\fR [\fB\-C\fR|\fB\-\-directory\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-here\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-overwrite\fR] [\fB\-\-strict\fR] [\fB\-\-skip\-existing\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-keep\-newer\fR] [\fB\-\-no\-config\fR] [\fB\-\-rename\fR] [\fB\-\-backup\fR] [\fB\-\-on\-conflict\fR] [\fB\-\-skip\-identical\fR] [\fB\-\-no\-verify\fR] [\fB\-\-keep\-mac\-metadata\fR] [\fB\-\-size\-hint\fR] [\fB\-\-no\-input\fR] [\fB\-\-strip\-components\fR] [\fB\-\-glob\fR] [\fB\-\-re\-root\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> [\fIMEMBER\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -93,6 +93,9 @@ backup
 .TP
 \fB\-\-skip\-identical\fR
 Leave byte\-for\-byte identical files untouched, regardless of policy
+.TP
+\fB\-\-no\-verify\fR
+Skip digest checks against a detached or embedded manifest
 .TP
 \fB\-\-keep\-mac\-metadata\fR
 Keep AppleDouble and Finder metadata when unpacking ZIPs

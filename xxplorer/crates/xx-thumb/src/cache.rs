@@ -62,9 +62,44 @@ impl Flavor {
     }
 }
 
-/// `$XDG_CACHE_HOME/thumbnails`.
+/// `$XDG_CACHE_HOME/thumbnails`. Nobody shares it on a Mac, so there it is in our own folder.
 pub fn cache_root() -> PathBuf {
-    xx_desktop::xdg::cache_home().join("thumbnails")
+    let own = if cfg!(target_os = "macos") {
+        "xxplorer/thumbnails"
+    } else {
+        "thumbnails"
+    };
+    xx_desktop::xdg::cache_home().join(own)
+}
+
+/// Delete the oldest of our cached pictures under `root` until they take `keep` bytes, once
+/// they take more than `limit`. Only for folders nobody shares.
+pub fn prune(root: &Path, limit: u64, keep: u64) {
+    let pictures = |folder: PathBuf| fs::read_dir(folder).into_iter().flatten().flatten();
+    let mut all: Vec<(std::time::SystemTime, u64, PathBuf)> = Flavor::ALL
+        .into_iter()
+        .map(|flavor| root.join(flavor.dir()))
+        .chain([root.join("fail").join(FAIL_DIR), root.to_path_buf()])
+        .flat_map(pictures)
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "png"))
+        .filter_map(|entry| {
+            let meta = entry.metadata().ok().filter(fs::Metadata::is_file)?;
+            Some((meta.modified().ok()?, meta.len(), entry.path()))
+        })
+        .collect();
+    let mut total: u64 = all.iter().map(|(_, size, _)| size).sum();
+    if total <= limit {
+        return;
+    }
+    all.sort();
+    for (_, size, path) in all {
+        if total <= keep {
+            break;
+        }
+        if fs::remove_file(path).is_ok() {
+            total -= size;
+        }
+    }
 }
 
 /// The file's URI as the spec (and GLib/KIO) write it: `file://` plus the absolute path with
@@ -334,6 +369,29 @@ pub fn should_skip(path: &Path, root: &Path) -> bool {
 mod tests {
     use super::*;
     use std::ffi::OsStr;
+
+    #[test]
+    fn pruning_takes_the_oldest_and_only_pictures() {
+        let root = tempfile::tempdir().unwrap();
+        let make = |name: &str, age: u64| {
+            let path = root.path().join("large").join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, [0; 100]).unwrap();
+            let then = std::time::SystemTime::now() - std::time::Duration::from_secs(age);
+            File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(then)
+                .unwrap();
+            path
+        };
+        let (old, new, other) = (make("a.png", 99), make("b.png", 1), make("notes.txt", 999));
+        prune(root.path(), 200, 100);
+        assert!(old.exists(), "under the limit");
+        prune(root.path(), 150, 100);
+        assert!(!old.exists() && new.exists() && other.exists());
+    }
 
     #[test]
     fn uris_escape_like_glib_and_kio() {

@@ -18,7 +18,12 @@ use xx_thumb::{Flavor, Lookup, Source};
 use crate::Desktop;
 
 /// Helpers running at once.
-const MAX_RUNNING: usize = 4;
+/// The Mac draws them in a service of its own, and waiting for it costs us nothing.
+const MAX_RUNNING: usize = if cfg!(target_os = "macos") { 8 } else { 4 };
+
+/// What the cache may take on a Mac, where it is ours alone to keep small.
+#[cfg(target_os = "macos")]
+const CACHE_LIMIT: u64 = 1_000_000_000;
 
 /// A shared-cache flavor, or Quick Look's private full-size render.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -27,7 +32,9 @@ enum Size {
     Full,
 }
 
-type Key = (PathBuf, i64, Size);
+/// The path, its date, the size asked for, and whether it was online only: such an item is asked
+/// about again once it is here.
+type Key = (PathBuf, i64, Size, bool);
 
 enum State {
     Pending,
@@ -37,7 +44,8 @@ enum State {
 
 struct Request {
     key: Key,
-    mimes: String,
+    /// None: nothing here can make one, but another program may have.
+    mimes: Option<String>,
     size: u64,
     prefs: xx_core::config::PreviewPrefs,
 }
@@ -46,6 +54,7 @@ struct Inner {
     root: PathBuf,
     helper: Option<PathBuf>,
     registry: Arc<Vec<Thumbnailer>>,
+    registry_ready: bool,
     /// Per MIME type: the `;`-joined type and ancestors if something can thumbnail it.
     supported: HashMap<Arc<str>, Option<String>>,
     states: HashMap<Key, State>,
@@ -71,12 +80,15 @@ pub fn init(cx: &mut App) {
     let enabled = std::env::var("XXPLORER_THUMBNAILS").as_deref() != Ok("0");
     let helper = helper_path();
     if helper.is_none() {
-        tracing::warn!("xxplorer-thumbnailer not found next to the binary; no thumbnails");
+        tracing::warn!(
+            "xxplorer-thumbnailer not found next to the binary; only cached thumbnails are shown"
+        );
     }
     cx.set_global(Thumbs(RefCell::new(Inner {
         root: xx_thumb::cache::cache_root(),
         helper,
         registry: Arc::new(Vec::new()),
+        registry_ready: false,
         supported: HashMap::new(),
         states: HashMap::new(),
         queue: Vec::new(),
@@ -84,6 +96,20 @@ pub fn init(cx: &mut App) {
         running: 0,
         enabled,
     })));
+    #[cfg(target_os = "macos")]
+    if enabled && !cfg!(test) {
+        let timer = cx
+            .background_executor()
+            .timer(std::time::Duration::from_secs(60));
+        cx.background_executor()
+            .spawn(async move {
+                timer.await;
+                for root in [xx_thumb::cache::cache_root(), xx_thumb::cache::full_root()] {
+                    xx_thumb::cache::prune(&root, CACHE_LIMIT, CACHE_LIMIT / 4 * 3);
+                }
+            })
+            .detach();
+    }
     let task = cx
         .background_executor()
         .spawn(async { thumbnailers::load() });
@@ -93,6 +119,7 @@ pub fn init(cx: &mut App) {
             if let Some(t) = cx.try_global::<Thumbs>() {
                 let mut inner = t.0.borrow_mut();
                 inner.registry = Arc::new(registry);
+                inner.registry_ready = true;
                 inner.supported.clear();
             }
             cx.refresh_windows();
@@ -110,11 +137,25 @@ fn support(inner: &mut Inner, mime: &Arc<str>, cx: &App) -> Option<String> {
         .try_global::<Desktop>()
         .map(|d| d.mime.ancestry(mime))
         .unwrap_or_else(|| vec![mime.to_string()]);
-    let ok = xx_thumb::generate::builtin_supports(mime)
+    // Quick Look draws text too, but a page of tiny words says less than our icon, and the
+    // previews show the text itself.
+    let text = ancestry.iter().any(|mime| mime == "text/plain") && !mime.ends_with("/rtf");
+    let ok = (cfg!(target_os = "macos") && !text)
+        || xx_thumb::generate::builtin_supports(mime)
         || thumbnailers::find(&inner.registry, &ancestry).is_some();
     let joined = ok.then(|| ancestry.join(";"));
     inner.supported.insert(mime.clone(), joined.clone());
     joined
+}
+
+/// Whether `e` looks like what is in it. Folders keep their own look, and so do apps, but a Mac
+/// has documents that are folders.
+pub fn shows_contents(e: &Entry) -> bool {
+    !e.is_dir || document_package(&e.path)
+}
+
+fn document_package(path: &Path) -> bool {
+    crate::shell::is_package(path) && path.extension().is_some_and(|ext| ext != "app")
 }
 
 /// The thumbnail file for `e` at about `px` logical pixels, if there is one yet. The first
@@ -164,14 +205,14 @@ fn request(e: &Entry, size: Size, ahead: bool, cx: &App) -> Option<PathBuf> {
     }
     let thumbs = cx.try_global::<Thumbs>()?;
     let mut inner = thumbs.0.borrow_mut();
-    if !inner.enabled || inner.helper.is_none() {
+    if !inner.enabled {
         return None;
     }
     let mtime = e
         .modified
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_secs() as i64);
-    let key = (e.path.clone(), mtime, size);
+    let key = (e.path.clone(), mtime, size, e.online_only);
     match inner.states.get(&key) {
         Some(State::Ready(p)) => return Some(p.clone()),
         Some(State::Pending) if !ahead => {
@@ -185,7 +226,13 @@ fn request(e: &Entry, size: Size, ahead: bool, cx: &App) -> Option<PathBuf> {
         Some(_) => return None,
         None => {}
     }
-    let mimes = support(&mut inner, &mime, cx)?;
+    let mimes = support(&mut inner, &mime, cx);
+    // Dolphin may already have cached a preview for an image format our own helper can't read.
+    let can_reuse_image =
+        inner.registry_ready && matches!(size, Size::Shared(_)) && mime.starts_with("image/");
+    if mimes.is_none() && !can_reuse_image {
+        return None;
+    }
     inner.states.insert(key.clone(), State::Pending);
     let req = Request {
         key,
@@ -276,7 +323,7 @@ fn pump(cx: &App) {
 
 /// Cache lookup, then the helper if needed. Runs on a background thread.
 fn produce(root: &Path, helper: Option<&Path>, req: &Request) -> Option<PathBuf> {
-    let (path, _, size) = &req.key;
+    let (path, _, size, _) = &req.key;
     if xx_thumb::cache::should_skip(path, root) {
         return None;
     }
@@ -302,10 +349,28 @@ fn produce(root: &Path, helper: Option<&Path>, req: &Request) -> Option<PathBuf>
         }
     };
     let src = Source::of(path).ok()?;
-    match lookup(&src) {
-        Lookup::Fresh(p) => return Some(p),
-        Lookup::Failed => return None,
-        Lookup::Missing => {}
+    let known = lookup(&src);
+    if let Lookup::Fresh(p) = known {
+        return Some(p);
+    }
+    // The helper would refuse too; this saves starting it.
+    if xx_core::cloud::online_only(path) {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    if let Size::Shared(flavor) = size
+        && req.mimes.is_some()
+        && (!path.is_dir() || document_package(path))
+    {
+        if let Some(p) = system(root, *flavor, &src, req.mimes.as_deref()) {
+            return Some(p);
+        }
+        if path.is_dir() {
+            return None;
+        }
+    }
+    if known == Lookup::Failed {
+        return None;
     }
     let (target, flavor) = match size {
         Size::Shared(flavor) => (root.to_path_buf(), flavor.dir()),
@@ -314,7 +379,7 @@ fn produce(root: &Path, helper: Option<&Path>, req: &Request) -> Option<PathBuf>
     let status = Command::new(helper?)
         .arg(&target)
         .arg(flavor)
-        .arg(&req.mimes)
+        .arg(req.mimes.as_ref()?)
         .arg(path)
         .env(
             xx_thumb::generate::MAX_BYTES_VAR,
@@ -334,8 +399,53 @@ fn produce(root: &Path, helper: Option<&Path>, req: &Request) -> Option<PathBuf>
     }
 }
 
+/// Drawn by Quick Look. It isn't written down when it can't: another app may add the type.
+#[cfg(target_os = "macos")]
+fn system(root: &Path, flavor: Flavor, src: &Source, mimes: Option<&str>) -> Option<PathBuf> {
+    let drawn = xx_sys::quick_look::thumbnail(&src.path, flavor.size())?;
+    if Source::of(&src.path).ok().as_ref() != Some(src) {
+        return None;
+    }
+    let mime = mimes.and_then(|mimes| mimes.split(';').next());
+    let (w, h) = (drawn.width, drawn.height);
+    xx_thumb::cache::store(root, flavor, src, mime, w, h, &drawn.rgba, &[]).ok()
+}
+
 /// Network filesystems are off by default (plan §6.3): reading whole files over the wire to
 /// draw tiles is slow and can hang on a dead server.
 fn on_network_mount(path: &Path) -> bool {
     xx_core::fs::on_network_mount(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_image_with_no_available_generator_uses_a_fresh_shared_thumbnail() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("photo.avif");
+        let root = dir.path().join("cache");
+        std::fs::write(&path, b"fixture").unwrap();
+        let src = Source::of(&path).unwrap();
+        let req = Request {
+            key: (path, src.mtime, Size::Shared(Flavor::Normal), false),
+            mimes: None,
+            size: src.size,
+            prefs: Default::default(),
+        };
+        assert!(produce(&root, None, &req).is_none());
+        let img = xx_thumb::cache::store(
+            &root,
+            Flavor::Normal,
+            &src,
+            None,
+            1,
+            1,
+            &[1, 2, 3, 255],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(produce(&root, None, &req), Some(img));
+    }
 }

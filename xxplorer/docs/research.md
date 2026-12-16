@@ -1,8 +1,8 @@
 # Research — what Windows Explorer has that xxplorer doesn't, and utilities worth building in
 
 Two lists, written 2026-12-02 against the code and the plans: `plan.md` §5 (the Dolphin parity
-checklist), `docs/polish-backlog.md` (B1–B27), `docs/settings-backlog.md` (S1–S46),
-`docs/share-backlog.md` (N0–N19), `plan-ncdu.md` and `plan-extract.md`.
+checklist), the polish (B1–B27), settings (S1–S46) and share (N0–N19) backlogs, now in
+[`backlog.md`](../backlog.md), `plan-ncdu.md` and `plan-extract.md`.
 
 - **Part 1** is Windows 11 File Explorer features that xxplorer neither has nor plans. Items
   already scheduled somewhere are listed once at the end of Part 1, not repeated.
@@ -57,7 +57,7 @@ scheduled. Anything taken up goes through `plan.md` §10/§11 first, as AGENTS.m
 | **Format** (built 2026-12-03; plan §11) | Right-click a drive ▸ Format (file system, label, quick format). | Mount, unmount, eject, LUKS unlock. | udisks2 `Format` with filesystem choice (ext4, exFAT, NTFS, btrfs) and optional LUKS, behind a typed confirmation. | M |
 | **Rename the drive label** (built 2026-12-03; plan §11) | F2 on a drive. | Sidebar rename edits bookmarks, not volume labels. | udisks2 `SetLabel` on a drive's sidebar entry. | S |
 | **Drive tools** (built 2026-12-03; plan §11) | Properties ▸ Tools: error checking and Optimize (defrag/TRIM). | None. | SMART health (udisks2 `Ata.SmartGetAttributes`), `fstrim`, and for ZFS/btrfs the scrub status and "start a scrub" via polkit. | M |
-| **Phone in the sidebar** (planned in `docs/phone-backlog.md`) | Recent Windows 11 builds show a linked Android phone in the navigation pane. | MTP is "later". | KDE Connect: list paired devices, browse a phone over its SFTP share, and "Send to phone" (B22). | M |
+| **Phone in the sidebar** (planned as PH0–PH16 in `backlog.md`) | Recent Windows 11 builds show a linked Android phone in the navigation pane. | MTP is "later". | KDE Connect: list paired devices, browse a phone over its SFTP share, and "Send to phone" (B22). | M |
 | **Send to** (built 2026-12-03; plan §11) | Send to: compressed folder, Desktop (shortcut), Documents, removable drives, Bluetooth. | Compress, Copy to/Move to. | A "Send to" submenu with mounted removable drives, the other pane, a KDE Connect device, and "Desktop (link)". | S |
 
 ### Search
@@ -219,7 +219,7 @@ raid or a USB disk.
 **17. Resumable transfers to shares.** Large copies to SFTP or SMB that resume after a dropped
 connection: the journal already knows which entries finished. Add delta transfer (rsync's rolling
 checksum) for files that changed only a little.
-- Builds on: the journal, the share work in `docs/share-backlog.md`. Effort **M–L**.
+- Builds on: the journal, the share work (N0–N19 in `backlog.md`). Effort **M–L**.
 
 **18. LAN share link.** Select files, choose "Share on local network", and get a QR code and URL
 served by a short-lived HTTP server on the LAN, with an expiry and an optional PIN. It's the

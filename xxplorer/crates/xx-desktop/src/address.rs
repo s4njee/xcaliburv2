@@ -177,7 +177,7 @@ fn named_dir(name: &str, home: &Path, user_dirs: Option<&str>) -> Option<PathBuf
             .filter(|p| p.is_absolute())?,
         "applications" => crate::xdg::data_home().join("applications"),
         "autostart" => crate::xdg::config_home().join("autostart"),
-        "trash" => crate::xdg::data_home().join("Trash/files"),
+        "trash" => crate::places::trash_files_dir(),
         _ => return None,
     })
 }

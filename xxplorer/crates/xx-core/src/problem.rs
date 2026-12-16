@@ -21,6 +21,8 @@ pub enum Kind {
     /// The folder is on a network share that has stopped answering (share backlog N9): the
     /// listing is still waiting. Dismissing the bar keeps trying.
     NotResponding { server: String },
+    /// macOS lists the Trash only for apps with Full Disk Access.
+    TrashHidden,
     /// Anything else, with the system's words.
     Failed(String),
     /// The startup folder (S10) isn't there; Home is shown instead.
@@ -35,6 +37,8 @@ pub enum Remedy {
     Mount,
     Reconnect,
     Disconnect,
+    /// System Settings ▸ Privacy & Security ▸ Full Disk Access.
+    AllowFullDiskAccess,
 }
 
 impl Remedy {
@@ -45,6 +49,7 @@ impl Remedy {
             Self::Mount => "Mount",
             Self::Reconnect => "Reconnect",
             Self::Disconnect => "Disconnect",
+            Self::AllowFullDiskAccess => "Allow access…",
         }
     }
 }
@@ -75,6 +80,9 @@ impl Problem {
         let name = display_name(&self.path);
         match &self.kind {
             Kind::Moved => format!("“{name}” no longer exists; showing the folder that held it."),
+            Kind::Denied if cfg!(target_os = "macos") => format!(
+                "You don’t have permission to open “{name}”. For protected folders, check xxplorer’s access in System Settings › Privacy & Security."
+            ),
             Kind::Denied => format!("You don't have permission to open “{name}”."),
             Kind::Missing => format!("“{}” doesn't exist.", self.path.display()),
             Kind::Unmounted { volume, .. } => format!("“{volume}” isn't mounted."),
@@ -82,6 +90,10 @@ impl Problem {
             Kind::NotResponding { server } => {
                 format!("“{server}” isn't responding. xxplorer keeps trying.")
             }
+            Kind::TrashHidden => "macOS shows the Trash only to apps with Full Disk Access. Turn \
+                 it on for xxplorer in System Settings, then reopen xxplorer. Moving items to \
+                 the Trash and Undo work without it."
+                .into(),
             Kind::Failed(detail) => format!("Can't open “{name}”: {detail}"),
             Kind::StartupGone => format!(
                 "The startup folder “{}” isn't there; showing Home.",
@@ -100,6 +112,7 @@ impl Problem {
             Kind::Unmounted { .. } => Some(Remedy::GoUp),
             Kind::Disconnected { .. } => Some(Remedy::Reconnect),
             Kind::NotResponding { .. } => Some(Remedy::Disconnect),
+            Kind::TrashHidden => Some(Remedy::AllowFullDiskAccess),
             Kind::Failed(_) => Some(Remedy::Retry),
         }
     }
@@ -107,7 +120,10 @@ impl Problem {
     pub fn severity(&self) -> Severity {
         match self.kind {
             Kind::Moved | Kind::StartupGone => Severity::Info,
-            Kind::Denied | Kind::Unmounted { .. } | Kind::NotResponding { .. } => Severity::Warning,
+            Kind::TrashHidden
+            | Kind::Denied
+            | Kind::Unmounted { .. }
+            | Kind::NotResponding { .. } => Severity::Warning,
             _ => Severity::Error,
         }
     }
@@ -191,20 +207,23 @@ mod tests {
         assert_eq!(classify(&os(2), false), Kind::Missing);
         // ENOTCONN on a network share is a dropped connection; on a local disk it's a failure.
         assert!(matches!(
-            classify(&os(107), true),
+            classify(&os(libc::ENOTCONN), true),
             Kind::Disconnected { .. }
         ));
-        assert!(matches!(classify(&os(107), false), Kind::Failed(_)));
-        assert_eq!(
-            classify(&os(5), false),
-            Kind::Failed("Input/output error".into())
-        );
+        assert!(matches!(
+            classify(&os(libc::ENOTCONN), false),
+            Kind::Failed(_)
+        ));
+        assert_eq!(classify(&os(5), false), Kind::Failed(plain(&os(libc::EIO))));
     }
 
     #[test]
     fn each_kind_has_words_and_one_action() {
         let p = Problem::new(Kind::Denied, "/root/secret");
+        #[cfg(target_os = "linux")]
         assert_eq!(p.message(), "You don't have permission to open “secret”.");
+        #[cfg(target_os = "macos")]
+        assert!(p.message().contains("Privacy & Security"));
         assert_eq!(p.remedy(), Some(Remedy::GoUp));
         assert_eq!(p.severity(), Severity::Warning);
         let unplugged = Problem::new(
@@ -242,5 +261,13 @@ mod tests {
         let gone = dir.path().join("a/b/c");
         assert_eq!(nearest_existing(&gone), dir.path());
         assert_eq!(nearest_existing(Path::new("/")), Path::new("/"));
+    }
+
+    #[test]
+    fn a_hidden_trash_leads_to_the_setting_that_shows_it() {
+        let problem = Problem::new(Kind::TrashHidden, "/Users/me/.Trash");
+        assert_eq!(problem.remedy(), Some(Remedy::AllowFullDiskAccess));
+        assert!(!problem.shows_listing());
+        assert!(problem.message().contains("Full Disk Access"));
     }
 }

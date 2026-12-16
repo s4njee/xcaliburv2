@@ -2,15 +2,37 @@
 
 use crate::scale::px;
 use gpui::{
-    Div, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, Stateful, Styled, div, prelude::*,
+    App, Div, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    SharedString, Stateful, Styled, div, img, prelude::*,
 };
 use xx_core::EntryKind;
+use xx_core::config::BadgeStyle;
 
 use crate::theme::Palette;
 
 /// The kit's colour-only builders, which every theme shares.
-pub use blackbird::widgets::{icon, inset_bar, stop, top_bar};
+pub use blackbird::widgets::{icon, stop, top_bar};
+
+/// The rounded fill of a list row in Dark ([`Palette::panels`]), its first child: 1 px short of
+/// the row above and below, so that neighbours sit 2 px apart as OpenCode's do. The row is
+/// `relative()` and the hover group `group`. Nothing in the other themes, whose rows paint
+/// themselves edge to edge.
+pub fn row_fill(selected: bool, group: &'static str, p: Palette) -> Option<Div> {
+    p.panels.then(|| {
+        let fill = div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(px(1.))
+            .bottom(px(1.))
+            .rounded(px(p.row_radius));
+        if selected {
+            fill.bg(p.selected)
+        } else {
+            fill.group_hover(group, |s| s.bg(p.row_hover))
+        }
+    })
+}
 
 pub fn section_label(
     text: impl Into<SharedString>,
@@ -20,10 +42,63 @@ pub fn section_label(
     div()
         .text_size(px(12.))
         .text_color(p.text_muted)
+        .when(p.panels, |d| {
+            d.text_size(px(p.text_size.0))
+                .font_weight(gpui::FontWeight::MEDIUM)
+        })
+        // Finder's: small, semibold and quiet.
+        .when(p.mac, |d| {
+            d.text_size(px(11.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(p.text_faint)
+        })
         .px(px(8.))
         .pt(px(if gap_above { 16. } else { 8. }))
         .pb(px(4.))
         .child(text.into())
+}
+
+/// The column a sidebar sits in, `width` wide and as high as its window or dialog: a bar beside
+/// the content, a rounded box on the Mac and in the macOS themes (a larger, quieter card, as
+/// Tahoe's), or the window itself in Dark.
+pub fn sidebar_column(width: f32, p: Palette) -> Div {
+    let boxed = (crate::mac_frame::active() || p.mac) && !p.panels;
+    div()
+        .w(px(width))
+        .flex_none()
+        .when(boxed, |nav| {
+            nav.m(px(8.))
+                .rounded(p.corner(if p.mac { 14. } else { 8. }))
+                .border_1()
+                .overflow_hidden()
+        })
+        .when(!boxed && !p.panels, |nav| nav.h_full().border_r_1())
+        .when(!p.panels, |nav| nav.bg(p.surface).px(px(8.)))
+        .when(p.panels, |nav| {
+            nav.h_full().pl(px(11.)).pr(px(3.)).line_height(px(16.))
+        })
+        .border_color(if p.mac { p.subtle_border } else { p.border })
+        .pb(px(12.))
+        .flex()
+        .flex_col()
+}
+
+/// What stands beside [`sidebar_column`]: in Dark a rounded panel set into the window.
+pub fn content_panel(p: Palette) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .when(!p.panels, |main| main.h_full())
+        .when(p.panels, |main| {
+            main.m(px(crate::theme::PANEL_GAP))
+                .rounded(p.corner(10.))
+                .border_1()
+                .border_color(p.border)
+                .bg(p.background)
+                .overflow_hidden()
+        })
+        .flex()
+        .flex_col()
 }
 
 pub fn sidebar_row(
@@ -34,31 +109,54 @@ pub fn sidebar_row(
     disabled: bool,
     p: Palette,
 ) -> Stateful<Div> {
-    let icon_color = if active {
+    let color = sidebar_icon_color(active, disabled, p);
+    let size = crate::theme::sidebar_icons().0;
+    sidebar_row_with(id, icon(ic, size, color), label, active, disabled, p)
+}
+
+pub fn sidebar_icon_color(active: bool, disabled: bool, p: Palette) -> Hsla {
+    if p.mac && !disabled {
+        // Finder tints its sidebar's icons, selected or not.
+        p.place_icon
+    } else if active {
         p.text
     } else if disabled {
         p.disabled
     } else {
-        p.text_muted
-    };
+        p.place_icon
+    }
+}
+
+/// [`sidebar_row`] with a picture of its own.
+pub fn sidebar_row_with(
+    id: impl Into<ElementId>,
+    picture: impl IntoElement,
+    label: impl Into<SharedString>,
+    active: bool,
+    disabled: bool,
+    p: Palette,
+) -> Stateful<Div> {
     div()
         .id(id)
-        .h(px(32.))
+        .h(px(
+            if p.panels || p.mac { 28. } else { 32. } + crate::theme::sidebar_icons().1
+        ))
         .flex()
         .flex_none()
         .items_center()
         .gap(px(8.))
         .px(px(8.))
-        .rounded(px(4.))
+        .rounded(px(if p.mac { 8. } else { p.row_radius }))
+        .text_color(if active { p.text } else { p.name })
         .when(!disabled, |d| d.cursor_pointer())
         .when(disabled, |d| d.text_color(p.disabled))
         .when(active, |d| {
             d.bg(p.selected)
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .shadow(vec![inset_bar(p.selection)])
+                .font_weight(p.selected_weight())
+                .shadow(p.bar())
         })
-        .when(!active && !disabled, |d| d.hover(|s| s.bg(p.muted)))
-        .child(icon(ic, 16., icon_color))
+        .when(!active && !disabled, |d| d.hover(|s| s.bg(p.hover)))
+        .child(picture)
         .child(
             div()
                 .min_w_0()
@@ -75,6 +173,20 @@ pub fn tip(label: impl Into<String>, child: impl IntoElement) -> mkit::tooltip::
     mkit::tooltip::Tooltip::new(label, child)
 }
 
+/// One of the cloud or lock badges in the style picked in Settings, in its own colours. `dark`:
+/// what it is drawn on. The files are drawn at twice their own size, so a badge is sharpest at
+/// that size: 18 × 14 for the clouds, 20 × 20 for the lock.
+pub fn badge_icon(name: &str, width: f32, height: f32, dark: bool, cx: &App) -> impl IntoElement {
+    img(SharedString::from(match crate::settings::badges(cx) {
+        BadgeStyle::Blue => format!("icons/{name}.svg"),
+        BadgeStyle::Metal if dark => format!("icons/metal/{name}-dark.svg"),
+        BadgeStyle::Metal => format!("icons/metal/{name}-light.svg"),
+    }))
+    .w(px(width))
+    .h(px(height))
+    .flex_none()
+}
+
 pub fn icon_button(
     id: &'static str,
     ic: &'static str,
@@ -86,12 +198,12 @@ pub fn icon_button(
         .id(id)
         .size(px(size))
         .flex_none()
-        .rounded(px(6.))
+        .rounded(p.corner(6.))
         .flex()
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .hover(|s| s.bg(p.muted))
+        .hover(|s| s.bg(p.hover))
         .on_mouse_down(MouseButton::Left, stop)
         .child(icon(ic, 16., color))
 }
@@ -100,17 +212,48 @@ pub fn nav_button(id: &'static str, ic: &'static str, enabled: bool, p: Palette)
     let d = div()
         .id(id)
         .size(px(32.))
-        .rounded(px(6.))
+        .when(p.panels, |d| d.size(px(28.)).m(px(2.)))
+        // In a capsule ([`capsule`]): Finder's 30 px high, with round ends.
+        .when(p.mac, |d| d.h(px(30.)).rounded(p.corner(15.)))
+        .rounded(p.corner(6.))
         .flex()
         .items_center()
         .justify_center()
         .on_mouse_down(MouseButton::Left, stop)
         .child(icon(ic, 16., if enabled { p.text } else { p.disabled }));
     if enabled {
-        d.cursor_pointer().hover(|s| s.bg(p.muted))
+        d.cursor_pointer().hover(|s| s.bg(p.hover))
     } else {
         d
     }
+}
+
+/// A group of toolbar buttons in the macOS themes: Tahoe's capsule, a light fill with a
+/// hairline inside its edge, 34 px high. Elsewhere a plain row, as the buttons always were.
+pub fn capsule(p: Palette) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(2.))
+        .when(p.mac, |d| {
+            d.h(px(34.))
+                .px(px(2.))
+                .rounded(p.corner(17.))
+                .bg(p.capsule)
+                .shadow(capsule_edge(p))
+        })
+}
+
+/// A capsule's hairline, half a pixel inside its edge.
+pub fn capsule_edge(p: Palette) -> Vec<gpui::BoxShadow> {
+    vec![gpui::BoxShadow {
+        color: p.capsule_edge,
+        offset: gpui::point(gpui::px(0.), gpui::px(0.)),
+        blur_radius: gpui::px(0.),
+        spread_radius: px(0.5),
+        inset: true,
+    }]
 }
 
 pub fn window_control(id: &'static str, ic: &'static str, p: Palette) -> Stateful<Div> {
@@ -141,13 +284,13 @@ pub fn empty_state(text: impl Into<SharedString>, p: Palette) -> impl IntoElemen
 pub fn kind_icon(kind: EntryKind, p: Palette) -> (&'static str, Hsla) {
     match kind {
         EntryKind::Folder => ("folder", p.folder),
-        EntryKind::Code => ("file-code", p.text_muted),
-        EntryKind::Document => ("file-text", p.text_muted),
-        EntryKind::Image => ("image", p.text_muted),
-        EntryKind::Video => ("video", p.text_muted),
-        EntryKind::Audio => ("file-audio", p.text_muted),
-        EntryKind::Archive => ("archive", p.text_muted),
-        EntryKind::Other => ("file", p.text_muted),
+        EntryKind::Code => ("file-code", p.icon),
+        EntryKind::Document => ("file-text", p.icon),
+        EntryKind::Image => ("image", p.icon),
+        EntryKind::Video => ("video", p.icon),
+        EntryKind::Audio => ("file-audio", p.icon),
+        EntryKind::Archive => ("archive", p.icon),
+        EntryKind::Other => ("file", p.icon),
     }
 }
 
@@ -162,6 +305,7 @@ pub fn place_icon(freedesktop: &str) -> &'static str {
         "folder-videos" => "video",
         "folder-music" => "music",
         "user-trash" | "user-trash-full" => "trash",
+        "applications-other" => "grid",
         "folder-network" | "network-workgroup" => "globe",
         "document-open-recent" | "folder-open-recent" => "clock",
         "drive-harddisk" | "drive-removable-media" => "drive",

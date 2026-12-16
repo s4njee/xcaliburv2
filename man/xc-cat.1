@@ -8,7 +8,7 @@ xc\-cat \- Write one or more archive members to stdout
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc cat\fR [\fB\-\-pager\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-force\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-strict\fR] [\fB\-\-tail\fR] [\fB\-\-range\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-password\-file\fR] [\fB\-\-no\-config\fR] [\fB\-\-password\-fd\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> <\fIMEMBERS\fR> 
+\fBxc cat\fR [\fB\-\-pager\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-force\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-strict\fR] [\fB\-\-tail\fR] [\fB\-\-range\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-verify\fR] [\fB\-\-no\-config\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> <\fIMEMBERS\fR> 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -58,11 +58,14 @@ always
 never
 .RE
 .TP
-\fB\-\-password\-file\fR \fI<FILE>\fR
-Read one password from a file. A final newline is optional
+\fB\-\-verify\fR
+Verify the selected bytes against the archive manifest
 .TP
 \fB\-\-no\-config\fR
 Ignore the configuration file. XC_* variables still apply
+.TP
+\fB\-\-password\-file\fR \fI<FILE>\fR
+Read one password from a file. A final newline is optional
 .TP
 \fB\-\-password\-fd\fR \fI<FD>\fR
 Read the password from an already\-open descriptor

@@ -1,0 +1,20 @@
+[package]
+name = "x-sockets"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+description = "Linux socket diagnostics and process file ownership"
+publish = false
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+netlink-packet-core.workspace = true
+netlink-sys.workspace = true
+nix = { workspace = true, features = ["socket"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"

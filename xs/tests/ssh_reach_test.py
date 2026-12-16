@@ -20,6 +20,7 @@ from ssh_test import BINARY, HOST, SSH, RSH, remote_code, remote_json
 ESC = bytes([27])
 PASSPHRASE = "xsync-disposable-passphrase"
 PASSWORD = "xsync-disposable-password"
+KEY_TYPE = os.environ.get("XSYNC_RIG_SSH_KEY_TYPE", "ed25519")
 
 
 def interactive(command, replies, timeout=20):
@@ -72,15 +73,15 @@ class SSHReachTests(unittest.TestCase):
         cls.scratch = tempfile.TemporaryDirectory(dir="/rig", prefix="reach-")
         cls.root = pathlib.Path(cls.scratch.name)
         cls.key = cls.root / "encrypted key"
-        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", PASSPHRASE, "-f", str(cls.key)], check=True)
+        subprocess.run(["ssh-keygen", "-q", "-t", KEY_TYPE, "-N", PASSPHRASE, "-f", str(cls.key)], check=True)
         remote_code("import pathlib,sys; p=pathlib.Path('/root/.ssh/authorized_keys'); p.write_text(p.read_text()+sys.argv[1]); p.chmod(0o600)", cls.key.with_suffix(".pub").read_text())
         cls.daemon = int(remote_code("""import pathlib,subprocess,sys
 subprocess.run(['chpasswd'],input='root:'+sys.argv[1]+'\\n',text=True,check=True)
 p=pathlib.Path('/rig/auth_sshd.conf')
-p.write_text('Port 2222\\nListenAddress 0.0.0.0\\nHostKey /etc/ssh/ssh_host_ed25519_key\\nPidFile /rig/auth_sshd.pid\\nUsePAM no\\nPermitRootLogin yes\\nPasswordAuthentication yes\\nKbdInteractiveAuthentication no\\nStrictModes yes\\n')
+p.write_text('Port 2222\\nListenAddress 0.0.0.0\\nHostKey /etc/ssh/ssh_host_'+sys.argv[2]+'_key\\nPidFile /rig/auth_sshd.pid\\nUsePAM no\\nPermitRootLogin yes\\nPasswordAuthentication yes\\nKbdInteractiveAuthentication no\\nStrictModes yes\\n')
 child=subprocess.Popen(['/usr/sbin/sshd','-D','-f',str(p)],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
 print(child.pid)
-""", PASSWORD))
+""", PASSWORD, KEY_TYPE))
         cls.src = cls.root / "source"
         cls.src.write_bytes(b"real ssh authentication" * 10000)
         remote_code("import pathlib,sys; pathlib.Path(sys.argv[1]).mkdir(parents=True)", cls.root)

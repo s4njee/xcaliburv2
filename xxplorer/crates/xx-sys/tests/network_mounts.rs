@@ -1,5 +1,7 @@
 //! Opt-in integration tests for the loopback services in the M6 network spike.
 
+#![cfg(target_os = "linux")]
+
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};

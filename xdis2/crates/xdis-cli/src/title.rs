@@ -1,0 +1,493 @@
+//! `xdis2 plan` and `xdis2 job add`: a recipe or paths, to one spec per file.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use x_term::exit;
+use xdis_core::naming::SceneName;
+use xdis_core::{AudioAction, Recipe, Settings, SubAction, Tools};
+use xdis_pipeline::plan::{TitlePlan, plan_file};
+use xdis_pipeline::{PlanError, Planned, ResolvedTools};
+use xdis_store::{LegacyPublication, Store};
+
+use crate::cli::{Env, TitleArgs};
+
+pub(crate) struct Title {
+    pub name: String,
+    pub output: PathBuf,
+    pub settings: Settings,
+    /// The settings file's tools with the recipe's on top: what planning uses.
+    pub tools: Tools,
+    /// The recipe's own `[tools]`, kept with each job.
+    pub recipe_tools: Tools,
+    pub output_names: BTreeMap<String, String>,
+    pub sources: Vec<PathBuf>,
+    pub recipe_text: Option<String>,
+}
+
+fn is_recipe(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "toml") && !path.is_dir()
+}
+
+fn resolve_titles(env: &Env, args: &TitleArgs) -> Result<Vec<Title>> {
+    if args.inputs.iter().any(|path| is_recipe(path)) {
+        if args.inputs.iter().any(|path| !is_recipe(path)) {
+            bail!("give recipe files together, or give media files and directories with --output");
+        }
+        if args.inputs.len() > 1 && args.name.is_some() {
+            bail!("--name requires a single title");
+        }
+        args.inputs
+            .iter()
+            .map(|path| resolve(env, args, Some(path)))
+            .collect()
+    } else {
+        Ok(vec![resolve(env, args, None)?])
+    }
+}
+
+fn resolve(env: &Env, args: &TitleArgs, recipe_path: Option<&Path>) -> Result<Title> {
+    xdis_core::config::check_name("queue", &args.queue).map_err(anyhow::Error::msg)?;
+    let database = env.database()?;
+    let queue = if database.is_file() {
+        env.store()?.queue(&args.queue)?
+    } else {
+        None
+    };
+    let queue = queue.unwrap_or_else(|| env.config.queue(&args.queue));
+    if let Some(path) = recipe_path {
+        let recipe = Recipe::load(path)?;
+        for note in &recipe.notes {
+            eprintln!("xdis2: {}: {note}", path.display());
+        }
+        if args.output.is_some() {
+            bail!("--output: the recipe names its output folder");
+        }
+        let profile = args
+            .profile
+            .as_deref()
+            .or(recipe.profile.as_deref())
+            .or(queue.profile.as_deref());
+        let settings = env
+            .config
+            .settings(profile, Some(&recipe.overrides))
+            .map_err(|m| anyhow::anyhow!("{}: {m}", path.display()))?;
+        let sources = xdis_pipeline::sources::sources(&recipe.input)?;
+        Ok(Title {
+            name: args.name.clone().unwrap_or(recipe.name),
+            output: recipe.output,
+            settings,
+            tools: env.config.tools.overlaid(&recipe.tools),
+            recipe_tools: recipe.tools,
+            output_names: recipe.output_names,
+            sources,
+            recipe_text: Some(std::fs::read_to_string(path)?),
+        })
+    } else {
+        let output = args
+            .output
+            .clone()
+            .context("--output DIR is needed with files and folders (or give a recipe)")?;
+        let profile = args.profile.as_deref().or(queue.profile.as_deref());
+        let settings = env
+            .config
+            .settings(profile, None)
+            .map_err(anyhow::Error::msg)?;
+        let first = args.inputs[0]
+            .canonicalize()
+            .with_context(|| format!("{}", args.inputs[0].display()))?;
+        let sources = xdis_pipeline::sources::sources(&args.inputs)?;
+        // The series' name from the files' scene names, else the first input's name.
+        let scene = sources
+            .first()
+            .and_then(|s| s.file_stem())
+            .and_then(|s| SceneName::parse(&s.to_string_lossy()).title)
+            .map(|t| t.replace('.', " "));
+        let name = args.name.clone().or(scene).unwrap_or_else(|| {
+            let n = if first.is_dir() {
+                first.file_name()
+            } else {
+                first.file_stem()
+            };
+            n.map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "untitled".into())
+        });
+        Ok(Title {
+            name,
+            output: std::path::absolute(&output)?,
+            settings,
+            tools: env.config.tools.clone(),
+            recipe_tools: Tools::default(),
+            output_names: BTreeMap::new(),
+            sources,
+            recipe_text: None,
+        })
+    }
+}
+
+/// Each source file with its plan or the reason it was refused.
+pub(crate) type Plans = Vec<(PathBuf, Result<Planned, PlanError>)>;
+
+/// Every file's plan, probing four at a time.
+pub(crate) fn plan_all(env: &Env, title: &Title) -> Result<(ResolvedTools, Plans)> {
+    let tools = ResolvedTools::resolve(&title.tools);
+    let version = tools.ffmpeg_version().context("FFmpeg is needed to plan")?;
+    let cache = env.cache().map(|c| c.join("probes"));
+    let unknown: Vec<&String> = title
+        .output_names
+        .keys()
+        .filter(|k| {
+            !title.sources.iter().any(|s| {
+                s.file_name()
+                    .is_some_and(|n| n.to_string_lossy() == k.as_str())
+            })
+        })
+        .collect();
+    if let Some(k) = unknown.first() {
+        bail!("output_names names {k:?}, which is not one of the title's files");
+    }
+    let plan = TitlePlan {
+        title: &title.name,
+        output_dir: &title.output,
+        settings: &title.settings,
+        output_names: &title.output_names,
+        ffmpeg_version: &version,
+        probe_cache: cache.as_deref(),
+        tools: &title.recipe_tools,
+    };
+    let mut results = Vec::new();
+    for batch in title.sources.chunks(4) {
+        let done: Vec<_> = std::thread::scope(|s| {
+            let handles: Vec<_> = batch
+                .iter()
+                .map(|src| s.spawn(|| plan_file(&tools, src, &plan)))
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().expect("planning does not panic"))
+                .collect()
+        });
+        results.extend(batch.iter().cloned().zip(done));
+    }
+    Ok((tools, results))
+}
+
+/// One line about what will be made.
+pub(crate) fn describe(p: &Planned) -> String {
+    let d = &p.spec.decision;
+    let mut parts = vec![format!(
+        "{}{} → {}p{:.2}{}",
+        d.height,
+        if d.field_order == "progressive" || d.field_order == "unknown" {
+            "p"
+        } else {
+            "i"
+        },
+        d.height,
+        d.rate.as_f64(),
+        if d.qtgmc { " QTGMC" } else { "" }
+    )];
+    if let Some(hdr) = &d.hdr {
+        parts[0].push(' ');
+        parts[0].push_str(hdr.name());
+    }
+    for dropped in &d.dropped {
+        parts.push(format!("drops {dropped}"));
+    }
+    parts.push(format!(
+        "{} chunk{}",
+        d.chunks.len(),
+        if d.chunks.len() == 1 { "" } else { "s" }
+    ));
+    let audio: Vec<String> = d
+        .audio
+        .iter()
+        .map(|a| match a.action {
+            AudioAction::Copy => format!("copy {}", a.codec),
+            AudioAction::Opus { kbps, .. } => format!(
+                "Opus {kbps}k {}",
+                xdis_core::naming::channels_label(a.channels)
+            ),
+        })
+        .collect();
+    parts.push(if audio.is_empty() {
+        "no audio".into()
+    } else {
+        audio.join(" + ")
+    });
+    let subs: Vec<String> = d
+        .subtitles
+        .iter()
+        .map(|s| match &s.action {
+            SubAction::Copy => format!("copy {}", s.codec.trim_start_matches("hdmv_")),
+            SubAction::Ocr { language } => format!("OCR {language}"),
+        })
+        .collect();
+    if !subs.is_empty() {
+        parts.push(subs.join(" + "));
+    }
+    parts.join(", ")
+}
+
+fn name_of(p: &Path) -> String {
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+pub(crate) fn plan(env: &Env, args: &TitleArgs) -> Result<i32> {
+    let titles = resolve_titles(env, args)?;
+    if titles.iter().all(|title| title.sources.is_empty()) {
+        eprintln!("xdis2: no video files found");
+        return Ok(exit::NO_INPUT);
+    }
+    let mut refused = 0;
+    for title in titles {
+        if title.sources.is_empty() {
+            eprintln!("xdis2: {}: no video files found", title.name);
+            refused += 1;
+            continue;
+        }
+        let (_, results) = plan_all(env, &title)?;
+        refused += print_plan(args, &title, &results);
+    }
+    Ok(if refused > 0 { exit::PARTIAL } else { exit::OK })
+}
+
+fn print_plan(args: &TitleArgs, title: &Title, results: &Plans) -> usize {
+    let mut refused = 0;
+    if !args.json {
+        println!("{}  →  {}", title.name, title.output.display());
+    }
+    for (src, r) in results {
+        match r {
+            Ok(p) if args.json => println!(
+                "{}",
+                serde_json::json!({"source": src, "output": p.spec.output, "identity": p.identity, "spec": p.spec})
+            ),
+            Ok(p) => {
+                let exists = if p.spec.output.exists() {
+                    "  (exists)"
+                } else {
+                    ""
+                };
+                println!(
+                    "  {}\n    → {}{exists}\n      {}",
+                    name_of(src),
+                    name_of(&p.spec.output),
+                    describe(p)
+                );
+            }
+            Err(e) => {
+                refused += 1;
+                if args.json {
+                    println!(
+                        "{}",
+                        serde_json::json!({"source": src, "refused": e.to_string()})
+                    );
+                } else {
+                    println!("  {}\n    refused: {e}", name_of(src));
+                }
+            }
+        }
+    }
+    refused
+}
+
+pub(crate) fn add(
+    env: &Env,
+    args: &TitleArgs,
+    submit: Option<&crate::queue::AddArgs>,
+) -> Result<i32> {
+    let mut titles = Vec::new();
+    let mut problems = Vec::new();
+    let mut outputs = BTreeSet::new();
+    for title in resolve_titles(env, args)? {
+        if title.sources.is_empty() {
+            eprintln!("xdis2: {}: no video files found", title.name);
+            return Ok(exit::NO_INPUT);
+        }
+        let (tools, results) = plan_all(env, &title)?;
+        let mut planned = Vec::new();
+        for (src, r) in results {
+            match r {
+                Ok(p) if !outputs.insert(p.spec.output.clone()) => problems.push(format!(
+                    "{}: another planned file publishes to {}",
+                    name_of(&src),
+                    p.spec.output.display()
+                )),
+                Ok(p) => planned.push(p),
+                Err(e) => problems.push(format!("{}: {e}", name_of(&src))),
+            }
+        }
+        titles.push((title, tools, planned));
+    }
+    if !problems.is_empty() {
+        for p in &problems {
+            eprintln!("xdis2: {p}");
+        }
+        eprintln!("xdis2: nothing was added; fix these, or leave the files out");
+        return Ok(exit::DATA_ERR);
+    }
+    let mut store = env.store()?;
+    let jobs = store.jobs(None)?;
+    let mut legacy = None;
+    let mut ready = Vec::new();
+    // Verify output ownership and receipts before enrolling any jobs in xq.
+    for (title, tools, planned) in titles {
+        let mut publications = Vec::with_capacity(planned.len());
+        for p in &planned {
+            let owner = jobs.iter().find(|job| {
+                job.spec.output == p.spec.output && job.state != xdis_core::JobState::Withdrawn
+            });
+            if let Some(owner) = owner.filter(|job| job.identity != p.identity) {
+                eprintln!(
+                    "xdis2: job {} already publishes to {}; nothing was added",
+                    owner.id,
+                    p.spec.output.display()
+                );
+                return Ok(exit::REFUSED);
+            }
+            let meta = match std::fs::symlink_metadata(&p.spec.output) {
+                Ok(meta) => meta,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    publications.push(None);
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            };
+            let receipt = owner
+                .filter(|j| j.state == xdis_core::JobState::Published)
+                .map(|j| store.receipt(j.id))
+                .transpose()?
+                .flatten();
+            if meta.is_file() {
+                if let Some(receipt) = receipt {
+                    if receipt == xdis_pipeline::files::hash_file(&p.spec.output)? {
+                        publications.push(None);
+                        continue;
+                    }
+                } else if let Some(publication) = legacy
+                    .get_or_insert_with(crate::legacy::Receipts::load)
+                    .find(&p.spec, &tools)?
+                {
+                    publications.push(Some(publication));
+                    continue;
+                }
+            }
+            eprintln!(
+                "xdis2: {} already exists without a matching publication receipt; nothing was added",
+                p.spec.output.display()
+            );
+            return Ok(exit::REFUSED);
+        }
+        ready.push((title, planned, publications));
+    }
+    store.ensure_queue(&args.queue, &env.config.queue(&args.queue))?;
+    for (title, planned, publications) in ready {
+        submit_title(
+            env,
+            args,
+            submit,
+            &mut store,
+            title,
+            &planned,
+            &publications,
+        )?;
+    }
+    Ok(exit::OK)
+}
+
+fn submit_title(
+    env: &Env,
+    args: &TitleArgs,
+    submit: Option<&crate::queue::AddArgs>,
+    store: &mut Store,
+    title: Title,
+    planned: &[Planned],
+    publications: &[Option<LegacyPublication>],
+) -> Result<()> {
+    let batch = submit
+        .map(|options| crate::queue::Submission::new(env, options, store))
+        .transpose()?;
+    let mut encoded = None;
+    let mut request = |jobs: &[(usize, i64)]| {
+        let request =
+            batch
+                .as_ref()
+                .expect("the batch is reserved")
+                .request(&title.name, planned, jobs)?;
+        encoded = Some(request.clone());
+        Ok(request)
+    };
+    let added = store.add_title_jobs(
+        &title.name,
+        &args.queue,
+        title.recipe_text.as_deref(),
+        planned.iter().zip(publications).map(|(p, publication)| {
+            (
+                &p.spec,
+                p.identity.as_str(),
+                p.video_key.as_str(),
+                publication.as_ref(),
+            )
+        }),
+        batch.as_ref().map(|b| {
+            (
+                b.key.as_str(),
+                &mut request as xdis_store::SubmissionBuilder<'_>,
+            )
+        }),
+    )?;
+    if let (Some(batch), Some(request)) = (batch, encoded) {
+        batch.deliver(store, &request)?;
+    }
+    let new = added
+        .iter()
+        .zip(publications)
+        .filter(|(a, publication)| matches!(a, xdis_store::Added::New(_)) && publication.is_none())
+        .count();
+    for ((a, p), publication) in added.iter().zip(planned).zip(publications) {
+        let note = if publication.is_some() {
+            "  (imported legacy publication)"
+        } else if matches!(a, xdis_store::Added::Existing(_)) {
+            "  (already added)"
+        } else {
+            ""
+        };
+        let job = store.job(a.id())?;
+        if args.json {
+            println!(
+                "{}",
+                serde_json::json!({"id": job.id, "xq_id": job.xq_id, "state": job.state,
+                    "output": xdis_core::path_serde::PathBytes(&job.spec.output)})
+            );
+        } else if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+            let xq = job
+                .xq_id
+                .map_or_else(String::new, |id| format!("  xq {id}"));
+            println!(
+                "{:>5}{xq}  {:>3} chunks  {}{note}",
+                job.id,
+                p.spec.decision.chunks.len(),
+                name_of(&p.spec.output)
+            );
+        } else {
+            println!("{:>5}  {}{note}", job.id, name_of(&p.spec.output));
+        }
+    }
+    let imported = publications.iter().flatten().count();
+    if imported > 0 {
+        eprintln!(
+            "xdis2: {imported} legacy publication{} imported",
+            if imported == 1 { "" } else { "s" }
+        );
+    }
+    eprintln!(
+        "xdis2: {new} job{} added to queue {}",
+        if new == 1 { "" } else { "s" },
+        args.queue
+    );
+    Ok(())
+}

@@ -20,6 +20,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
 use xs_wire::feature;
+use xs_wire::hardware::has_aes as local_has_aes;
 
 /// OpenSSH's default cipher list since 6.9 (`ssh -G` prints it when nothing overrides it).
 const OPENSSH_DEFAULT: &str =
@@ -28,22 +29,6 @@ const OPENSSH_DEFAULT: &str =
 /// finds one it supports.
 const AES_FIRST: &str =
     "aes128-gcm@openssh.com,chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-ctr,aes192-ctr,aes256-ctr";
-
-/// Whether this machine has AES instructions.
-pub fn local_has_aes() -> bool {
-    #[cfg(target_arch = "x86_64")]
-    {
-        std::arch::is_x86_feature_detected!("aes") && std::arch::is_x86_feature_detected!("pclmulqdq")
-    }
-    #[cfg(target_arch = "aarch64")]
-    {
-        std::arch::is_aarch64_feature_detected!("aes")
-    }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-    {
-        false
-    }
-}
 
 /// `feature::AES_HARDWARE` when this machine has AES instructions, for HELLO.
 pub fn feature_bit() -> u64 {

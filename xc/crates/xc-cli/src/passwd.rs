@@ -12,22 +12,30 @@ use xc_core::{Error, ErrorKind};
 #[derive(clap::Args, Default)]
 pub(crate) struct Input {
     /// Read one password from a file. A final newline is optional.
-    #[arg(long, conflicts_with = "password_fd", value_name = "FILE")]
+    #[arg(
+        long,
+        alias = "passphrase-file",
+        conflicts_with = "password_fd",
+        value_name = "FILE"
+    )]
     password_file: Option<PathBuf>,
     /// Read the password from an already-open descriptor.
-    #[arg(long, value_name = "FD")]
+    #[arg(long, alias = "passphrase-fd", value_name = "FD")]
     password_fd: Option<i32>,
 }
 #[derive(Clone, Copy, clap::ValueEnum)]
 pub(crate) enum Encryption {
     Aes,
     Zipcrypto,
+    /// The whole archive inside an age file, as a name ending in .age chooses.
+    Age,
 }
 impl From<Encryption> for ZipEncryption {
     fn from(value: Encryption) -> Self {
         match value {
             Encryption::Aes => Self::Aes,
             Encryption::Zipcrypto => Self::ZipCrypto,
+            Encryption::Age => unreachable!("backup::create handles age before ZIP passwords"),
         }
     }
 }
@@ -46,15 +54,19 @@ pub fn reject_argv() {
     }
 }
 impl Input {
-    fn read(&self, archive: &Path) -> Result<Option<Arc<Secret>>> {
+    /// Whether a password file or descriptor was given.
+    pub(crate) fn given(&self) -> bool {
+        self.password_file.is_some() || self.password_fd.is_some()
+    }
+
+    pub(crate) fn read(&self, archive: &Path) -> xc_core::Result<Option<Arc<Secret>>> {
         let file = if let Some(path) = &self.password_file {
             Some(File::open(path)?)
         } else if let Some(fd) = self.password_fd {
             if fd == 0 && archive == Path::new("-") {
                 return Err(Error::invalid_request(
                     "the archive and password cannot both use stdin",
-                )
-                .into());
+                ));
             }
             // SAFETY: F_DUPFD_CLOEXEC duplicates the supplied descriptor or fails.
             let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
@@ -155,6 +167,11 @@ fn needs_password(path: &Path) -> bool {
     }
 }
 fn prompt() -> Result<Arc<Secret>> {
+    prompt_with("Archive password: ")
+}
+
+/// Ask on the terminal for a secret, without echo, after `label`.
+pub(crate) fn prompt_with(label: &str) -> Result<Arc<Secret>> {
     if !terminal() {
         return Err(Diagnostic::with_hint(
             Error::new(
@@ -189,7 +206,7 @@ fn prompt() -> Result<Arc<Secret>> {
         return Err(io::Error::last_os_error().into());
     }
     let _echo = Echo(saved);
-    write!(io::stderr().lock(), "Archive password: ")?;
+    write!(io::stderr().lock(), "{label}")?;
     io::stderr().flush()?;
     let mut bytes = Vec::new();
     loop {

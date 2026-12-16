@@ -1,30 +1,71 @@
 //! Native copy and verification beneath directory handles. No traversal follows a symlink.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File, Metadata};
+#[cfg(target_os = "linux")]
+use std::fs;
+use std::fs::{File, Metadata};
 use std::io::{self, Read, Seek, Write};
-use std::os::fd::{AsFd, AsRawFd};
+use std::os::fd::AsFd;
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, ensure};
-use rustix::fs::{
-    self as linux, AtFlags, Mode, OFlags, ResolveFlags, SeekFrom, Timespec, Timestamps, XattrFlags,
-};
+use rustix::fs::{self as rfs, AtFlags, Mode, OFlags, SeekFrom, Timespec, Timestamps, XattrFlags};
 use rustix::io::Errno;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::quirks;
+use xx_core::names::{self, Rules};
 
 const CHUNK: usize = 1024 * 1024;
 
 /// What a copy had to leave out because the destination can't store it.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub(crate) struct Dropped {
     /// The destination keeps no permission bits (chmod: ENOTSUP), e.g. a GVfs SMB share.
     pub modes: bool,
+    /// macOS: creation dates.
+    pub created: bool,
+    /// macOS: access lists.
+    pub acl: bool,
+    /// macOS: the locked or hidden flag.
+    pub flags: bool,
+    /// macOS: extended attributes, which hold tags and custom icons.
+    pub xattrs: bool,
+}
+
+impl Dropped {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn add(&mut self, other: Self) {
+        self.modes |= other.modes;
+        self.created |= other.created;
+        self.acl |= other.acl;
+        self.flags |= other.flags;
+        self.xattrs |= other.xattrs;
+    }
+}
+
+/// What a Mac copy's top item gets only once it is published, because it would stop the item
+/// being renamed into place: its lock, and an access list that denies deleting it. Kept in
+/// the journal so an interrupted job can still finish it.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Seal {
+    pub flags: u32,
+    /// The whole list, in `acl_copy_ext` form.
+    pub acl: Option<Vec<u8>>,
+}
+
+/// The filesystem doesn't do this at all. macOS has two codes for it and uses both; on Linux
+/// they are one.
+pub(crate) fn unsupported(err: Errno) -> bool {
+    err == Errno::OPNOTSUPP || err == Errno::NOTSUP || err == Errno::NOSYS
 }
 
 /// Set permission bits. `Ok(false)` when the filesystem keeps none, which callers treat as
@@ -37,27 +78,101 @@ pub(crate) fn set_mode(fd: impl rustix::fd::AsFd, mode: u32) -> io::Result<bool>
     }
     let fd = fd.as_fd();
     if !quirks::has(quirks::CHMOD_IGNORED) {
-        match linux::fchmod(fd, Mode::from_bits_truncate(mode)) {
+        match rfs::fchmod(fd, Mode::from_bits_truncate(mode as _)) {
             Ok(()) => {}
-            Err(Errno::OPNOTSUPP | Errno::NOSYS) => return Ok(false),
+            Err(err) if unsupported(err) => return Ok(false),
             Err(err) => return Err(err.into()),
         }
     }
-    Ok(linux::fstat(fd)?.st_mode & 0o777 == mode & 0o777)
+    let stat = rfs::fstat(fd)?;
+    #[cfg(target_os = "linux")]
+    let actual = stat.st_mode;
+    #[cfg(target_os = "macos")]
+    let actual = u32::from(stat.st_mode);
+    Ok(actual & 0o777 == mode & 0o777)
+}
+
+/// How this thread waits for the disk (MAC-F13).
+///
+/// **Measured:** macOS takes about 9 ms to make a write safe from a power cut. Telling the disk
+/// to keep the order (a barrier) takes 0.6 ms, and handing it the data 0.1 ms.
+#[cfg(target_os = "macos")]
+pub(crate) mod order {
+    use std::cell::Cell;
+
+    thread_local! {
+        static KEPT: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(super) fn kept() -> bool {
+        KEPT.with(Cell::get)
+    }
+
+    /// Until this is dropped, [`full_sync`](super::full_sync) only makes sure that what was
+    /// written before it reaches the disk before what is written after it. A power cut then
+    /// leaves a state the job really went through, as a crash would, and recovery knows those.
+    /// It takes one disk for everything, and a full flush at the end.
+    pub(crate) struct Kept(());
+
+    impl Kept {
+        pub fn begin(on: bool) -> Option<Self> {
+            on.then(|| {
+                KEPT.with(|kept| kept.set(true));
+                Self(())
+            })
+        }
+    }
+
+    impl Drop for Kept {
+        fn drop(&mut self) {
+            KEPT.with(|kept| kept.set(false));
+        }
+    }
+}
+
+/// Hand `file` to the disk, so that the next [`Dir::sync`] on that disk makes it safe along with
+/// everything else. On Linux it is safe already when this returns.
+pub(crate) fn hand_over(file: &File) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    return file.sync_all();
+    #[cfg(target_os = "macos")]
+    rfs::fsync(file).map_err(Into::into)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn full_sync(file: &File) -> io::Result<()> {
+    // SAFETY: this command takes no argument.
+    if order::kept() && unsafe { libc::fcntl(file.as_raw_fd(), libc::F_BARRIERFSYNC) } == 0 {
+        return Ok(());
+    }
+    match rfs::fcntl_fullfsync(file) {
+        Ok(()) => Ok(()),
+        Err(err) if unsupported(err) || matches!(err, Errno::INVAL | Errno::NOTTY) => {
+            file.sync_all()
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// The destination folder is on a GVfs FUSE mount, where `fsync` returns at once without
 /// reaching the server's disk (`spikes/shares/RESULTS.md`, finding 3).
+#[cfg(target_os = "linux")]
 pub(crate) fn writes_cached(dir: &Path) -> bool {
     let Ok(meta) = fs::metadata(dir) else {
         return false;
     };
     let dev = meta.dev();
-    let (major, minor) = (linux::major(dev), linux::minor(dev));
+    let (major, minor) = (rfs::major(dev), rfs::minor(dev));
     fs::read_to_string("/proc/self/mountinfo").is_ok_and(|table| gvfs_device(&table, major, minor))
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn writes_cached(_: &Path) -> bool {
+    false
+}
+
 /// `mountinfo` has a `fuse.gvfsd-fuse` mount for device `major:minor`.
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn gvfs_device(mountinfo: &str, major: u32, minor: u32) -> bool {
     let device = format!("{major}:{minor}");
     mountinfo.lines().any(|line| {
@@ -96,16 +211,15 @@ pub(crate) fn name_error(err: io::Error, name: &OsStr) -> io::Error {
 }
 
 /// The destination refuses `RENAME_NOREPLACE` itself rather than the rename (kernel NFS).
-fn no_replace_unsupported(err: Errno) -> bool {
-    matches!(err, Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP)
+pub(crate) fn no_replace_unsupported(err: Errno) -> bool {
+    err == Errno::INVAL || unsupported(err)
 }
 
 /// No hard links on this filesystem (GVfs).
 fn no_hardlinks(err: &io::Error) -> bool {
-    matches!(
-        err.raw_os_error().map(Errno::from_raw_os_error),
-        Some(Errno::PERM | Errno::OPNOTSUPP | Errno::NOSYS | Errno::MLINK)
-    )
+    err.raw_os_error()
+        .map(Errno::from_raw_os_error)
+        .is_some_and(|err| unsupported(err) || matches!(err, Errno::PERM | Errno::MLINK))
 }
 
 fn make_symlink(target: &[u8], dir: &File, name: &OsStr) -> io::Result<()> {
@@ -118,9 +232,9 @@ fn make_symlink(target: &[u8], dir: &File, name: &OsStr) -> io::Result<()> {
     if quirks::has(quirks::NO_SYMLINK) {
         return Err(refused());
     }
-    match linux::symlinkat(OsStr::from_bytes(target), dir, name) {
+    match rfs::symlinkat(OsStr::from_bytes(target), dir, name) {
         Ok(()) => Ok(()),
-        Err(Errno::OPNOTSUPP | Errno::NOSYS | Errno::PERM) => Err(refused()),
+        Err(err) if unsupported(err) || err == Errno::PERM => Err(refused()),
         Err(err) => Err(name_error(err.into(), name)),
     }
 }
@@ -149,6 +263,13 @@ pub(crate) struct Inode {
 impl Inode {
     pub fn pair(self) -> (u64, u64) {
         (self.dev, self.ino)
+    }
+
+    /// FAT and exFAT number a file by its first block. An empty file has none, so macOS gives
+    /// it a made-up number near the top of the range, and a new one after each rename.
+    #[cfg(target_os = "macos")]
+    fn is_made_up(self) -> bool {
+        self.ino > i64::MAX as u64
     }
 
     pub fn of(meta: &Metadata) -> Self {
@@ -202,6 +323,19 @@ impl Stamp {
     }
 
     pub fn matches_after_rename(self, other: Self) -> bool {
+        #[cfg(target_os = "macos")]
+        if self.len == 0
+            && self.inode.dev == other.inode.dev
+            && self.inode.is_made_up()
+            && other.inode.is_made_up()
+        {
+            // Nothing is lost if this is another empty file with the same dates.
+            return Self {
+                changed: other.changed,
+                inode: other.inode,
+                ..self
+            } == other;
+        }
         Self {
             changed: other.changed,
             ..self
@@ -270,6 +404,10 @@ impl AsFd for Dir {
 }
 
 impl Dir {
+    pub(crate) fn as_file(&self) -> &File {
+        &self.0
+    }
+
     pub(crate) fn from_file(file: File) -> io::Result<Self> {
         if !file.metadata()?.is_dir() {
             return Err(io::Error::from(io::ErrorKind::NotADirectory));
@@ -279,25 +417,55 @@ impl Dir {
 
     pub fn open_absolute(path: &Path) -> anyhow::Result<Self> {
         ensure!(path.is_absolute(), "Expected an absolute directory path");
-        linux::openat2(
-            linux::CWD,
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        #[cfg(target_os = "linux")]
+        let fd = rfs::openat2(
+            rfs::CWD,
             path,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            flags,
             Mode::empty(),
-            ResolveFlags::NO_SYMLINKS,
-        )
-        .map(|fd| Self(fd.into()))
-        .with_context(|| format!("Opening {}", path.display()))
+            rfs::ResolveFlags::NO_SYMLINKS,
+        );
+        #[cfg(target_os = "macos")]
+        let fd = rfs::open(path, flags | OFlags::NOFOLLOW_ANY, Mode::empty());
+        fd.map(|fd| Self(fd.into()))
+            .with_context(|| format!("Opening {}", path.display()))
+    }
+
+    /// A folder whose contents may be off limits to list, for names already known: macOS's
+    /// Trash without Full Disk Access.
+    #[cfg(target_os = "macos")]
+    pub fn open_search(path: &Path) -> anyhow::Result<Self> {
+        ensure!(path.is_absolute(), "Expected an absolute directory path");
+        let flags = OFlags::from_bits_retain(libc::O_SEARCH as u32)
+            | OFlags::CLOEXEC
+            | OFlags::NOFOLLOW_ANY;
+        rfs::open(path, flags, Mode::empty())
+            .map(|fd| Self(fd.into()))
+            .with_context(|| format!("Opening {}", path.display()))
     }
 
     pub fn open(&self, name: &OsStr) -> io::Result<Self> {
-        let fd = linux::openat2(
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        #[cfg(target_os = "linux")]
+        let fd = rfs::openat2(
             &self.0,
             name,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            flags,
             Mode::empty(),
-            ResolveFlags::NO_XDEV,
+            rfs::ResolveFlags::NO_XDEV,
         )?;
+        #[cfg(target_os = "macos")]
+        let fd = {
+            if name != "." {
+                component(Path::new(name))?;
+            }
+            let fd = rfs::openat(&self.0, name, flags, Mode::empty())?;
+            if rfs::fstat(&fd)?.st_dev != rfs::fstat(&self.0)?.st_dev {
+                return Err(Errno::XDEV.into());
+            }
+            fd
+        };
         Ok(Self(fd.into()))
     }
 
@@ -310,7 +478,7 @@ impl Dir {
     }
 
     pub fn create_file(&self, name: &OsStr) -> io::Result<File> {
-        linux::openat(
+        rfs::openat(
             &self.0,
             name,
             OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
@@ -325,24 +493,56 @@ impl Dir {
     }
 
     pub fn mkdir(&self, name: &OsStr, mode: u32) -> io::Result<Self> {
-        linux::mkdirat(&self.0, name, Mode::from_bits_truncate(mode))?;
+        rfs::mkdirat(&self.0, name, Mode::from_bits_truncate(mode as _))?;
         self.open(name)
     }
 
     pub fn sync(&self) -> io::Result<()> {
-        self.0.sync_all()
+        #[cfg(target_os = "linux")]
+        return self.0.sync_all();
+        #[cfg(target_os = "macos")]
+        full_sync(&self.0)
     }
 
+    /// [`hand_over`] this folder's list of names.
+    pub fn hand_over(&self) -> io::Result<()> {
+        hand_over(&self.0)
+    }
+
+    #[cfg(target_os = "linux")]
     fn anchor(&self) -> PathBuf {
         PathBuf::from(format!("/proc/self/fd/{}", self.0.as_raw_fd()))
     }
 
-    pub fn path(&self, name: &OsStr) -> PathBuf {
+    #[cfg(target_os = "linux")]
+    fn path(&self, name: &OsStr) -> PathBuf {
         self.anchor().join(name)
     }
 
+    pub fn entry_metadata(&self, name: &OsStr) -> io::Result<Metadata> {
+        #[cfg(target_os = "linux")]
+        return fs::symlink_metadata(self.path(name));
+        #[cfg(target_os = "macos")]
+        self.open_metadata(name)?.metadata()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn open_metadata(&self, name: &OsStr) -> io::Result<File> {
+        component(Path::new(name))?;
+        let flags = OFlags::SYMLINK
+            | OFlags::NONBLOCK
+            | OFlags::CLOEXEC
+            | OFlags::from_bits_retain(libc::O_EVTONLY as u32);
+        Ok(rfs::openat(&self.0, name, flags, Mode::empty())?.into())
+    }
+
+    pub fn read_link(&self, name: &OsStr) -> io::Result<PathBuf> {
+        let target = rfs::readlinkat(&self.0, name, Vec::new())?;
+        Ok(PathBuf::from(OsString::from_vec(target.into_bytes())))
+    }
+
     pub fn stamp(&self, name: &OsStr) -> io::Result<Option<Stamp>> {
-        match fs::symlink_metadata(self.path(name)) {
+        match self.entry_metadata(name) {
             Ok(meta) => Stamp::of(&meta).map(Some),
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(err) => Err(err),
@@ -350,11 +550,74 @@ impl Dir {
     }
 
     pub fn names(&self) -> io::Result<Vec<OsString>> {
+        #[cfg(target_os = "macos")]
+        let mut names = rfs::Dir::read_from(&self.0)?
+            .filter_map(|entry| match entry {
+                Ok(entry) if matches!(entry.file_name().to_bytes(), b"." | b"..") => None,
+                Ok(entry) => Some(Ok(OsString::from_vec(
+                    entry.file_name().to_bytes().to_vec(),
+                ))),
+                Err(error) => Some(Err(error.into())),
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        #[cfg(target_os = "linux")]
         let mut names = fs::read_dir(self.anchor())?
             .map(|entry| entry.map(|entry| entry.file_name()))
             .collect::<io::Result<Vec<_>>>()?;
         names.sort_unstable();
         Ok(names)
+    }
+
+    /// [`names`](Self::names) without the files in which macOS keeps the attributes of another
+    /// item here. Copying that item copies them.
+    pub fn items(&self) -> io::Result<Vec<OsString>> {
+        let names = self.names()?;
+        #[cfg(target_os = "macos")]
+        if names.iter().any(|name| is_companion(name, &names))
+            && !crate::native::stores_attributes(self)
+        {
+            let mut items = Vec::with_capacity(names.len());
+            for name in &names {
+                if !is_companion(name, &names) || !self.holds_attributes(name)? {
+                    items.push(name.clone());
+                }
+            }
+            return Ok(items);
+        }
+        Ok(names)
+    }
+
+    /// Remove the `._name` file of `name` if it says only which app made the item. macOS writes
+    /// one by itself for each new folder and for each file that is renamed (**measured**).
+    #[cfg(target_os = "macos")]
+    pub(crate) fn drop_mark(&self, name: &OsStr) -> io::Result<()> {
+        let mut companion = OsString::from("._");
+        companion.push(name);
+        if name.as_bytes().starts_with(b"._") || !self.holds_attributes(&companion)? {
+            return Ok(());
+        }
+        let mut names = vec![0; 64];
+        match rfs::flistxattr(&self.open_metadata(name)?, names.as_mut_slice()) {
+            Ok(count) if names[..count] == *b"com.apple.provenance\0" => self.unlink(&companion),
+            // Anything else, or more than that.
+            Ok(_) | Err(Errno::RANGE) => Ok(()),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    /// A file called `._name` is in the format macOS keeps attributes in. Anything else with
+    /// such a name is somebody's data.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn holds_attributes(&self, name: &OsStr) -> io::Result<bool> {
+        use std::io::Read;
+        let Some(stamp) = self.stamp(name)? else {
+            return Ok(false);
+        };
+        let mut magic = [0; 4];
+        Ok(stamp.kind == Kind::Regular
+            && stamp.len >= 4
+            && self.open_file(name)?.read_exact(&mut magic).is_ok()
+            && magic == [0, 5, 0x16, 7])
     }
 
     pub fn symlink(&self, name: &OsStr, path: &Path) -> io::Result<()> {
@@ -365,7 +628,7 @@ impl Dir {
         if quirks::has(quirks::NO_HARDLINK) {
             return Err(Errno::PERM.into());
         }
-        linux::linkat(&self.0, name, &target.0, target_name, AtFlags::empty()).map_err(Into::into)
+        rfs::linkat(&self.0, name, &target.0, target_name, AtFlags::empty()).map_err(Into::into)
     }
 
     /// Move `name` to `target_name` without ever replacing what is there.
@@ -391,7 +654,7 @@ impl Dir {
         target_name: &OsStr,
         claimed: &mut dyn FnMut(Stamp) -> io::Result<()>,
     ) -> io::Result<()> {
-        let flags = linux::RenameFlags::NOREPLACE;
+        let flags = rfs::RenameFlags::NOREPLACE;
         let result = if quirks::has(quirks::NO_REPLACE_INVAL) {
             if target.stamp(target_name)?.is_some() {
                 Err(Errno::EXIST)
@@ -399,7 +662,7 @@ impl Dir {
                 Err(Errno::INVAL)
             }
         } else {
-            linux::renameat_with(&self.0, name, &target.0, target_name, flags)
+            rfs::renameat_with(&self.0, name, &target.0, target_name, flags)
         };
         match result {
             Err(err) if no_replace_unsupported(err) => {}
@@ -427,7 +690,7 @@ impl Dir {
                 Err(err) => return Err(name_error(err, target_name)),
             }
         } else {
-            linux::mkdirat(&target.0, target_name, Mode::from_bits_truncate(0o700))
+            rfs::mkdirat(&target.0, target_name, Mode::from_bits_truncate(0o700))
                 .map_err(|err| name_error(err.into(), target_name))?;
         }
         let claim = target.stamp(target_name)?.ok_or_else(changed)?;
@@ -455,7 +718,7 @@ impl Dir {
                 "Another item took the name while it was being published",
             ));
         }
-        match linux::renameat(&self.0, name, &target.0, target_name) {
+        match rfs::renameat(&self.0, name, &target.0, target_name) {
             Ok(()) => Ok(()),
             Err(err) => {
                 target.release_claim(target_name, claim);
@@ -491,31 +754,44 @@ impl Dir {
         if quirks::has(quirks::EXCHANGE_INVAL) {
             return Err(Errno::INVAL.into());
         }
-        linux::renameat_with(
+        rfs::renameat_with(
             &self.0,
             name,
             &target.0,
             target_name,
-            linux::RenameFlags::EXCHANGE,
+            rfs::RenameFlags::EXCHANGE,
         )?;
         Ok(())
     }
 
     pub fn remove_empty(&self, name: &OsStr) -> io::Result<()> {
-        linux::unlinkat(&self.0, name, AtFlags::REMOVEDIR).map_err(Into::into)
+        rfs::unlinkat(&self.0, name, AtFlags::REMOVEDIR).map_err(Into::into)
     }
 
     /// Remove a private staged copy without following directory links or mount points.
     pub fn remove_private(&self, name: &OsStr) -> io::Result<()> {
-        self.remove_tree(name, true)
+        self.remove_tree(name, true, true)
     }
 
-    pub fn erase(&self, name: &OsStr) -> io::Result<()> {
-        self.remove_tree(name, false)
+    /// Delete `name` and everything in it. `unlock` also deletes locked items, if the user
+    /// agreed to that.
+    pub fn erase(&self, name: &OsStr, unlock: bool) -> io::Result<()> {
+        self.remove_tree(name, false, unlock)
     }
 
-    fn remove_tree(&self, name: &OsStr, staged: bool) -> io::Result<()> {
-        match fs::symlink_metadata(self.path(name)) {
+    #[cfg_attr(target_os = "linux", allow(clippy::only_used_in_recursion))]
+    fn remove_tree(&self, name: &OsStr, staged: bool, unlock: bool) -> io::Result<()> {
+        let meta = self.entry_metadata(name);
+        // A staged copy can already carry its source's lock or access list.
+        #[cfg(target_os = "macos")]
+        if staged && meta.is_ok() {
+            crate::native::unseal(&self.open_metadata(name)?)?;
+        }
+        #[cfg(target_os = "macos")]
+        if unlock && !staged && meta.is_ok() {
+            crate::native::unlock(&self.open_metadata(name)?)?;
+        }
+        match meta {
             Ok(meta) if meta.is_dir() => {
                 let dir = self.open(name)?;
                 let inode = Inode::of(&meta);
@@ -528,7 +804,7 @@ impl Dir {
                     set_mode(&dir.0, 0o700)?;
                 }
                 for child in dir.names()? {
-                    dir.remove_tree(&child, staged)?;
+                    dir.remove_tree(&child, staged, unlock)?;
                 }
                 if self.stamp(name)?.map(|stamp| stamp.inode) != Some(inode) {
                     return Err(changed());
@@ -542,14 +818,17 @@ impl Dir {
     }
 
     pub fn unlink(&self, name: &OsStr) -> io::Result<()> {
-        linux::unlinkat(&self.0, name, AtFlags::empty()).map_err(Into::into)
+        rfs::unlinkat(&self.0, name, AtFlags::empty()).map_err(Into::into)
     }
 
     pub fn open_file(&self, name: &OsStr) -> io::Result<File> {
         // NONBLOCK protects against a regular file exchanged for a FIFO before open.
         let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
-        match linux::openat(&self.0, name, flags | OFlags::NOATIME, Mode::empty()) {
-            Err(Errno::PERM) => linux::openat(&self.0, name, flags, Mode::empty())
+        #[cfg(target_os = "macos")]
+        return Ok(rfs::openat(&self.0, name, flags, Mode::empty())?.into());
+        #[cfg(target_os = "linux")]
+        match rfs::openat(&self.0, name, flags | OFlags::NOATIME, Mode::empty()) {
+            Err(Errno::PERM) => rfs::openat(&self.0, name, flags, Mode::empty())
                 .map(Into::into)
                 .map_err(Into::into),
             result => result.map(Into::into).map_err(Into::into),
@@ -567,10 +846,31 @@ pub(crate) struct Counts {
     pub allocated: u64,
 }
 
+/// Two items of one folder that are one name where they are going (`Foo` and `foo` on a disk
+/// that ignores case).
+fn clash(first: &OsStr, second: &OsStr) -> io::Error {
+    let (first, second) = (first.to_string_lossy(), second.to_string_lossy());
+    let detail = if names::composed(&first) == names::composed(&second) {
+        format!("two items called “{second}”, spelled with different characters")
+    } else {
+        format!("both “{first}” and “{second}”")
+    };
+    io::Error::new(
+        io::ErrorKind::InvalidFilename,
+        format!(
+            "The folder has {detail}. The destination can keep only one of them, so rename one \
+             first"
+        ),
+    )
+}
+
+/// Count what is in `name`, and refuse a folder whose names don't all fit on a volume with the
+/// given `rules`.
 pub(crate) fn scan(
     dir: &Dir,
     name: &OsStr,
     expected: Stamp,
+    rules: Rules,
     check: &mut impl FnMut(Counts) -> io::Result<()>,
 ) -> io::Result<Counts> {
     let regular = expected.kind == Kind::Regular;
@@ -578,9 +878,7 @@ pub(crate) fn scan(
         entries: 1,
         bytes: if regular { expected.len } else { 0 },
         allocated: if regular {
-            fs::symlink_metadata(dir.path(name))?
-                .blocks()
-                .saturating_mul(512)
+            dir.entry_metadata(name)?.blocks().saturating_mul(512)
         } else {
             0
         },
@@ -591,7 +889,11 @@ pub(crate) fn scan(
         if children.inode()? != expected.inode {
             return Err(changed());
         }
-        for child in children.names()? {
+        let names = children.items()?;
+        if let Some((first, second)) = rules.clash(names.iter().map(OsString::as_os_str)) {
+            return Err(clash(first, second));
+        }
+        for child in names {
             let meta = children.stamp(&child)?.ok_or_else(changed)?;
             // A nested mount can only be copied as a separate item. In particular it
             // must never become part of a source that a cross-device move removes.
@@ -601,7 +903,7 @@ pub(crate) fn scan(
                     "Folder contains a mounted filesystem",
                 ));
             }
-            let child_counts = scan(&children, &child, meta, check)?;
+            let child_counts = scan(&children, &child, meta, rules, check)?;
             counts.entries = counts.entries.saturating_add(child_counts.entries);
             counts.bytes = counts.bytes.saturating_add(child_counts.bytes);
             counts.allocated = counts.allocated.saturating_add(child_counts.allocated);
@@ -613,6 +915,47 @@ pub(crate) fn scan(
     Ok(counts)
 }
 
+/// On a volume without extended attributes (exFAT, FAT, some shares) macOS keeps those of
+/// `name` in a file called `._name` beside it. A copy there has files its source doesn't.
+#[cfg(target_os = "macos")]
+fn is_companion(name: &OsStr, sorted: &[OsString]) -> bool {
+    name.as_bytes().strip_prefix(b"._").is_some_and(|owner| {
+        sorted
+            .binary_search_by(|other| other.as_bytes().cmp(owner))
+            .is_ok()
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn is_companion(_: &OsStr, _: &[OsString]) -> bool {
+    false
+}
+
+/// `paths` without the `._name` files whose owner is also listed: macOS moves and deletes those
+/// along with it, so they would be missing by the time it is their turn.
+pub fn without_companions(paths: &[PathBuf]) -> Vec<PathBuf> {
+    #[cfg(target_os = "linux")]
+    return paths.to_vec();
+    #[cfg(target_os = "macos")]
+    {
+        let listed: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
+        let goes_along = |path: &Path| {
+            let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+                return false;
+            };
+            name.as_bytes()
+                .strip_prefix(b"._")
+                .is_some_and(|owner| listed.contains(&*folder.join(OsStr::from_bytes(owner))))
+                && Dir::open_absolute(folder).is_ok_and(|folder| {
+                    !crate::native::stores_attributes(&folder)
+                        && folder.holds_attributes(name).unwrap_or(false)
+                })
+        };
+        let kept = paths.iter().filter(|path| !goes_along(path));
+        kept.cloned().collect()
+    }
+}
+
 fn changed() -> io::Error {
     io::Error::other("Source changed during the operation")
 }
@@ -622,15 +965,35 @@ pub(crate) struct Checkpoint {
     pub relative: Bytes,
     pub source: Stamp,
     pub staged: Stamp,
+    /// What this item's copy has had to leave out so far.
+    #[serde(default, skip_serializing_if = "Dropped::is_empty")]
+    pub dropped: Dropped,
+    /// Only on the top item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seal: Option<Seal>,
 }
 
 pub(crate) struct CopyHooks<'a> {
     pub before: &'a BTreeMap<PathBuf, Checkpoint>,
     pub progress: &'a mut dyn FnMut(u64) -> io::Result<()>,
-    pub save: &'a mut dyn FnMut(Checkpoint) -> io::Result<()>,
+    /// Keep what has been copied. On a Mac it has only been handed to the disk.
+    /// `None` comes before a file that takes a while: now is the time to settle the others.
+    pub save: &'a mut dyn FnMut(Option<Checkpoint>) -> io::Result<()>,
     pub dropped: &'a mut Dropped,
+    /// The next item may already be in the stage, from before an interruption. Otherwise
+    /// whatever has its name there is a sibling that was just copied.
+    pub resumed: bool,
+    /// Leave extended attributes out on a volume that would put them in `._name` files. A
+    /// resource fork is still copied, because in old files it holds the content.
+    #[cfg(target_os = "macos")]
+    pub plain: bool,
+    /// What the source inherited from its old location, which a copy leaves behind. `None`
+    /// makes a new file from a template: no creation date, access list or flags.
+    #[cfg(target_os = "macos")]
+    pub outside: Option<crate::native::Outside>,
 }
 
+/// A new item with the contents of a template.
 pub(crate) fn copy(
     src: &Dir,
     from: &OsStr,
@@ -650,6 +1013,11 @@ pub(crate) fn copy(
             progress,
             save: &mut |_| Ok(()),
             dropped: &mut Dropped::default(),
+            resumed: true,
+            #[cfg(target_os = "macos")]
+            plain: false,
+            #[cfg(target_os = "macos")]
+            outside: None,
         },
     )
 }
@@ -675,11 +1043,20 @@ fn copy_walk(
     hooks: &mut CopyHooks<'_>,
 ) -> io::Result<()> {
     (hooks.progress)(0)?;
-    let meta = fs::symlink_metadata(src.path(from))?;
+    let meta = src.entry_metadata(from)?;
     if Stamp::of(&meta)? != expected {
         return Err(changed());
     }
     let staged = dst.stamp(to)?;
+    if staged.is_some() && !hooks.resumed {
+        let taken = dst
+            .names()?
+            .into_iter()
+            .find(|name| names::FOLDED.same(name, to))
+            .unwrap_or_else(|| to.to_owned());
+        return Err(clash(&taken, to));
+    }
+    let seal;
     if expected.kind != Kind::Directory
         && let Some(checkpoint) = hooks.before.get(relative)
         && checkpoint.source == expected
@@ -696,12 +1073,23 @@ fn copy_walk(
             if source.inode()? != expected.inode {
                 return Err(changed());
             }
+            // A finished folder that denies access to itself is simplest to copy again.
+            #[cfg(target_os = "macos")]
+            let staged = match staged {
+                Some(_) if crate::native::has_denials(&dst.open_metadata(to)?)? => {
+                    dst.remove_private(to)?;
+                    None
+                }
+                staged => staged,
+            };
             let target = match staged {
                 Some(stamp) if stamp.kind == Kind::Directory => {
                     let target = dst.open(to)?;
                     if target.inode()? != stamp.inode {
                         return Err(changed());
                     }
+                    #[cfg(target_os = "macos")]
+                    crate::native::unlock(&target.0)?;
                     set_mode(&target.0, 0o700)?;
                     target
                 }
@@ -711,13 +1099,24 @@ fn copy_walk(
                 }
                 None => dst.make(to).map_err(|err| name_error(err, to))?,
             };
-            let names = source.names()?;
-            for stale in target.names()? {
-                if names.binary_search(&stale).is_err() {
-                    target.remove_private(&stale)?;
+            let names = source.items()?;
+            let present = target.names()?;
+            // The source's names that an earlier run already copied. Each item there belongs to
+            // one name, so a second that differs only in case isn't taken for it.
+            let mut resumed = HashSet::new();
+            for staged in &present {
+                if names.binary_search(staged).is_ok() {
+                    resumed.insert(staged.clone());
+                } else if let Some(respelled) = names.iter().find(|name| {
+                    names::STORED.same(name, staged) && present.binary_search(name).is_err()
+                }) {
+                    resumed.insert(respelled.clone());
+                } else if !is_companion(staged, &present) {
+                    target.remove_private(staged)?;
                 }
             }
             for child in names {
+                hooks.resumed = resumed.contains(&child);
                 let stamp = source.stamp(&child)?.ok_or_else(changed)?;
                 if stamp.inode.dev != expected.inode.dev {
                     return Err(io::Error::new(
@@ -735,65 +1134,85 @@ fn copy_walk(
                     hooks,
                 )?;
             }
-            apply_metadata(src, from, dst, to, &meta, Some(&target.0), hooks.dropped)?;
-            target.sync()?;
+            copy_xattrs(src, from, dst, to, hooks)?;
+            seal = apply_metadata(src, from, dst, to, &meta, Some(&target.0), relative, hooks)?;
+            target.hand_over()?;
         }
         Kind::Regular => {
             if staged.is_some() {
                 dst.remove_private(to)?;
             }
+            if expected.len >= 16 * CHUNK as u64 {
+                (hooks.save)(None)?;
+            }
             let mut source = src.open_file(from)?;
             if Stamp::of(&source.metadata()?)? != expected {
                 return Err(changed());
             }
-            let mut target: File = linux::openat(
-                &dst.0,
-                to,
-                OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::from_bits_truncate(0o600),
-            )
-            .map_err(|err| name_error(err.into(), to))?
-            .into();
-            copy_data(&mut source, &mut target, expected.len, &mut *hooks.progress)?;
+            // A new file from a template must not take its dates and flags, so it isn't cloned.
+            #[cfg(target_os = "macos")]
+            let clone = if hooks.outside.is_some() {
+                crate::native::clone(&source, dst, to)?
+            } else {
+                None
+            };
+            #[cfg(target_os = "linux")]
+            let clone = None;
+            let cloned = clone.is_some();
+            let target = if let Some(target) = clone {
+                (hooks.progress)(expected.len)?;
+                target
+            } else {
+                let mut target = dst.create_file(to).map_err(|err| name_error(err, to))?;
+                copy_data(&mut source, &mut target, expected.len, &mut *hooks.progress)?;
+                target
+            };
             if Stamp::of(&source.metadata()?)? != expected {
                 return Err(changed());
             }
-            apply_metadata(src, from, dst, to, &meta, Some(&target), hooks.dropped)?;
-            target.sync_all()?;
+            if !cloned {
+                copy_xattrs(src, from, dst, to, hooks)?;
+            }
+            seal = apply_metadata(src, from, dst, to, &meta, Some(&target), relative, hooks)?;
+            hand_over(&target)?;
         }
         Kind::Symlink => {
             if staged.is_some() {
                 dst.remove_private(to)?;
             }
-            let target = linux::readlinkat(&src.0, from, Vec::new())?;
+            let target = rfs::readlinkat(&src.0, from, Vec::new())?;
             make_symlink(target.as_bytes(), &dst.0, to)?;
-            apply_metadata(src, from, dst, to, &meta, None, hooks.dropped)?;
+            copy_xattrs(src, from, dst, to, hooks)?;
+            seal = apply_metadata(src, from, dst, to, &meta, None, relative, hooks)?;
         }
     }
     if src.stamp(from)? != Some(expected) {
         return Err(changed());
     }
+    #[cfg(target_os = "macos")]
+    if hooks.plain {
+        dst.drop_mark(to)?;
+    }
+    // On a Mac this waits until the folder is complete, or for the caller.
+    #[cfg(target_os = "linux")]
     dst.sync()?;
     let staged = dst.stamp(to)?.ok_or_else(changed)?;
-    (hooks.save)(Checkpoint {
+    (hooks.save)(Some(Checkpoint {
         relative: Bytes(relative.to_owned()),
         source: expected,
         staged,
-    })?;
+        dropped: *hooks.dropped,
+        seal,
+    }))?;
     Ok(())
 }
 
 fn fallback(err: Errno) -> bool {
-    matches!(
-        err,
-        Errno::OPNOTSUPP
-            | Errno::XDEV
-            | Errno::INVAL
-            | Errno::NOSYS
-            | Errno::NOTTY
-            | Errno::PERM
-            | Errno::BADF
-    )
+    unsupported(err)
+        || matches!(
+            err,
+            Errno::XDEV | Errno::INVAL | Errno::NOTTY | Errno::PERM | Errno::BADF
+        )
 }
 
 fn copy_data(
@@ -802,16 +1221,26 @@ fn copy_data(
     len: u64,
     progress: &mut dyn FnMut(u64) -> io::Result<()>,
 ) -> io::Result<()> {
-    match linux::ioctl_ficlone(&*target, &*source) {
+    #[cfg(target_os = "linux")]
+    match rfs::ioctl_ficlone(&*target, &*source) {
         Ok(()) => return progress(len),
         Err(err) if fallback(err) => {}
         Err(err) => return Err(err.into()),
     }
 
+    #[cfg(target_os = "macos")]
+    let sparse = crate::native::reports_holes(source)?;
+    #[cfg(target_os = "linux")]
+    let sparse = true;
     let mut buf = Vec::new();
     let mut offset = 0;
     while offset < len {
-        let data = match linux::seek(&*source, SeekFrom::Data(offset)) {
+        let data = if !sparse {
+            Ok(offset)
+        } else {
+            rfs::seek(&*source, SeekFrom::Data(offset))
+        };
+        let data = match data {
             Ok(data) => data.min(len),
             Err(Errno::NXIO) => len,
             Err(err) if fallback(err) => offset,
@@ -823,7 +1252,12 @@ fn copy_data(
         if data == len {
             break;
         }
-        let end = match linux::seek(&*source, SeekFrom::Hole(data)) {
+        let end = if !sparse {
+            Ok(len)
+        } else {
+            rfs::seek(&*source, SeekFrom::Hole(data))
+        };
+        let end = match end {
             Ok(end) => end.min(len),
             Err(err) if fallback(err) => len,
             Err(err) => return Err(err.into()),
@@ -834,12 +1268,14 @@ fn copy_data(
         source.seek(io::SeekFrom::Start(data))?;
         target.seek(io::SeekFrom::Start(data))?;
         let mut remaining = end - data;
+        #[cfg(target_os = "linux")]
         let mut range = true;
         while remaining > 0 {
             progress(0)?;
             let count = remaining.min(CHUNK as u64) as usize;
+            #[cfg(target_os = "linux")]
             let bytes = if range {
-                match linux::copy_file_range(&*source, None, &*target, None, count) {
+                match rfs::copy_file_range(&*source, None, &*target, None, count) {
                     Ok(n) => n,
                     Err(err) if fallback(err) => {
                         range = false;
@@ -848,25 +1284,47 @@ fn copy_data(
                     Err(err) => return Err(err.into()),
                 }
             } else {
-                if buf.is_empty() {
-                    buf.resize(CHUNK, 0);
-                }
-                let data = &mut buf[..count];
-                source.read_exact(data)?;
-                target.write_all(data)?;
-                count
+                buffered_copy(source, target, &mut buf, count)?
             };
+            #[cfg(target_os = "macos")]
+            let bytes = buffered_copy(source, target, &mut buf, count)?;
             if bytes == 0 {
                 return Err(changed());
             }
             remaining -= bytes as u64;
             progress(bytes as u64)?;
         }
+        #[cfg(target_os = "macos")]
+        if end < len {
+            // APFS can allocate the gap when extending a file with dirty data.
+            // Flush the extent before the next write or the final set_len.
+            target.sync_all()?;
+        }
         offset = end;
     }
     target.set_len(len)
 }
 
+fn buffered_copy(
+    source: &mut File,
+    target: &mut File,
+    buf: &mut Vec<u8>,
+    count: usize,
+) -> io::Result<usize> {
+    // No larger than it has to be: filling it takes longer than copying a small file.
+    if buf.len() < count {
+        buf.resize(count, 0);
+    }
+    let data = &mut buf[..count];
+    source.read_exact(data)?;
+    target.write_all(data)?;
+    Ok(count)
+}
+
+/// Everything but extended attributes, which must already be there: a read-only file refuses
+/// them, even from its owner. Returns what has to wait until the top item is published.
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(target_os = "linux", allow(unused_variables))]
 fn apply_metadata(
     src: &Dir,
     from: &OsStr,
@@ -874,37 +1332,13 @@ fn apply_metadata(
     to: &OsStr,
     meta: &Metadata,
     file: Option<&File>,
-    dropped: &mut Dropped,
-) -> io::Result<()> {
+    relative: &Path,
+    hooks: &mut CopyHooks<'_>,
+) -> io::Result<Option<Seal>> {
     if let Some(file) = file
         && !set_mode(file, meta.mode() & 0o7777)?
     {
-        dropped.modes = true;
-    }
-    let source = src.path(from);
-    let target = dst.path(to);
-    match linux::llistxattr_query(&source) {
-        Ok(0) | Err(Errno::OPNOTSUPP) => {}
-        Ok(count) => {
-            let mut names = vec![0; count];
-            let count = linux::llistxattr(&source, names.as_mut_slice())?;
-            for name in names[..count]
-                .split(|byte| *byte == 0)
-                .filter(|name| !name.is_empty())
-            {
-                let name = OsStr::from_bytes(name);
-                let mut value = vec![0; linux::lgetxattr_query(&source, name)?];
-                let count = linux::lgetxattr(&source, name, value.as_mut_slice())?;
-                match linux::lsetxattr(&target, name, &value[..count], XattrFlags::empty()) {
-                    Ok(()) => {}
-                    // The destination keeps no extended attributes at all (an SFTP or SMB
-                    // mount): the data and mode still copy. Other refusals stay errors.
-                    Err(Errno::OPNOTSUPP | Errno::NOSYS) => break,
-                    Err(err) => return Err(err.into()),
-                }
-            }
-        }
-        Err(err) => return Err(err.into()),
+        hooks.dropped.modes = true;
     }
     let times = Timestamps {
         last_access: Timespec {
@@ -916,12 +1350,118 @@ fn apply_metadata(
             tv_nsec: meta.mtime_nsec(),
         },
     };
-    match linux::utimensat(&dst.0, to, &times, AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(()) => Ok(()),
+    match rfs::utimensat(&dst.0, to, &times, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(()) => {}
         // A link's own times are cosmetic; some shares can't set them.
-        Err(Errno::OPNOTSUPP | Errno::NOSYS | Errno::PERM) if file.is_none() => Ok(()),
-        Err(err) => Err(err.into()),
+        Err(err) if file.is_none() && (unsupported(err) || err == Errno::PERM) => {}
+        Err(err) => return Err(err.into()),
     }
+    // After the other times: setting an older modification date moves the creation date.
+    #[cfg(target_os = "macos")]
+    if let Some(outside) = &hooks.outside {
+        return crate::native::copy(
+            &src.open_metadata(from)?,
+            &dst.open_metadata(to)?,
+            meta,
+            relative.as_os_str().is_empty(),
+            outside,
+            hooks.dropped,
+        );
+    }
+    Ok(None)
+}
+
+#[cfg(target_os = "linux")]
+fn copy_xattrs(
+    src: &Dir,
+    from: &OsStr,
+    dst: &Dir,
+    to: &OsStr,
+    _: &mut CopyHooks<'_>,
+) -> io::Result<()> {
+    let source = src.path(from);
+    let target = dst.path(to);
+    match rfs::llistxattr_query(&source) {
+        Ok(0) => {}
+        Err(err) if unsupported(err) => {}
+        Ok(count) => {
+            let mut names = vec![0; count];
+            let count = rfs::llistxattr(&source, names.as_mut_slice())?;
+            for name in names[..count]
+                .split(|byte| *byte == 0)
+                .filter(|name| !name.is_empty())
+            {
+                let name = OsStr::from_bytes(name);
+                let mut value = vec![0; rfs::lgetxattr_query(&source, name)?];
+                let count = rfs::lgetxattr(&source, name, value.as_mut_slice())?;
+                match rfs::lsetxattr(&target, name, &value[..count], XattrFlags::empty()) {
+                    Ok(()) => {}
+                    // The destination keeps no extended attributes at all (an SFTP or SMB
+                    // mount): the data and mode still copy. Other refusals stay errors.
+                    Err(err) if unsupported(err) => break,
+                    Err(err) => return Err(err.into()),
+                }
+            }
+        }
+        Err(err) => return Err(err.into()),
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn copy_xattrs(
+    src: &Dir,
+    from: &OsStr,
+    dst: &Dir,
+    to: &OsStr,
+    hooks: &mut CopyHooks<'_>,
+) -> io::Result<()> {
+    let source = src.open_metadata(from)?;
+    let target = dst.open_metadata(to)?;
+    let count = match rfs::flistxattr_query(&source) {
+        Ok(0) => return Ok(()),
+        Err(err) if unsupported(err) => return Ok(()),
+        // A "._name" file can't have attributes of its own where those go in such files.
+        Err(Errno::PERM) if from.as_bytes().starts_with(b"._") => return Ok(()),
+        // "._name" isn't what macOS writes, so "name" has none.
+        Err(Errno::NOATTR) => return Ok(()),
+        result => result?,
+    };
+    let mut names = vec![0; count];
+    let count = rfs::flistxattr(&source, names.as_mut_slice())?;
+    for name in names[..count]
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+    {
+        let name = OsStr::from_bytes(name);
+        let mut value = vec![0; rfs::fgetxattr_query(&source, name)?];
+        let count = rfs::fgetxattr(&source, name, value.as_mut_slice())?;
+        // Only the system may mark an item as protected, and a copy isn't. The other says which
+        // app made a file, and the system adds it by itself. Written by us, it would give every
+        // file on an exFAT or FAT drive a "._" file.
+        if name == "com.apple.rootless" || name == "com.apple.provenance" {
+            continue;
+        }
+        if hooks.plain && name != "com.apple.ResourceFork" {
+            continue;
+        }
+        let result = if quirks::has(quirks::NO_XATTR) {
+            Err(Errno::NOTSUP)
+        } else {
+            rfs::fsetxattr(&target, name, &value[..count], XattrFlags::empty())
+        };
+        match result {
+            Ok(()) => {}
+            Err(err) if unsupported(err) => hooks.dropped.xattrs = true,
+            // Too short to be a resource fork, which only a disk that looks inside minds.
+            Err(Errno::INVAL) if name == "com.apple.ResourceFork" && count < 286 => {
+                hooks.dropped.xattrs = true;
+            }
+            Err(Errno::PERM) if to.as_bytes().starts_with(b"._") => hooks.dropped.xattrs = true,
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Ok(())
 }
 
 /// Byte verification for cross-device moves. Both directory handles stay anchored during
@@ -952,10 +1492,13 @@ pub(crate) fn purge_verified(
         if left.inode()? != source.inode || right.inode()? != target.inode {
             return Err(changed());
         }
-        for name in left.names()? {
+        // The copy has the lock and access list now, so they needn't keep the source.
+        #[cfg(target_os = "macos")]
+        crate::native::unseal(&src.open_metadata(from)?)?;
+        for name in left.items()? {
             purge_verified(&left, &name, &right, &name, check)?;
         }
-        left.sync()?;
+        left.hand_over()?;
         if src.stamp(from)?.map(|stamp| stamp.inode) != Some(source.inode)
             || dst.stamp(to)? != Some(target)
         {
@@ -967,11 +1510,25 @@ pub(crate) fn purge_verified(
         if src.stamp(from)? != Some(source) || dst.stamp(to)? != Some(target) {
             return Err(changed());
         }
+        #[cfg(target_os = "macos")]
+        {
+            let file = src.open_metadata(from)?;
+            if crate::native::is_sealed(&file)? {
+                crate::native::unseal(&file)?;
+                if !src
+                    .stamp(from)?
+                    .is_some_and(|now| source.matches_after_rename(now))
+                {
+                    return Err(changed());
+                }
+            }
+        }
         src.unlink(from)?;
     } else {
         return Err(changed());
     }
-    src.sync()
+    // The copy is safe, so it doesn't matter when this reaches the disk.
+    src.hand_over()
 }
 
 fn verify_tree(
@@ -994,9 +1551,24 @@ fn verify_tree(
             if left.inode()? != source.inode || right.inode()? != target.inode {
                 return Err(changed());
             }
-            let names = left.names()?;
-            if names != right.names()? {
-                return Err(changed());
+            let names = left.items()?;
+            let mut copied = right.names()?;
+            if names != copied {
+                let all = copied.clone();
+                copied
+                    .retain(|name| names.binary_search(name).is_ok() || !is_companion(name, &all));
+            }
+            if names != copied {
+                // HFS+, exFAT and FAT give accented names back in their decomposed form.
+                let keys = |names: &[OsString]| {
+                    let mut keys: Vec<_> =
+                        names.iter().map(|name| names::STORED.key(name)).collect();
+                    keys.sort_unstable();
+                    keys
+                };
+                if keys(&names) != keys(&copied) {
+                    return Err(changed());
+                }
             }
             for name in names {
                 let child = left.stamp(&name)?.ok_or_else(changed)?;
@@ -1007,8 +1579,8 @@ fn verify_tree(
             }
         }
         Kind::Symlink => {
-            if linux::readlinkat(&src.0, from, Vec::new())?
-                != linux::readlinkat(&dst.0, to, Vec::new())?
+            if rfs::readlinkat(&src.0, from, Vec::new())?
+                != rfs::readlinkat(&dst.0, to, Vec::new())?
             {
                 return Err(changed());
             }

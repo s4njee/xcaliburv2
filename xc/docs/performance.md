@@ -170,6 +170,69 @@ The bzip3 figure is the recorded `xc-bzip3` raw-stream result and requires `expe
 Without that feature, xz level 9 reached 4.99× in 267.0 s. For a quicker step up from the
 default, zstd level 9 reached 4.76× in 9.8 s. The recommendation names are not CLI flags.
 
+## Manifest creation overhead
+
+The [manifest benchmark](../bench/xc_manifest.py) alternates otherwise identical
+creates with and without `--manifest`. It reports the median paired difference
+in user and system CPU time per decimal GB of logical input. A warmup pair is
+excluded from timing. Stock `b3sum` checks both digests and the warmup archive
+produced without `--manifest`.
+
+```sh
+cargo build --locked --release -p xc-cli --bin xc
+python3 xc/bench/xc_manifest.py --threads 2 --mib 2048 --repeat 7 --check
+```
+
+By default the benchmark tests a sparse file and a deterministic incompressible
+file. Use `--directory` to select the filesystem for both the input and staged
+output. `--check` exits unsuccessfully if any selected case reaches or exceeds
+the backlog target of 0.100 CPU-seconds per GB.
+
+### 20 GiB members with parallel BLAKE3
+
+On the Ryzen 9 7950X, `xc create` wrote zstd level 3 archives on ext4 NVMe
+with `--threads 4` and CPU affinity limited to four physical cores. Each
+fixture was a single 20 GiB file. The incompressible fixture contained
+deterministic pseudorandom data. The sparse fixture contained two short
+extents. The figures use total extra user and system CPU seconds per decimal
+GB of logical input. The earlier implementation was measured in one pair per
+fixture. The parallel implementation was measured in one incompressible
+pair and three sparse pairs, using the median for the sparse result.
+
+| 20 GiB fixture | Earlier extra CPU-s/GB | Parallel extra CPU-s/GB | Target |
+| --- | ---: | ---: | ---: |
+| Incompressible | 0.3862 | 0.4976 | < 0.100 |
+| Sparse | 0.0678 | 0.1258 | < 0.100 |
+
+Stock `b3sum` matched both the member digest and the archive-prefix digest
+for each parallel run's verification fixture. A thread trace showed two zstd
+workers and two BLAKE3 workers at `--threads 4`. The archives at thread limits
+of one, two, and four were byte-identical in a separate 72 MiB test, which
+also confirmed one forward read of the input.
+
+## Manifest hash throughput
+
+These rates use `xc manifest --hash` on an uncompressed tar with one 256 MiB
+member on an AMD Ryzen 9 7950X. The archive was cached and each run used one
+logical CPU. Results are medians of five runs after warmup with an optimized
+release build and link-time optimization disabled. Throughput is decimal
+archive GB per wall second and includes hashing both the stored archive and
+the decoded member.
+
+| Manifest algorithms | Archive GB/s | CPU-seconds/GB |
+| --- | ---: | ---: |
+| BLAKE3 | 1.709 | 0.577 |
+| SHA-256 | 0.897 | 1.101 |
+| SHA3-256 | 0.176 | 5.651 |
+| SHA-512 | 0.276 | 3.602 |
+| All four in one scan | 0.099 | 10.008 |
+
+To repeat the measurement, create an uncompressed tar from one 256 MiB file.
+Run `xc --no-config --progress=never manifest sample.tar --hash ALGORITHM`
+with stdout redirected to `/dev/null` and pin the process to one CPU. Measure
+elapsed time and the sum of user and system CPU time. Divide the archive size
+by elapsed time for throughput.
+
 ## Resource limits and test scope
 
 These fixed-entry-count sweeps check whether process memory grows with

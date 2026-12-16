@@ -18,8 +18,9 @@ use xx_core::{Entry, SortSpec};
 
 use super::Shell;
 use super::column_layout::ResizeTarget;
+use super::gestures::up_and_down;
 use crate::theme::Palette;
-use crate::widgets::{icon, inset_bar};
+use crate::widgets::{icon, row_fill};
 
 const PREVIEW_MIN: f32 = 280.;
 
@@ -51,9 +52,13 @@ impl Columns {
     }
 }
 
-/// Where the chain starts: Home when inside it (as the design shows), else `/`.
+/// Where the chain starts: the cloud folder (MAC-C4) or Home when inside it (as the design
+/// shows), else `/`.
 fn column_base(location: &Path) -> PathBuf {
     let home = xx_desktop::xdg::home();
+    if let Some(place) = xx_sys::cloud::place_of(location, &home) {
+        return place.path;
+    }
     if location.starts_with(&home) {
         home
     } else {
@@ -85,6 +90,13 @@ fn next_in_chain(dir: &Path, location: &Path) -> Option<PathBuf> {
     let rest = location.strip_prefix(dir).ok()?;
     let first = rest.components().next()?;
     Some(dir.join(first))
+}
+
+impl Columns {
+    /// Whether there are more columns than fit.
+    pub(super) fn scrolls_sideways(&self) -> bool {
+        self.h_scroll.max_offset().x > px(1.)
+    }
 }
 
 impl Shell {
@@ -246,6 +258,7 @@ impl Shell {
             }),
         )
         .track_scroll(&col.scroll)
+        .map(up_and_down)
         .size_full();
         self.column_shell(("ancestor-col", i), i == 0, super::folder_label(&col.dir))
             .border_color(p.border)
@@ -282,16 +295,30 @@ impl Shell {
         let column = &self.columns.chain[col];
         let e = &column.entries[ix];
         let on = e.path == highlight;
-        let (path, is_dir, dir) = (e.path.clone(), e.is_dir, column.dir.clone());
+        let (path, dir) = (e.path.clone(), column.dir.clone());
+        let can_browse = super::browsable_folder(e);
+        let on_folder_path = on && e.is_dir;
         let middle = path.clone();
         column_row(e, row_h)
-            .when(on, |d| {
+            .when(p.panels, |d| {
+                d.relative()
+                    .group(super::views::ITEM_GROUP)
+                    .rounded(px(p.row_radius))
+                    .text_color(if on { p.text } else { p.name })
+                    .children(row_fill(on, super::views::ITEM_GROUP, p))
+            })
+            .when(on && !p.panels && !p.mac, |d| {
                 d.bg(p.elevated_surface).font_weight(FontWeight::MEDIUM)
             })
-            .when(!on, |d| d.hover(|s| s.bg(p.muted.opacity(0.5))))
+            // macOS: the folders on the way are filled grey, as Finder's are.
+            .when(p.mac, |d| {
+                d.rounded(px(p.row_radius))
+                    .when(on, |d| d.bg(p.selected).text_color(p.text))
+            })
+            .when(!on && !p.panels, |d| d.hover(|s| s.bg(p.row_hover)))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 window.focus(&this.list_focus, cx);
-                if is_dir {
+                if can_browse || on_folder_path {
                     this.navigate(path.clone(), cx);
                 } else {
                     this.navigate_and_select(dir.clone(), vec![path.clone()], cx);
@@ -300,16 +327,16 @@ impl Shell {
             .on_mouse_down(
                 MouseButton::Middle,
                 cx.listener(move |this, _, _, cx| {
-                    if this.attached && is_dir {
+                    if this.attached && can_browse {
                         cx.emit(super::PaneEvent::MiddleOpen(middle.clone()));
                     }
                 }),
             )
             .child(self.column_icon(e, icon_size, p, cx))
             .child(row_name(e, cx))
-            .when(e.is_dir, |d| {
-                d.child(icon("chevron-right", 14., p.text_muted))
-            })
+            .children(crate::tags::dots(&e.tags, 10., p.background))
+            .children(super::cloud::badge(e, p, cx))
+            .children(row_end(e, can_browse || on_folder_path, p))
             .into_any_element()
     }
 
@@ -317,6 +344,8 @@ impl Shell {
     /// kind icons in the others.
     fn column_icon(&self, e: &Entry, size: f32, p: Palette, cx: &gpui::App) -> AnyElement {
         if e.is_dir
+            || size >= super::views::ROW_THUMBNAIL
+            || super::views::image_entry(e)
             || cx
                 .try_global::<crate::IconPrefs>()
                 .is_some_and(|i| i.style != xx_core::IconStyle::Line)
@@ -364,12 +393,14 @@ impl Shell {
             "current",
             self.listing.len(),
             cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                this.cloud.on_screen = range.clone();
                 range
                     .map(|ix| this.render_current_row(ix, row_h, icon_size, p, cx))
                     .collect::<Vec<_>>()
             }),
         )
         .track_scroll(&self.scroll)
+        .map(up_and_down)
         .size_full();
         shell
             .child(
@@ -400,6 +431,7 @@ impl Shell {
         let glyph = self.column_icon(e, icon_size, p, cx);
         let glyph = self.selectable(ix, glyph, icon_size, p, cx);
         let e = &self.listing.entries()[ix];
+        let can_browse = super::browsable_folder(e);
         let selected = self.listing.is_selected(&e.path);
         let row = column_row(e, row_h)
             .group(super::views::ITEM_GROUP)
@@ -408,12 +440,20 @@ impl Shell {
             .when(self.listing.is_cursor(&e.path), |d| {
                 d.aria_active_descendant()
             })
-            .when(selected, |d| {
-                d.bg(p.selected)
-                    .font_weight(FontWeight::MEDIUM)
-                    .shadow(vec![inset_bar(p.selection)])
+            .when(p.panels, |d| {
+                d.relative()
+                    .rounded(px(p.row_radius))
+                    .text_color(if selected { p.text } else { p.name })
+                    .children(row_fill(selected, super::views::ITEM_GROUP, p))
             })
-            .when(!selected, |d| d.hover(|s| s.bg(p.muted.opacity(0.5))))
+            .when(selected && !p.panels, |d| {
+                d.bg(p.item_selected)
+                    .font_weight(p.selected_weight())
+                    .shadow(p.bar())
+                    .when_some(p.item_selected_text, |d, text| d.text_color(text))
+            })
+            .when(p.mac, |d| d.rounded(px(p.row_radius)))
+            .when(!selected && !p.panels, |d| d.hover(|s| s.bg(p.row_hover)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseDownEvent, _, _| this.item_pressed = true),
@@ -442,11 +482,11 @@ impl Shell {
                     .flatten()
                     .unwrap_or_else(|| row_name(e, cx).into_any_element()),
             )
-            .when(e.is_dir, |d| {
-                d.child(icon("chevron-right", 14., p.text_muted))
-            });
+            .children(crate::tags::dots(&e.tags, 10., p.background))
+            .children(super::cloud::badge(e, p, cx))
+            .children(row_end(e, can_browse, p));
         let row = self.entry_drag(row, &e.path, e.is_dir, cx);
-        if e.is_dir {
+        if can_browse {
             Self::folder_drop(
                 Self::spring_target(row, e.path.clone(), cx),
                 e.path.clone(),
@@ -480,18 +520,19 @@ fn column_row(e: &Entry, row_h: f32) -> gpui::Stateful<gpui::Div> {
         .items_center()
         .gap(px(8.))
         .px(px(8.))
-        .rounded(px(4.))
         .cursor_default()
 }
 
+/// What follows the badge: a folder's arrow, or its room, so that the badges line up.
+fn row_end(e: &Entry, arrow: bool, p: Palette) -> Option<AnyElement> {
+    if arrow {
+        return Some(icon("chevron-right", 14., p.text_muted).into_any_element());
+    }
+    super::cloud::has_badge(e).then(|| div().w(px(14.)).flex_none().into_any_element())
+}
+
 fn row_name(e: &Entry, cx: &gpui::App) -> impl IntoElement {
-    div()
-        .flex_1()
-        .min_w_0()
-        .overflow_hidden()
-        .text_ellipsis()
-        .whitespace_nowrap()
-        .child(super::shown_name(e, cx))
+    super::name_line(e, cx).flex_1()
 }
 
 #[cfg(test)]

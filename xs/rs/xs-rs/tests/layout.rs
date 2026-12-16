@@ -7,12 +7,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod support;
+
 fn xs_rs() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_xs-rs"))
+    support::xs_rs().to_path_buf()
 }
 
 fn fakessh() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fakessh.sh")
+    support::fakessh().to_path_buf()
 }
 
 /// A 4 MiB file with data only at each end, a small file that is mostly zeros, and a
@@ -35,15 +37,39 @@ fn fixture(tag: &str) -> PathBuf {
     root
 }
 
-fn sync(root: &Path, args: &[&str], push: Option<&Path>, pull: Option<&Path>) -> Output {
+#[derive(Debug)]
+enum Way {
+    Local,
+    Ssh(PathBuf, bool),
+    Xsh(String, bool),
+}
+
+fn rust_directions() -> Vec<Way> {
+    let mut ways = vec![Way::Local, Way::Ssh(xs_rs(), false), Way::Ssh(xs_rs(), true)];
+    if let Ok(peer) = std::env::var("XS_TEST_XSH_PEER") {
+        ways.extend([Way::Xsh(peer.clone(), false), Way::Xsh(peer, true)]);
+    }
+    ways
+}
+
+fn sync(root: &Path, args: &[&str], way: &Way) -> Output {
     let mut command = Command::new(xs_rs());
     command.env("XSYNC_CONFIG", "").env("XSYNC_FALLBACK", "0").args(args);
     let (src, dst) = (format!("{}/src/", root.display()), format!("{}/dst/", root.display()));
-    match (push, pull) {
-        (Some(server), _) => command.arg("-e").arg(fakessh()).arg(format!("--rsync-path={}", server.display())).arg(src).arg(format!("fake:{dst}")),
-        (_, Some(server)) => command.arg("-e").arg(fakessh()).arg(format!("--rsync-path={}", server.display())).arg(format!("fake:{src}")).arg(dst),
-        _ => command.arg(src).arg(dst),
-    };
+    match way {
+        Way::Local => {
+            command.arg(src).arg(dst);
+        }
+        Way::Ssh(server, pull) => {
+            command.arg("-e").arg(fakessh()).arg(format!("--rsync-path={}", server.display()));
+            if *pull {
+                command.arg(format!("fake:{src}")).arg(dst);
+            } else {
+                command.arg(src).arg(format!("fake:{dst}"));
+            }
+        }
+        Way::Xsh(peer, pull) => support::xsh_paths(&mut command, peer, &root.join("src"), &root.join("dst"), *pull),
+    }
     command.output().unwrap()
 }
 
@@ -66,35 +92,34 @@ fn same_contents(root: &Path) {
 
 #[test]
 fn sparse_leaves_zeros_as_holes_in_every_direction() {
-    let mut cases: Vec<(Option<PathBuf>, Option<PathBuf>)> = vec![(None, None), (Some(xs_rs()), None), (None, Some(xs_rs()))];
+    let mut cases = rust_directions();
     if let Some(cpp) = std::env::var_os("XS_BIN").map(PathBuf::from) {
-        cases.push((Some(cpp.clone()), None));
-        cases.push((None, Some(cpp)));
+        cases.extend([Way::Ssh(cpp.clone(), false), Way::Ssh(cpp, true)]);
     }
-    for (push, pull) in cases {
+    for way in cases {
         let root = fixture("sparse");
         if !holes_supported(&root) {
             let _ = fs::remove_dir_all(&root);
             return;
         }
-        let output = sync(&root, &["-aS"], push.as_deref(), pull.as_deref());
-        assert!(output.status.success(), "{push:?} {pull:?}: {}", String::from_utf8_lossy(&output.stderr));
+        let output = sync(&root, &["-aS"], &way);
+        assert!(output.status.success(), "{way:?}: {}", String::from_utf8_lossy(&output.stderr));
         same_contents(&root);
-        let label = format!("{push:?} {pull:?}");
+        let label = format!("{way:?}");
         assert!(allocated(&root.join("dst/big")) <= 1 << 20, "{label}: {}", allocated(&root.join("dst/big")));
         assert!(allocated(&root.join("dst/small")) <= 64 << 10, "{label}: {}", allocated(&root.join("dst/small")));
         assert_eq!(allocated(&root.join("dst/hole")), 0, "{label}");
         assert_eq!(fs::metadata(root.join("dst/hole")).unwrap().len(), 3 << 20, "{label}");
 
         // A delta against the sparse copy stays sparse: copied zero blocks are punched out.
-        if push.is_some() || pull.is_some() {
+        if !matches!(way, Way::Local) {
             let mut big = fs::read(root.join("src/big")).unwrap();
             big[10] ^= 0xff;
             fs::write(root.join("src/big"), &big).unwrap();
             // A different second, or the quick check (size and mtime) would skip it.
             let earlier = UNIX_EPOCH + std::time::Duration::from_secs(1_500_000_000);
             fs::File::options().write(true).open(root.join("src/big")).unwrap().set_modified(earlier).unwrap();
-            let output = sync(&root, &["-aS", "--no-W", "--stats"], push.as_deref(), pull.as_deref());
+            let output = sync(&root, &["-aS", "--no-W", "--stats"], &way);
             assert!(output.status.success(), "{label}: {}", String::from_utf8_lossy(&output.stderr));
             assert!(String::from_utf8_lossy(&output.stdout).contains("Matched data: 4,"), "{label}: {}", String::from_utf8_lossy(&output.stdout));
             same_contents(&root);
@@ -105,11 +130,44 @@ fn sparse_leaves_zeros_as_holes_in_every_direction() {
 }
 
 #[test]
+fn sparse_inplace_preserves_aliases_and_reuses_an_immutable_delta_basis() {
+    for way in rust_directions() {
+        let root = fixture("sparse-inplace");
+        let src = root.join("src");
+        let dst = root.join("dst");
+        fs::create_dir(&dst).unwrap();
+
+        let mut large = fs::read(src.join("big")).unwrap();
+        let mut basis = large.clone();
+        basis.rotate_right(2 << 20);
+        fs::write(dst.join("big"), basis).unwrap();
+        large.resize(large.len() + 8192, 0);
+        fs::write(src.join("big"), large).unwrap();
+        fs::write(dst.join("small"), vec![0xab; 200_000]).unwrap();
+        fs::write(dst.join("hole"), vec![0xab; 2 << 20]).unwrap();
+        for name in ["big", "small", "hole"] {
+            fs::hard_link(dst.join(name), root.join(name)).unwrap();
+        }
+
+        // Use delta for the relocated blocks and a small WHOLE record for the shorter file.
+        let output = sync(&root, &["-aS", "--inplace", "--no-whole-file", "--stats", "-j3"], &way);
+        assert!(output.status.success(), "{way:?}: {}", String::from_utf8_lossy(&output.stderr));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("Matched data: 4,"), "{way:?}");
+        same_contents(&root);
+        for name in ["big", "small", "hole"] {
+            let inode = fs::metadata(root.join(name)).unwrap().ino();
+            assert_eq!(fs::metadata(dst.join(name)).unwrap().ino(), inode, "{name}");
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[test]
 fn fsync_and_preallocate_write_the_same_files() {
-    for push in [None, Some(xs_rs())] {
+    for way in rust_directions() {
         let root = fixture("fsync");
-        let output = sync(&root, &["-a", "--fsync", "--preallocate"], push.as_deref(), None);
-        assert!(output.status.success(), "{push:?}: {}", String::from_utf8_lossy(&output.stderr));
+        let output = sync(&root, &["-a", "--fsync", "--preallocate"], &way);
+        assert!(output.status.success(), "{way:?}: {}", String::from_utf8_lossy(&output.stderr));
         same_contents(&root);
         let _ = fs::remove_dir_all(&root);
     }
@@ -119,12 +177,12 @@ fn fsync_and_preallocate_write_the_same_files() {
 fn a_receiver_that_cannot_fsync_is_refused() {
     let Some(cpp) = std::env::var_os("XS_BIN").map(PathBuf::from) else { return };
     let root = fixture("refuse");
-    let output = sync(&root, &["-a", "--fsync"], Some(&cpp), None);
+    let output = sync(&root, &["-a", "--fsync"], &Way::Ssh(cpp.clone(), false));
     assert_eq!(output.status.code(), Some(4));
     assert!(String::from_utf8_lossy(&output.stderr).contains("peer does not support --fsync"));
     assert!(!root.join("dst").exists());
     // Pulling, this side writes, so the sender need not know the option.
-    let output = sync(&root, &["-a", "--fsync"], None, Some(&cpp));
+    let output = sync(&root, &["-a", "--fsync"], &Way::Ssh(cpp, true));
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     same_contents(&root);
     let _ = fs::remove_dir_all(&root);

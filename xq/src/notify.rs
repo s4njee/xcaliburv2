@@ -35,13 +35,43 @@ pub fn ended(job: Job, log: PathBuf) {
             }
             if job.notify || rules_match(&job, &config.notify.when) {
                 let (title, body) = message(&job);
+                let notice = Notice {
+                    app: "xq",
+                    title: &title,
+                    body: &body,
+                    event: &proto::job_event(&job, "finished"),
+                    urgent: job.state.bad(),
+                };
                 for target in &config.notify.to {
-                    if let Err(e) = send(target, &title, &body, &job, &log) {
+                    if let Err(e) = send(target, &notice, Some((&job, &log))) {
                         eprintln!("xq: job {}: notify {target}: {e}", job.id);
                     }
                 }
             }
         });
+}
+
+/// Uses xq's configured targets for a daemon event. Call from a notification worker.
+pub fn fleet_notice(rule: &str, subject: &str, title: &str, event: &serde_json::Value) {
+    let config = config::load_or_default();
+    if !config.notify.when.iter().any(|entry| {
+        let (kind, name) = entry.split_once('@').unwrap_or((entry, ""));
+        kind.trim() == rule && (name.trim().is_empty() || name.trim() == subject)
+    }) {
+        return;
+    }
+    let notice = Notice {
+        app: "xdis2",
+        title,
+        body: event.get("reason").and_then(|v| v.as_str()).unwrap_or(""),
+        event,
+        urgent: rule == "host-offline",
+    };
+    for target in &config.notify.to {
+        if let Err(error) = send(target, &notice, None) {
+            eprintln!("xdis2: notify {target}: {error}");
+        }
+    }
 }
 
 /// The hooks that apply, the job's own before xq.toml's.
@@ -170,6 +200,7 @@ pub fn rules_match(job: &Job, rules: &[String]) -> bool {
             "succeeded" => job.state == State::Succeeded,
             "killed" => job.state == State::Killed,
             "finished" => job.state.finished(),
+            "host-offline" | "queue-finished" => false,
             longer => match longer.strip_prefix("longer:").map(x_time::parse_duration) {
                 Some(Ok(limit)) => match (job.started_ms, job.finished_ms) {
                     (Some(s), Some(f)) => (f - s).max(0) as u128 >= limit.as_millis(),
@@ -206,21 +237,31 @@ pub fn message(job: &Job) -> (String, String) {
     (title, body)
 }
 
-fn send(target: &str, title: &str, body: &str, job: &Job, log: &Path) -> Result<(), String> {
-    let event = proto::job_event(job, "finished").to_string();
+struct Notice<'a> {
+    app: &'a str,
+    title: &'a str,
+    body: &'a str,
+    event: &'a serde_json::Value,
+    urgent: bool,
+}
+
+fn send(target: &str, notice: &Notice<'_>, job: Option<(&Job, &Path)>) -> Result<(), String> {
+    let Notice {
+        app,
+        title,
+        body,
+        event,
+        urgent,
+    } = *notice;
     let (program, args, stdin): (&str, Vec<String>, Option<String>) =
         match target.split_once(':') {
             None if target == "desktop" => {
-                let urgency = if job.state.bad() {
-                    "critical"
-                } else {
-                    "normal"
-                };
+                let urgency = if urgent { "critical" } else { "normal" };
                 (
                     "notify-send",
                     vec![
                         "-a".into(),
-                        "xq".into(),
+                        app.into(),
                         "-u".into(),
                         urgency.into(),
                         title.into(),
@@ -255,14 +296,18 @@ fn send(target: &str, title: &str, body: &str, job: &Job, log: &Path) -> Result<
                     "@-".into(),
                     url.into(),
                 ],
-                Some(event),
+                Some(event.to_string()),
             ),
             Some(("mail", address)) => (
                 "sendmail",
                 vec!["-t".into()],
                 Some(format!("To: {address}\nSubject: {title}\n\n{body}\n")),
             ),
-            Some(("command", line)) => ("/bin/sh", vec!["-c".into(), line.into()], Some(event)),
+            Some(("command", line)) => (
+                "/bin/sh",
+                vec!["-c".into(), line.into()],
+                Some(event.to_string()),
+            ),
             _ => return Err(
                 "not a target: use desktop, ntfy:URL, webhook:URL, mail:ADDRESS or command:LINE"
                     .into(),
@@ -274,13 +319,17 @@ fn send(target: &str, title: &str, body: &str, job: &Job, log: &Path) -> Result<
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
     if target.starts_with("command:") {
-        command
-            .current_dir(folder(job))
-            .env_clear()
-            .envs(environment(job, log))
-            .env("XQ_TITLE", title)
-            .env("XQ_BODY", body);
-    } else if target == "desktop" && std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
+        if let Some((job, log)) = job {
+            command
+                .current_dir(folder(job))
+                .env_clear()
+                .envs(environment(job, log));
+        }
+        command.env("XQ_TITLE", title).env("XQ_BODY", body);
+    } else if target == "desktop"
+        && std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none()
+        && let Some((job, _)) = job
+    {
         // A daemon started outside the session: reach the desktop the job was added from.
         for (k, v) in &job.env {
             if [

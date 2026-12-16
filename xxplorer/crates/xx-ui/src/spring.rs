@@ -50,6 +50,7 @@ impl<T: PartialEq + Clone> Spring<T> {
             (true, false) => {
                 self.target = Some((target, bounds));
                 self.generation += 1;
+                xx_sys::feedback::tap();
                 Some(self.generation)
             }
             (false, true) => {

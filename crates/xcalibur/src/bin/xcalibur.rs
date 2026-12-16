@@ -60,7 +60,12 @@ fn run(tool: &str) -> ExitCode {
             xs_engine::main();
             ExitCode::SUCCESS
         }
+        "xdu" => xdu::main(),
+        "xon" => xon::main(),
         "xq" => xq::main(),
+        "xsend" | "xrecv" => xsend::main(tool, std::env::args_os()),
+        "xsum" => xsum::main(),
+        "xt" => xt::multicall_main(),
         "xtop" => xtop::run::main(),
         _ => unreachable!("xcalibur::TOOLS lists {tool}"),
     }

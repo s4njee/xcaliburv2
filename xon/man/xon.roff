@@ -1,0 +1,33 @@
+.SH HOSTS
+xon reads xcalibur's hosts.toml. Select a host, a group such as @lan,
+all, or a comma-separated expression such as all,-laptop. A host with
+no ssh destination runs on the current machine. Remote hosts use the
+suite's shared SSH connections.
+.SH COMMANDS
+Pass the command and its arguments after \fB\-\-\fR. For shell
+syntax, pass a shell explicitly, for example
+\fBxon all \-\- sh \-c 'hostname; uptime'\fR.
+Jobs run concurrently with standard input closed. The default groups
+combined output into sections in host configuration order.
+\fB\-\-prefix\fR streams labelled output, using an additional stderr label
+for that stream. \fB\-\-progress=json\fR writes the complete event stream to
+stdout, including command output and per-host exit status.
+.SH STAGING FILES
+Use \fB\-\-put FILE\fR to put a regular file under its basename in a
+private run directory. Repeat the option for more files.
+Remote files are transferred by xs-engine. The remote end requires
+a compatible xs-rs. Relative command arguments resolve in the run
+directory, which xon removes when it finishes. An interrupted SSH
+connection can prevent remote cleanup.
+.SH TOOL CHECKS
+\fB\-\-check TOOL...\fR reports each tool's path and version in xdis
+fingerprint format. xon tries \fB\-\-version\fR and then
+\fB\-version\fR. A missing tool or unavailable version fails its host
+check. A difference in versions between hosts is reported.
+.SH ENVIRONMENT
+\fBXCAL_HOSTS\fR overrides the shared hosts.toml.
+\fBXCAL_XON_REMOTE_XS_RS\fR names the remote transfer program. A host can
+override it with its xon.xs_rs setting.
+.SH EXIT STATUS
+xon returns the highest exit status from the selected hosts.
+An interrupted invocation returns 20. Invalid command lines return 2.

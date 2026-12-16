@@ -127,7 +127,7 @@ pub(super) fn directory_event(
     if created {
         code = *b"cd+++++++++";
     } else if let Some(before) = before {
-        if opts.times && before.mtime() != attrs.mtime {
+        if opts.preserve_mtime(T_DIR) && before.mtime() != attrs.mtime {
             code[4] = b't';
             changed = true;
         }
@@ -201,7 +201,7 @@ pub(super) fn link_code(opts: &Options, before: Option<&file::Stat>, entry: &Ent
         return b"cL+++++++++".to_vec();
     };
     let mut code = *b"cLc........";
-    if !opts.times {
+    if !opts.preserve_mtime(T_LNK) {
         code[4] = b'T';
     } else if before.mtime() != entry.attrs.mtime {
         code[4] = b't';
@@ -226,7 +226,7 @@ pub(super) fn metadata_code(opts: &Options, kind: u8, before: &file::Stat, entry
     let mut code = *b".f.........";
     code[1] = letter;
     let mut changed = false;
-    if opts.times && before.mtime() != entry.attrs.mtime {
+    if opts.preserve_mtime(kind) && before.mtime() != entry.attrs.mtime {
         code[4] = b't';
         changed = true;
     }

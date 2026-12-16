@@ -6,6 +6,7 @@ use std::fs;
 use std::os::unix::fs::{symlink, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+mod support;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn xs_bin() -> Option<PathBuf> {
@@ -13,11 +14,11 @@ fn xs_bin() -> Option<PathBuf> {
 }
 
 fn xs_rs() -> &'static Path {
-    Path::new(env!("CARGO_BIN_EXE_xs-rs"))
+    support::xs_rs()
 }
 
 fn fakessh() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fakessh.sh")
+    support::fakessh().to_path_buf()
 }
 
 fn temp_root(tag: &str) -> PathBuf {
@@ -207,21 +208,36 @@ fn pushing_and_pulling_dry_runs_between_xs_rs_peers_write_nothing() {
     let root = temp_root("remote");
     let source = root.join("source");
     make_tree(&source);
-    for pull in [false, true] {
-        let dest = root.join(if pull { "pulled" } else { "pushed" });
+    let peer = std::env::var("XS_TEST_XSH_PEER").ok();
+    let ways = [false, true].into_iter().flat_map(|pull| {
+        std::iter::once((pull, None)).chain(peer.as_deref().map(|peer| (pull, Some(peer))))
+    });
+    for (pull, xsh) in ways {
+        let label = format!("pull={pull} xsh={xsh:?}");
+        let dest = root.join(format!("dest-{}-{pull}", if xsh.is_some() { "xsh" } else { "ssh" }));
         fs::create_dir_all(&dest).unwrap();
         fs::write(dest.join("a"), b"stale").unwrap();
+        let preview = |args: &[&str]| {
+            if let Some(peer) = xsh {
+                let mut command = Command::new(xs_rs());
+                command.arg("-a").args(args).env("XSYNC_CONFIG", "");
+                support::xsh_paths(&mut command, peer, &source, &dest, pull);
+                command.output().expect("start the xsh transfer")
+            } else {
+                remote(xs_rs(), xs_rs(), &source, &dest, pull, args)
+            }
+        };
         let before = snapshot(&dest);
-        let output = remote(xs_rs(), xs_rs(), &source, &dest, pull, &["-n", "-i"]);
-        assert!(output.status.success(), "pull={pull}: {}", text(&output.stderr));
-        assert_eq!(snapshot(&dest), before, "pull={pull}");
+        let output = preview(&["-n", "-i"]);
+        assert!(output.status.success(), "{label}: {}", text(&output.stderr));
+        assert_eq!(snapshot(&dest), before, "{label}");
         let stdout = text(&output.stdout);
         let sent = if pull { ">f" } else { "<f" };
         assert!(stdout.contains(&format!("{sent}+++++++++ sub/nested")), "{stdout:?}");
-        assert_eq!(summary(&output).as_deref(), Some("would transfer 2 files (13B), delete 0"), "pull={pull}");
-        let quiet = remote(xs_rs(), xs_rs(), &source, &dest, pull, &["-n", "-q"]);
-        assert!(quiet.status.success() && quiet.stdout.is_empty(), "pull={pull}: {:?}", text(&quiet.stdout));
-        assert_eq!(snapshot(&dest), before, "pull={pull}");
+        assert_eq!(summary(&output).as_deref(), Some("would transfer 2 files (13B), delete 0"), "{label}");
+        let quiet = preview(&["-n", "-q"]);
+        assert!(quiet.status.success() && quiet.stdout.is_empty(), "{label}: {:?}", text(&quiet.stdout));
+        assert_eq!(snapshot(&dest), before, "{label}");
     }
     let _ = fs::remove_dir_all(&root);
 }

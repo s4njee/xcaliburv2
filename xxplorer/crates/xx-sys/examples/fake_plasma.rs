@@ -4,11 +4,14 @@
 //! `org.freedesktop.Notifications`.
 //!   fake_plasma --log FILE [--no-jobs] [--script 300:suspendRequested,1200:resumeRequested]
 
+#[cfg(target_os = "linux")]
 #[path = "../tests/support/fake_plasma.rs"]
 mod fake_plasma;
 
+#[cfg(target_os = "linux")]
 use std::time::Duration;
 
+#[cfg(target_os = "linux")]
 fn main() -> anyhow::Result<()> {
     if !std::env::var("DBUS_SESSION_BUS_ADDRESS").is_ok_and(|a| a.contains("/tmp/dbus-")) {
         anyhow::bail!("refusing to run outside a private dbus-run-session bus");
@@ -45,9 +48,15 @@ fn main() -> anyhow::Result<()> {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn paste_text() -> anyhow::Result<()> {
     use wl_clipboard_rs::paste::{ClipboardType, MimeType, Seat, get_contents};
     let (mut file, _) = get_contents(ClipboardType::Regular, Seat::Unspecified, MimeType::Text)?;
     std::io::copy(&mut file, &mut std::io::stdout().lock())?;
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn main() {
+    eprintln!("This example uses Plasma and Wayland.");
 }

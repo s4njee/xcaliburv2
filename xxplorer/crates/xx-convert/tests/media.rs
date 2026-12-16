@@ -1,10 +1,19 @@
 use std::fs;
+#[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
 use xx_convert::{Codec, Format, Job, Tools, VideoJob, execute, image_preset, probe_video};
 use xx_ops::JobControl;
+
+fn fixture_name(bytes: &[u8]) -> std::ffi::OsString {
+    // APFS requires UTF-8. Keep ambiguous punctuation and newlines in both fixtures.
+    #[cfg(target_os = "macos")]
+    return String::from_utf8_lossy(bytes).into_owned().into();
+    #[cfg(target_os = "linux")]
+    std::ffi::OsString::from_vec(bytes.to_vec())
+}
 
 fn tool_fails(tool: &str) -> bool {
     Command::new(tool)
@@ -41,9 +50,7 @@ fn extra_options_are_checked_by_native_encoders_before_publication() {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let source = tmp.path().join(std::ffi::OsString::from_vec(
-        b"-native test:\n'\xff.mp4".to_vec(),
-    ));
+    let source = tmp.path().join(fixture_name(b"-native test:\n'\xff.mp4"));
     run(Command::new("ffmpeg")
         .args([
             "-v",
@@ -243,11 +250,17 @@ fn native_encoder_options_reach_real_software_and_detected_hardware() {
         assert!(captured.status.success());
         let facts = String::from_utf8_lossy(&captured.stdout);
         assert!(
-            facts.contains(&format!("profile={expected_profile}|")),
+            facts
+                .trim()
+                .split('|')
+                .any(|field| field == format!("profile={expected_profile}")),
             "{codec:?}: {facts}"
         );
         assert!(
-            facts.contains(&format!("level={expected_level}|")),
+            facts
+                .trim()
+                .split('|')
+                .any(|field| field == format!("level={expected_level}")),
             "{codec:?}: {facts}"
         );
         if Codec::ten_bit(codec) {
@@ -348,9 +361,7 @@ fn video_size_cards_report_packet_sizes_and_real_settings() {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let source = tmp.path().join(std::ffi::OsString::from_vec(
-        b"-source:'\n\xff.mp4".to_vec(),
-    ));
+    let source = tmp.path().join(fixture_name(b"-source:'\n\xff.mp4"));
     run(Command::new("ffmpeg")
         .args([
             "-v",
@@ -680,9 +691,7 @@ fn subtitle_tracks_clip_keep_and_burn_with_byte_paths() {
         ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=2000\ntitle=First\n",
     )
     .unwrap();
-    let source = dir.path().join(std::ffi::OsString::from_vec(
-        b"'beach:take, one\xff.mkv".to_vec(),
-    ));
+    let source = dir.path().join(fixture_name(b"'beach:take, one\xff.mkv"));
     run(Command::new("ffmpeg")
         .args([
             "-v",
@@ -715,9 +724,7 @@ fn subtitle_tracks_clip_keep_and_burn_with_byte_paths() {
             "default+forced",
         ])
         .arg(&source));
-    let sidecar = dir.path().join(std::ffi::OsString::from_vec(
-        b"sidecar'part:1,2\xff.VTT".to_vec(),
-    ));
+    let sidecar = dir.path().join(fixture_name(b"sidecar'part:1,2\xff.VTT"));
     fs::write(
         &sidecar,
         "WEBVTT\n\n00:00:00.600 --> 00:00:01.700\nVisible sidecar\n",
@@ -1136,9 +1143,7 @@ fn crop_detection_and_encoding_match_a_letterbox_and_keep_variable_framing() {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let source = tmp.path().join(std::ffi::OsString::from_vec(
-        b"letterbox:'\xFF.mp4".to_vec(),
-    ));
+    let source = tmp.path().join(fixture_name(b"letterbox:'\xFF.mp4"));
     run(Command::new("ffmpeg").args([
         "-v", "error", "-f", "lavfi", "-i",
         "testsrc2=s=320x180:r=12:d=4,pad=320:240:0:30:black[p];testsrc2=s=320x240:r=12:d=1[q];[p][q]concat=n=2:v=1:a=0",
@@ -1698,9 +1703,7 @@ fn image_conversions_resize_keep_source_and_never_replace() {
     let tools = Tools::cached();
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    let src = dir.join(std::ffi::OsString::from_vec(
-        b"-beach[thing]:\n\xff.png".to_vec(),
-    ));
+    let src = dir.join(fixture_name(b"-beach[thing]:\n\xff.png"));
     run(Command::new("vips")
         .arg("black")
         .arg(dir.join("input.png"))
@@ -1774,7 +1777,7 @@ fn video_range_and_playlist_refusal() {
     }
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    let movie = dir.join(std::ffi::OsString::from_vec(b"-phone:\n\xff.mp4".to_vec()));
+    let movie = dir.join(fixture_name(b"-phone:\n\xff.mp4"));
     run(Command::new("ffmpeg")
         .args([
             "-hide_banner",
@@ -2334,4 +2337,91 @@ fn video_metadata_round_trips_only_selected_fields_and_clips_chapters() {
     assert!(stripped.facts.camera().is_none());
     assert!(stripped.facts.location.is_none());
     assert!(stripped.chapters.is_empty());
+}
+
+/// MAC-F14: exFAT and FAT have no rename that refuses to replace.
+#[cfg(target_os = "macos")]
+#[test]
+fn conversions_onto_exfat_and_fat_publish_number_and_overwrite() {
+    use xx_convert::{Existing, Output, execute_with_undo};
+    use xx_ops::{Trash, UndoHistory};
+    struct Stick<'a>(&'a Path);
+    impl Drop for Stick<'_> {
+        fn drop(&mut self) {
+            let _ = Command::new("hdiutil")
+                .args(["detach", "-quiet", "-force"])
+                .arg(self.0)
+                .status();
+        }
+    }
+    let tools = Tools::cached();
+    if !tools.image_available(Format::WebP) {
+        eprintln!("Skipping: libvips needs WebP support");
+        return;
+    }
+    for format in ["ExFAT", "MS-DOS"] {
+        let area = tempfile::tempdir().unwrap();
+        let (source, image) = (area.path().join("photo.png"), area.path().join("stick.dmg"));
+        let stick = area.path().join("stick");
+        fs::create_dir(&stick).unwrap();
+        run(Command::new("vips")
+            .arg("black")
+            .arg(&source)
+            .args(["40", "32"]));
+        run(Command::new("hdiutil")
+            .args(["create", "-quiet", "-size", "40m", "-fs", format])
+            .args(["-volname", "XXTEST"])
+            .arg(&image));
+        run(Command::new("hdiutil")
+            .args(["attach", "-quiet", "-nobrowse", "-mountpoint"])
+            .arg(&stick)
+            .arg(&image));
+        let mounted = Stick(&stick);
+        let mut settings = image_preset(0);
+        settings.output = Output {
+            folder: Some(stick.clone()),
+            ..Output::default()
+        };
+        let job = Job::Image(settings.clone());
+        let control = JobControl::default();
+        let paths = std::slice::from_ref(&source);
+        let webp = |path: &Path| fs::read(path).unwrap()[8..12] == *b"WEBP";
+        for _ in 0..2 {
+            let report = execute(tools, &job, paths, &control, |_| {}).unwrap();
+            assert!(webp(&report.outputs[0]), "{format}");
+        }
+        let names = || {
+            let mut names: Vec<_> = fs::read_dir(&stick)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .filter(|name| !name.starts_with('.'))
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(names().len(), 2, "{format}: {:?}", names());
+
+        let target = stick.join("photo.webp");
+        fs::write(&target, b"previous").unwrap();
+        settings.output.existing = Existing::Overwrite;
+        let job = Job::Image(settings);
+        let trash = Trash::new(&area.path().join("trash-data"));
+        let history = UndoHistory::new(area.path().join("jobs"));
+        let mut undo = history.begin_conversion(trash.clone()).unwrap();
+        execute_with_undo(tools, &job, paths, &control, &mut undo, |_| {}).unwrap();
+        assert!(webp(&target), "{format}");
+        drop(undo);
+        assert_eq!(history.undo(&trash).unwrap(), Some(1));
+        assert_eq!(fs::read(&target).unwrap(), b"previous", "{format}");
+        assert_eq!(names().len(), 2, "{format}: {:?}", names());
+        let left = fs::read_dir(&stick).unwrap().flatten();
+        let left: Vec<_> = left.map(|entry| entry.file_name()).collect();
+        assert!(
+            !left
+                .iter()
+                .any(|n| n.as_encoded_bytes().starts_with(b".xxpart-")),
+            "{format}: {left:?}"
+        );
+        drop(mounted);
+    }
 }

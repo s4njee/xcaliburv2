@@ -8,7 +8,7 @@ xc\-create \- Create an archive from one or more files or directories
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc create\fR [\fB\-f\fR|\fB\-\-format\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-level\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-overwrite\fR] [\fB\-\-strict\fR] [\fB\-\-verify\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-no\-verify\fR] [\fB\-\-checksum\fR] [\fB\-\-no\-config\fR] [\fB\-\-for\fR] [\fB\-\-keep\-mac\-metadata\fR] [\fB\-\-print\-size\-hint\fR] [\fB\-\-reproducible\fR] [\fB\-\-prefix\fR] [\fB\-\-git\fR] [\fB\-\-split\-size\fR] [\fB\-\-encrypt\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-T\fR|\fB\-\-threads\fR] [\fB\-\-memory\-limit\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> [\fIPATHS\fR] 
+\fBxc create\fR [\fB\-f\fR|\fB\-\-format\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-level\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-overwrite\fR] [\fB\-\-strict\fR] [\fB\-\-verify\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-no\-verify\fR] [\fB\-\-checksum\fR] [\fB\-\-no\-config\fR] [\fB\-\-manifest\fR] [\fB\-\-no\-manifest\fR] [\fB\-\-sign\fR] [\fB\-\-hash\fR] [\fB\-\-outboard\fR] [\fB\-\-for\fR] [\fB\-\-keep\-mac\-metadata\fR] [\fB\-\-print\-size\-hint\fR] [\fB\-\-reproducible\fR] [\fB\-\-prefix\fR] [\fB\-\-git\fR] [\fB\-\-split\-size\fR] [\fB\-\-encrypt\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-T\fR|\fB\-\-threads\fR] [\fB\-\-memory\-limit\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> [\fIPATHS\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -102,6 +102,35 @@ Write a SHA\-256 checksum to ARCHIVE.sha256
 \fB\-\-no\-config\fR
 Ignore the configuration file. XC_* variables still apply
 .TP
+\fB\-\-manifest\fR
+Write archive and member digests to ARCHIVE.manifest. Defaults to BLAKE3
+.TP
+\fB\-\-no\-manifest\fR
+Skip manifest creation, even when create.manifest is set
+.TP
+\fB\-\-sign\fR \fI<KEY>\fR
+Sign the manifest with a managed key name or key file prefix. Implies \-\-manifest
+.TP
+\fB\-\-hash\fR \fI<ALGORITHM>\fR
+Select manifest hashes. Repeat this option or separate values with commas
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+blake3
+.IP \(bu 2
+sha256
+.IP \(bu 2
+sha3\-256
+.IP \(bu 2
+sha512
+.RE
+.TP
+\fB\-\-outboard\fR
+Record BLAKE3 range proofs for members larger than 64 MiB
+.TP
 \fB\-\-for\fR \fI<PLATFORM>\fR
 Use desktop\-compatible ZIP names and metadata
 .br
@@ -124,7 +153,7 @@ Include .DS_Store when creating a ZIP
 Print the exact encoded byte count for the receiver of a pipe
 .TP
 \fB\-\-reproducible\fR
-Sort entries and normalize release metadata using SOURCE_DATE_EPOCH
+Normalize release metadata using SOURCE_DATE_EPOCH. With \-\-sign, also write SHA256SUMS
 .TP
 \fB\-\-prefix\fR \fI<PATH>\fR
 Prepend this relative path to member names
@@ -155,7 +184,7 @@ Read one password from a file. A final newline is optional
 Read the password from an already\-open descriptor
 .TP
 \fB\-T\fR, \fB\-\-threads\fR \fI<N>\fR
-Use at most N compression threads (default: one per processor)
+Use at most N compression and hashing workers (default: one per processor)
 .TP
 \fB\-\-memory\-limit\fR \fI<SIZE>\fR
 Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)

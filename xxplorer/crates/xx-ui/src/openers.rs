@@ -1,0 +1,183 @@
+//! "Open with": the apps for a file, and opening it with one. Linux has desktop entries
+//! (`xx_desktop::apps`), a Mac has Launch Services (`xx_sys::openers`, MAC-S2). An app's id is
+//! its desktop file's name, or the path of the app.
+
+use std::path::{Path, PathBuf};
+
+use gpui::App;
+use mkit::context_menu::MenuItem;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Opener {
+    pub id: String,
+    pub name: String,
+}
+
+/// More than this in a menu helps nobody; "Other application…" has the rest.
+const IN_MENU: usize = 12;
+
+#[cfg(target_os = "linux")]
+mod system {
+    use super::*;
+
+    fn opener(entry: &xx_desktop::apps::DesktopEntry) -> Opener {
+        Opener {
+            id: entry.id.clone(),
+            name: entry.name.clone(),
+        }
+    }
+
+    pub fn for_file(_: &Path, mime: &str, cx: &App) -> Vec<Opener> {
+        let Some(desktop) = cx.try_global::<crate::Desktop>() else {
+            return Vec::new();
+        };
+        let apps = desktop.apps.apps_for(&desktop.mime, mime);
+        apps.into_iter().map(opener).collect()
+    }
+
+    pub fn default(_: &Path, mime: &str, cx: &App) -> Option<Opener> {
+        let desktop = cx.try_global::<crate::Desktop>()?;
+        desktop.apps.default_for(&desktop.mime, mime).map(opener)
+    }
+
+    pub fn all(cx: &App) -> Vec<Opener> {
+        let desktop = cx.try_global::<crate::Desktop>();
+        desktop.map_or_else(Vec::new, |d| d.apps.all().into_iter().map(opener).collect())
+    }
+
+    pub fn picture(app: &Opener, cx: &App) -> Option<PathBuf> {
+        let desktop = cx.try_global::<crate::Desktop>()?;
+        crate::app_icon(desktop.apps.get(&app.id)?, 16., cx)
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod system {
+    use super::*;
+
+    fn opener(app: xx_sys::openers::Opener) -> Opener {
+        Opener {
+            id: app.path.to_string_lossy().into_owned(),
+            name: app.name,
+        }
+    }
+
+    pub fn for_file(file: &Path, _: &str, _: &App) -> Vec<Opener> {
+        let apps = xx_sys::openers::for_file(file);
+        apps.into_iter().map(opener).collect()
+    }
+
+    pub fn default(file: &Path, _: &str, _: &App) -> Option<Opener> {
+        let path = xx_sys::openers::default(file)?;
+        Some(opener(xx_sys::openers::Opener {
+            name: xx_sys::openers::name(&path),
+            path,
+        }))
+    }
+
+    pub fn all(_: &App) -> Vec<Opener> {
+        xx_sys::openers::all().into_iter().map(opener).collect()
+    }
+
+    /// The app's icon in a file, drawn once and again when the app changes.
+    pub fn picture(app: &Opener, _: &App) -> Option<PathBuf> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let path = Path::new(&app.id);
+        let changed = std::fs::metadata(path).ok()?.modified().ok()?;
+        let mut hasher = DefaultHasher::new();
+        (path, changed).hash(&mut hasher);
+        let folder = xx_desktop::xdg::cache_home().join("xxplorer/app-icons");
+        let file = folder.join(format!("{:016x}.png", hasher.finish()));
+        if !file.exists() {
+            let png = xx_sys::icons::draw(path, 32)?;
+            std::fs::create_dir_all(&folder).ok()?;
+            std::fs::write(&file, png).ok()?;
+        }
+        Some(file)
+    }
+}
+
+pub use system::{all, default, for_file};
+
+/// The icon of Claude's or ChatGPT's app, for "Open Claude Here" and "Open ChatGPT Here".
+pub fn assistant_picture(
+    assistant: xx_desktop::assistants::Assistant,
+    cx: &App,
+) -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    let id = {
+        let desktop = cx.try_global::<crate::Desktop>()?;
+        xx_desktop::assistants::entry(&desktop.apps, assistant)?
+            .id
+            .clone()
+    };
+    #[cfg(target_os = "macos")]
+    let id = xx_desktop::assistants::mac_bundle(assistant)?
+        .to_string_lossy()
+        .into_owned();
+    system::picture(
+        &Opener {
+            id,
+            name: assistant.name().into(),
+        },
+        cx,
+    )
+}
+
+/// The apps for a file as `with:…` menu items.
+pub fn menu_items(file: &Path, mime: &str, cx: &App) -> Vec<MenuItem> {
+    let mut seen = std::collections::HashSet::new();
+    for_file(file, mime, cx)
+        .into_iter()
+        .filter(|app| seen.insert(app.name.clone()))
+        .take(IN_MENU)
+        .map(|app| {
+            let item = MenuItem::new(format!("with:{}", app.id), app.name.clone());
+            match system::picture(&app, cx) {
+                Some(picture) => item.image(picture),
+                None => item,
+            }
+        })
+        .collect()
+}
+
+/// Open `files` with the app `id`. `failed` hears why they couldn't be.
+pub fn open(
+    id: &str,
+    files: Vec<PathBuf>,
+    cwd: Option<PathBuf>,
+    cx: &mut App,
+    failed: impl FnOnce(String, &mut App) + 'static,
+) {
+    #[cfg(target_os = "linux")]
+    {
+        use gpui::AppContext;
+        // Nothing here comes back with an answer: the app starts on its own.
+        drop(failed);
+        let entry = (cx.try_global::<crate::Desktop>()).and_then(|d| d.apps.get(id).cloned());
+        let Some(entry) = entry else { return };
+        cx.background_spawn(async move {
+            let token = xx_sys::activation::request_token(&entry.id);
+            let opts = xx_desktop::launch::Launch {
+                cwd,
+                activation_token: token,
+                app_id: entry.id.clone(),
+            };
+            if let Err(error) = xx_desktop::launch::launch(&entry, &files, &opts) {
+                tracing::warn!("launching {}: {error}", entry.id);
+            }
+        })
+        .detach();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = cwd;
+        let answer = xx_sys::openers::open(Path::new(id), &files);
+        cx.spawn(async move |cx| {
+            if let Ok(Err(why)) = answer.recv().await {
+                cx.update(|cx| failed(why, cx));
+            }
+        })
+        .detach();
+    }
+}

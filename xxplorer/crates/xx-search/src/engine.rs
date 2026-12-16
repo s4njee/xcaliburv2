@@ -3,13 +3,14 @@
 
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use grep_regex::{RegexMatcher, RegexMatcherBuilder};
 use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkMatch};
 use ignore::{DirEntry, ParallelVisitor, ParallelVisitorBuilder, WalkBuilder, WalkState};
+use xx_core::cloud;
 use xx_du::mounts::MountTable;
 
 use crate::query::{Candidate, Probe, Query};
@@ -83,13 +84,19 @@ pub fn search(
     let root_dev = std::fs::metadata(root)?.dev();
     let mounts = Arc::new(MountTable::current());
     let root_remote = mounts.get(root_dev).is_some_and(|m| remote(&m.fstype));
+    // Rules that aren't on this computer can't apply.
+    let gitignore = options.gitignore && !root.ancestors().any(online_only_rules);
+    // The walker's threads read a folder before any code of ours can guard them, so what they
+    // would download is kept from them: online-only folders match by name and aren't entered.
+    let set_aside = Arc::new(Mutex::new(Vec::<DirEntry>::new()));
+    let later = set_aside.clone();
     let mut walk = WalkBuilder::new(root);
     walk.hidden(!options.hidden)
-        .git_ignore(options.gitignore)
-        .git_global(options.gitignore)
-        .git_exclude(options.gitignore)
-        .ignore(options.gitignore)
-        .parents(options.gitignore)
+        .git_ignore(gitignore)
+        .git_global(gitignore)
+        .git_exclude(gitignore)
+        .ignore(gitignore)
+        .parents(gitignore)
         .require_git(false)
         .follow_links(false)
         .threads(options.threads.max(1))
@@ -101,13 +108,18 @@ pub fn search(
                 return true;
             };
             let dev = meta.dev();
-            if dev == root_dev {
-                return true;
-            }
-            if mounts.is_kernel_fs(dev) {
+            let walked = dev == root_dev
+                || !mounts.is_kernel_fs(dev)
+                    && (root_remote || !mounts.get(dev).is_some_and(|m| remote(&m.fstype)));
+            if walked
+                && (cloud::is_online_only(entry.path(), &meta)
+                    || gitignore && online_only_rules(entry.path()))
+            {
+                let mut later = later.lock().unwrap_or_else(|err| err.into_inner());
+                later.push(entry.clone());
                 return false;
             }
-            root_remote || !mounts.get(dev).is_some_and(|m| remote(&m.fstype))
+            walked
         });
     let shared = Shared {
         query,
@@ -120,12 +132,44 @@ pub fn search(
         errors: AtomicU64::new(0),
     };
     walk.build_parallel().visit(&mut Builder(&shared));
+    let set_aside = std::mem::take(&mut *set_aside.lock().unwrap_or_else(|err| err.into_inner()));
+    let mut below = Stats::default();
+    for folder in set_aside {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let path = folder.path().to_owned();
+        let _ = Builder(&shared).build().visit(Ok(folder));
+        if cloud::online_only(&path) {
+            continue;
+        }
+        // Only its ignore rules are missing: search it without any.
+        let without = Options {
+            gitignore: false,
+            ..options.clone()
+        };
+        match search(&path, query, &without, cancel, sink) {
+            Ok(stats) => {
+                below.visited += stats.visited;
+                below.matched += stats.matched;
+                below.errors += stats.errors;
+            }
+            Err(_) => below.errors += 1,
+        }
+    }
     Ok(Stats {
-        visited: shared.visited.load(Ordering::Relaxed),
-        matched: shared.matched.load(Ordering::Relaxed),
-        errors: shared.errors.load(Ordering::Relaxed),
+        visited: below.visited + shared.visited.load(Ordering::Relaxed),
+        matched: below.matched + shared.matched.load(Ordering::Relaxed),
+        errors: below.errors + shared.errors.load(Ordering::Relaxed),
         cancelled: cancel.load(Ordering::Relaxed),
     })
+}
+
+/// Whether `dir` has ignore rules that aren't on this computer.
+fn online_only_rules(dir: &Path) -> bool {
+    [".gitignore", ".ignore", ".git/info/exclude"]
+        .iter()
+        .any(|name| cloud::online_only(&dir.join(name)))
 }
 
 struct Shared<'a> {
@@ -269,6 +313,10 @@ impl Probe for FileProbe {
     }
 
     fn contains(&mut self, path: &Path, needle: &str) -> bool {
+        let _local = cloud::no_downloads();
+        if cloud::online_only(path) {
+            return false;
+        }
         let limit = self.limit;
         if std::fs::symlink_metadata(path)
             .map_or(true, |meta| !meta.is_file() || meta.len() > limit)
@@ -281,6 +329,30 @@ impl Probe for FileProbe {
         let mut first = First(false);
         let _ = self.searcher.search_path(&matcher, path, &mut first);
         first.0
+    }
+
+    /// Spotlight's value on a Mac, which asks the file's importer for a file the index hasn't
+    /// seen. On Linux only the comment, from `user.xdg.comment`.
+    fn meta(&mut self, path: &Path, field: crate::query::Field) -> Option<String> {
+        #[cfg(target_os = "macos")]
+        {
+            let parts: Vec<String> = field
+                .spotlight()
+                .iter()
+                .filter_map(|name| xx_sys::spotlight::attribute(path, name))
+                .collect();
+            (!parts.is_empty()).then(|| parts.join(" "))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            if field != crate::query::Field::Comment {
+                return None;
+            }
+            let mut buf = vec![0u8; 4096];
+            let n = rustix::fs::getxattr(path, "user.xdg.comment", &mut buf[..]).ok()?;
+            buf.truncate(n);
+            String::from_utf8(buf).ok()
+        }
     }
 }
 

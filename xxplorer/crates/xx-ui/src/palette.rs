@@ -1,12 +1,13 @@
-//! The command palette (M7, research.md idea 24): Ctrl+K lists every labelled action, your
-//! places and recent locations, filtered fuzzily as you type. Enter runs the action or opens
-//! the folder.
+//! The command palette (M7, research.md idea 24): Ctrl+K lists every labelled action, the
+//! settings pages, your places and recent locations, filtered fuzzily as you type. Enter runs
+//! the action, opens the settings page or the folder. Each command shows its section's icon
+//! and name, and the ones used last come first (UI-8).
 
 use std::path::PathBuf;
 
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, Subscription, Window,
-    actions, div, prelude::*,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, SharedString,
+    Subscription, Window, actions, div, prelude::*,
 };
 use mkit::text_field::{InputChanged, TextField};
 
@@ -21,6 +22,8 @@ actions!(
 const CONTEXT: &str = "CommandPalette";
 /// Rows on screen; the list scrolls past this.
 const ROWS: usize = 12;
+/// How many commands the palette remembers as used last.
+const RECENT: usize = 5;
 
 pub(crate) fn key_bindings() -> Vec<KeyBinding> {
     let c = Some(CONTEXT);
@@ -36,7 +39,20 @@ pub(crate) fn key_bindings() -> Vec<KeyBinding> {
 pub(crate) enum Choice {
     /// An action by name, without the `xxplorer::` namespace.
     Action(String),
+    /// A page of Settings, by its token.
+    Settings(&'static str),
     Folder(PathBuf),
+}
+
+impl Choice {
+    /// How the recently used list names it; folders have their own history.
+    fn recent_key(&self) -> Option<String> {
+        match self {
+            Choice::Action(name) => Some(name.clone()),
+            Choice::Settings(token) => Some(format!("settings:{token}")),
+            Choice::Folder(_) => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -45,6 +61,38 @@ pub(crate) struct Item {
     /// The shortcut (keystroke text) or the folder's path.
     pub detail: Option<String>,
     pub choice: Choice,
+    pub icon: SharedString,
+    /// The command's section ("Navigation", "Settings"), shown muted.
+    pub section: Option<&'static str>,
+}
+
+fn recent_file() -> PathBuf {
+    xx_desktop::xdg::state_home().join("xxplorer/palette-recent")
+}
+
+/// The commands chosen last, the last first.
+pub(crate) fn recent() -> Vec<String> {
+    std::fs::read_to_string(recent_file())
+        .map(|text| text.lines().map(str::to_owned).collect())
+        .unwrap_or_default()
+}
+
+/// Put `choice` first among the commands used last, and save the list.
+pub(crate) fn remember(choice: &Choice) {
+    let Some(key) = choice.recent_key() else {
+        return;
+    };
+    let mut list = recent();
+    list.retain(|k| *k != key);
+    list.insert(0, key);
+    list.truncate(RECENT);
+    let file = recent_file();
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Err(error) = std::fs::write(&file, list.join("\n") + "\n") {
+        tracing::debug!("palette: can't save the recent commands: {error}");
+    }
 }
 
 pub(crate) enum PaletteEvent {
@@ -57,6 +105,8 @@ impl EventEmitter<PaletteEvent> for CommandPalette {}
 pub(crate) struct CommandPalette {
     input: Entity<TextField>,
     items: Vec<Item>,
+    /// The commands used last, the last first (UI-8).
+    recent: Vec<String>,
     /// Indices into `items`, best match first.
     shown: Vec<usize>,
     selected: usize,
@@ -64,7 +114,7 @@ pub(crate) struct CommandPalette {
 }
 
 impl CommandPalette {
-    pub(crate) fn new(items: Vec<Item>, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(items: Vec<Item>, recent: Vec<String>, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| TextField::new(cx).with_label("Type a command or folder"));
         let sub = cx.subscribe(&input, |this, _, event: &InputChanged, cx| {
             this.filter(&event.0);
@@ -73,12 +123,24 @@ impl CommandPalette {
         let mut palette = Self {
             input,
             items,
+            recent,
             shown: Vec::new(),
             selected: 0,
             _input: sub,
         };
         palette.filter("");
         palette
+    }
+
+    /// Where an item is among the commands used last; others after them.
+    fn recent_rank(&self, i: usize) -> usize {
+        (self.items[i].choice.recent_key())
+            .and_then(|key| self.recent.iter().position(|k| *k == key))
+            .unwrap_or(usize::MAX)
+    }
+
+    fn is_recent(&self, i: usize) -> bool {
+        self.recent_rank(i) != usize::MAX
     }
 
     fn filter(&mut self, query: &str) {
@@ -93,13 +155,20 @@ impl CommandPalette {
                     Choice::Folder(path) => {
                         xx_core::fuzzy::score(query, &path.to_string_lossy()).map(|s| s - 200)
                     }
-                    Choice::Action(_) => None,
+                    Choice::Action(_) | Choice::Settings(_) => None,
                 };
                 by_label.max(by_path).map(|score| (score, i))
             })
             .collect();
-        if !query.trim().is_empty() {
-            scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        // The commands used last come first; with a query, first among equal matches.
+        if query.trim().is_empty() {
+            scored.sort_by_key(|&(_, i)| (self.recent_rank(i), i));
+        } else {
+            scored.sort_by(|a, b| {
+                (b.0.cmp(&a.0))
+                    .then(self.recent_rank(a.1).cmp(&self.recent_rank(b.1)))
+                    .then(a.1.cmp(&b.1))
+            });
         }
         self.shown = scored.into_iter().map(|(_, i)| i).collect();
         self.selected = 0;
@@ -141,9 +210,10 @@ impl Render for CommandPalette {
             .map(|(row, &i)| {
                 let item = &self.items[i];
                 let selected = row == self.selected;
-                let icon = match item.choice {
-                    Choice::Action(_) => "icons/chevron-right.svg",
-                    Choice::Folder(_) => "icons/folder.svg",
+                let section = match (item.section, self.is_recent(i)) {
+                    (Some(section), true) => Some(format!("Recent · {section}")),
+                    (Some(section), false) => Some(section.to_owned()),
+                    (None, _) => None,
                 };
                 div()
                     .id(("palette-row", row))
@@ -152,14 +222,14 @@ impl Render for CommandPalette {
                     .items_center()
                     .gap(px(8.))
                     .px(px(8.))
-                    .rounded(px(4.))
+                    .rounded(p.corner(4.))
                     .cursor_pointer()
                     .when(selected, |d| d.bg(p.muted))
-                    .when(!selected, |d| d.hover(|d| d.bg(p.muted.opacity(0.5))))
+                    .when(!selected, |d| d.hover(|d| d.bg(p.row_hover)))
                     .on_click(cx.listener(move |this, _, _, cx| this.choose(row, cx)))
                     .child(
                         gpui::svg()
-                            .path(icon)
+                            .path(item.icon.clone())
                             .size(px(16.))
                             .flex_none()
                             .text_color(p.text_muted),
@@ -173,14 +243,24 @@ impl Render for CommandPalette {
                             .text_ellipsis()
                             .child(item.label.clone()),
                     )
+                    .children(section.map(|section| {
+                        div()
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .text_size(px(12.))
+                            .text_color(p.text_faint)
+                            .child(section)
+                    }))
                     .children(item.detail.clone().map(|detail| {
                         match &item.choice {
-                            Choice::Action(_) => match mkit::key_hint::KeyChord::parse(&detail) {
-                                Some(chord) => {
-                                    mkit::key_hint::KeyHint::new(chord).into_any_element()
+                            Choice::Action(_) | Choice::Settings(_) => {
+                                match mkit::key_hint::KeyChord::parse(&detail) {
+                                    Some(chord) => {
+                                        mkit::key_hint::KeyHint::new(chord).into_any_element()
+                                    }
+                                    None => div().child(detail).into_any_element(),
                                 }
-                                None => div().child(detail).into_any_element(),
-                            },
+                            }
                             Choice::Folder(_) => div()
                                 .max_w(px(240.))
                                 .whitespace_nowrap()
@@ -226,5 +306,47 @@ impl Render for CommandPalette {
                     })
                     .children(rows),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(label: &str, choice: Choice) -> Item {
+        Item {
+            label: label.into(),
+            detail: None,
+            choice,
+            icon: "icons/more.svg".into(),
+            section: Some("Other"),
+        }
+    }
+
+    /// UI-8: the commands used last come first, and first among equal matches.
+    #[gpui::test]
+    fn recent_commands_come_first(cx: &mut gpui::TestAppContext) {
+        let items = vec![
+            item("Back", Choice::Action("GoBack".into())),
+            item("New tab", Choice::Action("NewTab".into())),
+            item("Settings: Appearance", Choice::Settings("appearance")),
+            item("Home", Choice::Folder("/home/me".into())),
+        ];
+        let recent = vec!["settings:appearance".to_owned(), "NewTab".to_owned()];
+        let palette = cx.new(|cx| CommandPalette::new(items, recent, cx));
+        palette.update(cx, |palette, _| {
+            assert_eq!(palette.shown, [2, 1, 0, 3]);
+            palette.filter("new");
+            assert_eq!(palette.items[palette.shown[0]].label, "New tab");
+        });
+    }
+
+    #[test]
+    fn folders_are_not_remembered_as_commands() {
+        assert_eq!(Choice::Folder("/tmp".into()).recent_key(), None);
+        assert_eq!(
+            Choice::Settings("view").recent_key().as_deref(),
+            Some("settings:view")
+        );
     }
 }

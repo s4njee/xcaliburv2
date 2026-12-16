@@ -24,13 +24,22 @@ use crate::tree::{Kind, NodeData, NodeId, ROOT, Tree, flags};
 
 /// Write `tree` in ncdu's format. Removed nodes are left out.
 pub fn export(tree: &Tree, out: &mut impl Write) -> io::Result<()> {
+    export_as(tree, out, "xxplorer", env!("CARGO_PKG_VERSION"))
+}
+
+/// [`export`], naming the program that writes it (plain names, not escaped).
+pub fn export_as(
+    tree: &Tree,
+    out: &mut impl Write,
+    program: &str,
+    version: &str,
+) -> io::Result<()> {
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     writeln!(
         out,
-        "[1,2,{{\"progname\":\"xxplorer\",\"progver\":\"{}\",\"timestamp\":{now}}},",
-        env!("CARGO_PKG_VERSION")
+        "[1,2,{{\"progname\":\"{program}\",\"progver\":\"{version}\",\"timestamp\":{now}}},"
     )?;
     // (folder, its children, next child) — depth-first without recursion.
     let mut stack: Vec<(NodeId, Vec<NodeId>, usize)> = Vec::new();
@@ -95,6 +104,8 @@ fn write_info(tree: &Tree, id: NodeId, out: &mut impl Write) -> io::Result<()> {
         out.write_all(b",\"excluded\":\"otherfs\"")?;
     } else if f & flags::KERNEL_FS != 0 {
         out.write_all(b",\"excluded\":\"kernfs\"")?;
+    } else if f & flags::FIRMLINKED != 0 {
+        out.write_all(b",\"excluded\":\"firmlink\"")?;
     }
     if matches!(tree.kind(id), Kind::Symlink | Kind::Other) {
         out.write_all(b",\"notreg\":true")?;

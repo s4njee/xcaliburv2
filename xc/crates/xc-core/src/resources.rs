@@ -1,6 +1,6 @@
 //! Threads and memory the codecs may use.
 //!
-//! Only the seekable tar.zst writer uses threads today. Without limits it
+//! The seekable tar.zst writer and large BLAKE3 member hashes use threads. Without limits the writer
 //! takes one thread per processor that the process may run on (which
 //! already follows a cgroup CPU quota and the CPU affinity mask), and a
 //! memory budget of 2 GiB or half the memory limit, whichever is smaller.
@@ -23,7 +23,7 @@ use std::sync::{Mutex, OnceLock};
 /// Limits on threads and memory. `None` means "decide from the machine".
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Resources {
-    /// Compression threads at most. `Some(0)` is treated like `None`.
+    /// Compression and hashing workers at most. `Some(0)` is treated like `None`.
     pub threads: Option<usize>,
     /// Bytes the compressor may use across all its threads.
     pub memory_limit: Option<u64>,
@@ -153,13 +153,66 @@ pub fn zstd_plan(level: u32) -> Plan {
     plan(level, get(), detect())
 }
 
-/// The plan for `level` under `limits` on `machine`.
-pub fn plan(level: u32, limits: Resources, machine: &Machine) -> Plan {
-    let processors = limits
+fn thread_budget(limits: Resources, machine: &Machine) -> usize {
+    limits
         .threads
         .filter(|&n| n > 0)
         .unwrap_or(machine.processors)
-        .max(1);
+        .max(1)
+}
+
+const MANIFEST_WORKERS: usize = 4;
+// Two working buffers, worker stacks, and room for the tree jobs.
+const MANIFEST_RESERVE: u64 = 8 << 20;
+
+/// Workers available when member hashing runs without a concurrent compressor.
+pub fn manifest_hash_threads() -> usize {
+    manifest_threads(get(), detect())
+}
+
+fn manifest_threads(limits: Resources, machine: &Machine) -> usize {
+    if limits
+        .memory_limit
+        .unwrap_or_else(|| default_budget(machine))
+        < 32 << 20
+    {
+        return 1;
+    }
+    thread_budget(limits, machine).min(MANIFEST_WORKERS)
+}
+
+/// Divide the worker and memory budgets between seekable zstd and member hashes.
+pub fn zstd_manifest_plan(level: u32) -> (Plan, usize) {
+    manifest_plan(level, get(), detect())
+}
+
+fn manifest_plan(level: u32, limits: Resources, machine: &Machine) -> (Plan, usize) {
+    let unshared = plan(level, limits, machine);
+    let budget = thread_budget(limits, machine);
+    let hashing = manifest_threads(limits, machine).min((budget / 2).max(2));
+    if hashing < 2 {
+        return (unshared, 1);
+    }
+    let compression = budget.saturating_sub(hashing).max(1).min(unshared.threads);
+    let shared = plan(
+        level,
+        Resources {
+            threads: Some(compression),
+            memory_limit: Some(unshared.budget.saturating_sub(MANIFEST_RESERVE)),
+        },
+        machine,
+    );
+    if shared.frame_size != unshared.frame_size || shared.memory > shared.budget {
+        (unshared, 1)
+    } else {
+        // A one-thread compressor runs on the caller after each synchronous hash update.
+        (shared, hashing)
+    }
+}
+
+/// The plan for `level` under `limits` on `machine`.
+pub fn plan(level: u32, limits: Resources, machine: &Machine) -> Plan {
+    let processors = thread_budget(limits, machine);
     let budget = limits
         .memory_limit
         .unwrap_or_else(|| default_budget(machine));
@@ -313,6 +366,31 @@ mod tests {
             cgroup_memory: memory,
             physical_memory: Some(64 << 30),
         }
+    }
+
+    #[test]
+    fn manifests_share_the_compressor_limits() {
+        let machine = machine(8, Some(8 << 30));
+        let limits = |threads| Resources {
+            threads: Some(threads),
+            memory_limit: Some(256 << 20),
+        };
+        let (encoder, hashing) = manifest_plan(3, limits(4), &machine);
+        assert_eq!((encoder.threads, hashing), (2, 2));
+        assert!(encoder.memory + MANIFEST_RESERVE <= 256 << 20);
+        assert_eq!(encoder.frame_size, plan(3, limits(4), &machine).frame_size);
+        let (encoder, hashing) = manifest_plan(3, limits(2), &machine);
+        assert_eq!((encoder.threads, hashing), (1, 2));
+        let (encoder, hashing) = manifest_plan(3, limits(1), &machine);
+        assert_eq!((encoder.threads, hashing), (1, 1));
+        let tight = Resources {
+            memory_limit: Some(32 << 20),
+            ..limits(4)
+        };
+        assert_eq!(
+            manifest_plan(3, tight, &machine),
+            (plan(3, tight, &machine), 1)
+        );
     }
 
     #[test]

@@ -56,16 +56,108 @@ struct Extraction {
     would_spill_without_wrapper: bool,
 }
 
+/// EXT-4, DD6.3: the limits `xc extract` would apply, and the first this archive would pass.
+#[derive(Serialize)]
+struct LimitReport {
+    #[serde(flatten)]
+    limits: xc_core::job::Limits,
+    stops_at: Option<&'static str>,
+}
+
 #[derive(Serialize)]
 struct Report {
     #[serde(flatten)]
     archive: ArchiveInfo,
     safety: Safety,
+    limits: LimitReport,
     extraction: Extraction,
     largest_members: Vec<Largest>,
     size_by_file_type: BTreeMap<String, FileType>,
     tar_dialect: Option<String>,
     zip_creator_tool: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    envelope: Option<Envelope>,
+}
+
+/// How the whole archive is encrypted, as its age header says (PQ1.2).
+#[derive(Serialize)]
+struct Envelope {
+    format: &'static str,
+    /// Who can open it, in words, without any key.
+    to: String,
+    passphrase: bool,
+    post_quantum: bool,
+    /// The encrypted file's size.
+    size: u64,
+}
+
+impl Envelope {
+    fn read(archive: &Path) -> Result<Option<Self>> {
+        let Some(header) = crate::age_args::header(archive)? else {
+            return Ok(None);
+        };
+        Ok(Some(Self::of(archive, &header)?))
+    }
+
+    fn of(archive: &Path, header: &xc_core::envelope::Header) -> Result<Self> {
+        Ok(Self {
+            format: "age",
+            to: header.describe(),
+            passphrase: header.is_passphrase(),
+            post_quantum: header.post_quantum(),
+            size: std::fs::metadata(archive)?.len(),
+        })
+    }
+
+    fn line(&self) -> String {
+        let mut line = if self.passphrase {
+            "the whole archive, with age and a passphrase".to_owned()
+        } else {
+            format!("the whole archive, with age, to {}", self.to)
+        };
+        if !self.post_quantum {
+            line.push_str(" (not safe against a future quantum computer)");
+        }
+        line
+    }
+}
+
+/// The report for an age-encrypted archive that no key was given for.
+pub fn sealed(archive: &Path, header: &xc_core::envelope::Header, json: bool) -> Result<()> {
+    use std::io::Write;
+    let envelope = Envelope::of(archive, header)?;
+    let mut out = std::io::stdout().lock();
+    if json {
+        #[derive(Serialize)]
+        struct Sealed<'a> {
+            path: &'a Path,
+            envelope: Envelope,
+        }
+        serde_json::to_writer_pretty(
+            &mut out,
+            &Sealed {
+                path: archive,
+                envelope,
+            },
+        )
+        .map_err(std::io::Error::from)?;
+        writeln!(out)?;
+        return Ok(());
+    }
+    let hint = if envelope.passphrase {
+        "give --password-file FILE, or run on a terminal, to see inside"
+    } else {
+        "give the matching key with --identity FILE to see inside"
+    };
+    let report = format!(
+        "Archive:      {}\nSize:         {}\nEncrypted:    {}\nContents:     hidden; {hint}\n",
+        crate::listing::safe(&archive.to_string_lossy()),
+        bytes(envelope.size),
+        envelope.line(),
+    );
+    let theme = crate::theme::detect(std::io::stdout().is_terminal());
+    out.write_all(paint(&report, &theme).as_bytes())?;
+    Ok(())
 }
 
 fn analyse(index: &ArchiveIndex) -> Result<Report> {
@@ -78,6 +170,11 @@ fn analyse(index: &ArchiveIndex) -> Result<Report> {
     }
     let mut largest_members: Vec<Largest> = Vec::new();
     let mut size_by_file_type: BTreeMap<String, FileType> = BTreeMap::new();
+    let mut totals = xc_core::job::LimitTotals {
+        archive_bytes: (archive.archive_size > 0).then_some(archive.archive_size),
+        members: archive.entries,
+        ..Default::default()
+    };
     for entry in index.entries() {
         xc_core::check_interrupt()?;
         let name = if index.format() == Format::Zip {
@@ -85,6 +182,7 @@ fn analyse(index: &ArchiveIndex) -> Result<Report> {
         } else {
             Path::new(OsStr::from_bytes(&entry.raw_name))
         };
+        totals.deepest = totals.deepest.max(name.components().count());
         let absolute = name.is_absolute();
         let parent = name.components().any(|part| part == Component::ParentDir);
         if absolute {
@@ -115,6 +213,8 @@ fn analyse(index: &ArchiveIndex) -> Result<Report> {
             let category = size_by_file_type.entry(ext).or_default();
             category.files = category.files.saturating_add(1);
             category.bytes = category.bytes.saturating_add(entry.size);
+            totals.bytes = totals.bytes.saturating_add(entry.size);
+            totals.largest = totals.largest.max(entry.size);
             let at = largest_members.partition_point(|other| {
                 other.size > entry.size || (other.size == entry.size && other.name <= entry.name)
             });
@@ -149,9 +249,14 @@ fn analyse(index: &ArchiveIndex) -> Result<Report> {
     let tar_dialect = matches!(index.format(), Format::Tar(_))
         .then(|| archive.creator.clone())
         .flatten();
+    let limits = crate::limits_args::ExtractLimits::default().limits();
     Ok(Report {
         archive,
         safety,
+        limits: LimitReport {
+            limits,
+            stops_at: limits.stops_at(totals),
+        },
         extraction: Extraction {
             layout,
             top_level,
@@ -161,12 +266,14 @@ fn analyse(index: &ArchiveIndex) -> Result<Report> {
         size_by_file_type,
         tar_dialect,
         zip_creator_tool: None,
+        envelope: None,
     })
 }
 
 pub fn run(archive: &Path, json: bool, display: &progress::Display, no_pager: bool) -> Result<u64> {
     let options = OpenOptions::new().progress(display.progress().clone());
-    let info = analyse(&ArchiveIndex::open_with(archive, &options)?)?;
+    let mut info = analyse(&ArchiveIndex::open_with(archive, &options)?)?;
+    info.envelope = Envelope::read(archive)?;
     let tty = std::io::stdout().is_terminal();
     if tty {
         display.clear_live_rows();
@@ -319,6 +426,24 @@ fn render_report(report: &Report) -> String {
     use std::fmt::Write;
     let safe = crate::listing::safe;
     let mut out = render(&report.archive);
+    if let Some(envelope) = &report.envelope {
+        // The archive inside is not encrypted itself; the age file around it is.
+        out = out
+            .lines()
+            .map(|line| match line.strip_prefix("Encrypted:") {
+                Some(rest) => {
+                    let pad = rest.len() - rest.trim_start().len();
+                    format!(
+                        "Encrypted:{}{}\nAge file:     {}\n",
+                        " ".repeat(pad),
+                        envelope.line(),
+                        bytes(envelope.size)
+                    )
+                }
+                None => format!("{line}\n"),
+            })
+            .collect();
+    }
     if report.archive.format == Format::Zip {
         let _ = writeln!(
             out,
@@ -359,6 +484,14 @@ fn render_report(report: &Report) -> String {
                 let _ = writeln!(out, "                {}", safe(name));
             }
         }
+    }
+    let _ = writeln!(out, "Limits:       {}", report.limits.limits.describe());
+    if let Some(limit) = report.limits.stops_at {
+        let _ = writeln!(
+            out,
+            "Warning:      xc extract would stop at the {limit} limit; {}",
+            crate::limits_args::flag(limit)
+        );
     }
     if report.safety.high_expansion {
         let _ = writeln!(

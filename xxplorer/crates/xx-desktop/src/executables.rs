@@ -60,7 +60,7 @@ pub fn decide(setting: RunExecutables, program: Option<Program>, untrusted: bool
 pub fn argv(path: &Path, terminal: bool) -> Vec<OsString> {
     let mut argv: Vec<OsString> = Vec::new();
     if terminal {
-        argv.extend(terminal_command(path.parent()).into_iter().map(Into::into));
+        argv.extend(terminal_command(path.parent()));
         argv.push("-e".into());
     }
     argv.push(path.as_os_str().to_owned());

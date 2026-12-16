@@ -19,6 +19,8 @@ pub struct TabState {
     pub split_ratio: f32,
     pub left_view: PaneView,
     pub right_view: PaneView,
+    /// Pinned (UI-13): narrow, among the first tabs, and kept by Close other tabs.
+    pub pinned: bool,
 }
 
 impl TabState {
@@ -30,6 +32,7 @@ impl TabState {
             split_ratio: 0.5,
             left_view: PaneView::default(),
             right_view: PaneView::default(),
+            pinned: false,
         }
     }
 }
@@ -49,6 +52,8 @@ pub struct Geometry {
     pub width: u32,
     pub height: u32,
     pub mode: WindowMode,
+    /// The display `x` and `y` are counted from, where positions are per display (macOS).
+    pub display: Option<u128>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -57,6 +62,8 @@ pub struct WindowState {
     pub active_tab: usize,
     pub geometry: Option<Geometry>,
     pub sidebar_visible: bool,
+    /// What the system itself wants to know to put the window back: on macOS, its Space.
+    pub native: Option<Vec<u8>>,
 }
 
 impl WindowState {
@@ -66,6 +73,7 @@ impl WindowState {
             active_tab: 0,
             geometry: None,
             sidebar_visible: true,
+            native: None,
         }
     }
 }
@@ -95,6 +103,16 @@ impl SessionStore {
                  window_position INTEGER NOT NULL, tab_position INTEGER NOT NULL,
                  side INTEGER NOT NULL, scroll REAL NOT NULL, selection BLOB NOT NULL,
                  PRIMARY KEY (window_position, tab_position, side)
+             );
+             CREATE TABLE IF NOT EXISTS session_native (
+                 window_position INTEGER PRIMARY KEY, display BLOB, state BLOB
+             );",
+        )?;
+        // A table of its own, so a session saved before pinning still loads unchanged.
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS session_pinned (
+                 window_position INTEGER NOT NULL, tab_position INTEGER NOT NULL,
+                 PRIMARY KEY (window_position, tab_position)
              );",
         )?;
         Ok(Self(conn))
@@ -102,13 +120,18 @@ impl SessionStore {
 
     pub fn load(&self) -> rusqlite::Result<Vec<WindowState>> {
         let mut windows = self.0.prepare(
-            "SELECT position, active_tab, sidebar_visible, x, y, width, height, mode
-             FROM session_window ORDER BY position",
+            "SELECT position, active_tab, sidebar_visible, x, y, width, height, mode, display,
+                    state
+             FROM session_window LEFT JOIN session_native ON window_position = position
+             ORDER BY position",
         )?;
         let mut tabs = self.0.prepare(
             "SELECT left_path, right_path, right_active, split_ratio, position
              FROM session_tab WHERE window_position = ? ORDER BY position",
         )?;
+        let mut pinned = self
+            .0
+            .prepare("SELECT tab_position FROM session_pinned WHERE window_position = ?")?;
         let mut panes = self.0.prepare(
             "SELECT side, scroll, selection FROM session_pane
              WHERE window_position = ? AND tab_position = ?",
@@ -127,6 +150,9 @@ impl SessionStore {
                         width,
                         height,
                         mode,
+                        display: (row.get::<_, Option<Vec<u8>>>(8)?)
+                            .and_then(|id| id.try_into().ok())
+                            .map(u128::from_be_bytes),
                     })
                 }
                 _ => None,
@@ -136,11 +162,12 @@ impl SessionStore {
                 row.get::<_, i64>(1)?,
                 row.get(2)?,
                 geometry,
+                row.get::<_, Option<Vec<u8>>>(9)?,
             ))
         })?;
         let mut out = Vec::new();
         for window in windows {
-            let (position, active_tab, sidebar_visible, geometry) = window?;
+            let (position, active_tab, sidebar_visible, geometry, native) = window?;
             let mut tabs = tabs
                 .query_map([position], |row| {
                     let left = decode_path(row.get(0)?);
@@ -156,10 +183,17 @@ impl SessionStore {
                             split_ratio,
                             left_view: PaneView::default(),
                             right_view: PaneView::default(),
+                            pinned: false,
                         },
                     ))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
+            let pinned_rows = pinned
+                .query_map([position], |row| row.get::<_, i64>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for (tab_position, tab) in &mut tabs {
+                tab.pinned = pinned_rows.contains(tab_position);
+            }
             for (tab_position, tab) in &mut tabs {
                 let views = panes.query_map(params![position, *tab_position], |row| {
                     let view = PaneView {
@@ -184,6 +218,7 @@ impl SessionStore {
                     tabs,
                     geometry,
                     sidebar_visible,
+                    native,
                 });
             }
         }
@@ -194,8 +229,10 @@ impl SessionStore {
     pub fn save(&mut self, windows: &[WindowState]) -> rusqlite::Result<()> {
         let tx = self.0.transaction()?;
         tx.execute_batch(
-            "DELETE FROM session_pane; DELETE FROM session_tab; DELETE FROM session_window;",
+            "DELETE FROM session_pane; DELETE FROM session_tab; DELETE FROM session_window;
+             DELETE FROM session_native;",
         )?;
+        tx.execute("DELETE FROM session_pinned", [])?;
         {
             let mut window_stmt = tx.prepare(
                 "INSERT INTO session_window
@@ -228,6 +265,18 @@ impl SessionStore {
                     g.map(|g| g.height),
                     mode,
                 ])?;
+                let display = g.and_then(|g| g.display).map(u128::to_be_bytes);
+                if display.is_some() || window.native.is_some() {
+                    tx.execute(
+                        "INSERT INTO session_native (window_position, display, state)
+                         VALUES (?, ?, ?)",
+                        params![
+                            position as i64,
+                            display.as_ref().map(|id| id.as_slice()),
+                            window.native,
+                        ],
+                    )?;
+                }
                 for (index, tab) in window.tabs.iter().enumerate() {
                     tab_stmt.execute(params![
                         position as i64,
@@ -237,6 +286,13 @@ impl SessionStore {
                         tab.right_active,
                         tab.split_ratio,
                     ])?;
+                    if tab.pinned {
+                        tx.execute(
+                            "INSERT INTO session_pinned (window_position, tab_position)
+                             VALUES (?, ?)",
+                            params![position as i64, index as i64],
+                        )?;
+                    }
                     let right = tab.right.as_ref().map(|_| &tab.right_view);
                     for (side, view) in
                         std::iter::once((0, &tab.left_view)).chain(right.map(|view| (1, view)))
@@ -301,15 +357,19 @@ mod tests {
                 selection: vec!["/two/x".into()],
                 scroll: 0.,
             },
+            pinned: false,
         });
+        first.tabs[0].pinned = true;
         first.active_tab = 1;
         first.sidebar_visible = false;
+        first.native = Some(vec![0, 1, 255]);
         first.geometry = Some(Geometry {
             x: -20,
             y: 40,
             width: 1130,
             height: 830,
             mode: WindowMode::Maximized,
+            display: Some(u128::MAX - 7),
         });
         let second = WindowState::single("/three".into());
         let mut store = SessionStore::open(&path).unwrap();

@@ -2,8 +2,13 @@
 //!
 //! - **Blackbird** dark and light: dense, IBM Plex, square-ish, one accent per app
 //!   ([`Accent`]: amber for xxplorer, red for xxtract, indigo for xxbackup).
-//! - **mkit** dark and light: mkit's shadcn dark, and Metal Light (shadcn light with Finder's
-//!   grey metal colours and a blue accent), in Geist.
+//! - **Dark**: OpenCode's desktop app (2026-12-14): near-black window, rounded grey panels,
+//!   neutral selections and a blue accent, in Inter and OpenMono.
+//! - **Light**: Metal Light, mkit's shadcn light with Finder's grey metal colours and a blue
+//!   accent, in Geist.
+//! - **macOS** dark and light: Finder on Tahoe (2026-12-16, the canvas's "Browse · macOS
+//!   native" boards): a floating sidebar card, capsule toolbar groups, striped rows and
+//!   selections filled with the system's selection blue, in the system font on a Mac.
 //! - **High contrast**: mkit's.
 //!
 //! Every theme fills the same [`Palette`], so a widget written against it paints in all five.
@@ -19,22 +24,26 @@ use mkit::core::theme::{self as mk, ShadowToken, Theme};
 use crate::fonts;
 use crate::scale::{self, px};
 
-/// The five themes.
+/// The themes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Scheme {
     BlackbirdDark,
     BlackbirdLight,
     MkitDark,
     MkitLight,
+    MacDark,
+    MacLight,
     HighContrast,
 }
 
 impl Scheme {
-    pub const ALL: [Scheme; 5] = [
+    pub const ALL: [Scheme; 7] = [
         Scheme::BlackbirdDark,
         Scheme::BlackbirdLight,
         Scheme::MkitDark,
         Scheme::MkitLight,
+        Scheme::MacDark,
+        Scheme::MacLight,
         Scheme::HighContrast,
     ];
 
@@ -44,6 +53,8 @@ impl Scheme {
             Scheme::BlackbirdLight => "blackbird-light",
             Scheme::MkitDark => "mkit-dark",
             Scheme::MkitLight => "mkit-light",
+            Scheme::MacDark => "macos-dark",
+            Scheme::MacLight => "macos-light",
             Scheme::HighContrast => "high-contrast",
         }
     }
@@ -53,11 +64,19 @@ impl Scheme {
     }
 
     pub fn is_dark(self) -> bool {
-        !matches!(self, Scheme::BlackbirdLight | Scheme::MkitLight)
+        !matches!(
+            self,
+            Scheme::BlackbirdLight | Scheme::MkitLight | Scheme::MacLight
+        )
+    }
+
+    /// The macOS themes, with Finder's shape.
+    pub fn is_mac(self) -> bool {
+        matches!(self, Scheme::MacDark | Scheme::MacLight)
     }
 }
 
-/// What the user picked: a theme, or System (mkit dark or light, following the desktop).
+/// What the user picked: a theme, or System (Dark or Light, following the desktop).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Choice {
     #[default]
@@ -66,16 +85,20 @@ pub enum Choice {
     BlackbirdLight,
     Dark,
     Light,
+    MacDark,
+    MacLight,
     HighContrast,
 }
 
 impl Choice {
-    pub const ALL: [Choice; 6] = [
+    pub const ALL: [Choice; 8] = [
         Choice::System,
         Choice::Blackbird,
         Choice::BlackbirdLight,
         Choice::Dark,
         Choice::Light,
+        Choice::MacDark,
+        Choice::MacLight,
         Choice::HighContrast,
     ];
 
@@ -87,6 +110,8 @@ impl Choice {
             Choice::BlackbirdLight => "blackbird-light",
             Choice::Dark => "dark",
             Choice::Light => "light",
+            Choice::MacDark => "macos-dark",
+            Choice::MacLight => "macos-light",
             Choice::HighContrast => "high-contrast",
         }
     }
@@ -101,6 +126,8 @@ impl Choice {
             "blackbird-light" => Choice::BlackbirdLight,
             "dark" | "mkit-dark" | "shadcn-dark" | "dark-chrome" => Choice::Dark,
             "light" | "mkit-light" | "metal-light" | "shadcn-light" => Choice::Light,
+            "macos-dark" => Choice::MacDark,
+            "macos-light" => Choice::MacLight,
             "high-contrast" => Choice::HighContrast,
             _ => return None,
         })
@@ -113,6 +140,8 @@ impl Choice {
             Choice::BlackbirdLight => "Blackbird light",
             Choice::Dark => "Dark",
             Choice::Light => "Light",
+            Choice::MacDark => "macOS dark",
+            Choice::MacLight => "macOS light",
             Choice::HighContrast => "High contrast",
         }
     }
@@ -126,12 +155,18 @@ impl Choice {
             Choice::BlackbirdLight => Scheme::BlackbirdLight,
             Choice::Dark => Scheme::MkitDark,
             Choice::Light => Scheme::MkitLight,
+            Choice::MacDark => Scheme::MacDark,
+            Choice::MacLight => Scheme::MacLight,
             Choice::HighContrast => Scheme::HighContrast,
         }
     }
 
     pub fn is_blackbird(self) -> bool {
         matches!(self, Choice::Blackbird | Choice::BlackbirdLight)
+    }
+
+    pub fn is_mac(self) -> bool {
+        matches!(self, Choice::MacDark | Choice::MacLight)
     }
 }
 
@@ -280,6 +315,8 @@ impl Palette {
             Scheme::BlackbirdLight => blackbird_light(accent),
             Scheme::MkitDark => mkit_dark(),
             Scheme::MkitLight => mkit_light(),
+            Scheme::MacDark => mac_dark(),
+            Scheme::MacLight => mac_light(),
             Scheme::HighContrast => high_contrast(),
         }
     }
@@ -310,8 +347,8 @@ impl Palette {
     /// radii, control heights and type sizes).
     pub fn mkit(&self) -> Theme {
         let mut theme = match self.scheme {
-            Scheme::BlackbirdDark | Scheme::MkitDark => mk::SHADCN_DARK,
-            Scheme::BlackbirdLight | Scheme::MkitLight => mk::SHADCN_LIGHT,
+            Scheme::BlackbirdDark | Scheme::MkitDark | Scheme::MacDark => mk::SHADCN_DARK,
+            Scheme::BlackbirdLight | Scheme::MkitLight | Scheme::MacLight => mk::SHADCN_LIGHT,
             Scheme::HighContrast => mk::HIGH_CONTRAST,
         };
         theme.name = self.scheme.name();
@@ -337,6 +374,39 @@ impl Palette {
             theme.controls.small = self.h_control;
             theme.controls.medium = self.h_header;
             theme.typography.body = 12.;
+            theme.typography.caption = 11.;
+            theme.typography.body_emphasis = 13.;
+            theme.shadows.medium = self.shadow_menu;
+            theme.shadows.large = self.shadow_modal;
+        }
+        if self.scheme == Scheme::MkitDark {
+            // Cards and tracks are raised from the panel, not cut down to the window.
+            theme.colors.surface = self.bg_control;
+            // OpenCode's: 13 px text, 28 px controls and menu rows, 2 px round them in a menu
+            // or a segmented control, 4/6/10 px corners.
+            theme.radii.small = self.radius_chip;
+            theme.radii.medium = self.radius_control;
+            theme.radii.large = self.radius_panel;
+            theme.radii.pill = self.radius_full;
+            theme.controls.small = self.h_header;
+            theme.controls.medium = self.h_header;
+            theme.controls.large = 32.;
+            theme.spacing.xsmall = 2.;
+            theme.typography.body = 13.;
+            theme.typography.caption = 12.;
+            theme.typography.body_emphasis = 13.;
+            theme.shadows.medium = self.shadow_menu;
+            theme.shadows.large = self.shadow_modal;
+        }
+        if self.scheme.is_mac() {
+            // AppKit's: 13 px text, 11 px captions, 6/8/10 px corners, 24 px controls.
+            theme.radii.small = self.radius_chip;
+            theme.radii.medium = self.radius_control;
+            theme.radii.large = self.radius_panel;
+            theme.radii.pill = self.radius_full;
+            theme.controls.small = self.h_control;
+            theme.controls.medium = self.h_header;
+            theme.typography.body = 13.;
             theme.typography.caption = 11.;
             theme.typography.body_emphasis = 13.;
             theme.shadows.medium = self.shadow_menu;
@@ -513,55 +583,78 @@ fn mkit_sizes(dark: Palette) -> Palette {
     }
 }
 
-/// mkit's shadcn dark (its accent is near-white), with Blackbird's status colours where
-/// shadcn has none.
+/// Dark: OpenCode's desktop app (2026-12-14; its `theme.json` at f938afa). Its greys run
+/// 1200 (the window) 1100 (panels) 1000 (raised) 900 (selected) and its borders are white at 8,
+/// 10 and 20 %, here as the solid colours they make on a panel.
 fn mkit_dark() -> Palette {
     Palette {
-        bg_canvas: rgb(0x000000),
-        bg_app: rgb(0x0a0a0a),
-        bg_row_alt: rgb(0x111111),
-        bg_panel: rgb(0x0a0a0a),
-        bg_chrome: rgb(0x171717),
-        bg_elevated: rgb(0x262626),
-        bg_control: rgb(0x171717),
-        bg_control_active: rgb(0x272727),
-        bg_control_selected: rgb(0x404040),
-        bg_track: rgb(0x262626),
-        bg_track_dim: rgb(0x1c1c1c),
-        bg_sidebar: rgb(0x171717),
-        bg_toolbar: rgb(0x0a0a0a),
-        border_strong: rgb(0x525252),
-        border_default: rgb(0x404040),
-        border_control: rgb(0x2e2e2e),
-        border_subtle: rgb(0x2e2e2e),
-        border_row: rgb(0x1c1c1c),
-        border_row_dim: rgb(0x171717),
-        border_window: rgb(0x404040),
+        bg_canvas: rgb(0x080808),
+        bg_app: rgb(0x161616),
+        bg_row_alt: rgb(0x1b1b1b),
+        bg_panel: rgb(0x161616),
+        bg_chrome: rgb(0x080808),
+        bg_elevated: rgb(0x242424),
+        bg_control: rgb(0x242424),
+        bg_control_active: rgb(0x2e2e2e),
+        bg_control_selected: rgb(0x3a3a3a),
+        bg_track: rgb(0x2e2e2e),
+        bg_track_dim: rgb(0x242424),
+        bg_sidebar: rgb(0x080808),
+        bg_toolbar: rgb(0x161616),
+        border_strong: rgb(0x454545),
+        border_default: rgb(0x2d2d2d),
+        border_control: rgb(0x2d2d2d),
+        border_subtle: rgb(0x292929),
+        border_row: rgb(0x242424),
+        border_row_dim: rgb(0x1c1c1c),
+        border_window: rgb(0x2d2d2d),
         text_primary: rgb(0xfafafa),
-        text_body: rgb(0xe5e5e5),
-        text_secondary: rgb(0xd4d4d4),
-        text_muted: rgb(0xb5b5b5),
-        text_dim: rgb(0xa3a3a3),
-        text_faint: rgb(0x8a8a8a),
-        text_fainter: rgb(0x737373),
+        text_body: rgb(0xf2f2f2),
+        text_secondary: rgb(0xdbdbdb),
+        text_muted: rgb(0xaeaeae),
+        text_dim: rgb(0xaeaeae),
+        text_faint: rgb(0x808080),
+        text_fainter: rgb(0x808080),
         text_ghost: rgb(0x5c5c5c),
-        state_disabled: rgb(0x737373),
-        accent: rgb(0xfafafa),
-        accent_tint: tint(250, 250, 250, 0.10),
-        accent_text: rgb(0xfafafa),
-        on_accent: rgb(0x171717),
-        progress_complete: rgb(0x4ade80),
-        status_error: rgb(0xf87171),
-        status_warn: rgb(0xfacc15),
-        shadow_window: shadow(0., 4., 12., 0.5),
-        shadow_modal: shadow(0., 4., 12., 0.5),
-        shadow_menu: shadow(0., 2., 6., 0.38),
+        state_disabled: rgb(0x5c5c5c),
+        accent: rgb(0x3b5cf6),
+        accent_tint: tint(59, 92, 246, 0.16),
+        accent_text: rgb(0xa2bcff),
+        on_accent: rgb(0xffffff),
+        rate_up: rgb(0x65d9eb),
+        rate_up_tint: tint(101, 217, 235, 0.12),
+        rate_up_text: rgb(0xa3e4ef),
+        progress_active: rgb(0x7698fd),
+        progress_complete: rgb(0x6bd586),
+        status_error: rgb(0xf17471),
+        status_warn: rgb(0xf2cf76),
+        label_apps: rgb(0x9e99f7),
+        label_apps_text: rgb(0xb9b8f5),
+        radius_chip: 4.,
+        radius_control: 6.,
+        radius_card: 6.,
+        radius_panel: 10.,
+        h_toolbar: 48.,
+        h_row: 28.,
+        h_row_compact: 28.,
+        h_header: 28.,
+        h_control: 24.,
+        font_sans: r#""Xcalibur Inter", "Inter", system-ui, sans-serif"#,
+        font_native: r#""Xcalibur Inter", "Inter", system-ui, sans-serif"#,
+        font_mono: r#""Xcalibur OpenMono", ui-monospace, monospace"#,
+        shadow_window: shadow(0., 8., 16., 0.3),
+        shadow_modal: shadow(0., 16., 32., 0.3),
+        shadow_menu: shadow(0., 8., 16., 0.3),
         scheme: Scheme::MkitDark,
-        focus: rgb(0xa3a3a3),
-        warn_tint: tint(250, 204, 21, 0.12),
-        error_tint: tint(248, 113, 113, 0.14),
-        error_text: rgb(0xfca5a5),
-        ..mkit_sizes(blackbird_dark(Accent::Amber))
+        dense: false,
+        focus: rgb(0xa2bcff),
+        font: fonts::INTER,
+        mono: fonts::OPEN_MONO,
+        warn_tint: tint(242, 207, 118, 0.12),
+        apps_tint: tint(158, 153, 247, 0.14),
+        error_tint: tint(241, 116, 113, 0.14),
+        error_text: rgb(0xf29b96),
+        ..blackbird_dark(Accent::Amber)
     }
 }
 
@@ -623,6 +716,147 @@ fn mkit_light() -> Palette {
         error_tint: tint(220, 38, 38, 0.10),
         error_text: rgb(0x991b1b),
         ..mkit_sizes(blackbird_dark(Accent::Amber))
+    }
+}
+
+/// macOS dark: the canvas's "Browse · macOS native" board. A #1e1e20 window, the sidebar a
+/// #2a2a2d card, white at 7–16 % for controls and selections, drawn here as the solid colours
+/// they make on the window. Selections are AppKit's selected-content blue (#0058d0), which
+/// keeps white text at 4.5:1 where the board's control accent (#0a84ff) would not; that one
+/// is the focus ring, and links are the board's #4aa3ff.
+fn mac_dark() -> Palette {
+    Palette {
+        bg_canvas: rgb(0x111214),
+        bg_app: rgb(0x1e1e20),
+        bg_row_alt: rgb(0x262628),
+        bg_panel: rgb(0x1e1e20),
+        bg_chrome: rgb(0x1e1e20),
+        bg_elevated: rgb(0x2c2c2e),
+        bg_control: rgb(0x2e2e30),
+        bg_control_active: rgb(0x39393b),
+        bg_control_selected: rgb(0x424244),
+        bg_track: rgb(0x39393b),
+        bg_track_dim: rgb(0x2e2e30),
+        bg_sidebar: rgb(0x2a2a2d),
+        bg_toolbar: rgb(0x1e1e20),
+        border_strong: rgb(0x4b4b4d),
+        border_default: rgb(0x343436),
+        border_control: rgb(0x3b3b3d),
+        border_subtle: rgb(0x2e2e30),
+        border_row: rgb(0x2b2b2d),
+        border_row_dim: rgb(0x262628),
+        border_window: rgb(0x3d3d3f),
+        text_primary: rgb(0xededed),
+        text_body: rgb(0xe4e4e5),
+        text_secondary: rgb(0xc4c4c5),
+        text_muted: rgb(0xb0b0b1),
+        text_dim: rgb(0xa6a6a7),
+        text_faint: rgb(0x949495),
+        text_fainter: rgb(0x838384),
+        text_ghost: rgb(0x626264),
+        state_disabled: rgb(0x626264),
+        accent: rgb(0x0058d0),
+        accent_tint: tint(10, 132, 255, 0.16),
+        accent_text: rgb(0x4aa3ff),
+        on_accent: rgb(0xffffff),
+        rate_up: rgb(0x64d2ff),
+        rate_up_tint: tint(100, 210, 255, 0.12),
+        rate_up_text: rgb(0x8adcff),
+        progress_active: rgb(0x0a84ff),
+        progress_complete: rgb(0x30d158),
+        status_error: rgb(0xff6961),
+        status_warn: rgb(0xff9f0a),
+        label_apps: rgb(0xbf5af2),
+        label_apps_text: rgb(0xda8fff),
+        radius_chip: 4.,
+        radius_control: 6.,
+        radius_card: 8.,
+        radius_panel: 10.,
+        radius_native: 8.,
+        radius_native_window: 18.,
+        h_toolbar: 52.,
+        h_native_toolbar: 52.,
+        h_row: 24.,
+        h_row_compact: 24.,
+        h_header: 26.,
+        h_control: 24.,
+        font_sans: r#"-apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif"#,
+        font_native: r#"-apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif"#,
+        font_mono: r#"ui-monospace, "SF Mono", monospace"#,
+        shadow_window: shadow(0., 30., 80., 0.55),
+        shadow_modal: shadow(0., 22., 60., 0.5),
+        shadow_menu: shadow(0., 10., 30., 0.45),
+        scheme: Scheme::MacDark,
+        dense: false,
+        focus: rgb(0x0a84ff),
+        font: fonts::MAC_UI,
+        mono: fonts::MAC_MONO,
+        warn_tint: tint(255, 159, 10, 0.12),
+        apps_tint: tint(191, 90, 242, 0.14),
+        error_tint: tint(255, 105, 97, 0.14),
+        error_text: rgb(0xff9f99),
+        ..blackbird_dark(Accent::Amber)
+    }
+}
+
+/// macOS light: the board's light twin. A white window, a #f0f0f3 sidebar card, black at
+/// 6–12 % for controls and selections; the selection is AppKit's #0063e1 (the board's #007aff
+/// gives white text 4:1), links #0068da, status colours Apple's darker accessible ones.
+fn mac_light() -> Palette {
+    Palette {
+        bg_canvas: rgb(0xdcdde2),
+        bg_app: rgb(0xffffff),
+        bg_row_alt: rgb(0xf6f6f6),
+        bg_panel: rgb(0xffffff),
+        bg_chrome: rgb(0xffffff),
+        bg_elevated: rgb(0xffffff),
+        bg_control: rgb(0xf0f0f0),
+        bg_control_active: rgb(0xe6e6e6),
+        bg_control_selected: rgb(0xe0e0e0),
+        bg_track: rgb(0xe3e3e3),
+        bg_track_dim: rgb(0xededed),
+        bg_sidebar: rgb(0xf0f0f3),
+        bg_toolbar: rgb(0xffffff),
+        border_strong: rgb(0xc4c4c4),
+        border_default: rgb(0xdedede),
+        border_control: rgb(0xd4d4d4),
+        border_subtle: rgb(0xebebeb),
+        border_row: rgb(0xf0f0f0),
+        border_row_dim: rgb(0xf5f5f5),
+        border_window: rgb(0xc8c8c8),
+        text_primary: rgb(0x1f1f1f),
+        text_body: rgb(0x262626),
+        text_secondary: rgb(0x474747),
+        text_muted: rgb(0x5e5e5e),
+        text_dim: rgb(0x666666),
+        text_faint: rgb(0x737373),
+        text_fainter: rgb(0x949494),
+        text_ghost: rgb(0xb8b8b8),
+        state_disabled: rgb(0xb8b8b8),
+        accent: rgb(0x0063e1),
+        accent_tint: tint(0, 122, 255, 0.10),
+        accent_text: rgb(0x0068da),
+        on_accent: rgb(0xffffff),
+        rate_up: rgb(0x0a6a8a),
+        rate_up_tint: tint(10, 106, 138, 0.10),
+        rate_up_text: rgb(0x0b5568),
+        progress_active: rgb(0x007aff),
+        progress_complete: rgb(0x248a3d),
+        status_error: rgb(0xd70015),
+        status_warn: rgb(0xa05a00),
+        label_apps: rgb(0x8944ab),
+        label_apps_text: rgb(0x6d2f8c),
+        shadow_window: shadow(0., 22., 60., 0.22),
+        shadow_modal: shadow(0., 18., 48., 0.22),
+        shadow_menu: shadow(0., 8., 24., 0.18),
+        scheme: Scheme::MacLight,
+        dark: false,
+        focus: rgb(0x007aff),
+        warn_tint: tint(160, 90, 0, 0.10),
+        apps_tint: tint(137, 68, 171, 0.10),
+        error_tint: tint(215, 0, 21, 0.10),
+        error_text: rgb(0xa3000f),
+        ..mac_dark()
     }
 }
 
@@ -861,7 +1095,13 @@ pub(crate) mod tests {
             Palette::new(Scheme::BlackbirdLight, Accent::Red).accent,
             rgb(0xb91c1c)
         );
-        for scheme in [Scheme::MkitDark, Scheme::MkitLight, Scheme::HighContrast] {
+        for scheme in [
+            Scheme::MkitDark,
+            Scheme::MkitLight,
+            Scheme::MacDark,
+            Scheme::MacLight,
+            Scheme::HighContrast,
+        ] {
             assert_eq!(
                 Palette::new(scheme, Accent::Amber),
                 Palette::new(scheme, Accent::Red)
@@ -870,10 +1110,45 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn mkit_dark_and_high_contrast_are_mkits_own() {
-        let ours = Palette::new(Scheme::MkitDark, Accent::Amber).mkit();
-        assert_eq!(ours.colors, mk::SHADCN_DARK.colors);
-        assert_eq!(ours.radii, mk::SHADCN_DARK.radii);
+    fn dark_gives_mkit_opencodes_sizes() {
+        let t = Palette::new(Scheme::MkitDark, Accent::Amber).mkit();
+        assert_eq!((t.typography.body, t.typography.caption), (13., 12.));
+        assert_eq!(
+            (t.radii.small, t.radii.medium, t.radii.large),
+            (4., 6., 10.)
+        );
+        assert_eq!((t.controls.small, t.controls.medium), (28., 28.));
+        assert_eq!(t.colors.background, rgb(0x161616));
+        assert_eq!(t.colors.accent, rgb(0x3b5cf6));
+    }
+
+    #[test]
+    fn macos_is_the_boards_finder_in_both_appearances() {
+        for (scheme, window, sidebar, dark) in [
+            (Scheme::MacDark, 0x1e1e20, 0x2a2a2d, true),
+            (Scheme::MacLight, 0xffffff, 0xf0f0f3, false),
+        ] {
+            let p = Palette::new(scheme, Accent::Amber);
+            assert_eq!(
+                (p.bg_app, p.bg_sidebar, p.dark),
+                (rgb(window), rgb(sidebar), dark)
+            );
+            assert!(scheme.is_mac() && scheme.is_dark() == dark);
+            let t = p.mkit();
+            assert_eq!((t.typography.body, t.typography.caption), (13., 11.));
+            assert_eq!(
+                (t.radii.small, t.radii.medium, t.radii.large),
+                (4., 6., 10.)
+            );
+        }
+        assert_eq!(
+            Choice::MacLight.scheme(WindowAppearance::Dark),
+            Scheme::MacLight
+        );
+    }
+
+    #[test]
+    fn high_contrast_is_mkits_own() {
         let ours = Palette::new(Scheme::HighContrast, Accent::Amber).mkit();
         assert_eq!(
             Theme {
@@ -896,6 +1171,8 @@ pub(crate) mod tests {
             ("light", Choice::Light),
             ("metal-light", Choice::Light),
             ("shadcn-light", Choice::Light),
+            ("macos-dark", Choice::MacDark),
+            ("macos-light", Choice::MacLight),
             ("high-contrast", Choice::HighContrast),
         ] {
             assert_eq!(Choice::from_token(token), Some(choice), "{token}");
@@ -970,9 +1247,15 @@ pub(crate) mod tests {
         for scheme in Scheme::ALL {
             for accent in [Accent::Amber, Accent::Red, Accent::Indigo] {
                 let p = Palette::new(scheme, accent);
+                // Dark's accent fills; its text on a surface is the lighter `accent_text`, as
+                // in OpenCode.
+                let accent_ink = match scheme {
+                    Scheme::MkitDark | Scheme::MacDark | Scheme::MacLight => p.accent_text,
+                    _ => p.accent,
+                };
                 let mut pairs = vec![
-                    ("accent stat", p.accent, p.bg_chrome),
-                    ("accent on the window", p.accent, p.bg_app),
+                    ("accent stat", accent_ink, p.bg_chrome),
+                    ("accent on the window", accent_ink, p.bg_app),
                     ("cyan stat", p.rate_up, p.bg_chrome),
                     ("empty status", p.text_dim, p.bg_toolbar),
                     (

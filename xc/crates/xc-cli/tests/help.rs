@@ -4,10 +4,16 @@ use std::io::Write as _;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
+#[path = "support/signing.rs"]
+mod signing;
+
 const XC: &str = env!("CARGO_BIN_EXE_xc");
 const COMMANDS: &[&str] = &[
     "create",
     "verify",
+    "sign",
+    "key",
+    "manifest",
     "convert",
     "recompress",
     "append",
@@ -206,6 +212,25 @@ fn every_help_example_runs_as_printed() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         setup(root, name.is_some());
+        if name == Some("create") {
+            signing::signing_keys(root, "release");
+        }
+        if name == Some("sign") {
+            signing::signing_keys(root, "release");
+            text(
+                command()
+                    .current_dir(root)
+                    .args([
+                        "create",
+                        "backup.tar.zst",
+                        "project",
+                        "--manifest",
+                        "--overwrite",
+                    ])
+                    .output()
+                    .unwrap(),
+            );
+        }
         let output = help(&name.into_iter().chain(["--help"]).collect::<Vec<_>>());
         let examples = output
             .split_once("Examples:\n")
@@ -254,6 +279,8 @@ fn every_help_example_runs_as_printed() {
                     .env("PATH", "/dev/null")
                     .env("LC_ALL", "C")
                     .env("XDG_CACHE_HOME", root.join("cache"))
+                    .env("XDG_DATA_HOME", root.join("data"))
+                    .env("XDG_CONFIG_HOME", root.join("config"))
                     .current_dir(root)
                     .args([
                         "-ec",

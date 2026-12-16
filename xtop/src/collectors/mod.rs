@@ -15,6 +15,7 @@ mod macos_system;
 #[cfg(target_os = "linux")]
 mod nvml;
 mod resources;
+pub mod wall;
 
 use crate::{
     config::Config,
@@ -199,6 +200,7 @@ pub struct LiveSource {
     gpu_probe: macos::GpuProbe,
     #[cfg(target_os = "linux")]
     gpu_probe: linux::GpuProbe,
+    wall: wall::WallMeter,
     cpu: Series,
     gpu: HashMap<String, Series>,
     memory: Series,
@@ -243,6 +245,7 @@ impl LiveSource {
             gpu_probe: macos::GpuProbe::default(),
             #[cfg(target_os = "linux")]
             gpu_probe: linux::GpuProbe::default(),
+            wall: wall::WallMeter::start(),
             cpu: Series::default(),
             gpu: HashMap::new(),
             memory: Series::default(),
@@ -582,6 +585,7 @@ impl Source for LiveSource {
                 status: "interface unavailable".into(),
                 ..Default::default()
             },
+            wall: self.wall.latest(),
             processes,
             captured: Some(std::time::SystemTime::now()),
             status: if warmed { "live" } else { "warming up / reset" }.into(),

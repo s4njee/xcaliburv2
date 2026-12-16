@@ -18,7 +18,11 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
+from types import SimpleNamespace
+
+import ssh_setup
 
 SCHEMA = 1
 HELPER = '/usr/local/sbin/xsbench-helper'
@@ -193,6 +197,19 @@ def ssh_target(client, peer, addresses):
     return (f'{user}@{address}' if user else address), [f'-oHostKeyAlias={name}']
 
 
+def transfer_rsh(arm, alias, log):
+    # Keep OpenSSH's own trace apart from application stderr on both engines.
+    options = ['-v', '-S', 'none', '-E', log + '.ssh', *alias, *arm.get('ssh_options', [])]
+    return RSH + ' ' + shlex.join(options)
+
+
+def ssh_transport(trace):
+    patterns = {'key_exchanges': 'algorithm:', 'ciphers_to_server': 'client->server cipher:',
+                'ciphers_to_client': 'server->client cipher:'}
+    return {'kind': 'ssh', **{key: sorted(set(re.findall(rf'^debug1: kex: {label} (\S+)', trace, re.M)))
+                             for key, label in patterns.items()}}
+
+
 def pipe_command(arm, cell, hosts, run_id, tag, addresses=None, local_link=False):
     """A pipe arm's transfer: xspipe.py's tar streams, pushed from the sender or, local, run on the receiver.
 
@@ -202,16 +219,16 @@ def pipe_command(arm, cell, hosts, run_id, tag, addresses=None, local_link=False
     client = receiver if arm['local'] or local_link else sender
     source = f'{(sender if local_link else client).root}/corpora/{cell["corpus"]}'
     destination = work_path(receiver, run_id, cell['id'], arm['name'])
+    log = work_path(client, run_id, 'logs', tag)
     pipe = ['python3', client.bin('xspipe.py'), 'push', '--src', source, '--dest', destination,
             '--streams', str(arm['streams']), '--codec', arm['codec']]
     if not (arm['local'] or local_link):
         target, alias = ssh_target(sender, receiver, addresses)
-        pipe += ['--rsh', ' '.join([RSH, *alias, *map(shlex.quote, arm.get('ssh_options', []))]), '--target', target,
+        pipe += ['--rsh', transfer_rsh(arm, alias, log), '--target', target,
                  '--measure', shlex.join(['python3', receiver.bin('measure.py')]),
                  '--metrics-base', work_path(receiver, run_id, 'logs', f'{tag}.peer')]
     argv = [*CLEAN_ENV, 'python3', client.bin('measure.py'), '--metrics',
             work_path(client, run_id, 'logs', f'{tag}.client.json'), '--', *pipe]
-    log = work_path(client, run_id, 'logs', tag)
     peer = sender if client is receiver else receiver
     return client, peer, argv, f'{shlex.join(argv)} > {shlex.quote(log + ".out")} 2> {shlex.quote(log + ".err")}'
 
@@ -317,12 +334,12 @@ def transfer_command(arm, cell, hosts, run_id, tag, addresses=None, local_link=F
         # An injected, known slowdown, inside the measured region.
         tool = ['sh', '-c', 'sleep "$0"; exec "$@"', f'{delay:.4f}', *tool]
     # An arm may add options to the SSH client the transfer uses, such as a cipher.
-    rsh = ' '.join([RSH, *alias, *map(shlex.quote, arm.get('ssh_options', []))])
+    log = work_path(client, run_id, 'logs', tag)
+    rsh = transfer_rsh(arm, alias, log)
     argv = [*CLEAN_ENV, 'python3', client.bin('measure.py'), '--metrics',
             work_path(client, run_id, 'logs', f'{tag}.client.json'),
             *engine_env(arm, role, client, run_id, tag, 'client'), '--', *tool,
             *arm['flags'], *fixed, '-e', rsh, f'--rsync-path={peer_program}', *paths]
-    log = work_path(client, run_id, 'logs', tag)
     return client, peer, argv, f'{shlex.join(argv)} > {shlex.quote(log + ".out")} 2> {shlex.quote(log + ".err")}'
 
 
@@ -425,8 +442,9 @@ if any(found.get(key) != pinned[key] for key in ('digest', 'quick_digest')):
             for sender in sorted(readers):
                 host = self.hosts[sender]
                 manifest = f'{host.root}/corpora/{name}.manifest.json'
+                full = any(cell['corpus'] == name and 'ssh_setup' in cell for cell in self.cells.values())
                 found = json.loads(host.run('python3', host.bin('corpus.py'), 'verify', f'{host.root}/corpora/{name}',
-                                            '--manifest', manifest, '--quick', timeout=1800).stdout)
+                                            '--manifest', manifest, *([] if full else ['--quick']), timeout=1800).stdout)
                 if found['digest'] != corpus['digest']:
                     raise RuntimeError(f'{sender}: corpus {name} is not the pinned one')
             # Receive-only hosts need the pinned digests, but do not need a source tree.
@@ -565,10 +583,54 @@ if any(found.get(key) != pinned[key] for key in ('digest', 'quick_digest')):
                 raise Void('did not settle: ' + '; '.join(problems))
             previous = current
 
+    def setup_sample(self, cell, arm, sender, receiver, record):
+        setup = cell['ssh_setup']
+        target, alias = ssh_target(sender, receiver, self.addresses)
+        record['cell']['ssh_setup'] = setup
+        record.update(client_host=sender.name, peer_host=receiver.name, utc_start=utc())
+        try:
+            # A new directory per attempt also prevents checking data from an earlier copy.
+            parent = work_path(receiver, self.run_id)
+            root = receiver.run('mktemp', '-d', f'{parent}/ssh-setup.XXXXXXXX', timeout=30).stdout.strip() \
+                if setup['workload'] == 'tiny-one' else parent
+            args = SimpleNamespace(host=target, ssh_option=[option.removeprefix('-o') for option in alias],
+                                   delay_ms=setup['delay_ms'], xs=pathlib.Path(arm['binary'][sender.name]),
+                                   remote_xs=arm['binary'][receiver.name], remote_root=root,
+                                   source=pathlib.Path(sender.root) / 'corpora' / 'tiny-one')
+            try:
+                sample, evidence = ssh_setup.measure_cell(args, arm['expected_kex'], setup['reuse'], setup['workload'])
+            finally:
+                if setup['workload'] == 'tiny-one':
+                    receiver.run('rm', '-rf', '--', root, timeout=30)
+            transport = {'kind': 'ssh', 'handshake': 'reused' if setup['reuse'] else 'fresh'}
+            for field, observed in (('key_exchanges', 'observed_kex'), ('ciphers_to_server', 'cipher_to_server'),
+                                    ('ciphers_to_client', 'cipher_to_client')):
+                transport[field] = [evidence[observed]] if evidence.get(observed) else []
+            record.update(transport=transport,
+                          ssh_setup=sample, wall_s=sample['wall_ms'] / 1000,
+                          setup_s=(sample['wall_ms'] if setup['workload'] == 'true' else sample['first_byte_ms']) / 1000,
+                          verify={'mode': 'sha256' if setup['workload'] == 'tiny-one' else 'stdout', 'ok': True})
+            if setup['reuse']:
+                record['ssh_master'] = evidence
+            expected = arm['expected_kex']
+            if (sample['observed_kex'] != (None if setup['reuse'] else expected) or evidence.get('observed_kex') != expected
+                    or any(evidence.get(field) != ssh_setup.CIPHER for field in ('cipher_to_server', 'cipher_to_client'))):
+                raise Void(f'unexpected SSH exchange or cipher for {expected}, reuse={setup["reuse"]}')
+            record['valid'] = True
+        except Void as error:
+            record['void_reason'] = str(error)
+        except (OSError, RuntimeError, subprocess.TimeoutExpired, ValueError) as error:
+            record['void_reason'] = f'SSH setup failed: {str(error)[-500:]}'
+        record['utc_end'] = utc()
+        self.append(self.samples, record)
+        self.done += 1
+        return record
+
     def sample(self, cell, arm, block, attempt, position, previous_arm, verify_full):
         sender, receiver = self.hosts[cell['sender']], self.hosts[cell['receiver']]
         tag = f'{cell["id"]}.b{block}.a{attempt}.{arm["name"]}'
         destination = work_path(receiver, self.run_id, cell['id'], arm['name'])
+        no_peer = arm.get('local') or self.local_link  # one process on one machine
         record = {'schema': SCHEMA, 'experiment': self.plan['experiment'], 'spec_sha256': self.plan['spec_sha256'],
                   'run_id': self.run_id, 'seed': self.plan['seed'], 'kind': self.plan['kind'],
                   'cell_id': cell['id'], 'cell': {key: cell[key] for key in
@@ -577,12 +639,16 @@ if any(found.get(key) != pinned[key] for key in ('digest', 'quick_digest')):
                   'block': block, 'attempt': attempt, 'position': position, 'arm': arm['name'],
                   'previous_arm': previous_arm, 'control': arm['name'] == self.plan['control'],
                   'tool': arm['tool'], 'rev': arm.get('rev'), 'flags': arm['flags'],
+                  'transport': {'kind': 'local'} if no_peer else ssh_transport(''),
+                  'expected_kex': arm.get('expected_kex'),
                   'injected_delay_s': arm.get('delay_s', {}).get(cell['id']),
                   'client_role': client_role(arm, cell), 'ssh_options': arm.get('ssh_options', []),
                   'tune': arm.get('tune', {}),
                   'corpus_files': self.plan['corpora'][cell['corpus']]['files'],
                   'corpus_bytes': self.plan['corpora'][cell['corpus']]['bytes'],
                   'valid': False, 'void_reason': None}
+        if 'ssh_setup' in cell:
+            return self.setup_sample(cell, arm, sender, receiver, record)
         try:
             if arm.get('writeback'):
                 receiver.helper('writeback', arm['writeback'])  # before the settle, which flushes under it
@@ -619,16 +685,22 @@ if any(found.get(key) != pinned[key] for key in ('digest', 'quick_digest')):
             wanted = {'client': {'out': log + '.out', 'err': (log + '.err', 2000), 'metrics': logs['client'] + '.client.json',
                                  'engine': logs['client'] + '.client.engine.json'},
                       'peer': {'metrics': logs['peer'] + '.peer.json', 'engine': logs['peer'] + '.peer.engine.json'}}
-            no_peer = arm.get('local') or self.local_link  # one process on one machine
             if arm['tool'] == 'pipe' or no_peer:
                 wanted['peer'] = {}  # one record per receiving stream, merged below; a local pipe has no peer at all
             parts = arm.get('parts') or []
+            trace_keys = []
+            if not no_peer:
+                trace_keys = [f'p{index}.ssh' for index in range(len(parts))] if parts else ['ssh']
+                wanted['client'].update({key: log + '.' + key for key in trace_keys})
             for index in range(len(parts)):
                 wanted['client'].update({f'p{index}.out': log + f'.p{index}.out', f'p{index}.err': (log + f'.p{index}.err', 2000),
                                          f'p{index}.metrics': logs['client'] + f'.p{index}.client.json'})
                 wanted['peer'][f'p{index}.metrics'] = logs['peer'] + f'.p{index}.peer.json'
             got = {'client': client.read_files(wanted['client']),
                    'peer': peer.read_files(wanted['peer']) if wanted['peer'] else {}}
+            traces = [got['client'][key] or '' for key in trace_keys]
+            if traces:
+                record['transport'] = ssh_transport('\n'.join(traces))
             record['stdout'], record['stderr'] = got['client']['out'] or '', got['client']['err'] or ''
             record['stats'] = parse_stats(record['stdout'])
             if parts:
@@ -668,7 +740,12 @@ if any(found.get(key) != pinned[key] for key in ('digest', 'quick_digest')):
                     lines = (got[role].get('engine') or '').strip().splitlines()
                     record['engine'][role] = json.loads(lines[-1]) if lines else None
             if exit_status or not record['client'] or record['client']['returncode']:
-                raise Void(f'the transfer exited {exit_status}: {record["stderr"].strip()[-300:]}')
+                diagnostic = '\n'.join([*traces, record['stderr']]).strip()
+                raise Void(f'the transfer exited {exit_status}: {diagnostic[-300:]}')
+            if any(not ssh_transport(trace)['key_exchanges'] for trace in traces):
+                raise Void('no key exchange observed in the SSH transfer trace')
+            if (expected_kex := arm.get('expected_kex')) and record['transport'].get('key_exchanges') != [expected_kex]:
+                raise Void(f'SSH did not negotiate the expected key exchange {expected_kex}')
             if not no_peer and (not record['peer'] or record['peer']['returncode']):
                 raise Void('the peer process failed or left no metrics')
             if sync.returncode:

@@ -27,6 +27,7 @@ fn extract(archive: &Path, destination: &Path, keep_going: bool) -> Request {
         strip_components: 0,
         members: vec![],
         keep_going,
+        limits: Default::default(),
     })
 }
 
