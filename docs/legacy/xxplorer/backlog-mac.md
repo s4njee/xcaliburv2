@@ -895,6 +895,14 @@ permissions again.
 | MAC-Z5 | P2 | L | **Convert without Homebrew** (D9), with VideoToolbox hardware encoding and ImageIO for HEIC, AVIF and RAW. | Common conversions work on a clean Mac. ProRes and HEVC hardware presets appear when supported. |
 | MAC-Z6 | P2 | S | **HDR detection that doesn't rely on FFmpeg** (**measured:** Homebrew's 9.0.2 loses HEVC HLG and PQ tags, AVFoundation reads them). | iPhone HDR clips are labelled, and the media test passes with FFmpeg 9.0.2. |
 
+**MAC-Z1 to Z4 and Z6 as built (2026-12-16)**; the decisions are in `plan.md` §11 of that date.
+- Z1: `xxplorer/scripts/fetch-libarchive.sh`, then any Mac build; `xx-archive/build.rs` says how.
+- Z2, Z3, Z4: `xx-ops/src/archive/mac.rs`; check with `cargo test -p xx-ops --test mac_archives`
+  on a Mac.
+- Z6: `xx-convert/src/mp4_colour.rs`; `cargo test -p xx-convert --test media hlg_clips`.
+- Not tried: a Mac without Homebrew, opening a quarantined app, a signed package or a `.xip`, a
+  real iPhone clip. Not done: `.dmg` contents without mounting, and MAC-Z5.
+
 ### T — Tests, CI and speed
 
 | ID | Pri | Size | Story | Done when |
