@@ -15,6 +15,7 @@ mod conversion;
 mod devices;
 mod empty_folder;
 mod file_ops;
+mod file_progress;
 mod folder_sizes;
 mod folder_tree;
 mod format;
@@ -391,6 +392,8 @@ pub struct Shell {
     media_cancel: Arc<AtomicBool>,
     /// Asks how cloud items stand with their provider (MAC-C2).
     cloud: cloud::CloudWatch,
+    /// Other apps' progress on items here (MAC-H3).
+    file_progress: file_progress::FileProgress,
     pending_select: Vec<PathBuf>,
     /// How many items are still in the Trash the Mac app had before it used the system's.
     old_trash: usize,
@@ -572,6 +575,7 @@ impl Shell {
             cancel: Arc::new(AtomicBool::new(false)),
             media_cancel: Arc::new(AtomicBool::new(false)),
             cloud: Default::default(),
+            file_progress: Default::default(),
             pending_select: Vec::new(),
             old_trash: 0,
             of_tag: false,
@@ -1220,6 +1224,7 @@ impl Shell {
                 this.count_hidden(cx);
                 this.load_media(cx);
                 this.follow_cloud(cx);
+                this.follow_file_progress(cx);
                 this.publish(cx);
                 cx.notify();
             })

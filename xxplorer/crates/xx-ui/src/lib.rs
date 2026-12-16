@@ -4,6 +4,8 @@ mod about;
 pub mod assets;
 mod convert;
 pub use blackbird::csd;
+#[cfg(target_os = "macos")]
+mod cli_tools;
 pub mod diskusage;
 mod doctor;
 pub mod extract;
@@ -17,12 +19,15 @@ pub mod mac_icons;
 #[cfg(target_os = "macos")]
 mod mac_services;
 pub mod menubar;
+#[cfg(target_os = "macos")]
+mod notices;
 mod openers;
 mod operations;
 pub mod palette;
 pub mod pinned;
 pub mod places;
 pub mod plasma;
+mod quit;
 mod recents;
 pub mod scale;
 pub mod searches;
@@ -259,6 +264,9 @@ pub fn init(cx: &mut App) {
         ..IconPrefs::default()
     });
     operations::init(cx);
+    quit::init(cx);
+    #[cfg(target_os = "macos")]
+    notices::init(cx);
     convert::presets::init(cx);
     thumbnails::init(cx);
     volumes::init(cx);

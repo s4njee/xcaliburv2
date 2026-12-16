@@ -4,6 +4,7 @@ mod cloud_fetch;
 mod conversion_notice;
 mod conversion_queue;
 mod conversion_sleep;
+mod system;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsString;
@@ -78,6 +79,7 @@ pub(crate) fn init(cx: &mut App) {
             templates: Vec::new(),
             conflict: None,
             conversions: conversion_queue::Scheduler::default(),
+            system: system::System::default(),
         };
         operations.open_conversion_queue(cx);
         operations
@@ -90,6 +92,25 @@ const FINISHED_CARD: std::time::Duration = std::time::Duration::from_secs(8);
 
 pub(crate) fn view(cx: &App) -> Option<Entity<Operations>> {
     cx.try_global::<JobUi>().map(|ui| ui.0.clone())
+}
+
+/// Undo the job a notice was about (MAC-H2).
+#[cfg(target_os = "macos")]
+pub(crate) fn undo_from_notice(undo: crate::notices::Undo, cx: &mut App) {
+    if let Some(ui) = view(cx) {
+        ui.update(cx, |ui, cx| ui.undo_noticed(undo, cx));
+    }
+}
+
+/// How many jobs are running or paused (MAC-H5).
+pub(crate) fn running_jobs(cx: &App) -> usize {
+    view(cx).map_or(0, |ui| {
+        ui.read(cx)
+            .jobs
+            .values()
+            .filter(|card| matches!(card.state, State::Running { .. }))
+            .count()
+    })
 }
 
 /// How many running jobs read from or write to something inside `root` (a share about to be
@@ -424,7 +445,7 @@ impl Card {
 }
 
 #[derive(Clone, Copy)]
-enum CardOperation {
+pub(crate) enum CardOperation {
     Transfer(Transfer),
     Archive(&'static str),
     Convert,
@@ -644,6 +665,8 @@ pub(crate) struct Operations {
     templates: Vec<PathBuf>,
     conflict: Option<ConflictPrompt>,
     conversions: conversion_queue::Scheduler,
+    /// The Mac's Dock, sleep and Finder progress for running jobs (MAC-H3, H4).
+    system: system::System,
 }
 
 pub(crate) struct ConflictDialogChanged(pub WindowId);
@@ -1303,6 +1326,8 @@ impl Operations {
         // A transfer that finished cleanly: its card offers Undo and goes away by itself.
         let mut finished_cleanly = false;
         let mut leaves = false;
+        #[cfg(target_os = "macos")]
+        let mut mac_notice = None;
         let Some(card) = self.jobs.get_mut(&id) else {
             return;
         };
@@ -1709,6 +1734,21 @@ impl Operations {
                     };
                     conversion_notice::finish(&outcome, status, &card.destination, outputs, cx);
                 }
+                // A Mac has no Plasma tray: the notification centre says it (MAC-H2).
+                #[cfg(target_os = "macos")]
+                if !is_conversion && outcome != Outcome::Cancelled && cx.active_window().is_none() {
+                    mac_notice = Some((
+                        finished_notice(card, &outcome),
+                        written_items(card),
+                        (outcome == Outcome::Done && card.journal.is_some()).then(|| {
+                            (
+                                card.journal.clone(),
+                                card.operation,
+                                card.destination.clone(),
+                            )
+                        }),
+                    ));
+                }
                 if let Some(tracker) = tracker {
                     // Conversion notices have actions, even when Plasma also has a progress view.
                     // Other file operations keep the existing unfocused fallback.
@@ -1722,6 +1762,20 @@ impl Operations {
         }
         if finished_cleanly {
             self.undoable = Some(id);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some((notice, reveal, undo)) = mac_notice {
+            let undo =
+                undo.filter(|_| finished_cleanly)
+                    .and_then(|(journal, operation, destination)| {
+                        Some(crate::notices::Undo {
+                            job: id,
+                            journal: journal?,
+                            operation,
+                            destination,
+                        })
+                    });
+            crate::notices::post(notice, reveal, undo, cx);
         }
         if finished_cleanly || leaves {
             self.dismiss_later(id, cx);
@@ -1758,6 +1812,30 @@ impl Operations {
         .detach();
     }
 
+    /// Undo from a notice (MAC-H2): the job's card, or a new one if it was cleared meanwhile.
+    #[cfg(target_os = "macos")]
+    fn undo_noticed(&mut self, undo: crate::notices::Undo, cx: &mut Context<Self>) {
+        let id = if self
+            .jobs
+            .get(&undo.job)
+            .is_some_and(|c| c.journal.as_ref() == Some(&undo.journal))
+        {
+            undo.job
+        } else {
+            self.insert(Card {
+                operation: undo.operation,
+                destination: undo.destination,
+                sources: Vec::new(),
+                journal: Some(undo.journal),
+                state: State::Complete(String::new()),
+                cleanup: None,
+                merged: 0,
+                dialog: false,
+            })
+        };
+        self.undo_card(id, cx);
+    }
+
     /// The finished card's Undo: undo that job, only if nothing newer was done since.
     fn undo_card(&mut self, id: usize, cx: &mut Context<Self>) {
         let Some(journal) = self.jobs.get(&id).and_then(|c| c.journal.clone()) else {
@@ -1789,7 +1867,8 @@ impl Operations {
     }
 
     /// Send the job's state to its tray entry.
-    fn report(&self, id: usize) {
+    fn report(&mut self, id: usize) {
+        self.system.sync(&self.jobs);
         if let Some(card) = self.jobs.get(&id)
             && let State::Running {
                 tracker: Some(tracker),
@@ -1887,6 +1966,20 @@ fn job_state(card: &Card) -> Option<JobState> {
         speed: progress.speed.filter(|_| !paused),
         suspended: *paused,
     })
+}
+
+/// The items a finished copy or move wrote, to select in Show; the destination otherwise.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn written_items(card: &Card) -> Vec<PathBuf> {
+    match card.operation {
+        CardOperation::Transfer(Transfer::Copy | Transfer::Move) if !card.sources.is_empty() => {
+            card.sources
+                .iter()
+                .filter_map(|source| Some(card.destination.join(source.file_name()?)))
+                .collect()
+        }
+        _ => vec![card.destination.clone()],
+    }
 }
 
 fn finished_notice(card: &Card, outcome: &Outcome) -> Notice {
@@ -2828,6 +2921,7 @@ mod tests {
                 templates: Vec::new(),
                 conflict: None,
                 conversions: conversion_queue::Scheduler::default(),
+                system: system::System::default(),
             });
             cx.set_global(JobUi(operations));
         });

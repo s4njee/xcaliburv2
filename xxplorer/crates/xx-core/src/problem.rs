@@ -23,6 +23,11 @@ pub enum Kind {
     NotResponding { server: String },
     /// macOS lists the Trash only for apps with Full Disk Access.
     TrashHidden,
+    /// macOS's privacy protection refused the folder (MAC-P2). `full_disk`: only Full Disk
+    /// Access opens it (Mail, Messages, other apps' data); otherwise it is one of the folders
+    /// System Settings lists under Files and Folders (Desktop, Documents, Downloads, drives,
+    /// servers, iCloud Drive).
+    Protected { full_disk: bool },
     /// Anything else, with the system's words.
     Failed(String),
     /// The startup folder (S10) isn't there; Home is shown instead.
@@ -39,6 +44,8 @@ pub enum Remedy {
     Disconnect,
     /// System Settings ▸ Privacy & Security ▸ Full Disk Access.
     AllowFullDiskAccess,
+    /// System Settings ▸ Privacy & Security ▸ Files and Folders.
+    AllowFolderAccess,
 }
 
 impl Remedy {
@@ -49,7 +56,20 @@ impl Remedy {
             Self::Mount => "Mount",
             Self::Reconnect => "Reconnect",
             Self::Disconnect => "Disconnect",
-            Self::AllowFullDiskAccess => "Allow access…",
+            Self::AllowFullDiskAccess | Self::AllowFolderAccess => "Allow access…",
+        }
+    }
+
+    /// The System Settings page the button opens, if it opens one.
+    pub fn settings_page(self) -> Option<&'static str> {
+        match self {
+            Self::AllowFullDiskAccess => {
+                Some("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
+            }
+            Self::AllowFolderAccess => Some(
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders",
+            ),
+            _ => None,
         }
     }
 }
@@ -94,6 +114,14 @@ impl Problem {
                  it on for xxplorer in System Settings, then reopen xxplorer. Moving items to \
                  the Trash and Undo work without it."
                 .into(),
+            Kind::Protected { full_disk: true } => format!(
+                "macOS shows “{name}” only to apps with Full Disk Access. Turn it on for xxplorer \
+                 in System Settings; this folder opens by itself once it's on."
+            ),
+            Kind::Protected { full_disk: false } => format!(
+                "macOS hasn't let xxplorer into “{name}”. Turn it on in System Settings under \
+                 Files and Folders; this folder opens by itself once it's on."
+            ),
             Kind::Failed(detail) => format!("Can't open “{name}”: {detail}"),
             Kind::StartupGone => format!(
                 "The startup folder “{}” isn't there; showing Home.",
@@ -112,7 +140,10 @@ impl Problem {
             Kind::Unmounted { .. } => Some(Remedy::GoUp),
             Kind::Disconnected { .. } => Some(Remedy::Reconnect),
             Kind::NotResponding { .. } => Some(Remedy::Disconnect),
-            Kind::TrashHidden => Some(Remedy::AllowFullDiskAccess),
+            Kind::TrashHidden | Kind::Protected { full_disk: true } => {
+                Some(Remedy::AllowFullDiskAccess)
+            }
+            Kind::Protected { full_disk: false } => Some(Remedy::AllowFolderAccess),
             Kind::Failed(_) => Some(Remedy::Retry),
         }
     }
@@ -121,6 +152,7 @@ impl Problem {
         match self.kind {
             Kind::Moved | Kind::StartupGone => Severity::Info,
             Kind::TrashHidden
+            | Kind::Protected { .. }
             | Kind::Denied
             | Kind::Unmounted { .. }
             | Kind::NotResponding { .. } => Severity::Warning,
@@ -165,6 +197,41 @@ pub fn classify(error: &io::Error, network: bool) -> Kind {
         _ if error.kind() == io::ErrorKind::NotFound => Kind::Missing,
         _ => Kind::Failed(plain(error)),
     }
+}
+
+/// [`classify`], knowing the folder: on a Mac, EPERM on a folder is macOS's privacy protection
+/// (plain permissions say EACCES), and which page of System Settings lifts it depends on where
+/// the folder is.
+pub fn classify_at(error: &io::Error, network: bool, path: &Path, home: &Path) -> Kind {
+    if cfg!(target_os = "macos") && error.raw_os_error() == Some(libc::EPERM) {
+        return Kind::Protected {
+            full_disk: needs_full_disk_access(path, home),
+        };
+    }
+    classify(error, network)
+}
+
+/// Whether only Full Disk Access opens `path`: false for the folders macOS asks about one by one
+/// and lists under Files and Folders.
+pub fn needs_full_disk_access(path: &Path, home: &Path) -> bool {
+    let asked = [
+        home.join("Desktop"),
+        home.join("Documents"),
+        home.join("Downloads"),
+        home.join("Library/Mobile Documents"),
+        home.join("Library/CloudStorage"),
+        PathBuf::from("/Volumes"),
+    ];
+    !asked
+        .iter()
+        .any(|folder| path.starts_with(folder) && path != Path::new("/Volumes"))
+}
+
+/// Whether this app has Full Disk Access (MAC-P2): only then may it open the system's own list
+/// of permissions. Always true off a Mac, where there is no such thing.
+pub fn has_full_disk_access() -> bool {
+    !cfg!(target_os = "macos")
+        || std::fs::File::open("/Library/Application Support/com.apple.TCC/TCC.db").is_ok()
 }
 
 /// The nearest existing folder at or above `path`.
@@ -215,6 +282,73 @@ mod tests {
             Kind::Failed(_)
         ));
         assert_eq!(classify(&os(5), false), Kind::Failed(plain(&os(libc::EIO))));
+    }
+
+    #[test]
+    fn a_protected_folder_opens_the_right_settings_page() {
+        let home = Path::new("/Users/me");
+        for (path, full_disk) in [
+            ("/Users/me/Desktop", false),
+            ("/Users/me/Documents/taxes", false),
+            ("/Users/me/Downloads", false),
+            (
+                "/Users/me/Library/Mobile Documents/com~apple~CloudDocs",
+                false,
+            ),
+            ("/Volumes/STICK/DCIM", false),
+            ("/Users/me/Library/Mail", true),
+            ("/Users/me/Library/Messages", true),
+            ("/Users/me/.Trash", true),
+            ("/Users/me/Desktops", true),
+            ("/Library/Application Support/com.apple.TCC", true),
+        ] {
+            assert_eq!(
+                needs_full_disk_access(Path::new(path), home),
+                full_disk,
+                "{path}"
+            );
+            let problem = Problem::new(Kind::Protected { full_disk }, path);
+            let remedy = problem.remedy().unwrap();
+            assert_eq!(remedy.label(), "Allow access…");
+            let page = remedy.settings_page().unwrap();
+            assert_eq!(page.ends_with("Privacy_AllFiles"), full_disk, "{path}");
+            assert!(problem.message().contains("opens by itself"));
+            assert!(!problem.shows_listing());
+        }
+        assert_eq!(Remedy::Retry.settings_page(), None);
+        // Plain permissions stay what they were, on a Mac too.
+        assert_eq!(
+            classify_at(&os(libc::EACCES), false, Path::new("/Users/me/x"), home),
+            Kind::Denied
+        );
+        let eperm = classify_at(
+            &os(libc::EPERM),
+            false,
+            Path::new("/Users/me/Library/Mail"),
+            home,
+        );
+        if cfg!(target_os = "macos") {
+            assert_eq!(eperm, Kind::Protected { full_disk: true });
+        } else {
+            assert_eq!(eperm, Kind::Denied);
+        }
+    }
+
+    /// Against the Mac itself: what macOS refuses comes back as needing Full Disk Access.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_macs_own_refusals_ask_for_full_disk_access() {
+        let home = crate::paths::home();
+        let trash = std::fs::read_dir(home.join(".Trash")).is_ok();
+        assert_eq!(has_full_disk_access(), trash);
+        let mail = home.join("Library/Mail");
+        match std::fs::read_dir(&mail) {
+            Err(error) if !trash => assert_eq!(
+                classify_at(&error, false, &mail, &home),
+                Kind::Protected { full_disk: true }
+            ),
+            _ => eprintln!("has Full Disk Access, or no Mail folder: nothing refused to check"),
+        }
     }
 
     #[test]

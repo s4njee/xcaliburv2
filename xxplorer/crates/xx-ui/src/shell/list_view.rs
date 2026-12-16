@@ -572,7 +572,8 @@ impl Shell {
                         }
                         .unwrap_or_else(|| super::name_line(e, cx).into_any_element()),
                     )
-                    .children(crate::tags::dots(&e.tags, 11., p.background)),
+                    .children(crate::tags::dots(&e.tags, 11., p.background))
+                    .children(self.progress_bar(e, 48., p)),
             );
         if self.has_cloud_column() {
             row = row.child(

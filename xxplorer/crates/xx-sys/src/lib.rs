@@ -19,11 +19,13 @@ pub mod activation {
         }
     }
 }
+pub mod activity;
 pub mod apfs;
 #[cfg(target_os = "macos")]
 pub mod app_info;
 pub mod appearance;
 pub mod ark_dnd;
+pub mod cli_tools;
 #[cfg(target_os = "linux")]
 pub mod clipboard;
 #[cfg(target_os = "macos")]
@@ -58,6 +60,8 @@ pub mod network;
 pub mod nfs;
 pub mod notifications;
 #[cfg(target_os = "macos")]
+pub mod open_service;
+#[cfg(target_os = "macos")]
 pub mod openers;
 #[cfg(target_os = "macos")]
 pub mod pictures;
@@ -67,6 +71,7 @@ pub mod print;
 pub mod quick_look;
 #[cfg(target_os = "macos")]
 pub mod quick_look_view;
+pub mod quit;
 #[cfg(target_os = "macos")]
 pub mod scripting;
 pub mod send_to;
@@ -78,6 +83,8 @@ pub mod spotlight;
 pub mod tags;
 pub mod timemachine;
 pub mod udisks;
+#[cfg(target_os = "macos")]
+pub mod user_notifications;
 pub mod wake;
 pub mod zfs;
 

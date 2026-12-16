@@ -335,6 +335,7 @@ impl Shell {
             .child(self.column_icon(e, icon_size, p, cx))
             .child(row_name(e, cx))
             .children(crate::tags::dots(&e.tags, 10., p.background))
+            .children(self.progress_bar(e, 32., p))
             .children(super::cloud::badge(e, p, cx))
             .children(row_end(e, can_browse || on_folder_path, p))
             .into_any_element()
@@ -483,6 +484,7 @@ impl Shell {
                     .unwrap_or_else(|| row_name(e, cx).into_any_element()),
             )
             .children(crate::tags::dots(&e.tags, 10., p.background))
+            .children(self.progress_bar(e, 32., p))
             .children(super::cloud::badge(e, p, cx))
             .children(row_end(e, can_browse, p));
         let row = self.entry_drag(row, &e.path, e.is_dir, cx);

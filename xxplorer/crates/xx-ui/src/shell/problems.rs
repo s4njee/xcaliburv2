@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use crate::scale::px;
 use gpui::{
     AnyElement, AppContext, Context, Entity, IntoElement, ParentElement, Styled, Subscription,
-    Window, div,
+    Task, Window, div,
 };
 use mkit::inline_alert::{ActionInvoked, DismissRequested, InlineAlert, Severity};
 use xx_core::problem::{self, Kind, Problem, Remedy};
@@ -25,7 +25,12 @@ pub(super) struct FolderProblem {
     /// Built on the next render, where the window is at hand for the action.
     alert: Option<Entity<InlineAlert>>,
     _events: Vec<Subscription>,
+    /// Trying a protected folder again until it opens; dropped with the bar.
+    retry: Option<Task<()>>,
 }
+
+/// How often a folder macOS refused is tried again.
+const RETRY_PROTECTED: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl FolderProblem {
     fn new(problem: Problem) -> Self {
@@ -34,6 +39,7 @@ impl FolderProblem {
             diagnosis: None,
             alert: None,
             _events: Vec::new(),
+            retry: None,
         }
     }
 }
@@ -84,7 +90,8 @@ impl Shell {
             .filter(|v| v.kind != VolumeKind::Root)
             .cloned();
         let network = on.as_ref().is_some_and(|v| v.kind == VolumeKind::Network);
-        let kind = match problem::classify(error, network) {
+        let home = xx_desktop::xdg::home();
+        let kind = match problem::classify_at(error, network, &path, &home) {
             Kind::Disconnected { .. } => Kind::Disconnected {
                 server: on.map(|v| v.label).unwrap_or_default(),
             },
@@ -98,9 +105,46 @@ impl Shell {
             kind => kind,
         };
         let denied = kind == Kind::Denied;
+        let protected = matches!(kind, Kind::Protected { .. });
         self.set_problem(Problem::new(kind, path.clone()), cx);
         if denied {
             self.diagnose_problem(path, cx);
+        } else if protected {
+            self.open_when_allowed(path, cx);
+        }
+    }
+
+    /// While macOS refuses the folder, try it again now and then: it opens by itself once the
+    /// user turns access on in System Settings (MAC-P2). Stops when the bar goes.
+    fn open_when_allowed(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let task = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(RETRY_PROTECTED).await;
+                let still = this.update(cx, |this, _| {
+                    this.problem.as_ref().is_some_and(|current| {
+                        matches!(current.problem.kind, Kind::Protected { .. })
+                            && current.problem.path == path
+                    })
+                });
+                if !still.unwrap_or(false) {
+                    return;
+                }
+                let folder = path.clone();
+                let allowed = cx
+                    .background_spawn(async move { std::fs::read_dir(&folder).is_ok() })
+                    .await;
+                if allowed {
+                    let _ = this.update(cx, |this, cx| {
+                        if this.location == path {
+                            this.load(path.clone(), Vec::new(), cx);
+                        }
+                    });
+                    return;
+                }
+            }
+        });
+        if let Some(current) = self.problem.as_mut() {
+            current.retry = Some(task);
         }
     }
 
@@ -242,7 +286,7 @@ impl Shell {
         let diagnosis = current.diagnosis.clone();
         let ic = match &problem.kind {
             Kind::Moved | Kind::Missing | Kind::StartupGone => "folder",
-            Kind::Denied | Kind::TrashHidden => "lock",
+            Kind::Denied | Kind::TrashHidden | Kind::Protected { .. } => "lock",
             Kind::Unmounted { .. } => "drive",
             Kind::Disconnected { .. } | Kind::NotResponding { .. } => "globe",
             Kind::Failed(_) => "close",
@@ -384,9 +428,11 @@ impl Shell {
             }
             Remedy::Mount => self.mount_and_return(path, window, cx),
             Remedy::Disconnect => self.disconnect_current(window, cx),
-            Remedy::AllowFullDiskAccess => cx.open_url(
-                "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles",
-            ),
+            Remedy::AllowFullDiskAccess | Remedy::AllowFolderAccess => {
+                if let Some(page) = remedy.settings_page() {
+                    cx.open_url(page);
+                }
+            }
         }
     }
 

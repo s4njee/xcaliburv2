@@ -1846,7 +1846,7 @@ impl Render for Workspace {
                     tracing::warn!("opening another window: {err}");
                 }
             }))
-            .on_action(|_: &Quit, _, cx| cx.quit())
+            .on_action(|_: &Quit, _, cx| crate::quit::request(cx))
             .on_action(
                 cx.listener(|this, _: &CloseWindow, window, cx| this.close_window(window, cx)),
             )

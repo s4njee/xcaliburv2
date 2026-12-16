@@ -20,7 +20,17 @@ The script fetches libarchive 3.8's source on its first run (`scripts/fetch-liba
 `xxplorer/third_party/`; CMake must be installed) and builds it into the app, so archives don't
 depend on the system's 3.7.4. It refuses a build that links any library from Homebrew. It then
 builds the release binaries, creates the app icon and bundle, and signs it for local use. Use `--debug` for an incremental debug build. The optional output directory lets you keep
-multiple builds. The script prints the resulting app path.
+multiple builds; a bundle already there is replaced. The script prints the resulting app path.
+
+To build and install into `~/Applications` in one step, replacing the app there:
+
+```sh
+xxplorer/scripts/install-macos.sh
+```
+
+The new app must start (`--version`) before it takes the old one's place, and the old one goes
+to the Trash. `--from PATH/XXplorer.app` installs a bundle that is already built. A running
+xxplorer keeps the old version until it is quit.
 
 Open the bundle in Finder or use `open -a /path/to/XXplorer.app /path/to/folder` to send a folder
 or file to the running app. For command-line use, the bundle has `Contents/MacOS/xxplorer`
@@ -52,7 +62,10 @@ the RAR5 fixture. Homebrew's FFmpeg 9.0.2 loses the HLG and PQ tags of HEVC clip
 itself; xxplorer reads them from the file instead (MAC-Z6), but the HDR filter test skips there for
 want of `zscale`. Convert works without Homebrew (MAC-Z5): photos through the bundled
 `xx-imageio` (ImageIO), movies through `/usr/bin/avconvert`, each only when libvips or FFmpeg is
-missing; with FFmpeg, VideoToolbox encoders and presets appear. Choose the archive’s encoding when extracting
+missing; with FFmpeg, VideoToolbox encoders and presets appear. Running jobs keep the Mac awake, show in the
+Dock and ask before quitting; finished jobs notify through the notification centre while
+xxplorer is behind (MAC-H2 to H5). "Open in xxplorer" is a Service in Finder's menu, and the app
+menu installs `xxplorer` and `xxdu` for Terminal. Choose the archive’s encoding when extracting
 ZIP members whose stored names are invalid UTF-8 on APFS.
 
 Priorities and the order of work are in [`backlog.md`](../backlog.md), under the macOS epics. The checklist below

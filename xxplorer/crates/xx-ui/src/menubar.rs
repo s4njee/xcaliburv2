@@ -29,6 +29,7 @@ actions!(
         ToggleFullScreen,
         CloseAllWindows,
         DockNewWindow,
+        InstallCommandLineTools,
         Unavailable,
     ]
 );
@@ -183,6 +184,7 @@ pub fn menus(state: &State) -> Vec<Menu> {
         item("About xxplorer", ShowAbout, window),
         MenuItem::separator(),
         item("Settings…", OpenSettings, window),
+        item("Install Command-Line Tools…", InstallCommandLineTools, true),
         MenuItem::separator(),
         MenuItem::os_submenu("Services", SystemMenuType::Services),
         MenuItem::separator(),
@@ -540,7 +542,9 @@ pub fn init(cx: &mut App) {
             });
         }
     });
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &Quit, cx| crate::quit::request(cx));
+    #[cfg(target_os = "macos")]
+    cx.on_action(|_: &InstallCommandLineTools, cx| crate::cli_tools::run(cx));
     // With no window in front (none open, or all minimised) nothing else handles these.
     cx.on_action(|_: &NewWindow, cx| open(xx_desktop::xdg::home(), cx));
     cx.on_action(|folder: &GoToFolder, cx| open(folder.0.clone(), cx));

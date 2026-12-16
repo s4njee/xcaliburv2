@@ -264,6 +264,7 @@ impl Shell {
                     .children(super::cloud::badge(e, p, cx))
                     .children(crate::tags::dots(&e.tags, 10., p.background))
                     .child(e.meta())
+                    .children(self.progress_bar(e, 32., p))
             });
         let tile = self.entry_drag(tile, &e.path, e.is_dir, cx);
         if super::browsable_folder(e) {
