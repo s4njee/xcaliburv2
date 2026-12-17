@@ -423,7 +423,7 @@ fn make_way(r: &Receiving, target: &Path, existing: &Stat, what: &str, rel: &[u8
     }
     if !r.opts.dry_run {
         // As rsync: this name is not replaced, the rest go on.
-        if let Err(error) = remove_any(target) {
+        if let Err(error) = crate::transfer::file::remove_or_keep(r.opts, target) {
             // The destination's own name, which a single file given another differs from.
             let own = target.file_name().map(|name| name.as_bytes()).unwrap_or_default();
             let rel = if rel.rsplit(|&byte| byte == b'/').next() == Some(own) { rel } else { own };
@@ -872,6 +872,52 @@ fn set_perms(opts: &Options, target: &Path, kind: u8, before: &Stat, source_mode
     }
 }
 
+/// `--link-dest`, `--compare-dest` and `--copy-dest`: the first alternate directory's entry
+/// at `rel`/name that matches what the sender has, contents (a symlink's `target`) and the
+/// attributes this transfer keeps, as rsync's `try_dests_reg` looks before a transfer. A file
+/// that matches in contents only is sent, as any other.
+fn alt_match(opts: &Options, digest: FileDigest, rel: &[u8], entry: &EntryMeta, target: &[u8]) -> Option<PathBuf> {
+    opts.alt_dirs.iter().find_map(|dir| {
+        let path = dir.join(OsStr::from_bytes(rel)).join(OsStr::from_bytes(&entry.name));
+        let mut stat = Stat::from(&fs::symlink_metadata(&path).ok()?);
+        let contents = match entry.kind {
+            T_REG if stat.is_file() => up_to_date(opts, digest, &stat, entry, &path),
+            T_LNK if stat.is_symlink() => fs::read_link(&path).is_ok_and(|link| link.as_os_str().as_bytes() == target),
+            _ => false,
+        };
+        let (uid, gid) = idmap::targets(opts, &entry.attrs);
+        let attrs = contents
+            && wanted_perms(opts, entry.kind, &stat, entry.attrs.mode).is_none_or(|mode| mode == stat.mode() & 0o7777)
+            && (!opts.preserve_mtime(entry.kind) || same_time(opts, &stat, entry))
+            && uid.is_none_or(|id| id == stat.uid())
+            && gid.is_none_or(|id| id == stat.gid())
+            && {
+                note_metadata(opts, &mut stat, &path, entry.kind, &entry.attrs, None);
+                !(stat.differs().acl || stat.differs().xattr)
+            };
+        attrs.then_some(path)
+    })
+}
+
+/// What a matching alternate entry `alt` does for `target`: it is hard-linked there
+/// (`--link-dest`), copied there (`--copy-dest`), or stands in for it, so a different file
+/// there goes (`--compare-dest`, as rsync's). `None` when that failed and the file is to be
+/// sent after all; otherwise whether `target` changed.
+fn use_alt(opts: &Options, alt: &Path, target: &Path, existing: Option<&Stat>, entry: &EntryMeta) -> Option<bool> {
+    if opts.dry_run {
+        return Some(false);
+    }
+    match opts.alt_dest {
+        1 => crate::transfer::hardlink::publish_hardlink(alt, target).ok().map(|()| true),
+        2 => Some(existing.filter(|m| !m.is_dir()).is_some_and(|_| remove_any(target).is_ok())),
+        _ => {
+            let mut attrs = entry.attrs.clone();
+            attrs.mode = crate::transfer::file::file_mode(opts, entry.attrs.mode, existing);
+            crate::transfer::file::copy_from(alt, target, &attrs, opts).ok().map(|()| true)
+        }
+    }
+}
+
 /// `Receiver::gen` for one directory, on a worker: find or make it, compare its listing
 /// with the destination's, create what needs no data, and ask for the rest with a NEED.
 /// Its parent's generator has run.
@@ -1179,6 +1225,14 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                     // --append leaves a destination file as long as the source, or longer, alone.
                     existing_entries.push(before);
                     continue;
+                } else if let Some(changed) = (opts.alt_dest != 0 && link_key.is_none())
+                    .then(|| alt_match(opts, digest, &rel, entry, b""))
+                    .flatten()
+                    .and_then(|alt| use_alt(opts, &alt, &target, existing, entry))
+                {
+                    dir_modified |= changed;
+                    existing_entries.push(if changed && opts.alt_dest == 2 { None } else { before });
+                    continue;
                 } else {
                     dir_modified = true;
                     // --write-devices writes into a device where the file goes, not over it.
@@ -1227,6 +1281,17 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                 if !same && existing.is_none() && opts.existing {
                     existing_entries.push(before);
                     continue;
+                }
+                // --link-dest links a matching symlink and --compare-dest leaves it out, as
+                // rsync's do; --copy-dest makes it as usual.
+                if !same && matches!(opts.alt_dest, 1 | 2) && link_key.is_none() {
+                    if let Some(changed) =
+                        alt_match(opts, digest, &rel, entry, value).and_then(|alt| use_alt(opts, &alt, &target, existing, entry))
+                    {
+                        dir_modified |= changed;
+                        existing_entries.push(if changed && opts.alt_dest == 2 { None } else { before });
+                        continue;
+                    }
                 }
                 if let (false, Some(m)) = (same, existing) {
                     if !make_way(r, &target, m, "symlink", &event_path)? {

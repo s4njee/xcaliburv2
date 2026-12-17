@@ -598,13 +598,18 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
     output.route_diagnostics();
     let keepalive = features & feature::IO_CONTROL != 0;
     let dest_path = PathBuf::from(OsString::from_vec(dest.to_vec()));
-    // -T: a relative directory is the destination's, and must exist, as rsync's.
+    // -T and --link-dest's kind: a relative directory is the destination's, as rsync's.
+    // A destination that is one file: its directory's.
+    let one_file = dest_path.symlink_metadata().is_ok_and(|m| !m.is_dir());
+    let base = if one_file { dest_path.parent().unwrap_or(Path::new(".")) } else { dest_path.as_path() };
     let resolved;
-    let opts = match &opts.temp_dir {
-        Some(dir) => {
-            // A destination that is one file: its directory's.
-            let one_file = dest_path.symlink_metadata().is_ok_and(|m| !m.is_dir());
-            let base = if one_file { dest_path.parent().unwrap_or(Path::new(".")) } else { dest_path.as_path() };
+    let opts = if opts.temp_dir.is_some() || !opts.alt_dirs.is_empty() || opts.backup_dir.is_some() {
+        let mut changed = opts.clone();
+        if let Some(dir) = &opts.backup_dir {
+            changed.backup_dir = Some(base.join(dir));
+            changed.backup_base = base.to_path_buf();
+        }
+        if let Some(dir) = &opts.temp_dir {
             let full = base.join(dir);
             if !full.is_dir() {
                 let text = format!("The temp-dir does not exist: {}", dir.display());
@@ -616,10 +621,27 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
                 let _ = output.send(frame_type::MSG, &message.encode());
                 return Ok(1);
             }
-            resolved = Options { temp_dir: Some(full), ..opts.clone() };
-            &resolved
+            changed.temp_dir = Some(full);
         }
-        None => opts,
+        // One that does not exist is left out, with rsync's warning.
+        changed.alt_dirs.retain_mut(|dir| {
+            *dir = base.join(&*dir);
+            // A destination still to be made cannot be walked through yet: `dst/../prev`
+            // is looked for as `prev`, and found through `dst` once it is made.
+            let found = dir.is_dir() || (!base.exists() && without_parents(dir).is_dir());
+            if !found {
+                let name = crate::cli::ALT_DESTS[usize::from(opts.alt_dest.max(1) - 1)];
+                crate::progress::eprint(&format!("--{name} arg does not exist: {}", dir.display()));
+            }
+            found
+        });
+        if changed.alt_dirs.is_empty() {
+            changed.alt_dest = 0;
+        }
+        resolved = changed;
+        &resolved
+    } else {
+        opts
     };
     // Before anything is written: this run changes the destination, so whatever was
     // recorded about it no longer holds (registry.rs). A journal run gets the mark to
@@ -717,6 +739,23 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
         Ok((code, false)) => Ok(code),
         Err(error) => Err(error),
     }
+}
+
+/// `path` with each `..` taking off the name before it, as a path through a directory that
+/// does not exist yet would resolve once it does.
+fn without_parents(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut clean = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::ParentDir if matches!(clean.components().next_back(), Some(Component::Normal(_))) => {
+                clean.pop();
+            }
+            Component::CurDir => {}
+            other => clean.push(other),
+        }
+    }
+    clean
 }
 
 /// The reader's side of a receive, and its end. Returns the exit code, and whether the

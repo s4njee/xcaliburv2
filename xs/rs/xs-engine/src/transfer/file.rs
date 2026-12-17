@@ -584,6 +584,90 @@ fn set_temp_attrs(file: &File, temp: &Path, attrs: &Attrs, opts: &Options) {
     }
 }
 
+/// `-b`: where a replaced or deleted `path` is kept: beside it with the suffix, or in the
+/// backup directory under its place in the destination.
+fn backup_path(opts: &Options, path: &Path) -> PathBuf {
+    let mut kept = match &opts.backup_dir {
+        Some(dir) => match path.strip_prefix(&opts.backup_base) {
+            Ok(rel) => dir.join(rel),
+            Err(_) => dir.join(path.file_name().unwrap_or_default()),
+        },
+        None => path.to_path_buf(),
+    }
+    .into_os_string();
+    kept.push(OsStr::from_bytes(&opts.backup_suffix));
+    PathBuf::from(kept)
+}
+
+/// `-b`: keep what is at `path` before it is replaced or deleted, moved aside, or with
+/// `copy` (a file about to be written in place) copied, with its time. A directory is not
+/// kept: its files are, as rsync's. False when there was nothing to keep.
+pub(super) fn backup(opts: &Options, path: &Path, copy: bool) -> io::Result<bool> {
+    if !opts.backup || opts.dry_run {
+        return Ok(false);
+    }
+    let Ok(metadata) = fs::symlink_metadata(path) else { return Ok(false) };
+    if metadata.is_dir() {
+        return Ok(false);
+    }
+    let kept = backup_path(opts, path);
+    if opts.backup_dir.is_some() {
+        if let Some(parent) = kept.parent() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    let copied = |kept: &Path| -> io::Result<()> {
+        if metadata.is_symlink() {
+            let _ = fs::remove_file(kept);
+            std::os::unix::fs::symlink(fs::read_link(path)?, kept)
+        } else {
+            fs::copy(path, kept)?;
+            File::options().write(true).open(kept)?.set_modified(metadata.modified()?)
+        }
+    };
+    if copy {
+        copied(&kept)?;
+    } else {
+        match fs::rename(path, &kept) {
+            // A backup directory on another filesystem.
+            Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
+                copied(&kept)?;
+                fs::remove_file(path)?;
+            }
+            result => result?,
+        }
+    }
+    Ok(true)
+}
+
+/// Remove a non-directory, or with `-b` keep it ([`backup`]).
+pub(super) fn remove_or_keep(opts: &Options, path: &Path) -> io::Result<()> {
+    if backup(opts, path, false)? {
+        return Ok(());
+    }
+    remove_any(path)
+}
+
+/// `--copy-dest`: a matching file copied from an alternate directory instead of sent.
+pub(super) fn copy_from(source: &Path, target: &Path, attrs: &Attrs, opts: &Options) -> io::Result<()> {
+    let dir = target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let name = target.file_name().map_or(&b""[..], |name| name.as_bytes());
+    let (temp, mut file) = create_temp(opts.temp_dir.as_deref().unwrap_or(dir), name)?;
+    let _guard = TempGuard::new(&temp, target, None);
+    let result = File::open(source).and_then(|mut from| io::copy(&mut from, &mut file)).and_then(|_| {
+        if opts.fsync {
+            file.sync_all()?;
+        }
+        set_temp_attrs(&file, &temp, attrs, opts);
+        drop(file);
+        publish(&temp, target, attrs, opts)
+    });
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
+
 /// Files finished under `--delay-updates`, waiting for the end pass: the temporary name,
 /// the final one, and the attributes a copy across filesystems (`-T`) sets again.
 static DELAYED: Mutex<Vec<(PathBuf, PathBuf, Attrs)>> = Mutex::new(Vec::new());
@@ -605,6 +689,7 @@ pub(super) fn publish(temp: &Path, final_path: &Path, attrs: &Attrs, opts: &Opti
 /// Rename `temp` over `final_path`; from a `-T` directory on another filesystem, copy it
 /// beside the destination first and rename that, as rsync's `robust_rename` does.
 fn place(temp: &Path, final_path: &Path, attrs: &Attrs, opts: &Options) -> io::Result<()> {
+    backup(opts, final_path, false)?;
     match fs::rename(temp, final_path) {
         Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
             let dir = final_path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
@@ -765,6 +850,7 @@ pub(super) fn write_whole(
         return Ok(());
     }
     if let Some(before) = before.filter(|before| opts.inplace && before.is_file()) {
+        backup(opts, final_path, true)?;
         let file = dir.open_inplace(name, final_path, before, false)?;
         if opts.preallocate {
             crate::sparse::preallocate(&file, bytes.len() as u64);
@@ -799,8 +885,9 @@ pub(super) fn write_whole(
             Err(error) => return Err(error),
         }
     }
-    // -T and --delay-updates put a temporary file somewhere else, or in place later.
-    if opts.temp_dir.is_some() || opts.delay_updates {
+    // -T and --delay-updates put a temporary file somewhere else, or in place later; -b
+    // keeps what it replaces first.
+    if opts.temp_dir.is_some() || opts.delay_updates || opts.backup {
         return write_whole_by_path(&dir.path, name, final_path, attrs, bytes, opts);
     }
     let mut made = None;

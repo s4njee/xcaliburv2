@@ -274,13 +274,26 @@ const SUPPORTED: u64 = feature::CORE
     | feature::COPY_DIRLINKS
     | feature::COPY_UNSAFE_LINKS
     | feature::KEEP_DIRLINKS
-    | feature::LAYOUT;
+    | feature::LAYOUT
+    | feature::LINK_DEST;
 
 /// Whether the peer must hear the destination layout options (`feature::LAYOUT`): a receiving
 /// peer each of them, a sending one `--append`, whose prefix it trusts or checks.
 fn layout_wanted(options: &Options, role: u8) -> bool {
     options.append != 0
-        || (role == b'R' && (options.temp_dir.is_some() || options.partial_dir.is_some() || options.delay_updates))
+        || (role == b'R'
+            && (options.temp_dir.is_some()
+                || options.partial_dir.is_some()
+                || options.delay_updates
+                || options.backup
+                || options.alt_dest > 1))
+}
+
+/// `--link-dest`'s directories go to a receiving peer in the C++'s LINKDEST_CONFIG frame,
+/// whichever of the three options names them; `--compare-dest` and `--copy-dest` add the
+/// layout bit, which says which.
+fn alt_dest_wanted(options: &Options, role: u8) -> bool {
+    role == b'R' && options.alt_dest != 0
 }
 
 /// What a client advertises: the compression policy frame exists only with `-z`,
@@ -389,6 +402,9 @@ fn client_advertised(options: &Options, verbose: i64, role: u8) -> u64 {
     if !layout_wanted(options, role) {
         features &= !feature::LAYOUT;
     }
+    if !alt_dest_wanted(options, role) {
+        features &= !feature::LINK_DEST;
+    }
     // The journal is the sender's question to a receiving peer: a local copy or a push.
     if !options.journal || role != b'R' {
         features &= !feature::JOURNAL;
@@ -496,6 +512,10 @@ fn missing_attribute_feature(options: &Options, features: u64, role: u8) -> Opti
         Some("--copy-dirlinks")
     } else if options.copy_unsafe_links && role == b'S' && features & feature::COPY_UNSAFE_LINKS == 0 {
         Some("--copy-unsafe-links")
+    } else if alt_dest_wanted(options, role)
+        && (features & feature::LINK_DEST == 0 || (options.alt_dest > 1 && features & feature::LAYOUT == 0))
+    {
+        Some(["--link-dest", "--compare-dest", "--copy-dest"][usize::from(options.alt_dest - 1)])
     } else if layout_wanted(options, role) && features & feature::LAYOUT == 0 {
         Some(if options.append == 2 {
             "--append-verify"
@@ -505,6 +525,8 @@ fn missing_attribute_feature(options: &Options, features: u64, role: u8) -> Opti
             "--partial-dir"
         } else if options.delay_updates {
             "--delay-updates"
+        } else if options.backup {
+            "--backup"
         } else {
             "--temp-dir"
         })
@@ -611,17 +633,35 @@ fn read_hello(payload: &[u8]) -> io::Result<(u64, Hello)> {
         let temp_dir = protocol::path_field(&mut d, protocol::MAX_PATH_BYTES)?.to_vec();
         let partial_dir = protocol::path_field(&mut d, protocol::MAX_PATH_BYTES)?.to_vec();
         let flags = d.var().map_err(protocol::decode_err)?;
-        layout = Some((temp_dir, partial_dir, flags));
+        // -b: its directory and suffix follow.
+        let backup = if flags & 32 != 0 {
+            let dir = protocol::path_field(&mut d, protocol::MAX_PATH_BYTES)?.to_vec();
+            let suffix = protocol::path_field(&mut d, protocol::MAX_PATH_BYTES)?.to_vec();
+            Some((dir, suffix))
+        } else {
+            None
+        };
+        layout = Some((temp_dir, partial_dir, flags, backup));
     }
     if !d.is_empty() {
         return protocol::bad("protocol error: trailing hello");
     }
     let mut options = options_from_flags(&flags, &ints);
-    if let Some((temp_dir, partial_dir, flags)) = layout {
+    if let Some((temp_dir, partial_dir, flags, backup)) = layout {
+        if let Some((dir, suffix)) = backup {
+            if suffix.contains(&b'/') || (dir.is_empty() && suffix.is_empty()) {
+                return protocol::bad("protocol error: bad backup suffix");
+            }
+            options.backup = true;
+            options.backup_dir = (!dir.is_empty()).then(|| std::path::PathBuf::from(OsString::from_vec(dir)));
+            options.backup_suffix = suffix;
+        }
         options.temp_dir = (!temp_dir.is_empty()).then(|| std::path::PathBuf::from(OsString::from_vec(temp_dir)));
         options.partial_dir = (!partial_dir.is_empty()).then_some(partial_dir);
         options.delay_updates = flags & 1 != 0;
         options.append = if flags & 4 != 0 { 2 } else { u8::from(flags & 2 != 0) };
+        // With LINKDEST_CONFIG's directories: --compare-dest or --copy-dest, not --link-dest.
+        options.alt_dest = if flags & 16 != 0 { 3 } else { 2 * u8::from(flags & 8 != 0) };
     }
     options.filters = filters;
     Ok((version, Hello { role, features, options, paths }))
@@ -1190,7 +1230,17 @@ fn client_hello(cli: &cli::Cli, role: u8, paths: &[OsString], features: u64) -> 
     if features & feature::LAYOUT != 0 {
         e.str(o.temp_dir.as_deref().map_or(&b""[..], |dir| dir.as_os_str().as_bytes()));
         e.str(o.partial_dir.as_deref().unwrap_or_default());
-        e.var(u64::from(o.delay_updates) | if o.append == 2 { 4 } else { u64::from(o.append != 0) << 1 });
+        let alt = match o.alt_dest {
+            2 => 8,
+            3 => 16,
+            _ => 0,
+        };
+        let backup = if o.backup { 32 } else { 0 };
+        e.var(u64::from(o.delay_updates) | if o.append == 2 { 4 } else { u64::from(o.append != 0) << 1 } | alt | backup);
+        if o.backup {
+            e.str(o.backup_dir.as_deref().map_or(&b""[..], |dir| dir.as_os_str().as_bytes()));
+            e.str(&o.backup_suffix);
+        }
     }
     e.into_bytes()
 }
@@ -1832,6 +1882,15 @@ fn configure_peer(peer: &mut Peer, cli: &cli::Cli, role: u8, files_content: &[u8
     }
     if features & feature::SPARSE != 0 {
         let config = Config::Sparse.encode();
+        xs_wire::write_frame(output, config.kind, &config.payload)?;
+        output.flush()?;
+        control.note_write(true);
+    }
+    if features & feature::LINK_DEST != 0 {
+        // As the C++ sends it: the directories when pushing, none when pulling.
+        let dirs =
+            if push { cli.options.alt_dirs.iter().map(|dir| dir.as_os_str().as_bytes().to_vec()).collect() } else { Vec::new() };
+        let config = Config::LinkDest { dirs }.encode();
         xs_wire::write_frame(output, config.kind, &config.payload)?;
         output.flush()?;
         control.note_write(true);
@@ -2519,6 +2578,11 @@ usage: xs-rs [options] SRC... DEST
       --partial-dir=DIR     keep an interrupted file in DIR and resume from it
       --delay-updates       put every updated file in place at the end
   -T, --temp-dir=DIR        write temporary files in DIR
+      --link-dest=DIR       hard-link files that match those in DIR (an earlier
+                            snapshot); --compare-dest leaves them out, --copy-dest
+                            copies them from there
+  -b, --backup              keep replaced and deleted files as NAME~ (--suffix), or
+                            in --backup-dir=DIR
   -j, --jobs=N              worker threads or connections per download (default 4)
   -z, --compress            zstd frames
       --no-auto-compress    pushing without -z, never compress (by default a pushing
@@ -2786,6 +2850,18 @@ mod worker_tests {
         let (_, hello) = read_hello(&client_hello(&cli, b'S', &[OsString::from("src")], features)).unwrap();
         assert_eq!(hello.options.append, 2);
         assert_eq!(missing_attribute_feature(&cli.options, features & !feature::LAYOUT, b'S'), Some("--append-verify"));
+        let cli = parse(&["-a", "--backup-dir=old", "--suffix=.1", "--copy-dest=../prev", "src", "dst"]);
+        let features = client_advertised(&cli.options, cli.verbose, b'R');
+        assert_ne!(features & feature::LINK_DEST, 0);
+        let (_, hello) = read_hello(&client_hello(&cli, b'R', &[OsString::from("dst")], features)).unwrap();
+        assert!(hello.options.backup && hello.options.backup_suffix == b".1" && hello.options.alt_dest == 3);
+        assert_eq!(hello.options.backup_dir.as_deref(), Some(std::path::Path::new("old")));
+        assert_eq!(missing_attribute_feature(&cli.options, features & !feature::LINK_DEST, b'R'), Some("--copy-dest"));
+        // --link-dest alone needs only the C++'s frame.
+        let cli = parse(&["-a", "--link-dest=../prev", "src", "dst"]);
+        let features = client_advertised(&cli.options, cli.verbose, b'R');
+        assert_eq!(features & (feature::LAYOUT | feature::LINK_DEST), feature::LINK_DEST);
+        assert_eq!(client_advertised(&cli.options, cli.verbose, b'S') & feature::LINK_DEST, 0);
         let cli = parse(&["-a", "src", "dst"]);
         assert_eq!(client_advertised(&cli.options, cli.verbose, b'R') & feature::LAYOUT, 0);
     }

@@ -1489,6 +1489,87 @@ case("append_with_delay_updates", temp_dirs, "-a --append --delay-updates src/ d
 case("inplace_with_partial_dir", temp_dirs, "-a --inplace --partial-dir=.pd src/ dst/", rc=1)
 case("append_with_whole_file", temp_dirs, "-a -W --append src/ dst/", rc=1)
 
+# P1-13: --link-dest, --compare-dest and --copy-dest look in an earlier snapshot.
+def snapshots(t, destination=True):
+    old = T(2020, 1, 1, 0, 0, 0, 5)
+    for rel, data in (("same.txt", b"same\n"), ("sub/deep.txt", b"deep\n"), ("big.bin", rnd(151, 700 * 1024))):
+        t.f("src/" + rel, data, mtime=old)
+        t.f("prev/" + rel, data, mtime=old)
+    t.f("src/changed.txt", b"changed\n")
+    t.f("prev/changed.txt", b"old\n")
+    t.f("src/mode.txt", b"m\n", mtime=old)
+    t.f("prev/mode.txt", b"m\n", mode=0o600, mtime=old)
+    t.f("src/time.txt", b"t\n", mtime=old)
+    t.f("prev/time.txt", b"t\n", mtime=T(2021, 1, 1))
+    t.ln("src/link", "same.txt", mtime=old)
+    t.ln("prev/link", "same.txt", mtime=old)
+    t.f("src/new.txt", b"new\n")
+    if destination:
+        t.f("dst/same.txt", b"other\n")
+
+
+for transport, command in (
+        ("local", "src/ dst/"),
+        ("push", R + " src/ fakehost:{ROOT}/dst/"),
+        ("pull", R + " fakehost:{ROOT}/src/ dst/")):
+    case("link_dest_%s" % transport, snapshots, "-a --link-dest=../prev " + command,
+         verify=diff_file("prev/changed.txt", "dst/changed.txt"))
+    case("compare_dest_%s" % transport, snapshots, "-a --compare-dest=../prev " + command,
+         verify=all_of(absent("dst/same.txt", "dst/link", "dst/sub/deep.txt", "dst/big.bin"),
+                       present("dst/sub", "dst/mode.txt", "dst/time.txt")))
+    case("copy_dest_%s" % transport, snapshots, "-a --copy-dest=../prev " + command,
+         verify=same_file("prev/big.bin", "dst/big.bin"))
+case("link_dest_new_destination", lambda t: snapshots(t, destination=False), "-a --link-dest=../prev src/ dst/",
+     verify=present("dst/same.txt"))
+case("link_dest_new_destination_push", lambda t: snapshots(t, destination=False),
+     "-a --link-dest=../prev " + R + " src/ fakehost:{ROOT}/dst/", verify=present("dst/same.txt"))
+case("link_dest_absolute", snapshots, "-a --link-dest={ROOT}/prev src/ dst/")
+case("link_dest_several", snapshots, "-a --link-dest=../missing --link-dest=../src --link-dest=../prev src/ dst/")
+case("link_dest_checksum", snapshots, "-ac --link-dest=../prev src/ dst/")
+case("link_dest_dry_run", snapshots, "-an --link-dest=../prev src/ dst/", unchanged=0)
+case("link_dest_no_times", snapshots, "-rlp --link-dest=../prev src/ dst/")
+case("compare_dest_delete", snapshots, "-a --delete --compare-dest=../prev src/ dst/")
+case("link_dest_with_compare_dest", snapshots, "-a --link-dest=../prev --compare-dest=../prev src/ dst/", rc=1)
+case("link_dest_too_many", snapshots,
+     "-a " + " ".join("--link-dest=../p%d" % i for i in range(21)) + " src/ dst/", rc=1)
+
+# P1-13: -b keeps what a transfer replaces or deletes.
+def backups(t):
+    t.f("src/f.txt", b"new content\n")
+    t.f("dst/f.txt", b"old\n")
+    t.f("src/same.txt", b"same\n", mtime=T(2020, 1, 1))
+    t.f("dst/same.txt", b"same\n", mtime=T(2020, 1, 1))
+    t.ln("src/l", "f.txt")
+    t.ln("dst/l", "same.txt")
+    t.f("src/sub/s.txt", b"new s\n")
+    t.f("dst/sub/s.txt", b"o\n")
+    t.f("dst/gone.txt", b"gone\n")
+    t.f("dst/gonedir/in/x", b"x\n")
+    t.f("dst/todir", b"was a file\n")
+    t.f("src/todir/t", b"t\n")
+    t.f("dst/prev~", b"an earlier backup\n")
+    t.f("src/big.bin", rnd(161, 700 * 1024))
+    t.f("dst/big.bin", rnd(162, 600 * 1024))
+
+
+for transport, command in (
+        ("local", "src/ dst/"),
+        ("push", R + " src/ fakehost:{ROOT}/dst/"),
+        ("pull", R + " fakehost:{ROOT}/src/ dst/")):
+    case("backup_%s" % transport, backups, "-a -b " + command,
+         verify=present("dst/f.txt~", "dst/l~", "dst/todir~", "dst/big.bin~", "dst/sub/s.txt~"))
+    case("backup_delete_%s" % transport, backups, "-a -b --delete " + command,
+         verify=all_of(present("dst/gone.txt~", "dst/gonedir/in/x~", "dst/prev~"), absent("dst/gone.txt")))
+    case("backup_dir_%s" % transport, backups, "-a --backup-dir=../bak --delete " + command,
+         verify=all_of(present("bak/f.txt", "bak/gonedir/in/x", "bak/prev~", "bak/sub/s.txt"), absent("dst/gonedir")))
+    case("backup_suffix_%s" % transport, backups, "-a -b --suffix=.old " + command,
+         verify=present("dst/f.txt.old"))
+case("backup_inplace", backups, "-a -b --inplace src/ dst/", verify=present("dst/f.txt~", "dst/big.bin~"))
+case("backup_dir_inside", backups, "-a --backup-dir=bk --suffix=.1 src/ dst/", verify=present("dst/bk/f.txt.1"))
+case("backup_dir_absolute", backups, "-a --backup-dir={ROOT}/bak src/ dst/", verify=present("bak/f.txt"))
+case("backup_empty_suffix", backups, "-a -b --suffix= src/ dst/", rc=1)
+case("backup_suffix_slash", backups, "-a -b --suffix=a/b src/ dst/", rc=1)
+
 case("symlink_modes", symlink_modes, "-a src/ dst/")
 case("symlink_modes_no_perms", symlink_modes, "-rlt src/ dst/")
 case("copy_links", B(symlinks_safe, emptydst), "-aL src/ dst/",

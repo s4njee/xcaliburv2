@@ -498,6 +498,18 @@ pub struct Options {
     /// 1: `--append`, the receiver sends what a shorter destination file lacks and skips
     /// one as long; 2: `--append-verify`, which the sender checks first.
     pub append: u8,
+    /// `--link-dest` (1), `--compare-dest` (2) or `--copy-dest` (3): the receiver looks for a
+    /// file it needs in `alt_dirs`, relative to the destination unless absolute, and links it,
+    /// leaves it out, or copies it from there when it matches.
+    pub alt_dest: u8,
+    pub alt_dirs: Vec<std::path::PathBuf>,
+    /// `-b`: the receiver keeps what it replaces or deletes, as name + `backup_suffix`, or in
+    /// `backup_dir` (relative to the destination unless absolute) under its own path.
+    pub backup: bool,
+    pub backup_dir: Option<std::path::PathBuf>,
+    pub backup_suffix: Vec<u8>,
+    /// Set by the receiver: the directory `backup_dir` mirrors.
+    pub backup_base: std::path::PathBuf,
     pub perms: bool,
     pub times: bool,
     pub omit_dir_times: bool,
@@ -643,6 +655,12 @@ impl Default for Options {
             partial_dir: None,
             delay_updates: false,
             append: 0,
+            alt_dest: 0,
+            alt_dirs: Vec::new(),
+            backup: false,
+            backup_dir: None,
+            backup_suffix: b"~".to_vec(),
+            backup_base: std::path::PathBuf::new(),
             perms: false,
             times: false,
             omit_dir_times: false,

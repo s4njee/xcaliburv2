@@ -142,6 +142,7 @@ pub(super) fn open_infile(
             fallback = DestDir::by_path(&dir.dest);
             &fallback
         };
+        crate::transfer::file::backup(opts, &final_path, true)?;
         (final_path.clone(), out.open_inplace(&name, &final_path, before, delta)?)
     } else {
         create_temp(opts.temp_dir.as_deref().unwrap_or(&dir.dest), &name)?
