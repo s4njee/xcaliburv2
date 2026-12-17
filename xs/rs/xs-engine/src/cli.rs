@@ -13,6 +13,9 @@ use crate::protocol::Options;
 
 #[derive(Clone, Debug, Default)]
 pub struct Cli {
+    /// `-F`s seen: the first is `--filter='dir-merge /.rsync-filter'`, the next ones
+    /// `--filter='- .rsync-filter'`, as rsync's.
+    filter_files: u8,
     pub server: bool,
     pub receiver_sandbox: Option<std::path::PathBuf>,
     pub force_device: bool,
@@ -115,6 +118,10 @@ impl Cli {
             "links" => self.options.links = on,
             "copy-links" => self.options.copy_links = on,
             "safe-links" => self.options.safe_links = on,
+            "copy-unsafe-links" => self.options.copy_unsafe_links = on,
+            "copy-dirlinks" => self.options.copy_dirlinks = on,
+            "keep-dirlinks" => self.options.keep_dirlinks = on,
+            "munge-links" => self.options.munge_links = on,
             "perms" => self.options.perms = on,
             "times" => self.options.times = on,
             "omit-dir-times" => self.options.omit_dir_times = on,
@@ -240,10 +247,6 @@ const UNSUPPORTED: &[&str] = &[
     "delay-updates",
     "fuzzy",
     "remove-source-files",
-    "keep-dirlinks",
-    "copy-dirlinks",
-    "copy-unsafe-links",
-    "munge-links",
     "daemon",
     "port",
     "password-file",
@@ -283,6 +286,119 @@ const UNSUPPORTED: &[&str] = &[
     "implied-dirs",
     "old-args",
 ];
+
+/// What the backlog plans for an option xs refuses, for its error message (UX-U44).
+fn planned(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "backup" | "backup-dir" | "suffix" | "compare-dest" | "copy-dest" | "link-dest" | "remove-source-files" => {
+            "planned, with backups and snapshots"
+        }
+        "append" | "append-verify" | "partial-dir" | "delay-updates" | "temp-dir" => "planned, with the destination layout options",
+        "usermap" | "groupmap" | "super" | "fake-super" | "checksum-choice" | "block-size" | "ipv4" | "ipv6" | "port"
+        | "contimeout" | "remote-option" | "iconv" | "fuzzy" => "planned",
+        _ => return None,
+    })
+}
+
+/// `--name is not supported by xs`, and whether it is planned.
+fn refused(name: &str, by: &str) -> String {
+    match planned(name) {
+        Some(plan) => format!("--{name} is not supported by {by} yet ({plan})"),
+        None => format!("--{name} is not supported by {by}"),
+    }
+}
+
+/// Whether this program runs under rsync's name (a link called `rsync`). xs's own additions to
+/// the output (UX-U1, U4, U33, U44) are left out then, so that scripts see what rsync prints.
+pub fn as_rsync() -> bool {
+    std::env::args_os()
+        .next()
+        .and_then(|arg0| std::path::Path::new(&arg0).file_name().map(|name| name == "rsync"))
+        .unwrap_or(false)
+}
+
+/// rsync's long options, for suggestions: each is offered only if the parser takes it.
+const RSYNC_LONG: &[&str] = &[
+    "verbose", "info", "debug", "stderr", "quiet", "no-motd", "checksum", "archive", "recursive", "relative",
+    "no-implied-dirs", "backup", "backup-dir", "suffix", "update", "inplace", "append", "append-verify", "dirs",
+    "old-dirs", "mkpath", "links", "copy-links", "copy-unsafe-links", "safe-links", "munge-links", "copy-dirlinks",
+    "keep-dirlinks", "hard-links", "perms", "executability", "chmod", "acls", "xattrs", "owner", "group", "devices",
+    "copy-devices", "write-devices", "specials", "times", "atimes", "open-noatime", "crtimes", "omit-dir-times",
+    "omit-link-times", "super", "fake-super", "sparse", "preallocate", "dry-run", "whole-file", "checksum-choice",
+    "one-file-system", "block-size", "rsh", "rsync-path", "existing", "ignore-existing", "remove-source-files", "del",
+    "delete", "delete-before", "delete-during", "delete-delay", "delete-after", "delete-excluded",
+    "ignore-missing-args", "delete-missing-args", "ignore-errors", "force", "max-delete", "max-size", "min-size",
+    "max-alloc", "partial", "partial-dir", "delay-updates", "prune-empty-dirs", "numeric-ids", "usermap", "groupmap",
+    "chown", "timeout", "contimeout", "ignore-times", "size-only", "modify-window", "temp-dir", "fuzzy",
+    "compare-dest", "copy-dest", "link-dest", "compress", "compress-choice", "compress-level", "skip-compress",
+    "cvs-exclude", "filter", "exclude", "exclude-from", "include", "include-from", "files-from", "from0",
+    "secluded-args", "protect-args", "copy-as", "address", "port", "sockopts", "blocking-io", "outbuf", "stats",
+    "8-bit-output", "human-readable", "progress", "itemize-changes", "remote-option", "out-format", "log-file",
+    "log-file-format", "password-file", "list-only", "bwlimit", "stop-after", "stop-at", "fsync", "write-batch",
+    "only-write-batch", "read-batch", "protocol", "iconv", "checksum-seed", "ipv4", "ipv6", "version", "help",
+];
+
+/// The edit distance between two names, a swap of neighbours counting as one edit.
+fn distance(a: &[u8], b: &[u8]) -> usize {
+    let mut rows = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for (i, row) in rows.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for (j, cell) in rows[0].iter_mut().enumerate() {
+        *cell = j;
+    }
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            let mut best = (rows[i - 1][j] + 1).min(rows[i][j - 1] + 1).min(rows[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                best = best.min(rows[i - 2][j - 2] + 1);
+            }
+            rows[i][j] = best;
+        }
+    }
+    rows[a.len()][b.len()]
+}
+
+/// The option meant by an unknown `--name` (UX-U44): the nearest one the parser takes, within
+/// two edits (one for short names), or the only one `name` begins. `extra` is more text to take
+/// `--names` from, such as `--help`'s.
+pub fn did_you_mean(name: &str, extra: &str) -> Option<String> {
+    let (negated, bare) = match name.strip_prefix("no-") {
+        Some(rest) => ("no-", rest),
+        None => ("", name),
+    };
+    let mut names: Vec<String> = RSYNC_LONG.iter().map(|name| name.to_string()).collect();
+    for word in extra.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')) {
+        if let Some(name) = word.strip_prefix("--").filter(|name| name.len() > 1) {
+            names.push(name.to_string());
+        }
+    }
+    names.sort();
+    names.dedup();
+    let known = |candidate: &str| {
+        let option = format!("--{negated}{candidate}");
+        match parse([option.as_str(), "src", "dst"].iter().map(OsString::from).collect()) {
+            Ok(_) => true,
+            Err(error) => !error.contains("unknown option") && !error.contains("not supported"),
+        }
+    };
+    let most = if bare.len() <= 4 { 1 } else { 2 };
+    let mut best: Option<(usize, &String)> = None;
+    for candidate in &names {
+        let edits = distance(bare.as_bytes(), candidate.as_bytes());
+        if edits <= most && best.is_none_or(|(least, _)| edits < least) && known(candidate) {
+            best = Some((edits, candidate));
+        }
+    }
+    if best.is_none() && bare.len() >= 3 {
+        let mut starts = names.iter().filter(|candidate| candidate.starts_with(bare) && known(candidate));
+        if let (Some(only), None) = (starts.next(), starts.next()) {
+            best = Some((0, only));
+        }
+    }
+    best.map(|(_, candidate)| format!("--{negated}{candidate}"))
+}
 
 fn unsupported(name: &str) -> bool {
     let bare = name.strip_prefix("no-").unwrap_or(name);
@@ -333,7 +449,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 None => (long, None),
             };
             if unsupported(name) {
-                return Err(format!("--{} is not supported by xs", name.strip_prefix("no-").unwrap_or(name)));
+                return Err(refused(name.strip_prefix("no-").unwrap_or(name), "xs"));
             }
             if inline.is_none() && matches!(name, "force-device" | "no-verify") {
                 if name == "force-device" {
@@ -622,7 +738,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
             // Options xs itself supports but this port does not implement yet are
             // refused rather than silently doing something else.
             if name == "link-dest" {
-                return Err(format!("--{name} is not supported by xs-rs"));
+                return Err(refused(name, "xs-rs"));
             }
             if name == "chmod" {
                 let value = match inline {
@@ -677,6 +793,10 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 | "links"
                 | "copy-links"
                 | "safe-links"
+                | "copy-unsafe-links"
+                | "copy-dirlinks"
+                | "keep-dirlinks"
+                | "munge-links"
                 | "perms"
                 | "times"
                 | "omit-dir-times"
@@ -781,9 +901,16 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                         cli.relative_explicit = true;
                     }
                     'L' => cli.options.copy_links = true,
+                    'k' => cli.options.copy_dirlinks = true,
+                    'K' => cli.options.keep_dirlinks = true,
                     'W' => cli.options.whole_file = true,
                     'I' => cli.options.ignore_times = true,
                     'C' => cli.options.cvs_exclude = true,
+                    'F' => {
+                        let rule: &[u8] = if cli.filter_files == 0 { b"dir-merge /.rsync-filter" } else { b"- .rsync-filter" };
+                        cli.filter_files = cli.filter_files.saturating_add(1);
+                        cli.options.filters.add_filter(rule)?;
+                    }
                     '0' => cli.options.from0 = true,
                     // -s (protect-args) is what xs-rs always does.
                     's' => {}
@@ -849,13 +976,13 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                         };
                         cli.options.filters.add_filter(value.as_bytes())?;
                     }
-                    '4' => return Err("--ipv4 is not supported by xs".into()),
-                    '6' => return Err("--ipv6 is not supported by xs".into()),
-                    'B' => return Err("--block-size is not supported by xs".into()),
-                    'T' => return Err("--temp-dir is not supported by xs".into()),
-                    'M' => return Err("--remote-option is not supported by xs".into()),
-                    'b' => return Err("--backup is not supported by xs".into()),
-                    'y' => return Err("--fuzzy is not supported by xs".into()),
+                    '4' => return Err(refused("ipv4", "xs")),
+                    '6' => return Err(refused("ipv6", "xs")),
+                    'B' => return Err(refused("block-size", "xs")),
+                    'T' => return Err(refused("temp-dir", "xs")),
+                    'M' => return Err(refused("remote-option", "xs")),
+                    'b' => return Err(refused("backup", "xs")),
+                    'y' => return Err(refused("fuzzy", "xs")),
                     _ => return Err(format!("-{ch}: unknown option")),
                 }
             }
@@ -1158,6 +1285,28 @@ mod tests {
             assert!(parse(args(&[option, "src", "dst"])).is_err(), "{option}");
         }
         assert!(parse(args(&["--jobs", "src", "dst"])).is_err());
+    }
+
+    #[test]
+    fn a_refused_option_says_whether_it_is_planned() {
+        let error = parse(args(&["--backup", "src", "dst"])).unwrap_err();
+        assert_eq!(error, "--backup is not supported by xs yet (planned, with backups and snapshots)");
+        let error = parse(args(&["-b", "src", "dst"])).unwrap_err();
+        assert!(error.ends_with("(planned, with backups and snapshots)"), "{error}");
+        assert_eq!(parse(args(&["--daemon", "src", "dst"])).unwrap_err(), "--daemon is not supported by xs");
+    }
+
+    #[test]
+    fn a_typo_suggests_the_nearest_option() {
+        assert_eq!(did_you_mean("exlude", "").as_deref(), Some("--exclude"));
+        assert_eq!(did_you_mean("dleete", "").as_deref(), Some("--delete"));
+        assert_eq!(did_you_mean("no-prems", "").as_deref(), Some("--no-perms"));
+        assert_eq!(did_you_mean("progres", "").as_deref(), Some("--progress"));
+        assert_eq!(did_you_mean("ignore-exist", "").as_deref(), Some("--ignore-existing"));
+        assert_eq!(did_you_mean("lanez", "      --lanes=N   lanes").as_deref(), Some("--lanes"));
+        // Refused options are not suggested; nonsense gets nothing.
+        assert_eq!(did_you_mean("daemom", ""), None);
+        assert_eq!(did_you_mean("frobnicate", ""), None);
     }
 
     #[test]

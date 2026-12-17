@@ -199,6 +199,12 @@ pub mod feature {
     pub const DIRECT_KEYS_V2: u64 = 1 << 53;
     /// Delta block checks and DELTA_END use the session seed confirmed after HELLO.
     pub const DELTA_SEED: u64 = 1 << 54;
+    /// xs-rs only: the sender sends a symlink to a directory as the directory (`-k`).
+    pub const COPY_DIRLINKS: u64 = 1 << 55;
+    /// xs-rs only: the sender sends what an unsafe symlink refers to (`--copy-unsafe-links`).
+    pub const COPY_UNSAFE_LINKS: u64 = 1 << 56;
+    /// xs-rs only: the receiver keeps a symlink to a directory where a directory is sent (`-K`).
+    pub const KEEP_DIRLINKS: u64 = 1 << 57;
 }
 
 /// The boolean options of HELLO, one byte each, in `WIRE_V3_BOOL_OPTS` order.

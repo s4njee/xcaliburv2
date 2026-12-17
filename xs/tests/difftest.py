@@ -1342,6 +1342,74 @@ for transport, command in (
     case("safe_links_source_directory_%s" % transport, B(symlinks, emptydst), "-a --safe-links " + command,
          verify=all_of(present("dst/src/outside"), absent("dst/src/absolute")))
 
+# --copy-unsafe-links, -k, -K and --munge-links (P1-12)
+def dirlinks_dst(t):
+    """A destination whose directory is a symlink to another inside it: dst/foo -> real.
+    (rsync 3.5 will not follow one that leaves the destination, and with --delete fails on
+    one whose target the source lacks, so there is no --delete case.)"""
+    t.f("src/foo/new.txt", b"new\n")
+    t.f("src/foo/sub/deep.txt", b"deep\n")
+    t.f("dst/real/stale.txt", b"stale\n")
+    t.f("dst/real/kept.txt", b"kept\n")
+    t.ln("dst/foo", "real")
+
+
+def munged(t):
+    t.f("src/file.txt", b"file\n")
+    t.ln("src/plain", "file.txt")
+    t.ln("src/munged", "/rsyncd-munged/file.txt")
+
+
+for transport, command, top in (
+        ("local", "src/ dst/", "src dst/"),
+        ("push", R + " src/ fakehost:{ROOT}/dst/", R + " src fakehost:{ROOT}/dst/"),
+        ("pull", R + " fakehost:{ROOT}/src/ dst/", R + " fakehost:{ROOT}/src dst/")):
+    case("copy_unsafe_links_%s" % transport, B(symlinks_safe, emptydst), "-a --copy-unsafe-links " + command,
+         verify=all_of(is_type("dst/outside", "file"), is_type("dst/outside_dir", "dir"),
+                       is_type("dst/to_file", "symlink"), is_type("dst/dir/up", "symlink")))
+    case("copy_unsafe_links_no_l_%s" % transport, B(symlinks_safe, emptydst), "-rt --copy-unsafe-links " + command,
+         verify=all_of(is_type("dst/outside", "file"), absent("dst/to_file", "dst/chain")))
+    case("copy_unsafe_links_dangling_%s" % transport,
+         B(symlinks_safe, emptydst, lambda t: t.ln("src/gone", "../missing")),
+         "-a --copy-unsafe-links " + command, rc=23, verify=absent("dst/gone"))
+    case("copy_unsafe_links_source_directory_%s" % transport, B(symlinks_safe, emptydst),
+         "-a --copy-unsafe-links " + top,
+         verify=all_of(is_type("dst/src/outside", "symlink"), is_type("dst/src/outside_dir", "symlink")))
+    case("copy_dirlinks_%s" % transport, B(symlinks_safe, emptydst), "-a -k " + command,
+         verify=all_of(is_type("dst/to_dir", "dir"), is_type("dst/outside_dir", "dir"),
+                       is_type("dst/to_file", "symlink")))
+    case("keep_dirlinks_%s" % transport, dirlinks_dst, "-a -K " + command,
+         verify=is_type("dst/foo", "symlink"))
+    case("no_keep_dirlinks_%s" % transport, dirlinks_dst, "-a --force " + command,
+         verify=is_type("dst/foo", "dir"))
+    case("munge_links_%s" % transport, munged, "-a --munge-links " + command)
+
+# -F and -FF: per-directory .rsync-filter files (P1-9)
+def rsync_filters(t):
+    t.f("src/a.txt", b"a\n")
+    t.f("src/a.log", b"log\n")
+    t.f("src/.rsync-filter", b"- *.log\n")
+    t.f("src/sub/b.log", b"log\n")
+    t.f("src/sub/keep.txt", b"keep\n")
+    t.f("src/sub/secret.txt", b"secret\n")
+    t.f("src/sub/.rsync-filter", b"- secret.txt\n")
+    t.f("dst/sub/secret.txt", b"old secret\n")
+    t.f("dst/old.txt", b"old\n")
+
+
+for transport, command in (
+        ("local", "src/ dst/"),
+        ("push", R + " src/ fakehost:{ROOT}/dst/"),
+        ("pull", R + " fakehost:{ROOT}/src/ dst/")):
+    case("filter_F_%s" % transport, rsync_filters, "-aF " + command,
+         verify=all_of(absent("dst/a.log", "dst/sub/b.log"), present("dst/.rsync-filter", "dst/sub/secret.txt")))
+    case("filter_FF_%s" % transport, rsync_filters, "-aFF " + command,
+         verify=absent("dst/.rsync-filter", "dst/sub/.rsync-filter"))
+    case("filter_F_delete_%s" % transport, rsync_filters, "-aF --delete " + command,
+         verify=absent("dst/old.txt"))
+    case("filter_FF_delete_excluded_%s" % transport, rsync_filters, "-aFF --delete-excluded " + command,
+         verify=absent("dst/old.txt", "dst/sub/secret.txt"))
+
 case("symlink_modes", symlink_modes, "-a src/ dst/")
 case("symlink_modes_no_perms", symlink_modes, "-rlt src/ dst/")
 case("copy_links", B(symlinks_safe, emptydst), "-aL src/ dst/",

@@ -57,7 +57,7 @@ mod watch;
 mod xattr;
 
 use std::ffi::{OsStr, OsString};
-use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::io::{self, BufReader, BufWriter, IsTerminal, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::net::UnixDatagram;
@@ -270,7 +270,10 @@ const SUPPORTED: u64 = feature::CORE
     | feature::JOURNAL
     | feature::DEST_INDEX
     | feature::DIRECT_RELAY
-    | feature::TOTALS;
+    | feature::TOTALS
+    | feature::COPY_DIRLINKS
+    | feature::COPY_UNSAFE_LINKS
+    | feature::KEEP_DIRLINKS;
 
 /// What a client advertises: the compression policy frame exists only with `-z`,
 /// the ownership override only with `--chown`, output only when the caller asked
@@ -363,6 +366,17 @@ fn client_advertised(options: &Options, verbose: i64, role: u8) -> u64 {
     }
     if !options.write_devices || role != b'R' {
         features &= !feature::WRITE_DEVICES;
+    }
+    // The symlink options too: -k and --copy-unsafe-links change what a sender lists, -K
+    // what a receiver keeps. (--munge-links is this side's alone, as rsync's is.)
+    if !options.copy_dirlinks || role != b'S' {
+        features &= !feature::COPY_DIRLINKS;
+    }
+    if !options.copy_unsafe_links || role != b'S' {
+        features &= !feature::COPY_UNSAFE_LINKS;
+    }
+    if !options.keep_dirlinks || role != b'R' {
+        features &= !feature::KEEP_DIRLINKS;
     }
     // The journal is the sender's question to a receiving peer: a local copy or a push.
     if !options.journal || role != b'R' {
@@ -467,6 +481,12 @@ fn missing_attribute_feature(options: &Options, features: u64, role: u8) -> Opti
         Some("--write-devices")
     } else if options.safe_links && features & feature::SAFE_LINKS == 0 {
         Some("--safe-links")
+    } else if options.copy_dirlinks && role == b'S' && features & feature::COPY_DIRLINKS == 0 {
+        Some("--copy-dirlinks")
+    } else if options.copy_unsafe_links && role == b'S' && features & feature::COPY_UNSAFE_LINKS == 0 {
+        Some("--copy-unsafe-links")
+    } else if options.keep_dirlinks && role == b'R' && features & feature::KEEP_DIRLINKS == 0 {
+        Some("--keep-dirlinks")
     } else if options.mkpath && role == b'R' && features & feature::DIR_OUTPUT == 0 {
         Some("--mkpath")
     } else {
@@ -776,6 +796,9 @@ fn server<R: Read, W: Write + Send + 'static>(
     hello.options.preallocate = features & feature::PREALLOCATE != 0;
     hello.options.copy_devices = features & feature::COPY_DEVICES != 0;
     hello.options.write_devices = features & feature::WRITE_DEVICES != 0;
+    hello.options.copy_dirlinks = features & feature::COPY_DIRLINKS != 0;
+    hello.options.copy_unsafe_links = features & feature::COPY_UNSAFE_LINKS != 0;
+    hello.options.keep_dirlinks = features & feature::KEEP_DIRLINKS != 0;
     hello.options.all_types = features & feature::ALL_TYPES != 0;
     // As the C++ server keeps its own: rules given on the server's command line (an
     // explicitly configured --rsync-path), since the client's never travel.
@@ -1914,6 +1937,11 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
         cli.fallback = Some(false);
     }
     let list_only = cli.options.list_only;
+    // As rsync: munged links are only harmless while their prefix leads nowhere.
+    if cli.options.munge_links && std::path::Path::new("/rsyncd-munged").is_dir() {
+        progress::stderr_line("xs-rs: Symlink munging is unsafe when a /rsyncd-munged/ directory exists.");
+        return Ok(4);
+    }
     if cli.paths.len() < 2 && !(list_only && !cli.paths.is_empty()) {
         crate::progress::stderr_line("xs-rs: usage: xs-rs [options] SRC... DEST");
         return Ok(1);
@@ -2053,6 +2081,18 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
         }
         (specs[remote_indices[0]].host.clone(), remote, sources, dest)
     };
+    // One source, named without a trailing slash: where its folder lands (UX-U1).
+    let source_path: Option<Vec<u8>> = match (cli.paths.len(), local || push) {
+        (2, true) => Some(local_sources[0].as_bytes().to_vec()),
+        (2, false) => remote_paths.first().cloned(),
+        _ => None,
+    };
+    let own_terminal = progress_on && !cli::as_rsync() && io::stderr().is_terminal();
+    if own_terminal && !list_only && (local || !push) {
+        if let Some(warning) = source_path.as_deref().and_then(|source| nested_copy_warning(source, local || push, &local_dest)) {
+            progress::stderr_line(&warning);
+        }
+    }
     if cli.options.dest_index && cli.options.atimes > 0 && !list_only {
         // Access times change whenever a file is read: an index cannot keep them.
         eprintln!("xs-rs: --dest-index does not work with -U (--atimes)");
@@ -2225,6 +2265,13 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
         }
     }
     let finished = matches!(result, Ok(0 | 23 | 24 | 25));
+    if own_terminal {
+        let dest_given = cli.paths.last().unwrap().as_bytes();
+        let local_dest_path = (local || !push).then(|| std::path::Path::new(OsStr::from_bytes(&local_dest)));
+        if let Some(folder) = top_folder(source_path.as_deref(), local || push, cli.paths.len() > 2, dest_given, local_dest_path) {
+            progress::written_into(folder);
+        }
+    }
     if progress_on {
         progress::stop(finished, *result.as_ref().unwrap_or(&12));
     }
@@ -2275,7 +2322,7 @@ pub fn main() {
     let mut cli = match parsed {
         Ok(cli) => cli,
         Err(message) => {
-            eprintln!("xs-rs: {message}");
+            eprintln!("xs-rs: {}", with_suggestion(message));
             std::process::exit(1);
         }
     };
@@ -2338,6 +2385,76 @@ pub fn main() {
             let code = if error.kind() == io::ErrorKind::InvalidData { 2 } else { 12 };
             std::process::exit(code);
         }
+    }
+}
+
+/// The last part of a source as given, unless it ends in `/` or is `.` or `..`: then its
+/// contents are copied, not the folder.
+fn named_component(path: &[u8]) -> Option<&[u8]> {
+    if path.ends_with(b"/") {
+        return None;
+    }
+    let name = path.rsplit(|&byte| byte == b'/').next()?;
+    (!name.is_empty() && name != b"." && name != b"..").then_some(name)
+}
+
+/// The trailing-slash trap (UX-U1): `xs photos backup/photos` makes `backup/photos/photos`.
+/// Said only while that folder does not exist yet; a local source must be a folder.
+fn nested_copy_warning(source: &[u8], source_local: bool, dest: &[u8]) -> Option<String> {
+    let name = named_component(source)?;
+    let dest_trimmed = dest.strip_suffix(b"/").unwrap_or(dest);
+    let dest_name = dest_trimmed.rsplit(|&byte| byte == b'/').next()?;
+    if dest_name != name || (source_local && !std::path::Path::new(OsStr::from_bytes(source)).is_dir()) {
+        return None;
+    }
+    let nested = std::path::Path::new(OsStr::from_bytes(dest_trimmed)).join(OsStr::from_bytes(name));
+    if nested.symlink_metadata().is_ok() {
+        return None;
+    }
+    let source = String::from_utf8_lossy(source);
+    Some(format!(
+        "xs-rs: this copies {source} into {}/, a folder inside one of the same name; to copy what is in {source}, write {source}/",
+        nested.display()
+    ))
+}
+
+/// The folder a transfer wrote into, as the user named it, for the closing line (UX-U1): the
+/// source's own folder inside the destination, or the destination when the contents went
+/// there. None for one file copied to a file.
+fn top_folder(source: Option<&[u8]>, source_local: bool, many: bool, dest: &[u8], local_dest: Option<&std::path::Path>) -> Option<String> {
+    let dest_text = String::from_utf8_lossy(dest);
+    let base = dest_text.trim_end_matches('/');
+    let join = |name: &str| match base {
+        "" if dest.starts_with(b"/") => format!("/{name}"),
+        "" => name.to_string(),
+        _ if base.ends_with(':') => format!("{base}{name}"),
+        _ => format!("{base}/{name}"),
+    };
+    let dest_is_dir = match local_dest {
+        Some(path) => path.is_dir(),
+        None => many || dest.ends_with(b"/") || source.is_some_and(|source| source_local && std::path::Path::new(OsStr::from_bytes(source)).is_dir()),
+    };
+    if !many {
+        if let Some(name) = source.and_then(named_component) {
+            let name = String::from_utf8_lossy(name);
+            let folder = match local_dest {
+                Some(path) => path.join(&*name).is_dir(),
+                None => source_local && std::path::Path::new(OsStr::from_bytes(source.unwrap())).is_dir(),
+            };
+            if folder {
+                return Some(format!("{}/", join(&name)));
+            }
+        }
+    }
+    dest_is_dir.then(|| if base.is_empty() || base.ends_with(':') { dest_text.to_string() } else { format!("{base}/") })
+}
+
+/// An unknown `--name` names the option probably meant, under xs's own name (UX-U44).
+fn with_suggestion(message: String) -> String {
+    let unknown = message.strip_prefix("--").and_then(|rest| rest.strip_suffix(": unknown option"));
+    match unknown.filter(|_| !cli::as_rsync()).and_then(|name| cli::did_you_mean(name, HELP)) {
+        Some(option) => format!("{message} (did you mean {option}?)"),
+        None => message,
     }
 }
 
@@ -2620,5 +2737,63 @@ mod worker_tests {
         }
         let ints: Vec<i64> = (0..7).map(|_| d.svar().unwrap()).collect();
         assert_eq!(ints[5], 0);
+    }
+}
+
+#[cfg(test)]
+mod own_output_tests {
+    use super::{named_component, nested_copy_warning, top_folder, with_suggestion};
+    use std::path::Path;
+
+    #[test]
+    fn a_source_named_without_a_slash_is_copied_as_a_folder() {
+        assert_eq!(named_component(b"a/photos"), Some(&b"photos"[..]));
+        assert_eq!(named_component(b"photos/"), None);
+        assert_eq!(named_component(b"."), None);
+        assert_eq!(named_component(b"a/.."), None);
+    }
+
+    #[test]
+    fn the_trailing_slash_trap_is_named_once() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("photos");
+        let backup = root.path().join("backup/photos");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::create_dir_all(&backup).unwrap();
+        let s = source.to_str().unwrap().as_bytes();
+        let d = backup.to_str().unwrap().as_bytes();
+        let warning = nested_copy_warning(s, true, d).unwrap();
+        assert!(warning.contains("backup/photos/photos/"), "{warning}");
+        assert!(warning.ends_with(&format!("write {}/", source.display())), "{warning}");
+        // With the slash, to another name, or once the nested folder exists: nothing to say.
+        assert!(nested_copy_warning(format!("{}/", source.display()).as_bytes(), true, d).is_none());
+        assert!(nested_copy_warning(s, true, root.path().join("backup").to_str().unwrap().as_bytes()).is_none());
+        std::fs::create_dir(backup.join("photos")).unwrap();
+        assert!(nested_copy_warning(s, true, d).is_none());
+    }
+
+    #[test]
+    fn the_closing_line_names_the_folder_written() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("dst/photos")).unwrap();
+        std::fs::write(root.path().join("dst/one.txt"), b"x").unwrap();
+        let dst = root.path().join("dst");
+        let dst_text = dst.to_str().unwrap();
+        let local = Some(dst.as_path());
+        assert_eq!(top_folder(Some(b"photos"), false, false, dst_text.as_bytes(), local), Some(format!("{dst_text}/photos/")));
+        assert_eq!(top_folder(Some(b"photos/"), false, false, dst_text.as_bytes(), local), Some(format!("{dst_text}/")));
+        assert_eq!(top_folder(None, true, true, b"nas:backup/", None), Some("nas:backup/".into()));
+        assert_eq!(top_folder(None, true, true, b"nas:", None), Some("nas:".into()));
+        // One file to a file names no folder.
+        let file = root.path().join("dst/one.txt");
+        assert_eq!(top_folder(Some(b"a.txt"), true, false, file.to_str().unwrap().as_bytes(), Some(&file)), None);
+        assert_eq!(top_folder(Some(b"/"), true, false, b"/", Some(Path::new("/"))), Some("/".into()));
+    }
+
+    #[test]
+    fn an_unknown_option_gets_a_suggestion() {
+        assert_eq!(with_suggestion("--exlude: unknown option".into()), "--exlude: unknown option (did you mean --exclude?)");
+        assert_eq!(with_suggestion("--frob: unknown option".into()), "--frob: unknown option");
+        assert_eq!(with_suggestion("--files-from needs a value".into()), "--files-from needs a value");
     }
 }

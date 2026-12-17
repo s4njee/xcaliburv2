@@ -143,7 +143,9 @@ fn type_listed(opts: &Options, kind: u8) -> bool {
     opts.list_only
         || opts.all_types
         || match kind {
-            T_LNK => opts.links || opts.copy_links,
+            // -k and --copy-unsafe-links look at each link; scan_dir_filtered drops what is
+            // left a link if -l did not ask for links.
+            T_LNK => opts.links || opts.copy_links || opts.copy_dirlinks || opts.copy_unsafe_links,
             T_FIFO | T_SOCK => opts.specials,
             T_CHR | T_BLK => opts.devices,
             _ => true,
@@ -171,12 +173,18 @@ pub fn entry_for_followed(path: &Path, name: Vec<u8>, opts: &Options, follow: bo
 /// An entry from its metadata, already looked up; only a symlink's target is read here.
 fn entry_from(path: &Path, name: Vec<u8>, m: &fs::Metadata, opts: &Options) -> io::Result<SourceEntry> {
     let kind = kind_of(m);
-    let link = if kind == T_LNK { fs::read_link(path)?.into_os_string().into_vec() } else { Vec::new() };
+    let mut link = if kind == T_LNK { fs::read_link(path)?.into_os_string().into_vec() } else { Vec::new() };
+    // --munge-links on the sending side: a munged link is sent as it was before.
+    if opts.munge_links {
+        if let Some(rest) = link.strip_prefix(crate::transfer::MUNGE_PREFIX) {
+            link = rest.to_vec();
+        }
+    }
     let meta = EntryMeta {
         name,
         kind,
         attrs: attrs_from(m),
-        size: m.len() as i64,
+        size: if kind == T_LNK { link.len() as i64 } else { m.len() as i64 },
         link,
         rdev: if kind == T_CHR || kind == T_BLK { m.rdev() as u32 } else { 0 },
         output_source: Vec::new(),
@@ -363,7 +371,10 @@ pub fn build_root(sources: &[OsString], opts: &Options) -> io::Result<SourceRoot
         }
         if kind_of(&m) == T_DIR && slash {
             match scan_dir(&path, opts) {
-                Ok(listed) => entries.extend(listed),
+                Ok(mut listed) => {
+                    follow_links(&mut listed, b"", opts);
+                    entries.extend(listed);
+                }
                 Err(error) => {
                     crate::errors::opendir_failed(&path, &error);
                     continue;
@@ -386,7 +397,9 @@ pub fn build_root(sources: &[OsString], opts: &Options) -> io::Result<SourceRoot
             if name.is_empty() || name == b".." {
                 continue;
             }
-            entries.push(entry_for(&path, name, opts)?);
+            let mut one = vec![entry_for(&path, name, opts)?];
+            follow_links(&mut one, b"", opts);
+            entries.extend(one);
         }
     }
     let entries = merge_sources(entries);
@@ -559,11 +572,47 @@ fn scan_selected(
 
 pub fn scan_dir_filtered(path: &Path, opts: &Options, filters: &FilterList, rel: &[u8]) -> io::Result<Vec<SourceEntry>> {
     let mut entries = scan_dir(path, opts)?;
+    follow_links(&mut entries, rel, opts);
     entries.retain(|entry| {
         let child_rel = join_rel(rel, &entry.meta.name);
         !filters.excluded(&child_rel, entry.meta.kind == T_DIR)
     });
     Ok(entries)
+}
+
+/// `-k` and `--copy-unsafe-links`: a symlink to a directory, or one that points outside the
+/// transfer (rsync's lexical test, from `rel`, the directory's place in it), is sent as what it
+/// refers to. A link that stays a link is dropped unless `-l` (or a listing) keeps links.
+fn follow_links(entries: &mut Vec<SourceEntry>, rel: &[u8], opts: &Options) {
+    if opts.copy_links || !(opts.copy_dirlinks || opts.copy_unsafe_links) {
+        return;
+    }
+    entries.retain_mut(|entry| {
+        if entry.meta.kind != T_LNK {
+            return true;
+        }
+        let referent = fs::metadata(&entry.path);
+        let unsafe_link = opts.copy_unsafe_links && crate::transfer::unsafe_link(&entry.meta.link, rel);
+        let dirlink = opts.copy_dirlinks && referent.as_ref().is_ok_and(|m| m.is_dir());
+        if unsafe_link || dirlink {
+            match referent.and_then(|m| entry_from(&entry.path, entry.meta.name.clone(), &m, opts)) {
+                Ok(followed) => {
+                    *entry = followed;
+                    return true;
+                }
+                Err(error) => {
+                    // rsync: `symlink has no referent: "PATH"`, and the link is left out.
+                    if error.kind() == io::ErrorKind::NotFound {
+                        crate::errors::report(crate::errors::PARTIAL, &format!("symlink has no referent: \"{}\"", entry.path.display()));
+                    } else {
+                        crate::errors::stat_failed(&entry.path, &error, true);
+                    }
+                    return false;
+                }
+            }
+        }
+        opts.links || opts.list_only || opts.all_types
+    });
 }
 
 pub fn build_selection(sources: &[OsString], names: Option<&[Vec<u8>]>, opts: &Options, filters: &FilterList) -> io::Result<SourceRoot> {
@@ -651,6 +700,14 @@ pub fn build_selection(sources: &[OsString], names: Option<&[Vec<u8>]>, opts: &O
             continue;
         }
         let mut entry = entry_for_followed(&path.physical, name.clone(), opts, path.contents)?;
+        if entry.meta.kind == T_LNK {
+            let mut one = vec![entry];
+            follow_links(&mut one, &logical, opts);
+            match one.pop() {
+                Some(followed) => entry = followed,
+                None => continue,
+            }
+        }
         if entry.meta.kind == T_DIR {
             entry.meta.selected = true;
         }

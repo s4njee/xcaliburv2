@@ -477,6 +477,16 @@ pub struct Options {
     pub copy_links: bool,
     /// Leave destination names alone when a preserved symlink points outside the transfer root.
     pub safe_links: bool,
+    /// The sender sends what a symlink pointing outside the transfer refers to (`--copy-unsafe-links`).
+    pub copy_unsafe_links: bool,
+    /// The sender sends a symlink to a directory as the directory (`-k`, `--copy-dirlinks`).
+    pub copy_dirlinks: bool,
+    /// The receiver keeps a symlink to a directory where the sender has a directory, and
+    /// writes into what it points to (`-K`, `--keep-dirlinks`).
+    pub keep_dirlinks: bool,
+    /// This side munges symlinks it receives and unmunges those it sends (`--munge-links`);
+    /// never asked of the peer.
+    pub munge_links: bool,
     pub perms: bool,
     pub times: bool,
     pub omit_dir_times: bool,
@@ -614,6 +624,10 @@ impl Default for Options {
             links: false,
             copy_links: false,
             safe_links: false,
+            copy_unsafe_links: false,
+            copy_dirlinks: false,
+            keep_dirlinks: false,
+            munge_links: false,
             perms: false,
             times: false,
             omit_dir_times: false,

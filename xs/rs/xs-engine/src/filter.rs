@@ -639,7 +639,10 @@ impl FilterList {
             if !rule.merge || (rule.sides != 0 && rule.sides & if receiver { 2 } else { 1 } == 0) {
                 continue;
             }
-            let file = physical.join(String::from_utf8_lossy(&rule.text).as_ref());
+            // `dir-merge /.rsync-filter` (what -F adds) names the file in each directory, as rsync
+            // reads it: joined whole, a leading slash would make it the root's.
+            let name = String::from_utf8_lossy(&rule.text);
+            let file = physical.join(name.trim_start_matches('/'));
             let mut local = FilterList { rules: Vec::new(), from0: self.from0 };
             if let Ok(content) = fs::read(file) {
                 let no_prefix = rule.modifiers.iter().any(|m| matches!(m, b'+' | b'-' | b'C'));

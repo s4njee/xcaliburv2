@@ -449,6 +449,10 @@ fn skips_type(opts: &Options, kind: u8) -> bool {
     }
 }
 
+/// What `--munge-links` puts before a received symlink's target, as rsync does, so that it
+/// leads nowhere while `/rsyncd-munged` does not exist; a sender with the option takes it off.
+pub(crate) const MUNGE_PREFIX: &[u8] = b"/rsyncd-munged/";
+
 /// Match rsync's lexical check and the native xs receiver in `destination.cpp`.
 /// `parent` is the entry's parent relative to the transfer root.
 pub(crate) fn unsafe_link(target: &[u8], parent: &[u8]) -> bool {
@@ -1049,6 +1053,13 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
         if before.as_ref().is_some_and(|m| touched.contains(&(m.dev(), m.ino()))) {
             before = fs::symlink_metadata(&target).ok().map(|m| Stat::from(&m));
         }
+        // -K: a symlink to a directory stands for the directory the sender has, and what is
+        // sent into it is written where it points.
+        if opts.keep_dirlinks && entry.kind == T_DIR && before.as_ref().is_some_and(|m| m.is_symlink()) {
+            if let Some(referent) = fs::metadata(&target).ok().filter(|m| m.is_dir()) {
+                before = Some(Stat::from(&referent));
+            }
+        }
         if let Some(stat) = before.as_mut() {
             note_metadata(opts, stat, &target, entry.kind, &entry.attrs, xattr_differs.get(index).copied());
         }
@@ -1186,8 +1197,16 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                 }
             }
             T_LNK => {
+                // --munge-links: the link this side makes, and the value --safe-links judges.
+                let munged;
+                let value: &[u8] = if opts.munge_links {
+                    munged = [MUNGE_PREFIX, &entry.link[..]].concat();
+                    &munged
+                } else {
+                    &entry.link
+                };
                 // Leave the name in `entries` so the delete pass keeps its destination counterpart.
-                if opts.safe_links && unsafe_link(&entry.link, &rel) {
+                if opts.safe_links && unsafe_link(value, &rel) {
                     existing_entries.push(before);
                     continue;
                 }
@@ -1197,7 +1216,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                 }
                 let same = existing
                     .and_then(|m| if m.is_symlink() { fs::read_link(&target).ok() } else { None })
-                    .map(|p| p.as_os_str().as_bytes() == entry.link.as_slice())
+                    .map(|p| p.as_os_str().as_bytes() == value)
                     .unwrap_or(false);
                 if !same && existing.is_none() && opts.existing {
                     existing_entries.push(before);
@@ -1215,7 +1234,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                 if !same {
                     dir_modified = true;
                     if !opts.dry_run {
-                        std::os::unix::fs::symlink(OsStr::from_bytes(&entry.link), &target)?;
+                        std::os::unix::fs::symlink(OsStr::from_bytes(value), &target)?;
                     }
                     r.created_links.fetch_add(1, Ordering::Relaxed);
                     let code = link_code(opts, existing, entry);
@@ -1380,6 +1399,8 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                 uid.is_none() && gid.is_none(),
             ),
         };
+        // -K: a directory kept as a symlink keeps the time its files left it, as rsync's does.
+        let time_ok = time_ok || (opts.keep_dirlinks && fs::symlink_metadata(&dir_path).is_ok_and(|m| m.is_symlink()));
         finals.push(charge_final(r, FinalDir {
             path: dir_path.clone(),
             attrs: attrs.clone(),
