@@ -1060,6 +1060,8 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
         _ => (destination_listing(&dir_path), None),
     };
     let mut need = Vec::new();
+    // --remove-source-files: entries in place without data (up to date, made here).
+    let mut placed = Vec::new();
     let mut existing_entries = Vec::with_capacity(entries.len());
     let mut dir_created = vec![false; entries.len()];
     let mut dir_deferred = vec![false; entries.len()];
@@ -1214,6 +1216,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                     if let Some(key) = link_key.clone() {
                         r.hardlinks.lock().unwrap().register_ready(key, hardlink_member(entry, &event_path, &target, existing))?;
                     }
+                    placed.push(index as u32);
                     if let Some(before) = existing {
                         if let Some(code) = metadata_code(opts, T_REG, before, entry) {
                             touched.insert((before.dev(), before.ino()));
@@ -1234,6 +1237,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                 {
                     dir_modified |= changed;
                     existing_entries.push(if changed && opts.alt_dest == 2 { None } else { before });
+                    placed.push(index as u32);
                     continue;
                 } else {
                     dir_modified = true;
@@ -1247,7 +1251,8 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                     }
                     let follow = match link_key.clone() {
                         Some(key) => {
-                            let member = hardlink_member(entry, &event_path, &target, existing);
+                            let mut member = hardlink_member(entry, &event_path, &target, existing);
+                            member.removal = Some((id, index as u32));
                             // A dry run follows nothing: each new name counts as a transfer.
                             r.hardlinks.lock().unwrap().register_transfer(key, member, existing.is_none() && !opts.dry_run)?
                         }
@@ -1338,6 +1343,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                 if opts.xattrs != 0 {
                     xattr::apply(&entry.attrs.xattrs, &target, T_LNK, &opts.filters, opts)?;
                 }
+                placed.push(index as u32);
             }
             // A device gets here only as root with --devices (`skips_type`).
             T_FIFO | T_SOCK | T_CHR | T_BLK => {
@@ -1408,6 +1414,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                 if opts.acls {
                     acls::apply(&entry.attrs.acls, &target, entry.kind, entry.attrs.mode, opts)?;
                 }
+                placed.push(index as u32);
             }
             _ => {}
         }
@@ -1586,6 +1593,8 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
         table.waiting.remove(&id).unwrap_or_default()
     };
     r.tx.send(frame_type::NEED, f.bytes)?;
+    // After the NEED, which the sender keeps the listing past.
+    r.confirm(&placed.iter().map(|&index| (id, index)).collect::<Vec<_>>())?;
     for child in children {
         r.queue_dir(child);
     }

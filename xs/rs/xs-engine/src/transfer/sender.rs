@@ -182,6 +182,8 @@ struct Sending<'a> {
     delta: bool,
     streams: SharedStreams,
     dirs: Mutex<Vec<Option<Arc<SentDir>>>>,
+    /// `--remove-source-files`: listings kept past their NEED, for the receiver's REMOVEs.
+    removable: Mutex<HashMap<u32, Arc<SentDir>>>,
     prune_budget: Option<Arc<DirectoryBudget>>,
     work: Mutex<WorkState>,
     work_changed: Condvar,
@@ -1173,6 +1175,9 @@ fn queue_need(s: &Sending, payload: &[u8]) -> io::Result<()> {
     if !d.is_empty() {
         return bad("protocol error: trailing NEED payload");
     }
+    if s.features & feature::REMOVE_SOURCE != 0 {
+        s.removable.lock().unwrap().insert(id, dir.clone());
+    }
     // `parallel_file_ranges`: split only when an explicit -jN asked for it and
     // the NEED does not already offer several large files as parallel work.
     let large = indices
@@ -1336,6 +1341,7 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
         data: data_outs.iter().map(FrameOut::tx).collect(),
         data_limit: data_out.limit,
         data_outs: Mutex::new(data_outs),
+        removable: Mutex::new(HashMap::new()),
     };
     let jobs = crate::parallel::sender_jobs(opts.jobs);
     s.work.lock().unwrap().workers = jobs;
@@ -1378,6 +1384,50 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
         journal.finish(*code.as_ref().unwrap_or(&12));
     }
     code
+}
+
+/// `--remove-source-files`: remove the sources of entries the receiver has in place. Only
+/// entries of this side's own listings, never a directory, and, as rsync's, not a file that
+/// changed since it was listed.
+fn remove_sources(s: &Sending, payload: &[u8]) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let mut d = Decoder::new(payload);
+    let count = d.var().map_err(decode_err)?;
+    let listings = s.removable.lock().unwrap();
+    for _ in 0..count {
+        let (id, index) = (d.var().map_err(decode_err)?, d.var().map_err(decode_err)?);
+        let entry = u32::try_from(id)
+            .ok()
+            .and_then(|id| listings.get(&id))
+            .and_then(|dir| dir.dest_entries.get(usize::try_from(index).ok()?))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "protocol error: bad REMOVE entry"))?;
+        let meta = &entry.meta;
+        if meta.kind == T_DIR {
+            return bad("protocol error: REMOVE names a directory");
+        }
+        let Ok(now) = std::fs::symlink_metadata(&entry.path) else { continue };
+        let unchanged = crate::scan::kind_of(&now) == meta.kind
+            && (meta.kind != T_REG
+                || (now.len() == u64::try_from(meta.size).unwrap_or(u64::MAX)
+                    && now.mtime() == meta.attrs.mtime
+                    && now.mtime_nsec() == i64::from(meta.attrs.mtime_ns)));
+        if !unchanged {
+            crate::progress::eprint(&format!("xs-rs: Skipping sender remove for changed file: {}", entry.path.display()));
+            continue;
+        }
+        if let Err(error) = std::fs::remove_file(&entry.path) {
+            if error.kind() != io::ErrorKind::NotFound {
+                crate::errors::report(
+                    crate::errors::PARTIAL,
+                    &format!("sender failed to remove {}: {}", entry.path.display(), crate::errors::describe(&error)),
+                );
+            }
+        }
+    }
+    if !d.is_empty() {
+        return bad("protocol error: trailing REMOVE payload");
+    }
+    Ok(())
 }
 
 /// The sender's reading side: NEEDs become read tasks, delta signatures go to the worker
@@ -1446,6 +1496,7 @@ fn read_replies<R: Read>(s: &Sending, input: &mut R, keepalive: bool, mut local_
             }
             frame_type::MSG => msg_code(&frame),
             frame_type::IDMAP => Ok(None),
+            frame_type::REMOVE if features & feature::REMOVE_SOURCE != 0 => remove_sources(s, &frame.payload).map(|()| None),
             other => bad(format!("protocol error: unexpected frame {other} from receiver")),
         };
         match action {

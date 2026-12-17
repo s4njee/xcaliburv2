@@ -79,6 +79,9 @@ pub mod frame_type {
     pub const TOTALS: u8 = 70;
     /// Completes HELLO for peers with `feature::DELTA_SEED`, before other configuration.
     pub const DELTA_SEED: u8 = 71;
+    /// xs-rs only (`feature::REMOVE_SOURCE`): entries now in place at the destination, which
+    /// the sender may remove: a var count, then a listing id and an index for each.
+    pub const REMOVE: u8 = 72;
 }
 
 /// Directory frame flags (`DF_*`).
@@ -207,8 +210,12 @@ pub mod feature {
     pub const KEEP_DIRLINKS: u64 = 1 << 57;
     /// xs-rs only: the client HELLO ends with the destination layout options, `-T`'s and
     /// `--partial-dir`'s paths and a flags var (1 `--delay-updates`, 2 `--append`,
-    /// 4 `--append-verify`).
+    /// 4 `--append-verify`, 8 `--compare-dest`, 16 `--copy-dest`, 32 `-b`, which its
+    /// directory and suffix follow).
     pub const LAYOUT: u64 = 1 << 58;
+    /// xs-rs only: `--remove-source-files`. The receiver says in REMOVE frames which entries
+    /// are in place, and the sender removes their sources.
+    pub const REMOVE_SOURCE: u64 = 1 << 59;
 }
 
 /// The boolean options of HELLO, one byte each, in `WIRE_V3_BOOL_OPTS` order.

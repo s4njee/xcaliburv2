@@ -506,6 +506,9 @@ pub struct Options {
     /// `-b`: the receiver keeps what it replaces or deletes, as name + `backup_suffix`, or in
     /// `backup_dir` (relative to the destination unless absolute) under its own path.
     pub backup: bool,
+    /// `--remove-source-files`: the sender removes each non-directory the receiver has in
+    /// place, sent or already up to date.
+    pub remove_source: bool,
     pub backup_dir: Option<std::path::PathBuf>,
     pub backup_suffix: Vec<u8>,
     /// Set by the receiver: the directory `backup_dir` mirrors.
@@ -658,6 +661,7 @@ impl Default for Options {
             alt_dest: 0,
             alt_dirs: Vec::new(),
             backup: false,
+            remove_source: false,
             backup_dir: None,
             backup_suffix: b"~".to_vec(),
             backup_base: std::path::PathBuf::new(),

@@ -275,7 +275,8 @@ const SUPPORTED: u64 = feature::CORE
     | feature::COPY_UNSAFE_LINKS
     | feature::KEEP_DIRLINKS
     | feature::LAYOUT
-    | feature::LINK_DEST;
+    | feature::LINK_DEST
+    | feature::REMOVE_SOURCE;
 
 /// Whether the peer must hear the destination layout options (`feature::LAYOUT`): a receiving
 /// peer each of them, a sending one `--append`, whose prefix it trusts or checks.
@@ -405,6 +406,10 @@ fn client_advertised(options: &Options, verbose: i64, role: u8) -> u64 {
     if !alt_dest_wanted(options, role) {
         features &= !feature::LINK_DEST;
     }
+    // Both ends act on it, whichever sends.
+    if !options.remove_source {
+        features &= !feature::REMOVE_SOURCE;
+    }
     // The journal is the sender's question to a receiving peer: a local copy or a push.
     if !options.journal || role != b'R' {
         features &= !feature::JOURNAL;
@@ -512,6 +517,8 @@ fn missing_attribute_feature(options: &Options, features: u64, role: u8) -> Opti
         Some("--copy-dirlinks")
     } else if options.copy_unsafe_links && role == b'S' && features & feature::COPY_UNSAFE_LINKS == 0 {
         Some("--copy-unsafe-links")
+    } else if options.remove_source && features & feature::REMOVE_SOURCE == 0 {
+        Some("--remove-source-files")
     } else if alt_dest_wanted(options, role)
         && (features & feature::LINK_DEST == 0 || (options.alt_dest > 1 && features & feature::LAYOUT == 0))
     {
@@ -2676,6 +2683,8 @@ usage: xs-rs [options] SRC... DEST
                             copies them from there
   -b, --backup              keep replaced and deleted files as NAME~ (--suffix), or
                             in --backup-dir=DIR
+      --remove-source-files remove each source file once the destination has it
+                            (sent, or already up to date); directories stay
   -j, --jobs=N              worker threads or connections per download (default 4)
   -z, --compress            zstd frames
       --no-auto-compress    pushing without -z, never compress (by default a pushing
@@ -2950,6 +2959,18 @@ mod worker_tests {
         assert!(hello.options.backup && hello.options.backup_suffix == b".1" && hello.options.alt_dest == 3);
         assert_eq!(hello.options.backup_dir.as_deref(), Some(std::path::Path::new("old")));
         assert_eq!(missing_attribute_feature(&cli.options, features & !feature::LINK_DEST, b'R'), Some("--copy-dest"));
+        // --remove-source-files: both roles, and only when asked.
+        for role in [b'R', b'S'] {
+            let cli = parse(&["-a", "--remove-source-files", "src", "dst"]);
+            let features = client_advertised(&cli.options, cli.verbose, role);
+            assert_ne!(features & feature::REMOVE_SOURCE, 0);
+            assert_eq!(
+                missing_attribute_feature(&cli.options, features & !feature::REMOVE_SOURCE, role),
+                Some("--remove-source-files")
+            );
+            let cli = parse(&["-a", "src", "dst"]);
+            assert_eq!(client_advertised(&cli.options, cli.verbose, role) & feature::REMOVE_SOURCE, 0);
+        }
         // --link-dest alone needs only the C++'s frame.
         let cli = parse(&["-a", "--link-dest=../prev", "src", "dst"]);
         let features = client_advertised(&cli.options, cli.verbose, b'R');

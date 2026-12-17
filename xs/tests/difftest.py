@@ -1549,6 +1549,42 @@ case("daemon_only_options_ignored", merge_rules, "-a --sockopts=x --port=99 --ad
 case("contimeout_without_daemon", merge_rules, "-a --contimeout=3 src/ dst/", rc=1)
 case("password_file_without_daemon", merge_rules, "-a --password-file=x src/ dst/", rc=1)
 
+# P1-13: --remove-source-files removes each source the destination has: sent or up to date.
+def removing(t):
+    t.f("src/new.txt", b"new\n")
+    t.f("src/same.txt", b"same\n", mtime=T(2020, 1, 1))
+    t.f("dst/same.txt", b"same\n", mtime=T(2020, 1, 1))
+    t.f("src/older.txt", b"older source\n", mtime=T(2001, 1, 1))
+    t.f("dst/older.txt", b"newer destination\n", mtime=T(2010, 1, 1))
+    t.f("src/sub/s.txt", b"s\n")
+    t.f("src/big.bin", rnd(171, 3 << 20))
+    t.ln("src/link", "new.txt")
+    t.hl("src/hard.txt", "src/new.txt")
+    t.f("src/empty/.keep", b"")
+
+
+for transport, command in (
+        ("local", "src/ dst/"),
+        ("push", R + " src/ fakehost:{ROOT}/dst/"),
+        ("pull", R + " fakehost:{ROOT}/src/ dst/")):
+    case("remove_source_%s" % transport, removing, "-a --remove-source-files " + command,
+         verify=all_of(absent("src/new.txt", "src/same.txt", "src/big.bin", "src/link", "src/sub/s.txt"),
+                       present("src/sub", "dst/big.bin")))
+    case("remove_source_hard_links_%s" % transport, removing, "-aH --remove-source-files " + command,
+         verify=absent("src/hard.txt", "src/new.txt"))
+    case("remove_source_update_%s" % transport, removing, "-a --update --remove-source-files " + command,
+         verify=all_of(present("src/older.txt"), absent("src/new.txt")))
+case("remove_source_dry_run", removing, "-an --remove-source-files src/ dst/", unchanged=0)
+case("remove_source_existing", removing, "-a --existing --remove-source-files src/ dst/",
+     verify=all_of(present("src/new.txt"), absent("src/same.txt")))
+case("remove_source_ignore_existing", removing, "-a --ignore-existing --remove-source-files src/ dst/",
+     verify=all_of(present("src/same.txt"), absent("src/new.txt")))
+case("remove_source_max_size", removing, "-a --max-size=1M --remove-source-files src/ dst/", verify=present("src/big.bin"))
+case("remove_source_exclude", removing, "-a --exclude=sub --remove-source-files src/ dst/", verify=present("src/sub/s.txt"))
+case("remove_source_delay_updates", removing, "-a --delay-updates --remove-source-files src/ dst/", verify=absent("src/big.bin"))
+case("remove_source_checksum", removing, "-ac --remove-source-files src/ dst/", verify=absent("src/same.txt"))
+case("remove_source_single_file", removing, "-a --remove-source-files src/new.txt dst/", verify=absent("src/new.txt"))
+
 # P1-13: --link-dest, --compare-dest and --copy-dest look in an earlier snapshot.
 def snapshots(t, destination=True):
     old = T(2020, 1, 1, 0, 0, 0, 5)

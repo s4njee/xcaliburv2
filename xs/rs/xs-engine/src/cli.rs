@@ -167,6 +167,7 @@ impl Cli {
             "partial" => self.options.partial = on,
             "delay-updates" => self.options.delay_updates = on,
             "backup" => self.options.backup = on,
+            "remove-source-files" => self.options.remove_source = on,
             "append" => self.options.append = u8::from(on),
             "append-verify" => self.options.append = if on { 2 } else { 0 },
             "mkpath" => self.options.mkpath = on,
@@ -250,7 +251,6 @@ const UNSUPPORTED: &[&str] = &[
     "usermap",
     "groupmap",
     "fuzzy",
-    "remove-source-files",
     "daemon",
     "write-batch",
     "read-batch",
@@ -368,7 +368,6 @@ fn layout_options(options: &mut Options) -> Result<(), String> {
 /// What the backlog plans for an option xs refuses, for its error message (UX-U44).
 fn planned(name: &str) -> Option<&'static str> {
     Some(match name {
-        "remove-source-files" => "planned, with backups and snapshots",
         "usermap" | "groupmap" | "super" | "fake-super" | "checksum-choice" | "block-size" | "ipv4" | "ipv6"
         | "remote-option" | "iconv" | "fuzzy" => "planned",
         _ => return None,
@@ -947,6 +946,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 | "inplace"
                 | "delay-updates"
                 | "backup"
+                | "remove-source-files"
                 | "append"
                 | "append-verify"
                 | "mkpath"
@@ -1443,7 +1443,7 @@ mod tests {
         for option in ["--bogus", "--bogus=1", "-Z"] {
             assert!(parse(args(&[option, "src", "dst"])).is_err(), "{option}");
         }
-        for option in ["--remove-source-files", "--block-size=4096", "--old-args", "--no-protect-args", "-B4096", "-y", "-4"] {
+        for option in ["--fuzzy", "--block-size=4096", "--old-args", "--no-protect-args", "-B4096", "-y", "-4"] {
             assert!(parse(args(&[option, "src", "dst"])).is_err(), "{option}");
         }
         assert!(parse(args(&["--jobs", "src", "dst"])).is_err());
@@ -1451,8 +1451,8 @@ mod tests {
 
     #[test]
     fn a_refused_option_says_whether_it_is_planned() {
-        let error = parse(args(&["--remove-source-files", "src", "dst"])).unwrap_err();
-        assert_eq!(error, "--remove-source-files is not supported by xs yet (planned, with backups and snapshots)");
+        let error = parse(args(&["--fuzzy", "src", "dst"])).unwrap_err();
+        assert_eq!(error, "--fuzzy is not supported by xs yet (planned)");
         let error = parse(args(&["-y", "src", "dst"])).unwrap_err();
         assert!(error.ends_with("(planned)"), "{error}");
         assert_eq!(parse(args(&["--daemon", "src", "dst"])).unwrap_err(), "--daemon is not supported by xs");

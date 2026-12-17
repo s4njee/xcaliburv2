@@ -57,6 +57,8 @@ struct WholeJob {
     event: OutputEvent,
     event_path: Vec<u8>,
     link_key: Option<crate::protocol::HardlinkKey>,
+    /// Its listing id and index, for `--remove-source-files`.
+    removal: (u32, u32),
 }
 
 impl WholeJob {
@@ -279,8 +281,24 @@ struct Receiving<'a> {
     index: Option<index::DestIndex>,
     /// A removable destination's filesystem, checked for write errors at the end.
     filesystem: Option<crate::device::Filesystem>,
+    /// `--remove-source-files` with `--delay-updates`: what is confirmed once the renames at
+    /// the end have gone through.
+    removals: Mutex<Vec<(u32, u32)>>,
 }
 
+
+/// REMOVE frames: a count, then a listing id and an index for each entry.
+fn send_removals(tx: &FrameTx, entries: &[(u32, u32)]) -> io::Result<()> {
+    for chunk in entries.chunks(4096) {
+        let mut e = Encoder::new();
+        e.var(chunk.len() as u64);
+        for &(id, index) in chunk {
+            e.var(u64::from(id)).var(u64::from(index));
+        }
+        tx.send(frame_type::REMOVE, e.bytes)?;
+    }
+    Ok(())
+}
 
 impl Receiving<'_> {
     /// Report one event: a server receiver sends `F_OUTPUT`; a client receiver renders it.
@@ -293,6 +311,19 @@ impl Receiving<'_> {
             local.push(event);
         }
         Ok(())
+    }
+
+    /// `--remove-source-files`: tell the sender these entries (listing id, index) are in
+    /// place, now or, under `--delay-updates`, once the delayed renames are done.
+    fn confirm(&self, entries: &[(u32, u32)]) -> io::Result<()> {
+        if self.features & feature::REMOVE_SOURCE == 0 || self.opts.dry_run || entries.is_empty() {
+            return Ok(());
+        }
+        if self.opts.delay_updates {
+            self.removals.lock().unwrap().extend_from_slice(entries);
+            return Ok(());
+        }
+        send_removals(&self.tx, entries)
     }
 
     /// A hard-link member's event waits for its group; any other is reported now.
@@ -703,6 +734,7 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
         journal: Mutex::new(None),
         index,
         filesystem,
+        removals: Mutex::new(Vec::new()),
     };
     for text in journal_notes {
         r.notice(format!("journal: {text}"));
@@ -963,9 +995,11 @@ fn receive<R: Read, W: Write + Send + 'static>(
     cleanup_partial(infiles, opts);
     // --delay-updates: every finished file goes in place now, before hard links are made
     // from them and directories get their times.
+    let mut renamed_all = true;
     for (path, error) in super::file::publish_delayed(opts) {
         crate::progress::eprint(&format!("xs-rs: rename \"{}\" failed: {}", path.display(), crate::errors::describe(&error)));
         r.partial_failure.store(true, Ordering::Relaxed);
+        renamed_all = false;
     }
     let mut skipped = std::mem::take(&mut *r.skipped.lock().unwrap());
     skipped.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
@@ -977,6 +1011,14 @@ fn receive<R: Read, W: Write + Send + 'static>(
     if hardlinks.enabled {
         let local = r.local.lock().unwrap().take();
         finalize_hardlinks(&mut hardlinks, output, features, opts, &mut created_files, local)?;
+        let linked = std::mem::take(&mut hardlinks.linked);
+        r.confirm(&linked)?;
+    }
+    // --delay-updates: confirmed only if every file went in place; which one did not is
+    // not known here.
+    let held = std::mem::take(&mut *r.removals.lock().unwrap());
+    if renamed_all && !held.is_empty() {
+        send_removals(&r.tx, &held)?;
     }
     if opts.del {
         delete::run(r, sender_code.is_some_and(|code| code != 0));

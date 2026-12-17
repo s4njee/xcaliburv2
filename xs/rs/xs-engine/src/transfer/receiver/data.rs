@@ -102,6 +102,7 @@ pub(in crate::transfer) fn decode_data(payload: Vec<u8>, features: u64) -> io::R
 pub(super) fn write_job(r: &Receiving, job: WholeJob) -> io::Result<()> {
     let bytes = &job.records[job.bytes.clone()];
     write_whole(&job.dir, &job.name, &job.final_path, &job.attrs, bytes, r.opts, job.before.as_ref())?;
+    r.confirm(&[job.removal])?;
     r.created_files.fetch_add(1, Ordering::Relaxed);
     crate::progress::stats().done_files.fetch_add(1, Ordering::Relaxed);
     crate::progress::small_file_done();
@@ -328,6 +329,7 @@ pub(super) fn process_data(
                     event,
                     event_path,
                     link_key,
+                    removal: (id, idx),
                 });
             }
             rec::CHUNK | rec::LITERAL | rec::COPY => {
@@ -668,6 +670,7 @@ pub(super) fn finish_ready(
         dir.bases.remove(&key.1);
     }
     release_finished(dirs, key.0, &r.held);
+    r.confirm(&[(key.0, key.1)])?;
     let code = transferred_code(opts, before.as_ref(), &entry);
     let event = taken_event(&code, &event_path, &entry.output_source, T_REG, total, total);
     r.emit_or_defer(link_key.as_ref(), &event_path, event)?;
