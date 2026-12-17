@@ -416,7 +416,7 @@ impl Receiving<'_> {
         let text = error.to_string();
         let code = if text.starts_with("rejecting ") {
             4
-        } else if text.starts_with(dir::CHANGE_DIR_FAILED) {
+        } else if text.starts_with(dir::CHANGE_DIR_FAILED) || text.starts_with(dir::NOT_A_DIRECTORY) {
             3
         } else if text.starts_with(WRITE_FAILED) {
             // rsync's "error in file IO"

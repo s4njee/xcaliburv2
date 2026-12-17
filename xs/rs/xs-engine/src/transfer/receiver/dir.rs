@@ -41,6 +41,8 @@ use crate::transfer::event::{
 use super::Receiving;
 
 pub(super) const CHANGE_DIR_FAILED: &str = "change_dir ";
+/// Several files for one destination that is not a directory: rsync's selection error (3).
+pub(super) const NOT_A_DIRECTORY: &str = "ERROR: destination must be a directory";
 
 const DIRECTORY_METADATA_LIMIT: usize = 256 << 20;
 
@@ -958,7 +960,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
         } else {
             let created = if let Some(metadata) = &exists {
                 if !metadata.is_dir() {
-                    return bad("ERROR: destination must be a directory when copying more than 1 file");
+                    return bad(format!("{NOT_A_DIRECTORY} when copying more than 1 file"));
                 }
                 false
             } else {

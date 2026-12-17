@@ -1585,6 +1585,12 @@ fn open_peer(
     transport::begin_peer();
     let (mut child, transport_report) = match spawn_peer(cli, host, selected) {
         Ok(child) => child,
+        // rsync's "error in IPC code".
+        Err(error) if ssh && matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied) => {
+            let shell = remote::shell_words(cli).into_iter().next().unwrap_or_default();
+            eprintln!("xs-rs: Failed to exec {}: {}", shell.to_string_lossy(), errors::describe(&error));
+            return Ok(Err(14));
+        }
         // What --require-pq cannot enforce: refused before connecting.
         Err(error) if error.kind() == io::ErrorKind::Unsupported => {
             eprintln!("xs-rs: {error}");
@@ -1634,6 +1640,13 @@ fn open_peer(
                     eprintln!("xs-rs: {reason}");
                     return Ok(Err(4));
                 }
+            }
+            if ssh {
+                // As rsync: a stream error, or the shell's own status when that is higher
+                // (ssh's 255).
+                let side = if push { "sender" } else { "Receiver" };
+                eprintln!("xs-rs: connection unexpectedly closed (0 bytes received so far) [{side}]");
+                return Ok(Err(status.code().map_or(12, |code| code.max(12))));
             }
             return Ok(Err(status.code().unwrap_or(12)));
         };
@@ -2111,7 +2124,14 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
             cli.files_from = None;
         }
     }
-    let files_content = load_files_from(cli)?;
+    let files_content = match load_files_from(cli) {
+        Ok(content) => content,
+        Err(error) => {
+            let path = cli.files_from.as_deref().unwrap_or_default().to_string_lossy();
+            eprintln!("xs-rs: failed to open files-from file {path}: {}", errors::describe(&error));
+            return Ok(1);
+        }
+    };
     if cli.options.files_from_set {
         let mut record = Vec::new();
         let mut names = Vec::new();
@@ -2121,6 +2141,16 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
     let specs: Vec<cli::RemoteSpec> = cli.paths.iter().map(|path| cli::parse_remote(path)).collect();
     let remote_indices: Vec<usize> = specs.iter().enumerate().filter(|(_, spec)| spec.remote).map(|(i, _)| i).collect();
     let local = remote_indices.is_empty();
+    // An rsync daemon (host::module, rsync://): rsync speaks its protocol.
+    if remote_indices.iter().any(|&i| cli::daemon_address(&cli.paths[i])) {
+        let stdin = (cli.files_from.as_deref() == Some(OsStr::new("-"))).then_some(&files_content[..]);
+        return Ok(fallback::run_rsync(cli, "rsync daemon addresses are left to rsync", 4, stdin));
+    }
+    if let Some(name) = &cli.daemon_only {
+        let verb = if name == "contimeout" { "connecting to" } else { "accessing" };
+        eprintln!("xs-rs: The --{name} option may only be used when {verb} an rsync daemon.");
+        return Ok(1);
+    }
     if let Some((host, _)) = &cli.files_from_remote {
         if local {
             eprintln!("xs-rs: --files-from cannot be remote when the transfer is local");
@@ -2484,8 +2514,9 @@ pub fn main() {
     let mut cli = match parsed {
         Ok(cli) => cli,
         Err(message) => {
+            let code = if message.starts_with(cli::OPEN_FAILED) { 11 } else { 1 };
             eprintln!("xs-rs: {}", with_suggestion(message));
-            std::process::exit(1);
+            std::process::exit(code);
         }
     };
     if cli.help {

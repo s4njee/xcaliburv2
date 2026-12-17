@@ -13,6 +13,8 @@ use crate::protocol::Options;
 
 #[derive(Clone, Debug, Default)]
 pub struct Cli {
+    /// `--contimeout` or `--password-file`, which rsync refuses without a daemon address.
+    pub daemon_only: Option<String>,
     /// `--suffix`, until it is known whether `--backup-dir` changes its default.
     backup_suffix: Option<Vec<u8>>,
     /// `-F`s seen: the first is `--filter='dir-merge /.rsync-filter'`, the next ones
@@ -239,6 +241,9 @@ impl Cli {
     }
 }
 
+/// The start of an argument error that is rsync's "error in file IO" (11), not a syntax error.
+pub const OPEN_FAILED: &str = "failed to open ";
+
 /// Options `main.cpp` names explicitly as unsupported. They are refused rather
 /// than ignored, before a destination is touched.
 const UNSUPPORTED: &[&str] = &[
@@ -247,8 +252,6 @@ const UNSUPPORTED: &[&str] = &[
     "fuzzy",
     "remove-source-files",
     "daemon",
-    "port",
-    "password-file",
     "write-batch",
     "read-batch",
     "only-write-batch",
@@ -256,8 +259,6 @@ const UNSUPPORTED: &[&str] = &[
     "fake-super",
     "iconv",
     "checksum-seed",
-    "address",
-    "sockopts",
     "stop-after",
     "stop-at",
     "max-alloc",
@@ -267,7 +268,6 @@ const UNSUPPORTED: &[&str] = &[
     "copy-as",
     "early-input",
     "remote-option",
-    "contimeout",
     "block-size",
     "checksum-choice",
     "cc",
@@ -287,9 +287,9 @@ const UNSUPPORTED: &[&str] = &[
 
 /// rsync's rules for `-b`: `--backup-dir` implies it and makes the suffix empty unless one
 /// is given; without a directory the suffix may be neither empty nor hold a slash, directory
-/// times are left alone, and `--delete` keeps earlier backups with a protect rule. A relative backup directory, which
-/// is inside the destination, is protected too: xs deletes after every file is in place, so
-/// the directory this run fills would otherwise go.
+/// times are left alone, and `--delete` keeps earlier backups with a protect rule. A relative
+/// backup directory, which is inside the destination, is protected too: xs deletes after
+/// every file is in place, so the directory this run fills would otherwise go.
 fn backup_options(options: &mut Options, suffix: Option<Vec<u8>>) -> Result<(), String> {
     if options.backup_dir.is_some() {
         options.backup = true;
@@ -369,8 +369,8 @@ fn layout_options(options: &mut Options) -> Result<(), String> {
 fn planned(name: &str) -> Option<&'static str> {
     Some(match name {
         "remove-source-files" => "planned, with backups and snapshots",
-        "usermap" | "groupmap" | "super" | "fake-super" | "checksum-choice" | "block-size" | "ipv4" | "ipv6" | "port"
-        | "contimeout" | "remote-option" | "iconv" | "fuzzy" => "planned",
+        "usermap" | "groupmap" | "super" | "fake-super" | "checksum-choice" | "block-size" | "ipv4" | "ipv6"
+        | "remote-option" | "iconv" | "fuzzy" => "planned",
         _ => return None,
     })
 }
@@ -525,6 +525,17 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
             };
             if unsupported(name) {
                 return Err(refused(name.strip_prefix("no-").unwrap_or(name), "xs"));
+            }
+            // For an rsync daemon, which xs leaves to rsync with the arguments as given. Over
+            // a remote shell rsync ignores them, and so does xs.
+            if matches!(name, "port" | "address" | "sockopts" | "contimeout" | "password-file") {
+                if inline.is_none() {
+                    iter.next().ok_or_else(|| format!("--{name} needs a value"))?;
+                }
+                if matches!(name, "contimeout" | "password-file") {
+                    cli.daemon_only = Some(name.to_string());
+                }
+                continue;
             }
             if inline.is_none() && matches!(name, "force-device" | "no-verify") {
                 if name == "force-device" {
@@ -739,7 +750,11 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                             cli.filter_stdin.get_or_insert(input);
                             continue;
                         } else {
-                            std::fs::read(&value).map_err(|error| format!("--{name}: {}: {error}", value.to_string_lossy()))?
+                            std::fs::read(&value).map_err(|error| {
+                                let kind = if name == "include-from" { "include" } else { "exclude" };
+                                let error = crate::errors::describe(&error);
+                                format!("{OPEN_FAILED}{kind} file {}: {error}", value.to_string_lossy())
+                            })?
                         };
                         cli.options.filters.read_patterns(&content, name == "include-from", cli.options.from0)
                     }
@@ -1224,6 +1239,24 @@ fn parse_key_address(rest: &[u8], xsh: bool) -> RemoteSpec {
 }
 
 /// `s3://BUCKET/PREFIX`: object storage (F12), which objstore.rs serves.
+/// `host::module/path` or `rsync://host/module/path`: an rsync daemon.
+pub fn daemon_address(arg: &OsStr) -> bool {
+    let bytes = arg.as_bytes();
+    if bytes.starts_with(b"rsync://") {
+        return true;
+    }
+    // Past USER@ and a bracketed IPv6 host, whose colons are not the separator.
+    let mut rest = match bytes.iter().position(|&b| matches!(b, b'@' | b':' | b'/')) {
+        Some(at) if bytes[at] == b'@' => &bytes[at + 1..],
+        _ => bytes,
+    };
+    if rest.starts_with(b"[") {
+        let Some(end) = rest.iter().position(|&b| b == b']') else { return false };
+        rest = &rest[end + 1..];
+    }
+    rest.iter().position(|&b| b == b':' || b == b'/').is_some_and(|i| rest[i..].starts_with(b"::"))
+}
+
 pub fn object_url(arg: &OsStr) -> bool {
     arg.as_bytes().starts_with(b"s3://")
 }
@@ -1449,6 +1482,23 @@ mod tests {
         assert_eq!(cli.options.filters.to_strings(), [b"-p .~tmp~/".to_vec()]);
         assert!(parsed(&["--partial-dir=/var/tmp/p"]).unwrap().options.filters.to_strings().is_empty());
         assert_eq!(parsed(&["-T", "/tmp", "--partial-dir=."]).unwrap().options.partial_dir, None);
+    }
+
+    #[test]
+    fn a_daemon_address_is_told_apart() {
+        for (arg, daemon) in [
+            ("host::mod/dst", true),
+            ("user@host::mod", true),
+            ("rsync://host/mod", true),
+            ("[fe80::1]::mod", true),
+            ("[fe80::1]:dst", false),
+            ("user@[::1]:dst", false),
+            ("host:dst", false),
+            ("dir/a::b", false),
+            ("plain", false),
+        ] {
+            assert_eq!(daemon_address(OsStr::new(arg)), daemon, "{arg}");
+        }
     }
 
     #[test]

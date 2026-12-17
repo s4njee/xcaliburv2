@@ -1519,6 +1519,36 @@ case("files_from_remote_missing_push", listed, "-a --files-from=:{ROOT}/nolist "
 case("files_from_remote_local_transfer", listed, "-a --files-from=fakehost:list src/ dst/", rc=1)
 case("files_from_remote_other_host", listed, "-a --files-from=otherhost:list " + R + " fakehost:{ROOT}/src/ dst/", rc=1)
 
+# P1-7: rsync's exit codes for argument, start-up and remote-shell errors.
+def merge_rules(t):
+    t.f("src/a.log", b"a\n")
+    t.f("src/keep.log", b"k\n")
+    t.f("src/b.txt", b"b\n")
+    t.f("rules", b"# comment\n+ keep.log\n- *.log\n")
+    t.f("words", b"*.txt keep.log\n")
+
+
+case("filter_merge", merge_rules, ["-a", "--filter=merge rules", "src/", "dst/"],
+     verify=all_of(present("dst/keep.log"), absent("dst/a.log")))
+case("filter_merge_short", merge_rules, ["-a", "--filter=. rules", "src/", "dst/"], verify=absent("dst/a.log"))
+case("filter_merge_exclude_words", merge_rules, ["-a", "--filter=merge,-w words", "src/", "dst/"],
+     verify=all_of(present("dst/a.log"), absent("dst/b.txt", "dst/keep.log")))
+case("filter_merge_push", merge_rules, ["-a", "--filter=merge rules", "-e", "{SSH}", "--rsync-path={BIN}", "src/", "fakehost:{ROOT}/dst/"],
+     verify=all_of(present("dst/keep.log"), absent("dst/a.log")))
+case("filter_merge_pull", merge_rules, ["-a", "--filter=merge rules", "-e", "{SSH}", "--rsync-path={BIN}", "fakehost:{ROOT}/src/", "dst/"],
+     verify=all_of(present("dst/keep.log"), absent("dst/a.log")))
+case("filter_merge_missing", merge_rules, ["-a", "--filter=merge nofile", "src/", "dst/"], rc=11)
+case("exclude_from_missing", merge_rules, "-a --exclude-from=nofile src/ dst/", rc=11)
+case("include_from_missing", merge_rules, "-a --include-from=nofile src/ dst/", rc=11)
+case("files_from_missing", merge_rules, "-a --files-from=nofile src/ dst/", rc=1)
+case("several_files_to_a_file", merge_rules, "-a src/ src/b.txt", rc=3)
+case("remote_shell_exits_push", merge_rules, "-a -e {SSH} --rsync-path=/bin/false src/ fakehost:{ROOT}/dst/", rc=12)
+case("remote_shell_exits_pull", merge_rules, "-a -e {SSH} --rsync-path=/bin/false fakehost:{ROOT}/src/ dst/", rc=12)
+case("remote_shell_missing", merge_rules, "-a -e {ROOT}/no-such-shell src/ fakehost:dst/", rc=14)
+case("daemon_only_options_ignored", merge_rules, "-a --sockopts=x --port=99 --address=127.0.0.1 src/ dst/")
+case("contimeout_without_daemon", merge_rules, "-a --contimeout=3 src/ dst/", rc=1)
+case("password_file_without_daemon", merge_rules, "-a --password-file=x src/ dst/", rc=1)
+
 # P1-13: --link-dest, --compare-dest and --copy-dest look in an earlier snapshot.
 def snapshots(t, destination=True):
     old = T(2020, 1, 1, 0, 0, 0, 5)
