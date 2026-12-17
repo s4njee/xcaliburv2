@@ -487,6 +487,17 @@ pub struct Options {
     /// This side munges symlinks it receives and unmunges those it sends (`--munge-links`);
     /// never asked of the peer.
     pub munge_links: bool,
+    /// The receiver writes its temporary files here (`-T`), relative to the destination;
+    /// `run_receiver` makes it absolute.
+    pub temp_dir: Option<std::path::PathBuf>,
+    /// The receiver keeps an interrupted file here (`--partial-dir`), relative to the file's
+    /// directory unless absolute, and resumes from it.
+    pub partial_dir: Option<Vec<u8>>,
+    /// The receiver puts every updated file in place at the end (`--delay-updates`).
+    pub delay_updates: bool,
+    /// 1: `--append`, the receiver sends what a shorter destination file lacks and skips
+    /// one as long; 2: `--append-verify`, which the sender checks first.
+    pub append: u8,
     pub perms: bool,
     pub times: bool,
     pub omit_dir_times: bool,
@@ -628,6 +639,10 @@ impl Default for Options {
             copy_dirlinks: false,
             keep_dirlinks: false,
             munge_links: false,
+            temp_dir: None,
+            partial_dir: None,
+            delay_updates: false,
+            append: 0,
             perms: false,
             times: false,
             omit_dir_times: false,

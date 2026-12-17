@@ -4,7 +4,6 @@
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::{fs::FileExt, io::AsRawFd};
@@ -27,7 +26,7 @@ use crate::xattr;
 use crate::parallel::{WriteDone, WritePool};
 
 use crate::transfer::file::{
-    add_range, contiguous, covered_from, create_temp, file_mode, is_device, finish_infile, reserve_chunk, write_error, write_whole, DestDir, InFile,
+    add_range, contiguous, covered_from, create_temp, file_mode, is_device, finish_infile, keep_partial, partial_path, reserve_chunk, write_error, write_whole, DestDir, InFile,
     Stat, TempGuard,
 };
 use crate::transfer::hardlink::HardLinks;
@@ -145,16 +144,19 @@ pub(super) fn open_infile(
         };
         (final_path.clone(), out.open_inplace(&name, &final_path, before, delta)?)
     } else {
-        create_temp(&dir.dest, &name)?
+        create_temp(opts.temp_dir.as_deref().unwrap_or(&dir.dest), &name)?
     };
+    // --partial-dir: what an earlier run kept there is the prefix NEED offered.
+    let kept_at = partial_path(opts, &final_path);
+    let basis = kept_at.as_deref().filter(|path| !prefix.is_empty() && !inplace && path.is_file()).unwrap_or(&final_path);
     let prefix_ok = prefix.is_empty()
-        || (!device && resume::restore_prefix(&file, &final_path, &prefix, resume_digest, inplace).is_ok());
+        || (!device && resume::restore_prefix(&file, basis, &prefix, resume_digest, inplace).is_ok());
     if opts.preallocate && !device && prefix_ok {
         crate::sparse::preallocate(&file, u64::try_from(total).unwrap_or(0));
     }
     let temporary = !device && !inplace;
     let kept = (partial && prefix_ok && temporary).then(|| Arc::new(AtomicI64::new(prefix.size.max(0))));
-    let guard = temporary.then(|| TempGuard::new(&temp, &final_path, kept.clone()));
+    let guard = temporary.then(|| TempGuard::new(&temp, kept_at.as_deref().unwrap_or(&final_path), kept.clone()));
     Ok(InFile {
         temp,
         _guard: guard,
@@ -250,7 +252,7 @@ pub(super) fn process_data(
 ) -> io::Result<u64> {
     let mut added_bytes = 0u64;
     let raw = &records[base..];
-    let resume_enabled = opts.partial && features & feature::RESUME != 0;
+    let resume_enabled = (opts.partial || opts.append != 0) && features & feature::RESUME != 0;
     let resume_digest = ChecksumSuite::from_features(features).resume_prefix;
     let mut d = Decoder::new(raw);
     while !d.is_empty() {
@@ -566,7 +568,8 @@ pub(super) fn cleanup_partial(infiles: &mut HashMap<(u32, u32, u32), InFile>, op
         if opts.partial && infile.prefix_ok && infile.status != Some(1) && infile.is_temporary() {
             let total = infile.total.unwrap_or(0);
             let keep = contiguous(&infile.ranges, total);
-            if infile.file.set_len(keep as u64).is_ok() && fs::rename(&infile.temp, &infile.final_path).is_ok() {
+            let keep_at = partial_path(opts, &infile.final_path).unwrap_or_else(|| infile.final_path.clone());
+            if infile.file.set_len(keep as u64).is_ok() && keep_partial(&infile.temp, &keep_at) {
                 continue;
             }
         }
@@ -636,7 +639,8 @@ pub(super) fn finish_ready(
         r.partial_failure.store(true, Ordering::Relaxed);
         let kept = opts.partial && prefix_ok && status == 2 && infile.is_temporary() && {
             let keep = contiguous(&infile.ranges, total);
-            infile.file.set_len(keep as u64).is_ok() && fs::rename(&infile.temp, &infile.final_path).is_ok()
+            let keep_at = partial_path(opts, &infile.final_path).unwrap_or_else(|| infile.final_path.clone());
+            infile.file.set_len(keep as u64).is_ok() && keep_partial(&infile.temp, &keep_at)
         };
         if !kept {
             infile.discard();

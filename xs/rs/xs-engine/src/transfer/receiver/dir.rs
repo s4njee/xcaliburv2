@@ -1173,6 +1173,12 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                             r.emit_or_defer(link_key.as_ref(), &event_path, event)?;
                         }
                     }
+                } else if opts.append != 0
+                    && existing.is_some_and(|m| m.is_file() && m.len() >= u64::try_from(entry.size).unwrap_or(0))
+                {
+                    // --append leaves a destination file as long as the source, or longer, alone.
+                    existing_entries.push(before);
+                    continue;
                 } else {
                     dir_modified = true;
                     // --write-devices writes into a device where the file goes, not over it.
@@ -1432,7 +1438,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
         }
         need.clear();
     }
-    let resume_enabled = opts.partial && features & feature::RESUME != 0;
+    let resume_enabled = (opts.partial || opts.append != 0) && features & feature::RESUME != 0;
     let resume_digest = ChecksumSuite::from_features(features).resume_prefix;
     let delta_enabled = features & feature::DELTA != 0;
     let mut prefixes = HashMap::new();
@@ -1452,7 +1458,10 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
             // A kept partial file is resumed; a device written into is not.
             let prefix = if entry.size > protocol::SMALL_MAX as i64 && existing_entries[index as usize].as_ref().is_none_or(|m| m.is_file()) {
                 let name = rename_to.as_deref().unwrap_or(&entry.name);
-                resume::destination_prefix(&dir_path.join(OsStr::from_bytes(name)), entry.size, resume_digest)
+                let path = dir_path.join(OsStr::from_bytes(name));
+                // --partial-dir: resume from what an earlier run kept there.
+                let kept = crate::transfer::file::partial_path(opts, &path).filter(|kept| kept.is_file());
+                resume::destination_prefix(kept.as_deref().unwrap_or(&path), entry.size, resume_digest)
             } else {
                 ResumePrefix::default()
             };
@@ -1481,7 +1490,8 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
             let before = if created { None } else { existing_entries[index].filter(|m| m.is_dir()) };
             (created, dir_deferred[index], before, skipped[index])
         })?;
-        track_dir(r, id, parent_plus1, child_count, files, extras || links, finals)?;
+        // --delay-updates: its files are put in place at the end, so its finals wait for that.
+        track_dir(r, id, parent_plus1, child_count, files, extras || links || (opts.delay_updates && files), finals)?;
         table.mark_generated(id);
         // Kept only while files are still to come: DATA, delta requests and range writes
         // look it up, and the last of them lets it go (`release_finished`).

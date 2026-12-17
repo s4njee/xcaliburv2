@@ -159,6 +159,9 @@ impl Cli {
             "dry-run" => self.options.dry_run = on,
             "inplace" => self.options.inplace = on,
             "partial" => self.options.partial = on,
+            "delay-updates" => self.options.delay_updates = on,
+            "append" => self.options.append = u8::from(on),
+            "append-verify" => self.options.append = if on { 2 } else { 0 },
             "mkpath" => self.options.mkpath = on,
             "prune-empty-dirs" => self.options.prune_empty = on,
             "whole-file" | "W" => self.options.whole_file = on,
@@ -241,10 +244,6 @@ const UNSUPPORTED: &[&str] = &[
     "copy-dest",
     "usermap",
     "groupmap",
-    "append",
-    "append-verify",
-    "partial-dir",
-    "delay-updates",
     "fuzzy",
     "remove-source-files",
     "daemon",
@@ -255,7 +254,6 @@ const UNSUPPORTED: &[&str] = &[
     "only-write-batch",
     "super",
     "fake-super",
-    "temp-dir",
     "iconv",
     "checksum-seed",
     "address",
@@ -287,13 +285,48 @@ const UNSUPPORTED: &[&str] = &[
     "old-args",
 ];
 
+/// rsync's rules for the destination layout options (P1-11): `--append` writes in place and
+/// needs the prefix `-W` turns off, so neither it nor `--inplace` goes with `--delay-updates`
+/// or `--partial-dir`; a partial
+/// directory implies `--partial`; and a relative one, or `--delay-updates`' `.~tmp~`, is left
+/// out of the transfer by a perishable rule after every other.
+fn layout_options(options: &mut Options) -> Result<(), String> {
+    let partial_dir = options.partial_dir.take().filter(|dir| !dir.is_empty() && dir.as_slice() != b".");
+    let writes_in_place = if options.append != 0 { Some("append") } else { options.inplace.then_some("inplace") };
+    if let Some(name) = writes_in_place {
+        if options.delay_updates {
+            return Err(format!("--{name} cannot be used with --delay-updates"));
+        }
+        if partial_dir.is_some() {
+            return Err(format!("--{name} cannot be used with --partial-dir"));
+        }
+    }
+    if options.append != 0 {
+        if options.whole_file {
+            return Err("--append cannot be used with --whole-file".into());
+        }
+        options.inplace = true;
+    }
+    let excluded = partial_dir.as_deref().or(options.delay_updates.then_some(&b".~tmp~"[..]));
+    if let Some(dir) = excluded.filter(|dir| !dir.starts_with(b"/")) {
+        let mut rule = b"-p ".to_vec();
+        rule.extend_from_slice(dir.strip_suffix(b"/").unwrap_or(dir));
+        rule.push(b'/');
+        options.filters.add_filter(&rule)?;
+    }
+    if partial_dir.is_some() {
+        options.partial = true;
+    }
+    options.partial_dir = partial_dir;
+    Ok(())
+}
+
 /// What the backlog plans for an option xs refuses, for its error message (UX-U44).
 fn planned(name: &str) -> Option<&'static str> {
     Some(match name {
         "backup" | "backup-dir" | "suffix" | "compare-dest" | "copy-dest" | "link-dest" | "remove-source-files" => {
             "planned, with backups and snapshots"
         }
-        "append" | "append-verify" | "partial-dir" | "delay-updates" | "temp-dir" => "planned, with the destination layout options",
         "usermap" | "groupmap" | "super" | "fake-super" | "checksum-choice" | "block-size" | "ipv4" | "ipv6" | "port"
         | "contimeout" | "remote-option" | "iconv" | "fuzzy" => "planned",
         _ => return None,
@@ -513,6 +546,18 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 };
                 if !supported {
                     return Err(format!("Invalid or repeated --chown ({})", text(&value)));
+                }
+                continue;
+            }
+            if matches!(name, "temp-dir" | "partial-dir") {
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| format!("--{name} needs a value"))?,
+                };
+                if name == "temp-dir" {
+                    cli.options.temp_dir = Some(std::path::PathBuf::from(value));
+                } else {
+                    cli.options.partial_dir = Some(value.into_vec());
                 }
                 continue;
             }
@@ -816,6 +861,9 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 | "acls"
                 | "dry-run"
                 | "inplace"
+                | "delay-updates"
+                | "append"
+                | "append-verify"
                 | "mkpath"
                 | "prune-empty-dirs"
                 | "partial"
@@ -979,7 +1027,16 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                     '4' => return Err(refused("ipv4", "xs")),
                     '6' => return Err(refused("ipv6", "xs")),
                     'B' => return Err(refused("block-size", "xs")),
-                    'T' => return Err(refused("temp-dir", "xs")),
+                    'T' => {
+                        let value = if index < bytes.len() {
+                            let value = OsString::from_vec(bytes[index..].to_vec());
+                            index = bytes.len();
+                            value
+                        } else {
+                            iter.next().ok_or_else(|| "-T needs a directory".to_string())?
+                        };
+                        cli.options.temp_dir = Some(std::path::PathBuf::from(value));
+                    }
                     'M' => return Err(refused("remote-option", "xs")),
                     'b' => return Err(refused("backup", "xs")),
                     'y' => return Err(refused("fuzzy", "xs")),
@@ -1013,6 +1070,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
             cli.options.dir_requested = true;
         }
     }
+    layout_options(&mut cli.options)?;
     if cli.delete_modes & cli.delete_modes.wrapping_sub(1) != 0 {
         return Err("You may not combine multiple --delete-WHEN options.".into());
     }
@@ -1281,7 +1339,7 @@ mod tests {
         for option in ["--bogus", "--bogus=1", "-Z"] {
             assert!(parse(args(&[option, "src", "dst"])).is_err(), "{option}");
         }
-        for option in ["--backup", "--block-size=4096", "--old-args", "--no-protect-args", "-B4096", "-T/tmp", "-4"] {
+        for option in ["--backup", "--block-size=4096", "--old-args", "--no-protect-args", "-B4096", "-b", "-4"] {
             assert!(parse(args(&[option, "src", "dst"])).is_err(), "{option}");
         }
         assert!(parse(args(&["--jobs", "src", "dst"])).is_err());
@@ -1294,6 +1352,32 @@ mod tests {
         let error = parse(args(&["-b", "src", "dst"])).unwrap_err();
         assert!(error.ends_with("(planned, with backups and snapshots)"), "{error}");
         assert_eq!(parse(args(&["--daemon", "src", "dst"])).unwrap_err(), "--daemon is not supported by xs");
+    }
+
+    #[test]
+    fn the_layout_options_follow_rsyncs_rules() {
+        let parsed = |args: &[&str]| parse(args.iter().chain(&["src", "dst"]).map(OsString::from).collect());
+        for (args, error) in [
+            (&["--append", "--delay-updates"][..], "--append cannot be used with --delay-updates"),
+            (&["--inplace", "--partial-dir=.p"], "--inplace cannot be used with --partial-dir"),
+            (&["--append-verify", "--partial-dir", ".p"], "--append cannot be used with --partial-dir"),
+            (&["-W", "--append"], "--append cannot be used with --whole-file"),
+        ] {
+            assert_eq!(parsed(args).err().as_deref(), Some(error), "{args:?}");
+        }
+        let cli = parsed(&["--append"]).unwrap();
+        assert!(cli.options.append == 1 && cli.options.inplace);
+        assert_eq!(parsed(&["--append-verify"]).unwrap().options.append, 2);
+        let cli = parsed(&["--partial-dir=.p/", "-Tscratch"]).unwrap();
+        assert!(cli.options.partial);
+        assert_eq!(cli.options.partial_dir.as_deref(), Some(&b".p/"[..]));
+        assert_eq!(cli.options.temp_dir.as_deref(), Some(std::path::Path::new("scratch")));
+        assert_eq!(cli.options.filters.to_strings(), [b"-p .p/".to_vec()]);
+        let cli = parsed(&["--delay-updates"]).unwrap();
+        assert!(cli.options.delay_updates && !cli.options.partial);
+        assert_eq!(cli.options.filters.to_strings(), [b"-p .~tmp~/".to_vec()]);
+        assert!(parsed(&["--partial-dir=/var/tmp/p"]).unwrap().options.filters.to_strings().is_empty());
+        assert_eq!(parsed(&["-T", "/tmp", "--partial-dir=."]).unwrap().options.partial_dir, None);
     }
 
     #[test]

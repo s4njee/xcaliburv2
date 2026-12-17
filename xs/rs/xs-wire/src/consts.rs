@@ -205,6 +205,10 @@ pub mod feature {
     pub const COPY_UNSAFE_LINKS: u64 = 1 << 56;
     /// xs-rs only: the receiver keeps a symlink to a directory where a directory is sent (`-K`).
     pub const KEEP_DIRLINKS: u64 = 1 << 57;
+    /// xs-rs only: the client HELLO ends with the destination layout options, `-T`'s and
+    /// `--partial-dir`'s paths and a flags var (1 `--delay-updates`, 2 `--append`,
+    /// 4 `--append-verify`).
+    pub const LAYOUT: u64 = 1 << 58;
 }
 
 /// The boolean options of HELLO, one byte each, in `WIRE_V3_BOOL_OPTS` order.

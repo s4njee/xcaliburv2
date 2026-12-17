@@ -1410,6 +1410,85 @@ for transport, command in (
     case("filter_FF_delete_excluded_%s" % transport, rsync_filters, "-aFF --delete-excluded " + command,
          verify=absent("dst/old.txt", "dst/sub/secret.txt"))
 
+# P1-11: the destination layout options. Files over 512 KiB go through the resume prefix
+# that --append and --partial-dir use; smaller ones are written whole.
+def append_files(t):
+    t.f("src/longer.txt", b"hello world\n")
+    t.f("dst/longer.txt", b"hello")
+    t.f("src/bad.txt", b"hello world\n")
+    t.f("dst/bad.txt", b"HELLO")
+    t.f("src/same_size.txt", b"abc\n")
+    t.f("dst/same_size.txt", b"xyz\n")
+    t.f("src/shorter.txt", b"ab\n")
+    t.f("dst/shorter.txt", b"abcdef\n")
+    t.f("src/new.txt", b"new\n")
+    data = rnd(111, 900 * 1024)
+    t.f("src/big.bin", data)
+    t.f("dst/big.bin", data[:600 * 1024])
+    other = rnd(112, 900 * 1024)
+    t.f("src/big_bad.bin", other)
+    t.f("dst/big_bad.bin", b"X" * 1000 + other[1000:600 * 1024])
+
+
+def partial_dirs(t):
+    data = rnd(121, 900 * 1024)
+    t.f("src/big.bin", data)
+    t.f("dst/.rsync-partial/big.bin", data[:300 * 1024])
+    t.f("src/sub/big2.bin", rnd(122, 700 * 1024))
+    t.f("dst/sub/.rsync-partial/big2.bin", rnd(123, 100 * 1024))
+    t.f("src/small.txt", b"small\n")
+    t.f("src/.rsync-partial/stray", b"stray\n")
+    t.f("dst/old.txt", b"old\n")
+
+
+def delayed_updates(t):
+    t.f("src/a.txt", b"new a\n")
+    t.f("dst/a.txt", b"old a\n")
+    t.f("src/sub/b.txt", b"new b\n")
+    t.f("dst/sub/b.txt", b"old\n")
+    t.f("src/sub/deep/c.txt", b"c\n")
+    t.f("src/big.bin", rnd(131, 700 * 1024))
+    t.hl("src/sub/a_link.txt", "src/a.txt")
+    t.f("src/.~tmp~/stray", b"stray\n")
+    t.f("dst/gone.txt", b"gone\n")
+
+
+def temp_dirs(t):
+    t.f("src/a.txt", b"a\n")
+    t.f("dst/a.txt", b"old\n")
+    t.f("src/big.bin", rnd(141, 700 * 1024))
+    t.f("src/sub/b.txt", b"b\n")
+    t.d("dst/scratch")
+    t.d("tmpd")
+
+
+for transport, command in (
+        ("local", "src/ dst/"),
+        ("push", R + " src/ fakehost:{ROOT}/dst/"),
+        ("pull", R + " fakehost:{ROOT}/src/ dst/")):
+    case("append_%s" % transport, append_files, "-a --append " + command,
+         verify=all_of(diff_file("src/bad.txt", "dst/bad.txt"), diff_file("src/big_bad.bin", "dst/big_bad.bin"),
+                       same_file("src/big.bin", "dst/big.bin"), diff_file("src/same_size.txt", "dst/same_size.txt")))
+    case("append_verify_%s" % transport, append_files, "-a --append-verify " + command,
+         verify=all_of(same_file("src/bad.txt", "dst/bad.txt"), same_file("src/big_bad.bin", "dst/big_bad.bin")))
+    case("partial_dir_%s" % transport, partial_dirs, "-a --partial-dir=.rsync-partial " + command,
+         verify=all_of(absent("dst/.rsync-partial", "dst/sub/.rsync-partial"),
+                       same_file("src/big.bin", "dst/big.bin"), same_file("src/sub/big2.bin", "dst/sub/big2.bin")))
+    case("partial_dir_delete_%s" % transport, partial_dirs, "-a --delete --partial-dir=.rsync-partial " + command,
+         verify=absent("dst/old.txt", "dst/.rsync-partial"))
+    case("delay_updates_%s" % transport, delayed_updates, "-a --delay-updates " + command,
+         verify=all_of(absent("dst/.~tmp~"), present("dst/sub/deep/c.txt")))
+    case("delay_updates_delete_hardlinks_%s" % transport, delayed_updates, "-aH --delete --delay-updates " + command,
+         verify=all_of(absent("dst/gone.txt"), same_file("dst/a.txt", "dst/sub/a_link.txt")))
+    case("temp_dir_%s" % transport, temp_dirs, "-a -T scratch " + command,
+         verify=same_file("src/big.bin", "dst/big.bin"))
+    case("temp_dir_absolute_%s" % transport, temp_dirs, "-a --temp-dir={ROOT}/tmpd " + command,
+         verify=same_file("src/big.bin", "dst/big.bin"))
+case("temp_dir_missing", temp_dirs, "-a -T nope src/ dst/", rc=1)
+case("append_with_delay_updates", temp_dirs, "-a --append --delay-updates src/ dst/", rc=1)
+case("inplace_with_partial_dir", temp_dirs, "-a --inplace --partial-dir=.pd src/ dst/", rc=1)
+case("append_with_whole_file", temp_dirs, "-a -W --append src/ dst/", rc=1)
+
 case("symlink_modes", symlink_modes, "-a src/ dst/")
 case("symlink_modes_no_perms", symlink_modes, "-rlt src/ dst/")
 case("copy_links", B(symlinks_safe, emptydst), "-aL src/ dst/",

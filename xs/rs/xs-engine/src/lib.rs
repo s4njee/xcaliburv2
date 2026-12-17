@@ -273,7 +273,15 @@ const SUPPORTED: u64 = feature::CORE
     | feature::TOTALS
     | feature::COPY_DIRLINKS
     | feature::COPY_UNSAFE_LINKS
-    | feature::KEEP_DIRLINKS;
+    | feature::KEEP_DIRLINKS
+    | feature::LAYOUT;
+
+/// Whether the peer must hear the destination layout options (`feature::LAYOUT`): a receiving
+/// peer each of them, a sending one `--append`, whose prefix it trusts or checks.
+fn layout_wanted(options: &Options, role: u8) -> bool {
+    options.append != 0
+        || (role == b'R' && (options.temp_dir.is_some() || options.partial_dir.is_some() || options.delay_updates))
+}
 
 /// What a client advertises: the compression policy frame exists only with `-z`,
 /// the ownership override only with `--chown`, output only when the caller asked
@@ -377,6 +385,9 @@ fn client_advertised(options: &Options, verbose: i64, role: u8) -> u64 {
     }
     if !options.keep_dirlinks || role != b'R' {
         features &= !feature::KEEP_DIRLINKS;
+    }
+    if !layout_wanted(options, role) {
+        features &= !feature::LAYOUT;
     }
     // The journal is the sender's question to a receiving peer: a local copy or a push.
     if !options.journal || role != b'R' {
@@ -485,6 +496,18 @@ fn missing_attribute_feature(options: &Options, features: u64, role: u8) -> Opti
         Some("--copy-dirlinks")
     } else if options.copy_unsafe_links && role == b'S' && features & feature::COPY_UNSAFE_LINKS == 0 {
         Some("--copy-unsafe-links")
+    } else if layout_wanted(options, role) && features & feature::LAYOUT == 0 {
+        Some(if options.append == 2 {
+            "--append-verify"
+        } else if options.append != 0 {
+            "--append"
+        } else if options.partial_dir.is_some() {
+            "--partial-dir"
+        } else if options.delay_updates {
+            "--delay-updates"
+        } else {
+            "--temp-dir"
+        })
     } else if options.keep_dirlinks && role == b'R' && features & feature::KEEP_DIRLINKS == 0 {
         Some("--keep-dirlinks")
     } else if options.mkpath && role == b'R' && features & feature::DIR_OUTPUT == 0 {
@@ -583,10 +606,23 @@ fn read_hello(payload: &[u8]) -> io::Result<(u64, Hello)> {
     for _ in 0..count {
         paths.push(protocol::path_field(&mut d, protocol::MAX_PATH_BYTES)?.to_vec());
     }
+    let mut layout = None;
+    if features & feature::LAYOUT != 0 {
+        let temp_dir = protocol::path_field(&mut d, protocol::MAX_PATH_BYTES)?.to_vec();
+        let partial_dir = protocol::path_field(&mut d, protocol::MAX_PATH_BYTES)?.to_vec();
+        let flags = d.var().map_err(protocol::decode_err)?;
+        layout = Some((temp_dir, partial_dir, flags));
+    }
     if !d.is_empty() {
         return protocol::bad("protocol error: trailing hello");
     }
     let mut options = options_from_flags(&flags, &ints);
+    if let Some((temp_dir, partial_dir, flags)) = layout {
+        options.temp_dir = (!temp_dir.is_empty()).then(|| std::path::PathBuf::from(OsString::from_vec(temp_dir)));
+        options.partial_dir = (!partial_dir.is_empty()).then_some(partial_dir);
+        options.delay_updates = flags & 1 != 0;
+        options.append = if flags & 4 != 0 { 2 } else { u8::from(flags & 2 != 0) };
+    }
     options.filters = filters;
     Ok((version, Hello { role, features, options, paths }))
 }
@@ -1150,6 +1186,11 @@ fn client_hello(cli: &cli::Cli, role: u8, paths: &[OsString], features: u64) -> 
     e.var(paths.len() as u64);
     for path in paths {
         e.str(path.as_bytes());
+    }
+    if features & feature::LAYOUT != 0 {
+        e.str(o.temp_dir.as_deref().map_or(&b""[..], |dir| dir.as_os_str().as_bytes()));
+        e.str(o.partial_dir.as_deref().unwrap_or_default());
+        e.var(u64::from(o.delay_updates) | if o.append == 2 { 4 } else { u64::from(o.append != 0) << 1 });
     }
     e.into_bytes()
 }
@@ -2473,6 +2514,11 @@ usage: xs-rs [options] SRC... DEST
   -n, --dry-run             show what would change and write nothing
       --safe-links          skip symlinks whose targets leave the transfer root
       --inplace             update existing regular files in place, preserving hardlinks
+      --append[-verify]     send only what a shorter destination file lacks (and check
+                            what it has first)
+      --partial-dir=DIR     keep an interrupted file in DIR and resume from it
+      --delay-updates       put every updated file in place at the end
+  -T, --temp-dir=DIR        write temporary files in DIR
   -j, --jobs=N              worker threads or connections per download (default 4)
   -z, --compress            zstd frames
       --no-auto-compress    pushing without -z, never compress (by default a pushing
@@ -2721,6 +2767,27 @@ mod worker_tests {
         assert_eq!(flags[27], 1, "the partial option is the 28th HELLO byte");
         let cli = cli::parse(["-a", "--whole-file", "src", "dst"].iter().map(OsString::from).collect()).unwrap();
         assert_eq!(client_advertised(&cli.options, cli.verbose, b'R') & feature::RESUME, 0);
+    }
+
+    #[test]
+    fn the_layout_options_travel_after_the_paths() {
+        let parse = |args: &[&str]| cli::parse(args.iter().map(OsString::from).collect()).unwrap();
+        let cli = parse(&["-a", "--partial-dir=.p", "-T", "scratch", "--delay-updates", "src", "dst"]);
+        let features = client_advertised(&cli.options, cli.verbose, b'R');
+        assert_ne!(features & feature::LAYOUT, 0);
+        let (_, hello) = read_hello(&client_hello(&cli, b'R', &[OsString::from("dst")], features)).unwrap();
+        assert_eq!(hello.options.partial_dir.as_deref(), Some(&b".p"[..]));
+        assert_eq!(hello.options.temp_dir.as_deref(), Some(std::path::Path::new("scratch")));
+        assert!(hello.options.delay_updates && hello.options.partial && hello.options.append == 0);
+        // A sending peer needs only --append, whose prefix it trusts or checks.
+        assert_eq!(client_advertised(&cli.options, cli.verbose, b'S') & feature::LAYOUT, 0);
+        let cli = parse(&["-a", "--append-verify", "src", "dst"]);
+        let features = client_advertised(&cli.options, cli.verbose, b'S');
+        let (_, hello) = read_hello(&client_hello(&cli, b'S', &[OsString::from("src")], features)).unwrap();
+        assert_eq!(hello.options.append, 2);
+        assert_eq!(missing_attribute_feature(&cli.options, features & !feature::LAYOUT, b'S'), Some("--append-verify"));
+        let cli = parse(&["-a", "src", "dst"]);
+        assert_eq!(client_advertised(&cli.options, cli.verbose, b'R') & feature::LAYOUT, 0);
     }
 
     #[test]

@@ -598,6 +598,29 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
     output.route_diagnostics();
     let keepalive = features & feature::IO_CONTROL != 0;
     let dest_path = PathBuf::from(OsString::from_vec(dest.to_vec()));
+    // -T: a relative directory is the destination's, and must exist, as rsync's.
+    let resolved;
+    let opts = match &opts.temp_dir {
+        Some(dir) => {
+            // A destination that is one file: its directory's.
+            let one_file = dest_path.symlink_metadata().is_ok_and(|m| !m.is_dir());
+            let base = if one_file { dest_path.parent().unwrap_or(Path::new(".")) } else { dest_path.as_path() };
+            let full = base.join(dir);
+            if !full.is_dir() {
+                let text = format!("The temp-dir does not exist: {}", dir.display());
+                if !opts.am_server {
+                    crate::progress::eprint(&format!("xs-rs: {text}"));
+                }
+                // rsync's syntax error, 1.
+                let message = xs_wire::Message { kind: protocol::msg_kind::FATAL, code: 1, text };
+                let _ = output.send(frame_type::MSG, &message.encode());
+                return Ok(1);
+            }
+            resolved = Options { temp_dir: Some(full), ..opts.clone() };
+            &resolved
+        }
+        None => opts,
+    };
     // Before anything is written: this run changes the destination, so whatever was
     // recorded about it no longer holds (registry.rs). A journal run gets the mark to
     // compare, and an indexed one its index.
@@ -684,6 +707,7 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
         let data = &mut *data;
         settle(&mut data.infiles, &data.pool);
         cleanup_partial(&mut data.infiles, opts);
+        super::file::discard_delayed();
     }
     match received {
         Ok((code, true)) => {
@@ -898,6 +922,12 @@ fn receive<R: Read, W: Write + Send + 'static>(
         return Ok((2, true));
     }
     cleanup_partial(infiles, opts);
+    // --delay-updates: every finished file goes in place now, before hard links are made
+    // from them and directories get their times.
+    for (path, error) in super::file::publish_delayed(opts) {
+        crate::progress::eprint(&format!("xs-rs: rename \"{}\" failed: {}", path.display(), crate::errors::describe(&error)));
+        r.partial_failure.store(true, Ordering::Relaxed);
+    }
     let mut skipped = std::mem::take(&mut *r.skipped.lock().unwrap());
     skipped.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
     for (name, _charge) in skipped {

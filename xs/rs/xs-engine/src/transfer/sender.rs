@@ -756,7 +756,9 @@ fn send_large(
         let digest = ChecksumSuite::from_features(s.features).resume_prefix;
         offered
             .filter(|p| p.size <= planned as i64)
-            .and_then(|p| crate::resume::source_prefix(&entry.path, p, digest))
+            // --append takes the receiver's prefix as it is; --append-verify and --partial
+            // check it, and a prefix that differs is sent again.
+            .and_then(|p| if opts.append == 1 { Some(*p) } else { crate::resume::source_prefix(&entry.path, p, digest) })
             .unwrap_or_default()
     } else {
         ResumePrefix::default()
@@ -1317,7 +1319,7 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
         compress: opts.compress || (opts.auto_compress && features & feature::ZSTD != 0),
         link: &link,
         suffixes: crate::compression::suffixes(&opts.skip_compress),
-        resume: opts.partial && features & feature::RESUME != 0,
+        resume: (opts.partial || opts.append != 0) && features & feature::RESUME != 0,
         delta: features & feature::DELTA != 0,
         streams: SharedStreams(Mutex::new(xattr::Streams::new())),
         dirs: Mutex::new(Vec::new()),
