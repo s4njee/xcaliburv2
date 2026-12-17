@@ -71,6 +71,10 @@ jobs:
           if [ "$PROJECT" = xsh ]; then
             pkgs="$pkgs acl ethtool git iproute2 ncurses-term nftables openssh-client openssh-sftp-server openssl python3 rsync"
           fi
+          if [ "$PROJECT" = xs ]; then
+            # The rsync comparison below.
+            pkgs="$pkgs acl python3 rsync"
+          fi
           if [ "$PROJECT" = xc ]; then
             pkgs="$pkgs b3sum dbus gnome-keyring minisign mtree-netbsd"
           fi
@@ -210,6 +214,11 @@ jobs:
       - name: Smoke test
         if: matrix.run
         run: cargo run --locked ${{ matrix.run }} -- --version
+      - name: rsync comparison
+        if: matrix.project == 'xs'
+        # Every case in xs/tests/difftest.py, local and through a stand-in ssh, against Ubuntu's
+        # rsync (3.2.8; the cases are scored against 3.5.2 too). A case that breaks fails the job.
+        run: python3 xs/tests/difftest.py --xsync "${CARGO_TARGET_DIR:-$PWD/target}/debug/xs-rs" --rsync /usr/bin/rsync
       - name: xsh transfer without SSH
         if: matrix.project == 'xsh'
         run: |
