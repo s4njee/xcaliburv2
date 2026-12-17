@@ -62,11 +62,13 @@ pub(super) fn data_job(r: &Receiving, frame: QueuedData) -> io::Result<()> {
     let data = &mut *data;
     let mut table = r.table.lock().unwrap();
     let table = &mut *table;
+    let mut writes = Vec::new();
     let bytes = {
         let mut streams = r.streams.lock().unwrap();
         let ids = r.ids.lock().unwrap();
-        process_data(&records, base, r.opts, r.features, &mut streams, &ids, &mut table.dirs, &mut data.infiles, &mut data.pool, r)?
+        process_data(&records, base, r.opts, r.features, &mut streams, &ids, &mut table.dirs, &mut data.infiles, &mut data.pool, &mut writes, r)?
     };
+    r.queue_writes(writes);
     r.progress_bytes.fetch_add(bytes, Ordering::Relaxed);
     crate::progress::stats().done_bytes.fetch_add(bytes, Ordering::Relaxed);
     let finished = drain_writes(r, &mut table.dirs, &mut data.infiles, &data.pool)?;
@@ -243,6 +245,7 @@ pub(super) fn process_data(
     dirs: &mut [Option<Box<RecvDir>>],
     infiles: &mut HashMap<(u32, u32, u32), InFile>,
     pool: &mut WritePool,
+    writes: &mut Vec<WholeJob>,
     r: &Receiving,
 ) -> io::Result<u64> {
     let mut added_bytes = 0u64;
@@ -311,7 +314,7 @@ pub(super) fn process_data(
                 dir.received(idx);
                 let code = transferred_code(opts, before.as_ref(), &entry);
                 let event = taken_event(&code, &event_path, &event_source, T_REG, bytes.len() as i64, bytes.len() as i64);
-                r.queue_write(WholeJob {
+                writes.push(WholeJob {
                     dir: target,
                     before,
                     name,

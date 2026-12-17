@@ -9,7 +9,7 @@ use std::ops::Deref;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Instant;
 
 use xs_wire::io_control::IoControl;
@@ -72,6 +72,8 @@ impl WholeJob {
 
 /// Small files one worker takes from a directory at once.
 const DIR_BATCH: usize = 64;
+/// The most workers one DATA frame's small files wake.
+const WAKE_MOST: usize = 8;
 /// How far down the queue a worker looks for more of its directory's files.
 const DIR_LOOKAHEAD: usize = 512;
 
@@ -258,6 +260,9 @@ struct Receiving<'a> {
     data_budgets: Vec<Arc<ReceiveBudget>>,
     work: Condvar,
     settled: Condvar,
+    /// Threads waiting on `settled`, counted under the `lanes` lock, so that a worker wakes
+    /// them only when there are any: each wake is a system call (EXP2-B10).
+    settle_waiters: AtomicUsize,
     /// The first worker failure, already sent to the sender as a fatal message.
     failed: Mutex<Option<i32>>,
     control: Arc<IoControl>,
@@ -307,16 +312,42 @@ impl Receiving<'_> {
         self.work.notify_one();
     }
 
-    fn queue_write(&self, job: WholeJob) {
+    /// Queue a DATA frame's small files together, waking a worker for each directory among
+    /// them rather than one for each file.
+    fn queue_writes(&self, jobs: Vec<WholeJob>) {
+        let mut wake = 0;
         {
             let mut lanes = self.lanes.lock().unwrap();
             if lanes.closed {
                 return;
             }
-            lanes.write_bytes += job.charge();
-            lanes.writes.push_back(job);
+            for job in jobs {
+                if lanes.writes.back().is_none_or(|last| !last.same_dir(&job)) {
+                    wake += 1;
+                }
+                lanes.write_bytes += job.charge();
+                lanes.writes.push_back(job);
+            }
         }
-        self.work.notify_one();
+        for _ in 0..wake.min(WAKE_MOST) {
+            self.work.notify_one();
+        }
+    }
+
+    /// Wait on `settled`, counted so that workers know to wake this thread.
+    fn wait_settled<'a>(&self, lanes: MutexGuard<'a, Lanes>) -> MutexGuard<'a, Lanes> {
+        self.settle_waiters.fetch_add(1, Ordering::SeqCst);
+        let lanes = self.settled.wait(lanes).unwrap();
+        self.settle_waiters.fetch_sub(1, Ordering::SeqCst);
+        lanes
+    }
+
+    /// After a change to `lanes`, made under its lock and released: a waiter counted itself
+    /// under that lock before it waited, so it is either seen here or saw the change.
+    fn wake_settled(&self) {
+        if self.settle_waiters.load(Ordering::SeqCst) > 0 {
+            self.settled.notify_all();
+        }
     }
 
     /// A DIR goes to the workers once its parent's generator has run (`p->waiters`).
@@ -337,7 +368,7 @@ impl Receiving<'_> {
     fn wait_lanes(&self, done: impl Fn(&Lanes) -> bool) {
         let mut lanes = self.lanes.lock().unwrap();
         while !done(&lanes) && !lanes.closed {
-            lanes = self.settled.wait(lanes).unwrap();
+            lanes = self.wait_settled(lanes);
         }
     }
 
@@ -352,7 +383,7 @@ impl Receiving<'_> {
         let Some(credit) = self.data_budgets[lane].reserve(charge) else { return };
         let mut lanes = self.lanes.lock().unwrap();
         while !lanes.closed && charge > QUEUE_MAX.saturating_sub(lanes.write_bytes) {
-            lanes = self.settled.wait(lanes).unwrap();
+            lanes = self.wait_settled(lanes);
         }
         if !lanes.closed {
             lanes.write_bytes += charge;
@@ -538,7 +569,7 @@ fn receive_worker(r: &Receiving, prefers_dirs: bool) {
             lanes.write_bytes = lanes.write_bytes.saturating_sub(charge);
             lanes.listed = lanes.listed.saturating_sub(listed);
         }
-        r.settled.notify_all();
+        r.wake_settled();
         if let Err(error) = result {
             r.fail(&error);
         }
@@ -609,6 +640,7 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
         data_budgets: (0..=data_in.len()).map(|_| Arc::default()).collect(),
         work: Condvar::new(),
         settled: Condvar::new(),
+        settle_waiters: AtomicUsize::new(0),
         failed: Mutex::new(None),
         control,
         streams: Mutex::new(xattr::Incoming::new()),

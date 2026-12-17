@@ -366,6 +366,7 @@ docs/           reference manual, GUI subprocess protocol, weekly writeups
 
 - **[Reference manual](docs/reference.md)**: every option, protocol detail, platform edge case and test suite
 - **[Online manual](https://xsync-transfer.s4njee.chatgpt.site/docs/)**: command examples with captured output
+- **[Architecture](ARCHITECTURE.md)**: how the Rust engine moves a tree, what each file costs, and why
 - **[GUI subprocess protocol](docs/app-protocol.md)**: the `xs --app` machine interface
 - **[Benchmarks](benchmarks/README.md)**: methodology, harness and raw results
 - `man xs` after `cmake --install`

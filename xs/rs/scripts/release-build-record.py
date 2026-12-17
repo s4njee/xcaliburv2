@@ -30,7 +30,7 @@ def main():
         for name in ('zstd-1.5.7.tar.gz', 'xxhash-0.8.3.tar.gz')
     ]
     packages = tomllib.loads(lock.read_text())['package']
-    for name in ('aws-lc-rs', 'aws-lc-sys'):
+    for name in ('aws-lc-rs', 'aws-lc-sys', 'libmimalloc-sys'):
         package, = (entry for entry in packages if entry['name'] == name)
         archives.append({'name': f'{name}-{package["version"]}.crate', 'sha256': package['checksum'], 'source': package['source']})
     keys = Path(os.environ['XS_RS_RELEASE_KEY_DIR'])
