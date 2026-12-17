@@ -30,6 +30,8 @@ pub struct Cli {
     pub files_from: Option<OsString>,
     /// A library run's `--files-from` list, given in memory (`api::Transfer::files`).
     pub files_from_content: Option<Vec<u8>>,
+    /// `--files-from=HOST:PATH` or `:PATH`: the list is on the remote host, which reads it.
+    pub files_from_remote: Option<(Vec<u8>, Vec<u8>)>,
     /// Filter input consumed while parsing. A fallback must get the same stdin.
     pub(crate) filter_stdin: Option<Vec<u8>>,
     pub paths: Vec<OsString>,

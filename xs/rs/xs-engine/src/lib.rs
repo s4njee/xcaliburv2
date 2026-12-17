@@ -1828,7 +1828,7 @@ fn open_peer(
 
 /// Send the server the configuration frames `features` calls for, as the client with
 /// `role`. `Err` is the exit code when the server refused, said already.
-fn configure_peer(peer: &mut Peer, cli: &cli::Cli, role: u8, files_content: &[u8]) -> io::Result<Result<(), i32>> {
+fn configure_peer(peer: &mut Peer, cli: &mut cli::Cli, role: u8, files_content: &[u8]) -> io::Result<Result<(), i32>> {
     let push = role == b'R';
     let Peer { child, control, input, output, features, .. } = peer;
     let features = *features;
@@ -1902,19 +1902,27 @@ fn configure_peer(peer: &mut Peer, cli: &cli::Cli, role: u8, files_content: &[u8
         control.note_write(true);
     }
     if features & feature::FILES_FROM != 0 {
-        let config = Config::Files { mode: 1, from0: cli.options.from0, path: Vec::new() }.encode();
+        // Mode 1: the list follows. Mode 2: the server reads it at the path and sends it back.
+        let remote_list = cli.files_from_remote.as_ref().map(|(_, path)| path.clone());
+        let config = match &remote_list {
+            Some(path) => Config::Files { mode: 2, from0: cli.options.from0, path: path.clone() },
+            None => Config::Files { mode: 1, from0: cli.options.from0, path: Vec::new() },
+        }
+        .encode();
         xs_wire::write_frame(output, config.kind, &config.payload)?;
         output.flush()?;
         let mut written = 0;
-        while written < files_content.len() {
+        while remote_list.is_none() && written < files_content.len() {
             let end = (written + 65536).min(files_content.len());
             let frame = xs_wire::config::files_data(&files_content[written..end]).map_err(protocol::decode_err)?;
             xs_wire::write_frame(output, frame.kind, &frame.payload)?;
             written = end;
         }
-        let end = xs_wire::config::files_end(files_content.len() as u64);
-        xs_wire::write_frame(output, end.kind, &end.payload)?;
-        output.flush()?;
+        if remote_list.is_none() {
+            let end = xs_wire::config::files_end(files_content.len() as u64);
+            xs_wire::write_frame(output, end.kind, &end.payload)?;
+            output.flush()?;
+        }
         let Some(frame) = protocol::read_checked(input, true, features)? else {
             return Ok(Err(12));
         };
@@ -1931,6 +1939,42 @@ fn configure_peer(peer: &mut Peer, cli: &cli::Cli, role: u8, files_content: &[u8
             return protocol::bad("protocol error: malformed files-from acknowledgement");
         }
         control.note_write(true);
+        if remote_list.is_some() {
+            let mut content = Vec::new();
+            loop {
+                let Some(frame) = protocol::read_checked(input, true, features)? else {
+                    return Ok(Err(12));
+                };
+                match frame.kind {
+                    frame_type::FILES_DATA if !frame.payload.is_empty() && frame.payload.len() <= 65536 => {
+                        content.extend_from_slice(&frame.payload)
+                    }
+                    frame_type::FILES_END => {
+                        let expected = xs_wire::config::decode_files_end(&frame.payload).map_err(protocol::decode_err)?;
+                        if expected != content.len() as u64 {
+                            return protocol::bad("protocol error: incomplete files-from stream");
+                        }
+                        break;
+                    }
+                    // The server could not read the list.
+                    frame_type::MSG => {
+                        let message = xs_wire::Message::decode(&frame.payload).map_err(protocol::decode_err)?;
+                        if !message.text.is_empty() {
+                            eprintln!("xs-rs: {}", message.text);
+                        }
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Ok(Err(message.code as i32));
+                    }
+                    _ => return protocol::bad("protocol error: malformed files-from data"),
+                }
+            }
+            // A push sends what the list names.
+            let mut record = Vec::new();
+            let mut names = Vec::new();
+            crate::config::parse_names(&content, frame.payload[0] == 1, &mut names, &mut record);
+            cli.options.file_names = names;
+        }
     }
     if features & feature::FILTERS != 0 {
         let cvs = if features & feature::CVS_FILTERS != 0 { Some(cli.options.cvs_exclude) } else { None };
@@ -2059,6 +2103,14 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
         }
     }
     progress::begin();
+    // HOST:PATH, or :PATH for the transfer's remote host: the server reads the list.
+    if let Some(value) = cli.files_from.as_deref().filter(|_| cli.files_from_content.is_none()) {
+        let bytes = value.as_bytes();
+        if let Some(colon) = bytes.iter().position(|&b| b == b':' || b == b'/').filter(|&i| bytes[i] == b':') {
+            cli.files_from_remote = Some((bytes[..colon].to_vec(), bytes[colon + 1..].to_vec()));
+            cli.files_from = None;
+        }
+    }
     let files_content = load_files_from(cli)?;
     if cli.options.files_from_set {
         let mut record = Vec::new();
@@ -2069,6 +2121,16 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
     let specs: Vec<cli::RemoteSpec> = cli.paths.iter().map(|path| cli::parse_remote(path)).collect();
     let remote_indices: Vec<usize> = specs.iter().enumerate().filter(|(_, spec)| spec.remote).map(|(i, _)| i).collect();
     let local = remote_indices.is_empty();
+    if let Some((host, _)) = &cli.files_from_remote {
+        if local {
+            eprintln!("xs-rs: --files-from cannot be remote when the transfer is local");
+            return Ok(1);
+        }
+        if !host.is_empty() && remote_indices.iter().any(|&i| &specs[i].host != host) {
+            eprintln!("xs-rs: --files-from hostname is not the same as the transfer hostname");
+            return Ok(1);
+        }
+    }
     let xsh = remote_indices.iter().any(|&i| specs[i].xsh);
     if xsh {
         let host = &specs[remote_indices[0]].host;

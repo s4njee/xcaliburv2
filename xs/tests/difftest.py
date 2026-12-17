@@ -1489,6 +1489,36 @@ case("append_with_delay_updates", temp_dirs, "-a --append --delay-updates src/ d
 case("inplace_with_partial_dir", temp_dirs, "-a --inplace --partial-dir=.pd src/ dst/", rc=1)
 case("append_with_whole_file", temp_dirs, "-a -W --append src/ dst/", rc=1)
 
+# P1-9: --files-from, with the list here or on the remote host (HOST:PATH, :PATH).
+def listed(t):
+    t.f("src/a.txt", b"a\n")
+    t.f("src/b.txt", b"b\n")
+    t.f("src/sub/c.txt", b"c\n")
+    t.f("src/sub/d.txt", b"d\n")
+    t.f("src/sub/deeper/e.txt", b"e\n")
+    t.f("list", b"a.txt\nsub/c.txt\nsub/deeper\n")
+    t.f("list0", b"b.txt\0sub/d.txt\0")
+
+
+case("files_from_local", listed, "-a --files-from=list src/ dst/", verify=absent("dst/b.txt", "dst/sub/deeper/e.txt"))
+case("files_from_local_recursive", listed, "-a -r --files-from=list src/ dst/", verify=present("dst/sub/deeper/e.txt"))
+case("files_from_local_from0", listed, "-a -0 --files-from=list0 src/ dst/", verify=present("dst/sub/d.txt"))
+case("files_from_remote_pull", listed, "-a --files-from=fakehost:{ROOT}/list " + R + " fakehost:{ROOT}/src/ dst/",
+     verify=all_of(present("dst/sub/c.txt"), absent("dst/b.txt")))
+case("files_from_remote_push", listed, "-a --files-from=:{ROOT}/list " + R + " src/ fakehost:{ROOT}/dst/",
+     verify=all_of(present("dst/sub/c.txt"), absent("dst/b.txt")))
+case("files_from_remote_relative", listed, "-a --files-from=:list " + R + " fakehost:{ROOT}/src/ dst/", verify=present("dst/a.txt"))
+case("files_from_remote_recursive", listed, "-a -r --files-from=:list " + R + " src/ fakehost:{ROOT}/dst/",
+     verify=present("dst/sub/deeper/e.txt"))
+case("files_from_remote_from0_pull", listed, "-a -0 --files-from=:{ROOT}/list0 " + R + " fakehost:{ROOT}/src/ dst/",
+     verify=all_of(present("dst/sub/d.txt"), absent("dst/a.txt")))
+case("files_from_remote_from0_push", listed, "-a -0 --files-from=:{ROOT}/list0 " + R + " src/ fakehost:{ROOT}/dst/",
+     verify=all_of(present("dst/sub/d.txt"), absent("dst/a.txt")))
+case("files_from_remote_missing_pull", listed, "-a --files-from=:{ROOT}/nolist " + R + " fakehost:{ROOT}/src/ dst/", rc=12)
+case("files_from_remote_missing_push", listed, "-a --files-from=:{ROOT}/nolist " + R + " src/ fakehost:{ROOT}/dst/", rc=12)
+case("files_from_remote_local_transfer", listed, "-a --files-from=fakehost:list src/ dst/", rc=1)
+case("files_from_remote_other_host", listed, "-a --files-from=otherhost:list " + R + " fakehost:{ROOT}/src/ dst/", rc=1)
+
 # P1-13: --link-dest, --compare-dest and --copy-dest look in an earlier snapshot.
 def snapshots(t, destination=True):
     old = T(2020, 1, 1, 0, 0, 0, 5)
