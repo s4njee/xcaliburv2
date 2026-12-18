@@ -1816,10 +1816,19 @@ impl Coordinator {
                 }
             }
             for source in sources.iter().filter(|source| source.host == *name) {
+                // The daemon will not start an index that failed for good, or one this host lacks
+                // a tool for, so the scheduler must not spend the host's indexing turn on it.
+                let excluded = source.index_task.is_some_and(|task| {
+                    capability_failures
+                        .get(&task)
+                        .is_some_and(|hosts| hosts.contains_key(name))
+                });
                 let state = match (source.evicting, source.index_state) {
                     (true, _) => SourceState::Evicting,
                     (false, Some(TaskState::Verified)) => SourceState::Indexed,
                     (false, Some(TaskState::Leased | TaskState::Running)) => SourceState::Indexing,
+                    (false, Some(TaskState::Failed)) => SourceState::IndexFailed,
+                    _ if excluded => SourceState::IndexFailed,
                     _ if self.index_copies.contains_key(&(index, source.key.clone())) => {
                         SourceState::Indexing
                     }

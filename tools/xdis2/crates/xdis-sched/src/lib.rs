@@ -20,11 +20,17 @@ pub enum SourceState {
     Staged,
     Indexing,
     Indexed,
+    /// Staged, but this host's index of it failed for good (or this host lacks a tool for it).
+    /// It never takes the host's one indexing turn, which would otherwise go unused every pass.
+    IndexFailed,
 }
 
 impl SourceState {
     fn has_source(self) -> bool {
-        matches!(self, Self::Staged | Self::Indexing | Self::Indexed)
+        matches!(
+            self,
+            Self::Staged | Self::Indexing | Self::Indexed | Self::IndexFailed
+        )
     }
 }
 

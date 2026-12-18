@@ -670,3 +670,30 @@ fn weighted_slot_time_converges_over_an_hour_of_contention() {
     let ratio = state.queues[0].served_slot_ms as f64 / state.queues[1].served_slot_ms as f64;
     assert!((2.7..=3.3).contains(&ratio), "slot time ratio was {ratio}");
 }
+
+#[test]
+fn a_failed_index_does_not_hold_the_indexing_turn() {
+    use xdis_sched::SourceState::*;
+    let index = |host: &str, source: i64| Action::Index {
+        host: host.into(),
+        job: source,
+        source_key: format!("source-{source}"),
+    };
+    // "rome" comes first in queue order, and its source failed to index on every host.
+    let mut state = State {
+        hosts: vec![host("freya", 2), host("apollo", 2)],
+        queues: vec![
+            queue("rome", 1, vec![job(1, 2)]),
+            queue("tv", 1, vec![job(2, 2)]),
+        ],
+        ..State::default()
+    };
+    for host in &mut state.hosts {
+        host.sources.insert("source-1".into(), IndexFailed);
+        host.sources.insert("source-2".into(), Staged);
+    }
+    assert_eq!(plan(&state), [index("freya", 2)]);
+    // Where it failed on one host only, another host still reads it.
+    state.hosts[1].sources.insert("source-1".into(), Staged);
+    assert_eq!(plan(&state), [index("apollo", 1), index("freya", 2)]);
+}
