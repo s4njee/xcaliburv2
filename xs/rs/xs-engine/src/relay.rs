@@ -118,6 +118,10 @@ pub(crate) fn run(cli: &mut cli::Cli, specs: &[cli::RemoteSpec], files_content: 
         receiver.stop();
         sender.stop();
     })?;
+    if cli.files_from_remote.is_some() {
+        eprintln!("xs-rs: --files-from=HOST:PATH needs a local source or destination");
+        return Ok(1);
+    }
     let configured = match crate::configure_peer(&mut receiver, cli, b'R', files_content)? {
         Ok(()) => crate::configure_peer(&mut sender, cli, b'S', files_content)?,
         refused => refused,

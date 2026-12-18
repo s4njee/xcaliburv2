@@ -48,6 +48,9 @@ mod hardlink;
 pub mod objstore;
 pub(crate) mod outbox;
 mod receiver;
+/// rsync's lexical test for a symlink leaving the transfer: the receiver's `--safe-links`, the
+/// sender's `--copy-unsafe-links`.
+pub(crate) use receiver::dir::{unsafe_link, MUNGE_PREFIX};
 mod sender;
 #[cfg(test)]
 mod lane_tests;

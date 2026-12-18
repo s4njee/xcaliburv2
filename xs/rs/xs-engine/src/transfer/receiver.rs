@@ -9,7 +9,7 @@ use std::ops::Deref;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Instant;
 
 use xs_wire::io_control::IoControl;
@@ -57,6 +57,8 @@ struct WholeJob {
     event: OutputEvent,
     event_path: Vec<u8>,
     link_key: Option<crate::protocol::HardlinkKey>,
+    /// Its listing id and index, for `--remove-source-files`.
+    removal: (u32, u32),
 }
 
 impl WholeJob {
@@ -72,6 +74,8 @@ impl WholeJob {
 
 /// Small files one worker takes from a directory at once.
 const DIR_BATCH: usize = 64;
+/// The most workers one DATA frame's small files wake.
+const WAKE_MOST: usize = 8;
 /// How far down the queue a worker looks for more of its directory's files.
 const DIR_LOOKAHEAD: usize = 512;
 
@@ -258,6 +262,9 @@ struct Receiving<'a> {
     data_budgets: Vec<Arc<ReceiveBudget>>,
     work: Condvar,
     settled: Condvar,
+    /// Threads waiting on `settled`, counted under the `lanes` lock, so that a worker wakes
+    /// them only when there are any: each wake is a system call (EXP2-B10).
+    settle_waiters: AtomicUsize,
     /// The first worker failure, already sent to the sender as a fatal message.
     failed: Mutex<Option<i32>>,
     control: Arc<IoControl>,
@@ -274,8 +281,24 @@ struct Receiving<'a> {
     index: Option<index::DestIndex>,
     /// A removable destination's filesystem, checked for write errors at the end.
     filesystem: Option<crate::device::Filesystem>,
+    /// `--remove-source-files` with `--delay-updates`: what is confirmed once the renames at
+    /// the end have gone through.
+    removals: Mutex<Vec<(u32, u32)>>,
 }
 
+
+/// REMOVE frames: a count, then a listing id and an index for each entry.
+fn send_removals(tx: &FrameTx, entries: &[(u32, u32)]) -> io::Result<()> {
+    for chunk in entries.chunks(4096) {
+        let mut e = Encoder::new();
+        e.var(chunk.len() as u64);
+        for &(id, index) in chunk {
+            e.var(u64::from(id)).var(u64::from(index));
+        }
+        tx.send(frame_type::REMOVE, e.bytes)?;
+    }
+    Ok(())
+}
 
 impl Receiving<'_> {
     /// Report one event: a server receiver sends `F_OUTPUT`; a client receiver renders it.
@@ -288,6 +311,19 @@ impl Receiving<'_> {
             local.push(event);
         }
         Ok(())
+    }
+
+    /// `--remove-source-files`: tell the sender these entries (listing id, index) are in
+    /// place, now or, under `--delay-updates`, once the delayed renames are done.
+    fn confirm(&self, entries: &[(u32, u32)]) -> io::Result<()> {
+        if self.features & feature::REMOVE_SOURCE == 0 || self.opts.dry_run || entries.is_empty() {
+            return Ok(());
+        }
+        if self.opts.delay_updates {
+            self.removals.lock().unwrap().extend_from_slice(entries);
+            return Ok(());
+        }
+        send_removals(&self.tx, entries)
     }
 
     /// A hard-link member's event waits for its group; any other is reported now.
@@ -307,16 +343,42 @@ impl Receiving<'_> {
         self.work.notify_one();
     }
 
-    fn queue_write(&self, job: WholeJob) {
+    /// Queue a DATA frame's small files together, waking a worker for each directory among
+    /// them rather than one for each file.
+    fn queue_writes(&self, jobs: Vec<WholeJob>) {
+        let mut wake = 0;
         {
             let mut lanes = self.lanes.lock().unwrap();
             if lanes.closed {
                 return;
             }
-            lanes.write_bytes += job.charge();
-            lanes.writes.push_back(job);
+            for job in jobs {
+                if lanes.writes.back().is_none_or(|last| !last.same_dir(&job)) {
+                    wake += 1;
+                }
+                lanes.write_bytes += job.charge();
+                lanes.writes.push_back(job);
+            }
         }
-        self.work.notify_one();
+        for _ in 0..wake.min(WAKE_MOST) {
+            self.work.notify_one();
+        }
+    }
+
+    /// Wait on `settled`, counted so that workers know to wake this thread.
+    fn wait_settled<'a>(&self, lanes: MutexGuard<'a, Lanes>) -> MutexGuard<'a, Lanes> {
+        self.settle_waiters.fetch_add(1, Ordering::SeqCst);
+        let lanes = self.settled.wait(lanes).unwrap();
+        self.settle_waiters.fetch_sub(1, Ordering::SeqCst);
+        lanes
+    }
+
+    /// After a change to `lanes`, made under its lock and released: a waiter counted itself
+    /// under that lock before it waited, so it is either seen here or saw the change.
+    fn wake_settled(&self) {
+        if self.settle_waiters.load(Ordering::SeqCst) > 0 {
+            self.settled.notify_all();
+        }
     }
 
     /// A DIR goes to the workers once its parent's generator has run (`p->waiters`).
@@ -337,7 +399,7 @@ impl Receiving<'_> {
     fn wait_lanes(&self, done: impl Fn(&Lanes) -> bool) {
         let mut lanes = self.lanes.lock().unwrap();
         while !done(&lanes) && !lanes.closed {
-            lanes = self.settled.wait(lanes).unwrap();
+            lanes = self.wait_settled(lanes);
         }
     }
 
@@ -352,7 +414,7 @@ impl Receiving<'_> {
         let Some(credit) = self.data_budgets[lane].reserve(charge) else { return };
         let mut lanes = self.lanes.lock().unwrap();
         while !lanes.closed && charge > QUEUE_MAX.saturating_sub(lanes.write_bytes) {
-            lanes = self.settled.wait(lanes).unwrap();
+            lanes = self.wait_settled(lanes);
         }
         if !lanes.closed {
             lanes.write_bytes += charge;
@@ -385,7 +447,7 @@ impl Receiving<'_> {
         let text = error.to_string();
         let code = if text.starts_with("rejecting ") {
             4
-        } else if text.starts_with(dir::CHANGE_DIR_FAILED) {
+        } else if text.starts_with(dir::CHANGE_DIR_FAILED) || text.starts_with(dir::NOT_A_DIRECTORY) {
             3
         } else if text.starts_with(WRITE_FAILED) {
             // rsync's "error in file IO"
@@ -538,7 +600,7 @@ fn receive_worker(r: &Receiving, prefers_dirs: bool) {
             lanes.write_bytes = lanes.write_bytes.saturating_sub(charge);
             lanes.listed = lanes.listed.saturating_sub(listed);
         }
-        r.settled.notify_all();
+        r.wake_settled();
         if let Err(error) = result {
             r.fail(&error);
         }
@@ -567,6 +629,51 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
     output.route_diagnostics();
     let keepalive = features & feature::IO_CONTROL != 0;
     let dest_path = PathBuf::from(OsString::from_vec(dest.to_vec()));
+    // -T and --link-dest's kind: a relative directory is the destination's, as rsync's.
+    // A destination that is one file: its directory's.
+    let one_file = dest_path.symlink_metadata().is_ok_and(|m| !m.is_dir());
+    let base = if one_file { dest_path.parent().unwrap_or(Path::new(".")) } else { dest_path.as_path() };
+    let resolved;
+    let opts = if opts.temp_dir.is_some() || !opts.alt_dirs.is_empty() || opts.backup_dir.is_some() {
+        let mut changed = opts.clone();
+        if let Some(dir) = &opts.backup_dir {
+            changed.backup_dir = Some(base.join(dir));
+            changed.backup_base = base.to_path_buf();
+        }
+        if let Some(dir) = &opts.temp_dir {
+            let full = base.join(dir);
+            if !full.is_dir() {
+                let text = format!("The temp-dir does not exist: {}", dir.display());
+                if !opts.am_server {
+                    crate::progress::eprint(&format!("xs-rs: {text}"));
+                }
+                // rsync's syntax error, 1.
+                let message = xs_wire::Message { kind: protocol::msg_kind::FATAL, code: 1, text };
+                let _ = output.send(frame_type::MSG, &message.encode());
+                return Ok(1);
+            }
+            changed.temp_dir = Some(full);
+        }
+        // One that does not exist is left out, with rsync's warning.
+        changed.alt_dirs.retain_mut(|dir| {
+            *dir = base.join(&*dir);
+            // A destination still to be made cannot be walked through yet: `dst/../prev`
+            // is looked for as `prev`, and found through `dst` once it is made.
+            let found = dir.is_dir() || (!base.exists() && without_parents(dir).is_dir());
+            if !found {
+                let name = crate::cli::ALT_DESTS[usize::from(opts.alt_dest.max(1) - 1)];
+                crate::progress::eprint(&format!("--{name} arg does not exist: {}", dir.display()));
+            }
+            found
+        });
+        if changed.alt_dirs.is_empty() {
+            changed.alt_dest = 0;
+        }
+        resolved = changed;
+        &resolved
+    } else {
+        opts
+    };
     // Before anything is written: this run changes the destination, so whatever was
     // recorded about it no longer holds (registry.rs). A journal run gets the mark to
     // compare, and an indexed one its index.
@@ -609,6 +716,7 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
         data_budgets: (0..=data_in.len()).map(|_| Arc::default()).collect(),
         work: Condvar::new(),
         settled: Condvar::new(),
+        settle_waiters: AtomicUsize::new(0),
         failed: Mutex::new(None),
         control,
         streams: Mutex::new(xattr::Incoming::new()),
@@ -626,6 +734,7 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
         journal: Mutex::new(None),
         index,
         filesystem,
+        removals: Mutex::new(Vec::new()),
     };
     for text in journal_notes {
         r.notice(format!("journal: {text}"));
@@ -652,6 +761,7 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
         let data = &mut *data;
         settle(&mut data.infiles, &data.pool);
         cleanup_partial(&mut data.infiles, opts);
+        super::file::discard_delayed();
     }
     match received {
         Ok((code, true)) => {
@@ -661,6 +771,23 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
         Ok((code, false)) => Ok(code),
         Err(error) => Err(error),
     }
+}
+
+/// `path` with each `..` taking off the name before it, as a path through a directory that
+/// does not exist yet would resolve once it does.
+fn without_parents(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut clean = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::ParentDir if matches!(clean.components().next_back(), Some(Component::Normal(_))) => {
+                clean.pop();
+            }
+            Component::CurDir => {}
+            other => clean.push(other),
+        }
+    }
+    clean
 }
 
 /// The reader's side of a receive, and its end. Returns the exit code, and whether the
@@ -866,6 +993,14 @@ fn receive<R: Read, W: Write + Send + 'static>(
         return Ok((2, true));
     }
     cleanup_partial(infiles, opts);
+    // --delay-updates: every finished file goes in place now, before hard links are made
+    // from them and directories get their times.
+    let mut renamed_all = true;
+    for (path, error) in super::file::publish_delayed(opts) {
+        crate::progress::eprint(&format!("xs-rs: rename \"{}\" failed: {}", path.display(), crate::errors::describe(&error)));
+        r.partial_failure.store(true, Ordering::Relaxed);
+        renamed_all = false;
+    }
     let mut skipped = std::mem::take(&mut *r.skipped.lock().unwrap());
     skipped.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
     for (name, _charge) in skipped {
@@ -876,6 +1011,14 @@ fn receive<R: Read, W: Write + Send + 'static>(
     if hardlinks.enabled {
         let local = r.local.lock().unwrap().take();
         finalize_hardlinks(&mut hardlinks, output, features, opts, &mut created_files, local)?;
+        let linked = std::mem::take(&mut hardlinks.linked);
+        r.confirm(&linked)?;
+    }
+    // --delay-updates: confirmed only if every file went in place; which one did not is
+    // not known here.
+    let held = std::mem::take(&mut *r.removals.lock().unwrap());
+    if renamed_all && !held.is_empty() {
+        send_removals(&r.tx, &held)?;
     }
     if opts.del {
         delete::run(r, sender_code.is_some_and(|code| code != 0));

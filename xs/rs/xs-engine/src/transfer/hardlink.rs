@@ -29,6 +29,8 @@ pub(super) struct HLinkMember {
     before_inode: Option<(u64, u64)>,
     follower: bool,
     event: Option<OutputEvent>,
+    /// `--remove-source-files`: its listing id and index, confirmed once it is linked.
+    pub(super) removal: Option<(u32, u32)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -45,11 +47,13 @@ pub(super) struct HardLinks {
     pub(super) enabled: bool,
     groups: BTreeMap<HardlinkKey, HLinkGroup>,
     bytes: usize,
+    /// Followers linked by `finalize_hardlinks`, for `--remove-source-files`.
+    pub(super) linked: Vec<(u32, u32)>,
 }
 
 impl HardLinks {
     pub(super)     fn new(enabled: bool) -> Self {
-        Self { enabled, groups: BTreeMap::new(), bytes: 0 }
+        Self { enabled, groups: BTreeMap::new(), bytes: 0, linked: Vec::new() }
     }
 
     pub(super)     fn key(entry: &EntryMeta, features: u64) -> Option<HardlinkKey> {
@@ -110,7 +114,7 @@ mod limit_tests {
         let key = HardlinkKey { dev: 1, ino: 2, kind: T_REG, target: Vec::new() };
         let member = HLinkMember {
             rel: b"name".to_vec(), path: PathBuf::from("name"), source: Vec::new(), kind: T_REG,
-            size: 0, existed: false, before_inode: None, follower: false, event: None,
+            size: 0, existed: false, before_inode: None, follower: false, event: None, removal: None,
         };
         let error = links.register_ready(key, member).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
@@ -131,6 +135,7 @@ pub(super) fn hardlink_member(entry: &EntryMeta, rel: &[u8], path: &Path, before
         before_inode: if existed { before.map(|m| (m.dev(), m.ino())) } else { None },
         follower: false,
         event: None,
+        removal: None,
     }
 }
 
@@ -328,6 +333,16 @@ pub(super) fn finalize_hardlinks<W: Write + Send + 'static>(
                     linked_event(member, &anchor, already_output, &key.target)
                 };
                 report_event(output, local_output.as_deref_mut(), features, opts, event)?;
+            }
+        }
+        // A follower got no data of its own: it is in place once it shares the anchor's.
+        if !opts.dry_run {
+            for member in &group.members {
+                if let (true, Some(removal)) = (member.follower, member.removal) {
+                    if same_inode(&anchor.path, &member.path) {
+                        hardlinks.linked.push(removal);
+                    }
+                }
             }
         }
     }

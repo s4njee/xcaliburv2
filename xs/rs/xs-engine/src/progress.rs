@@ -536,6 +536,113 @@ struct Ui {
     file_rates: [FileRate; SLOTS],
     /// The suite's event envelope for `--progress=json` (plan.md §5.2, `docs/events.md`).
     events: Events<io::Sink>,
+    /// Under xs's own name, not rsync's: the closing line says more, and repeated errors are
+    /// grouped while the display is on a terminal.
+    own_name: bool,
+    errors: ErrorTally,
+    /// The folder the transfer wrote into, for the closing line (UX-U1).
+    into: Option<String>,
+}
+
+/// Errors printed at once of each kind; the rest are counted by folder (UX-U33).
+const SHOWN_PER_CAUSE: u64 = 5;
+
+/// Per-file errors while the display is on a terminal, by kind: the line with its path left
+/// out. The first few of a kind are printed; the rest are summed up at the end, and the log
+/// file, if any, has every line.
+#[derive(Default)]
+struct ErrorTally {
+    total: u64,
+    causes: Vec<Cause>,
+}
+
+struct Cause {
+    key: String,
+    count: u64,
+    hidden: u64,
+    folders: std::collections::BTreeMap<String, u64>,
+}
+
+/// A line's quoted path, and the line with `…` in its place.
+fn split_path(line: &str) -> Option<(String, &str)> {
+    let start = line.find('"')?;
+    let end = start + 1 + line[start + 1..].find('"')?;
+    let path = &line[start + 1..end];
+    if path.is_empty() {
+        return None;
+    }
+    Some((format!("{}…{}", &line[..start + 1], &line[end..]), path))
+}
+
+fn folder_of(path: &str) -> String {
+    match path.trim_end_matches('/').rsplit_once('/') {
+        Some(("", _)) => "/".into(),
+        Some((folder, _)) => format!("{folder}/"),
+        None => "./".into(),
+    }
+}
+
+impl ErrorTally {
+    /// Count a diagnostic line: whether to print it now (always, unless `group`).
+    fn admit(&mut self, line: &str, group: bool) -> bool {
+        let Some((key, path)) = split_path(line) else { return true };
+        self.total += 1;
+        let at = match self.causes.iter().position(|cause| cause.key == key) {
+            Some(at) => at,
+            None => {
+                self.causes.push(Cause { key, count: 0, hidden: 0, folders: Default::default() });
+                self.causes.len() - 1
+            }
+        };
+        let cause = &mut self.causes[at];
+        cause.count += 1;
+        if !group || cause.count <= SHOWN_PER_CAUSE {
+            return true;
+        }
+        cause.hidden += 1;
+        *cause.folders.entry(folder_of(path)).or_default() += 1;
+        false
+    }
+
+    /// One line for each kind with errors not printed, naming the folders most of them are in.
+    fn closing(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        for cause in self.causes.iter().filter(|cause| cause.hidden > 0) {
+            let mut folders: Vec<_> = cause.folders.iter().collect();
+            folders.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+            let named: Vec<String> = folders.iter().take(3).map(|(folder, count)| format!("{} under {folder}", fmt_num(**count))).collect();
+            let rest: u64 = folders.iter().skip(3).map(|(_, count)| **count).sum();
+            let mut line = format!("{} … and {} more like it: {}", cause.key, fmt_num(cause.hidden), named.join(", "));
+            if rest > 0 {
+                line.push_str(&format!(", {} elsewhere", fmt_num(rest)));
+            }
+            lines.push(line);
+        }
+        if !lines.is_empty() {
+            lines.push(if crate::logfile::active() {
+                "xs-rs: the log file has every line".into()
+            } else {
+                "xs-rs: --log-file=FILE keeps every line".into()
+            });
+        }
+        lines
+    }
+
+    /// What went wrong, for the closing line: `3 errors: Permission denied (13)`.
+    fn summary(&self) -> Option<String> {
+        let first = self.causes.first()?;
+        let noun = if self.total == 1 { "error" } else { "errors" };
+        if self.causes.len() > 1 {
+            return Some(format!("{} {noun} of {} kinds", fmt_num(self.total), self.causes.len()));
+        }
+        let key = first.key.strip_prefix("xs-rs: ").unwrap_or(&first.key);
+        // The words after the path, else the words before it.
+        let short = match key.rsplit_once("\": ") {
+            Some((_, after)) if !after.is_empty() => after,
+            _ => key.split(" \"").next().unwrap_or(key).trim_end_matches(':'),
+        };
+        Some(format!("{} {noun}: {short}", fmt_num(self.total)))
+    }
 }
 
 
@@ -872,6 +979,9 @@ impl Ui {
     }
 
     fn completion(&self, failed: bool) -> Line {
+        if self.own_name {
+            return self.closing_line(failed);
+        }
         let t = totals(self.pushing);
         let elapsed = (now_ns() as f64 / 1e9).max(1e-9);
         let seconds = format!("{elapsed:.2}s");
@@ -913,6 +1023,74 @@ impl Ui {
         }
         line
     }
+}
+
+impl Ui {
+    /// The closing line under xs's own name (UX-U4): what was copied, where to, how fast, what
+    /// was left alone or deleted, and what failed.
+    fn closing_line(&self, failed: bool) -> Line {
+        let t = totals(self.pushing);
+        let stats = stats();
+        let elapsed = (now_ns() as f64 / 1e9).max(1e-9);
+        let seconds = format!("{elapsed:.2}s");
+        let sep = self.separator();
+        let deleted = stats.deleted.load(Relaxed);
+        let unchanged = t.seen.saturating_sub(stats.planned_files.load(Relaxed).max(t.files));
+        let mut line = Line::default();
+        line.push(Ink::Plain, " ");
+        line.push(if failed { Ink::Failed } else { Ink::Ok }, if self.unicode { "✓" } else { "OK" });
+        line.push(Ink::Plain, " ");
+        let into = self.into.as_deref().map(|into| format!(" into {into}")).unwrap_or_default();
+        if t.files == 0 {
+            let result = match (failed, deleted > 0) {
+                (true, _) if self.pushing => "No files acknowledged",
+                (true, _) => "No files copied",
+                (false, true) => "Nothing to copy",
+                (false, false) => "Up to date",
+            };
+            line.push(Ink::Plain, format!("{result}{sep}{} files checked in ", fmt_num(t.seen)));
+            line.push(Ink::Eta, seconds);
+        } else {
+            let verb = if self.dry_run { "Would copy" } else { "Copied" };
+            let noun = if t.files == 1 { "file" } else { "files" };
+            line.push(Ink::Plain, format!("{verb} {} {noun}{into}{sep}", fmt_num(t.files)));
+            line.push(Ink::Size, fmt_size(t.bytes));
+            line.push(Ink::Plain, " in ");
+            line.push(Ink::Eta, seconds);
+            line.push(Ink::Plain, sep);
+            line.push(Ink::Speed, format!("{}/s", rate_size(t.bytes as f64 / elapsed)));
+            line.push(Ink::Plain, sep);
+            line.push(Ink::Speed, format!("{} files/s", fmt_count(t.files as f64 / elapsed)));
+            if self.compress {
+                let wire = if self.pushing { stats.wire_sent.load(Relaxed) } else { stats.wire_recv.load(Relaxed) };
+                line.push(Ink::Plain, format!("{sep}wire "));
+                line.push(Ink::Speed, format!("{}/s", rate_size(wire as f64 / elapsed)));
+            }
+            if unchanged > 0 {
+                line.push(Ink::Plain, format!("{sep}{} unchanged", fmt_num(unchanged)));
+            }
+        }
+        if deleted > 0 {
+            line.push(Ink::Plain, format!("{sep}{} deleted", fmt_num(deleted)));
+        }
+        if let Some(errors) = self.errors.summary() {
+            line.push(Ink::Plain, sep);
+            line.push(Ink::Failed, errors);
+        }
+        if self.dry_run {
+            line.push(Ink::Dim, "  (dry run)");
+        }
+        line
+    }
+}
+
+/// Name the folder the transfer wrote into, for the closing line.
+pub fn written_into(folder: String) {
+    state(|state| {
+        if let Some(ui) = state.ui.lock().unwrap().as_mut() {
+            ui.into = Some(folder);
+        }
+    });
 }
 
 /// What the display needs from the command line.
@@ -968,6 +1146,9 @@ pub fn start(settings: Settings) {
         small_shown: false,
         file_rates: [FileRate::default(); SLOTS],
         events: Events::new(io::sink(), "xs-rs", env!("CARGO_PKG_VERSION"), None),
+        own_name: !crate::cli::as_rsync(),
+        errors: ErrorTally::default(),
+        into: None,
     };
     if ui.mode == Mode::Json {
         let direction = if ui.pushing { "push" } else { "pull" };
@@ -1026,8 +1207,14 @@ pub fn stop(ok: bool, code: i32) {
         return;
     }
     let mut out = String::new();
+    for line in ui.errors.closing() {
+        crate::logfile::line(&line);
+        out.push_str(&line);
+        out.push('\n');
+    }
     if ok {
-        let columns = if ui.tty { terminal_size().0.saturating_sub(1) } else { usize::MAX };
+        // xs's own closing line says more, and is the last thing printed: it wraps, not cut.
+        let columns = if ui.tty && !ui.own_name { terminal_size().0.saturating_sub(1) } else { usize::MAX };
         out.push_str(&ui.completion(code != 0).render(&ui.theme, columns).0);
         out.push('\n');
     }
@@ -1101,7 +1288,7 @@ fn eprint_as(code: Option<i32>, line: &str) {
         return;
     }
     let context = crate::context::current();
-    let guard = context.progress.ui.lock().unwrap();
+    let mut guard = context.progress.ui.lock().unwrap();
     if let Some(ui) = guard.as_ref().filter(|ui| ui.mode == Mode::Json) {
         let message = line.strip_prefix("xs-rs: ").unwrap_or(line);
         let mut fields = vec![("code", Value::from(code_name(code))), ("message", message.into())];
@@ -1111,8 +1298,19 @@ fn eprint_as(code: Option<i32>, line: &str) {
         raw(&ui.events.line(Kind::Error, &fields));
         return;
     }
+    // Under xs's own name errors are counted for the closing line; on a terminal only the first
+    // few of a kind are printed, and a count of the rest at the end.
+    let print = match guard.as_mut() {
+        Some(ui) if ui.own_name => {
+            let group = ui.tty;
+            ui.errors.admit(line, group)
+        }
+        _ => true,
+    };
     drop(guard);
-    ui_write(true, format!("{line}\n").as_bytes());
+    if print {
+        ui_write(true, format!("{line}\n").as_bytes());
+    }
 }
 
 /// The `code` of an error event: what rsync's exit code `code` means, in a word.
@@ -1277,6 +1475,31 @@ pub fn summary(stats: bool, verbose: i64, dry_run: bool, human: bool) -> String 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_errors_are_counted_by_folder() {
+        let mut tally = ErrorTally::default();
+        let open = |path: &str| format!("xs-rs: send_files failed to open \"{path}\": Permission denied (13)");
+        let shown: Vec<bool> = (0..8).map(|n| tally.admit(&open(&format!("photos/2019/{n}.jpg")), true)).collect();
+        assert_eq!(shown, [true, true, true, true, true, false, false, false]);
+        assert!(!tally.admit(&open("photos/2020/a.jpg"), true));
+        assert!(tally.admit("xs-rs: a line with no path", true));
+        assert!(tally.admit("xs-rs: file has vanished: \"x/gone\"", true));
+        assert!(ErrorTally::default().admit(&open("p/q"), false));
+        let closing = tally.closing();
+        assert_eq!(closing[0], "xs-rs: send_files failed to open \"…\": Permission denied (13) … and 4 more like it: 3 under photos/2019/, 1 under photos/2020/");
+        assert!(closing[1].contains("--log-file"));
+        assert_eq!(closing.len(), 2);
+        assert_eq!(tally.summary().as_deref(), Some("10 errors of 2 kinds"));
+        let mut one = ErrorTally::default();
+        one.admit(&open("a"), true);
+        assert_eq!(one.summary().as_deref(), Some("1 error: Permission denied (13)"));
+        let mut vanished = ErrorTally::default();
+        vanished.admit("xs-rs: file has vanished: \"x/gone\"", true);
+        assert_eq!(vanished.summary().as_deref(), Some("1 error: file has vanished"));
+        assert_eq!(folder_of("/a"), "/");
+        assert_eq!(folder_of("a"), "./");
+    }
 
     #[test]
     fn bars_paths_and_times_fit_their_columns() {

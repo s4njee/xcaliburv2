@@ -1342,6 +1342,330 @@ for transport, command in (
     case("safe_links_source_directory_%s" % transport, B(symlinks, emptydst), "-a --safe-links " + command,
          verify=all_of(present("dst/src/outside"), absent("dst/src/absolute")))
 
+# --copy-unsafe-links, -k, -K and --munge-links (P1-12)
+def dirlinks_dst(t):
+    """A destination whose directory is a symlink to another inside it: dst/foo -> real.
+    (rsync 3.5 will not follow one that leaves the destination, and with --delete fails on
+    one whose target the source lacks, so there is no --delete case.)"""
+    t.f("src/foo/new.txt", b"new\n")
+    t.f("src/foo/sub/deep.txt", b"deep\n")
+    t.f("dst/real/stale.txt", b"stale\n")
+    t.f("dst/real/kept.txt", b"kept\n")
+    t.ln("dst/foo", "real")
+
+
+def munged(t):
+    t.f("src/file.txt", b"file\n")
+    t.ln("src/plain", "file.txt")
+    t.ln("src/munged", "/rsyncd-munged/file.txt")
+
+
+for transport, command, top in (
+        ("local", "src/ dst/", "src dst/"),
+        ("push", R + " src/ fakehost:{ROOT}/dst/", R + " src fakehost:{ROOT}/dst/"),
+        ("pull", R + " fakehost:{ROOT}/src/ dst/", R + " fakehost:{ROOT}/src dst/")):
+    case("copy_unsafe_links_%s" % transport, B(symlinks_safe, emptydst), "-a --copy-unsafe-links " + command,
+         verify=all_of(is_type("dst/outside", "file"), is_type("dst/outside_dir", "dir"),
+                       is_type("dst/to_file", "symlink"), is_type("dst/dir/up", "symlink")))
+    case("copy_unsafe_links_no_l_%s" % transport, B(symlinks_safe, emptydst), "-rt --copy-unsafe-links " + command,
+         verify=all_of(is_type("dst/outside", "file"), absent("dst/to_file", "dst/chain")))
+    case("copy_unsafe_links_dangling_%s" % transport,
+         B(symlinks_safe, emptydst, lambda t: t.ln("src/gone", "../missing")),
+         "-a --copy-unsafe-links " + command, rc=23, verify=absent("dst/gone"))
+    case("copy_unsafe_links_source_directory_%s" % transport, B(symlinks_safe, emptydst),
+         "-a --copy-unsafe-links " + top,
+         verify=all_of(is_type("dst/src/outside", "symlink"), is_type("dst/src/outside_dir", "symlink")))
+    case("copy_dirlinks_%s" % transport, B(symlinks_safe, emptydst), "-a -k " + command,
+         verify=all_of(is_type("dst/to_dir", "dir"), is_type("dst/outside_dir", "dir"),
+                       is_type("dst/to_file", "symlink")))
+    case("keep_dirlinks_%s" % transport, dirlinks_dst, "-a -K " + command,
+         verify=is_type("dst/foo", "symlink"))
+    case("no_keep_dirlinks_%s" % transport, dirlinks_dst, "-a --force " + command,
+         verify=is_type("dst/foo", "dir"))
+    case("munge_links_%s" % transport, munged, "-a --munge-links " + command)
+
+# -F and -FF: per-directory .rsync-filter files (P1-9)
+def rsync_filters(t):
+    t.f("src/a.txt", b"a\n")
+    t.f("src/a.log", b"log\n")
+    t.f("src/.rsync-filter", b"- *.log\n")
+    t.f("src/sub/b.log", b"log\n")
+    t.f("src/sub/keep.txt", b"keep\n")
+    t.f("src/sub/secret.txt", b"secret\n")
+    t.f("src/sub/.rsync-filter", b"- secret.txt\n")
+    t.f("dst/sub/secret.txt", b"old secret\n")
+    t.f("dst/old.txt", b"old\n")
+
+
+for transport, command in (
+        ("local", "src/ dst/"),
+        ("push", R + " src/ fakehost:{ROOT}/dst/"),
+        ("pull", R + " fakehost:{ROOT}/src/ dst/")):
+    case("filter_F_%s" % transport, rsync_filters, "-aF " + command,
+         verify=all_of(absent("dst/a.log", "dst/sub/b.log"), present("dst/.rsync-filter", "dst/sub/secret.txt")))
+    case("filter_FF_%s" % transport, rsync_filters, "-aFF " + command,
+         verify=absent("dst/.rsync-filter", "dst/sub/.rsync-filter"))
+    case("filter_F_delete_%s" % transport, rsync_filters, "-aF --delete " + command,
+         verify=absent("dst/old.txt"))
+    case("filter_FF_delete_excluded_%s" % transport, rsync_filters, "-aFF --delete-excluded " + command,
+         verify=absent("dst/old.txt", "dst/sub/secret.txt"))
+
+# P1-11: the destination layout options. Files over 512 KiB go through the resume prefix
+# that --append and --partial-dir use; smaller ones are written whole.
+def append_files(t):
+    t.f("src/longer.txt", b"hello world\n")
+    t.f("dst/longer.txt", b"hello")
+    t.f("src/bad.txt", b"hello world\n")
+    t.f("dst/bad.txt", b"HELLO")
+    t.f("src/same_size.txt", b"abc\n")
+    t.f("dst/same_size.txt", b"xyz\n")
+    t.f("src/shorter.txt", b"ab\n")
+    t.f("dst/shorter.txt", b"abcdef\n")
+    t.f("src/new.txt", b"new\n")
+    data = rnd(111, 900 * 1024)
+    t.f("src/big.bin", data)
+    t.f("dst/big.bin", data[:600 * 1024])
+    other = rnd(112, 900 * 1024)
+    t.f("src/big_bad.bin", other)
+    t.f("dst/big_bad.bin", b"X" * 1000 + other[1000:600 * 1024])
+
+
+def partial_dirs(t):
+    data = rnd(121, 900 * 1024)
+    t.f("src/big.bin", data)
+    t.f("dst/.rsync-partial/big.bin", data[:300 * 1024])
+    t.f("src/sub/big2.bin", rnd(122, 700 * 1024))
+    t.f("dst/sub/.rsync-partial/big2.bin", rnd(123, 100 * 1024))
+    t.f("src/small.txt", b"small\n")
+    t.f("src/.rsync-partial/stray", b"stray\n")
+    t.f("dst/old.txt", b"old\n")
+
+
+def delayed_updates(t):
+    t.f("src/a.txt", b"new a\n")
+    t.f("dst/a.txt", b"old a\n")
+    t.f("src/sub/b.txt", b"new b\n")
+    t.f("dst/sub/b.txt", b"old\n")
+    t.f("src/sub/deep/c.txt", b"c\n")
+    t.f("src/big.bin", rnd(131, 700 * 1024))
+    t.hl("src/sub/a_link.txt", "src/a.txt")
+    t.f("src/.~tmp~/stray", b"stray\n")
+    t.f("dst/gone.txt", b"gone\n")
+
+
+def temp_dirs(t):
+    t.f("src/a.txt", b"a\n")
+    t.f("dst/a.txt", b"old\n")
+    t.f("src/big.bin", rnd(141, 700 * 1024))
+    t.f("src/sub/b.txt", b"b\n")
+    t.d("dst/scratch")
+    t.d("tmpd")
+
+
+for transport, command in (
+        ("local", "src/ dst/"),
+        ("push", R + " src/ fakehost:{ROOT}/dst/"),
+        ("pull", R + " fakehost:{ROOT}/src/ dst/")):
+    case("append_%s" % transport, append_files, "-a --append " + command,
+         verify=all_of(diff_file("src/bad.txt", "dst/bad.txt"), diff_file("src/big_bad.bin", "dst/big_bad.bin"),
+                       same_file("src/big.bin", "dst/big.bin"), diff_file("src/same_size.txt", "dst/same_size.txt")))
+    case("append_verify_%s" % transport, append_files, "-a --append-verify " + command,
+         verify=all_of(same_file("src/bad.txt", "dst/bad.txt"), same_file("src/big_bad.bin", "dst/big_bad.bin")))
+    case("partial_dir_%s" % transport, partial_dirs, "-a --partial-dir=.rsync-partial " + command,
+         verify=all_of(absent("dst/.rsync-partial", "dst/sub/.rsync-partial"),
+                       same_file("src/big.bin", "dst/big.bin"), same_file("src/sub/big2.bin", "dst/sub/big2.bin")))
+    case("partial_dir_delete_%s" % transport, partial_dirs, "-a --delete --partial-dir=.rsync-partial " + command,
+         verify=absent("dst/old.txt", "dst/.rsync-partial"))
+    case("delay_updates_%s" % transport, delayed_updates, "-a --delay-updates " + command,
+         verify=all_of(absent("dst/.~tmp~"), present("dst/sub/deep/c.txt")))
+    case("delay_updates_delete_hardlinks_%s" % transport, delayed_updates, "-aH --delete --delay-updates " + command,
+         verify=all_of(absent("dst/gone.txt"), same_file("dst/a.txt", "dst/sub/a_link.txt")))
+    case("temp_dir_%s" % transport, temp_dirs, "-a -T scratch " + command,
+         verify=same_file("src/big.bin", "dst/big.bin"))
+    case("temp_dir_absolute_%s" % transport, temp_dirs, "-a --temp-dir={ROOT}/tmpd " + command,
+         verify=same_file("src/big.bin", "dst/big.bin"))
+case("temp_dir_missing", temp_dirs, "-a -T nope src/ dst/", rc=1)
+case("append_with_delay_updates", temp_dirs, "-a --append --delay-updates src/ dst/", rc=1)
+case("inplace_with_partial_dir", temp_dirs, "-a --inplace --partial-dir=.pd src/ dst/", rc=1)
+case("append_with_whole_file", temp_dirs, "-a -W --append src/ dst/", rc=1)
+
+# P1-9: --files-from, with the list here or on the remote host (HOST:PATH, :PATH).
+def listed(t):
+    t.f("src/a.txt", b"a\n")
+    t.f("src/b.txt", b"b\n")
+    t.f("src/sub/c.txt", b"c\n")
+    t.f("src/sub/d.txt", b"d\n")
+    t.f("src/sub/deeper/e.txt", b"e\n")
+    t.f("list", b"a.txt\nsub/c.txt\nsub/deeper\n")
+    t.f("list0", b"b.txt\0sub/d.txt\0")
+
+
+case("files_from_local", listed, "-a --files-from=list src/ dst/", verify=absent("dst/b.txt", "dst/sub/deeper/e.txt"))
+case("files_from_local_recursive", listed, "-a -r --files-from=list src/ dst/", verify=present("dst/sub/deeper/e.txt"))
+case("files_from_local_from0", listed, "-a -0 --files-from=list0 src/ dst/", verify=present("dst/sub/d.txt"))
+case("files_from_remote_pull", listed, "-a --files-from=fakehost:{ROOT}/list " + R + " fakehost:{ROOT}/src/ dst/",
+     verify=all_of(present("dst/sub/c.txt"), absent("dst/b.txt")))
+case("files_from_remote_push", listed, "-a --files-from=:{ROOT}/list " + R + " src/ fakehost:{ROOT}/dst/",
+     verify=all_of(present("dst/sub/c.txt"), absent("dst/b.txt")))
+case("files_from_remote_relative", listed, "-a --files-from=:list " + R + " fakehost:{ROOT}/src/ dst/", verify=present("dst/a.txt"))
+case("files_from_remote_recursive", listed, "-a -r --files-from=:list " + R + " src/ fakehost:{ROOT}/dst/",
+     verify=present("dst/sub/deeper/e.txt"))
+case("files_from_remote_from0_pull", listed, "-a -0 --files-from=:{ROOT}/list0 " + R + " fakehost:{ROOT}/src/ dst/",
+     verify=all_of(present("dst/sub/d.txt"), absent("dst/a.txt")))
+case("files_from_remote_from0_push", listed, "-a -0 --files-from=:{ROOT}/list0 " + R + " src/ fakehost:{ROOT}/dst/",
+     verify=all_of(present("dst/sub/d.txt"), absent("dst/a.txt")))
+case("files_from_remote_missing_pull", listed, "-a --files-from=:{ROOT}/nolist " + R + " fakehost:{ROOT}/src/ dst/", rc=12)
+case("files_from_remote_missing_push", listed, "-a --files-from=:{ROOT}/nolist " + R + " src/ fakehost:{ROOT}/dst/", rc=12)
+case("files_from_remote_local_transfer", listed, "-a --files-from=fakehost:list src/ dst/", rc=1)
+case("files_from_remote_other_host", listed, "-a --files-from=otherhost:list " + R + " fakehost:{ROOT}/src/ dst/", rc=1)
+
+# P1-7: rsync's exit codes for argument, start-up and remote-shell errors.
+def merge_rules(t):
+    t.f("src/a.log", b"a\n")
+    t.f("src/keep.log", b"k\n")
+    t.f("src/b.txt", b"b\n")
+    t.f("rules", b"# comment\n+ keep.log\n- *.log\n")
+    t.f("words", b"*.txt keep.log\n")
+
+
+case("filter_merge", merge_rules, ["-a", "--filter=merge rules", "src/", "dst/"],
+     verify=all_of(present("dst/keep.log"), absent("dst/a.log")))
+case("filter_merge_short", merge_rules, ["-a", "--filter=. rules", "src/", "dst/"], verify=absent("dst/a.log"))
+case("filter_merge_exclude_words", merge_rules, ["-a", "--filter=merge,-w words", "src/", "dst/"],
+     verify=all_of(present("dst/a.log"), absent("dst/b.txt", "dst/keep.log")))
+case("filter_merge_push", merge_rules, ["-a", "--filter=merge rules", "-e", "{SSH}", "--rsync-path={BIN}", "src/", "fakehost:{ROOT}/dst/"],
+     verify=all_of(present("dst/keep.log"), absent("dst/a.log")))
+case("filter_merge_pull", merge_rules, ["-a", "--filter=merge rules", "-e", "{SSH}", "--rsync-path={BIN}", "fakehost:{ROOT}/src/", "dst/"],
+     verify=all_of(present("dst/keep.log"), absent("dst/a.log")))
+case("filter_merge_missing", merge_rules, ["-a", "--filter=merge nofile", "src/", "dst/"], rc=11)
+case("exclude_from_missing", merge_rules, "-a --exclude-from=nofile src/ dst/", rc=11)
+case("include_from_missing", merge_rules, "-a --include-from=nofile src/ dst/", rc=11)
+case("files_from_missing", merge_rules, "-a --files-from=nofile src/ dst/", rc=1)
+case("several_files_to_a_file", merge_rules, "-a src/ src/b.txt", rc=3)
+case("remote_shell_exits_push", merge_rules, "-a -e {SSH} --rsync-path=/bin/false src/ fakehost:{ROOT}/dst/", rc=12)
+case("remote_shell_exits_pull", merge_rules, "-a -e {SSH} --rsync-path=/bin/false fakehost:{ROOT}/src/ dst/", rc=12)
+case("remote_shell_missing", merge_rules, "-a -e {ROOT}/no-such-shell src/ fakehost:dst/", rc=14)
+case("daemon_only_options_ignored", merge_rules, "-a --sockopts=x --port=99 --address=127.0.0.1 src/ dst/")
+case("contimeout_without_daemon", merge_rules, "-a --contimeout=3 src/ dst/", rc=1)
+case("password_file_without_daemon", merge_rules, "-a --password-file=x src/ dst/", rc=1)
+
+# P1-13: --remove-source-files removes each source the destination has: sent or up to date.
+def removing(t):
+    t.f("src/new.txt", b"new\n")
+    t.f("src/same.txt", b"same\n", mtime=T(2020, 1, 1))
+    t.f("dst/same.txt", b"same\n", mtime=T(2020, 1, 1))
+    t.f("src/older.txt", b"older source\n", mtime=T(2001, 1, 1))
+    t.f("dst/older.txt", b"newer destination\n", mtime=T(2010, 1, 1))
+    t.f("src/sub/s.txt", b"s\n")
+    t.f("src/big.bin", rnd(171, 3 << 20))
+    t.ln("src/link", "new.txt")
+    t.hl("src/hard.txt", "src/new.txt")
+    t.f("src/empty/.keep", b"")
+
+
+for transport, command in (
+        ("local", "src/ dst/"),
+        ("push", R + " src/ fakehost:{ROOT}/dst/"),
+        ("pull", R + " fakehost:{ROOT}/src/ dst/")):
+    case("remove_source_%s" % transport, removing, "-a --remove-source-files " + command,
+         verify=all_of(absent("src/new.txt", "src/same.txt", "src/big.bin", "src/link", "src/sub/s.txt"),
+                       present("src/sub", "dst/big.bin")))
+    case("remove_source_hard_links_%s" % transport, removing, "-aH --remove-source-files " + command,
+         verify=absent("src/hard.txt", "src/new.txt"))
+    case("remove_source_update_%s" % transport, removing, "-a --update --remove-source-files " + command,
+         verify=all_of(present("src/older.txt"), absent("src/new.txt")))
+case("remove_source_dry_run", removing, "-an --remove-source-files src/ dst/", unchanged=0)
+case("remove_source_existing", removing, "-a --existing --remove-source-files src/ dst/",
+     verify=all_of(present("src/new.txt"), absent("src/same.txt")))
+case("remove_source_ignore_existing", removing, "-a --ignore-existing --remove-source-files src/ dst/",
+     verify=all_of(present("src/same.txt"), absent("src/new.txt")))
+case("remove_source_max_size", removing, "-a --max-size=1M --remove-source-files src/ dst/", verify=present("src/big.bin"))
+case("remove_source_exclude", removing, "-a --exclude=sub --remove-source-files src/ dst/", verify=present("src/sub/s.txt"))
+case("remove_source_delay_updates", removing, "-a --delay-updates --remove-source-files src/ dst/", verify=absent("src/big.bin"))
+case("remove_source_checksum", removing, "-ac --remove-source-files src/ dst/", verify=absent("src/same.txt"))
+case("remove_source_single_file", removing, "-a --remove-source-files src/new.txt dst/", verify=absent("src/new.txt"))
+
+# P1-13: --link-dest, --compare-dest and --copy-dest look in an earlier snapshot.
+def snapshots(t, destination=True):
+    old = T(2020, 1, 1, 0, 0, 0, 5)
+    for rel, data in (("same.txt", b"same\n"), ("sub/deep.txt", b"deep\n"), ("big.bin", rnd(151, 700 * 1024))):
+        t.f("src/" + rel, data, mtime=old)
+        t.f("prev/" + rel, data, mtime=old)
+    t.f("src/changed.txt", b"changed\n")
+    t.f("prev/changed.txt", b"old\n")
+    t.f("src/mode.txt", b"m\n", mtime=old)
+    t.f("prev/mode.txt", b"m\n", mode=0o600, mtime=old)
+    t.f("src/time.txt", b"t\n", mtime=old)
+    t.f("prev/time.txt", b"t\n", mtime=T(2021, 1, 1))
+    t.ln("src/link", "same.txt", mtime=old)
+    t.ln("prev/link", "same.txt", mtime=old)
+    t.f("src/new.txt", b"new\n")
+    if destination:
+        t.f("dst/same.txt", b"other\n")
+
+
+for transport, command in (
+        ("local", "src/ dst/"),
+        ("push", R + " src/ fakehost:{ROOT}/dst/"),
+        ("pull", R + " fakehost:{ROOT}/src/ dst/")):
+    case("link_dest_%s" % transport, snapshots, "-a --link-dest=../prev " + command,
+         verify=diff_file("prev/changed.txt", "dst/changed.txt"))
+    case("compare_dest_%s" % transport, snapshots, "-a --compare-dest=../prev " + command,
+         verify=all_of(absent("dst/same.txt", "dst/link", "dst/sub/deep.txt", "dst/big.bin"),
+                       present("dst/sub", "dst/mode.txt", "dst/time.txt")))
+    case("copy_dest_%s" % transport, snapshots, "-a --copy-dest=../prev " + command,
+         verify=same_file("prev/big.bin", "dst/big.bin"))
+case("link_dest_new_destination", lambda t: snapshots(t, destination=False), "-a --link-dest=../prev src/ dst/",
+     verify=present("dst/same.txt"))
+case("link_dest_new_destination_push", lambda t: snapshots(t, destination=False),
+     "-a --link-dest=../prev " + R + " src/ fakehost:{ROOT}/dst/", verify=present("dst/same.txt"))
+case("link_dest_absolute", snapshots, "-a --link-dest={ROOT}/prev src/ dst/")
+case("link_dest_several", snapshots, "-a --link-dest=../missing --link-dest=../src --link-dest=../prev src/ dst/")
+case("link_dest_checksum", snapshots, "-ac --link-dest=../prev src/ dst/")
+case("link_dest_dry_run", snapshots, "-an --link-dest=../prev src/ dst/", unchanged=0)
+case("link_dest_no_times", snapshots, "-rlp --link-dest=../prev src/ dst/")
+case("compare_dest_delete", snapshots, "-a --delete --compare-dest=../prev src/ dst/")
+case("link_dest_with_compare_dest", snapshots, "-a --link-dest=../prev --compare-dest=../prev src/ dst/", rc=1)
+case("link_dest_too_many", snapshots,
+     "-a " + " ".join("--link-dest=../p%d" % i for i in range(21)) + " src/ dst/", rc=1)
+
+# P1-13: -b keeps what a transfer replaces or deletes.
+def backups(t):
+    t.f("src/f.txt", b"new content\n")
+    t.f("dst/f.txt", b"old\n")
+    t.f("src/same.txt", b"same\n", mtime=T(2020, 1, 1))
+    t.f("dst/same.txt", b"same\n", mtime=T(2020, 1, 1))
+    t.ln("src/l", "f.txt")
+    t.ln("dst/l", "same.txt")
+    t.f("src/sub/s.txt", b"new s\n")
+    t.f("dst/sub/s.txt", b"o\n")
+    t.f("dst/gone.txt", b"gone\n")
+    t.f("dst/gonedir/in/x", b"x\n")
+    t.f("dst/todir", b"was a file\n")
+    t.f("src/todir/t", b"t\n")
+    t.f("dst/prev~", b"an earlier backup\n")
+    t.f("src/big.bin", rnd(161, 700 * 1024))
+    t.f("dst/big.bin", rnd(162, 600 * 1024))
+
+
+for transport, command in (
+        ("local", "src/ dst/"),
+        ("push", R + " src/ fakehost:{ROOT}/dst/"),
+        ("pull", R + " fakehost:{ROOT}/src/ dst/")):
+    case("backup_%s" % transport, backups, "-a -b " + command,
+         verify=present("dst/f.txt~", "dst/l~", "dst/todir~", "dst/big.bin~", "dst/sub/s.txt~"))
+    case("backup_delete_%s" % transport, backups, "-a -b --delete " + command,
+         verify=all_of(present("dst/gone.txt~", "dst/gonedir/in/x~", "dst/prev~"), absent("dst/gone.txt")))
+    case("backup_dir_%s" % transport, backups, "-a --backup-dir=../bak --delete " + command,
+         verify=all_of(present("bak/f.txt", "bak/gonedir/in/x", "bak/prev~", "bak/sub/s.txt"), absent("dst/gonedir")))
+    case("backup_suffix_%s" % transport, backups, "-a -b --suffix=.old " + command,
+         verify=present("dst/f.txt.old"))
+case("backup_inplace", backups, "-a -b --inplace src/ dst/", verify=present("dst/f.txt~", "dst/big.bin~"))
+case("backup_dir_inside", backups, "-a --backup-dir=bk --suffix=.1 src/ dst/", verify=present("dst/bk/f.txt.1"))
+case("backup_dir_absolute", backups, "-a --backup-dir={ROOT}/bak src/ dst/", verify=present("bak/f.txt"))
+case("backup_empty_suffix", backups, "-a -b --suffix= src/ dst/", rc=1)
+case("backup_suffix_slash", backups, "-a -b --suffix=a/b src/ dst/", rc=1)
+
 case("symlink_modes", symlink_modes, "-a src/ dst/")
 case("symlink_modes_no_perms", symlink_modes, "-rlt src/ dst/")
 case("copy_links", B(symlinks_safe, emptydst), "-aL src/ dst/",

@@ -136,13 +136,18 @@ pub(super) fn remove_tree(r: &Receiving, path: &Path, is_dir: bool, rel: &[u8], 
         }
         if !opts.dry_run {
             if let Err(error) = fs::remove_dir(path) {
+                // -b without a directory leaves its backups in it: rsync says so, and goes on.
+                if opts.backup && error.raw_os_error() == Some(libc::ENOTEMPTY) {
+                    crate::progress::eprint(&format!("xs-rs: cannot delete non-empty directory: {}", String::from_utf8_lossy(rel)));
+                    return false;
+                }
                 crate::progress::eprint(&format!("xs-rs: delete_file: rmdir \"{}\" failed: {}", path.display(), crate::errors::describe(&error)));
                 r.partial_failure.store(true, Ordering::Relaxed);
                 return false;
             }
         }
     } else if !opts.dry_run {
-        if let Err(error) = fs::remove_file(path) {
+        if let Err(error) = crate::transfer::file::remove_or_keep(opts, path) {
             if error.kind() != io::ErrorKind::NotFound {
                 crate::progress::eprint(&format!("xs-rs: delete_file: unlink \"{}\" failed: {}", path.display(), crate::errors::describe(&error)));
                 r.partial_failure.store(true, Ordering::Relaxed);

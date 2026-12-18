@@ -57,7 +57,7 @@ mod watch;
 mod xattr;
 
 use std::ffi::{OsStr, OsString};
-use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::io::{self, BufReader, BufWriter, IsTerminal, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::net::UnixDatagram;
@@ -270,7 +270,32 @@ const SUPPORTED: u64 = feature::CORE
     | feature::JOURNAL
     | feature::DEST_INDEX
     | feature::DIRECT_RELAY
-    | feature::TOTALS;
+    | feature::TOTALS
+    | feature::COPY_DIRLINKS
+    | feature::COPY_UNSAFE_LINKS
+    | feature::KEEP_DIRLINKS
+    | feature::LAYOUT
+    | feature::LINK_DEST
+    | feature::REMOVE_SOURCE;
+
+/// Whether the peer must hear the destination layout options (`feature::LAYOUT`): a receiving
+/// peer each of them, a sending one `--append`, whose prefix it trusts or checks.
+fn layout_wanted(options: &Options, role: u8) -> bool {
+    options.append != 0
+        || (role == b'R'
+            && (options.temp_dir.is_some()
+                || options.partial_dir.is_some()
+                || options.delay_updates
+                || options.backup
+                || options.alt_dest > 1))
+}
+
+/// `--link-dest`'s directories go to a receiving peer in the C++'s LINKDEST_CONFIG frame,
+/// whichever of the three options names them; `--compare-dest` and `--copy-dest` add the
+/// layout bit, which says which.
+fn alt_dest_wanted(options: &Options, role: u8) -> bool {
+    role == b'R' && options.alt_dest != 0
+}
 
 /// What a client advertises: the compression policy frame exists only with `-z`,
 /// the ownership override only with `--chown`, output only when the caller asked
@@ -363,6 +388,27 @@ fn client_advertised(options: &Options, verbose: i64, role: u8) -> u64 {
     }
     if !options.write_devices || role != b'R' {
         features &= !feature::WRITE_DEVICES;
+    }
+    // The symlink options too: -k and --copy-unsafe-links change what a sender lists, -K
+    // what a receiver keeps. (--munge-links is this side's alone, as rsync's is.)
+    if !options.copy_dirlinks || role != b'S' {
+        features &= !feature::COPY_DIRLINKS;
+    }
+    if !options.copy_unsafe_links || role != b'S' {
+        features &= !feature::COPY_UNSAFE_LINKS;
+    }
+    if !options.keep_dirlinks || role != b'R' {
+        features &= !feature::KEEP_DIRLINKS;
+    }
+    if !layout_wanted(options, role) {
+        features &= !feature::LAYOUT;
+    }
+    if !alt_dest_wanted(options, role) {
+        features &= !feature::LINK_DEST;
+    }
+    // Both ends act on it, whichever sends.
+    if !options.remove_source {
+        features &= !feature::REMOVE_SOURCE;
     }
     // The journal is the sender's question to a receiving peer: a local copy or a push.
     if !options.journal || role != b'R' {
@@ -467,6 +513,32 @@ fn missing_attribute_feature(options: &Options, features: u64, role: u8) -> Opti
         Some("--write-devices")
     } else if options.safe_links && features & feature::SAFE_LINKS == 0 {
         Some("--safe-links")
+    } else if options.copy_dirlinks && role == b'S' && features & feature::COPY_DIRLINKS == 0 {
+        Some("--copy-dirlinks")
+    } else if options.copy_unsafe_links && role == b'S' && features & feature::COPY_UNSAFE_LINKS == 0 {
+        Some("--copy-unsafe-links")
+    } else if options.remove_source && features & feature::REMOVE_SOURCE == 0 {
+        Some("--remove-source-files")
+    } else if alt_dest_wanted(options, role)
+        && (features & feature::LINK_DEST == 0 || (options.alt_dest > 1 && features & feature::LAYOUT == 0))
+    {
+        Some(["--link-dest", "--compare-dest", "--copy-dest"][usize::from(options.alt_dest - 1)])
+    } else if layout_wanted(options, role) && features & feature::LAYOUT == 0 {
+        Some(if options.append == 2 {
+            "--append-verify"
+        } else if options.append != 0 {
+            "--append"
+        } else if options.partial_dir.is_some() {
+            "--partial-dir"
+        } else if options.delay_updates {
+            "--delay-updates"
+        } else if options.backup {
+            "--backup"
+        } else {
+            "--temp-dir"
+        })
+    } else if options.keep_dirlinks && role == b'R' && features & feature::KEEP_DIRLINKS == 0 {
+        Some("--keep-dirlinks")
     } else if options.mkpath && role == b'R' && features & feature::DIR_OUTPUT == 0 {
         Some("--mkpath")
     } else {
@@ -563,10 +635,41 @@ fn read_hello(payload: &[u8]) -> io::Result<(u64, Hello)> {
     for _ in 0..count {
         paths.push(protocol::path_field(&mut d, protocol::MAX_PATH_BYTES)?.to_vec());
     }
+    let mut layout = None;
+    if features & feature::LAYOUT != 0 {
+        let temp_dir = protocol::path_field(&mut d, protocol::MAX_PATH_BYTES)?.to_vec();
+        let partial_dir = protocol::path_field(&mut d, protocol::MAX_PATH_BYTES)?.to_vec();
+        let flags = d.var().map_err(protocol::decode_err)?;
+        // -b: its directory and suffix follow.
+        let backup = if flags & 32 != 0 {
+            let dir = protocol::path_field(&mut d, protocol::MAX_PATH_BYTES)?.to_vec();
+            let suffix = protocol::path_field(&mut d, protocol::MAX_PATH_BYTES)?.to_vec();
+            Some((dir, suffix))
+        } else {
+            None
+        };
+        layout = Some((temp_dir, partial_dir, flags, backup));
+    }
     if !d.is_empty() {
         return protocol::bad("protocol error: trailing hello");
     }
     let mut options = options_from_flags(&flags, &ints);
+    if let Some((temp_dir, partial_dir, flags, backup)) = layout {
+        if let Some((dir, suffix)) = backup {
+            if suffix.contains(&b'/') || (dir.is_empty() && suffix.is_empty()) {
+                return protocol::bad("protocol error: bad backup suffix");
+            }
+            options.backup = true;
+            options.backup_dir = (!dir.is_empty()).then(|| std::path::PathBuf::from(OsString::from_vec(dir)));
+            options.backup_suffix = suffix;
+        }
+        options.temp_dir = (!temp_dir.is_empty()).then(|| std::path::PathBuf::from(OsString::from_vec(temp_dir)));
+        options.partial_dir = (!partial_dir.is_empty()).then_some(partial_dir);
+        options.delay_updates = flags & 1 != 0;
+        options.append = if flags & 4 != 0 { 2 } else { u8::from(flags & 2 != 0) };
+        // With LINKDEST_CONFIG's directories: --compare-dest or --copy-dest, not --link-dest.
+        options.alt_dest = if flags & 16 != 0 { 3 } else { 2 * u8::from(flags & 8 != 0) };
+    }
     options.filters = filters;
     Ok((version, Hello { role, features, options, paths }))
 }
@@ -776,6 +879,9 @@ fn server<R: Read, W: Write + Send + 'static>(
     hello.options.preallocate = features & feature::PREALLOCATE != 0;
     hello.options.copy_devices = features & feature::COPY_DEVICES != 0;
     hello.options.write_devices = features & feature::WRITE_DEVICES != 0;
+    hello.options.copy_dirlinks = features & feature::COPY_DIRLINKS != 0;
+    hello.options.copy_unsafe_links = features & feature::COPY_UNSAFE_LINKS != 0;
+    hello.options.keep_dirlinks = features & feature::KEEP_DIRLINKS != 0;
     hello.options.all_types = features & feature::ALL_TYPES != 0;
     // As the C++ server keeps its own: rules given on the server's command line (an
     // explicitly configured --rsync-path), since the client's never travel.
@@ -1128,6 +1234,21 @@ fn client_hello(cli: &cli::Cli, role: u8, paths: &[OsString], features: u64) -> 
     for path in paths {
         e.str(path.as_bytes());
     }
+    if features & feature::LAYOUT != 0 {
+        e.str(o.temp_dir.as_deref().map_or(&b""[..], |dir| dir.as_os_str().as_bytes()));
+        e.str(o.partial_dir.as_deref().unwrap_or_default());
+        let alt = match o.alt_dest {
+            2 => 8,
+            3 => 16,
+            _ => 0,
+        };
+        let backup = if o.backup { 32 } else { 0 };
+        e.var(u64::from(o.delay_updates) | if o.append == 2 { 4 } else { u64::from(o.append != 0) << 1 } | alt | backup);
+        if o.backup {
+            e.str(o.backup_dir.as_deref().map_or(&b""[..], |dir| dir.as_os_str().as_bytes()));
+            e.str(&o.backup_suffix);
+        }
+    }
     e.into_bytes()
 }
 
@@ -1471,6 +1592,12 @@ fn open_peer(
     transport::begin_peer();
     let (mut child, transport_report) = match spawn_peer(cli, host, selected) {
         Ok(child) => child,
+        // rsync's "error in IPC code".
+        Err(error) if ssh && matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied) => {
+            let shell = remote::shell_words(cli).into_iter().next().unwrap_or_default();
+            eprintln!("xs-rs: Failed to exec {}: {}", shell.to_string_lossy(), errors::describe(&error));
+            return Ok(Err(14));
+        }
         // What --require-pq cannot enforce: refused before connecting.
         Err(error) if error.kind() == io::ErrorKind::Unsupported => {
             eprintln!("xs-rs: {error}");
@@ -1520,6 +1647,13 @@ fn open_peer(
                     eprintln!("xs-rs: {reason}");
                     return Ok(Err(4));
                 }
+            }
+            if ssh {
+                // As rsync: a stream error, or the shell's own status when that is higher
+                // (ssh's 255).
+                let side = if push { "sender" } else { "Receiver" };
+                eprintln!("xs-rs: connection unexpectedly closed (0 bytes received so far) [{side}]");
+                return Ok(Err(status.code().map_or(12, |code| code.max(12))));
             }
             return Ok(Err(status.code().unwrap_or(12)));
         };
@@ -1714,7 +1848,7 @@ fn open_peer(
 
 /// Send the server the configuration frames `features` calls for, as the client with
 /// `role`. `Err` is the exit code when the server refused, said already.
-fn configure_peer(peer: &mut Peer, cli: &cli::Cli, role: u8, files_content: &[u8]) -> io::Result<Result<(), i32>> {
+fn configure_peer(peer: &mut Peer, cli: &mut cli::Cli, role: u8, files_content: &[u8]) -> io::Result<Result<(), i32>> {
     let push = role == b'R';
     let Peer { child, control, input, output, features, .. } = peer;
     let features = *features;
@@ -1772,6 +1906,15 @@ fn configure_peer(peer: &mut Peer, cli: &cli::Cli, role: u8, files_content: &[u8
         output.flush()?;
         control.note_write(true);
     }
+    if features & feature::LINK_DEST != 0 {
+        // As the C++ sends it: the directories when pushing, none when pulling.
+        let dirs =
+            if push { cli.options.alt_dirs.iter().map(|dir| dir.as_os_str().as_bytes().to_vec()).collect() } else { Vec::new() };
+        let config = Config::LinkDest { dirs }.encode();
+        xs_wire::write_frame(output, config.kind, &config.payload)?;
+        output.flush()?;
+        control.note_write(true);
+    }
     if features & feature::RELATIVE != 0 {
         let config = Config::Relative.encode();
         xs_wire::write_frame(output, config.kind, &config.payload)?;
@@ -1779,19 +1922,27 @@ fn configure_peer(peer: &mut Peer, cli: &cli::Cli, role: u8, files_content: &[u8
         control.note_write(true);
     }
     if features & feature::FILES_FROM != 0 {
-        let config = Config::Files { mode: 1, from0: cli.options.from0, path: Vec::new() }.encode();
+        // Mode 1: the list follows. Mode 2: the server reads it at the path and sends it back.
+        let remote_list = cli.files_from_remote.as_ref().map(|(_, path)| path.clone());
+        let config = match &remote_list {
+            Some(path) => Config::Files { mode: 2, from0: cli.options.from0, path: path.clone() },
+            None => Config::Files { mode: 1, from0: cli.options.from0, path: Vec::new() },
+        }
+        .encode();
         xs_wire::write_frame(output, config.kind, &config.payload)?;
         output.flush()?;
         let mut written = 0;
-        while written < files_content.len() {
+        while remote_list.is_none() && written < files_content.len() {
             let end = (written + 65536).min(files_content.len());
             let frame = xs_wire::config::files_data(&files_content[written..end]).map_err(protocol::decode_err)?;
             xs_wire::write_frame(output, frame.kind, &frame.payload)?;
             written = end;
         }
-        let end = xs_wire::config::files_end(files_content.len() as u64);
-        xs_wire::write_frame(output, end.kind, &end.payload)?;
-        output.flush()?;
+        if remote_list.is_none() {
+            let end = xs_wire::config::files_end(files_content.len() as u64);
+            xs_wire::write_frame(output, end.kind, &end.payload)?;
+            output.flush()?;
+        }
         let Some(frame) = protocol::read_checked(input, true, features)? else {
             return Ok(Err(12));
         };
@@ -1808,6 +1959,42 @@ fn configure_peer(peer: &mut Peer, cli: &cli::Cli, role: u8, files_content: &[u8
             return protocol::bad("protocol error: malformed files-from acknowledgement");
         }
         control.note_write(true);
+        if remote_list.is_some() {
+            let mut content = Vec::new();
+            loop {
+                let Some(frame) = protocol::read_checked(input, true, features)? else {
+                    return Ok(Err(12));
+                };
+                match frame.kind {
+                    frame_type::FILES_DATA if !frame.payload.is_empty() && frame.payload.len() <= 65536 => {
+                        content.extend_from_slice(&frame.payload)
+                    }
+                    frame_type::FILES_END => {
+                        let expected = xs_wire::config::decode_files_end(&frame.payload).map_err(protocol::decode_err)?;
+                        if expected != content.len() as u64 {
+                            return protocol::bad("protocol error: incomplete files-from stream");
+                        }
+                        break;
+                    }
+                    // The server could not read the list.
+                    frame_type::MSG => {
+                        let message = xs_wire::Message::decode(&frame.payload).map_err(protocol::decode_err)?;
+                        if !message.text.is_empty() {
+                            eprintln!("xs-rs: {}", message.text);
+                        }
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Ok(Err(message.code as i32));
+                    }
+                    _ => return protocol::bad("protocol error: malformed files-from data"),
+                }
+            }
+            // A push sends what the list names.
+            let mut record = Vec::new();
+            let mut names = Vec::new();
+            crate::config::parse_names(&content, frame.payload[0] == 1, &mut names, &mut record);
+            cli.options.file_names = names;
+        }
     }
     if features & feature::FILTERS != 0 {
         let cvs = if features & feature::CVS_FILTERS != 0 { Some(cli.options.cvs_exclude) } else { None };
@@ -1914,6 +2101,11 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
         cli.fallback = Some(false);
     }
     let list_only = cli.options.list_only;
+    // As rsync: munged links are only harmless while their prefix leads nowhere.
+    if cli.options.munge_links && std::path::Path::new("/rsyncd-munged").is_dir() {
+        progress::stderr_line("xs-rs: Symlink munging is unsafe when a /rsyncd-munged/ directory exists.");
+        return Ok(4);
+    }
     if cli.paths.len() < 2 && !(list_only && !cli.paths.is_empty()) {
         crate::progress::stderr_line("xs-rs: usage: xs-rs [options] SRC... DEST");
         return Ok(1);
@@ -1931,7 +2123,22 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
         }
     }
     progress::begin();
-    let files_content = load_files_from(cli)?;
+    // HOST:PATH, or :PATH for the transfer's remote host: the server reads the list.
+    if let Some(value) = cli.files_from.as_deref().filter(|_| cli.files_from_content.is_none()) {
+        let bytes = value.as_bytes();
+        if let Some(colon) = bytes.iter().position(|&b| b == b':' || b == b'/').filter(|&i| bytes[i] == b':') {
+            cli.files_from_remote = Some((bytes[..colon].to_vec(), bytes[colon + 1..].to_vec()));
+            cli.files_from = None;
+        }
+    }
+    let files_content = match load_files_from(cli) {
+        Ok(content) => content,
+        Err(error) => {
+            let path = cli.files_from.as_deref().unwrap_or_default().to_string_lossy();
+            eprintln!("xs-rs: failed to open files-from file {path}: {}", errors::describe(&error));
+            return Ok(1);
+        }
+    };
     if cli.options.files_from_set {
         let mut record = Vec::new();
         let mut names = Vec::new();
@@ -1941,6 +2148,26 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
     let specs: Vec<cli::RemoteSpec> = cli.paths.iter().map(|path| cli::parse_remote(path)).collect();
     let remote_indices: Vec<usize> = specs.iter().enumerate().filter(|(_, spec)| spec.remote).map(|(i, _)| i).collect();
     let local = remote_indices.is_empty();
+    // An rsync daemon (host::module, rsync://): rsync speaks its protocol.
+    if remote_indices.iter().any(|&i| cli::daemon_address(&cli.paths[i])) {
+        let stdin = (cli.files_from.as_deref() == Some(OsStr::new("-"))).then_some(&files_content[..]);
+        return Ok(fallback::run_rsync(cli, "rsync daemon addresses are left to rsync", 4, stdin));
+    }
+    if let Some(name) = &cli.daemon_only {
+        let verb = if name == "contimeout" { "connecting to" } else { "accessing" };
+        eprintln!("xs-rs: The --{name} option may only be used when {verb} an rsync daemon.");
+        return Ok(1);
+    }
+    if let Some((host, _)) = &cli.files_from_remote {
+        if local {
+            eprintln!("xs-rs: --files-from cannot be remote when the transfer is local");
+            return Ok(1);
+        }
+        if !host.is_empty() && remote_indices.iter().any(|&i| &specs[i].host != host) {
+            eprintln!("xs-rs: --files-from hostname is not the same as the transfer hostname");
+            return Ok(1);
+        }
+    }
     let xsh = remote_indices.iter().any(|&i| specs[i].xsh);
     if xsh {
         let host = &specs[remote_indices[0]].host;
@@ -2053,6 +2280,18 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
         }
         (specs[remote_indices[0]].host.clone(), remote, sources, dest)
     };
+    // One source, named without a trailing slash: where its folder lands (UX-U1).
+    let source_path: Option<Vec<u8>> = match (cli.paths.len(), local || push) {
+        (2, true) => Some(local_sources[0].as_bytes().to_vec()),
+        (2, false) => remote_paths.first().cloned(),
+        _ => None,
+    };
+    let own_terminal = progress_on && !cli::as_rsync() && io::stderr().is_terminal();
+    if own_terminal && !list_only && (local || !push) {
+        if let Some(warning) = source_path.as_deref().and_then(|source| nested_copy_warning(source, local || push, &local_dest)) {
+            progress::stderr_line(&warning);
+        }
+    }
     if cli.options.dest_index && cli.options.atimes > 0 && !list_only {
         // Access times change whenever a file is read: an index cannot keep them.
         eprintln!("xs-rs: --dest-index does not work with -U (--atimes)");
@@ -2225,6 +2464,13 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
         }
     }
     let finished = matches!(result, Ok(0 | 23 | 24 | 25));
+    if own_terminal {
+        let dest_given = cli.paths.last().unwrap().as_bytes();
+        let local_dest_path = (local || !push).then(|| std::path::Path::new(OsStr::from_bytes(&local_dest)));
+        if let Some(folder) = top_folder(source_path.as_deref(), local || push, cli.paths.len() > 2, dest_given, local_dest_path) {
+            progress::written_into(folder);
+        }
+    }
     if progress_on {
         progress::stop(finished, *result.as_ref().unwrap_or(&12));
     }
@@ -2275,8 +2521,9 @@ pub fn main() {
     let mut cli = match parsed {
         Ok(cli) => cli,
         Err(message) => {
-            eprintln!("xs-rs: {message}");
-            std::process::exit(1);
+            let code = if message.starts_with(cli::OPEN_FAILED) { 11 } else { 1 };
+            eprintln!("xs-rs: {}", with_suggestion(message));
+            std::process::exit(code);
         }
     };
     if cli.help {
@@ -2341,6 +2588,76 @@ pub fn main() {
     }
 }
 
+/// The last part of a source as given, unless it ends in `/` or is `.` or `..`: then its
+/// contents are copied, not the folder.
+fn named_component(path: &[u8]) -> Option<&[u8]> {
+    if path.ends_with(b"/") {
+        return None;
+    }
+    let name = path.rsplit(|&byte| byte == b'/').next()?;
+    (!name.is_empty() && name != b"." && name != b"..").then_some(name)
+}
+
+/// The trailing-slash trap (UX-U1): `xs photos backup/photos` makes `backup/photos/photos`.
+/// Said only while that folder does not exist yet; a local source must be a folder.
+fn nested_copy_warning(source: &[u8], source_local: bool, dest: &[u8]) -> Option<String> {
+    let name = named_component(source)?;
+    let dest_trimmed = dest.strip_suffix(b"/").unwrap_or(dest);
+    let dest_name = dest_trimmed.rsplit(|&byte| byte == b'/').next()?;
+    if dest_name != name || (source_local && !std::path::Path::new(OsStr::from_bytes(source)).is_dir()) {
+        return None;
+    }
+    let nested = std::path::Path::new(OsStr::from_bytes(dest_trimmed)).join(OsStr::from_bytes(name));
+    if nested.symlink_metadata().is_ok() {
+        return None;
+    }
+    let source = String::from_utf8_lossy(source);
+    Some(format!(
+        "xs-rs: this copies {source} into {}/, a folder inside one of the same name; to copy what is in {source}, write {source}/",
+        nested.display()
+    ))
+}
+
+/// The folder a transfer wrote into, as the user named it, for the closing line (UX-U1): the
+/// source's own folder inside the destination, or the destination when the contents went
+/// there. None for one file copied to a file.
+fn top_folder(source: Option<&[u8]>, source_local: bool, many: bool, dest: &[u8], local_dest: Option<&std::path::Path>) -> Option<String> {
+    let dest_text = String::from_utf8_lossy(dest);
+    let base = dest_text.trim_end_matches('/');
+    let join = |name: &str| match base {
+        "" if dest.starts_with(b"/") => format!("/{name}"),
+        "" => name.to_string(),
+        _ if base.ends_with(':') => format!("{base}{name}"),
+        _ => format!("{base}/{name}"),
+    };
+    let dest_is_dir = match local_dest {
+        Some(path) => path.is_dir(),
+        None => many || dest.ends_with(b"/") || source.is_some_and(|source| source_local && std::path::Path::new(OsStr::from_bytes(source)).is_dir()),
+    };
+    if !many {
+        if let Some(name) = source.and_then(named_component) {
+            let name = String::from_utf8_lossy(name);
+            let folder = match local_dest {
+                Some(path) => path.join(&*name).is_dir(),
+                None => source_local && std::path::Path::new(OsStr::from_bytes(source.unwrap())).is_dir(),
+            };
+            if folder {
+                return Some(format!("{}/", join(&name)));
+            }
+        }
+    }
+    dest_is_dir.then(|| if base.is_empty() || base.ends_with(':') { dest_text.to_string() } else { format!("{base}/") })
+}
+
+/// An unknown `--name` names the option probably meant, under xs's own name (UX-U44).
+fn with_suggestion(message: String) -> String {
+    let unknown = message.strip_prefix("--").and_then(|rest| rest.strip_suffix(": unknown option"));
+    match unknown.filter(|_| !cli::as_rsync()).and_then(|name| cli::did_you_mean(name, HELP)) {
+        Some(option) => format!("{message} (did you mean {option}?)"),
+        None => message,
+    }
+}
+
 /// `xs-rs --help`. Each option here is in [`OPTIONS`], which the man page is made from.
 const HELP: &str = "xs-rs: a Rust xs speaking the version 4 stream
 
@@ -2356,6 +2673,18 @@ usage: xs-rs [options] SRC... DEST
   -n, --dry-run             show what would change and write nothing
       --safe-links          skip symlinks whose targets leave the transfer root
       --inplace             update existing regular files in place, preserving hardlinks
+      --append[-verify]     send only what a shorter destination file lacks (and check
+                            what it has first)
+      --partial-dir=DIR     keep an interrupted file in DIR and resume from it
+      --delay-updates       put every updated file in place at the end
+  -T, --temp-dir=DIR        write temporary files in DIR
+      --link-dest=DIR       hard-link files that match those in DIR (an earlier
+                            snapshot); --compare-dest leaves them out, --copy-dest
+                            copies them from there
+  -b, --backup              keep replaced and deleted files as NAME~ (--suffix), or
+                            in --backup-dir=DIR
+      --remove-source-files remove each source file once the destination has it
+                            (sent, or already up to date); directories stay
   -j, --jobs=N              worker threads or connections per download (default 4)
   -z, --compress            zstd frames
       --no-auto-compress    pushing without -z, never compress (by default a pushing
@@ -2607,6 +2936,51 @@ mod worker_tests {
     }
 
     #[test]
+    fn the_layout_options_travel_after_the_paths() {
+        let parse = |args: &[&str]| cli::parse(args.iter().map(OsString::from).collect()).unwrap();
+        let cli = parse(&["-a", "--partial-dir=.p", "-T", "scratch", "--delay-updates", "src", "dst"]);
+        let features = client_advertised(&cli.options, cli.verbose, b'R');
+        assert_ne!(features & feature::LAYOUT, 0);
+        let (_, hello) = read_hello(&client_hello(&cli, b'R', &[OsString::from("dst")], features)).unwrap();
+        assert_eq!(hello.options.partial_dir.as_deref(), Some(&b".p"[..]));
+        assert_eq!(hello.options.temp_dir.as_deref(), Some(std::path::Path::new("scratch")));
+        assert!(hello.options.delay_updates && hello.options.partial && hello.options.append == 0);
+        // A sending peer needs only --append, whose prefix it trusts or checks.
+        assert_eq!(client_advertised(&cli.options, cli.verbose, b'S') & feature::LAYOUT, 0);
+        let cli = parse(&["-a", "--append-verify", "src", "dst"]);
+        let features = client_advertised(&cli.options, cli.verbose, b'S');
+        let (_, hello) = read_hello(&client_hello(&cli, b'S', &[OsString::from("src")], features)).unwrap();
+        assert_eq!(hello.options.append, 2);
+        assert_eq!(missing_attribute_feature(&cli.options, features & !feature::LAYOUT, b'S'), Some("--append-verify"));
+        let cli = parse(&["-a", "--backup-dir=old", "--suffix=.1", "--copy-dest=../prev", "src", "dst"]);
+        let features = client_advertised(&cli.options, cli.verbose, b'R');
+        assert_ne!(features & feature::LINK_DEST, 0);
+        let (_, hello) = read_hello(&client_hello(&cli, b'R', &[OsString::from("dst")], features)).unwrap();
+        assert!(hello.options.backup && hello.options.backup_suffix == b".1" && hello.options.alt_dest == 3);
+        assert_eq!(hello.options.backup_dir.as_deref(), Some(std::path::Path::new("old")));
+        assert_eq!(missing_attribute_feature(&cli.options, features & !feature::LINK_DEST, b'R'), Some("--copy-dest"));
+        // --remove-source-files: both roles, and only when asked.
+        for role in [b'R', b'S'] {
+            let cli = parse(&["-a", "--remove-source-files", "src", "dst"]);
+            let features = client_advertised(&cli.options, cli.verbose, role);
+            assert_ne!(features & feature::REMOVE_SOURCE, 0);
+            assert_eq!(
+                missing_attribute_feature(&cli.options, features & !feature::REMOVE_SOURCE, role),
+                Some("--remove-source-files")
+            );
+            let cli = parse(&["-a", "src", "dst"]);
+            assert_eq!(client_advertised(&cli.options, cli.verbose, role) & feature::REMOVE_SOURCE, 0);
+        }
+        // --link-dest alone needs only the C++'s frame.
+        let cli = parse(&["-a", "--link-dest=../prev", "src", "dst"]);
+        let features = client_advertised(&cli.options, cli.verbose, b'R');
+        assert_eq!(features & (feature::LAYOUT | feature::LINK_DEST), feature::LINK_DEST);
+        assert_eq!(client_advertised(&cli.options, cli.verbose, b'S') & feature::LINK_DEST, 0);
+        let cli = parse(&["-a", "src", "dst"]);
+        assert_eq!(client_advertised(&cli.options, cli.verbose, b'R') & feature::LAYOUT, 0);
+    }
+
+    #[test]
     fn a_zero_jobs_hello_matches_the_default_the_cpp_sends() {
         let cli = cli::parse(["-a", "src", "dst"].iter().map(OsString::from).collect()).unwrap();
         let bytes = client_hello(&cli, b'R', &[OsString::from("dst")], client_advertised(&cli.options, cli.verbose, b'R'));
@@ -2620,5 +2994,63 @@ mod worker_tests {
         }
         let ints: Vec<i64> = (0..7).map(|_| d.svar().unwrap()).collect();
         assert_eq!(ints[5], 0);
+    }
+}
+
+#[cfg(test)]
+mod own_output_tests {
+    use super::{named_component, nested_copy_warning, top_folder, with_suggestion};
+    use std::path::Path;
+
+    #[test]
+    fn a_source_named_without_a_slash_is_copied_as_a_folder() {
+        assert_eq!(named_component(b"a/photos"), Some(&b"photos"[..]));
+        assert_eq!(named_component(b"photos/"), None);
+        assert_eq!(named_component(b"."), None);
+        assert_eq!(named_component(b"a/.."), None);
+    }
+
+    #[test]
+    fn the_trailing_slash_trap_is_named_once() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("photos");
+        let backup = root.path().join("backup/photos");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::create_dir_all(&backup).unwrap();
+        let s = source.to_str().unwrap().as_bytes();
+        let d = backup.to_str().unwrap().as_bytes();
+        let warning = nested_copy_warning(s, true, d).unwrap();
+        assert!(warning.contains("backup/photos/photos/"), "{warning}");
+        assert!(warning.ends_with(&format!("write {}/", source.display())), "{warning}");
+        // With the slash, to another name, or once the nested folder exists: nothing to say.
+        assert!(nested_copy_warning(format!("{}/", source.display()).as_bytes(), true, d).is_none());
+        assert!(nested_copy_warning(s, true, root.path().join("backup").to_str().unwrap().as_bytes()).is_none());
+        std::fs::create_dir(backup.join("photos")).unwrap();
+        assert!(nested_copy_warning(s, true, d).is_none());
+    }
+
+    #[test]
+    fn the_closing_line_names_the_folder_written() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("dst/photos")).unwrap();
+        std::fs::write(root.path().join("dst/one.txt"), b"x").unwrap();
+        let dst = root.path().join("dst");
+        let dst_text = dst.to_str().unwrap();
+        let local = Some(dst.as_path());
+        assert_eq!(top_folder(Some(b"photos"), false, false, dst_text.as_bytes(), local), Some(format!("{dst_text}/photos/")));
+        assert_eq!(top_folder(Some(b"photos/"), false, false, dst_text.as_bytes(), local), Some(format!("{dst_text}/")));
+        assert_eq!(top_folder(None, true, true, b"nas:backup/", None), Some("nas:backup/".into()));
+        assert_eq!(top_folder(None, true, true, b"nas:", None), Some("nas:".into()));
+        // One file to a file names no folder.
+        let file = root.path().join("dst/one.txt");
+        assert_eq!(top_folder(Some(b"a.txt"), true, false, file.to_str().unwrap().as_bytes(), Some(&file)), None);
+        assert_eq!(top_folder(Some(b"/"), true, false, b"/", Some(Path::new("/"))), Some("/".into()));
+    }
+
+    #[test]
+    fn an_unknown_option_gets_a_suggestion() {
+        assert_eq!(with_suggestion("--exlude: unknown option".into()), "--exlude: unknown option (did you mean --exclude?)");
+        assert_eq!(with_suggestion("--frob: unknown option".into()), "--frob: unknown option");
+        assert_eq!(with_suggestion("--files-from needs a value".into()), "--files-from needs a value");
     }
 }

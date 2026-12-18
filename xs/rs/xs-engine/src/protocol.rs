@@ -477,6 +477,42 @@ pub struct Options {
     pub copy_links: bool,
     /// Leave destination names alone when a preserved symlink points outside the transfer root.
     pub safe_links: bool,
+    /// The sender sends what a symlink pointing outside the transfer refers to (`--copy-unsafe-links`).
+    pub copy_unsafe_links: bool,
+    /// The sender sends a symlink to a directory as the directory (`-k`, `--copy-dirlinks`).
+    pub copy_dirlinks: bool,
+    /// The receiver keeps a symlink to a directory where the sender has a directory, and
+    /// writes into what it points to (`-K`, `--keep-dirlinks`).
+    pub keep_dirlinks: bool,
+    /// This side munges symlinks it receives and unmunges those it sends (`--munge-links`);
+    /// never asked of the peer.
+    pub munge_links: bool,
+    /// The receiver writes its temporary files here (`-T`), relative to the destination;
+    /// `run_receiver` makes it absolute.
+    pub temp_dir: Option<std::path::PathBuf>,
+    /// The receiver keeps an interrupted file here (`--partial-dir`), relative to the file's
+    /// directory unless absolute, and resumes from it.
+    pub partial_dir: Option<Vec<u8>>,
+    /// The receiver puts every updated file in place at the end (`--delay-updates`).
+    pub delay_updates: bool,
+    /// 1: `--append`, the receiver sends what a shorter destination file lacks and skips
+    /// one as long; 2: `--append-verify`, which the sender checks first.
+    pub append: u8,
+    /// `--link-dest` (1), `--compare-dest` (2) or `--copy-dest` (3): the receiver looks for a
+    /// file it needs in `alt_dirs`, relative to the destination unless absolute, and links it,
+    /// leaves it out, or copies it from there when it matches.
+    pub alt_dest: u8,
+    pub alt_dirs: Vec<std::path::PathBuf>,
+    /// `-b`: the receiver keeps what it replaces or deletes, as name + `backup_suffix`, or in
+    /// `backup_dir` (relative to the destination unless absolute) under its own path.
+    pub backup: bool,
+    /// `--remove-source-files`: the sender removes each non-directory the receiver has in
+    /// place, sent or already up to date.
+    pub remove_source: bool,
+    pub backup_dir: Option<std::path::PathBuf>,
+    pub backup_suffix: Vec<u8>,
+    /// Set by the receiver: the directory `backup_dir` mirrors.
+    pub backup_base: std::path::PathBuf,
     pub perms: bool,
     pub times: bool,
     pub omit_dir_times: bool,
@@ -614,6 +650,21 @@ impl Default for Options {
             links: false,
             copy_links: false,
             safe_links: false,
+            copy_unsafe_links: false,
+            copy_dirlinks: false,
+            keep_dirlinks: false,
+            munge_links: false,
+            temp_dir: None,
+            partial_dir: None,
+            delay_updates: false,
+            append: 0,
+            alt_dest: 0,
+            alt_dirs: Vec::new(),
+            backup: false,
+            remove_source: false,
+            backup_dir: None,
+            backup_suffix: b"~".to_vec(),
+            backup_base: std::path::PathBuf::new(),
             perms: false,
             times: false,
             omit_dir_times: false,
