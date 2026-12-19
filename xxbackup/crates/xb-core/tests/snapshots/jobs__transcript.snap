@@ -1,0 +1,19 @@
+---
+source: xxbackup/crates/xb-core/tests/jobs.rs
+expression: "transcript.join(\"\\n\")"
+---
+{"event":"phase","data":"scanning"}
+{"event":"scan","data":{"files":1,"bytes":100}}
+{"event":"totals","data":{"entries":1,"bytes":100}}
+{"event":"entry_started","data":{"id":1,"path":"home/a","size":100}}
+{"event":"bytes","data":{"input":100,"output":40}}
+{"event":"dedup","data":{"chunks_reused":1,"bytes_saved":60}}
+{"event":"entry_finished","data":{"id":1,"outcome":"done","entries_done":1}}
+{"event":"warning","data":{"path":"home/a","message":"source changed, retried"}}
+{"event":"question","data":{"id":1,"question":"confirmation","message":"Continue?"}}
+{"answer":"confirm","yes":true}
+{"event":"part_sealed","data":{"part":"p1","bytes":40}}
+{"event":"part_uploaded","data":{"part":"p1","bytes":40}}
+{"event":"snapshot_committed","data":{"snapshot":"s1"}}
+{"event":"finished","data":{"input":100,"output":40,"entries":1}}
+{"status":"succeeded","summary":{"input":100,"output":40,"entries":1},"failed_entries":0,"snapshot":"s1","warnings":[{"path":"home/a","message":"source changed, retried"}],"error":null}

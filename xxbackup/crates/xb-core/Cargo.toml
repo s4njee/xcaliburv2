@@ -1,0 +1,25 @@
+[package]
+name = "xb-core"
+description = "Headless backup, restore and repository jobs"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+xc-core.workspace = true
+xb-format.workspace = true
+xb-store.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+serde_json.workspace = true
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"

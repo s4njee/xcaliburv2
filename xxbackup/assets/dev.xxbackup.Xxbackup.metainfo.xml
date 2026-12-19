@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.xxbackup.Xxbackup</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT OR Apache-2.0</project_license>
+  <name>xxbackup</name>
+  <summary>Back up files, browse snapshots and restore data</summary>
+  <description>
+    <p>Manage backup plans and repositories from your desktop. Browse snapshots to find a previous version of a file, restore selected folders or check the health of a backup.</p>
+  </description>
+  <url type="homepage">https://github.com/s4njee/xcaliburv2</url>
+  <launchable type="desktop-id">dev.xxbackup.Xxbackup.desktop</launchable>
+  <developer id="dev.xxbackup"><name>xxbackup contributors</name></developer>
+  <content_rating type="oars-1.1"/>
+  <provides><binary>xxbackup-desktop</binary></provides>
+</component>

@@ -46,6 +46,7 @@ PROJECTS = {
     # xv is left out until its Streetlight API (probe, client_fingerprint) is on Streetlight's
     # master: it builds only against a local checkout today (xcalibur plan.md, MONO-12).
     # "xv": {"run": "-p xv --bin xv", "deny": True, "fmt": True, "apt": "base"},
+    "xxbackup": {"run": None, "deny": True, "fmt": True, "apt": "gui"},
     "xxplorer": {"run": None, "deny": False, "fmt": True, "apt": "gui"},
     "xxtract": {"run": None, "deny": True, "fmt": True, "apt": "gui"},
 }

@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://xxbackup.invalid/v1/checkpoint.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "repo_id", "snapshot_id", "sequence", "time", "parts", "entries"],
+  "properties": {
+    "format": {"const": 1},
+    "repo_id": {"$ref": "common.schema.json#/$defs/id"},
+    "snapshot_id": {"$ref": "common.schema.json#/$defs/snapshotId"},
+    "sequence": {"type": "integer", "minimum": 1, "maximum": 18446744073709551615},
+    "time": {"$ref": "common.schema.json#/$defs/time"},
+    "parts": {"type": "array", "items": {"$ref": "common.schema.json#/$defs/part"}, "uniqueItems": true},
+    "entries": {"type": "array", "items": {"$ref": "common.schema.json#/$defs/entry"}}
+  }
+}

@@ -1,0 +1,30 @@
+[package]
+name = "xb-format"
+description = "Repository format, archive parts, manifests and restore kit"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+base64.workspace = true
+blake3.workspace = true
+getrandom.workspace = true
+jiff.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+tar.workspace = true
+tempfile.workspace = true
+xc-core.workspace = true
+zstd.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"

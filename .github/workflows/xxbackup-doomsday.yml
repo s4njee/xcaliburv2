@@ -1,0 +1,67 @@
+name: xxbackup stock-tool recovery
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '23 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xxbackup-doomsday-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  linux:
+    name: Recovery on ${{ matrix.system }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["debian","alpine"]' || '["debian"]') }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libssl-dev libzstd-dev
+          rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Build and restore the snapshot
+        run: xxbackup/scripts/doomsday.sh "$RECOVERY_SYSTEM"
+        env:
+          RECOVERY_SYSTEM: ${{ matrix.system }}
+
+  freebsd:
+    name: Recovery on FreeBSD
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libssl-dev libzstd-dev
+          rustup toolchain install
+          printf 'CARGO_TARGET_DIR=%s/xxbackup-target\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the snapshot
+        run: xxbackup/scripts/doomsday.sh prepare "$GITHUB_WORKSPACE/doomsday-repo"
+      - name: Restore with stock FreeBSD tools
+        uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1
+        with:
+          release: '15.2'
+          sync: rsync
+          copyback: false
+          prepare: env ASSUME_ALWAYS_YES=yes pkg install -y age b3sum python3 zstd
+          run: python3 xxbackup/tests/doomsday/verify.py doomsday-repo
