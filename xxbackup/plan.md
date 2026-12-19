@@ -844,6 +844,9 @@ alone (owner or a fresh agent session with only `docs/format.md`), and notes not
   `tar` on PATH. Pass a new directory name to keep the sample. The [checker](scripts/check-format.py)
   validates the schemas and examples, reconstructs the tar, checks the detached index
   and runs the [single-file example kit](docs/example/restore.sh).
+  The Debian doomsday driver runs the checker offline with the spec mounted
+  read-only. It reconstructs the fixed §10 vector and compares the restored bytes
+  with `abc`. The local Debian run passed.
 - A fresh agent using only the spec and sample restored `hello.txt` manually and with
   the kit, matching bytes, mode, owner, timestamp and checksums. It also rebuilt the tar
   byte for byte. The first review caught a missing default for `--repo`. The corrected
@@ -956,18 +959,21 @@ byte-exact and pass `files.b3` in every doomsday image.
   in a newline. The script now keeps the raw parent component and preserves
   trailing newlines when resolving the repository, kit and destination paths.
   The expanded fixture passed under dash, BusyBox ash and Bash with GNU tar
-  and bsdtar, and in the Debian and Alpine doomsday containers.
+  and bsdtar. The doomsday suite passed with the expanded fixture on Debian
+  and Alpine in Docker and on FreeBSD 15.2 in QEMU.
 
 **FMT-6 — Doomsday suite** · M0 · M · FMT-5
 §9.1, in CI.
 **Done when:** CI runs it per commit (Debian) and nightly (Debian, Alpine, FreeBSD); breaking
 any list or the kit makes it fail (mutation check).
 
-**Status report · 2026-12-19 · Local recovery and hosted Debian passed**
+**Status report · 2026-12-19 · Local and hosted recovery matrix passed**
 
 - [The doomsday driver](scripts/doomsday.sh) generates a repository with the
   Rust format writer. Debian and Alpine containers restore the read-only
   fixture with stock tools and without network access.
+  The Debian job also restores the hand-built §10 example in a separate
+  container that receives only the format docs and the example checker.
 - The [verification harness](tests/doomsday/verify.py) runs the plain unsigned
   `RECOVERY.md` command blocks, checks restored bytes, paths, link identity,
   modes, timestamps and supported xattrs, and detects mutations to each kit
@@ -976,9 +982,11 @@ any list or the kit makes it fail (mutation check).
   main pushes and pull requests. Nightly and manual runs add Alpine and
   FreeBSD in QEMU. FMT-3 supplies encoded writer fixtures in M1.
 - Recovery, metadata and mutation checks passed locally on Debian trixie and
-  Alpine 3.22 in Docker and FreeBSD 15.2 in QEMU. The
-  [hosted Debian pull request job](https://github.com/s4njee/xcaliburv2/actions/runs/50468609292)
-  passed. Hosted nightly coverage remains unverified.
+  Alpine 3.22 in Docker and FreeBSD 15.2 in QEMU. GitHub passed the expanded
+  newline-path fixture in the
+  [Debian pull request job](https://github.com/s4njee/xcaliburv2/actions/runs/50471252773)
+  and in the [manually dispatched Debian, Alpine and FreeBSD matrix](https://github.com/s4njee/xcaliburv2/actions/runs/50471834442)
+  at `2a4e486a`. The first scheduled nightly run is pending.
 - Rust 1.100.1 passed `just check`, `just build`, the all-targets build and
   `just test` with 46 tests across ten packages. The fixture generator runs
   separately in the doomsday driver. FMT-1 format validation, the workflow's
@@ -1522,7 +1530,18 @@ Both the hosted xxbackup job and the Debian recovery job passed at `b1ad3437`. T
 finished red. All 11 jobs that failed also failed on the
 [baseline CI run](https://github.com/s4njee/xcaliburv2/actions/runs/49792452089).
 The shared audit reported the same `ttf-parser` and `owned_ttf_parser`
-findings. M0 remains current with owner format review and the
+findings. At follow-up `2a4e486a`, the expanded newline-path fixture passed
+in the [hosted xxbackup job](https://github.com/s4njee/xcaliburv2/actions/runs/50471252829/job/155732713424)
+alongside all 46 tests. The [hosted Debian recovery job](https://github.com/s4njee/xcaliburv2/actions/runs/50471252773/job/155732636829)
+and the [manually dispatched Debian, Alpine and FreeBSD recovery jobs](https://github.com/s4njee/xcaliburv2/actions/runs/50471834442)
+passed with the expanded fixture. The
+[follow-up shared CI run](https://github.com/s4njee/xcaliburv2/actions/runs/50471252829)
+finished with 13 failures. Twelve of those jobs also failed on the baseline,
+including the workspace dependency audit with the same two findings. The
+[xsh transfer test](https://github.com/s4njee/xcaliburv2/actions/runs/50471252829/job/155732713421)
+measured 117.2 MiB on the preferred link against a 120 MiB threshold. That test
+passed on the baseline and the initial PR head. The follow-up touched only
+xxbackup files. M0 remains current with owner format review and the
 workspace-wide CI gate still open.
 
 | Milestone | Stories | Exit criteria |
@@ -1588,3 +1607,4 @@ interim code keeps xxbackup unblocked.
 | 2026-12-19 | FMT-6 verifies a generated plain snapshot in stock environments. The Debian and Alpine runs mount the repository read-only with networking disabled. FreeBSD uses the identical verifier in QEMU. Encoded fixtures are part of FMT-3. |
 | 2026-12-19 | Preserve the existing v1 carriage-return escape in checksum lists. Pin b3sum 1.8.7 in the xxbackup CI job after reproducing the failure with Ubuntu 24.04's b3sum 1.2.0. |
 | 2026-12-19 | Retain the v1 list encoding and preserve directory names ending in newlines throughout stock recovery. The expanded fixture checks the entire restored tree for unintended paths. |
+| 2026-12-19 | Run the hand-built §10 format example in the Debian doomsday job. Mount its docs and checker read-only and use Debian's packaged schema validator so the check runs offline. |

@@ -19,6 +19,12 @@ case ${1:-debian} in
         image="xxbackup-doomsday:$distro"
         docker build -t "$image" -f "$root/tests/doomsday/Dockerfile.$distro" "$root/tests/doomsday"
         docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,nodev \
-            --mount "type=bind,source=$work/repo,target=/fixture,readonly" "$image" /fixture ;;
+            --mount "type=bind,source=$work/repo,target=/fixture,readonly" "$image" /fixture
+        if [ "$distro" = debian ]; then
+            docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,nodev \
+                --mount "type=bind,source=$root/docs,target=/format/docs,readonly" \
+                --mount "type=bind,source=$root/scripts/check-format.py,target=/format/scripts/check-format.py,readonly" \
+                --entrypoint python3 "$image" /format/scripts/check-format.py
+        fi ;;
     *) echo 'Usage: doomsday.sh [debian|alpine|prepare DIRECTORY]' >&2; exit 2 ;;
 esac

@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["jsonschema>=4.22", "referencing>=0.35"]
+# dependencies = ["jsonschema>=4.19.2", "referencing>=0.35"]
 # ///
 """Validate the v1 examples offline. Optionally materialize §10 in a new directory.
 
