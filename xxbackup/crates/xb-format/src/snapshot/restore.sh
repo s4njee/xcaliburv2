@@ -19,11 +19,25 @@ done
 [ "$#" -eq 1 ] && [ -n "$1" ] || fail 'Usage: restore.sh [--repo DIR] [--identity FILE] TARGET'
 case $1 in /*) target=$1 ;; *) target=$PWD/$1 ;; esac
 case $repo in /*) ;; *) repo=$PWD/$repo ;; esac
-kit=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
-repo=$(CDPATH='' cd -- "$repo" && pwd -P)
-parent=$(CDPATH='' cd -- "$(dirname -- "$target")" && pwd -P)
-target=$parent/$(basename -- "$target")
-case $target in "$repo"|"$repo"/*) fail 'Target lies inside the repository' ;; esac
+
+# Command substitution strips trailing newlines. Print a sentinel after the
+# physical path and remove it after the substitution.
+physical_dir() (
+    CDPATH='' cd -P -- "$1" && printf '%s.' "$PWD"
+)
+case $0 in */*) kit_path=${0%/*} ;; *) kit_path=. ;; esac
+kit=$(physical_dir "${kit_path:-/}")
+kit=${kit%.}
+repo=$(physical_dir "$repo")
+repo=${repo%.}
+while [ "$target" != / ] && [ "$target" != "${target%/}" ]; do
+    target=${target%/}
+done
+parent_path=${target%/*}
+parent=$(physical_dir "${parent_path:-/}")
+parent=${parent%.}
+target=${parent%/}/${target##*/}
+case $target in "$repo"|"${repo%/}"/*) fail 'Target lies inside the repository' ;; esac
 [ ! -e "$target" ] && [ ! -L "$target" ] || fail 'Target already exists'
 snapshot=$repo/snapshots/@SNAPSHOT_ID@
 suffix=
@@ -33,7 +47,7 @@ if [ -f "$snapshot/snapshot.json.age" ]; then
 fi
 [ -f "$snapshot/snapshot.json$suffix" ] || fail 'Snapshot is incomplete'
 
-for tool in tar od awk cmp b3sum mktemp mv mkdir rm cp cat ln stat chown chmod date touch mkfifo dirname basename rmdir; do
+for tool in tar od awk cmp b3sum mktemp mv mkdir rm cp cat ln stat chown chmod date touch mkfifo rmdir; do
     command -v "$tool" >/dev/null || fail "Missing tool $tool"
 done
 case $(tar --version) in
@@ -161,7 +175,8 @@ reserve() {
     safe_parent "$tree" "$1"
     path_mark "$1"
     mkdir "$scratch/seen/$mark" || fail 'Duplicate output path'
-    mkdir -p "$(dirname -- "$tree/$1")"
+    full_path=$tree/$1
+    mkdir -p "${full_path%/*}"
 }
 
 open_list "$kit/copies.lst0"

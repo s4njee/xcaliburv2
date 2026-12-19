@@ -77,13 +77,16 @@ fn fixture(
         ..metadata.clone()
     };
     let row_dir = tar.append("tree", directory.clone(), io::empty()).unwrap();
+    let row_newline_dir = tar
+        .append("tree/line\n", directory.clone(), io::empty())
+        .unwrap();
     // These paths match the intended glob but are unrelated historical entries.
     tar.append("file-before", metadata.clone(), &b"discard me"[..])
         .unwrap();
     let row_file = tar
         .append("file*", metadata.clone(), &b"contents"[..])
         .unwrap();
-    let raw = PathBuf::from(OsString::from_vec(b"tree/raw-\xff\n\\".to_vec()));
+    let raw = PathBuf::from(OsString::from_vec(b"tree/line\n/raw-\xff\n\\".to_vec()));
     let row_raw = tar.append(&raw, metadata.clone(), &b"raw"[..]).unwrap();
     let mut sparse_bytes = vec![0; 8192];
     sparse_bytes[4096..4100].copy_from_slice(b"data");
@@ -138,7 +141,8 @@ fn fixture(
         None,
     );
     let manifest = vec![
-        entry("tree", row_dir, &part.id, directory, 0),
+        entry("tree", row_dir, &part.id, directory.clone(), 0),
+        entry("tree/line\n", row_newline_dir, &part.id, directory, 0),
         entry("tree/sym", row_sym, &part.id, symlink_meta, 0),
         entry(raw.clone(), row_raw, &part.id, metadata, 3),
         entry(
@@ -171,11 +175,11 @@ fn stock_restore_recovers_mixed_snapshot_and_rejects_damage() {
         return;
     }
     let temp = tempfile::tempdir_in("/tmp").unwrap();
-    let repo_root = temp.path().join("repo");
+    let repo_root = temp.path().join("repo\n");
     let (repo, snapshot, raw) = fixture(&repo_root);
     let id = &snapshot.snapshot_id;
     let mut archive = repo.restore_kit(&snapshot).unwrap();
-    let kit = temp.path().join("kit");
+    let kit = temp.path().join("kit\n");
     fs::create_dir(&kit).unwrap();
     tar::Archive::new(&mut archive).unpack(&kit).unwrap();
     assert!(
@@ -186,6 +190,8 @@ fn stock_restore_recovers_mixed_snapshot_and_rejects_damage() {
 
     let shells = std::env::var("XXBACKUP_TEST_SHELLS").unwrap_or_else(|_| "sh".into());
     let program = kit.join("restore.sh");
+    let destination_parent = temp.path().join("destinations\n");
+    fs::create_dir(&destination_parent).unwrap();
     for shell in shells.split_whitespace() {
         for bsdtar in [false, true] {
             let extra_bin = temp.path().join("bin");
@@ -207,7 +213,7 @@ fn stock_restore_recovers_mixed_snapshot_and_rejects_damage() {
                     .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
             )
             .unwrap();
-            let output = temp.path().join(format!("restore-{shell}-{bsdtar}"));
+            let output = destination_parent.join(format!("restore-{shell}-{bsdtar}\n"));
             let result = Command::new(shell)
                 .arg(&program)
                 .arg(&output)
@@ -236,6 +242,8 @@ fn stock_restore_recovers_mixed_snapshot_and_rejects_damage() {
                 PathBuf::from("renamed\n")
             );
             assert_eq!(fs::read_dir(output.join("tree")).unwrap().count(), 6);
+            assert_eq!(fs::read_dir(output.join("tree/line\n")).unwrap().count(), 1);
+            assert!(!output.join("tree/line").exists());
             assert_eq!(fs::read_dir(&output).unwrap().count(), 1);
             if bsdtar {
                 fs::remove_file(tar).unwrap();

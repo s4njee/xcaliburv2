@@ -84,9 +84,10 @@ def compare(tree, repo):
     restored = os.fsencode(tree)
     inventory = {
         b"tree": set(),
+        b"tree/line\n": set(),
         b"tree/renamed\n": b"contents",
         b"tree/link": b"contents",
-        b"tree/raw-\xff\n\\": b"raw",
+        b"tree/line\n/raw-\xff\n\\": b"raw",
         b"tree/chunks": b"12345123",
         b"tree/sparse": bytes(4096) + b"data" + bytes(4092),
         b"tree/sym": b"renamed\n",
@@ -102,7 +103,7 @@ def compare(tree, repo):
         metadata = os.lstat(path)
         if os.geteuid() == 0:
             assert (metadata.st_uid, metadata.st_gid) == owner, name
-        if name == b"tree":
+        if name in (b"tree", b"tree/line\n"):
             assert stat.S_IMODE(os.stat(path).st_mode) == 0o750
             assert os.stat(path).st_mtime_ns == 1_700_000_000_123_000_000
         elif name == b"tree/sym":

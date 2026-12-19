@@ -457,6 +457,7 @@ All lists exist even when empty. In `.lst0` files every field, including
 the last, ends in one NUL. A path field contains original bytes. Use a
 NUL-capable helper such as `xargs -0` where required. Never split paths on
 whitespace, interpret names as shell code or store NULs in shell variables.
+Preserve trailing newlines when resolving directory and destination names.
 
 | File | Record, in processing order |
 |---|---|

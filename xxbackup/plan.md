@@ -664,7 +664,7 @@ As a developer, I want the workspace of §6.1 so every later story has a home.
 CI is green and `cargo tree -p xb-core` shows no GPUI. The original `--workspace` command now
 selects all of xcalibur, including the incompatible xv and GPUI feature sets (MONO-12).
 
-**Status report · 2026-12-19 · Implemented locally, CI pending**
+**Status report · 2026-12-19 · xxbackup CI passed, workspace audit remains open**
 
 - All ten crates are default workspace members on Rust 1.100.1. The four binaries exit
   unsuccessfully with an explicit message until their functionality lands. No backup or
@@ -678,8 +678,11 @@ selects all of xcalibur, including the incompatible xv and GPUI feature sets (MO
 - The CLI and desktop passed separate cargo-deny checks. The workspace audit failed on
   unmaintained `ttf-parser` and yanked `owned_ttf_parser` (both 0.25.1). The same failures
   reproduced on untouched `2a7f19a0`. Workspace-wide rustfmt also found differences outside
-  xxbackup. No audit exceptions were added. Hosted CI has not run for this change.
-- Keep FD-1 open until CI is green. The stock-tool recovery suite belongs to FMT-6.
+  xxbackup. No audit exceptions were added.
+- The [hosted xxbackup job](https://github.com/s4njee/xcaliburv2/actions/runs/50468609255/job/155724323814)
+  passed formatting, Clippy, the all-targets build, nextest and doctests.
+  Nextest ran 46 tests, including the stock-tool checksum and restore tests.
+  Keep FD-1 open while the shared workspace audit is red.
 
 **FD-2 — Errors, events and jobs** · M0 · M · FD-1
 As a frontend author, I want one job model for every long operation.
@@ -949,13 +952,18 @@ byte-exact and pass `files.b3` in every doomsday image.
 - GNU tar uses delayed directory restoration to retain fractional mtime when
   extracting children. The kit escapes literal glob characters for bsdtar.
   Optional metadata tool failures are reported during recovery.
+- A follow-up fixture reproduced an extra directory when a parent name ended
+  in a newline. The script now keeps the raw parent component and preserves
+  trailing newlines when resolving the repository, kit and destination paths.
+  The expanded fixture passed under dash, BusyBox ash and Bash with GNU tar
+  and bsdtar, and in the Debian and Alpine doomsday containers.
 
 **FMT-6 — Doomsday suite** · M0 · M · FMT-5
 §9.1, in CI.
 **Done when:** CI runs it per commit (Debian) and nightly (Debian, Alpine, FreeBSD); breaking
 any list or the kit makes it fail (mutation check).
 
-**Status report · 2026-12-19 · All three local runs passed, hosted CI pending**
+**Status report · 2026-12-19 · Local recovery and hosted Debian passed**
 
 - [The doomsday driver](scripts/doomsday.sh) generates a repository with the
   Rust format writer. Debian and Alpine containers restore the read-only
@@ -968,8 +976,9 @@ any list or the kit makes it fail (mutation check).
   main pushes and pull requests. Nightly and manual runs add Alpine and
   FreeBSD in QEMU. FMT-3 supplies encoded writer fixtures in M1.
 - Recovery, metadata and mutation checks passed locally on Debian trixie and
-  Alpine 3.22 in Docker and FreeBSD 15.2 in QEMU. M0 awaits the owner's
-  format review and a hosted CI run.
+  Alpine 3.22 in Docker and FreeBSD 15.2 in QEMU. The
+  [hosted Debian pull request job](https://github.com/s4njee/xcaliburv2/actions/runs/50468609292)
+  passed. Hosted nightly coverage remains unverified.
 - Rust 1.100.1 passed `just check`, `just build`, the all-targets build and
   `just test` with 46 tests across ten packages. The fixture generator runs
   separately in the doomsday driver. FMT-1 format validation, the workflow's
@@ -1507,9 +1516,14 @@ CI job installs b3sum 1.8.7 for the stock-tool checks. Ubuntu 24.04's b3sum
 guide specify 1.8.1 or newer.
 The isolated candidate passed the locked all-targets build, formatting,
 Clippy, all 46 tests under Cargo and nextest, and the Debian recovery suite.
-The draft review is authorized. Hosted checks and owner review are pending. The
-[baseline CI run](https://github.com/s4njee/xcaliburv2/actions/runs/49792452089)
-already reports failures in the shared audit and other projects.
+The candidate is open as [draft PR #2](https://github.com/s4njee/xcaliburv2/pull/2).
+Both the hosted xxbackup job and the Debian recovery job passed at `b1ad3437`. The
+[shared CI run](https://github.com/s4njee/xcaliburv2/actions/runs/50468609255)
+finished red. All 11 jobs that failed also failed on the
+[baseline CI run](https://github.com/s4njee/xcaliburv2/actions/runs/49792452089).
+The shared audit reported the same `ttf-parser` and `owned_ttf_parser`
+findings. M0 remains current with owner format review and the
+workspace-wide CI gate still open.
 
 | Milestone | Stories | Exit criteria |
 |---|---|---|
@@ -1573,3 +1587,4 @@ interim code keeps xxbackup unblocked.
 | 2026-12-19 | FMT-5 keeps the draft v1 restore lists. GNU tar delays directory restoration to retain fractional mtime. The kit escapes bsdtar glob patterns when deriving its selection list from raw names. |
 | 2026-12-19 | FMT-6 verifies a generated plain snapshot in stock environments. The Debian and Alpine runs mount the repository read-only with networking disabled. FreeBSD uses the identical verifier in QEMU. Encoded fixtures are part of FMT-3. |
 | 2026-12-19 | Preserve the existing v1 carriage-return escape in checksum lists. Pin b3sum 1.8.7 in the xxbackup CI job after reproducing the failure with Ubuntu 24.04's b3sum 1.2.0. |
+| 2026-12-19 | Retain the v1 list encoding and preserve directory names ending in newlines throughout stock recovery. The expanded fixture checks the entire restored tree for unintended paths. |
