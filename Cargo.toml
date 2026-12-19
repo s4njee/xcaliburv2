@@ -56,6 +56,16 @@ members = [
     "xv/crates/xv-keymap",
     "xv/crates/xv-server",
     "xv/crates/xv-viewer",
+    "xxbackup/crates/xb-console",
+    "xxbackup/crates/xb-core",
+    "xxbackup/crates/xb-format",
+    "xxbackup/crates/xb-fuse",
+    "xxbackup/crates/xb-proto",
+    "xxbackup/crates/xb-store",
+    "xxbackup/crates/xb-ui",
+    "xxbackup/crates/xxbackup",
+    "xxbackup/crates/xxbackup-desktop",
+    "xxbackup/crates/xxbackupd",
     "xxplorer/crates/xx-archive",
     "xxplorer/crates/xx-convert",
     "xxplorer/crates/xx-core",
@@ -128,6 +138,16 @@ default-members = [
     "xv/crates/xv-ctl",
     "xv/crates/xv-keymap",
     "xv/crates/xv-viewer",
+    "xxbackup/crates/xb-console",
+    "xxbackup/crates/xb-core",
+    "xxbackup/crates/xb-format",
+    "xxbackup/crates/xb-fuse",
+    "xxbackup/crates/xb-proto",
+    "xxbackup/crates/xb-store",
+    "xxbackup/crates/xb-ui",
+    "xxbackup/crates/xxbackup",
+    "xxbackup/crates/xxbackup-desktop",
+    "xxbackup/crates/xxbackupd",
     "xxplorer/crates/xx-archive",
     "xxplorer/crates/xx-convert",
     "xxplorer/crates/xx-core",
@@ -151,6 +171,7 @@ default-members = [
 exclude = [
     "xs/rs/vendor", "xxplorer/vendor", "crates/common/x-link/vendor",
     "xs/third_party",
+    "xxbackup/third_party",
     "xxplorer/third_party",
     "xxtract/third_party",
     "xxplorer/spikes/shares/nfs-server",
@@ -208,6 +229,7 @@ ignore = { version = "0.4" }
 hex = { version = "0.4" }
 image = { version = "0.25.10", default-features = false }
 imagesize = { version = "0.14" }
+insta = { version = "1", default-features = false }
 iroh = { version = "=1.4.2", default-features = false }
 jiff = { version = "0.2" }
 kamadak-exif = { version = "0.6" }
@@ -315,6 +337,13 @@ x-sockets = { version = "0.1.0", path = "crates/common/x-sockets" }
 x-term = { version = "0.1.0", path = "crates/common/x-term" }
 x-docs = { version = "0.1.0", path = "crates/common/x-docs" }
 x-time = { version = "0.1.0", path = "crates/common/x-time" }
+xb-core = { path = "xxbackup/crates/xb-core" }
+xb-format = { path = "xxbackup/crates/xb-format" }
+xb-fuse = { path = "xxbackup/crates/xb-fuse" }
+xb-proto = { path = "xxbackup/crates/xb-proto" }
+xb-store = { path = "xxbackup/crates/xb-store" }
+xb-ui = { path = "xxbackup/crates/xb-ui" }
+xs-wire = { path = "xs/rs/xs-wire" }
 xt-core = { path = "xxtract/crates/xt-core" }
 xt-ui = { path = "xxtract/crates/xt-ui" }
 xv-ctl = { path = "xv/crates/xv-ctl" }

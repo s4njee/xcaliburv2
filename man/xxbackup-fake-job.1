@@ -1,0 +1,61 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XXBACKUP-FAKE-JOB 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xxbackup\-fake\-job \- Simulate a backup to test progress and exit codes without accessing files
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxxbackup fake\-job\fR [\fB\-\-outcome\fR] [\fB\-\-repo\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-command\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] [\fIPATH\fR] 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Simulate a backup to test progress and exit codes without accessing files
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-\-outcome\fR \fI<STATUS>\fR [default: success]
+Simulated job outcome
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+success
+.IP \(bu 2
+partial
+.IP \(bu 2
+failed
+.IP \(bu 2
+cancelled
+.RE
+.TP
+\fB\-\-repo\fR \fI<REPO>\fR
+Local repository path or configured name
+.TP
+\fB\-\-password\-file\fR \fI<FILE>\fR
+Read the password from FILE (reserved, currently unused)
+.TP
+\fB\-\-password\-command\fR \fI<COMMAND>\fR
+Read the password from COMMAND\*(Aqs stdout (reserved, currently unused)
+.TP
+\fB\-\-json\fR
+Stream one JSON object per job event to stdout
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+Suppress human\-readable progress and summaries
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Show job phases (\-vv also shows individual entries)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIPATH\fR] [default: example.txt]
+Entry name to report
+.SH "SEE ALSO"
+.BR xxbackup (1)

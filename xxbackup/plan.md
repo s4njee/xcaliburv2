@@ -7,8 +7,8 @@ archives with BLAKE3 manifests, so it can be restored with stock tools (`tar`, `
 
 It is built on the owner's two engines, **xc** (archive engine: tar records, codecs, confined
 extraction, jobs/events/questions) and **xs** (parallel rsync work-alike: fast tree scanning, a
-pipelined wire protocol, ssh/iroh/UDP transports), and its desktop app is a GPUI app in the
-**Blackbird** design system, a sister to **xxplorer** and **xxtract**.
+pipelined wire protocol, ssh/iroh/UDP transports), and its GPUI desktop app uses the same
+**Dark** preset as **xxplorer**.
 
 > **For agents.** This file is the single source of truth for scope, architecture and order of
 > work. It is written to be usable with no other context. Start with §0, then work the milestone
@@ -20,16 +20,16 @@ pipelined wire protocol, ssh/iroh/UDP transports), and its desktop app is a GPUI
 
 ## 0. Quick start for any agent
 
-| What | Where (repo root is `/home/sanjee/Projects/xxbackup` on the owner's machine) |
+| What | Where (relative to `xcalibur/xxbackup/`) |
 |---|---|
 | This plan | `plan.md` |
-| Repository format spec (written by FMT-1) | `docs/format.md`, copied into every repository as `XXBACKUP-FORMAT.md` |
+| Repository format v1 | [Specification](docs/format.md), copied as `XXBACKUP-FORMAT.md`, [schemas](docs/schema/) and [recovery template](docs/RECOVERY.md) |
 | UI design (source of truth for look) | `design/` — read `design/README.md` first (§5) |
-| Design tokens | `design/theme/blackbird-indigo.css` (the variant xxbackup uses), `design/ds/blackbird/tokens.json`; component metrics in `design/ds/blackbird/components/bundle.css` |
+| Design tokens | `design/theme/xxplorer-dark.css` and `crates/xb-ui/src/theme.rs` override the canvas defaults in `design/ds/blackbird/components/bundle.css` |
 | The archive engine (`xc-core`) | `../xc/` in the xcalibur workspace |
 | xc contract docs | `../xc/docs/integration.md`, `jobs.md`, `events.md`, `errors.md`, `worker.md`, `api-stability.md`, `adr/` |
-| The sync engine (`xs`, `xs-rs`, `xs-wire`, `xs-helper`, `xs-blast`) | `../xs/` in the xcalibur workspace (`../xs/rs/` holds the Rust port) |
-| xxtract plan (sister app: conventions, port map, Blackbird → GPUI mapping) | `~/Projects/xxtract/plan.md` |
+| The sync engine (`xs-engine`, `xs-rs`, `xs-wire`, `xs-helper`, `xs-blast`) | `../xs/` in the xcalibur workspace (`../xs/rs/` holds the Rust port) |
+| xxtract plan (sister app: conventions, port map, Blackbird → GPUI mapping) | `../xxtract/plan.md` |
 | xxplorer (code to port: theme, CSD, widgets, list view, job UI) | `../xxplorer/` in the xcalibur workspace |
 | mkit (GPUI component kit) | `third_party/mkit/` after `scripts/fetch-mkit.sh` |
 | restic / borg parity matrix | §2 |
@@ -38,17 +38,26 @@ pipelined wire protocol, ssh/iroh/UDP transports), and its desktop app is a GPUI
 | Milestones | §11 |
 | Open questions / decision log | §12 / §13 |
 
-Bootstrap on a fresh checkout (after FD-1 creates the scripts):
+From `xxbackup/` in a fresh xcalibur checkout, use the Linux GUI build prerequisites
+in the [shared CI workflow](../.github/workflows/ci.yml) and run
 
 ```bash
-./scripts/fetch-mkit.sh   # optional; xc, xs and xxplorer are sibling folders in xcalibur
+just build
+just check
+just test
 ```
+
+Without `just`, build and test the same ten packages with Cargo
 
 ```bash
-cargo build --workspace && cargo test --workspace
+cargo build --locked -p 'xb-*' -p 'xxbackup*'
+cargo test --locked -p 'xb-*' -p 'xxbackup*'
 ```
 
-Host: CachyOS (Arch), Linux 7.3, KDE Plasma on Wayland, Rust 1.98.0 (edition 2024).
+Cargo fetches mkit automatically. For a separate source checkout, run
+`./scripts/fetch-mkit.sh` (optional, requires Git and Python 3.11+).
+
+Host: CachyOS (Arch), Linux 7.3, KDE Plasma on Wayland, Rust 1.100.1 (edition 2024).
 
 ### 0.1 Working agreement (applies to every story)
 
@@ -69,14 +78,14 @@ Host: CachyOS (Arch), Linux 7.3, KDE Plasma on Wayland, Rust 1.98.0 (edition 202
 - Filenames are bytes (`OsStr`/`PathBuf`, raw bytes in the format); never `to_str().unwrap()`.
 - Secrets (passphrases, repository keys, cloud credentials) travel only as a `Secret` type that
   zeroizes on drop and has no `Debug`/`Display`; never in argv, env dumps, logs or crash reports.
-- Exact (`=`) pins on the GPUI family; mkit, xc and xs by git `rev`, matching the fetch scripts.
-  Bump a pin in its own change.
+- Keep exact GPUI versions and the mkit git revision in the root Cargo manifest. Use workspace
+  paths for xc and xs. Bump a pin in its own change.
 - Code ported from xxplorer/xxtract starts with a provenance line:
   `// Ported from xxplorer crates/xx-ui/src/csd.rs @ <rev>; keep in step.`
-- Before claiming done: `cargo fmt --check`,
-  `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, and for
-  format-touching stories `scripts/doomsday.sh`. For UI stories also compare a screenshot against
-  the artboard (§9.4). Report what you ran and what you could not check.
+- Run `just check` (rustfmt and Clippy for all targets with `-D warnings`), `just test` and
+  `just build` for all xxbackup packages. For format changes run `scripts/doomsday.sh` once
+  FMT-6 lands. For UI changes compare a screenshot against the artboard (§9.4). Report what
+  you ran and what you could not check.
 - Record decisions in §13 with a date.
 
 ---
@@ -182,7 +191,7 @@ restore in 2046**.
 | Signed snapshots (tamper evidence) | — | — | ★ minisign | SEC-4 |
 | Scheduler, daemon, notifications, RPO alerts | — (external) | — (borgmatic) | ★ built in | DMN-* |
 | Restore drills (automatic test restores) | — | — | ★ | RES-8 |
-| Desktop GUI | third-party | Vorta | ★ GPUI, Blackbird | GUI-* |
+| Desktop GUI | third-party | Vorta | ★ GPUI, xxplorer Dark | GUI-* |
 | Fleet console, RBAC, SSO, audit, reports | — | — | ★ | FLT-* |
 | Tape (LTO) export | — | — | ★ via xc's Linux tape support | STO-9 |
 
@@ -194,9 +203,9 @@ restore in 2046**.
 
 | Layer | Choice | Why |
 |---|---|---|
-| Language | **Rust 2024**, toolchain 1.98.0, MSRV 1.92 | Same as xxtract/xxplorer; memory safety for a program that parses untrusted repositories |
-| Tar records, codecs, confined extraction, job model | **xc-core** (git rev) | Owner's engine; GNU/PAX/sparse/xattr/ACL/SELinux records, cap-std confined extraction, typed events, worker process |
-| Tree scanning, wire framing, transports | **xs-rs / xs-wire / xs-helper / xs-blast** (git rev) | Owner's engine; parallel getdents64 + statx walker, pipelined framing, iroh NAT traversal, rate-based UDP |
+| Language | **Rust 2024**, toolchain 1.100.1, MSRV 1.100 | Same as xxtract/xxplorer; memory safety for a program that parses untrusted repositories |
+| Tar records, codecs, confined extraction, job model | **xc-core** (workspace path) | Owner's engine; GNU/PAX/sparse/xattr/ACL/SELinux records, cap-std confined extraction, typed events, worker process |
+| Tree scanning, wire framing, transports | **xs-engine / xs-wire / xs-helper / xs-blast** (workspace paths) | Owner's engine; parallel getdents64 + statx walker, pipelined framing, iroh NAT traversal, rate-based UDP |
 | Hashing | **`blake3`** (SIMD, `rayon` for large files) | ~6 GB/s/core with AVX-512; tree mode parallelises big files; stock `b3sum` verifies |
 | Chunking | **`fastcdc`** (FastCDC 2020, normalised chunking) | The current best CDC; same family as restic/borg's rolling-hash chunkers but faster |
 | Compression | **`zstd`** with the zstd **seekable format** (independent frames + seek table in a skippable frame) | Stock `zstd -d` decodes it; xxbackup seeks to one file without reading the whole part |
@@ -207,7 +216,7 @@ restore in 2046**.
 | Local catalog / cache | **SQLite** (`rusqlite`, bundled, WAL) | Snapshot catalog for find/browse/GUI; always derived, always rebuildable from the repository |
 | Excludes | **`ignore`** / `globset` (ripgrep's crates) | gitignore semantics everyone knows |
 | FUSE | **`fuser`** | Mount snapshots |
-| GUI | **gpui-pre =0.3.5 + mkit**, Blackbird theme | Sister apps' stack (xxtract §2.1) |
+| GUI | **gpui-pre =0.3.5 + mkit**, xxplorer Dark | Sister apps' stack (xxtract §2.1) |
 | Daemon IPC | JSON Lines over a Unix socket, versioned, polkit for privileged actions | Same framing style as xc's worker protocol; trivially scriptable |
 | Fleet console | **axum** + **PostgreSQL** (`sqlx`), OIDC (`openidconnect`), agents over iroh or mTLS | Boring, proven server stack |
 | Secrets on the desktop | **`oo7`** (Secret Service) | Same as xxtract §10 Q7 |
@@ -218,33 +227,21 @@ restore in 2046**.
 
 ### 3.2 Pins
 
-```toml
-[workspace.package]
-edition = "2024"
-rust-version = "1.92"
+[The workspace manifest](../Cargo.toml) and [lockfile](../Cargo.lock) own dependency
+versions. [The toolchain](../rust-toolchain.toml) pins Rust 1.100.1. Each xxbackup package
+sets `edition = "2024"` and `rust-version = "1.100"` and uses xxplorer's per-package lints.
 
-[workspace.dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.5" }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.5", features = ["wayland", "x11"] }
-mkit = { git = "https://github.com/s4njee/mkit", rev = "7843ec5964d357328c94771c454a4423a7ebf85f", default-features = false }
-xc-core = { git = "https://github.com/s4njee/xc", rev = "<XC_REV>", default-features = false }
-xs-wire = { git = "https://github.com/s4njee/xsyncv4", rev = "<XS_REV>" }
-# xs-scan does not exist yet: XS-1 / xs LIB-1 extracts it from xs-rs.
-```
-
-- `XC_REV` starts at `e176e70` (API-10, 2026-12-06) or later; pin only commits on `origin`.
-- `XS_REV` must be a commit whose `rs/` contains `xs-wire` and `xs-rs`. The iroh helper and
-  xs-blast currently live in the owner's lab copy (`~/Projects/xsyncv4-rs-iroh`, from
-  `rs/` @ `b933b37f`); XS-3/XS-5 wait until they are pushed upstream.
-- While developing against unreleased engine work use a gitignored `.cargo/config.toml` with
-  `[patch."https://github.com/s4njee/xc"]` / `[patch."https://github.com/s4njee/xsyncv4"]` path
-  overrides, exactly as xxtract §2.1.
+- `gpui-pre` and `gpui-pre-platform` are pinned to `=0.3.5`. The desktop enables Wayland
+  and X11. The workspace carries xxplorer's Linux GPUI patch.
+- mkit uses git revision `7843ec5964d357328c94771c454a4423a7ebf85f` with defaults off.
+- `xc-core` (default features off) and `xs-wire` come from the sibling projects. The scanner
+  lives in `xs-engine`. XS-1 still needs a public scanner API (§7.2).
 
 ### 3.3 Vendored sources (fetched, gitignored)
 
 | Script | Clones | Pinned by |
 |---|---|---|
-| `scripts/fetch-mkit.sh` | `s4njee/mkit` → `third_party/mkit` | `MKIT_REV` = Cargo `rev` |
+| `scripts/fetch-mkit.sh` | `s4njee/mkit` → `third_party/mkit` | `workspace.dependencies.mkit.rev` read from `../Cargo.toml` |
 
 xc, xs and xxplorer are not fetched: they are sibling folders in the xcalibur workspace (xcalibur plan.md, MONO-3).
 
@@ -285,9 +282,10 @@ who has never heard of xxbackup. Where they disagree, fix this section.
       files.b3[.age]                  `b3sum --check` list for the restored tree
       parts.b3                        `b3sum --check` list for the stored part objects (never encrypted)
       restore-kit.tar[.age]           restore.sh + NUL-separated member lists (§4.6)
-      snapshot.sig                    minisign signature of snapshot.json (optional, SEC-4)
-  locks/<lock-id>.json
-  pending-deletes/<prune-id>.json     two-phase prune ledger (RET-2)
+      snapshot.sig[.age]              detached minisign signature over the stored commit (SEC-4)
+  snapshots/<snap-id>.<sequence>.checkpoint[.age]   immutable progress record (BAK-5)
+  locks/<lock-id>.json                one immutable lease event (RET-8)
+  pending-deletes/<prune-id>.json[.age]   two-phase prune ledger (RET-2)
 ```
 
 - `<part-id>` is the lowercase hex BLAKE3 of the object's stored bytes, so `b3sum` of any part
@@ -301,20 +299,22 @@ who has never heard of xxbackup. Where they disagree, fix this section.
 ### 4.3 Parts
 
 - A part is one **POSIX pax tar** stream (xc's pax writer), capped at `part_target_size`
-  (default 128 MiB, range 16 MiB–4 GiB; §12 Q5). Members never span parts. A part is complete
-  and extractable on its own (`tar -xf part.tar`).
+  (default 128 MiB, range 16 MiB–4 GiB; §12 Q5), including the index and end blocks.
+  Only an indivisible standalone file may exceed the target in a part of its own.
+  Members never span parts. Each decoded part is extractable on its own (`tar -xf part.tar`).
 - **Whole-file members**: files below the chunking threshold (default 8 MiB) are stored as one
   member **under their real relative path** (`home/alice/report.odt`) with their real metadata
   (mode, uid/gid and names, mtime ns, xattrs as `SCHILY.xattr.*`, POSIX ACLs as `SCHILY.acl.*`,
   sparse maps as GNU sparse 1.0, symlinks, hardlinks within the part, devices, fifos). A plain
-  `tar -xpf` of a part gives back real, usable files.
+  `tar -xpf` of a part gives back real, usable files. The internal root `.xxb` is reserved.
+  Normal snapshots escape that source component under `.xxb/u/` as specified in §4 of the spec.
 - **Chunked members**: files at or above the threshold are cut by FastCDC (min 512 KiB, avg
   2 MiB, max 8 MiB) and each chunk is a member named `.xxb/c/<id>`. Reassembly is `cat` of the
   chunks in manifest order (restore kit does it).
 - Every member carries a pax record `XXBACKUP.b3=<hex>` with the BLAKE3 of its content (stock tar
   ignores unknown pax keywords).
 - The **last member** of every part is `.xxb/part.json`: the part's index (member name, header
-  offset, data offset, length, b3, id). The `.idx` object is a byte-identical sidecar so an index
+  offset, data offset, length, b3, id). The decoded `.idx` is a byte-identical sidecar so an index
   rebuild never downloads data.
 - **Directories** are written as members only when their metadata changed since the parent
   snapshot (the manifest always has all of them).
@@ -339,14 +339,15 @@ literal `.tar` files.
   (ns), size, xattrs, ACLs, link target, hardlink group, device numbers, sparse map, `b3`
   (plain BLAKE3 of the file content), and `loc`: either `{part, member}` or `{chunks:[id…]}`.
   First line is a header object with the format version and snapshot id.
-- `files.b3`: exactly `b3sum`'s output format for every regular file, paths relative to the
-  restore root, with b3sum's backslash escaping for names containing `\` or newline.
-  After any restore: `cd restored && b3sum --check ../files.b3`.
+- `files.b3`: Unix `b3sum` format for every regular and hard-link path, escaping backslash,
+  LF and CR. For invalid UTF-8 and U+FFFD, check through temporary hard-link names from
+  `verify.lst0` before removing them. Other trees can be checked directly with
+  `cd restored && b3sum --check ../files.b3`.
 - `parts.b3`: `b3sum` lines for every stored part object (ciphertext if encrypted), paths
   relative to the repository root. Anyone with read access can run
   `cd repo && b3sum --check snapshots/<id>/parts.b3` without keys.
-- `snapshot.json` records the BLAKE3 of `manifest.jsonl.zst`, `files.b3` and `restore-kit.tar`,
-  so a signature over `snapshot.json` covers the whole snapshot (Merkle-style).
+- `snapshot.json` binds the stored bytes of the manifest, both checksum lists, the restore
+  kit, parts and indexes. Publish any signature over the stored commit before the commit itself.
 
 ### 4.6 Restore kit and recovery guarantees
 
@@ -355,17 +356,18 @@ literal `.tar` files.
 ```text
 parts.txt                   part objects in extraction order
 members/<part-id>.lst0      NUL-separated member names to extract from each part (tar --null -T)
-copies.lst0                 NUL-separated (stored path, snapshot path) pairs for content
-                            deduplicated from an earlier file name
+copies.lst0                 (part id, stored path, snapshot path) for reused or renamed data
 chunked.lst0                for each large file: target path, its chunk members, empty record
-fixups.lst0                 entries whose metadata changed without a content change
+links.lst0                  primary and new hard-link paths
+verify.lst0                 original paths and temporary aliases for stock b3sum
+fixups.lst0                 changed or synthesized metadata
                             (mode, owner, mtime to the second; xattrs/ACLs via setfattr/setfacl when present)
 ```
 
 `restore.sh [--repo DIR] [--identity FILE] TARGET` checks the tools exist, verifies parts with
-`b3sum --check parts.b3`, decrypts/decompresses each part through a pipe, extracts only its listed
-members into a staging dir, applies copies, chunk reassembly and fixups, moves into `TARGET`, and
-finishes with `b3sum --check files.b3`.
+`b3sum --check parts.b3`, checks each decoder's exit status and extracts selected members
+into per-part staging directories. It assembles the tree, verifies `files.b3` with any
+temporary aliases, applies final metadata and only then publishes a new `TARGET`.
 
 | Guarantee | Normal snapshot | Standalone snapshot (`--standalone`, FMT-8) |
 |---|---|---|
@@ -376,7 +378,7 @@ finishes with `b3sum --check files.b3`.
 | Restore with **just** `for p in parts; do tar -x; done` | — (needs the kit) | ✓ |
 
 `RECOVERY.md` explains all of it in plain language with copy-paste commands for this repository's
-exact layers, and is regenerated whenever settings change.
+exact layers. It is written once at initialization alongside the immutable settings.
 
 ### 4.7 Keys and identifiers
 
@@ -414,30 +416,35 @@ restored in CI forever.
 
 `design/` holds the canvas copy; `design/README.md` lists every file and links the canvas
 (`https://claude.ai/artifact/UjYvZxfTHLnXe9LKpHb5ZV`).
-**Inline styles are the spec**, resolved through `design/theme/blackbird-indigo.css`. Where this
-section and a mockup disagree, the mockup wins and this section gets fixed.
+Follow the local artboards for layout and content. Resolve styles through
+[`design/theme/xxplorer-dark.css`](design/theme/xxplorer-dark.css), loaded after the canvas
+components. The owner’s theme decision in §13 takes precedence over the original canvas.
 
 ### 5.2 Global look
 
-- Theme: Blackbird, **indigo accent** (`--accent #818cf8`, `--accent-text #c7cdfd`,
-  `--accent-tint rgba(129,140,248,0.10)`, `--on-accent #0b0c0d`) so the three sister apps are
-  told apart at a glance: xxplorer amber, xxtract red, xxbackup indigo (§12 Q1). Every other token
-  is Blackbird's.
-- Dark only in v1. Dense: 26 px rows, 12–13 px UI text, tabular numbers everywhere.
-- Fonts: IBM Plex Sans (UI), IBM Plex Mono (paths, hashes, snapshot ids, sizes, logs).
-- Radii: chip 2, control 3, card 4, panel 6, native control 7, window 11. Focus ring 2 px accent.
-- Icons: 16 px stroke icons (stroke 1.75, round caps), extracted from the mockups' inline SVG.
+- Use **xxplorer Dark** (`Scheme::MkitDark`) with the near-black red background tint from
+  [xxplorer](../xxplorer/crates/xx-ui/src/theme.rs). The canvas and sidebar are `#050303`,
+  panels are `#0c0909` and raised controls are `#120f0f`. Use `#ff454d` for the accent,
+  links and 2 px focus ring. Primary buttons use black text for contrast.
+- Lay 6% white over a hovered row and 10% over a selected row. Omit the selection stripe.
+- Use 28 px rows and 13 px Inter body text with a 20 px line height. Use tabular figures
+  and OpenMono for paths, hashes, snapshot IDs, sizes and logs.
+- Corner radii in pixels are 4 for chips, 6 for controls and cards, 10 for panels,
+  7 for native controls and 11 for windows.
+- Use the 16 px icons in `assets/icons/` with 1.75 px strokes and round caps.
 - Status colours carry meaning consistently: `--progress-complete` = protected/succeeded,
   `--status-warn` = degraded/late, `--status-error` = failed/at risk, `--progress-active` =
   running, `--rate-up` = upload/replication, `--label-apps` (violet) = immutable/locked.
 
 ### 5.3 Window and navigation
 
-CSD window (as xxtract §3.3): title bar 52 px with the app mark, a global **search across
-snapshots** field, a connection chip (Local daemon / Console host) and window controls. Left
+Follow xxplorer’s inset Dark layout. The app mark sits above the full-height sidebar.
+The content panel has 10 px corners and an 8 px margin along the top, right and bottom.
+Its 52 px draggable title bar contains the current section, connection chip, global
+**search across snapshots** field, backup and restore actions and Linux window controls. Left
 **sidebar** (220 px, `--bg-sidebar`): *Overview, Plans, Snapshots, Restore, Repositories, Jobs,
-Hosts* (fleet only), *Reports* (fleet only), *Settings*, each a Blackbird `SidebarItem` with a
-count or status dot; below it a "Protection" mini-card with the 3-2-1-1-0 score. Status bar
+Hosts* (fleet only), *Reports* (fleet only), *Settings*, each with a stroke icon and an
+optional count or status dot. A "Protection" card below shows the 3-2-1-1-0 score. Status bar
 28 px: daemon state, next scheduled run, live upload rate.
 
 ### 5.4 Screens and dialogs (artboards)
@@ -451,7 +458,7 @@ count or status dot; below it a "Protection" mini-card with the 3-2-1-1-0 score.
 | `Restore.dc.html` (880×680) | Restore wizard: what (selection summary), where (original / other folder / download as archive), conflicts policy, verify, dry-run result |
 | `Repositories.dc.html` (1440×900) | Repository list with backend, encryption, immutability window, size, last check, health; detail with keys and recovery-kit actions |
 
-Component mapping (Blackbird → GPUI) is xxtract plan §3.5 unchanged; port its `bb::` wrappers.
+Use xxtract plan §3.5 to map canvas components to GPUI. Style the wrappers with §5.2.
 
 ---
 
@@ -460,8 +467,9 @@ Component mapping (Blackbird → GPUI) is xxtract plan §3.5 unchanged; port its
 ### 6.1 Workspace
 
 ```text
+../             Cargo.toml, Cargo.lock, rust-toolchain.toml, deny.toml and CI shared by xcalibur
 xxbackup/
-  Cargo.toml  rust-toolchain.toml  rustfmt.toml  deny.toml  plan.md  AGENTS.md  CLAUDE.md (→ AGENTS.md)
+  justfile  rustfmt.toml  plan.md  AGENTS.md  CLAUDE.md (→ AGENTS.md)
   docs/       format.md (normative), threat-model.md, adr/, runbooks/
   design/     design reference (§5)
   assets/     icons, fonts, desktop file, metainfo, systemd units, polkit policy
@@ -484,7 +492,7 @@ xxbackup/
 ```
 
 Dependency direction: `xxbackup-desktop → xb-ui → xb-proto`; `xxbackupd, xxbackup → xb-core →
-xb-format, xb-store`; `xb-format → xc-core`; `xb-core → xs-scan` (XS-1); `xb-store → xs-wire`.
+xb-format, xb-store`; `xb-format, xb-core → xc-core`; `xb-core → xs-scan` (XS-1); `xb-store → xs-wire`.
 
 **The GUI never links the engine.** It talks to `xxbackupd` over IPC (or to the console), so a
 backup keeps running when the window closes, privileged backups run as root without a root GUI,
@@ -504,9 +512,10 @@ upload (xb-store, P concurrent, retry) → index commit → manifest/kit/snapsho
 - The dedup index is an on-disk hash table (SQLite or a sorted, mmapped table rebuilt from
   `.idx` files) plus an in-memory filter; 10M chunks must not need 10 GB of RAM (restic's known
   weak spot).
-- Events follow xc's model (`Totals`, `Phase`, `EntryStarted`, `Bytes`, `EntryFinished`,
-  `Warning`, `Question`, `Finished`) extended with `PartSealed`, `PartUploaded`, `Dedup`; the CLI,
-  daemon and GUI are consumers.
+- Events follow xc's model (`Totals`, `Scan`, `Phase`, `EntryStarted`, `Bytes`, `EntryFinished`,
+  `Warning`, `Question`, `Finished`) extended with `PartSealed`, `PartUploaded`, `Dedup` and
+  `SnapshotCommitted`. The CLI and daemon consume the job stream directly. The GUI receives
+  events through daemon IPC.
 
 ### 6.3 Restore pipeline
 
@@ -549,13 +558,14 @@ What xxbackup uses as is: `job::Engine` / `Request::Extract` for restores into a
 `questions` (conflict policies), `worker` (untrusted restores), `progress` event types,
 `error::ErrorKind`, `capabilities`, `Request::Create` for `dump --archive zip|7z|tar.*`.
 
-Gaps — to be filed in xc's backlog under a new **BKP** prefix (proposed IDs; the xc owner assigns
-the real ones). Until they land, `xb-format` uses `interim` code behind traits:
+The [xc backlog](../xc/backlog.md#the-library-for-xxbackup) maps the proposed BKP IDs
+to LIB-1, LIB-11, LIB-2 with LIB-6, LIB-12 and LIB-8 respectively. Until the supported
+interfaces land, `xb-format` keeps interim implementations behind traits.
 
 | Proposed xc story | Needed by | What |
 |---|---|---|
 | **BKP-1 Streaming pax writer API** | FMT-2 | Supported (not `doc(hidden)`) writer: append a member from a reader with full metadata and **custom pax records**, report header and data offsets, flush on a size cap. Today `tarball`/`entry` are frontend-only (api-stability.md). |
-| **BKP-2 Member reader at offset** | RES-7 | Read one member's header + data given an offset into an uncompressed tar stream. |
+| **BKP-2 Member reader at offset** | FMT-2, RES-7 | Read one member's header + data given an offset into an uncompressed tar stream. |
 | **BKP-3 Seekable zstd** | FMT-3 | Writer emitting independent frames + seek table; reader seeking by uncompressed offset. Pairs with xc's planned multi-threaded codecs. |
 | **BKP-4 Extract from member streams** | RES-4 | Confined extraction where members come from the caller (many parts), not one archive path, keeping conflict policies, questions, metadata restore and delayed directory attributes. |
 | **BKP-5 Metadata capture API** | BAK-7 | Read xattrs, ACLs, SELinux label, sparse map of a source file the same way xc's tar writer would, so manifest and member agree. |
@@ -602,7 +612,7 @@ Compared against the latest restic and borg releases on the same machine and cor
 ### 8.3 Accessibility
 
 As xxtract §6.2: keyboard reachable, 2 px focus ring, AccessKit roles/labels, colour never the
-only signal (status dots always paired with a word), 4.5:1 contrast test on the indigo variant.
+only signal (status dots always paired with a word), 4.5:1 contrast test on xxplorer Dark.
 
 ---
 
@@ -613,7 +623,7 @@ only signal (status dots always paired with a word), 4.5:1 contrast test on the 
 `scripts/doomsday.sh` builds repositories with xxbackup, then restores them in Docker images that
 contain **no xxbackup code**: Debian stable (GNU tar, zstd, age, b3sum), Alpine (bsdtar via
 libarchive-tools, rage), and FreeBSD-in-QEMU nightly (base bsdtar). It runs `restore.sh` and the
-`RECOVERY.md` commands verbatim, then `b3sum --check files.b3`, and compares metadata against the
+`RECOVERY.md` commands verbatim, checks `files.b3` with any required aliases, and compares metadata against the
 source tree. Runs on every commit (Debian) and nightly (all).
 
 ### 9.2 Engine
@@ -644,12 +654,32 @@ criteria hold and §0.1's checks pass.
 
 **FD-1 — Repository and workspace** · M0 · M · —
 As a developer, I want the workspace of §6.1 so every later story has a home.
-- `git init`; Cargo workspace with §3.2 pins and xxplorer's `[workspace.lints]`; toolchain,
-  rustfmt, `deny.toml`; `.gitignore` (`target/`, `third_party/`, `.cargo/config.toml`);
-  `AGENTS.md` = §0.1 condensed, `CLAUDE.md` → `@AGENTS.md`; fetch scripts (§3.3).
-- CI: fmt, clippy `-D warnings`, nextest, cargo-deny, doomsday (Debian) once FMT-6 exists.
-**Done when:** clean clone + fetch scripts + `cargo build --workspace` succeeds; CI green;
-`cargo tree -p xb-core` shows no gpui.
+- Register §6.1 packages in xcalibur's Git and Cargo workspace (MONO-2/3). Use §3.2 pins,
+  xxplorer's lints, the shared toolchain and `deny.toml`, local rustfmt settings, `.gitignore`
+  (`target/`, `third_party/`, `.cargo/config.toml`), `AGENTS.md` condensed from §0.1,
+  `CLAUDE.md` → `@AGENTS.md` and the optional mkit fetch script (§3.3).
+- CI runs fmt, Clippy with `-D warnings`, nextest and cargo-deny. Add Debian doomsday in FMT-6.
+
+**Done when:** a fresh clone builds all xxbackup crates (§0), the optional fetch script works,
+CI is green and `cargo tree -p xb-core` shows no GPUI. The original `--workspace` command now
+selects all of xcalibur, including the incompatible xv and GPUI feature sets (MONO-12).
+
+**Status report · 2026-12-19 · Implemented locally, CI pending**
+
+- All ten crates are default workspace members on Rust 1.100.1. The four binaries exit
+  unsuccessfully with an explicit message until their functionality lands. No backup or
+  restore operations are implemented yet.
+- In a clean local clone with only FD-1 applied, the locked all-targets build and the CLI
+  build with `--features fuse` passed. Local builds used an unoptimized dev profile without
+  debug info. Rustfmt, Clippy with `-D warnings`, Cargo tests and nextest passed for xxbackup.
+- Both dependency tests passed. The headless crates exclude GPUI and mkit, and the desktop
+  uses `xb-proto` without the engine. The optional mkit fetch resolved the pinned revision
+  twice. The CI workflow passed actionlint and project selection checks.
+- The CLI and desktop passed separate cargo-deny checks. The workspace audit failed on
+  unmaintained `ttf-parser` and yanked `owned_ttf_parser` (both 0.25.1). The same failures
+  reproduced on untouched `2a7f19a0`. Workspace-wide rustfmt also found differences outside
+  xxbackup. No audit exceptions were added. Hosted CI has not run for this change.
+- Keep FD-1 open until CI is green. The stock-tool recovery suite belongs to FMT-6.
 
 **FD-2 — Errors, events and jobs** · M0 · M · FD-1
 As a frontend author, I want one job model for every long operation.
@@ -660,23 +690,104 @@ As a frontend author, I want one job model for every long operation.
 **Done when:** a fake job drives a test consumer through every event; types are `Send + Sync`
 (compile test); JSON round-trips are snapshot-tested with `insta`.
 
-**FD-3 — Blackbird-indigo theme and palette** · M3 · M · FD-1
-Port xxtract's theme work (XF-2) with the indigo accent; contrast test; CSS↔Palette parity test
-against `design/theme/blackbird-indigo.css`.
-**Done when:** both tests pass; no colour literal outside `theme.rs`.
+**Status report · 2026-12-19 · FD-2 complete locally**
+
+- [`xb_core::job`](crates/xb-core/src/job.rs) validates nine request types before starting
+  a worker. `start(request, work)` runs a supplied operation. The CLI and daemon can poll
+  or drain events, answer questions through a cloned control, cancel, and wait for a result.
+  The worker in [the tests](crates/xb-core/tests/jobs.rs) is a fake. Repository I/O and
+  backup and restore implementations remain in their own stories.
+- A slow reader can miss progress after 1,024 queued events. Questions, warnings,
+  milestones and completion stay queued. The result retains counters and warnings.
+  Successful and partial jobs emit one final `Finished`. Failed and cancelled jobs close
+  the stream and report the error through `wait()`, as in xc.
+- The fake job exercised all 13 events. Compile checks cover `Send + Sync`, and five
+  [JSON snapshots](crates/xb-core/tests/snapshots/) cover requests, the event stream,
+  questions, public answers and all four result statuses. The password test verifies
+  that secret answers cannot enter JSON.
+- Rust 1.100.1 passed `just build --all-targets`, `just check` (fmt and Clippy with
+  warnings denied), `just test` and nextest across all ten packages. Both runners passed
+  14 tests (12 job tests and two dependency checks). Four queue and cancellation tests
+  passed 100 consecutive runs. The offline cargo-deny check for `xb-core` passed.
+- Hosted CI remains unverified. The workspace audit findings in FD-1 are separate.
+  FMT-1 and FMT-2 are next in M0. No repository bytes changed in FD-2.
+
+**FD-3 — xxplorer Dark theme and palette** · M3 · M · FD-1
+Use xxplorer’s Dark preset and test contrast and CSS parity against
+`design/theme/xxplorer-dark.css`.
+**Done when** both tests pass and all Rust colour literals in xxbackup live in `theme.rs`.
+
+**Status report · 2026-12-19 · Complete locally**
+
+- [The theme](crates/xb-ui/src/theme.rs) uses the shared `Scheme::MkitDark` palette and
+  xxplorer’s hover and selection overlays. [`xb_ui::init`](crates/xb-ui/src/lib.rs) installs
+  the palette and matching mkit controls. All six artboards load the new stylesheet.
+- Tests check the installed GPUI globals, all 97 CSS variables and at least 4.5:1 contrast
+  for body text, links, primary buttons, status chips and progress labels.
+- A temporary GPUI preview under Xvfb used sample data from `Main.dc.html`. Visual review
+  covered the toolbar, sidebar, selected row, stat cards and plans table. The full window
+  and KWin scale checks belong to FD-5.
 
 **FD-4 — Fonts, icons, assets** · M3 · S · FD-1
-IBM Plex Sans/Mono, icons extracted from `design/*.dc.html` into `assets/icons/`, app icon
-placeholder, desktop file `dev.xxbackup.Xxbackup.desktop`, metainfo.
-**Done when:** icon validity test passes; every sidebar entry and toolbar command has an icon.
+Load the bundled fonts, provide stroke icons for the artboard controls, and add an app icon
+placeholder, `dev.xxbackup.Xxbackup.desktop` and AppStream metadata.
+**Done when** icon validation passes and every sidebar entry and toolbar command has an icon.
+
+**Status report · 2026-12-19 · Complete locally**
+
+- GPUI reported Inter, OpenMono, IBM Plex Sans and IBM Plex Mono from the shared font bundle.
+  The active pair is Inter and OpenMono. The artboards supplied text glyphs, so FD-4 adds
+  36 original stroke icons and a placeholder launcher icon in [assets/icons](assets/icons/).
+- [Asset tests](crates/xb-ui/tests/assets.rs) rendered all 37 SVGs at 16 px and checked
+  all nine sidebar entries and the commands across six artboards. `desktop-file-validate`
+  and `appstreamcli validate --no-net` passed. Both files name `xxbackup-desktop`.
+- FD-5 now passes [`xb_ui::assets::Assets`](crates/xb-ui/src/assets.rs) to `with_assets`,
+  calls `xb_ui::init(cx)` and sets `xb_ui::APP_ID` on the window.
+- On Rust 1.100.1, `just build --all-targets`, `just check`, `just test` and nextest passed
+  across all ten packages. Both runners passed 20 tests. The local dev build used unoptimized
+  dependencies without debug info. The offline `cargo deny` check for `xb-ui` passed.
+  Hosted CI remains unverified.
+- FD-3 and FD-4 were pulled forward from M3 at the owner’s request. M0 remains current.
 
 **FD-5 — Window, CSD and bootstrap** · M3 · M · FD-3, FD-4
 Port xxtract XF-4 (CSD, drag area, resize edges, `app_id`), min size 960×600, default 1440×900.
 **Done when:** the empty shell matches `Main.dc.html`'s frame on KWin at scale 1.0 and 1.5.
 
+**Status report · 2026-12-19 · Complete locally**
+
+- [The desktop binary](crates/xxbackup-desktop/src/main.rs) opens [the shell](crates/xb-ui/src/window.rs)
+  with the shared client-side frame, bundled assets and `dev.xxbackup.Xxbackup` app ID.
+  Run `cargo run --locked -p xxbackup-desktop` from `xxbackup/`.
+- The full-height sidebar selects a section. The shell shows an offline state with search,
+  backup and restore disabled. It displays no sample backup results. Daemon IPC, reconnection
+  and live views remain in GUI-1 and later stories.
+- Compared the shell with [Main](design/Main.dc.html) and the owner’s updated xxplorer Dark
+  screenshot in private KWin Wayland sessions at 100% and 150%. Spectacle captured 1440×900
+  and 2160×1350 pixels respectively, including the shadow. KWin confirmed client decorations
+  and the 960×600 minimum. At the minimum width the toolbar shortens the connection label.
+- Exercised title-bar drag, maximize, double-click restore, minimize, close and resizing from
+  all four edges and four corners at 100%. Restoring preserved the original window geometry.
+
 **FD-6 — Widgets and component gallery** · M3 · M · FD-3
 Port `bb::{button, chip, status_dot, stat_card, progress, sparkline}` and a `--gallery` window.
-**Done when:** gallery matches `bundle.css` metrics within 1 px.
+**Done when:** gallery matches the artboard metrics within 1 px with `xxplorer-dark.css` applied.
+
+**Status report · 2026-12-19 · Complete locally**
+
+- Run `cargo run --locked -p xxbackup-desktop -- --gallery` to open the
+  [gallery](crates/xb-ui/src/gallery.rs). It shows all six [widget families](crates/xb-ui/src/bb.rs)
+  with design dimensions, state variants and sample data. Sparklines plot upload and download
+  on a shared scale using the samples from `JobProgress.dc.html`.
+- GPUI tests measured the components within 1 logical px at both 100% and 150%. A minimum
+  card height prevents fractional rounding from shortening the stat cards. KWin screenshots
+  confirmed 100 and 150 physical px respectively. Tab, Shift+Tab, Enter, Space, clicks and
+  disabled buttons were tested. The primary button has a visible focus ring.
+- Both stories used Rust 1.100.1 and the existing dependency pins. `just build`,
+  `just build --all-targets` and `just check` passed across all ten packages. `just test`
+  and nextest each passed 24 tests. Local builds used unoptimized dependencies without
+  debug info. The offline desktop `cargo deny` check passed.
+  Hosted CI remains unverified. These M3 stories were pulled forward at the owner’s request.
+  M0 remains current.
 
 **FD-7 — CLI skeleton and JSON output** · M1 · S · FD-2
 `xxbackup` with clap, global `--repo`, `--password-file`, `--password-command`, `--json`,
@@ -684,6 +795,29 @@ Port `bb::{button, chip, status_dot, stat_card, progress, sparkline}` and a `--g
 completions and man pages.
 **Done when:** `xxbackup --help` lists every §2 command (stubs say "not yet"); `--json` emits one
 event per line for a fake job.
+
+**Status report · 2026-12-19 · Complete locally**
+
+- The [CLI](crates/xxbackup/src/cli.rs) lists 26 planned commands. Each stub says
+  “not yet implemented” and exits 1. The global options work on either side of a command.
+  The two password sources are mutually exclusive. Reading credentials belongs to SEC-6.
+- From `xxbackup/`, run `just run --json fake-job` to stream one FD-2 event per line on
+  stdout. The [simulated worker](crates/xxbackup/src/main.rs) uses the real job API without
+  opening files or repositories. Success exits 0. Add `--outcome partial` for a warning,
+  a final summary and exit 3. The `failed` and `cancelled` outcomes exit 1 with a diagnostic
+  on stderr. Quiet and verbose modes leave JSON events intact.
+- The [manual](../man/xxbackup.1), 27 subcommand pages and Bash, Zsh and Fish
+  [completions](../completions/) come from the same clap definitions through `x-docs`.
+  The documentation test checks them for drift. Regenerate just this set with
+  `XCAL_BLESS=1 cargo test --locked -p xxbackup --bin xxbackup docs_tests`.
+- On Rust 1.100.1, `just check`, `just build` and `just build --all-targets` passed across
+  all ten packages. `just test` and nextest each passed 31 tests, including
+  [CLI tests](crates/xxbackup/tests/cli.rs) for raw filename bytes, JSON framing,
+  password option ordering and exit codes. The CLI also built with `--features fuse`
+  and passed the offline `cargo deny` check. All 28 pages rendered with groff and all
+  three shells completed `ba` to `backup`.
+- Local builds used unoptimized dependencies without debug info. Hosted CI remains
+  unverified. FD-7 was pulled forward from M1 at the owner’s request. M0 remains current.
 
 ### Epic FMT — Repository format
 
@@ -697,6 +831,30 @@ As a future stranger, I want a document that lets me restore a repository with n
 **Done when:** an engineer who has not read this plan restores a sample repository from the spec
 alone (owner or a fresh agent session with only `docs/format.md`), and notes nothing missing.
 
+**Status report · 2026-12-19 · Complete locally, independent restore passed**
+
+- The [v1 specification](docs/format.md) covers recovery, wire formats, integrity,
+  publication, leases, checkpoints, pruning and compatibility. It includes a complete
+  5,120-byte tar in hex. The [eight JSON Schema files](docs/schema/) and
+  [RECOVERY.md template](docs/RECOVERY.md) accompany the draft.
+- From `xxbackup/`, run `uv run scripts/check-format.py` with `b3sum`, `zstd` and
+  `tar` on PATH. Pass a new directory name to keep the sample. The [checker](scripts/check-format.py)
+  validates the schemas and examples, reconstructs the tar, checks the detached index
+  and runs the [single-file example kit](docs/example/restore.sh).
+- A fresh agent using only the spec and sample restored `hello.txt` manually and with
+  the kit, matching bytes, mode, owner, timestamp and checksums. It also rebuilt the tar
+  byte for byte. The first review caught a missing default for `--repo`. The corrected
+  kit passed with absolute, relative and omitted repository arguments. The reviewer
+  reported no missing steps.
+- GNU tar and bsdtar extracted the example. GNU tar 1.35 reports the expected unknown
+  `XXBACKUP.b3` keyword. The template restored the plain sample. Its single-part
+  decode commands passed for plain, zstd, age and zstd plus age. Temporary hard links
+  let stock b3sum 1.8.7 verify a filename containing invalid UTF-8.
+- With Rust 1.100.1, `just check`, `just build` and `just test` passed across the ten
+  packages (31 tests, unoptimized dependencies without debug info). Hosted CI and
+  owner review remain pending. The production writer, generated kits, doomsday suite
+  and golden repositories belong to FMT-2 through FMT-7. M0 remains current.
+
 **FMT-2 — Part writer and reader** · M0 · L · FD-1, xc BKP-1 (interim allowed)
 As the engine, I want to write and read self-contained pax tar parts.
 - Writer: append whole-file and chunk members with full metadata and `XXBACKUP.b3`; roll over at
@@ -705,6 +863,33 @@ As the engine, I want to write and read self-contained pax tar parts.
 **Done when:** GNU tar and bsdtar list and extract every generated part without warnings; random
 trees round-trip through writer → reader byte-exactly (proptest); `part.json` agrees with a
 `tar -tvR` scan.
+
+**Status report · 2026-12-19 · Implemented and verified locally**
+
+- The [writer](crates/xb-format/src/writer.rs) accepts readers for whole files and chunks,
+  stages large inputs in temporary files, and counts the complete trailer and padding
+  before rolling. It returns decoded offsets and delivers each sealed plain tar with
+  its BLAKE3 ID and byte-identical index payload as the sidecar.
+- The [reader](crates/xb-format/src/reader.rs) reads the tail, reports when it had to
+  rebuild the index from headers, checks the selected header against its index row and
+  verifies the logical file digest while streaming. The [pax adapter](crates/xb-format/src/pax.rs)
+  uses xc's current visitor behind a trait pending LIB-1 and LIB-11. Compression,
+  encryption, snapshot publication and standalone export remain separate stories.
+- [Tests](crates/xb-format/tests/parts.rs) cover the §10 byte vector in the spec, an
+  exact 16 MiB boundary, oversized members, corrupt data, damaged or missing indexes,
+  offset reads, raw names, links, ACLs, xattrs, devices and sparse files. A separate
+  `PROPTEST_CASES=1024 cargo test --locked -p xb-format random_trees` run passed.
+- GNU tar 1.35 block numbers agreed with the index. Both GNU tar and bsdtar 3.8.11
+  listed and extracted the interoperability fixture with empty stderr. GNU tar needs
+  `--pax-option=delete=XXBACKUP.b3` to avoid its default notice. The raw-name test
+  also skips `hdrcharset` in GNU tar. [Recovery instructions](docs/format.md#12-use-the-kit)
+  give the exact options. Short sparse runs round-trip in both tools after padding
+  nonfinal runs with verified zeroes.
+- On Rust 1.100.1, `just check`, `just build`, `just build --all-targets` and `just test`
+  passed across all ten packages (42 tests, including 11 for parts). The FMT-1 example
+  checker and offline `cargo deny` for `xb-format` passed. Local builds used unoptimized
+  dependencies without debug info. Hosted CI remains unverified. The doomsday script
+  is pending FMT-6. M0 remains current.
 
 **FMT-3 — Compression and encryption layers** · M1 · M · FMT-2, xc BKP-3 (interim allowed)
 - zstd seekable framing (1 MiB frames, seek table skippable frame); auto mode skips frames whose
@@ -720,15 +905,76 @@ commit point.
 newlines, backslashes and invalid UTF-8; a snapshot without `snapshot.json` is invisible to
 readers.
 
+**Status report · 2026-12-19 · Implemented and verified locally**
+
+- The format library writes and reads v1 config and snapshot objects. It sorts
+  manifest rows by raw path bytes, writes compressed JSON Lines, calculates
+  snapshot statistics, and binds the stored objects by BLAKE3. The publish API
+  accepts a restore-kit builder with the ordered part indexes and verification
+  aliases. FMT-5 supplies the production builder.
+- The local store uses a temporary file, file sync, atomic no-replace link and
+  directory sync. The writer publishes tar objects, indexes and snapshot
+  attachments before creating `snapshot.json`. Interrupted snapshots stay
+  hidden. A retry can reuse byte-identical attachments, and a visible corrupt
+  commit returns an error. Historical parts are checked against their detached
+  indexes before reuse.
+- Stock `b3sum --check` accepted both generated lists. The fixture covers LF,
+  CR, backslashes, invalid UTF-8, U+FFFD and a collision with the initial
+  alias-directory name. Tests also cover interruption before commit, retry,
+  object corruption and concurrent write-once publication.
+- The implementation writes plain repositories with a compressed manifest.
+  Encoded parts and signed commits require their later stories. M0 remains
+  current.
+
 **FMT-5 — Restore kit** · M0 · M · FMT-4
 Generate `restore.sh` and the lists of §4.6.
 **Done when:** shellcheck clean (POSIX mode); dash, busybox ash and bash run it; restores are
 byte-exact and pass `files.b3` in every doomsday image.
 
+**Status report · 2026-12-19 · Implemented and verified locally**
+
+- The [kit builder](crates/xb-format/src/snapshot/restore_kit.rs) writes the v1
+  member, copy, chunk, hard-link, metadata and verification lists.
+  `SnapshotWriter::commit_with_restore_kit` generates the kit before publication.
+- The [stock restore script](crates/xb-format/src/snapshot/restore.sh) checks
+  stored parts, assembles the selected tree, verifies `files.b3` and applies
+  metadata before moving the tree into place. The script uses a no-clobber
+  move where the local tool provides it. On the BSD fallback, the restore
+  requires exclusive use of the destination path.
+- ShellCheck passed in POSIX mode. Dash, BusyBox ash and Bash restored the
+  mixed fixture with GNU tar and bsdtar. A truncated copy list failed before
+  publishing the destination. The fixture exercises a historical rename,
+  repeated chunks from different parts, a literal glob, sparse bytes, raw names,
+  links and verification aliases.
+- GNU tar uses delayed directory restoration to retain fractional mtime when
+  extracting children. The kit escapes literal glob characters for bsdtar.
+  Optional metadata tool failures are reported during recovery.
+
 **FMT-6 — Doomsday suite** · M0 · M · FMT-5
 §9.1, in CI.
 **Done when:** CI runs it per commit (Debian) and nightly (Debian, Alpine, FreeBSD); breaking
 any list or the kit makes it fail (mutation check).
+
+**Status report · 2026-12-19 · All three local runs passed, hosted CI pending**
+
+- [The doomsday driver](scripts/doomsday.sh) generates a repository with the
+  Rust format writer. Debian and Alpine containers restore the read-only
+  fixture with stock tools and without network access.
+- The [verification harness](tests/doomsday/verify.py) runs the plain unsigned
+  `RECOVERY.md` command blocks, checks restored bytes, paths, link identity,
+  modes, timestamps and supported xattrs, and detects mutations to each kit
+  entry, snapshot attachments and stored parts.
+- The [workflow](../.github/workflows/xxbackup-doomsday.yml) runs Debian on
+  main pushes and pull requests. Nightly and manual runs add Alpine and
+  FreeBSD in QEMU. FMT-3 supplies encoded writer fixtures in M1.
+- Recovery, metadata and mutation checks passed locally on Debian trixie and
+  Alpine 3.22 in Docker and FreeBSD 15.2 in QEMU. M0 awaits the owner's
+  format review and a hosted CI run.
+- Rust 1.100.1 passed `just check`, `just build`, the all-targets build and
+  `just test` with 46 tests across ten packages. The fixture generator runs
+  separately in the doomsday driver. FMT-1 format validation, the workflow's
+  actionlint check and the offline `xb-store` dependency audit passed.
+  Local builds used unoptimized dependencies without debug info.
 
 **FMT-7 — Golden repositories and compatibility** · M2 · S · FMT-6
 Freeze small repositories per format version (plain, zstd, age, chunked, standalone) under
@@ -772,7 +1018,7 @@ limits (`--limit-upload`), backpressure when the spool is full.
 spool never exceeds its configured size.
 
 **BAK-5 — Checkpoints and resume** · M2 · M · BAK-4
-Every N minutes or GiB, write a checkpoint manifest (`snapshots/<id>.checkpoint`) listing
+Every N minutes or GiB, write a checkpoint manifest (`snapshots/<id>.<sequence>.checkpoint[.age]`) listing
 uploaded parts and finished files; an interrupted backup resumes without re-reading finished files.
 **Done when:** killing a 50 GiB backup at random points and re-running finishes with ≤ 1 part of
 repeated upload; prune removes stale checkpoints after the grace period.
@@ -940,7 +1186,7 @@ ransomware), what each mechanism defends, known limits (size/timing leaks, compr
 **Done when:** reviewed by the owner; every mitigation names its story and test.
 
 **SEC-4 — Signed snapshots** · M2 · S · FMT-4
-Per-host minisign key; `snapshot.sig` over `snapshot.json`; `check --signatures` with a trust
+Per-host minisign key, `snapshot.sig[.age]` over the stored `snapshot.json[.age]`, `check --signatures` with a trust
 list; GUI shows signer.
 **Done when:** a tampered or re-signed-by-unknown snapshot fails `check`; stock `minisign -V`
 verifies a signature.
@@ -1252,6 +1498,19 @@ Third-party cryptography and format review; fix findings; declare format v1 froz
 
 Current: **M0**.
 
+**M0 review preparation · 2026-12-19.** The local `codex/xxbackup-m0`
+candidate starts from `main` at `949bea8d`. It includes the xxbackup changes and
+their shared workspace, documentation and CI wiring. Its lockfile retains
+the existing versions and adds the packages needed by xxbackup. The shared
+CI job installs b3sum 1.8.7 for the stock-tool checks. Ubuntu 24.04's b3sum
+1.2.0 fails the required carriage-return escape. The format and recovery
+guide specify 1.8.1 or newer.
+The isolated candidate passed the locked all-targets build, formatting,
+Clippy, all 46 tests under Cargo and nextest, and the Debian recovery suite.
+The draft review is authorized. Hosted checks and owner review are pending. The
+[baseline CI run](https://github.com/s4njee/xcaliburv2/actions/runs/49792452089)
+already reports failures in the shared audit and other projects.
+
 | Milestone | Stories | Exit criteria |
 |---|---|---|
 | **M0 — Format first** (3 weeks) | FD-1, FD-2, FMT-1, FMT-2, FMT-4, FMT-5, FMT-6 | Hand-built snapshots from a test tree restore byte-exactly with stock tools in CI; spec reviewed by the owner. |
@@ -1271,8 +1530,7 @@ interim code keeps xxbackup unblocked.
 
 ## 12. Open questions (owner to decide; defaults in **bold** apply until then)
 
-1. **Accent colour.** Default: **indigo `#818cf8`** to tell the sister apps apart. Alternative:
-   Blackbird's own amber.
+1. **Theme resolved 2026-12-19.** Use **xxplorer Dark** with the owner’s near-black red tint and red accent (§5.2).
 2. **Compression on by default?** "Plain tar" could mean literally `.tar`. Default: **zstd
    seekable on** (stock `zstd` decodes it; storage costs drop 30–60%); `--compression=off` gives
    literal `.tar` parts.
@@ -1303,3 +1561,15 @@ interim code keeps xxbackup unblocked.
 | 2026-12-06 | Engine on threads (xc ADR 0004); tokio confined to `xb-store`, daemon IPC and the console. |
 | 2026-12-06 | The GUI talks only to the daemon (or console), never links the engine. |
 | 2026-12-06 | Tar records, codecs and confined extraction come from xc; scanning and transports from xs; gaps filed as xc BKP-* and xs LIB-*, bridged by tagged interim code. |
+| 2026-12-19 | FD-1 follows xcalibur MONO-2/3/4. Use the shared workspace, lockfile, CI and Rust 1.100.1 toolchain with MSRV 1.100. Scope project checks to the ten xxbackup packages. |
+| 2026-12-19 | FD-2 uses xc's error codes, cancellation token, status, progress counters and conflict policies. `JobPath` encodes UTF-8 paths as strings and other paths as byte arrays. Password answers stay in process. These choices do not define the repository format or daemon IPC. |
+| 2026-12-19 | FD-3 and FD-4 use xxplorer’s Dark preset (`Scheme::MkitDark`) at the owner’s request. The shared kit supplies the palette and fonts. The original Blackbird indigo stylesheet remains a regression fixture for that kit. |
+| 2026-12-19 | FD-5 and FD-6 follow the owner’s updated xxplorer screenshot and the red background tint in xxplorer at `2a7f19a07d`. Use the inset content panel, neutral row selections and a red accent matched visually to the screenshot. Keep Linux window controls on KWin. |
+| 2026-12-19 | FD-7 exposes the simulation as `fake-job`. Repository commands fail until implemented. JSON stdout carries the existing `xb-core` events, diagnostics go to stderr and the exit code distinguishes success from partial success. |
+| 2026-12-19 | FMT-1 establishes the initial unreleased v1 draft. Offsets refer to decoded tar bytes. Hash stored snapshot objects and sign the exact stored commit before publishing it last. Checkpoints and lease renewals use new names. A standalone file may exceed the part target alone. No existing repository bytes changed. |
+| 2026-12-19 | Stock b3sum rejects U+FFFD and cannot represent invalid UTF-8 paths directly. Preserve original bytes in the manifest and NUL lists, and verify through temporary hard links recorded in `verify.lst0`. Use part-qualified copy sources to disambiguate historical members with identical names. |
+| 2026-12-19 | FMT-2 retains draft v1. The first writer reproduces the §10 sidecar exactly. GNU tar 1.35 silently misread short nonfinal sparse extents. Store verified zeroes to reach 512-byte boundaries and merge intersecting runs, retaining logical hashes and the original manifest map. The existing v1 example is unchanged. Release fixtures remain FMT-7. |
+| 2026-12-19 | FMT-4 uses the existing draft v1 byte contract. Local publication creates the commit last through a write-once store. Retrying a snapshot ID accepts only identical existing attachments. Restore-kit generation receives the exact aliases chosen for the file checksum list. |
+| 2026-12-19 | FMT-5 keeps the draft v1 restore lists. GNU tar delays directory restoration to retain fractional mtime. The kit escapes bsdtar glob patterns when deriving its selection list from raw names. |
+| 2026-12-19 | FMT-6 verifies a generated plain snapshot in stock environments. The Debian and Alpine runs mount the repository read-only with networking disabled. FreeBSD uses the identical verifier in QEMU. Encoded fixtures are part of FMT-3. |
+| 2026-12-19 | Preserve the existing v1 carriage-return escape in checksum lists. Pin b3sum 1.8.7 in the xxbackup CI job after reproducing the failure with Ubuntu 24.04's b3sum 1.2.0. |

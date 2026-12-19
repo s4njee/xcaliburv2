@@ -1,0 +1,44 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XXBACKUP-PRUNE 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xxbackup\-prune \- Remove unreferenced data and repack parts (not yet implemented)
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxxbackup prune\fR [\fB\-\-repo\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-command\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] [\fIOPERAND\fR] 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Remove unreferenced data and repack parts (not yet implemented)
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-\-repo\fR \fI<REPO>\fR
+Local repository path or configured name
+.TP
+\fB\-\-password\-file\fR \fI<FILE>\fR
+Read the password from FILE (reserved, currently unused)
+.TP
+\fB\-\-password\-command\fR \fI<COMMAND>\fR
+Read the password from COMMAND\*(Aqs stdout (reserved, currently unused)
+.TP
+\fB\-\-json\fR
+Stream one JSON object per job event to stdout
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+Suppress human\-readable progress and summaries
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Show job phases (\-vv also shows individual entries)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIOPERAND\fR]
+Reserved command arguments
+.SH "SEE ALSO"
+.BR xxbackup (1)
