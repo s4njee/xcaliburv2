@@ -518,12 +518,13 @@ fn the_log_keeps_its_tail_and_follow_prints_until_the_job_ends() {
 #[test]
 fn at_waits_for_its_time() {
     let q = Queue::new();
+    // The wait counts from the command, not from when the daemon stored the job.
+    let asked = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as i64;
     let job = q.add(&["--at", "in 2s", "--", "true"]);
     assert_eq!(q.state(job), "queued");
-    let added = q.job(job)["added_ms"].as_i64().unwrap();
     assert_eq!(q.run(&["wait", &job.to_string()]).status.code(), Some(0));
     let started = q.job(job)["started_ms"].as_i64().unwrap();
-    assert!(started - added >= 1900, "{}", started - added);
+    assert!(started - asked >= 1900, "{}", started - asked);
     assert_eq!(
         q.run(&["add", "--at", "every 1h", "--", "true"])
             .status

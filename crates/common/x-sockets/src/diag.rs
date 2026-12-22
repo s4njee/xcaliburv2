@@ -2,7 +2,7 @@ use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 
 use netlink_packet_core::{
-    NLMSG_DONE, NLMSG_ERROR, NLMSG_OVERRUN, NLM_F_DUMP, NLM_F_DUMP_INTR, NLM_F_REQUEST,
+    NLM_F_DUMP, NLM_F_DUMP_INTR, NLM_F_REQUEST, NLMSG_DONE, NLMSG_ERROR, NLMSG_OVERRUN,
     NetlinkBuffer, NlasIterator, parse_i32, parse_u32, parse_u64,
 };
 use netlink_sys::{Socket, SocketAddr as NetlinkAddr, protocols::NETLINK_SOCK_DIAG};
@@ -74,7 +74,11 @@ pub fn inet_sockets(transport: Transport) -> io::Result<Vec<InetSocket>> {
     let mut sockets = request(libc::AF_INET)?;
     match request(libc::AF_INET6) {
         Ok(ipv6) => sockets.extend(ipv6),
-        Err(e) if matches!(e.raw_os_error(), Some(libc::EAFNOSUPPORT | libc::EPROTONOSUPPORT)) => {}
+        Err(e)
+            if matches!(
+                e.raw_os_error(),
+                Some(libc::EAFNOSUPPORT | libc::EPROTONOSUPPORT)
+            ) => {}
         Err(e) => return Err(e),
     }
     Ok(sockets)
@@ -95,7 +99,9 @@ fn dump<T>(body: &[u8], parse: impl Fn(&[u8]) -> io::Result<T>) -> io::Result<Ve
     // A dump interrupted by changes in the socket tables must be retried from the beginning.
     for _ in 0..2 {
         match dump_once(body, &parse) {
-            Err(e) if e.kind() == io::ErrorKind::Interrupted || e.raw_os_error() == Some(libc::ENOBUFS) => {}
+            Err(e)
+                if e.kind() == io::ErrorKind::Interrupted
+                    || e.raw_os_error() == Some(libc::ENOBUFS) => {}
             result => return result,
         }
     }
@@ -106,7 +112,11 @@ fn dump_once<T>(body: &[u8], parse: &impl Fn(&[u8]) -> io::Result<T>) -> io::Res
     let mut socket = Socket::new(NETLINK_SOCK_DIAG)?;
     let local = socket.bind_auto()?;
     let kernel = NetlinkAddr::new(0, 0);
-    socket::setsockopt(&socket, socket::sockopt::ReceiveTimeout, &TimeVal::new(2, 0))?;
+    socket::setsockopt(
+        &socket,
+        socket::sockopt::ReceiveTimeout,
+        &TimeVal::new(2, 0),
+    )?;
     let mut request = vec![0; HEADER_LEN + body.len()];
     let length = request.len() as u32;
     let mut header = NetlinkBuffer::new(&mut request);
@@ -128,12 +138,17 @@ fn dump_once<T>(body: &[u8], parse: &impl Fn(&[u8]) -> io::Result<T>) -> io::Res
         while !rest.is_empty() {
             let msg = NetlinkBuffer::new_checked(rest).map_err(invalid)?;
             let aligned_len = (msg.length() as usize).next_multiple_of(4);
-            rest = rest.get(aligned_len..).ok_or_else(|| invalid("netlink alignment"))?;
+            rest = rest
+                .get(aligned_len..)
+                .ok_or_else(|| invalid("netlink alignment"))?;
             if msg.sequence_number() != 1 {
                 continue;
             }
             if msg.flags() & NLM_F_DUMP_INTR != 0 {
-                return Err(io::Error::new(io::ErrorKind::Interrupted, "socket table changed during dump"));
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "socket table changed during dump",
+                ));
             }
             match msg.message_type() {
                 SOCK_DIAG_BY_FAMILY => entries.push(parse(msg.payload())?),
@@ -152,7 +167,8 @@ fn dump_once<T>(body: &[u8], parse: &impl Fn(&[u8]) -> io::Result<T>) -> io::Res
 }
 
 fn check_status(payload: &[u8]) -> io::Result<()> {
-    let status = parse_i32(payload.get(..4).ok_or_else(|| invalid("netlink status"))?).map_err(invalid)?;
+    let status =
+        parse_i32(payload.get(..4).ok_or_else(|| invalid("netlink status"))?).map_err(invalid)?;
     match status {
         0 => Ok(()),
         n if n < 0 => Err(io::Error::from_raw_os_error(n.saturating_neg())),
@@ -161,7 +177,9 @@ fn check_status(payload: &[u8]) -> io::Result<()> {
 }
 
 fn parse_inet(message: &[u8], transport: Transport) -> io::Result<InetSocket> {
-    let (header, attrs) = message.split_at_checked(72).ok_or_else(|| invalid("short inet_diag_msg"))?;
+    let (header, attrs) = message
+        .split_at_checked(72)
+        .ok_or_else(|| invalid("short inet_diag_msg"))?;
     let interface_index = parse_u32(&header[40..44]).map_err(invalid)?;
     let address = |offset: usize, port: usize| -> io::Result<SocketAddr> {
         let port = u16::from_be_bytes(header[port..port + 2].try_into().unwrap());
@@ -173,7 +191,11 @@ fn parse_inet(message: &[u8], transport: Transport) -> io::Result<InetSocket> {
             libc::AF_INET6 => {
                 let octets: [u8; 16] = header[offset..offset + 16].try_into().unwrap();
                 let ip = Ipv6Addr::from(octets);
-                let scope = if ip.is_unicast_link_local() { interface_index } else { 0 };
+                let scope = if ip.is_unicast_link_local() {
+                    interface_index
+                } else {
+                    0
+                };
                 Ok(SocketAddrV6::new(ip, port, 0, scope).into())
             }
             _ => Err(invalid("unexpected inet_diag address family")),
@@ -186,7 +208,11 @@ fn parse_inet(message: &[u8], transport: Transport) -> io::Result<InetSocket> {
             let attr = attr.map_err(invalid)?;
             if attr.kind() == INET_DIAG_INFO {
                 // tcp_info is append-only. Older kernels may end before either u64 field.
-                let field = |offset| attr.value().get(offset..offset + 8).and_then(|b| parse_u64(b).ok());
+                let field = |offset| {
+                    attr.value()
+                        .get(offset..offset + 8)
+                        .and_then(|b| parse_u64(b).ok())
+                };
                 counters.received = field(128); // tcpi_bytes_received
                 counters.sent = field(200); // tcpi_bytes_sent
                 break;
@@ -206,7 +232,9 @@ fn parse_inet(message: &[u8], transport: Transport) -> io::Result<InetSocket> {
 }
 
 fn parse_unix(message: &[u8]) -> io::Result<UnixSocket> {
-    let (header, attrs) = message.split_at_checked(16).ok_or_else(|| invalid("short unix_diag_msg"))?;
+    let (header, attrs) = message
+        .split_at_checked(16)
+        .ok_or_else(|| invalid("short unix_diag_msg"))?;
     let mut entry = UnixSocket {
         id: socket_id(header, 4, 8),
         kind: header[1],
@@ -229,7 +257,10 @@ fn socket_id(header: &[u8], inode: usize, cookie: usize) -> SocketId {
     let inode = u32::from_ne_bytes(header[inode..inode + 4].try_into().unwrap());
     let low = u32::from_ne_bytes(header[cookie..cookie + 4].try_into().unwrap());
     let high = u32::from_ne_bytes(header[cookie + 4..cookie + 8].try_into().unwrap());
-    SocketId { inode, cookie: (u64::from(high) << 32) | u64::from(low) }
+    SocketId {
+        inode,
+        cookie: (u64::from(high) << 32) | u64::from(low),
+    }
 }
 
 fn invalid(error: impl std::fmt::Display) -> io::Error {

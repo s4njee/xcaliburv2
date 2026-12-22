@@ -211,6 +211,9 @@ fn recursive_file_watch_filters_ignores_and_expands_paths() {
     let src = dir.path().join("src");
     fs::create_dir_all(src.join("child")).unwrap();
     fs::write(dir.path().join(".gitignore"), "*.tmp\n").unwrap();
+    // FSEvents can report changes made just before the watch began.
+    #[cfg(target_os = "macos")]
+    std::thread::sleep(Duration::from_secs(1));
     let mut watch = Watch::spawn(
         dir.path(),
         &[
@@ -576,9 +579,8 @@ mod launch_agent {
     #[test]
     #[ignore = "requires a macOS GUI login session and creates a temporary LaunchAgent"]
     fn catches_up_after_reload() {
-        let at = Timestamp::now()
-            .checked_add(Duration::from_secs(12))
-            .unwrap();
+        // Dated times are given to the second.
+        let at = Timestamp::from_second(Timestamp::now().as_second() + 13).unwrap();
         let agent = Agent::install(tempfile::tempdir().unwrap(), at);
         // SAFETY: geteuid takes no pointer arguments.
         let domain = format!("gui/{}", unsafe { libc::geteuid() });

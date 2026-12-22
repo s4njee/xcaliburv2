@@ -8,7 +8,7 @@ xc\-manifest \- Generate an archive and member manifest on stdout
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc manifest\fR [\fB\-\-export\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-hash\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-outboard\fR] [\fB\-\-strict\fR] [\fB\-T\fR|\fB\-\-threads\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-memory\-limit\fR] [\fB\-\-no\-config\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> 
+\fBxc manifest\fR [\fB\-\-export\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-dupes\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-hash\fR] [\fB\-\-strict\fR] [\fB\-\-outboard\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-T\fR|\fB\-\-threads\fR] [\fB\-\-memory\-limit\fR] [\fB\-\-no\-config\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -35,6 +35,12 @@ mtree
 \fB\-q\fR, \fB\-\-quiet\fR
 Hide progress and routine messages. Errors and warning summaries still print
 .TP
+\fB\-\-dupes\fR
+List members with the same contents and the space they waste. Reads the archive\*(Aqs manifest when it has one (a .manifest file, a sidecar or the embedded copy)
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Print processed entries to stderr. Repeat to explain decisions
+.TP
 \fB\-\-hash\fR \fI<ALGORITHM>\fR
 Select manifest hashes. Repeat this option or separate values with commas
 .br
@@ -52,17 +58,11 @@ sha3\-256
 sha512
 .RE
 .TP
-\fB\-v\fR, \fB\-\-verbose\fR
-Print processed entries to stderr. Repeat to explain decisions
-.TP
-\fB\-\-outboard\fR
-Record BLAKE3 range proofs for members larger than 64 MiB
-.TP
 \fB\-\-strict\fR
 Fail if the operation encounters any warnings
 .TP
-\fB\-T\fR, \fB\-\-threads\fR \fI<N>\fR
-Use at most N compression and hashing workers (default: one per processor)
+\fB\-\-outboard\fR
+Record BLAKE3 range proofs for members larger than 64 MiB
 .TP
 \fB\-\-warnings\-file\fR \fI<FILE>\fR
 Write every warning to a new file
@@ -81,6 +81,9 @@ always
 .IP \(bu 2
 never
 .RE
+.TP
+\fB\-T\fR, \fB\-\-threads\fR \fI<N>\fR
+Use at most N compression and hashing workers (default: one per processor)
 .TP
 \fB\-\-memory\-limit\fR \fI<SIZE>\fR
 Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)

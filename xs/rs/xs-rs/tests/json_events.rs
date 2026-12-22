@@ -92,6 +92,15 @@ impl Lab {
             .unwrap()
     }
 
+    /// Waits until the transfer has started and said so.
+    fn wait_for_progress(&self, push: bool) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !fs::read_to_string(self.err_file(push)).unwrap_or_default().contains("\"bytes_total\":16777216") {
+            assert!(Instant::now() < deadline, "the transfer did not start");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// Wait for `child` (at most 60 s): its exit code and the JSON lines of its stderr.
     fn finish(&self, mut child: Child, push: bool) -> (i32, Vec<String>) {
         let deadline = Instant::now() + Duration::from_secs(60);
@@ -259,7 +268,7 @@ fn a_signal_still_ends_with_done() {
         let lab = Lab::new(if push { "signal-push" } else { "signal-pull" });
         fs::write(lab.path("src/a"), noise(16 << 20)).unwrap();
         let child = lab.start(push, &["--bwlimit=2000"], None, None, None);
-        std::thread::sleep(Duration::from_millis(500));
+        lab.wait_for_progress(push);
         Command::new("kill").arg("-TERM").arg(child.id().to_string()).status().unwrap();
         let (code, lines) = lab.finish(child, push);
         assert_eq!(code, 20, "{lines:#?}");
@@ -279,7 +288,7 @@ fn a_lost_connection_still_ends_with_done() {
         fs::write(&rsh, format!("#!/bin/sh\necho $$ > '{}'\nexec '{}' \"$@\"\n", pid_file.display(), fakessh().display())).unwrap();
         fs::set_permissions(&rsh, fs::Permissions::from_mode(0o755)).unwrap();
         let child = lab.start(push, &["--bwlimit=2000"], Some(&rsh), None, None);
-        std::thread::sleep(Duration::from_millis(500));
+        lab.wait_for_progress(push);
         let pid = fs::read_to_string(&pid_file).unwrap();
         Command::new("kill").arg("-KILL").arg(pid.trim()).status().unwrap();
         let (code, lines) = lab.finish(child, push);

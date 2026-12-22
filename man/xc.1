@@ -380,13 +380,21 @@ checks the paths, types, file contents and symbolic links.
 .TP
 .BI "xc sign " "ARCHIVE \-\-key PREFIX"
 Check and sign the archive manifest with Ed25519 and ML-DSA-65.
-Write both signatures to
+Write the hybrid signatures to
 .I archive.manifest.sig
 and the Ed25519 signature to
 .I archive.manifest.minisig .
 Use the trusted public-key prefix with
 .B "xc verify \-\-key"
-to require both signatures.
+to require the signatures.
+.TP
+.B \-\-sign\-also slh\-dsa
+Add an SLH-DSA-SHA2-192f proof to the hybrid signature during
+.B xc sign
+or
+.BR "xc create \-\-sign" .
+Generate a compatible named key with
+.BR "xc key new \-\-sign NAME \-\-sign\-also slh\-dsa" .
 .TP
 .BI "xc key new \-\-sign " NAME
 Generate a named Ed25519 and ML-DSA-65 signing key pair.

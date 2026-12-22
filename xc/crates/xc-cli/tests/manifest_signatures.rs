@@ -279,6 +279,8 @@ fn extended_release_verifies_all_three_proofs_and_detects_stripping() {
             "--tree",
             "restored",
             MANIFEST,
+            // --reproducible records owner 0, which only root's extraction restores.
+            "--content-only",
             "--json",
             "--key",
             "./archive.pub",
