@@ -63,13 +63,21 @@ zip\:""
 rar\:""))' \
 '--level=[Override the format'\''s default compression level. See xc help levels]:LEVEL:_default' \
 '(--no-manifest --split-size --encrypt)--sign=[Sign the manifest with a managed key name or key file prefix. Implies --manifest]:KEY:_files' \
+'--sign-also=[Also sign with the selected algorithm]:ALGORITHM:(slh-dsa)' \
 '*--hash=[Select manifest hashes. Repeat this option or separate values with commas]:ALGORITHM:(blake3 sha256 sha3-256 sha512)' \
 '--for=[Use desktop-compatible ZIP names and metadata]:PLATFORM:(windows mac portable)' \
 '--prefix=[Prepend this relative path to member names]:PATH:_files' \
 '--split-size=[Write independent tar shards of at most this size (for example 1G)]:SIZE:_default' \
-'--encrypt=[Encrypt a ZIP with AES or the legacy ZipCrypto method]:ENCRYPT:(aes zipcrypto)' \
+'--encrypt=[Encrypt a ZIP with AES or the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does]:ENCRYPT:((aes\:""
+zipcrypto\:""
+age\:"The whole archive inside an age file, as a name ending in .age chooses"))' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
+'*-r+[Encrypt to RECIPIENT\: age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. Used with a name ending in .age, or --encrypt age]:RECIPIENT:_default' \
+'*--recipient=[Encrypt to RECIPIENT\: age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. Used with a name ending in .age, or --encrypt age]:RECIPIENT:_default' \
+'*-R+[Encrypt to every recipient in FILE, one a line, as age -R reads it]:FILE:_files' \
+'*--recipients-file=[Encrypt to every recipient in FILE, one a line, as age -R reads it]:FILE:_files' \
+'--work-factor=[For a passphrase, scrypt'\''s work factor\: log2 of N, 10 to 30. By default age picks one that takes about a second on this machine]:N:_default' \
 '-T+[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
 '--threads=[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
 '--memory-limit=[Keep compression memory under SIZE, such as 512M (default\: half the memory limit, at most 2G)]:SIZE:_default' \
@@ -125,13 +133,21 @@ zip\:""
 rar\:""))' \
 '--level=[Override the format'\''s default compression level. See xc help levels]:LEVEL:_default' \
 '(--no-manifest --split-size --encrypt)--sign=[Sign the manifest with a managed key name or key file prefix. Implies --manifest]:KEY:_files' \
+'--sign-also=[Also sign with the selected algorithm]:ALGORITHM:(slh-dsa)' \
 '*--hash=[Select manifest hashes. Repeat this option or separate values with commas]:ALGORITHM:(blake3 sha256 sha3-256 sha512)' \
 '--for=[Use desktop-compatible ZIP names and metadata]:PLATFORM:(windows mac portable)' \
 '--prefix=[Prepend this relative path to member names]:PATH:_files' \
 '--split-size=[Write independent tar shards of at most this size (for example 1G)]:SIZE:_default' \
-'--encrypt=[Encrypt a ZIP with AES or the legacy ZipCrypto method]:ENCRYPT:(aes zipcrypto)' \
+'--encrypt=[Encrypt a ZIP with AES or the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does]:ENCRYPT:((aes\:""
+zipcrypto\:""
+age\:"The whole archive inside an age file, as a name ending in .age chooses"))' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
+'*-r+[Encrypt to RECIPIENT\: age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. Used with a name ending in .age, or --encrypt age]:RECIPIENT:_default' \
+'*--recipient=[Encrypt to RECIPIENT\: age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. Used with a name ending in .age, or --encrypt age]:RECIPIENT:_default' \
+'*-R+[Encrypt to every recipient in FILE, one a line, as age -R reads it]:FILE:_files' \
+'*--recipients-file=[Encrypt to every recipient in FILE, one a line, as age -R reads it]:FILE:_files' \
+'--work-factor=[For a passphrase, scrypt'\''s work factor\: log2 of N, 10 to 30. By default age picks one that takes about a second on this machine]:N:_default' \
 '-T+[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
 '--threads=[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
 '--memory-limit=[Keep compression memory under SIZE, such as 512M (default\: half the memory limit, at most 2G)]:SIZE:_default' \
@@ -168,7 +184,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 (verify)
 _arguments "${_arguments_options[@]}" : \
 '--tree=[Compare a restored directory with the supplied manifest]:DIRECTORY:_files' \
-'--key=[Require both signatures using a trusted key name, public key file, or key prefix]:KEY:_files' \
+'--key=[Require the manifest signatures using a trusted key name, public key file, or key prefix]:KEY:_files' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
 plain\:"Print periodic, screen-reader-friendly sentences without redraws"
@@ -193,6 +209,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 (sign)
 _arguments "${_arguments_options[@]}" : \
 '--key=[Managed signing key name or prefix of the signing key files]:KEY:_files' \
+'--sign-also=[Also sign with the selected algorithm]:ALGORITHM:(slh-dsa)' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
@@ -237,6 +254,7 @@ _arguments "${_arguments_options[@]}" : \
         case $line[1] in
             (new)
 _arguments "${_arguments_options[@]}" : \
+'--sign-also=[Also generate an SLH-DSA key for optional hash-based signatures]:ALGORITHM:(slh-dsa)' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
@@ -383,6 +401,7 @@ never\:"Do not show progress"
 json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))' \
 '--warnings-file=[Write every warning to a new file]:FILE:_files' \
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'(--export --hash --outboard)--dupes[List members with the same contents and the space they waste. Reads the archive'\''s manifest when it has one (a .manifest file, a sidecar or the embedded copy)]' \
 '--outboard[Record BLAKE3 range proofs for members larger than 64 MiB]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
@@ -633,6 +652,9 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 (list)
 _arguments "${_arguments_options[@]}" : \
 '--sort=[Sort by name, size, or modification date]:SORT:(name size date)' \
+'(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
+'--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
+'*--identity=[Open an age-encrypted archive with the identities in FILE\: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files]:FILE:_files' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
 plain\:"Print periodic, screen-reader-friendly sentences without redraws"
@@ -663,6 +685,9 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 (l)
 _arguments "${_arguments_options[@]}" : \
 '--sort=[Sort by name, size, or modification date]:SORT:(name size date)' \
+'(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
+'--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
+'*--identity=[Open an age-encrypted archive with the identities in FILE\: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files]:FILE:_files' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
 plain\:"Print periodic, screen-reader-friendly sentences without redraws"
@@ -693,6 +718,9 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 (ls)
 _arguments "${_arguments_options[@]}" : \
 '--sort=[Sort by name, size, or modification date]:SORT:(name size date)' \
+'(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
+'--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
+'*--identity=[Open an age-encrypted archive with the identities in FILE\: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files]:FILE:_files' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
 plain\:"Print periodic, screen-reader-friendly sentences without redraws"
@@ -722,6 +750,9 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 ;;
 (info)
 _arguments "${_arguments_options[@]}" : \
+'(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
+'--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
+'*--identity=[Open an age-encrypted archive with the identities in FILE\: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files]:FILE:_files' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
 plain\:"Print periodic, screen-reader-friendly sentences without redraws"
@@ -744,6 +775,9 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 ;;
 (i)
 _arguments "${_arguments_options[@]}" : \
+'(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
+'--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
+'*--identity=[Open an age-encrypted archive with the identities in FILE\: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files]:FILE:_files' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
 plain\:"Print periodic, screen-reader-friendly sentences without redraws"
@@ -770,6 +804,7 @@ _arguments "${_arguments_options[@]}" : \
 '(--pager)--range=[Write an inclusive zero-based byte range A-B for each member]:A-B:_default' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
+'*--identity=[Open an age-encrypted archive with the identities in FILE\: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files]:FILE:_files' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
 plain\:"Print periodic, screen-reader-friendly sentences without redraws"
@@ -796,6 +831,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 _arguments "${_arguments_options[@]}" : \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
+'*--identity=[Open an age-encrypted archive with the identities in FILE\: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files]:FILE:_files' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
 plain\:"Print periodic, screen-reader-friendly sentences without redraws"
@@ -851,8 +887,13 @@ backup\:""))' \
 '--size-hint=[Expected number of archive bytes when reading a pipe]:BYTES:_default' \
 '--strip-components=[Drop this many leading path components from each member name]:STRIP_COMPONENTS:_default' \
 '*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \
+'--max-ratio=[Stop if the files would be more than N times the archive'\''s size, once past 1 GiB (default 1000; 0 turns it off)]:N:_default' \
+'--max-entries=[Stop past N members (default 1000000; 0 turns it off)]:N:_default' \
+'--max-size=[Stop if the files would pass SIZE, such as 500G (default\: the destination'\''s free space; 0 turns it off)]:SIZE:_default' \
+'--max-depth=[Stop at a member more than N levels deep (default 256; 0 turns it off)]:N:_default' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
+'*--identity=[Open an age-encrypted archive with the identities in FILE\: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files]:FILE:_files' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
 plain\:"Print periodic, screen-reader-friendly sentences without redraws"
@@ -871,6 +912,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--keep-mac-metadata[Keep AppleDouble and Finder metadata when unpacking ZIPs]' \
 '--no-input[Never prompt for a conflict, even on a terminal]' \
 '--re-root[Drop the parent of each selected member or subtree]' \
+'(--max-ratio --max-entries --max-size --max-depth)--no-limits[Turn off every limit against archive bombs. Only for archives you trust]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
 '*-v[Print processed entries to stderr. Repeat to explain decisions]' \
@@ -896,8 +938,13 @@ backup\:""))' \
 '--size-hint=[Expected number of archive bytes when reading a pipe]:BYTES:_default' \
 '--strip-components=[Drop this many leading path components from each member name]:STRIP_COMPONENTS:_default' \
 '*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \
+'--max-ratio=[Stop if the files would be more than N times the archive'\''s size, once past 1 GiB (default 1000; 0 turns it off)]:N:_default' \
+'--max-entries=[Stop past N members (default 1000000; 0 turns it off)]:N:_default' \
+'--max-size=[Stop if the files would pass SIZE, such as 500G (default\: the destination'\''s free space; 0 turns it off)]:SIZE:_default' \
+'--max-depth=[Stop at a member more than N levels deep (default 256; 0 turns it off)]:N:_default' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
+'*--identity=[Open an age-encrypted archive with the identities in FILE\: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files]:FILE:_files' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
 plain\:"Print periodic, screen-reader-friendly sentences without redraws"
@@ -916,6 +963,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--keep-mac-metadata[Keep AppleDouble and Finder metadata when unpacking ZIPs]' \
 '--no-input[Never prompt for a conflict, even on a terminal]' \
 '--re-root[Drop the parent of each selected member or subtree]' \
+'(--max-ratio --max-entries --max-size --max-depth)--no-limits[Turn off every limit against archive bombs. Only for archives you trust]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
 '*-v[Print processed entries to stderr. Repeat to explain decisions]' \
@@ -1002,6 +1050,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 _arguments "${_arguments_options[@]}" : \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
+'*--identity=[Open an age-encrypted archive with the identities in FILE\: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files]:FILE:_files' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
 plain\:"Print periodic, screen-reader-friendly sentences without redraws"
@@ -1024,6 +1073,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 _arguments "${_arguments_options[@]}" : \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
+'*--identity=[Open an age-encrypted archive with the identities in FILE\: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files]:FILE:_files' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
 plain\:"Print periodic, screen-reader-friendly sentences without redraws"

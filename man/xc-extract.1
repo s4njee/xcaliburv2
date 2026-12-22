@@ -8,7 +8,7 @@ xc\-extract \- Extract an archive or unpack one compressed file
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc extract\fR [\fB\-C\fR|\fB\-\-directory\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-here\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-overwrite\fR] [\fB\-\-strict\fR] [\fB\-\-skip\-existing\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-keep\-newer\fR] [\fB\-\-no\-config\fR] [\fB\-\-rename\fR] [\fB\-\-backup\fR] [\fB\-\-on\-conflict\fR] [\fB\-\-skip\-identical\fR] [\fB\-\-no\-verify\fR] [\fB\-\-keep\-mac\-metadata\fR] [\fB\-\-size\-hint\fR] [\fB\-\-no\-input\fR] [\fB\-\-strip\-components\fR] [\fB\-\-glob\fR] [\fB\-\-re\-root\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> [\fIMEMBER\fR] 
+\fBxc extract\fR [\fB\-C\fR|\fB\-\-directory\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-here\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-overwrite\fR] [\fB\-\-strict\fR] [\fB\-\-skip\-existing\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-keep\-newer\fR] [\fB\-\-no\-config\fR] [\fB\-\-rename\fR] [\fB\-\-backup\fR] [\fB\-\-on\-conflict\fR] [\fB\-\-skip\-identical\fR] [\fB\-\-no\-verify\fR] [\fB\-\-keep\-mac\-metadata\fR] [\fB\-\-size\-hint\fR] [\fB\-\-no\-input\fR] [\fB\-\-strip\-components\fR] [\fB\-\-glob\fR] [\fB\-\-re\-root\fR] [\fB\-\-max\-ratio\fR] [\fB\-\-max\-entries\fR] [\fB\-\-max\-size\fR] [\fB\-\-max\-depth\fR] [\fB\-\-no\-limits\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-identity\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> [\fIMEMBER\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -115,11 +115,29 @@ Match a glob against archive paths. May be repeated
 \fB\-\-re\-root\fR
 Drop the parent of each selected member or subtree
 .TP
+\fB\-\-max\-ratio\fR \fI<N>\fR
+Stop if the files would be more than N times the archive\*(Aqs size, once past 1 GiB (default 1000; 0 turns it off)
+.TP
+\fB\-\-max\-entries\fR \fI<N>\fR
+Stop past N members (default 1000000; 0 turns it off)
+.TP
+\fB\-\-max\-size\fR \fI<SIZE>\fR
+Stop if the files would pass SIZE, such as 500G (default: the destination\*(Aqs free space; 0 turns it off)
+.TP
+\fB\-\-max\-depth\fR \fI<N>\fR
+Stop at a member more than N levels deep (default 256; 0 turns it off)
+.TP
+\fB\-\-no\-limits\fR
+Turn off every limit against archive bombs. Only for archives you trust
+.TP
 \fB\-\-password\-file\fR \fI<FILE>\fR
 Read one password from a file. A final newline is optional
 .TP
 \fB\-\-password\-fd\fR \fI<FD>\fR
 Read the password from an already\-open descriptor
+.TP
+\fB\-\-identity\fR \fI<FILE>\fR
+Open an age\-encrypted archive with the identities in FILE: AGE\-SECRET\-KEY\-PQ\-1\[u2026] or AGE\-SECRET\-KEY\-1\[u2026] lines, as age\-keygen writes them. Repeat for more files
 .TP
 \fB\-\-progress\fR \fI<MODE>\fR
 Control progress on stderr (default: auto)
