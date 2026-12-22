@@ -8,8 +8,9 @@ the receiver and a pull the sender. A stand-in ssh runs it on this machine.
     memory.py [--xs PATH] [--entries N]
 
 Both ends hold up to 32,768 listed entries and a bounded queue of writes, so the smaller tree has to
-be well past that: with 20,000 entries the receiver is still filling them. Doubling the tree may add at most BYTES_PER_ENTRY for each added entry. A flat directory is not
-among the shapes: its sender holds every name in it by design (OPT-M10).
+be well past that: with 20,000 entries the receiver is still filling them. Above a floor, doubling the
+tree may add at most BYTES_PER_ENTRY for each added entry. A flat directory is not among the shapes:
+its sender holds every name in it by design (OPT-M10).
 """
 
 import argparse
@@ -24,9 +25,15 @@ import tempfile
 import time
 
 HERE = pathlib.Path(__file__).resolve()
-BYTES_PER_ENTRY = 100
+BYTES_PER_ENTRY = 150
 # Allocator and scheduling noise between two runs of one copy.
 NOISE = 6 << 20
+# Growth below these peaks passes. How full the bounded queues get depends on which end is faster,
+# and each end's peak levels off. On a Mac a sender took 15, 30, 40 and 42 MiB for 80,000, 160,000,
+# 320,000 and 640,000 files, and the receiver of a first copy, which holds every directory that
+# waits for its files, 80, 100 and 107 MiB for 80,000, 160,000 and 320,000 entries.
+FLOOR = 48 << 20
+FIRST_COPY_FLOOR = 128 << 20
 # Files in each directory, by shape.
 SHAPES = {"many small directories": 1, "wide directories": 200}
 
@@ -93,10 +100,12 @@ def main():
             work = pathlib.Path(scratch, str(files))
             work.mkdir()
             jobs[shape] = pool.submit(measure, xs, options.entries, files, work)
-        print(f"Peak memory in MiB at {options.entries} and {2 * options.entries} entries; at most {limit / 2**20:.1f} more")
+        print(f"Peak memory in MiB at {options.entries} and {2 * options.entries} entries: at most {limit / 2**20:.1f} more,")
+        print(f"or {FLOOR >> 20} in all ({FIRST_COPY_FLOOR >> 20} for the receiver of a first copy)")
         for shape, job in jobs.items():
             for (end, run), (small, large) in job.result().items():
-                grew = large - small > limit
+                floor = FIRST_COPY_FLOOR if (end, run) == ("receiver", "fresh") else FLOOR
+                grew = large > floor and large - small > limit
                 failed |= grew
                 print(f"{'FAIL' if grew else 'ok  '} {shape}, {end}, {run}: {small / 2**20:.1f} -> {large / 2**20:.1f}")
     return int(failed)

@@ -212,7 +212,7 @@ Aim: decide by measurement, and keep wins from being lost.
 
 | ID | Story | Done when | P | Size | Status | Detail |
 |---|---|---|---|---|---|---|
-| OPT-G1 | Fail CI when memory grows with the tree. | Peak `VmHWM` does not double when a synthetic tree doubles. | — | — | open | [optimize G1](../docs/legacy/xs/backlog-optimize.md#10-measurement-and-guards) |
+| OPT-G1 | Fail CI when memory grows with the tree. | Peak `VmHWM` does not double when a synthetic tree doubles. | — | — | done 2026-12-22 | [optimize G1](../docs/legacy/xs/backlog-optimize.md#10-measurement-and-guards) · `xs/tests/memory.py`, run by the xs job in CI: peak memory of each end at 80,000 and 160,000 entries, for many small and for wide directories, first copy and no-op. The bounded queues fill later than that, so growth under 48 MiB (128 for the receiver of a first copy) passes. A build without `WALK_WINDOW` and `LISTED_MAX` fails it. |
 | OPT-G2 | Run a small benchmark on every pull request. | csearchv3 no-op and a 100k small-file copy on freya: wall, CPU, RSS and system calls, flagged beyond noise. | — | — | open | [optimize G2](../docs/legacy/xs/backlog-optimize.md#10-measurement-and-guards) · `xs-performance.yml` gates the C++ engine only. |
 | OPT-G3 | Fix the harness faults found in December. | `zero_bench.py` can keep its destination; `peak.py` and the Mac sampler are in `benchmarks/lab/`; `rusage-wrap` no longer races. | — | — | open | [optimize G3](../docs/legacy/xs/backlog-optimize.md#10-measurement-and-guards) |
 | OPT-G4 | Calibrate the stand-in with a real Zero 2 W. | CPU cap, card model and link. | — | — | open | [optimize G4](../docs/legacy/xs/backlog-optimize.md#10-measurement-and-guards) |
