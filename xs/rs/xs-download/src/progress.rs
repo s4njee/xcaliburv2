@@ -48,7 +48,8 @@ pub struct ServerAnswer {
     pub validator: Option<ValidatorKind>,
 }
 
-/// One stream's piece of the file.
+/// One piece of the file and the stream fetching it. A stream that finishes its piece takes the
+/// back of another's, which adds a piece here and shortens the other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StreamSnapshot {
     /// Where its piece starts in the file.
@@ -67,7 +68,8 @@ pub struct Snapshot {
     pub done: u64,
     /// The file's size, once the server has said it.
     pub total: Option<u64>,
-    /// Empty until the transfer starts.
+    /// Every piece so far, in the order they were begun; the first ones are in file order. There
+    /// can be more than there are connections. Empty until the transfer starts.
     pub streams: Vec<StreamSnapshot>,
     pub server: ServerAnswer,
     /// The whole file is in and being checked against `--checksum`.
@@ -82,7 +84,7 @@ pub struct Progress(Arc<Shared>);
 pub(crate) struct Shared {
     done: AtomicU64,
     total: AtomicU64,
-    streams: Mutex<Arc<[Stream]>>,
+    streams: Mutex<Vec<Arc<Stream>>>,
     server: Mutex<ServerAnswer>,
     /// 0 transferring, 1 verifying, 2 finished.
     phase: AtomicU8,
@@ -90,12 +92,22 @@ pub(crate) struct Shared {
 
 pub(crate) struct Stream {
     first: u64,
-    len: u64,
+    len: AtomicU64,
     done: AtomicU64,
     state: AtomicU8,
 }
 
 impl Stream {
+    fn new(first: u64, len: u64) -> Arc<Self> {
+        let state = AtomicU8::new(StreamState::Connecting as u8);
+        Arc::new(Self { first, len: AtomicU64::new(len), done: AtomicU64::new(0), state })
+    }
+
+    /// Another stream took everything past `len`.
+    pub fn shorten(&self, len: u64) {
+        self.len.store(len, Relaxed);
+    }
+
     pub fn set(&self, state: StreamState) {
         self.state.store(state as u8, Relaxed);
     }
@@ -110,7 +122,7 @@ impl Default for Progress {
         Self(Arc::new(Shared {
             done: AtomicU64::new(0),
             total: AtomicU64::new(UNKNOWN),
-            streams: Mutex::new(Arc::new([])),
+            streams: Mutex::default(),
             server: Mutex::new(ServerAnswer::default()),
             phase: AtomicU8::new(0),
         }))
@@ -138,7 +150,7 @@ impl Progress {
                 .iter()
                 .map(|s| StreamSnapshot {
                     first: s.first,
-                    len: Some(s.len).filter(|&n| n != UNKNOWN),
+                    len: Some(s.len.load(Relaxed)).filter(|&n| n != UNKNOWN),
                     done: s.done.load(Relaxed),
                     state: s.state(),
                 })
@@ -175,19 +187,17 @@ impl Progress {
     }
 
     /// Lays out the streams; `done` starts again from what they hold.
-    pub(crate) fn lay_out(&self, pieces: impl IntoIterator<Item = (u64, u64)>) -> Arc<[Stream]> {
-        let streams: Arc<[Stream]> = pieces
-            .into_iter()
-            .map(|(first, len)| Stream {
-                first,
-                len,
-                done: AtomicU64::new(0),
-                state: AtomicU8::new(StreamState::Connecting as u8),
-            })
-            .collect();
+    pub(crate) fn lay_out(&self, pieces: impl IntoIterator<Item = (u64, u64)>) -> Vec<Arc<Stream>> {
+        let streams: Vec<_> = pieces.into_iter().map(|(first, len)| Stream::new(first, len)).collect();
         self.0.done.store(0, Relaxed);
-        *self.0.streams.lock().unwrap_or_else(|e| e.into_inner()) = streams.clone();
+        self.0.streams.lock().unwrap_or_else(|e| e.into_inner()).clone_from(&streams);
         streams
+    }
+
+    pub(crate) fn add_stream(&self, first: u64, len: u64) -> Arc<Stream> {
+        let stream = Stream::new(first, len);
+        self.0.streams.lock().unwrap_or_else(|e| e.into_inner()).push(stream.clone());
+        stream
     }
 
     pub(crate) fn verifying(&self) {

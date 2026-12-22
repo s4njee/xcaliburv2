@@ -6,6 +6,7 @@
 //! holds the settings and the connection pool, and serves any number of downloads at once.
 mod control;
 mod name;
+mod pieces;
 mod progress;
 mod stage;
 
@@ -23,9 +24,10 @@ use url::Url;
 
 pub use control::Control;
 pub use name::{disposition_name, remote_name, safe_name};
+use pieces::{even, Next, Piece, Pieces};
 use progress::Stream;
 pub use progress::{Progress, ServerAnswer, Snapshot, StreamSnapshot, StreamState, ValidatorKind};
-use stage::{check_destination, checkpoint, parent, resume_prefix, Stage};
+use stage::{check_destination, checkpoint, looks_complete, parent, resume_prefix, Stage};
 
 const BUFFER: usize = 128 << 10;
 const CHECKPOINT: u64 = 4 << 20;
@@ -39,7 +41,8 @@ pub struct Settings {
     pub connections: usize,
     /// At most this many streams to one server, when set.
     pub host_connections: Option<usize>,
-    /// No stream gets a piece smaller than this, in bytes.
+    /// No file is split into pieces smaller than this, in bytes. A stream that takes over part of
+    /// another's piece leaves and takes at least this much, and never less than 1 MiB.
     pub min_split: u64,
     /// Attempts per request, the first included.
     pub tries: usize,
@@ -499,18 +502,38 @@ struct Job<'a> {
 }
 
 impl Job<'_> {
-    fn segment(&self, stage: &Stage, entity: &Representation, id: usize, stream: &Stream, first: u64, len: u64) -> Result<()> {
+    /// One stream: fetches pieces until none are left for it.
+    fn stream<'a>(&self, stage: &Stage, entity: &Representation, pieces: &'a Pieces<'a>) -> Result<()> {
+        let mut speed = None;
+        loop {
+            self.control.wait()?;
+            match pieces.next(speed)? {
+                Next::Take(piece) => {
+                    self.segment(stage, entity, &piece)?;
+                    speed = piece.finish().or(speed);
+                }
+                Next::Wait => {}
+                Next::End => return Ok(()),
+            }
+        }
+    }
+
+    fn segment(&self, stage: &Stage, entity: &Representation, piece: &Piece) -> Result<()> {
         let (client, control, progress) = (self.client, self.control, self.progress);
-        let (mut pos, mut sum) = resume_prefix(stage, id, first, len)?;
+        let (id, first, stream) = (piece.id, piece.first, &*piece.stream);
+        let (mut pos, mut sum) = resume_prefix(stage, id, first, piece.len())?;
+        piece.hold(pos);
         progress.add(stream, pos);
         let mut saved = pos;
         let mut buf = vec![0; BUFFER];
         let result = client.retry(control, Some(stream), || {
-            if pos == len {
+            // Another stream can take the end of the piece at any time, but nothing before `pos`.
+            let asked = piece.len();
+            if pos == asked {
                 return Ok(());
             }
             stream.set(StreamState::Connecting);
-            let end = first + len - 1;
+            let end = first + asked - 1;
             let (effective, res) = client.get(control, &self.request.url, Some((first + pos, end)), entity.validator.as_ref())?;
             if res.status().as_u16() != 206
                 || effective != *entity.effective_url
@@ -520,34 +543,46 @@ impl Job<'_> {
                 return Err(Failure::SingleStream);
             }
             stream.set(StreamState::Receiving);
+            piece.receiving();
             let mut reader = res.into_body().into_reader();
             let result = (|| {
-                while pos < len {
-                    let want = (len - pos).min(buf.len() as u64) as usize;
+                while pos < asked {
+                    let want = (asked - pos).min(buf.len() as u64) as usize;
                     let n = network_read(control, &mut reader, &mut buf[..want])?;
                     if n == 0 {
                         return Err(Failure::Retry("short HTTP range".into(), None));
+                    }
+                    let n = piece.claim(pos, n);
+                    if n == 0 {
+                        break;
                     }
                     stage.payload.write_all_at(&buf[..n], first + pos)?;
                     sum.update(&buf[..n]);
                     pos += n as u64;
                     progress.add(stream, n as u64);
-                    if entity.checkpoint_safe && pos < len && pos - saved >= CHECKPOINT {
-                        checkpoint(stage, id, pos, &sum)?;
+                    if entity.checkpoint_safe && pos < asked && pos - saved >= CHECKPOINT {
+                        checkpoint(stage, id, first, pos, &sum)?;
                         saved = pos;
                     }
                 }
-                if network_read(control, &mut reader, &mut buf[..1])? != 0 {
+                // A shortened piece ends inside its response, whose connection closes with it.
+                if pos == asked && network_read(control, &mut reader, &mut buf[..1])? != 0 {
                     return Err(Failure::SingleStream);
                 }
                 Ok(())
             })();
+            let len = piece.stopped();
+            let result = match result {
+                // The rest was taken while this stream waited for it: nothing is missing here.
+                Err(Failure::Retry(..) | Failure::Paused) if pos == len && len < asked => Ok(()),
+                result => result,
+            };
             if entity.checkpoint_safe
                 && (result.is_ok()
-                    || matches!(result, Err(Failure::Retry(_, _) | Failure::Paused | Failure::Interrupted) if pos < len))
+                    || matches!(result, Err(Failure::Retry(_, _) | Failure::Paused | Failure::Interrupted) if pos < asked))
             {
                 if pos > saved {
-                    checkpoint(stage, id, pos, &sum)?;
+                    checkpoint(stage, id, first, pos, &sum)?;
                     saved = pos;
                 }
             } else if matches!(result, Err(Failure::Retry(_, _) | Failure::Paused)) {
@@ -556,6 +591,7 @@ impl Job<'_> {
                 progress.take_back(stream, pos - saved);
                 pos = saved;
                 sum = resume_prefix(stage, id, first, len)?.1;
+                piece.hold(pos);
             }
             result
         });
@@ -571,7 +607,7 @@ impl Job<'_> {
         stage.reset()?;
         progress.set_server(ServerAnswer { ranges: Some(false), validator: None });
         let streams = progress.lay_out([(0, progress::UNKNOWN)]);
-        let stream = &streams[0];
+        let stream = &*streams[0];
         let mut first = first;
         let mut buf = vec![0; BUFFER];
         let size = client.retry(control, Some(stream), || {
@@ -668,25 +704,18 @@ impl Job<'_> {
         let verifiable = matches!(&validator, Some(Validator::Etag(_))) || opts.checksum.is_some();
         stage.prepare(&key, total, opts.resume && verifiable)?;
         progress.set_total(Some(total));
-        let pieces: Vec<_> = (0..count)
-            .scan(0, |first, id| {
-                let len = total / count + u64::from(id < total % count);
-                let piece = (*first, len);
-                *first += len;
-                Some(piece)
-            })
-            .collect();
-        let streams = progress.lay_out(pieces.iter().copied());
+        let layout = stage.layout(total).unwrap_or_else(|| even(total, count));
+        let save = |layout: &[(u64, u64)]| if verifiable { stage.save_layout(layout) } else { Ok(()) };
+        let complete = |id, first, len| looks_complete(stage, id, first, len);
+        let pieces = Pieces::new(progress, &layout, opts.min_split, complete, &save);
         let entity = Representation { effective_url: &effective_url, total, validator, checkpoint_safe: verifiable };
         let results = std::thread::scope(|s| {
-            let (entity, streams) = (&entity, &streams);
-            let workers: Vec<_> = pieces
-                .iter()
-                .enumerate()
-                .map(|(id, &(first, len))| {
+            let (entity, pieces) = (&entity, &pieces);
+            let workers: Vec<_> = (0..count)
+                .map(|id| {
                     std::thread::Builder::new()
                         .name(format!("download-{id}"))
-                        .spawn_scoped(s, move || self.segment(stage, entity, id, &streams[id], first, len))
+                        .spawn_scoped(s, move || self.stream(stage, entity, pieces))
                 })
                 .collect();
             workers

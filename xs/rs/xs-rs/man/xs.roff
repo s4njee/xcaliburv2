@@ -65,7 +65,9 @@ starts with a dash, is not used. \fB\-\-dry\-run\fR doesn't ask the server, so i
 URLs' names. Use \fB\-\-download \-\-input\-file=LIST\fR to read
 one URL per line from a file or stdin. The HTTP mode does not change rsync:// handling.
 .PP
-By default, four ranges per file and four independent files can run concurrently. If a server
+By default, four ranges per file and four independent files can run concurrently. A connection
+that finishes takes over part of the largest range left, so one slow connection doesn't hold
+up the file. If a server
 ignores ranges, use one stream. Resume is automatic for range downloads with a strong ETag
 or a supplied checksum. Data is staged and each saved prefix is verified before reuse.
 The final name appears only when complete and after any supplied checksum matches.

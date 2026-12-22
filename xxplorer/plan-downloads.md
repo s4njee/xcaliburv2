@@ -111,6 +111,27 @@ process. The `xs-rs` command still behaves the same.
   gives another name, and leaves its old hidden `.xs-download-….part` folder behind.
 - Tests: `name.rs` (5), `tests/naming.rs` (5) and one more in xs's `tests/download.rs`.
 
+**Done 2026-12-22: DL-01.5.**
+
+- `pieces.rs` hands out the work. A stream that finishes takes the back half of the largest rest,
+  when both halves are at least 1 MiB (or `--min-split-size`, if that is more). The other stream
+  carries on with its request and drops the connection at its new end.
+- **Two rules beyond the story**, because halving alone leaves a slow stream up to 2 MiB to finish
+  by itself. A rest too small to split moves whole to a stream at least twice as fast, if that
+  saves over 0.25 s and the slow one has been measured for a second. And a stream known to be slow
+  doesn't take work its owner would finish sooner.
+- **Measured** on a loopback server with 8 MiB/s per connection and a 96 MiB file: three fast
+  connections 4.03 s; four with one at 2 MiB/s 3.85 s, and with one at 0.2 MiB/s 4.16 s (3% over).
+  Without the first extra rule the last two took 4.50 s and 11.07 s.
+- Resuming: the stage gets a `layout` file at the first split, and each saved prefix names where its
+  piece starts, so a record can't be used for another place. Older partial downloads still resume.
+- A snapshot can list more pieces than there are connections (DL-03's segment bar draws them all).
+- A connection that sends nothing still holds the end of the download until its read times out
+  (`--timeout`, 30 s), as for pause and cancel.
+- Tests: `pieces.rs` (8), `stage.rs` (1 more) and `tests/rebalance.rs` (4: the timing above,
+  resuming a split download, damaged layouts, and 12 seeded runs with dropped connections, pauses
+  and restarts).
+
 ## DL-02 — The download queue (xx-ops)
 
 Aim: a queue that is safe with data and survives anything short of a dead disk. Every fault below

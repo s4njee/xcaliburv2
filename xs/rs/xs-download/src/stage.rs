@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 
 use xxhash_rust::xxh3::Xxh3Default;
 
+use crate::pieces::covers;
+
 /// The XXH3-128 of a staged prefix, as the C library's `XXH3_128bits` gives it, so stage files
 /// written before this crate existed still resume.
 pub(crate) struct PrefixHash(Xxh3Default);
@@ -114,6 +116,27 @@ impl Stage {
         Ok(())
     }
 
+    /// Records the pieces, as each one's start and length in id order, once they are no longer
+    /// the even ones every run of this file starts from.
+    pub fn save_layout(&self, pieces: &[(u64, u64)]) -> io::Result<()> {
+        let text: String = pieces.iter().map(|(first, len)| format!("{first} {len}\n")).collect();
+        atomic_record(&self.dir, &self.dir.join("layout"), text.as_bytes())?;
+        self.lock.sync_all()
+    }
+
+    /// The recorded pieces, if they still make sense for a file of `total` bytes.
+    pub fn layout(&self, total: u64) -> Option<Vec<(u64, u64)>> {
+        let text = fs::read_to_string(self.dir.join("layout")).ok()?;
+        let pieces: Option<Vec<_>> = text
+            .lines()
+            .map(|line| {
+                let (first, len) = line.split_once(' ')?;
+                Some((first.parse().ok()?, len.parse().ok()?))
+            })
+            .collect();
+        pieces.filter(|pieces| covers(pieces, total))
+    }
+
     pub fn reset(&self) -> io::Result<()> {
         // Drop the identity before truncating anything a checkpoint refers to.
         for entry in fs::read_dir(&self.dir)? {
@@ -160,18 +183,34 @@ impl Stage {
 fn is_record(name: &std::ffi::OsStr) -> bool {
     let bytes = name.as_bytes();
     bytes == b"identity"
+        || bytes == b"layout"
         || bytes.starts_with(b".record-")
         || bytes.strip_prefix(b"range-").is_some_and(|id| !id.is_empty() && id.iter().all(u8::is_ascii_digit))
+}
+
+/// A saved prefix, not yet checked: its length and hash. The record names the piece's start, since
+/// a piece added by a split can have had another start in an earlier run. Records from before
+/// splits don't, and are only of the first, even pieces, which never move.
+fn recorded(stage: &Stage, id: usize, first: u64) -> Option<(u64, [u64; 2])> {
+    let record = fs::read_to_string(stage.dir.join(format!("range-{id}"))).ok()?;
+    let fields: Vec<u64> = record.split_whitespace().map(|field| field.parse().ok()).collect::<Option<_>>()?;
+    match fields[..] {
+        [pos, low, high] => Some((pos, [low, high])),
+        [pos, low, high, start] if start == first => Some((pos, [low, high])),
+        _ => None,
+    }
+}
+
+/// Whether a piece looks complete, before anything is checked.
+pub(crate) fn looks_complete(stage: &Stage, id: usize, first: u64, len: u64) -> bool {
+    recorded(stage, id, first).is_some_and(|(pos, _)| pos == len)
 }
 
 pub(crate) fn resume_prefix(stage: &Stage, id: usize, first: u64, len: u64) -> io::Result<(u64, PrefixHash)> {
     use std::os::unix::fs::FileExt;
 
     let mut sum = PrefixHash::new();
-    let Ok(record) = fs::read_to_string(stage.dir.join(format!("range-{id}"))) else { return Ok((0, sum)) };
-    let fields: Vec<_> = record.split_whitespace().collect();
-    let [pos, low, high] = fields.as_slice() else { return Ok((0, sum)) };
-    let (Ok(pos), Ok(low), Ok(high)) = (pos.parse::<u64>(), low.parse::<u64>(), high.parse::<u64>()) else { return Ok((0, sum)) };
+    let Some((pos, saved)) = recorded(stage, id, first) else { return Ok((0, sum)) };
     if pos == 0 || pos > len {
         return Ok((0, sum));
     }
@@ -183,17 +222,17 @@ pub(crate) fn resume_prefix(stage: &Stage, id: usize, first: u64, len: u64) -> i
         sum.update(&buffer[..size]);
         offset += size as u64;
     }
-    if sum.digest() == [low, high] {
+    if sum.digest() == saved {
         Ok((pos, sum))
     } else {
         Ok((0, PrefixHash::new()))
     }
 }
 
-pub(crate) fn checkpoint(stage: &Stage, id: usize, pos: u64, sum: &PrefixHash) -> io::Result<()> {
+pub(crate) fn checkpoint(stage: &Stage, id: usize, first: u64, pos: u64, sum: &PrefixHash) -> io::Result<()> {
     let [low, high] = sum.digest();
     stage.payload.sync_data()?;
-    atomic_record(&stage.dir, &stage.dir.join(format!("range-{id}")), format!("{pos} {low} {high}\n").as_bytes())?;
+    atomic_record(&stage.dir, &stage.dir.join(format!("range-{id}")), format!("{pos} {low} {high} {first}\n").as_bytes())?;
     stage.lock.sync_all()
 }
 
@@ -213,5 +252,23 @@ mod tests {
         whole.update(b"xs");
         assert_eq!(whole.digest(), [0xead8110be8626c64, 0x6f44a114482c7e6e]);
         assert_eq!(pieces.digest(), whole.digest());
+    }
+
+    #[test]
+    fn a_record_counts_only_for_the_place_it_was_made() {
+        let root = tempfile::tempdir().unwrap();
+        let stage = Stage::open(&root.path().join("file")).unwrap();
+        stage.payload.set_len(100).unwrap();
+        let mut sum = PrefixHash::new();
+        sum.update(&[0; 10]);
+        let held = |first| resume_prefix(&stage, 0, first, 50).unwrap().0;
+        checkpoint(&stage, 0, 50, 10, &sum).unwrap();
+        assert_eq!(held(50), 10);
+        // The bytes at 0 are the same zeros, but nobody has fetched them.
+        assert_eq!(held(0), 0);
+        // Records from before splits name no place: the even pieces they are of never move.
+        let [low, high] = sum.digest();
+        fs::write(stage.dir.join("range-0"), format!("10 {low} {high}\n")).unwrap();
+        assert_eq!(held(0), 10);
     }
 }

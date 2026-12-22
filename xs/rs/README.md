@@ -16,8 +16,9 @@ xs --download --input-file=urls.txt --dir "$HOME/Downloads" --max-concurrent-dow
 
 XS-GET defaults to four simultaneous byte-range connections per file and four files per batch.
 `-j`/`--jobs` or `-s`/`--split` sets the connection count, `-x` caps it per server for each
-file, and `-k`/`--min-split-size` avoids splitting small files. A server that ignores ranges
-gets one stream. The command supports redirects, timeouts, retries, custom HTTP headers,
+file, and `-k`/`--min-split-size` avoids splitting small files. A connection that finishes takes
+half of the largest range left (each half at least 1 MiB, or `-k` if that is more), so one slow
+connection doesn't hold up the file. A server that ignores ranges gets one stream. The command supports redirects, timeouts, retries, custom HTTP headers,
 `--user-agent` and `--referer`. An input list contains one URL per line, with `#` comments.
 Only HTTP(S) download mode uses these options. `rsync://` is unchanged.
 
