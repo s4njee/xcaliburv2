@@ -1120,7 +1120,7 @@ fn test_members(
         return Err(error);
     }
     if let Some(position) = matched.iter().position(|matched| !matched) {
-        return Err(Error::invalid_request(format!(
+        return Err(Error::no_such_member(format!(
             "member selector {} matched nothing",
             position + 1
         ))

@@ -46,6 +46,7 @@ fn failures_have_the_documented_status() {
         (3, &["extract", "missing.tar"]),
         (3, &["info", "missing.tar"]),
         (3, &["test", "missing.tar"]),
+        (3, &["test", "p.tar.gz", "p/missing"]),
         (3, &["create", "new.tar", "missing"]),
         (3, &["compress", "missing"]),
         (3, &["convert", "missing.tar", "new.tar"]),

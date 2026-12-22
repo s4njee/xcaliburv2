@@ -88,7 +88,8 @@ jobs:
           echo "4d62ff37342ec7aed748535323930c7cf94acf71c3591882b26a7ea50f3edc16  gnutar.tar.xz" | shasum -a 256 -c -
           tar -xf gnutar.tar.xz
           cd tar-1.35
-          ./configure --prefix="$RUNNER_TEMP/xc-gnu-tar" --disable-nls --without-selinux
+          # tar 1.35 finds that macOS needs -liconv but leaves it out when linking.
+          ./configure --prefix="$RUNNER_TEMP/xc-gnu-tar" --disable-nls --without-selinux LIBS=-liconv
           make -j"$(sysctl -n hw.ncpu)"
           make install
           echo "$RUNNER_TEMP/xc-gnu-tar/bin" >> "$GITHUB_PATH"
