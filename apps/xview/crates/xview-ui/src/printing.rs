@@ -189,6 +189,8 @@ fn plan(dialog: &Properties, current: u32) -> Result<PrintPlan, String> {
     ) {
         paper.swap(0, 1);
     }
+    // One range holding one page, not a list of pages.
+    #[allow(clippy::single_range_in_vec_init)]
     let ranges = match setting("print-pages") {
         Some("current") => vec![current..=current],
         Some("ranges") => PrintPlan::parse_ranges(setting("page-ranges").unwrap_or_default())?,

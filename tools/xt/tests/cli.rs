@@ -579,9 +579,8 @@ mod launch_agent {
     #[test]
     #[ignore = "requires a macOS GUI login session and creates a temporary LaunchAgent"]
     fn catches_up_after_reload() {
-        let at = Timestamp::now()
-            .checked_add(Duration::from_secs(12))
-            .unwrap();
+        // Dated times are given to the second.
+        let at = Timestamp::from_second(Timestamp::now().as_second() + 13).unwrap();
         let agent = Agent::install(tempfile::tempdir().unwrap(), at);
         // SAFETY: geteuid takes no pointer arguments.
         let domain = format!("gui/{}", unsafe { libc::geteuid() });
