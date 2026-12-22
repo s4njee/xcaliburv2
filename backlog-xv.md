@@ -1,6 +1,6 @@
 # xv app backlog: a remote desktop app on GPUI, designed like xxplorer
 
-*Goal:* a desktop app for [xv](xv/) that is as good to use as the stream is to watch. It should
+*Goal:* a desktop app for [xv](tools/xv/) that is as good to use as the stream is to watch. It should
 open to your machines, connect with one click, and stay out of the way during a session. You can
 pair, share, send files and switch between machines without a terminal, and it looks and behaves
 like the rest of the suite's desktop apps.
@@ -12,10 +12,10 @@ themes, keyboard handling and the way the design is specified and checked (§3).
 *Scope:* the app, called **xv app** below. Its binary name is decided in §9. It is written in Rust
 on the same GPUI (`gpui-pre =0.3.5`) and the suite's GUI kit
 [`crates/gui/blackbird`](crates/gui/blackbird/src/lib.rs). The stream, the protocol, the server
-backends and the CLI stay as they are. [xv/plan.md](xv/plan.md),
-[xv/backlog.md](xv/backlog.md), [xv/backlog-performance.md](xv/backlog-performance.md) and
-[xv/backlog-xv.md](xv/backlog-xv.md) still own them. This backlog is the GUI from plan.md's "v2
-and later", and it takes over epic C5 of xv/backlog-xv.md ("The viewer as an app").
+backends and the CLI stay as they are. [tools/xv/plan.md](tools/xv/plan.md),
+[tools/xv/backlog.md](tools/xv/backlog.md), [tools/xv/backlog-performance.md](tools/xv/backlog-performance.md) and
+[tools/xv/backlog-xv.md](tools/xv/backlog-xv.md) still own them. This backlog is the GUI from plan.md's "v2
+and later", and it takes over epic C5 of tools/xv/backlog-xv.md ("The viewer as an app").
 
 **How to read it:**
 
@@ -200,7 +200,7 @@ saves the images.
 
 ### G1 · The session surface
 
-The decision that shapes everything else (§1.1). Each spike writes `xv/spikes/<name>/RESULTS.md`
+The decision that shapes everything else (§1.1). Each spike writes `tools/xv/spikes/<name>/RESULTS.md`
 with numbers, following xxplorer's spike rule.
 
 **G1.1 · Spike: video inside a GPUI window.** (L)
@@ -236,7 +236,7 @@ As the owner, I know shape B adds no latency and feels like one app.
 
 **G1.5 · Spike: the session window in Qt 6.** (M)
 As the owner, I know whether a toolkit that can draw its own GPU textures avoids GPUI's gaps.
-- **Status (2026-12-15) · Spiked on Linux.** [xv/spikes/qt6-video](xv/spikes/qt6-video/RESULTS.md):
+- **Status (2026-12-15) · Spiked on Linux.** [tools/xv/spikes/qt6-video](tools/xv/spikes/qt6-video/RESULTS.md):
   a `QQuickRhiItem` draws VA-API frames inside the Qt Quick scene, with xxplorer's Dark theme
   around and over it. Zero-copy through EGL dmabuf import halved 4K decode time (6.2 against
   11.4 ms) and Qt's own work was 0.07 ms a frame. Pointer lock, relative motion, Alt+Tab and
@@ -247,7 +247,7 @@ As the owner, I know whether a toolkit that can draw its own GPU textures avoids
 
 **G1.4 · Decide and record.** (S)
 As the owner, the choice and its numbers are written down.
-- **Done when:** a row in xv/plan.md's decisions log names shape A or B, links the spikes'
+- **Done when:** a row in tools/xv/plan.md's decisions log names shape A or B, links the spikes'
   results, and says what would reopen the question.
 
 ---
@@ -562,7 +562,7 @@ As a user, the README, a man page and the suite's docs cover the app, with scree
 | The default theme | Blackbird dark, as in xxtract / System, as in xxplorer | System, as in xxplorer: the app sits beside the desktop all day |
 | Live previews on tiles (G2.3) | Off / on for this user's own machines / on everywhere | On for machines that grant it, off by default for new pairings |
 | Raspberry Pi 5 | Run the app there too / keep the direct KMS viewer and terminal launcher | Keep the KMS viewer. It already works with a controller (C5.2) |
-| When to start | Before xv v1 / right after v1 | G0 and the G1 spikes now, because they only measure. The app after v1, as xv/plan.md says |
+| When to start | Before xv v1 / right after v1 | G0 and the G1 spikes now, because they only measure. The app after v1, as tools/xv/plan.md says |
 
 ---
 

@@ -3,7 +3,7 @@
 *Goal:* answer the questions that today need five tools and root: is a drive failing, what is
 slowing this machine down, what happened last night, and what is holding this file or port.
 
-*Scope:* four new command-line tools, and one feature of [xtop](xtop/). All five only read. Nothing
+*Scope:* four new command-line tools, and one feature of [xtop](tools/xtop/). All five only read. Nothing
 here formats, repairs, unmounts, kills or reconfigures; §8 says why, and what would change that.
 
 "Today" was checked on 2026-12-14, as an ordinary user, on two Linux machines: a workstation with 19
@@ -102,7 +102,7 @@ on a drive, so that a path and a drive can be named in one answer.*
 
 ## 3. E11 — xdisk, drive and pool health · P1 · L
 
-**The plan is [xdisk/plan.md](xdisk/plan.md)** (2026-12-14). It adds a desktop app, `xxdisk`, and it is
+**The plan is [tools/xdisk/plan.md](tools/xdisk/plan.md)** (2026-12-14). It adds a desktop app, `xxdisk`, and it is
 right where it differs from the stories below.
 
 Nothing in the suite would notice a failing drive. `xtop` shows temperatures, and that is all.
@@ -161,7 +161,7 @@ Nothing in the suite would notice a failing drive. `xtop` shows temperatures, an
 
 ## 4. E12 — Disk drilldown in xtop · P1 · M
 
-Refines "Show which disk is full or busy at a glance" in [xtop/backlog.md](xtop/backlog.md). That
+Refines "Show which disk is full or busy at a glance" in [tools/xtop/backlog.md](tools/xtop/backlog.md). That
 item is done when XTOP-D1 and D2 are.
 
 **What a trial by hand showed (measured).** One drive was 101% busy while writing only 7.8 MB/s. No
@@ -281,7 +281,7 @@ them.
 - AC: takes ten seconds unless told otherwise, says first how much data it may send, and can be held to
   a rate (`--limit`).
 - AC: also times the link's response while it is full. A fast link that answers slowly is a fault too.
-- AC: runs at normal priority, and warns when its own class is lower. [xsh/tuning-notes.md](xsh/tuning-notes.md)
+- AC: runs at normal priority, and warns when its own class is lower. [tools/xsh/tuning-notes.md](tools/xsh/tuning-notes.md)
   records a result that was half the real one for that reason.
 - AC: agrees with `iperf3` within 5% on the same link, on an idle machine.
 

@@ -68,7 +68,7 @@ jobs:
             # xx-sys uses GIO (glib) for the desktop integration.
             gui) pkgs="$pkgs libglib2.0-dev $LIBARCHIVE_DEPS libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev" ;;
           esac
-          if [ "$PROJECT" = xsh ]; then
+          if [ "$PROJECT" = tools/xsh ]; then
             pkgs="$pkgs acl ethtool git iproute2 ncurses-term nftables openssh-client openssh-sftp-server openssl python3 rsync"
           fi
           if [ "$PROJECT" = xs ]; then
@@ -208,21 +208,21 @@ jobs:
       - name: Build
         run: cargo build --locked ${{ matrix.packages }} ${{ matrix.features }} --all-targets
       - name: Install xxbackup checksum tool
-        if: matrix.project == 'xxbackup'
+        if: matrix.project == 'apps/xxbackup'
         # Ubuntu 24.04 ships b3sum 1.2, which rejects the v1 carriage-return escape.
         run: cargo install --locked b3sum --version '=1.8.7'
       - name: Install nextest
-        if: matrix.project == 'xxbackup'
+        if: matrix.project == 'apps/xxbackup'
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.151
       - name: Test xxbackup
-        if: matrix.project == 'xxbackup'
+        if: matrix.project == 'apps/xxbackup'
         run: |
           cargo nextest run --locked ${{ matrix.packages }}
           cargo test --locked --doc ${{ matrix.packages }}
       - name: Test
-        if: matrix.project != 'xxbackup'
+        if: matrix.project != 'apps/xxbackup'
         # Without CI and GITHUB_ACTIONS: xc switches to plain progress output under CI, and its tests
         # expect a plain environment (the ones about CI mode set the variables themselves).
         run: env -u CI -u GITHUB_ACTIONS cargo test --locked --no-fail-fast ${{ matrix.packages }} ${{ matrix.features }}
@@ -235,7 +235,7 @@ jobs:
         # rsync (3.2.8; the cases are scored against 3.5.2 too). A case that breaks fails the job.
         run: python3 xs/tests/difftest.py --xsync "${CARGO_TARGET_DIR:-$PWD/target}/debug/xs" --rsync /usr/bin/rsync
       - name: xsh transfer without SSH
-        if: matrix.project == 'xsh'
+        if: matrix.project == 'tools/xsh'
         run: |
           cargo build --locked -p xsh -p xs -p xsum -p xq --bins
           cargo build --locked -p xdis-cli --bin xdis2
@@ -258,41 +258,41 @@ jobs:
             test -x "$integration_test"
             test_args+=(--integration-test "$integration_test")
           done
-          python3 xsh/tests/install.py "${CARGO_TARGET_DIR:-target}/debug/xsh"
+          python3 tools/xsh/tests/install.py "${CARGO_TARGET_DIR:-target}/debug/xsh"
           sudo unshare --net -- sh -ec '
             user=$1
             binaries=$2
             shift 2
             ip link set lo up
-            runuser -u "$user" -- python3 xsh/tests/phase1.py "$binaries" --inherited-sockets --difftest rsync "$@"
-            runuser -u "$user" -- python3 xsh/tests/peers.py "$binaries"
-            runuser -u "$user" -- python3 xsh/tests/stats.py "$binaries"
-            runuser -u "$user" -- python3 xsh/tests/stdio.py "$binaries"
-            runuser -u "$user" -- python3 xsh/tests/xdis2.py "$binaries"
-            runuser -u "$user" -- python3 xsh/tests/xq.py "$binaries"
+            runuser -u "$user" -- python3 tools/xsh/tests/phase1.py "$binaries" --inherited-sockets --difftest rsync "$@"
+            runuser -u "$user" -- python3 tools/xsh/tests/peers.py "$binaries"
+            runuser -u "$user" -- python3 tools/xsh/tests/stats.py "$binaries"
+            runuser -u "$user" -- python3 tools/xsh/tests/stdio.py "$binaries"
+            runuser -u "$user" -- python3 tools/xsh/tests/xdis2.py "$binaries"
+            runuser -u "$user" -- python3 tools/xsh/tests/xq.py "$binaries"
             nft add table inet xsh_fixture
             nft "add chain inet xsh_fixture output { type filter hook output priority 0; policy accept; }"
             nft add rule inet xsh_fixture output meta l4proto tcp reject with tcp reset
-            exec runuser -u "$user" -- python3 xsh/tests/phase1.py "$binaries" --lane-mode QUIC
+            exec runuser -u "$user" -- python3 tools/xsh/tests/phase1.py "$binaries" --lane-mode QUIC
           ' xsh-test "$USER" "${CARGO_TARGET_DIR:-target}/debug" "${test_args[@]}"
-          sudo unshare --net -- python3 xsh/tests/lan.py "${CARGO_TARGET_DIR:-target}/debug" --separate-users "${test_args[@]}"
-          sudo unshare --net -- python3 xsh/tests/adaptive.py "${CARGO_TARGET_DIR:-target}/debug"
-          sudo unshare --net -- python3 xsh/tests/migration.py "${CARGO_TARGET_DIR:-target}/debug" --lanes 3
-          sudo unshare --net -- python3 xsh/tests/migration.py "${CARGO_TARGET_DIR:-target}/debug" --adaptive --pull
-          sudo unshare --net --mount -- python3 xsh/tests/failures.py "${CARGO_TARGET_DIR:-target}/debug"
-          sudo unshare --net -- sh -ec 'ip link set lo up; exec python3 xsh/tests/shell.py "$1"' xsh-shell "${CARGO_TARGET_DIR:-target}/debug"
-          sudo unshare --net -- sh -ec 'ip link set lo up; exec python3 xsh/tests/shell.py "$1" --shared' xsh-shell "${CARGO_TARGET_DIR:-target}/debug"
-          sudo unshare --net -- python3 xsh/tests/shell_migration.py "${CARGO_TARGET_DIR:-target}/debug"
-          sudo unshare --net --mount -- python3 xsh/tests/mtu.py "${CARGO_TARGET_DIR:-target}/debug"
-          sudo unshare --net --mount -- python3 xsh/tests/paths.py "${CARGO_TARGET_DIR:-target}/debug"
-          sudo unshare --net -- sh -ec 'ip link set lo up; exec python3 xsh/tests/hangup.py "$1"' xsh-hangup "${CARGO_TARGET_DIR:-target}/debug"
-          sudo unshare --net -- python3 xsh/tests/retries.py "${CARGO_TARGET_DIR:-target}/debug" \
+          sudo unshare --net -- python3 tools/xsh/tests/lan.py "${CARGO_TARGET_DIR:-target}/debug" --separate-users "${test_args[@]}"
+          sudo unshare --net -- python3 tools/xsh/tests/adaptive.py "${CARGO_TARGET_DIR:-target}/debug"
+          sudo unshare --net -- python3 tools/xsh/tests/migration.py "${CARGO_TARGET_DIR:-target}/debug" --lanes 3
+          sudo unshare --net -- python3 tools/xsh/tests/migration.py "${CARGO_TARGET_DIR:-target}/debug" --adaptive --pull
+          sudo unshare --net --mount -- python3 tools/xsh/tests/failures.py "${CARGO_TARGET_DIR:-target}/debug"
+          sudo unshare --net -- sh -ec 'ip link set lo up; exec python3 tools/xsh/tests/shell.py "$1"' xsh-shell "${CARGO_TARGET_DIR:-target}/debug"
+          sudo unshare --net -- sh -ec 'ip link set lo up; exec python3 tools/xsh/tests/shell.py "$1" --shared' xsh-shell "${CARGO_TARGET_DIR:-target}/debug"
+          sudo unshare --net -- python3 tools/xsh/tests/shell_migration.py "${CARGO_TARGET_DIR:-target}/debug"
+          sudo unshare --net --mount -- python3 tools/xsh/tests/mtu.py "${CARGO_TARGET_DIR:-target}/debug"
+          sudo unshare --net --mount -- python3 tools/xsh/tests/paths.py "${CARGO_TARGET_DIR:-target}/debug"
+          sudo unshare --net -- sh -ec 'ip link set lo up; exec python3 tools/xsh/tests/hangup.py "$1"' xsh-hangup "${CARGO_TARGET_DIR:-target}/debug"
+          sudo unshare --net -- python3 tools/xsh/tests/retries.py "${CARGO_TARGET_DIR:-target}/debug" \
             --scratch "$RUNNER_TEMP" --mib 96 --repeats 1 --jobs 3 --seed 221
-          sudo unshare --net -- python3 xsh/tests/relay.py "${CARGO_TARGET_DIR:-target}/debug"
+          sudo unshare --net -- python3 tools/xsh/tests/relay.py "${CARGO_TARGET_DIR:-target}/debug"
 
   xt-macos:
     needs: changes
-    if: contains(fromJSON(needs.changes.outputs.matrix).*.project, 'xt')
+    if: contains(fromJSON(needs.changes.outputs.matrix).*.project, 'tools/xt')
     name: xt (macOS)
     runs-on: macos-15
     timeout-minutes: 15

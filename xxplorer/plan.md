@@ -1104,7 +1104,7 @@ MAC-DEC11 there).
 
 The standalone xview handoff uses the registered desktop entry and preserves the
 user's file associations. Its implementation and verification are tracked under
-[M2 in the xview plan](../xview/plan.md#m2-verification).
+[M2 in the xview plan](../apps/xview/plan.md#m2-verification).
 
 
 | Date | Decision |

@@ -104,7 +104,7 @@ The same number also means different things:
 | D9 | Document a trap or fix it? | Fix it when the fix is small (§3 G). Until then the page states the trap and links to the story. |
 | D10 | Which of `xdis` and `xdis2` to document? | **Decided 2026-12-13:** `xdis2` is documented after its development is finished, not before. Until then the pages recommend `xdis`, and mention `xdis2` in one line only (below). |
 
-**What "finished" means for `xdis2`:** the cutover in [xdis2/plan.md](xdis2/plan.md) (story G9.4, phase
+**What "finished" means for `xdis2`:** the cutover in [tools/xdis2/plan.md](tools/xdis2/plan.md) (story G9.4, phase
 5) is done. It also swaps the names: `xdis2` becomes `xdis`, and today's `xdis` becomes `xdis-legacy`.
 A page written earlier would teach commands that stop being right. Phase 6 (HDR, comics and the rest)
 doesn't have to be done. The page leaves those features out until they ship.
@@ -154,7 +154,7 @@ All follow the template in §6. The last column lists what that page must get ri
 | LLM-B7 | P1 | S | **`xct`** | Use it when GNU tar's exact command line matters, otherwise `xc`. What the preview doesn't support yet. Its exit codes are GNU tar's. |
 | LLM-B8 | P1 | S | **`xd`** | It is fd plus `-x` on many machines. Which fd options work. Where output files end up. It has no dry run: list the matches first, then add `-x`. |
 | LLM-B9 | P1 | M | **`xdis`** | The life of a run: start, `status`, interrupt, resume, `failures`, `--retry-failures`. Rerunning the same command resumes. Don't start a second run over the same input. `clean` removes a run's staging. What it decides by itself without a terminal. Comics and video need different commands. At the cutover this becomes the `xdis-legacy` page. |
-| LLM-B10 | P1 | M | **`xdis2`**, as the new `xdis` | **Waits for the cutover (D10).** `plan` before `add`. Recipes field by field, with a complete example. Its link to `xq`. What isn't there yet. Moving over from `xdis-legacy`. Replaces LLM-B9's page for video, and checks every other page that names `xdis`. Link [QUICKSTART.md](xdis2/QUICKSTART.md) for people. |
+| LLM-B10 | P1 | M | **`xdis2`**, as the new `xdis` | **Waits for the cutover (D10).** `plan` before `add`. Recipes field by field, with a complete example. Its link to `xq`. What isn't there yet. Moving over from `xdis-legacy`. Replaces LLM-B9's page for video, and checks every other page that names `xdis`. Link [QUICKSTART.md](tools/xdis2/QUICKSTART.md) for people. |
 | LLM-B11 | P1 | S | **`xsh`** | `--argv` against a shell command, and quoting. Exit 255 means `xsh` failed, anything else is the command. Host names that clash with subcommands. `install` and `pair` change who can log in: ask first. |
 | LLM-B12 | P2 | S | **`xsend`, `xrecv`** | What needs a person (PIN, approval, the other side waiting). When `xs` is the better choice. |
 | LLM-B13 | P2 | S | **`xv`** | It opens a window, so a model can only start it, list hosts and run `doctor`. `xv doctor --json`. Server commands that grant access need a yes. |

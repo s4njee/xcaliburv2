@@ -1,0 +1,6 @@
+---
+source: apps/xxbackup/crates/xb-core/tests/jobs.rs
+expression: "format!(\"{}\\n{}\", json(&first), json(&answer))"
+---
+{"id":1,"question":"conflict","path":"a","existing":{"kind":"file","size":42,"modified":null},"incoming":{"kind":"file","size":42,"modified":null},"keep_both_name":"a (1)"}
+{"answer":"conflict","resolution":{"resolution":"keep_both"},"scope":"item"}

@@ -77,7 +77,7 @@ fixed buffers sized for a LAN, and per-file costs on slow storage.
 - **Result.** freya to apollo over 10 GbE, both encoding: CPU at both ends down by a quarter on large and mixed files at
   the same speed, and the sender's peak on mixed files from 364 to 54 MiB. Faster than one rsync and four at once on
   small, mixed and large files, for less CPU.
-- **Figures and what did not help:** [../xsh/tuning-notes.md](../../../xsh/tuning-notes.md).
+- **Figures and what did not help:** [../tools/xsh/tuning-notes.md](../../../tools/xsh/tuning-notes.md).
 - **Left.** Over plain ssh, large files only tie with rsync, for 15–20% more CPU. Writing to a disk was not measured.
 
 ### M2. Apply directory finals as subtrees finish (R3)

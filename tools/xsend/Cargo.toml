@@ -1,0 +1,44 @@
+[package]
+name = "xsend"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Send files and clipboard contents between machines with xsend and xrecv"
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+blake3.workspace = true
+clap = { workspace = true, features = ["derive", "env"] }
+directories.workspace = true
+gethostname.workspace = true
+getrandom.workspace = true
+if-addrs.workspace = true
+iroh.workspace = true
+mdns-sd = "0.21"
+ring.workspace = true
+rustix = { workspace = true, features = ["fs"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+streetlight-client-core.workspace = true
+streetlight-proto.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "time", "io-util"] }
+tokio-util = { version = "0.7", features = ["io-util"] }
+x-config.workspace = true
+x-hosts.workspace = true
+x-term.workspace = true
+x509-parser = "0.18"
+xs-engine = { path = "../../xs/rs/xs-engine" }
+xs-helper = { path = "../../xs/rs/xs-helper" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+wl-clipboard-rs.workspace = true
+
+[dev-dependencies]
+x-docs.workspace = true
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

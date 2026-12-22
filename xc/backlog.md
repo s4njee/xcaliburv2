@@ -55,7 +55,7 @@ Aim: `.tar.zst.age` archives that stock `age` 1.3 opens, post-quantum by default
 | PQ5.2 | Pad the size. | `--pad`, on by default for `.age`, uses buckets at most 19% larger; stock `tar` still reads the archive; `--no-pad` turns it off. | — | — | open | [daily driver PQ5.2](../docs/legacy/xc/backlog-xc.md#pq5--leak-as-little-as-possible), phase 4 |
 | PQ5.3 | Never cache an index of an encrypted archive. | The index lives in memory for the command or the worker session only. | — | — | done 2026-12-15 with PQ1.6: `ArchiveIndex::build` skips the cache for age files, so the index lives in memory for one command | [daily driver PQ5.3](../docs/legacy/xc/backlog-xc.md#pq5--leak-as-little-as-possible), phase 4 |
 | PQ5.4 | Keep secrets out of swap and core files. | File keys and identities are zeroized and `mlock`ed where possible; core dumps are off while a key is held; the ENC-3 leak test covers them. | — | — | open | [daily driver PQ5.4](../docs/legacy/xc/backlog-xc.md#pq5--leak-as-little-as-possible), phase 2 · No `mlock` or `prctl` in the code today. |
-| PQ7.1 | Let xxbackup write post-quantum parts through xc-core. | The envelope and the recipient are a `Filter`, read and write; a fixture repository restores with Go age 1.3. | — | — | open | [daily driver PQ7.1](../docs/legacy/xc/backlog-xc.md#pq7--archives-inside-the-suite), phase 7 · Serves SEC-1 in [xxbackup's plan](../xxbackup/plan.md). |
+| PQ7.1 | Let xxbackup write post-quantum parts through xc-core. | The envelope and the recipient are a `Filter`, read and write; a fixture repository restores with Go age 1.3. | — | — | open | [daily driver PQ7.1](../docs/legacy/xc/backlog-xc.md#pq7--archives-inside-the-suite), phase 7 · Serves SEC-1 in [xxbackup's plan](../apps/xxbackup/plan.md). |
 | PQ7.2 | Give xs-rs an encrypted archive stream. | xs-rs can copy to an untrusted host with post-quantum encryption end to end. | — | — | open | [daily driver PQ7.2](../docs/legacy/xc/backlog-xc.md#pq7--archives-inside-the-suite), phase 7 · Needs FEAT-F21 in the [xs backlog](../xs/backlog.md). |
 
 ### Keys and rekeying
@@ -232,7 +232,7 @@ Aim: predictable output, codes and metadata for scripts, and for [xs](../xs/back
 
 ### The engine for graphical apps
 
-Aim: everything [xxtract](../xxtract/plan.md) needs is a job in `xc-core`, not only a command.
+Aim: everything [xxtract](../apps/xxtract/plan.md) needs is a job in `xc-core`, not only a command.
 
 | ID | Story | Done when | P | Size | Status | Detail |
 |---|---|---|---|---|---|---|
@@ -245,11 +245,11 @@ Aim: everything [xxtract](../xxtract/plan.md) needs is a job in `xc-core`, not o
 | INT-1 | Build a headless reference client. | A script drives it through every user story of the app, in process and through the worker. | P0 | M | open | [engine INT-1](../docs/legacy/xc/backlog.md#int-1--headless-reference-client--p0--m) · Several finished stories left their client check here. |
 | INT-2 | Finish the integration guide. | The client follows it, and each section links to the client's code. | P1 | S | partial: [the guide](docs/integration.md) exists. Left: temporary files, limits for preferences, and the links | [engine INT-2](../docs/legacy/xc/backlog.md#int-2--integration-guide-and-ux-mapping--p1--s) |
 | INT-3 | Catalogue the messages for translation. | A test fails if a message has no catalogued ID. | P1 | S | partial: error codes are stable. There is no catalogue or test | [engine INT-3](../docs/legacy/xc/backlog.md#int-3--translatable-messages--p1--s) |
-| XC-N5 | Close the small gaps xxtract found. | Extraction can rename the existing file and flatten paths; an archive comment can be written; a job's member report gives the modification time. | P1 | M | new | `xxtract/plan.md:604` lists them as engine gaps with no xc story. Its authors leave them to the owner. The larger ones are under Decisions. |
+| XC-N5 | Close the small gaps xxtract found. | Extraction can rename the existing file and flatten paths; an archive comment can be written; a job's member report gives the modification time. | P1 | M | new | `apps/xxtract/plan.md:604` lists them as engine gaps with no xc story. Its authors leave them to the owner. The larger ones are under Decisions. |
 
 ### The library for xxbackup
 
-Aim: the parts of xc-core that [xxbackup](../xxbackup/plan.md) needs, as a supported API. The plan is [plan-library.md](plan-library.md); it calls xxbackup "xb". Its requests BKP-1 to BKP-5 are LIB-1, LIB-11, LIB-2 with LIB-6, LIB-12 and LIB-8.
+Aim: the parts of xc-core that [xxbackup](../apps/xxbackup/plan.md) needs, as a supported API. The plan is [plan-library.md](plan-library.md); it calls xxbackup "xb". Its requests BKP-1 to BKP-5 are LIB-1, LIB-11, LIB-2 with LIB-6, LIB-12 and LIB-8.
 
 | ID | Story | Done when | P | Size | Status | Detail |
 |---|---|---|---|---|---|---|
@@ -344,7 +344,7 @@ Aim: one definition of "CI passes", and a project outsiders can join.
 | Is INT-4 still wanted? | The root [plan.md](../plan.md) (MONO-7) retires the C++ xs, which is the only user. If that stands, drop INT-4. |
 | The crate name on crates.io (PKG-2, SCR-6) | `xc` is probably taken. No name is suggested. |
 | Is +1.4% at level 19 acceptable for seekable tar.zst? (SEEK-1) | The target was 1%. Accept it, or use larger frames at high levels. |
-| Which of [xxtract's](../xxtract/plan.md) larger wishes belong in xc? | Job priority, recovery records (PAR2), locking an archive, volume names, WIM, and options per format such as method and dictionary. None has an xc story. Pause is LIB-15. |
+| Which of [xxtract's](../apps/xxtract/plan.md) larger wishes belong in xc? | Job priority, recovery records (PAR2), locking an archive, volume names, WIM, and options per format such as method and dictionary. None has an xc story. Pause is LIB-15. |
 
 Three earlier questions are settled by shipped code: signatures are Ed25519 with ML-DSA-65 and SLH-DSA as an option, manifests live in a sidecar plus a hidden frame in `.tar.zst`, and the default hash is BLAKE3.
 
@@ -366,8 +366,8 @@ Three earlier questions are settled by shipped code: signatures are Ed25519 with
 
 ## Not planned
 
-- The graphical app itself. That is [xxtract](../xxtract/plan.md).
-- Snapshots, schedules, retention or a dedup store. That is [xxbackup](../xxbackup/plan.md).
+- The graphical app itself. That is [xxtract](../apps/xxtract/plan.md).
+- Snapshots, schedules, retention or a dedup store. That is [xxbackup](../apps/xxbackup/plan.md).
 - Creating RAR archives without RARLAB's program, or shipping that program.
 - Creating self-extracting archives.
 - Writing the read-only formats (ISO, deb, rpm, cab and others).

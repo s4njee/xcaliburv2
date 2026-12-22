@@ -35,7 +35,7 @@ IDs are the source's own. Where two sources use the same ID for different things
 | `G-01` … `G-24`, `BS-01` … `BS-22` | GUI and benchmark site |
 | `SF-`, `XDO-`, `MX`, `MC` | The plans. `MX0` stands for steps 0–2 of the mixed plan |
 | `XSFS-1` … `XSFS-4` | The four gates of the kernel plan, which have no IDs there |
-| `LIB-1` … `LIB-5` | [xxbackup's engine dependency map](../xxbackup/plan.md#7-engine-dependency-map) |
+| `LIB-1` … `LIB-5` | [xxbackup's engine dependency map](../apps/xxbackup/plan.md#7-engine-dependency-map) |
 | `XS-N1` …, `XS-Q1` | New here |
 
 ## Next
@@ -253,7 +253,7 @@ Aim: the common jobs are short to type, hard to get wrong, and explain themselve
 | UX-U3 | Create missing parent folders by default, and say so. | `created host:/backups/2026/` in the summary. | — | S | partial: `--mkpath` ships. The default and the message are left | [usability U3](../docs/legacy/xs/backlog-usability.md#u3-create-the-destinations-parents) |
 | UX-U14 | Make FAT and exFAT sticks just work. | One note instead of an error per file; `--modify-window=2` on FAT; unsupported names listed first; stop before a 4 GiB file on FAT32. | — | M | open | [usability U14](../docs/legacy/xs/backlog-usability.md#u14-sticks-and-cards-just-work) · `device.rs` already detects removable disks. |
 | UX-U15 | Say when a stick is safe to unplug. | `Synced. Safe to unplug.` after the device has flushed; `--eject` unmounts. | — | S | partial: progress follows the device on removable disks. The message and `--eject` are left | [usability U15](../docs/legacy/xs/backlog-usability.md#u15-safe-to-unplug), [hardware H10.2](../docs/legacy/xs/backlog-hardware.md#h10-flash-media) |
-| UX-U19 | Compare two trees in words with `xs diff A B`. | Only in A, only in B, content differs, metadata differs; `--json`. | — | S–M | partial: `xsum diff` compares local and remote trees. Nothing in xs | [usability U19](../docs/legacy/xs/backlog-usability.md#u19-xs-diff-a-b) · See [xsum](../xsum/README.md). |
+| UX-U19 | Compare two trees in words with `xs diff A B`. | Only in A, only in B, content differs, metadata differs; `--json`. | — | S–M | partial: `xsum diff` compares local and remote trees. Nothing in xs | [usability U19](../docs/legacy/xs/backlog-usability.md#u19-xs-diff-a-b) · See [xsum](../tools/xsum/README.md). |
 | UX-U21 | Explain why a file was sent. | `--explain PATH` names size, time (with a DST hint) or missing. | — | S | open | [usability U21](../docs/legacy/xs/backlog-usability.md#u21-why-was-this-file-sent) |
 | UX-U32 | Follow common errors with one hint. | Receiver permissions, FAT or SMB metadata, ssh failures, a closed connection. | — | M | open | [usability U32](../docs/legacy/xs/backlog-usability.md#u32-errors-that-say-what-to-do) |
 | UX-U8 | Add `xs mv`: copy, verify, then remove. | A source file goes only after its copy is verified and durable; a failed run leaves unverified files. | — | M | open | [usability U8](../docs/legacy/xs/backlog-usability.md#u8-xs-mv-move-with-a-check) · Needs P1-13. The C++ app has this as G-10. |
@@ -265,7 +265,7 @@ Aim: the common jobs are short to type, hard to get wrong, and explain themselve
 | UX-U24 | Run the remote side with sudo. | `--remote-sudo` checks `sudo -n` and explains the sudoers line. | — | S | open | [usability U24](../docs/legacy/xs/backlog-usability.md#u24-running-the-remote-side-with-sudo) |
 | UX-U25 | Show the `--install` hint once per host. | — | — | S | partial: the fallback message names `xs-rs --install HOST`. It shows every time | [usability U25](../docs/legacy/xs/backlog-usability.md#u25-first-contact-with-a-new-host) |
 | UX-U26 | Complete remote paths in the shell. | `nas:/tank/me<Tab>` lists over the open ssh connection. | — | M | partial: completions are generated from the options. Remote paths are left | [usability U26](../docs/legacy/xs/backlog-usability.md#u26-tab-completion-of-remote-paths) |
-| UX-U27 | Notify when a copy ends. | `--notify` on the desktop, `--notify=CMD` for anything else. | — | S | open | [usability U27](../docs/legacy/xs/backlog-usability.md#u27-tell-me-when-it-is-done) · [xq](../xq/README.md) already notifies for queued commands. |
+| UX-U27 | Notify when a copy ends. | `--notify` on the desktop, `--notify=CMD` for anything else. | — | S | open | [usability U27](../docs/legacy/xs/backlog-usability.md#u27-tell-me-when-it-is-done) · [xq](../tools/xq/README.md) already notifies for queued commands. |
 | UX-U29 | Run a copy in the background and look later. | `xs --bg`, `status`, `attach` and `stop`. | — | M | open | [usability U29](../docs/legacy/xs/backlog-usability.md#u29-run-in-the-background-check-later) · `xq` covers detaching, status, output and stopping. |
 | UX-U30 | Keep partial files by default above about 64 MiB. | The next run finds them and says `resuming 3 files (12 GB already sent)`. | — | S | open | [usability U30](../docs/legacy/xs/backlog-usability.md#u30-pick-up-where-it-stopped) |
 | UX-U35 | Respect `.gitignore`. | `--gitignore` follows git's rules per directory; `.git/` stays unless `--no-git-dir`. | — | M | open | [usability U35](../docs/legacy/xs/backlog-usability.md#u35-respect-gitignore) |
@@ -291,7 +291,7 @@ Aim: a rerun costs what changed, and old versions can be found and trusted.
 | FEAT-F5 | Verify two trees, or a tree against a manifest. | `xs-rs verify` hashes both ends with no file data on the wire; `--manifest`; `--verify` after a copy; a scrub can resume and be throttled. | — | M | partial: `xsum` hashes, checks and compares trees, remote ones included. Nothing in xs | [features F5](../docs/legacy/xs/backlog-features.md#f5-verify-and-scrub), [usability U20](../docs/legacy/xs/backlog-usability.md#u20-check-a-finished-copy) |
 | FEAT-F18 | Save a plan, review it, then apply it. | `--plan FILE` writes nothing; `--apply FILE` refuses if either side changed. | — | M | open | [features F18](../docs/legacy/xs/backlog-features.md#f18-plan-review-apply) · The guard half is UX-U6 (done). C++ has app previews (G-13). |
 | FEAT-F19 | Pause a run, and restart after a crash without starting over. | Finished directories are skipped; partial files resume from verified prefixes. | — | M–L | open | [features F19](../docs/legacy/xs/backlog-features.md#f19-pause-resume-and-restart-after-a-crash) · The C++ app has this for copies (G-11, G-12). |
-| FEAT-F17 | Name recurring copies and keep their history. | `xs-rs run NAME`; `schedule` writes a timer; `history` and `status`; notify on failure only. | — | M | open | [features F17](../docs/legacy/xs/backlog-features.md#f17-named-jobs-schedules-and-history) · `xq` has names, history and notifications; [xt](../xt/README.md) has schedules. |
+| FEAT-F17 | Name recurring copies and keep their history. | `xs-rs run NAME`; `schedule` writes a timer; `history` and `status`; notify on failure only. | — | M | open | [features F17](../docs/legacy/xs/backlog-features.md#f17-named-jobs-schedules-and-history) · `xq` has names, history and notifications; [xt](../tools/xt/README.md) has schedules. |
 | UX-U10 | Add `xs backup`: dated snapshots with hard links. | `DST/<date>/` links unchanged files; `latest` moves only after a complete run. | — | M | open | [usability U10](../docs/legacy/xs/backlog-usability.md#u10-xs-backup-dated-snapshots-with-hard-links) · Needs `--link-dest` (P1-13). |
 | UX-U11 | Prune old snapshots. | `--keep daily=7,weekly=4,monthly=12` prints first, then deletes. | — | S–M | open | [usability U11](../docs/legacy/xs/backlog-usability.md#u11-pruning-old-snapshots) |
 | UX-U12 | Find and restore an old version. | `xs backup versions DST path` and `restore --from DATE`. | — | S | open | [usability U12](../docs/legacy/xs/backlog-usability.md#u12-finding-and-restoring-an-old-version) |
@@ -302,7 +302,7 @@ Aim: a rerun costs what changed, and old versions can be found and trusted.
 
 ### Transports, servers and mounts
 
-Aim: one server, reached by key or over ssh, for transfers, mounts and media. The keyed service is `xsh`; its own backlog is [xsh/backlog-daemon.md](../xsh/backlog-daemon.md).
+Aim: one server, reached by key or over ssh, for transfers, mounts and media. The keyed service is `xsh`; its own backlog is [tools/xsh/backlog-daemon.md](../tools/xsh/backlog-daemon.md).
 
 | ID | Story | Done when | P | Size | Status | Detail |
 |---|---|---|---|---|---|---|
@@ -317,7 +317,7 @@ Aim: one server, reached by key or over ssh, for transfers, mounts and media. Th
 
 ### Library support for xxbackup
 
-These requests support the [xxbackup integration stories](../xxbackup/plan.md#epic-xs--xs-integration).
+These requests support the [xxbackup integration stories](../apps/xxbackup/plan.md#epic-xs--xs-integration).
 
 | ID | Story | Done when | P | Size | Status | Detail |
 |---|---|---|---|---|---|---|

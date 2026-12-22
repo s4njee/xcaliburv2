@@ -32,7 +32,7 @@ The ideas for changing any of this are in [backlog.md](../backlog.md), under `K`
 | Build | Vendored zstd and xxHash archives | SHA-256 | release build (R-03) | Swapped source archives |
 | Lab | Staged binaries | SHA-256, checked on each host | `benchmarks/lab/stage.py` | Measuring a different build |
 
-See [transport security](transports.md#security) for the helper's strict mode and relay behavior and [the xsh transport decision](../../xsh/adr/0001-transport.md) for the paired service.
+See [transport security](transports.md#security) for the helper's strict mode and relay behavior and [the xsh transport decision](../../tools/xsh/adr/0001-transport.md) for the paired service.
 
 | Layer | What | Algorithm | Code | Protects against |
 |---|---|---|---|---|
@@ -107,9 +107,9 @@ On CPUs without AES instructions, both helper TLS providers put ChaCha20-Poly130
 
 ### Peer pairing and revocation (K13)
 
-xsh pins full public keys. `xsh pair --ssh` uses already trusted OpenSSH host keys to read and install the peer pins. A manual pairing exchanges the full public keys over a trusted channel. The raw xs service authorizes owner peers. Removing a peer reloads the policy and closes its active connection, including the transfer's data lanes. [xsh pairing and configuration](../../xsh/README.md#pair-two-machines)
+xsh pins full public keys. `xsh pair --ssh` uses already trusted OpenSSH host keys to read and install the peer pins. A manual pairing exchanges the full public keys over a trusted channel. The raw xs service authorizes owner peers. Removing a peer reloads the policy and closes its active connection, including the transfer's data lanes. [xsh pairing and configuration](../../tools/xsh/README.md#pair-two-machines)
 
-In the isolated fixture, removing the pin stopped an active write in 0.315 s on the QUIC control stream, 0.293 s on TCP lanes and 0.333 s on QUIC lanes. No partial file was published. A fresh build of the current xsh source passed the full phase1 suite, including owner access, stale-address selection, and refusal of guest, unpaired and removed identities. Short-code or QR pairing, per-export authorization, key rotation with a grace period and hybrid endpoint identities remain open. [Live failure fixture](../../xsh/tests/failures.py)
+In the isolated fixture, removing the pin stopped an active write in 0.315 s on the QUIC control stream, 0.293 s on TCP lanes and 0.333 s on QUIC lanes. No partial file was published. A fresh build of the current xsh source passed the full phase1 suite, including owner access, stale-address selection, and refusal of guest, unpaired and removed identities. Short-code or QR pairing, per-export authorization, key rotation with a grace period and hybrid endpoint identities remain open. [Live failure fixture](../../tools/xsh/tests/failures.py)
 
 ### What the lab negotiates
 
@@ -163,7 +163,7 @@ xs-rs --require-pq --no-fallback \
   SOURCE HOST:DEST
 ```
 
-The current xsh/iroh server loads an Ed25519 seed into process memory. A hardware-backed server identity needs a signer interface the protocol can use and a device that implements its signing algorithm. Freya exposes a TPM device and the current account lacks access to its resource manager. Apple's documented Secure Enclave interface supplies P-256 signing and ECDH. For F7 recovery, age supports tagged P-256 and hybrid ML-KEM-768 + P-256 recipients. Validate the exact plugin, hardware custody of the private components and user prompts before choosing a recovery path. [xsh identity loading](../../xsh/src/identity.rs) · [Apple Secure Enclave keys](https://developer.apple.com/documentation/cryptokit/secureenclave/p256/keyagreement) · [age tagged recipients](https://github.com/FiloSottile/age/blob/main/doc/age.1.ronn#tagged-recipients)
+The current xsh/iroh server loads an Ed25519 seed into process memory. A hardware-backed server identity needs a signer interface the protocol can use and a device that implements its signing algorithm. Freya exposes a TPM device and the current account lacks access to its resource manager. Apple's documented Secure Enclave interface supplies P-256 signing and ECDH. For F7 recovery, age supports tagged P-256 and hybrid ML-KEM-768 + P-256 recipients. Validate the exact plugin, hardware custody of the private components and user prompts before choosing a recovery path. [xsh identity loading](../../tools/xsh/src/identity.rs) · [Apple Secure Enclave keys](https://developer.apple.com/documentation/cryptokit/secureenclave/p256/keyagreement) · [age tagged recipients](https://github.com/FiloSottile/age/blob/main/doc/age.1.ronn#tagged-recipients)
 
 ### Refreshing the lab measurements
 
@@ -784,7 +784,7 @@ Use the [xs crypto PR template](../../.github/PULL_REQUEST_TEMPLATE/xs-crypto.md
 | F9 `--direct` | AES-256-GCM or ChaCha20-Poly1305. The root key travels over SSH, and current peers derive record keys with HKDF-SHA-256. | Inherits SSH's exchange and authentication. Use `--require-pq` to require hybrid SSH. Legacy direct peers keep the original AES suite (K9, K10, K25). |
 | F8 iroh/QUIC | TLS 1.3 with rustls and AWS-LC, authenticated by the Ed25519 endpoint ID. | Prefers X25519MLKEM768. `--require-pq` permits only that group. Default mode keeps classical X25519 for older peers. K13 tracks identities and revocation. |
 | Encrypted `xs-helper` TCP | AES-256-GCM or ChaCha20-Poly1305, with a fresh key shared over the iroh control connection. | Inherits the control connection's key exchange. Explicit `plain-insecure` mode applies only to private or loopback peers and is refused under `--require-pq` (K38, K39). |
-| Paired `xsh:` service | QUIC and TLS 1.3 lanes authenticate pinned Ed25519 endpoints. The xs service authorizes owner peers. Each TCP lane proves possession of the authorized QUIC transfer's exporter secret. | Both paths require X25519MLKEM768. A failed TCP lane setup can fall back to authenticated QUIC. The paired identity signature remains classical. K14 tracks scoped exports and signed delegation. [xsh transport decision](../../xsh/adr/0001-transport.md) |
+| Paired `xsh:` service | QUIC and TLS 1.3 lanes authenticate pinned Ed25519 endpoints. The xs service authorizes owner peers. Each TCP lane proves possession of the authorized QUIC transfer's exporter secret. | Both paths require X25519MLKEM768. A failed TCP lane setup can fall back to authenticated QUIC. The paired identity signature remains classical. K14 tracks scoped exports and signed delegation. [xsh transport decision](../../tools/xsh/adr/0001-transport.md) |
 | HTTPS downloads and S3 | rustls with AWS-LC and Web PKI trust roots. The S3 client authenticates requests with SigV4 HMAC-SHA-256. | TLS uses the group the endpoint and provider agree on. S3 transfers reject `--require-pq`. Request signing is symmetric. [Provider decision](adr-crypto-provider.md) |
 | Release install and self-update | Release downloads for `--install` and `--upgrade` verify an Ed25519 and ML-DSA-65 signed manifest before checking the asset digest. HTTPS is the default. | Production signing key provisioning and verification of the first signed release remain open. |
 | `xs-blast` prototype | AES-256-GCM with a pre-shared symmetric key. | The operator shares the key separately. |

@@ -1,6 +1,6 @@
 target/
 .DS_Store
-# Local-only Cargo overrides, such as a local Streetlight checkout (xv/docs/DEVELOPMENT.md)
+# Local-only Cargo overrides, such as a local Streetlight checkout (tools/xv/docs/DEVELOPMENT.md)
 /.cargo/local.toml
 
 # Benchmark results and the built xs site live on the bench-data branch (plan.md, MONO-8):

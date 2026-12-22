@@ -37,7 +37,7 @@ jobs:
           rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - name: Build and restore the snapshot
-        run: xxbackup/scripts/doomsday.sh "$RECOVERY_SYSTEM"
+        run: apps/xxbackup/scripts/doomsday.sh "$RECOVERY_SYSTEM"
         env:
           RECOVERY_SYSTEM: ${{ matrix.system }}
 
@@ -58,7 +58,7 @@ jobs:
       - name: Build the snapshots
         run: |
           for mode in plain zstd age auto-age; do
-            xxbackup/scripts/doomsday.sh prepare "$GITHUB_WORKSPACE/doomsday-$mode" "$mode"
+            apps/xxbackup/scripts/doomsday.sh prepare "$GITHUB_WORKSPACE/doomsday-$mode" "$mode"
           done
       - name: Restore with stock FreeBSD tools
         uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1
@@ -70,8 +70,8 @@ jobs:
           run: |
             for mode in plain zstd age auto-age; do
               if [ -f "doomsday-$mode.identity" ]; then
-                python3 xxbackup/tests/doomsday/verify.py "doomsday-$mode" "doomsday-$mode.identity"
+                python3 apps/xxbackup/tests/doomsday/verify.py "doomsday-$mode" "doomsday-$mode.identity"
               else
-                python3 xxbackup/tests/doomsday/verify.py "doomsday-$mode"
+                python3 apps/xxbackup/tests/doomsday/verify.py "doomsday-$mode"
               fi
             done
