@@ -19,8 +19,8 @@ pub mod mac_frame;
 pub mod mac_icons;
 #[cfg(target_os = "macos")]
 mod mac_services;
-pub mod menubar;
 mod menu_choices;
+pub mod menubar;
 pub mod motion;
 #[cfg(target_os = "macos")]
 mod notices;

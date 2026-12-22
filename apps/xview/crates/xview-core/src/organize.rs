@@ -22,6 +22,13 @@ pub struct ImportedPdf {
 pub fn file_revision(meta: &std::fs::Metadata) -> [u64; 7] {
     use std::os::unix::fs::MetadataExt;
 
-    [meta.dev(), meta.ino(), meta.len(), meta.mtime() as u64, meta.mtime_nsec() as u64,
-        meta.ctime() as u64, meta.ctime_nsec() as u64]
+    [
+        meta.dev(),
+        meta.ino(),
+        meta.len(),
+        meta.mtime() as u64,
+        meta.mtime_nsec() as u64,
+        meta.ctime() as u64,
+        meta.ctime_nsec() as u64,
+    ]
 }
