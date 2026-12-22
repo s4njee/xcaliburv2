@@ -8,7 +8,7 @@ xq\-resume \- Start jobs again; with JOBS, continue those paused jobs (SIGCONT)
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxq resume\fR [\fB\-g\fR|\fB\-\-group\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIJOBS\fR] 
+\fBxq resume\fR [\fB\-g\fR|\fB\-\-group\fR] [\fB\-\-queue\-host\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIJOBS\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -19,6 +19,9 @@ Start jobs again; with JOBS, continue those paused jobs (SIGCONT)
 .TP
 \fB\-g\fR, \fB\-\-group\fR \fI<GROUP>\fR
 Only this group
+.TP
+\fB\-\-queue\-host\fR \fI<PEER>\fR
+Address the queue on a paired xsh peer
 .TP
 \fB\-q\fR, \fB\-\-quiet\fR
 Print less: errors only
