@@ -139,6 +139,14 @@ impl Fixture {
         }
     }
 
+    /// What this test put in the Trash. The Trash of every mounted disk is listed, and other
+    /// tests have disks mounted meanwhile.
+    fn trashed(&self, trash: &Trash) -> Vec<crate::TrashEntry> {
+        let mut entries = trash.entries().unwrap();
+        entries.retain(|entry| entry.path.starts_with(self.root.path()));
+        entries
+    }
+
     /// A folder with one of everything, which is itself hidden, locked and undeletable.
     fn tree(&self) -> PathBuf {
         let tree = self.src.join("tree");
@@ -615,7 +623,7 @@ fn undo_trashes_a_locked_copy_even_when_interrupted() {
     with(CRASH_AFTER_UNSEAL, || history.undo(&trash).unwrap_err());
     assert_eq!(history.undo(&trash).unwrap(), Some(1));
     assert!(!f.dst.join("tree").exists());
-    assert_eq!(trash.entries().unwrap().len(), 1);
+    assert_eq!(f.trashed(&trash).len(), 1);
     assert_eq!(kept(&tree), before, "the original stays locked");
 }
 
@@ -992,30 +1000,30 @@ fn a_locked_item_is_trashed_restored_and_deleted_only_after_asking() {
     assert_eq!(count, 0);
     assert!(errors[0].is::<crate::Locked>());
     assert_eq!(kept(&source), before);
-    assert!(trash.entries().unwrap().is_empty());
+    assert!(f.trashed(&trash).is_empty());
 
     let agreed = trash.clone().unlocking();
     let (count, errors) = history.trash(&agreed, std::slice::from_ref(&source));
     assert!(count == 1 && errors.is_empty(), "{errors:?}");
     assert!(!source.exists());
-    let entry = trash.entries().unwrap().remove(0);
+    let entry = f.trashed(&trash).remove(0);
     assert_eq!(kept(&entry.path), before, "still locked in the Trash");
     assert_eq!(history.undo(&trash).unwrap(), Some(1));
     assert_eq!(kept(&source), before);
 
     agreed.put(&source).unwrap();
-    let entry = trash.entries().unwrap().remove(0);
+    let entry = f.trashed(&trash).remove(0);
     trash.restore(&entry).unwrap();
     assert_eq!(kept(&source), before);
 
     // Something else took its place: it stays locked in the Trash.
     agreed.put(&source).unwrap();
     fs::write(&source, "another").unwrap();
-    let entry = trash.entries().unwrap().remove(0);
+    let entry = f.trashed(&trash).remove(0);
     trash.restore(&entry).unwrap_err();
     assert_eq!(kept(&entry.path), before);
 
-    let entry = trash.entries().unwrap().remove(0);
+    let entry = f.trashed(&trash).remove(0);
     assert_eq!(trash.locked(std::slice::from_ref(&entry)), 1);
     assert!(trash.delete(&entry).unwrap_err().is::<crate::Locked>());
     assert!(entry.path.exists());
@@ -1032,7 +1040,7 @@ fn an_interrupted_trash_loses_at_most_the_lock() {
     assert_eq!(fs::read(&source).unwrap(), b"locked");
     let stored = with(CRASH_BEFORE_RELOCK, || trash.put(&source)).unwrap();
     assert_eq!(fs::read(stored).unwrap(), b"locked");
-    assert_eq!(trash.entries().unwrap().len(), 1);
+    assert_eq!(f.trashed(&trash).len(), 1);
 }
 
 #[test]
@@ -1108,7 +1116,7 @@ fn an_access_rule_is_explained_and_never_removed() {
         assert!(text.contains("“denied” has an access rule"), "{text}");
     }
     assert_eq!(kept(&source), before);
-    assert!(trash.entries().unwrap().is_empty());
+    assert!(f.trashed(&trash).is_empty());
 }
 
 // The system's Trash. Each test has its own volume, whose Trash is on that volume, so nothing
