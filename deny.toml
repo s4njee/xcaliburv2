@@ -18,6 +18,9 @@ ignore = [
     { id = "RUSTSEC-2026-0649", reason = "serde_json pinned =1.0.151 by mkit (MONO-13)" },
     { id = "RUSTSEC-2026-0650", reason = "serde_json pinned =1.0.151 by mkit (MONO-13)" },
     { id = "RUSTSEC-2026-0659", reason = "serde_json pinned =1.0.151 by mkit (MONO-13)" },
+    # ttf-parser is unmaintained, with no vulnerability reported. xx-sys reads fonts with it to print
+    # PDFs, and GPUI's tree needs it too; the advisory suggests skrifa as the replacement.
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser in xx-sys (PDF printing) and via gpui-pre; unmaintained only, move xx-sys to skrifa" },
 ]
 
 [licenses]
