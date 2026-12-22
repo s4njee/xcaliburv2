@@ -211,6 +211,9 @@ fn recursive_file_watch_filters_ignores_and_expands_paths() {
     let src = dir.path().join("src");
     fs::create_dir_all(src.join("child")).unwrap();
     fs::write(dir.path().join(".gitignore"), "*.tmp\n").unwrap();
+    // FSEvents can report changes made just before the watch began.
+    #[cfg(target_os = "macos")]
+    std::thread::sleep(Duration::from_secs(1));
     let mut watch = Watch::spawn(
         dir.path(),
         &[
