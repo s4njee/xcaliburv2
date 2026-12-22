@@ -48,6 +48,8 @@ impl Server {
                     while !stop.load(SeqCst) {
                         match listener.accept() {
                             Ok((connection, _)) => {
+                                // A Mac's comes with the listener's own setting.
+                                connection.set_nonblocking(false).unwrap();
                                 let (state, bytes) = (state.clone(), bytes.clone());
                                 threads.spawn(move || serve(connection, &state, &bytes));
                             }

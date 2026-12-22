@@ -90,7 +90,7 @@ impl DestIndex {
             }
         }
         self.misses.fetch_add(1, Ordering::Relaxed);
-        (destination_listing(path), key)
+        (destination_listing(path, &Options::default()), key)
     }
 
     /// After a directory's pass: `unchanged` when this run wrote nothing in it, with the
@@ -116,7 +116,7 @@ impl DestIndex {
             let entries = match visit.unchanged {
                 Some((before, entries)) if before == key => entries,
                 // Something here was made, replaced, removed or given new attributes.
-                _ => destination_listing(&visit.path),
+                _ => destination_listing(&visit.path, &Options::default()),
             };
             fresh.push((visit.rel.clone(), Stat::from(&metadata)));
             dirs.insert(visit.rel, Indexed { key, entries });
@@ -172,7 +172,7 @@ pub(super) fn untouched(opts: &Options, before: Option<&Stat>, entry: &EntryMeta
     }
     let preserve_mtime = opts.preserve_mtime(entry.kind);
     let mtime_compared = preserve_mtime || (entry.kind == T_REG && !opts.size_only);
-    if mtime_compared && before.mtime() != entry.attrs.mtime {
+    if mtime_compared && !crate::transfer::event::time_kept(opts, before, &entry.attrs) {
         return false;
     }
     if preserve_mtime && opts.checksum && before.mtime_nsec() != entry.attrs.mtime_ns as i64 {
@@ -242,7 +242,7 @@ mod tests {
         fs::write(dir.join("file"), b"x").unwrap();
         let metadata = fs::symlink_metadata(&dir).unwrap();
         let mut dirs = BTreeMap::new();
-        dirs.insert(Vec::new(), Indexed { key: DirKey::of(&metadata), entries: destination_listing(&dir) });
+        dirs.insert(Vec::new(), Indexed { key: DirKey::of(&metadata), entries: destination_listing(&dir, &Options::default()) });
         let body = encode(&dirs);
         let back = decode(&body).unwrap();
         let root = &back[&Vec::new()];
@@ -268,7 +268,7 @@ mod tests {
         fs::write(dir.join("a"), b"x").unwrap();
         let metadata = fs::symlink_metadata(&dir).unwrap();
         let mut dirs = BTreeMap::new();
-        dirs.insert(Vec::new(), Indexed { key: DirKey::of(&metadata), entries: destination_listing(&dir) });
+        dirs.insert(Vec::new(), Indexed { key: DirKey::of(&metadata), entries: destination_listing(&dir, &Options::default()) });
         let body = encode(&dirs);
         let index = DestIndex::load(Some(&body));
         let (listing, _) = index.listing(b"", &dir, Some(&metadata));

@@ -174,7 +174,7 @@ fn without_a_remote_program_the_transfer_falls_back_to_rsync() {
         return;
     }
     let host = Host::new("fallback", &["rsync"]);
-    let output = host.push("dest", &["-j2", "--no-atomic"], &[]);
+    let output = host.push("dest", &["-j2", "--no-clone"], &[]);
     assert!(output.status.success(), "{}", stderr(&output));
     assert!(stderr(&output).contains("xs-rs: falling back to rsync: xs-rs is not installed on fake"));
     assert!(host.copied("dest"));

@@ -1,7 +1,8 @@
 //! POSIX ACLs as `src/acls.cpp` and `put_acls`/`get_acls` in `src/remote.cpp`
 //! implement them. Linux keeps an ACL as the `system.posix_acl_access` and
 //! `system.posix_acl_default` xattrs; the wire carries validated records, never
-//! an opaque kernel blob.
+//! an opaque kernel blob. A Mac has ACLs of another kind (`acls_darwin.rs`), in records of
+//! their own; the two ends must have the same kind.
 
 use std::ffi::CString;
 use std::io;
@@ -14,22 +15,31 @@ use crate::xattr::{lgetxattr, lremovexattr, lsetxattr};
 use crate::ffi;
 use crate::protocol::{self, feature, Options, T_BLK, T_DIR, T_LNK, T_REG};
 
-pub const NATIVE_ACL: u64 = feature::ACL_POSIX;
+#[cfg(target_os = "macos")]
+#[path = "acls_darwin.rs"]
+mod darwin;
+
+pub const NATIVE_ACL: u64 = if DARWIN { feature::ACL_DARWIN } else { feature::ACL_POSIX };
+/// What an end that has them advertises: a Mac's may name users that only a UUID stands for.
+pub const FEATURES: u64 = if DARWIN { feature::ACL_DARWIN | feature::ACL_UUID } else { feature::ACL_POSIX };
+const DARWIN: bool = cfg!(target_os = "macos");
 pub const MAX_RECORDS: usize = 8191;
 pub const MAX_BYTES: usize = 65536;
 pub const UNDEFINED: u32 = u32::MAX;
 
+#[cfg(not(target_os = "macos"))]
 const ACCESS: &[u8] = b"system.posix_acl_access";
 const DEFAULT: &[u8] = b"system.posix_acl_default";
 #[cfg(target_os = "linux")]
 const ENODATA: i32 = 61;
 #[cfg(target_os = "linux")]
 const ENOTSUP: i32 = 95;
-// macOS has no POSIX ACLs in xattrs (xs-c++ sends Darwin ACLs there, PF_ACL_DARWIN): reading one finds nothing (ENOATTR).
+// A Mac has none in xattrs: these are only for the code to compile there.
 #[cfg(target_os = "macos")]
 const ENODATA: i32 = 93;
 #[cfg(target_os = "macos")]
 const ENOTSUP: i32 = 45;
+#[cfg(not(target_os = "macos"))]
 const ERANGE: i32 = 34;
 
 
@@ -76,11 +86,19 @@ pub fn supported_type(kind: u8) -> bool {
 }
 
 fn named(tag: u32) -> bool {
-    tag == 2 || tag == 8
+    if DARWIN {
+        (1..=4).contains(&tag)
+    } else {
+        tag == 2 || tag == 8
+    }
 }
 
 fn group_entry(tag: u32) -> bool {
-    tag == 8
+    if DARWIN {
+        tag == 3 || tag == 4
+    } else {
+        tag == 8
+    }
 }
 
 fn c_path(path: &Path) -> io::Result<CString> {
@@ -95,6 +113,7 @@ fn absent(error: &io::Error) -> bool {
     matches!(error.raw_os_error(), Some(ENODATA | ENOTSUP))
 }
 
+#[cfg(not(target_os = "macos"))]
 fn read_value(path: &Path, name: &[u8]) -> io::Result<Option<Vec<u8>>> {
     let path = c_path(path)?;
     let name = c_name(name)?;
@@ -148,6 +167,15 @@ fn write_value(path: &Path, name: &[u8], value: &[u8]) -> io::Result<()> {
     Err(error)
 }
 
+#[cfg(target_os = "macos")]
+fn read_set(path: &Path, _kind: u8) -> AclSet {
+    match darwin::read(path) {
+        Ok(access) => AclSet { access, ..AclSet::default() },
+        Err(_) => AclSet { complete: false, ..AclSet::default() },
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
 fn read_set(path: &Path, kind: u8) -> AclSet {
     let mut result = AclSet::default();
     match read_value(path, ACCESS) {
@@ -179,11 +207,9 @@ fn name_of(group: bool, id: u32, numeric: bool) -> Vec<u8> {
 }
 
 fn id_of(group: bool, id: u32, name: &[u8], opts: &Options) -> u32 {
-    if group && opts.ownership.group_set {
-        return opts.ownership.gid_for(id);
-    }
-    if !group && opts.ownership.user_set {
-        return opts.ownership.uid_for(id);
+    let rules = if group { &opts.ownership.group_rules } else { &opts.ownership.user_rules };
+    if let Some(id) = crate::idmap::mapped(rules, id, name) {
+        return id;
     }
     if opts.numeric_ids || name.is_empty() {
         return id;
@@ -196,10 +222,12 @@ fn tag_at(data: &[u8], offset: usize) -> u16 {
     u16::from_le_bytes([data[offset], data[offset + 1]])
 }
 
+#[cfg(not(target_os = "macos"))]
 fn id_at(data: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes([data[offset], data[offset + 1], data[offset + 2], data[offset + 3]])
 }
 
+#[cfg(not(target_os = "macos"))]
 fn linux_records(value: &[u8], numeric: bool) -> Vec<AclRecord> {
     let mut result = Vec::new();
     let mut offset = 4;
@@ -214,6 +242,7 @@ fn linux_records(value: &[u8], numeric: bool) -> Vec<AclRecord> {
     result
 }
 
+#[cfg(not(target_os = "macos"))]
 fn linux_value(records: &mut [AclRecord]) -> Vec<u8> {
     if records.is_empty() {
         return Vec::new();
@@ -235,6 +264,9 @@ fn linux_value(records: &mut [AclRecord]) -> Vec<u8> {
 /// independent named entries and an owning-group access entry distinguish ACLs.
 fn independent(data: &[u8]) -> Vec<u8> {
     let mut result = data.to_vec();
+    if DARWIN {
+        return result;
+    }
     let mut mask = false;
     let mut offset = 4;
     while offset + 8 <= result.len() {
@@ -257,6 +289,9 @@ fn independent(data: &[u8]) -> Vec<u8> {
 
 fn with_mode(data: &[u8], mode: u32) -> Vec<u8> {
     let mut result = data.to_vec();
+    if DARWIN {
+        return result;
+    }
     let mut mask = false;
     let mut offset = 4;
     while offset + 8 <= result.len() {
@@ -284,6 +319,25 @@ fn with_mode(data: &[u8], mode: u32) -> Vec<u8> {
     result
 }
 
+#[cfg(not(target_os = "macos"))]
+fn valid_darwin(_records: &AclRecords) -> bool {
+    false
+}
+
+#[cfg(target_os = "macos")]
+fn valid_darwin(records: &AclRecords) -> bool {
+    records.defaults.is_empty()
+        && records.flags & !darwin::LIST_FLAGS == 0
+        && records.access.iter().all(|record| {
+            let principal = match record.tag {
+                1..=4 => record.id != UNDEFINED && record.name.len() <= 255 && !record.name.contains(&0),
+                5 | 6 => record.id == UNDEFINED && record.name.len() == 16,
+                _ => false,
+            };
+            principal && record.permissions & !darwin::PERMISSIONS == 0 && record.flags & !darwin::ENTRY_FLAGS == 0
+        })
+}
+
 fn valid(records: &AclRecords, kind: u8) -> bool {
     if (!supported_type(kind) || !records.complete) && (records.flags != 0 || !records.access.is_empty() || !records.defaults.is_empty()) {
         return false;
@@ -293,6 +347,9 @@ fn valid(records: &AclRecords, kind: u8) -> bool {
     }
     if records.access.len() > MAX_RECORDS || records.defaults.len() > MAX_RECORDS {
         return false;
+    }
+    if DARWIN {
+        return valid_darwin(records);
     }
     if records.flags != 0 {
         return false;
@@ -338,6 +395,12 @@ pub fn export_acls(source: &AclSet, numeric_ids: bool) -> AclRecords {
     if !source.complete {
         return AclRecords { complete: false, ..AclRecords::default() };
     }
+    #[cfg(target_os = "macos")]
+    return match darwin::records(&source.access, |group, id| name_of(group, id, numeric_ids)) {
+        Ok((flags, access)) => AclRecords { flags, access, ..AclRecords::default() },
+        Err(_) => AclRecords { complete: false, ..AclRecords::default() },
+    };
+    #[cfg(not(target_os = "macos"))]
     AclRecords {
         complete: true,
         flags: 0,
@@ -358,8 +421,16 @@ pub fn import_acls(records: AclRecords, opts: &Options) -> AclSet {
             record.id = id_of(group_entry(record.tag), record.id, &record.name, opts);
         }
     }
-    result.access = linux_value(&mut access);
-    result.defaults = linux_value(&mut defaults);
+    #[cfg(target_os = "macos")]
+    match darwin::value(records.flags, &access) {
+        Ok(value) => result.access = value,
+        Err(_) => result.complete = false,
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        result.access = linux_value(&mut access);
+        result.defaults = linux_value(&mut defaults);
+    }
     result
 }
 
@@ -368,7 +439,8 @@ fn roundtrip(source: &AclSet, opts: &Options) -> AclSet {
 }
 
 pub fn source_acls(path: &Path, kind: u8, opts: &Options) -> AclSet {
-    if !opts.acls || !supported_type(kind) {
+    // With --fake-super rsync has them from an xattr of its own, which xs-rs does not write.
+    if !opts.keeps_acls() || !supported_type(kind) {
         return AclSet::default();
     }
     let mut result = read_set(path, kind);
@@ -442,13 +514,17 @@ pub fn differs(source: &AclSet, path: &Path, kind: u8, opts: &Options) -> (bool,
         return (false, false);
     }
     let access = independent(&source.access) != independent(&current.access);
+    if DARWIN {
+        // Apart from the mode, which is reported as itself.
+        return (access, false);
+    }
     (access || source.defaults != current.defaults, access)
 }
 
 /// A receiving `--chmod` changed `source_mode` to `mode`: an owning-group entry the sender
 /// encoded as equal to its group bits follows the new ones (`incoming_acl_mode`, acls.cpp).
 pub fn incoming_mode(set: &mut AclSet, source_mode: u32, mode: u32) {
-    if !set.complete || (mode & 0o070) == (source_mode & 0o070) {
+    if DARWIN || !set.complete || (mode & 0o070) == (source_mode & 0o070) {
         return;
     }
     let mut offset = 4;
@@ -473,6 +549,11 @@ pub fn apply(source: &AclSet, path: &Path, kind: u8, mode: u32, opts: &Options) 
     }
     let changed = independent(&source.access) != independent(&current.access) || source.defaults != current.defaults;
     let desired = with_mode(&source.access, mode);
+    #[cfg(target_os = "macos")]
+    if desired != current.access {
+        darwin::write(path, &desired)?;
+    }
+    #[cfg(not(target_os = "macos"))]
     if desired != current.access {
         write_value(path, ACCESS, &desired)?;
     }
@@ -482,7 +563,35 @@ pub fn apply(source: &AclSet, path: &Path, kind: u8, mode: u32, opts: &Options) 
     Ok(changed)
 }
 
-#[cfg(test)]
+/// The permissions a directory's default ACL lets a new file in it have, in place of the
+/// umask's; `None` when it has none.
+pub fn default_perms(dir: &Path) -> Option<u32> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let value = crate::xattr::get(dir, DEFAULT).ok()?;
+    let (mut user, mut group, mut mask, mut other) = (0, 0, None, 0);
+    // A version, then entries of tag, permissions and id.
+    for entry in value.get(4..)?.as_chunks::<8>().0 {
+        let perms = u32::from(u16::from_le_bytes([entry[2], entry[3]])) & 7;
+        match u16::from_le_bytes([entry[0], entry[1]]) {
+            0x01 => user = perms,
+            0x04 => group = perms,
+            0x10 => mask = Some(perms),
+            0x20 => other = perms,
+            _ => {}
+        }
+    }
+    Some(user << 6 | mask.unwrap_or(group) << 3 | other)
+}
+
+/// What a new entry in `dir` may have without -p.
+pub fn new_perms(dir: &Path) -> u32 {
+    default_perms(dir).unwrap_or_else(|| 0o777 & !crate::ffi::current_umask())
+}
+
+/// The POSIX records.
+#[cfg(all(test, not(target_os = "macos")))]
 mod tests {
     use super::*;
 

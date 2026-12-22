@@ -30,6 +30,8 @@ pub struct OutputEvent {
     pub bytes: i64,
     pub time: i64,
     pub hardlink_target: bool,
+    /// The source's modification time where this side knows it. Not on the wire.
+    pub mtime: Option<i64>,
 }
 
 impl OutputEvent {
@@ -80,7 +82,7 @@ impl OutputEvent {
         {
             return Err(bad("protocol error: malformed file output"));
         }
-        Ok(Self { code, path, source, target, kind, size, bytes, time, hardlink_target })
+        Ok(Self { code, path, source, target, kind, size, bytes, time, hardlink_target, mtime: None })
     }
 }
 
@@ -154,6 +156,7 @@ mod tests {
             bytes: 5,
             time: 1_700_000_000,
             hardlink_target: false,
+            mtime: None,
         };
         let expected = Frame::new(
             11,

@@ -84,6 +84,10 @@ fn holes_supported(root: &Path) -> bool {
     allocated(&root.join("src/hole")) < 1 << 20
 }
 
+/// The most a file that is nearly all zeros may take: APFS makes holes only of large runs of
+/// them, and rsync's copies take as much there.
+const NEARLY_EMPTY: u64 = if cfg!(target_os = "macos") { 6 << 20 } else { 1 << 20 };
+
 fn same_contents(root: &Path) {
     for name in ["big", "small", "hole"] {
         assert_eq!(fs::read(root.join("src").join(name)).unwrap(), fs::read(root.join("dst").join(name)).unwrap(), "{name}");
@@ -106,8 +110,12 @@ fn sparse_leaves_zeros_as_holes_in_every_direction() {
         assert!(output.status.success(), "{way:?}: {}", String::from_utf8_lossy(&output.stderr));
         same_contents(&root);
         let label = format!("{way:?}");
-        assert!(allocated(&root.join("dst/big")) <= 1 << 20, "{label}: {}", allocated(&root.join("dst/big")));
-        assert!(allocated(&root.join("dst/small")) <= 64 << 10, "{label}: {}", allocated(&root.join("dst/small")));
+        assert!(allocated(&root.join("dst/big")) <= NEARLY_EMPTY, "{label}: {}", allocated(&root.join("dst/big")));
+        assert!(
+            allocated(&root.join("dst/small")) <= if cfg!(target_os = "macos") { NEARLY_EMPTY } else { 64 << 10 },
+            "{label}: {}",
+            allocated(&root.join("dst/small"))
+        );
         assert_eq!(allocated(&root.join("dst/hole")), 0, "{label}");
         assert_eq!(fs::metadata(root.join("dst/hole")).unwrap().len(), 3 << 20, "{label}");
 
@@ -123,7 +131,7 @@ fn sparse_leaves_zeros_as_holes_in_every_direction() {
             assert!(output.status.success(), "{label}: {}", String::from_utf8_lossy(&output.stderr));
             assert!(String::from_utf8_lossy(&output.stdout).contains("Matched data: 4,"), "{label}: {}", String::from_utf8_lossy(&output.stdout));
             same_contents(&root);
-            assert!(allocated(&root.join("dst/big")) <= 1 << 20, "{label}: {}", allocated(&root.join("dst/big")));
+            assert!(allocated(&root.join("dst/big")) <= NEARLY_EMPTY, "{label}: {}", allocated(&root.join("dst/big")));
         }
         let _ = fs::remove_dir_all(&root);
     }

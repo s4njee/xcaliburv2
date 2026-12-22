@@ -23,8 +23,22 @@ fn rank(code: i32) -> u8 {
 
 /// Print `xs-rs: message` and keep `code` if it is the worst so far.
 pub fn report(code: i32, message: &str) {
+    if code != VANISHED {
+        crate::context::with(|context| context.hard_error.store(true, Ordering::Relaxed));
+    }
+    report_soft(code, message);
+}
+
+/// The same for an error that says a name is not there, or is about something already sent: as
+/// rsync's, it does not stop --delete.
+pub fn report_soft(code: i32, message: &str) {
     crate::progress::eprint_code(code, &format!("xs-rs: {message}"));
     record(code);
+}
+
+/// Whether the errors so far mean that a listing may lack a file that is there.
+pub fn listing_unsure() -> bool {
+    crate::context::with(|context| context.hard_error.load(Ordering::Relaxed))
 }
 
 /// Keep a status for a diagnostic already sent over the wire.
@@ -59,7 +73,10 @@ pub fn describe(error: &io::Error) -> String {
 
 /// A source file that could not be opened: vanished (24) when it no longer exists,
 /// otherwise a partial transfer (23).
-pub fn open_failed(path: &Path, error: &io::Error) {
+///
+/// rsync has deleted by then what it deletes, unless that waits for the end (`late`).
+pub fn open_failed(path: &Path, error: &io::Error, late: bool) {
+    let report = if late { report } else { report_soft };
     if error.kind() == io::ErrorKind::NotFound {
         report(VANISHED, &format!("file has vanished: \"{}\"", path.display()));
     } else {
@@ -68,7 +85,8 @@ pub fn open_failed(path: &Path, error: &io::Error) {
 }
 
 /// A source file that failed part way through reading.
-pub fn read_failed(path: &Path, error: &io::Error) {
+pub fn read_failed(path: &Path, error: &io::Error, late: bool) {
+    let report = if late { report } else { report_soft };
     report(PARTIAL, &format!("read errors mapping \"{}\": {}", path.display(), describe(error)));
 }
 
@@ -84,7 +102,10 @@ pub fn opendir_failed(path: &Path, error: &io::Error) {
 /// A directory entry that could not be described: vanished since it was listed, a symlink
 /// with no referent under -L, or a stat error.
 pub fn stat_failed(path: &Path, error: &io::Error, followed: bool) {
-    if followed && std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+    if followed
+        && error.kind() == io::ErrorKind::NotFound
+        && std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+    {
         report(PARTIAL, &format!("symlink has no referent: \"{}\"", path.display()));
     } else if error.kind() == io::ErrorKind::NotFound {
         report(VANISHED, &format!("file has vanished: \"{}\"", path.display()));

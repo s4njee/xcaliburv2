@@ -86,6 +86,12 @@ fn assert_kept(output: &Output, dest: &Path, label: &str) {
     assert_eq!(fs::read(dest.join("empty")).unwrap(), b"e", "{label}");
 }
 
+fn assert_kept_in_dry_run(output: &Output) {
+    assert_eq!(output.status.code(), Some(23), "{}", text(&output.stderr));
+    assert!(text(&output.stderr).contains("could not make way for new regular file: file"), "{}", text(&output.stderr));
+    assert!(text(&output.stdout).contains("would transfer 1 files (1B), delete 0"), "{}", text(&output.stdout));
+}
+
 #[test]
 fn a_non_empty_directory_is_not_replaced_by_another_type() {
     let root = temp_root("local");
@@ -94,13 +100,16 @@ fn a_non_empty_directory_is_not_replaced_by_another_type() {
     assert_kept(&output, &dest, "local");
     let stdout = text(&output.stdout);
     assert!(stdout.contains(">f+++++++++ empty"), "{stdout:?}");
-    assert!(!stdout.contains(" file\n") && !stdout.contains("link ->"), "skipped entries are not itemized: {stdout:?}");
+    assert!(stdout.contains("cannot delete non-empty directory: file\n"), "{stdout:?}");
+    let itemized = |name: &str| {
+        stdout.lines().any(|line| line.starts_with(['>', 'c']) && !line.starts_with("cannot") && line.contains(name))
+    };
+    assert!(!itemized(" file") && !itemized("link ->"), "skipped entries are not itemized: {stdout:?}");
 
-    // A dry run predicts success, as the C++ one does, and deletes nothing.
+    // A dry run finds the same in the way, as rsync's does, and deletes nothing.
     let (source, dest) = setup(&root);
     let output = run(xs_rs(), None, &source, &dest, &["-n"]);
-    assert!(output.status.success(), "{}", text(&output.stderr));
-    assert!(text(&output.stdout).contains("would transfer 2 files (2B), delete 0"), "{}", text(&output.stdout));
+    assert_kept_in_dry_run(&output);
     assert!(dest.join("empty").is_dir());
     let _ = fs::remove_dir_all(&root);
 }

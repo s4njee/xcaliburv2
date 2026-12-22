@@ -350,6 +350,19 @@ impl Sending<'_> {
     }
 }
 
+/// Give the client this side's lines: print them here when this is the client.
+fn pass_on_notes(tx: &FrameTx, opts: &Options) -> io::Result<()> {
+    for text in crate::output::take_sender_notes() {
+        if opts.am_server {
+            let message = xs_wire::Message { kind: protocol::msg_kind::OUT, code: 0, text };
+            tx.send(frame_type::MSG, message.encode())?;
+        } else {
+            crate::output::sender_line(&text);
+        }
+    }
+    Ok(())
+}
+
 /// `Sender::walk` for one directory: list it, send its DIR, and queue its children, which
 /// can only go out after it.
 fn walk_dir(s: &Sending, task: WalkTask) -> io::Result<()> {
@@ -369,7 +382,7 @@ fn walk_dir(s: &Sending, task: WalkTask) -> io::Result<()> {
             Arc::new(crate::filter::FilterList::default()),
         ),
         (None, None) => {
-            let own = Arc::new(filters.in_directory(&path, false));
+            let own = Arc::new(filters.in_directory(&path, &rel, false));
             let mut entries = Vec::new();
             for dir in std::iter::once(&path).chain(&also) {
                 match scan::scan_dir_filtered(dir, opts, &own, &rel) {
@@ -394,14 +407,38 @@ fn walk_dir(s: &Sending, task: WalkTask) -> io::Result<()> {
     attrs.xattrs = xattr::source_xattrs(path, T_DIR, &filters, opts);
     attrs.acls = acls::source_acls(path, T_DIR, opts);
     let attrs = &attrs;
+    let mut entries = entries;
+    if opts.iconv.is_some() {
+        // --iconv: what cannot be named on the wire is left out, and said.
+        entries.retain(|entry| {
+            let name = crate::charset::to_wire(opts, &entry.meta.name);
+            let link = crate::charset::to_wire(opts, &entry.meta.link);
+            let full = || scan::join_rel(rel, &entry.meta.name);
+            if let Err(error) = &name {
+                crate::charset::cannot("sender", "filename", &full(), error);
+            } else if let Err(error) = &link {
+                crate::charset::cannot("sender", "symlink data for", &full(), error);
+            }
+            name.is_ok() && link.is_ok()
+        });
+    }
     let mut entries: Vec<SourceEntry> = if !walking {
         entries
     } else {
         entries
             .into_iter()
-            .filter(|entry| !filters.excluded(&scan::join_rel(rel, &entry.meta.name), entry.meta.kind == T_DIR))
+            .filter(|entry| {
+                let (path, is_dir) = (scan::join_rel(rel, &entry.meta.name), entry.meta.kind == T_DIR);
+                // The root's entries came unfiltered; the rest were asked about as they were read.
+                if parent_plus1 == 0 {
+                    scan::listed(entry.filters.as_deref().unwrap_or(&filters), &path, is_dir, opts)
+                } else {
+                    !filters.excluded(&path, is_dir)
+                }
+            })
             .collect()
     };
+    pass_on_notes(&s.tx, opts)?;
     for entry in &mut entries {
         entry.meta.attrs.xattrs = xattr::source_xattrs(&entry.path, entry.meta.kind, &filters, opts);
         entry.meta.attrs.acls = acls::source_acls(&entry.path, entry.meta.kind, opts);
@@ -445,7 +482,7 @@ fn walk_dir(s: &Sending, task: WalkTask) -> io::Result<()> {
         .map(|(index, e)| (index, e.path.clone(), e.also.clone(), e.meta.attrs.clone()))
         .collect();
     let mut body = Encoder::new();
-    body.str(rel);
+    body.str(crate::charset::to_wire_or_same(opts, rel));
     protocol::put_dir_attrs(&mut body, attrs, features);
     if features & feature::DIR_OUTPUT != 0 {
         body.var(attrs.size.max(0) as u64);
@@ -453,7 +490,7 @@ fn walk_dir(s: &Sending, task: WalkTask) -> io::Result<()> {
         if rel.is_empty() && !source.ends_with(b"/.") {
             source.extend_from_slice(b"/.");
         }
-        body.str(&source);
+        body.str(crate::charset::to_wire_or_same(opts, &source));
     }
     {
         // Decided and queued under one lock, so the names reach the wire before any DIR
@@ -532,6 +569,7 @@ fn walk_dir(s: &Sending, task: WalkTask) -> io::Result<()> {
                 // A new tree inside a journal's selection starts walking here, with the
                 // filters of the directory it is in.
                 let starts = if walking { None } else { selection.and_then(|selection| selection.walk.get(&rel)) };
+                let given = sent.dest_entries[index].filters.as_ref();
                 WalkTask {
                     parent_plus1: id + 1,
                     pidx: index as u32,
@@ -542,7 +580,7 @@ fn walk_dir(s: &Sending, task: WalkTask) -> io::Result<()> {
                     flags: protocol::DF_ATTRS,
                     walking: walking || starts.is_some(),
                     entries: None,
-                    filters: starts.cloned().unwrap_or_else(|| filters.clone()),
+                    filters: starts.or(given).unwrap_or(&filters).clone(),
                 }
             })
             .collect();
@@ -712,7 +750,8 @@ fn read_append(file: &mut std::fs::File, bytes: &mut Vec<u8>, want: usize) -> io
 }
 
 /// Read a small file whose listing said `size` bytes. One read that asks for a byte more and
-/// gets exactly `size` has seen the end; a file that changed is read to wherever it ends now.
+/// gets exactly `size` has seen the end; a file that changed is read to wherever it ends now, or
+/// to where it is no small file any more (more than `SMALL_MAX` bytes then).
 fn read_whole(file: &mut std::fs::File, size: usize, contents: &mut Vec<u8>) -> io::Result<()> {
     use std::os::fd::AsRawFd;
     contents.reserve(size + 1);
@@ -727,7 +766,8 @@ fn read_whole(file: &mut std::fs::File, size: usize, contents: &mut Vec<u8>) -> 
         return Ok(());
     }
     // An error is met again here, and reported.
-    file.read_to_end(contents).map(|_| ())
+    let room = (protocol::SMALL_MAX + 1).saturating_sub(contents.len() as u64);
+    file.take(room).read_to_end(contents).map(|_| ())
 }
 
 /// Ask the receiver for a file's delta signature and wait for it; only this worker waits.
@@ -773,7 +813,7 @@ fn send_large(
     }
     if ranges && prefix.is_empty() && planned >= crate::parallel::RANGE_MIN {
         if let Err(error) = crate::scan::open_source(&entry.path) {
-            crate::errors::open_failed(&entry.path, &error);
+            crate::errors::open_failed(&entry.path, &error, s.opts.delete_after);
             record(fail_record(id, idx), block);
             return flush_data(s, block, compress);
         }
@@ -817,7 +857,7 @@ fn send_large(
         Ok(file) => file,
         Err(error) => {
             // The receiver is told, so it does not wait for the file.
-            crate::errors::open_failed(&entry.path, &error);
+            crate::errors::open_failed(&entry.path, &error, s.opts.delete_after);
             record(fail_record(id, idx), block);
             return flush_data(s, block, compress);
         }
@@ -850,7 +890,7 @@ fn send_large(
         })?;
         let body = block.len();
         if let Err(error) = read_append(&mut file, block, want) {
-            crate::errors::read_failed(&entry.path, &error);
+            crate::errors::read_failed(&entry.path, &error, s.opts.delete_after);
             failed = true;
         }
         let got = block.len() - body;
@@ -902,6 +942,7 @@ fn send_delta(
     planned: u64,
 ) -> io::Result<()> {
     let checksums = ChecksumSuite::from_features(s.features).delta;
+    let mut blocks = 0u64;
     let matched = match crate::scan::open_source(&entry.path) {
         Ok(file) => crate::delta::match_file(&file, planned as i64, signature, checksums, s.opts.delta_seed, |offset, first, count, literal| {
             let mut e = Encoder::new();
@@ -909,6 +950,7 @@ fn send_delta(
             e.var(0).var(offset.max(0) as u64).var(planned);
             if count != 0 {
                 e.var(first as u64).var(count as u64);
+                blocks += u64::from(count);
                 crate::progress::sent(signature.length(first, count).max(0) as u64);
             } else {
                 e.str(literal);
@@ -925,12 +967,13 @@ fn send_delta(
     if let Ok(result) = &matched {
         let reused = (result.processed - result.literal_bytes).max(0) as u64;
         crate::progress::stats().matched_bytes.fetch_add(reused, Ordering::Relaxed);
+        crate::progress::stats().matched_blocks.fetch_add(blocks, Ordering::Relaxed);
     }
     let (processed, status, sum) = match matched {
         Ok(result) if result.ok => (result.processed, 0u8, result.sum),
         Ok(result) => (result.processed, 2u8, result.sum),
         Err(error) => {
-            crate::errors::open_failed(&entry.path, &error);
+            crate::errors::open_failed(&entry.path, &error, s.opts.delete_after);
             (0, 2u8, [0u64; 2])
         }
     };
@@ -963,6 +1006,14 @@ fn send_task(s: &Sending, task: &ReadTask, block: &mut Vec<u8>, contents: &mut V
             // Read into the worker's reused buffer, then once into the block (`read_one`).
             contents.clear();
             match crate::scan::open_source(&entry.path).and_then(|mut file| read_whole(&mut file, entry.meta.size as usize, contents)) {
+                Ok(_) if contents.len() as u64 > protocol::SMALL_MAX => {
+                    // It has grown since it was listed, too large for one record: sent as large
+                    // files are, as long as it is now.
+                    let mut grown = entry.clone();
+                    grown.meta.size = std::fs::metadata(&entry.path).map_or(contents.len() as u64, |now| now.len()) as i64;
+                    send_large(s, id, idx, &grown, s.compress && !skip, block, false, None, false)?;
+                    crate::progress::stats().done_files.fetch_add(1, Ordering::Relaxed);
+                }
                 Ok(_) => {
                     encode_into(block, |e| {
                         e.var(id as u64).var(idx as u64).byte(rec::WHOLE);
@@ -984,7 +1035,7 @@ fn send_task(s: &Sending, task: &ReadTask, block: &mut Vec<u8>, contents: &mut V
                     }
                 }
                 Err(error) => {
-                    crate::errors::open_failed(&entry.path, &error);
+                    crate::errors::open_failed(&entry.path, &error, s.opts.delete_after);
                     record(fail_record(id, idx), block)
                 }
             }
@@ -1081,7 +1132,10 @@ fn send_worker(s: &Sending, prefers_walk: bool, worker: usize) {
             if last {
                 // The worst per-file error, which the receiver returns in DONE.
                 let mut end = Encoder::new();
-                end.var(crate::errors::code() as u64);
+                let code = crate::errors::code() as u64;
+                let soft =
+                    code != 0 && s.opts.soft_errors && s.features & feature::OPTIONS != 0 && !crate::errors::listing_unsure();
+                end.var(code | if soft { xs_wire::consts::option_tag::SOFT_ERROR } else { 0 });
                 if let Err(error) = s.finish_data().and_then(|()| s.tx.send_bounded(frame_type::DATA_END, end.bytes)) {
                     s.fail(&error);
                 }
@@ -1308,7 +1362,7 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
     let root_filters = if root.selection.is_some() {
         crate::filter::FilterList::default()
     } else {
-        opts.filters.in_directory(&root.base, false)
+        opts.filters.in_directory(&root.base, b"", false)
     };
     let attrs = root.attrs.clone().unwrap_or_default();
     // Named sources (no trailing slash) do not own the rest of the destination.
@@ -1405,19 +1459,36 @@ fn remove_sources(s: &Sending, payload: &[u8]) -> io::Result<()> {
         if meta.kind == T_DIR {
             return bad("protocol error: REMOVE names a directory");
         }
-        let Ok(now) = std::fs::symlink_metadata(&entry.path) else { continue };
+        let name = scan::join_rel(&listings[&(id as u32)].rel, &meta.name);
+        let shown = String::from_utf8_lossy(&crate::output::escape_name(&name, s.opts.raw_names)).into_owned();
+        // -L sent what the name leads to, by which it is known; the name itself goes.
+        let looked = if s.opts.copy_links { std::fs::metadata(&entry.path) } else { std::fs::symlink_metadata(&entry.path) };
+        let now = match looked {
+            Ok(now) => now,
+            Err(error) => {
+                if error.kind() == io::ErrorKind::NotFound {
+                    crate::output::from_sender(format!("sender file already removed: {shown}"));
+                }
+                continue;
+            }
+        };
         let unchanged = crate::scan::kind_of(&now) == meta.kind
             && (meta.kind != T_REG
                 || (now.len() == u64::try_from(meta.size).unwrap_or(u64::MAX)
                     && now.mtime() == meta.attrs.mtime
                     && now.mtime_nsec() == i64::from(meta.attrs.mtime_ns)));
         if !unchanged {
-            crate::progress::eprint(&format!("xs-rs: Skipping sender remove for changed file: {}", entry.path.display()));
+            let text = format!("ERROR: Skipping sender remove for changed file: {}", entry.path.display());
+            crate::errors::report_soft(crate::errors::PARTIAL, &text);
             continue;
         }
-        if let Err(error) = std::fs::remove_file(&entry.path) {
+        let removed = std::fs::remove_file(&entry.path);
+        if removed.is_ok() && s.opts.info.shows(crate::rsync_options::Topic::Remove, 1) {
+            crate::output::from_sender(format!("{}{shown}", crate::output::REMOVED));
+        }
+        if let Err(error) = removed {
             if error.kind() != io::ErrorKind::NotFound {
-                crate::errors::report(
+                crate::errors::report_soft(
                     crate::errors::PARTIAL,
                     &format!("sender failed to remove {}: {}", entry.path.display(), crate::errors::describe(&error)),
                 );
@@ -1427,7 +1498,7 @@ fn remove_sources(s: &Sending, payload: &[u8]) -> io::Result<()> {
     if !d.is_empty() {
         return bad("protocol error: trailing REMOVE payload");
     }
-    Ok(())
+    pass_on_notes(&s.tx, s.opts)
 }
 
 /// The sender's reading side: NEEDs become read tasks, delta signatures go to the worker
@@ -1453,7 +1524,7 @@ fn read_replies<R: Read>(s: &Sending, input: &mut R, keepalive: bool, mut local_
                 } else {
                     OutputEvent::decode(&frame.payload, features).map_err(decode_err).map(|event| {
                         if let Some(local) = local_output.as_deref_mut() {
-                            local.push(event);
+                            local.push(crate::charset::event_from_wire(s.opts, event));
                         }
                         None
                     })

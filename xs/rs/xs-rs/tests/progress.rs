@@ -143,7 +143,7 @@ fn stats_counts_what_was_listed_created_and_transferred() {
         let output = run(&root, &["-a", "--delete", "--stats", "-h"], peer.as_deref());
         let stdout = text(&output.stdout);
         assert!(stdout.contains("Number of regular files transferred: 0"), "{stdout}");
-        assert!(stdout.contains("Number of deleted files: 1\n"), "{stdout}");
+        assert!(stdout.contains("Number of deleted files: 1 (reg: 1)\n"), "{stdout}");
         assert!(stdout.contains("Total file size: 1.00M bytes"), "{stdout}");
         let _ = fs::remove_dir_all(&root);
     }
@@ -159,7 +159,7 @@ fn verbose_ends_with_rsyncs_summary_and_hh_uses_binary_units() {
     assert!(tail[1].starts_with("sent ") && tail[1].ends_with(" bytes/sec"), "{stdout}");
     let _ = fs::remove_dir_all(root.join("dst"));
     let stdout = text(&run(&root, &["-a", "--stats", "-hh"], None).stdout);
-    assert!(stdout.contains("Total file size: 976.57K bytes"), "{stdout}");
+    assert!(stdout.contains("Total file size: 976.57Ki bytes"), "{stdout}");
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -234,12 +234,18 @@ fn a_file_that_fails_is_an_error_event() {
 }
 
 #[test]
-fn info_accepts_rsyncs_progress_and_stats_words_only() {
+fn info_takes_rsyncs_topics() {
     let root = fixture("info");
     let stdout = text(&run(&root, &["-a", "--info=stats2,progress0"], None).stdout);
     assert!(stdout.contains("Number of files: 6"), "{stdout}");
-    let output = Command::new(xs_rs()).args(["-a", "--info=flist2"]).arg(root.join("src/")).arg(root.join("x/")).output().unwrap();
+    let info =
+        |words: &str| Command::new(xs_rs()).args(["-a", words]).arg(root.join("src/")).arg(root.join("x/")).output().unwrap();
+    let output = info("--info=flist2");
+    assert_eq!(text(&output.stdout), "sending incremental file list\n", "{}", text(&output.stderr));
+    assert!(text(&info("--info=name2").stdout).contains(" is uptodate\n"));
+    assert!(text(&info("--info=help").stdout).contains("BACKUP     Mention files backed up\n"));
+    let output = info("--info=name,bogus2");
     assert_eq!(output.status.code(), Some(1));
-    assert!(text(&output.stderr).contains("--info=flist2"), "{}", text(&output.stderr));
+    assert!(text(&output.stderr).contains("Unknown --info item: \"bogus\""), "{}", text(&output.stderr));
     let _ = fs::remove_dir_all(&root);
 }

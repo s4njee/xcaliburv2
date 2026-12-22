@@ -235,7 +235,9 @@ fn a_source_read_error_skips_deletion_unless_ignore_errors() {
         fs::set_permissions(src.join("locked"), fs::Permissions::from_mode(0o000)).unwrap();
         let output = transfer(&client, &server, way, &["-a", "--delete"], &src, &dst);
         assert_eq!(output.status.code(), Some(23), "{label}: {}", stderr(&output));
-        assert!(stderr(&output).contains("IO error encountered -- skipping file deletion"), "{label}: {}", stderr(&output));
+        // On stdout, as rsync's.
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("IO error encountered -- skipping file deletion"), "{label}: {stdout}");
         assert!(dst.join("extra.txt").exists(), "{label}: nothing deleted after an I/O error");
         let output = transfer(&client, &server, way, &["-a", "--delete", "--ignore-errors"], &src, &dst);
         assert_eq!(output.status.code(), Some(23), "{label}: {}", stderr(&output));

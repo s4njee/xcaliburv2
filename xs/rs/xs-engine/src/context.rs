@@ -24,9 +24,22 @@ pub(crate) type ConnectionSink = Arc<dyn Fn(&crate::TransportInfo) + Send + Sync
 pub(crate) struct Context {
     /// The worst per-file error code so far (`errors`).
     pub code: AtomicI32,
+    /// One of them may have left a file that is there out of a listing: --delete stops.
+    pub hard_error: AtomicBool,
+    /// Directories made for backups, those they mirror and their modes (`file::make_backup_parents`).
+    pub backup_dirs: Mutex<Vec<(std::path::PathBuf, std::path::PathBuf, u32, i64)>>,
+    /// An owner, mode or time could not be set (`attributes`).
+    pub attributes_failed: AtomicBool,
     /// `-h` level and `-q` (`output`).
     pub human: AtomicU8,
     pub quiet: AtomicBool,
+    /// `--stderr=all`: informational lines go to stderr.
+    pub all_to_stderr: AtomicBool,
+    /// Lines a transfer's inner steps have for the output, with the path each is about
+    /// (`output::note`); the receiver or the client's run takes them from here.
+    pub notes: Mutex<Vec<(Vec<u8>, Vec<u8>)>>,
+    /// The sending side's lines, on their way to the client (`output::from_sender`).
+    pub sender_notes: Mutex<Vec<String>>,
     /// `--log-file` (`logfile`).
     pub log: Mutex<Option<File>>,
     /// `-v` count, for the journal's notes (`journal`).
@@ -62,8 +75,14 @@ impl Context {
     pub(crate) fn new(sink: Option<Sink>, library: bool) -> Context {
         Context {
             code: AtomicI32::new(0),
+            hard_error: AtomicBool::new(false),
+            backup_dirs: Mutex::new(Vec::new()),
+            attributes_failed: AtomicBool::new(false),
             human: AtomicU8::new(0),
             quiet: AtomicBool::new(false),
+            all_to_stderr: AtomicBool::new(false),
+            notes: Mutex::new(Vec::new()),
+            sender_notes: Mutex::new(Vec::new()),
             log: Mutex::new(None),
             verbose: AtomicI64::new(0),
             sparse: AtomicBool::new(false),

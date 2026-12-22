@@ -12,6 +12,9 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 /// rsync's `RERR_SIGNAL`.
 pub const EXIT_SIGNAL: i32 = 20;
 
+/// rsync's `RERR_TIMEOUT`, which it uses for `--stop-at` too.
+const EXIT_STOPPED: i32 = 30;
+
 const SIGHUP: i32 = 1;
 const SIGINT: i32 = 2;
 const SIGTERM: i32 = 15;
@@ -114,6 +117,28 @@ pub fn install(server: bool) {
         // SAFETY: as above; SIG_UNBLOCK is SIG_BLOCK + 1 on both platforms.
         unsafe { pthread_sigmask(SIG_BLOCK + 1, &set, &mut old) };
     }
+}
+
+/// `--stop-at` and `--stop-after`: at `when` (seconds since 1970) this run stops as a signal
+/// stops it, with rsync's words and its time-out exit code.
+pub fn stop_at(when: i64) {
+    let wait = move || {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |now| now.as_secs() as i64);
+        u64::try_from(when - now).unwrap_or(0)
+    };
+    let _ = std::thread::Builder::new().name("stop-at".into()).spawn(move || {
+        // In steps, so that a clock set forward or a suspended machine is noticed.
+        while wait() > 0 {
+            std::thread::sleep(std::time::Duration::from_secs(wait().min(30)));
+        }
+        crate::transfer::abandon_temps();
+        crate::progress::restore_cursor();
+        let mut stderr = std::io::stderr().lock();
+        let _ = writeln!(stderr, "xs-rs: stopping at requested limit");
+        let _ = stderr.flush();
+        // SAFETY: as in `install`.
+        unsafe { _exit(EXIT_STOPPED) }
+    });
 }
 
 /// A watch's exit: its run (which a terminal's Ctrl-C reached too) is told to stop and

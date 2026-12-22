@@ -321,6 +321,15 @@ pub(crate) fn read_configuration<R: Read, W: Write>(
         options.mkpath = mkpath;
         options.delete_before = delete_before;
     }
+    if features & feature::OPTIONS != 0 {
+        let frame = config_frame(reader, control.keepalive_enabled())?;
+        let config =
+            Config::decode(frame.kind, &frame.payload, features).map_err(|error| (2, format!("protocol error: {error}")))?;
+        let Config::Options(list) = config else {
+            return Err((2, "protocol error: malformed option list".into()));
+        };
+        crate::extra_options::apply(options, list).map_err(|text| (4, text))?;
+    }
     Ok(())
 }
 

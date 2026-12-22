@@ -62,6 +62,12 @@ pub fn parse_rate(value: &str) -> Result<u64, String> {
 pub fn parse_size(value: &str, option: &str) -> Result<i64, String> {
     let invalid = || format!("--{option} value is invalid: {value}");
     let input = value.trim_start_matches(|c: char| c.is_ascii_whitespace());
+    // rsync's `1K-1` and `1K+1`: one byte off a round size.
+    if let Some((round, offset)) = [("+1", 1), ("-1", -1)].iter().find_map(|(text, offset)| {
+        input.strip_suffix(text).filter(|round| !round.is_empty() && !round.ends_with(['e', 'E'])).map(|round| (round, offset))
+    }) {
+        return parse_size(round, option)?.checked_add(*offset).filter(|&bytes| bytes >= 0).ok_or_else(invalid);
+    }
     let (number, suffix) = number_prefix(input).ok_or_else(invalid)?;
     let multiplier = match suffix.to_ascii_lowercase().as_str() {
         "" | "b" => 1,
@@ -69,10 +75,12 @@ pub fn parse_size(value: &str, option: &str) -> Result<i64, String> {
         "m" | "mib" => 1 << 20,
         "g" | "gib" => 1 << 30,
         "t" | "tib" => 1 << 40,
+        "p" | "pib" => 1 << 50,
         "kb" => 1_000,
         "mb" => 1_000_000,
         "gb" => 1_000_000_000,
         "tb" => 1_000_000_000_000,
+        "pb" => 1_000_000_000_000_000,
         _ => return Err(invalid()),
     };
     let digits = &input[..input.len() - suffix.len()];

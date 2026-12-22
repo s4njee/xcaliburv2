@@ -161,7 +161,7 @@ pub fn begin(dest: &Path, opts: &Options, want_index: bool) -> Begin {
             crate::errors::describe(&error)
         )),
     };
-    for dir in canonical.ancestors() {
+    for dir in canonical.ancestors().filter(|dir| dir.is_dir()) {
         take(dir, &mut begin);
     }
     for record in records {

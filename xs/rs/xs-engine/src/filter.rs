@@ -41,12 +41,85 @@ struct Rule {
     merged: Option<Box<FilterList>>,
     merge: bool,
     cvs: bool,
+    /// The `/` modifier, or a rule from a merge file above the transfer (`: /.rsync-filter`):
+    /// matched against the path from the filesystem's root.
+    absolute: bool,
+    /// Where a leading slash anchors a rule of a per-directory merge file: that directory,
+    /// in the transfer, or from the filesystem's root for an `absolute` rule.
+    anchor: Vec<u8>,
+    /// One of `-C`'s own, or the name of the per-directory file it is from, for the messages.
+    global_cvs: bool,
+    file: Vec<u8>,
+    /// A merge rule whose name starts with a slash: the directories above have been read.
+    scanned: bool,
+}
+
+impl Rule {
+    /// The pattern as rsync names it, with the slash of a directory-only one.
+    fn pattern(&self) -> Vec<u8> {
+        let mut pattern = Vec::new();
+        if self.text.starts_with(b"/") {
+            pattern.push(b'/');
+            pattern.extend_from_slice(&self.anchor);
+            if !self.anchor.is_empty() {
+                pattern.push(b'/');
+            }
+        }
+        pattern.extend_from_slice(&self.pat);
+        if self.dir_only {
+            pattern.push(b'/');
+        }
+        if self.global_cvs {
+            pattern.extend_from_slice(b" [global CVS]");
+        } else if !self.file.is_empty() {
+            pattern.extend_from_slice(&[b" [per-dir ", &self.file[..], b"]"].concat());
+        }
+        pattern
+    }
 }
 
 #[derive(Clone, Default, Debug)]
 pub struct FilterList {
     rules: Vec<Rule>,
     pub from0: bool,
+    /// The directory whose entries are asked about, from the filesystem's root and without
+    /// its first slash, for the absolute rules.
+    here: Vec<u8>,
+    /// Where a `merge FILE` inside a merge file is looked for.
+    dir: std::path::PathBuf,
+    file_dir: std::path::PathBuf,
+    /// The names of the per-directory files asked for so far.
+    merging: Vec<Vec<u8>>,
+    /// A `!` rule was met: what a merge file's list had from the directories above goes too.
+    cleared: bool,
+}
+
+/// `dir` from the filesystem's root, without its first slash or any `.` and `..`.
+fn absolute(dir: &Path) -> Vec<u8> {
+    let whole = if dir.is_absolute() { dir.to_path_buf() } else { std::env::current_dir().unwrap_or_default().join(dir) };
+    let mut parts: Vec<&[u8]> = Vec::new();
+    for part in whole.as_os_str().as_bytes().split(|&byte| byte == b'/') {
+        match part {
+            b"" | b"." => {}
+            b".." => {
+                parts.pop();
+            }
+            _ => parts.push(part),
+        }
+    }
+    parts.join(&b'/')
+}
+
+fn last_name(path: &[u8]) -> &[u8] {
+    path.rsplit(|&byte| byte == b'/').next().unwrap_or(path)
+}
+
+fn below(dir: &[u8], name: &[u8]) -> Vec<u8> {
+    if dir.is_empty() {
+        name.to_vec()
+    } else {
+        [dir, b"/", name].concat()
+    }
 }
 
 /// `dowild`'s results: besides a match or not, the text ran out (no later start can match),
@@ -253,11 +326,23 @@ fn wildmatch(pat: &[u8], text: &[u8], mut where_: i32) -> bool {
     m == Wild::True
 }
 
+/// Whether a whole `name` matches `pattern`, as rsync's `wildmatch` has it.
+pub fn wildcard(pattern: &[u8], name: &[u8]) -> bool {
+    dowild(pattern, name) == Wild::True
+}
+
 /// Whether `path` (or, for an xattr rule, a name) is matched by `rule`'s pattern, ignoring
 /// `dir_only` and negation.
 fn rule_matches(rule: &Rule, path: &[u8], is_dir: bool) -> bool {
     let base = path.iter().rposition(|&c| c == b'/').map_or(path, |at| &path[at + 1..]);
     let pat = &rule.pat[..];
+    let path = match &rule.anchor[..] {
+        b"" => path,
+        anchor => match path.strip_prefix(anchor).and_then(|rest| rest.strip_prefix(b"/")) {
+            Some(rest) => rest,
+            None => return false,
+        },
+    };
     match rule.kind {
         Kind::NameLit => base == pat,
         Kind::NameWild => wildmatch(pat, base, 0),
@@ -346,7 +431,7 @@ impl FilterList {
         } else if let Some(rest) = whole.strip_prefix(b"+ ") {
             (rest, true)
         } else if whole == b"!" {
-            self.rules.clear();
+            self.clear();
             return Ok(());
         } else {
             (whole, include)
@@ -407,12 +492,15 @@ impl FilterList {
                 if m == 0 || m == b' ' || m == b'_' {
                     break;
                 }
-                if !b"!/sprxCenw+-".contains(&m) {
-                    return fail(if b"/Cenprswx".contains(&m) {
-                        "unsupported modifier in filter rule"
-                    } else {
-                        "invalid modifier in filter rule"
-                    });
+                // What rsync's parse_rule_tok allows after each kind of rule.
+                let allowed: &[u8] = match ch {
+                    b'.' | b':' => b"-+Cenw/rspx",
+                    b'+' | b'-' => b"/!Crspx",
+                    _ => b"/!px",
+                };
+                let whole_lines = |mods: &[u8]| mods.iter().any(|m| matches!(m, b'-' | b'+' | b'C'));
+                if !allowed.contains(&m) || matches!(m, b'-' | b'+' | b'C') && whole_lines(&modifiers) {
+                    return fail("invalid modifier in filter rule");
                 }
                 negate |= m == b'!';
                 sides |= if m == b's' { 1 } else if m == b'r' { 2 } else { 0 };
@@ -424,12 +512,18 @@ impl FilterList {
             if !pat.is_empty() {
                 return fail("'!' rule has trailing characters");
             }
-            self.rules.clear();
+            self.clear();
             return Ok(());
         }
         let cvs = modifiers.contains(&b'C');
         if pat.is_empty() && !cvs {
             return fail("unexpected end of filter rule");
+        }
+        if merge && modifiers.contains(&b'e') {
+            // The merge file itself stays out of the transfer.
+            modifiers.retain(|&m| m != b'e');
+            let name = pat.rsplit(|&byte| byte == b'/').next().unwrap_or(pat);
+            self.add_rule(if pat.is_empty() { b".cvsignore" } else { name }, false, false);
         }
         let mut rule = self.base_rule(pat, ch, matches!(ch, b'+' | b'S' | b'R'), negate, sides, &modifiers);
         if cvs && !merge {
@@ -439,7 +533,10 @@ impl FilterList {
             // `merge FILE`: its rules, read now, stand in its place (`-` is stdin). A
             // missing file is rsync's "error in file IO".
             if ch == b'.' {
-                let name = String::from_utf8_lossy(pat).into_owned();
+                // A bare name is looked for where the run's names start, one with a slash beside
+                // the file that names it.
+                let dir = if pat.contains(&b'/') { &self.file_dir } else { &self.dir };
+                let name = dir.join(std::ffi::OsStr::from_bytes(pat)).to_string_lossy().into_owned();
                 let content = if pat == b"-" {
                     let mut input = Vec::new();
                     std::io::Read::read_to_end(&mut std::io::stdin().lock(), &mut input).map(|_| input)
@@ -455,11 +552,19 @@ impl FilterList {
             }
             rule.merge = true;
             rule.text = if pat.is_empty() { b".cvsignore".to_vec() } else { pat.to_vec() };
+            // As rsync, a file asked for again, here or in a file that is itself merged, is not
+            // read twice.
+            let name = last_name(&rule.text).to_vec();
+            if self.merging.contains(&name) {
+                return Ok(());
+            }
+            self.merging.push(name);
         } else {
             let include = rule.include;
             self.add_rule(pat, include, negate);
             let added = self.rules.last_mut().expect("just added");
             added.prefix = rule.prefix;
+            added.absolute = rule.modifiers.contains(&b'/');
             added.modifiers = rule.modifiers;
             added.sides = rule.sides;
             return Ok(());
@@ -485,7 +590,28 @@ impl FilterList {
             merged: None,
             merge: false,
             cvs: false,
+            absolute: false,
+            anchor: Vec::new(),
+            scanned: false,
+            global_cvs: false,
+            file: Vec::new(),
         }
+    }
+
+    /// A merge file with a rule that cannot be followed. rsync stops there; here the run fails
+    /// too, and nothing the file could have been about is sent or deleted.
+    fn refuse(&mut self, error: &str) {
+        crate::errors::report(if error.starts_with(crate::cli::OPEN_FAILED) { 11 } else { 1 }, error);
+        self.clear();
+        self.add_rule(b"*", false, false);
+    }
+
+    fn clear(&mut self) {
+        for rule in self.rules.iter().filter(|rule| rule.merge) {
+            self.merging.retain(|name| name != last_name(&rule.text));
+        }
+        self.rules.clear();
+        self.cleared = true;
     }
 
     /// filter.cpp's `add_rule` (rsync's `add_rule` classification in exclude.c).
@@ -549,7 +675,20 @@ impl FilterList {
     }
 
     pub fn excluded(&self, path: &[u8], is_dir: bool) -> bool {
-        self.decide(path, is_dir) == Some(false)
+        self.decide(path, is_dir).is_some_and(|(include, _)| !include)
+    }
+
+    /// What decides about `path` on the sender: whether it is included, and the rule's pattern.
+    pub fn deciding(&self, path: &[u8], is_dir: bool) -> Option<(bool, Vec<u8>)> {
+        self.decide(path, is_dir).map(|(include, rule)| (include, rule.pattern()))
+    }
+
+    /// The pattern of the rule that keeps `path` from being deleted, if one does.
+    /// With `keeps` false: of the one that lets it be deleted.
+    pub fn protecting(&self, path: &[u8], is_dir: bool, delete_excluded: bool, emptying: bool, keeps: bool) -> Option<Vec<u8>> {
+        self.decide_on(path, is_dir, true, delete_excluded, emptying)
+            .filter(|(include, _)| *include != keeps)
+            .map(|(_, rule)| rule.pattern())
     }
 
     pub fn has_xattr_filters(&self) -> bool {
@@ -592,16 +731,36 @@ impl FilterList {
     /// alone; `P`/`R` rules apply there only; and while a directory is being emptied, a
     /// perishable (`p`) rule does not hold.
     pub fn protected(&self, path: &[u8], is_dir: bool, delete_excluded: bool, deleting_directory: bool) -> bool {
-        self.decide_on(path, is_dir, true, delete_excluded, deleting_directory) == Some(false)
+        self.decide_on(path, is_dir, true, delete_excluded, deleting_directory).is_some_and(|(include, _)| !include)
     }
 
-    fn decide(&self, path: &[u8], is_dir: bool) -> Option<bool> {
+    fn decide(&self, path: &[u8], is_dir: bool) -> Option<(bool, &Rule)> {
         self.decide_on(path, is_dir, false, false, false)
+    }
+
+    fn decide_on(
+        &self,
+        path: &[u8],
+        is_dir: bool,
+        receiver: bool,
+        delete_excluded: bool,
+        deleting_directory: bool,
+    ) -> Option<(bool, &Rule)> {
+        self.decide_at(&self.here, path, is_dir, receiver, delete_excluded, deleting_directory)
     }
 
     /// The first rule that matches `path` on one side, as `FilterList::match` in filter.cpp:
     /// Some(include), or None when no rule does.
-    fn decide_on(&self, path: &[u8], is_dir: bool, receiver: bool, delete_excluded: bool, deleting_directory: bool) -> Option<bool> {
+    #[allow(clippy::too_many_arguments)]
+    fn decide_at(
+        &self,
+        here: &[u8],
+        path: &[u8],
+        is_dir: bool,
+        receiver: bool,
+        delete_excluded: bool,
+        deleting_directory: bool,
+    ) -> Option<(bool, &Rule)> {
         if path.is_empty() {
             return None;
         }
@@ -610,7 +769,11 @@ impl FilterList {
             let perishable = r.modifiers.contains(&b'p');
             if r.cvs {
                 if !(receiver && deleting_directory && perishable) {
-                    if let Some(result) = r.merged.as_ref().and_then(|merged| merged.decide_on(path, is_dir, receiver, delete_excluded, deleting_directory)) {
+                    if let Some(result) = r
+                        .merged
+                        .as_ref()
+                        .and_then(|merged| merged.decide_at(here, path, is_dir, receiver, delete_excluded, deleting_directory))
+                    {
                         return Some(result);
                     }
                 }
@@ -630,7 +793,11 @@ impl FilterList {
                 continue;
             }
             if r.merge {
-                if let Some(result) = r.merged.as_ref().and_then(|merged| merged.decide_on(path, is_dir, receiver, delete_excluded, deleting_directory)) {
+                if let Some(result) = r
+                    .merged
+                    .as_ref()
+                    .and_then(|merged| merged.decide_at(here, path, is_dir, receiver, delete_excluded, deleting_directory))
+                {
                     return Some(result);
                 }
                 continue;
@@ -639,37 +806,126 @@ impl FilterList {
                 continue;
             }
             // A directory-only rule matches no file, so a negated one matches every file.
-            let matched = (is_dir || !r.dir_only) && rule_matches(r, path, is_dir);
+            let matched = (is_dir || !r.dir_only)
+                && if r.absolute {
+                    let name = path.rsplit(|&byte| byte == b'/').next().unwrap_or(path);
+                    rule_matches(r, &below(here, name), is_dir)
+                } else {
+                    rule_matches(r, path, is_dir)
+                };
             if matched != r.negate {
-                return Some(r.include);
+                return Some((r.include, r));
             }
         }
         None
     }
 
-    pub fn in_directory(&self, physical: &Path, receiver: bool) -> FilterList {
+    /// `-C`'s own rules on a client that pulls: they keep files from --delete-excluded there, as
+    /// rsync's do (and only there).
+    pub fn keep_cvs_ignored(&mut self) {
+        // The last, which is the option's.
+        if let Some(rule) = self.rules.iter_mut().rev().find(|rule| rule.cvs) {
+            if let Some(merged) = &mut rule.merged {
+                merged.rules.iter_mut().for_each(|rule| rule.sides = 3);
+            }
+        }
+    }
+
+    /// Whether what these rules say depends on the directory they are asked in.
+    pub fn is_local(&self) -> bool {
+        self.rules.iter().any(|rule| rule.merge || rule.absolute)
+    }
+
+    /// The same rules asked about the entries of `physical`, reading no merge file there.
+    pub fn at(&self, physical: &Path) -> FilterList {
         let mut result = self.clone();
+        if result.rules.iter().any(|rule| rule.absolute) {
+            result.here = absolute(physical);
+        }
+        result
+    }
+
+    /// The rules inside `physical`, which is `rel` in the transfer, from those of the
+    /// directory above it: its own merge files come first, then what they inherit.
+    pub fn in_directory(&self, physical: &Path, rel: &[u8], receiver: bool) -> FilterList {
+        let mut result = self.clone();
+        if !self.is_local() {
+            return result;
+        }
+        result.here = absolute(physical);
+        // rsync works in the directory the transfer's names start from.
+        let depth = if rel.is_empty() { 0 } else { rel.split(|&byte| byte == b'/').count() };
+        let working = physical.ancestors().nth(depth).unwrap_or(Path::new("")).to_path_buf();
+        let context = FilterList {
+            from0: self.from0,
+            dir: working,
+            merging: self.merging.iter().cloned().chain(self.merge_names()).collect(),
+            ..FilterList::default()
+        };
         for rule in &mut result.rules {
             if !rule.merge || (rule.sides != 0 && rule.sides & if receiver { 2 } else { 1 } == 0) {
                 continue;
             }
-            // `dir-merge /.rsync-filter` (what -F adds) names the file in each directory, as rsync
-            // reads it: joined whole, a leading slash would make it the root's.
-            let name = String::from_utf8_lossy(&rule.text);
-            let file = physical.join(name.trim_start_matches('/'));
-            let mut local = FilterList { rules: Vec::new(), from0: self.from0 };
-            if let Ok(content) = fs::read(file) {
-                let no_prefix = rule.modifiers.iter().any(|m| matches!(m, b'+' | b'-' | b'C'));
-                local.load_merge(&content, rule, no_prefix);
-            }
-            if let Some(inherited) = &rule.merged {
-                if !rule.modifiers.iter().any(|m| matches!(m, b'n' | b'C')) {
-                    local.rules.extend(inherited.rules.iter().cloned());
+            let inherits = !rule.modifiers.iter().any(|m| matches!(m, b'n' | b'C'));
+            let mut inherited = rule.merged.take().map(|merged| *merged).unwrap_or_default();
+            // `dir-merge /.rsync-filter` (what -F adds) names the file in each directory, and
+            // in those above the transfer, from the one before the last slash down.
+            let name = match rule.text.iter().rposition(|&byte| byte == b'/').filter(|_| rule.text.starts_with(b"/")) {
+                Some(slash) => {
+                    let name = rule.text[slash + 1..].to_vec();
+                    if !std::mem::replace(&mut rule.scanned, true) && inherits {
+                        let mut above = absolute(Path::new(std::ffi::OsStr::from_bytes(&rule.text[..slash + 1])));
+                        let mut rest = match above.len() {
+                            0 => &result.here[..],
+                            len => match result.here.strip_prefix(&above[..]) {
+                                Some(rest) if rest.first() == Some(&b'/') => &result.here[len + 1..],
+                                _ => b"",
+                            },
+                        };
+                        while !rest.is_empty() {
+                            let file =
+                                Path::new("/").join(std::ffi::OsStr::from_bytes(&above)).join(std::ffi::OsStr::from_bytes(&name));
+                            inherited = context.merge_file(rule, &file, inherited, &above, true);
+                            let end = rest.iter().position(|&byte| byte == b'/').unwrap_or(rest.len());
+                            above = below(&above, &rest[..end]);
+                            rest = rest.get(end + 1..).unwrap_or_default();
+                        }
+                    }
+                    name
                 }
-            }
-            rule.merged = Some(Box::new(local.in_directory(physical, receiver)));
+                None => rule.text.clone(),
+            };
+            let file = physical.join(std::ffi::OsStr::from_bytes(&name));
+            let inherited = if inherits { inherited } else { FilterList::default() };
+            let local = context.merge_file(rule, &file, inherited, rel, false);
+            rule.merged = Some(Box::new(local.in_directory(physical, rel, receiver)));
         }
         result
+    }
+
+    /// The rules of merge file `file` (none when it cannot be read), then `inherited`.
+    fn merge_file(&self, rule: &Rule, file: &Path, inherited: FilterList, anchor: &[u8], above: bool) -> FilterList {
+        let mut local = self.clone();
+        local.file_dir = file.parent().unwrap_or(Path::new("")).to_path_buf();
+        local.merging.extend(inherited.rules.iter().filter(|rule| rule.merge).map(|rule| last_name(&rule.text).to_vec()));
+        if let Ok(content) = fs::read(file) {
+            let no_prefix = rule.modifiers.iter().any(|m| matches!(m, b'+' | b'-' | b'C'));
+            local.load_merge(&content, rule, no_prefix);
+            let name = file.file_name().map(|name| name.as_bytes().to_vec()).unwrap_or_default();
+            for rule in local.rules.iter_mut().filter(|rule| !rule.merge && !rule.cvs) {
+                rule.file.clone_from(&name);
+                let anchored = rule.text.starts_with(b"/");
+                // One with the `/` modifier counts from the filesystem's root as it is.
+                if anchored && !rule.absolute {
+                    rule.absolute = above;
+                    rule.anchor = anchor.to_vec();
+                }
+            }
+        }
+        if !local.cleared {
+            local.rules.extend(inherited.rules);
+        }
+        local
     }
 
     /// What a `-C` rule excludes (`load_cvs`): rsync's built-in list, which `--delete` may
@@ -677,13 +933,14 @@ impl FilterList {
     fn cvs_list(&self, marker: &Rule) -> FilterList {
         const BUILT_IN: &[u8] = b"RCS SCCS CVS CVS.adm RCSLOG cvslog.* tags TAGS .make.state .nse_depinfo *~ #* .#* ,* _$* \
             *$ *.old *.bak *.BAK *.orig *.rej .del-* *.a *.olb *.o *.obj *.so *.exe *.Z *.elc *.ln core .svn/ .git/ .hg/ .bzr/";
-        let mut list = FilterList { rules: Vec::new(), from0: self.from0 };
+        let mut list = FilterList { from0: self.from0, ..FilterList::default() };
         let mut defaults = marker.clone();
         defaults.modifiers.push(b'C');
         list.load_merge(BUILT_IN, &defaults, true);
         for rule in &mut list.rules {
             rule.modifiers.push(b'p');
         }
+        list.rules.iter_mut().for_each(|rule| rule.global_cvs = true);
         if let Some(home) = std::env::var_os("HOME") {
             if let Ok(content) = fs::read(Path::new(&home).join(".cvsignore")) {
                 list.load_merge(&content, &defaults, true);
@@ -698,8 +955,9 @@ impl FilterList {
     /// Rules from a merge file's `content`: one per line, or with `C` (a `.cvsignore`) or
     /// `w`, one per whitespace-separated word.
     fn load_merge(&mut self, content: &[u8], defaults: &Rule, no_prefix: bool) {
-        if defaults.modifiers.iter().any(|m| matches!(m, b'C' | b'w')) && !self.from0 {
-            for word in content.split(|b| b.is_ascii_whitespace()).filter(|word| !word.is_empty()) {
+        let from0 = self.from0;
+        if defaults.modifiers.iter().any(|m| matches!(m, b'C' | b'w')) {
+            for word in content.split(|b| b.is_ascii_whitespace() || from0 && *b == 0).filter(|word| !word.is_empty()) {
                 self.load_line(word, defaults, no_prefix, false);
             }
             return;
@@ -729,14 +987,34 @@ impl FilterList {
             return;
         }
         let before = self.rules.len();
+        if no_prefix && line == b"!" && defaults.modifiers.contains(&b'C') {
+            return self.clear();
+        }
         if no_prefix {
             self.add_rule(line, defaults.include || defaults.modifiers.contains(&b'+'), defaults.negate);
-        } else {
-            let _ = self.add_filter(line);
+        } else if let Err(error) = self.add_filter(line) {
+            self.refuse(&error);
+        }
+        let before = before.min(self.rules.len());
+        if defaults.sides != 0 && self.rules[before..].iter().any(|rule| rule.sides != 0) {
+            let line = String::from_utf8_lossy(line).into_owned();
+            return self.refuse(&format!("specified-side merge file contains specified-side filter: {line}"));
         }
         for rule in &mut self.rules[before..] {
             rule.sides |= defaults.sides;
             rule.negate |= defaults.negate;
+            // The far side is told by the modifiers.
+            for (side, modifier) in [(1, b's'), (2, b'r')] {
+                if defaults.sides & side != 0 {
+                    rule.modifiers.push(modifier);
+                }
+            }
+            for modifier in *b"/p" {
+                if defaults.modifiers.contains(&modifier) && !rule.modifiers.contains(&modifier) {
+                    rule.modifiers.push(modifier);
+                    rule.absolute |= modifier == b'/' && !rule.merge && !rule.cvs;
+                }
+            }
         }
     }
 }

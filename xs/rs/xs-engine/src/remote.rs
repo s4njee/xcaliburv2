@@ -67,6 +67,10 @@ fn shell(cli: &Cli, host: &[u8], transfer: bool) -> io::Result<(Command, Option<
     }
     let mut command = Command::new(&words[0]);
     command.args(&words[1..]);
+    // As rsync, for ssh alone: other shells need not know the flag.
+    if let Some(version) = cli.ip_version.filter(|_| crate::ciphers::is_ssh(&words)) {
+        command.arg(format!("-{version}"));
+    }
     let mut watch = None;
     let pq = crate::transport::require_pq(cli, host);
     if pq {

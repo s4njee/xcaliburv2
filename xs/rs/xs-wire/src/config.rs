@@ -38,7 +38,12 @@ pub enum Config {
     Delete,
     Prune,
     Output { attrs: bool, unchanged: bool, mkpath: bool, delete_before: bool },
+    /// Options without a feature bit of their own, by `option_tag`.
+    Options(Vec<(u8, Vec<u8>)>),
 }
+
+/// More tags than there are options is a malformed frame.
+const MAX_OPTIONS: u64 = 255;
 
 impl Config {
     fn meta(&self) -> (u8, u64) {
@@ -57,6 +62,7 @@ impl Config {
             Self::Delete => (frame_type::DELETE_CONFIG, feature::DELETE_AFTER),
             Self::Prune => (frame_type::PRUNE_CONFIG, feature::PRUNE_EMPTY),
             Self::Output { .. } => (frame_type::OUTPUT_CONFIG, feature::DIR_OUTPUT),
+            Self::Options(_) => (frame_type::OPTIONS_CONFIG, feature::OPTIONS),
         }
     }
 
@@ -90,6 +96,13 @@ impl Config {
             Self::Output { attrs, unchanged, mkpath, delete_before } => {
                 e.byte(*attrs as u8).byte(*unchanged as u8).byte(*mkpath as u8).byte(*delete_before as u8)
             }
+            Self::Options(options) => {
+                e.var(options.len() as u64);
+                for (tag, value) in options {
+                    e.byte(*tag).str(value);
+                }
+                &mut e
+            }
         };
         Frame::new(self.meta().0, e.into_bytes())
     }
@@ -121,6 +134,25 @@ impl Config {
             frame_type::DELETE_CONFIG => one(payload).map(|_| Self::Delete)?,
             frame_type::PRUNE_CONFIG => one(payload).map(|_| Self::Prune)?,
             frame_type::OUTPUT_CONFIG => output(payload)?,
+            frame_type::OPTIONS_CONFIG => {
+                let mut d = Decoder::new(payload);
+                let count = d.var()?;
+                if count > MAX_OPTIONS {
+                    return Err(bad("malformed option list"));
+                }
+                let mut options: Vec<(u8, Vec<u8>)> = Vec::with_capacity(count as usize);
+                for _ in 0..count {
+                    let tag = d.byte()?;
+                    if options.iter().any(|(seen, _)| *seen == tag) {
+                        return Err(bad("repeated option"));
+                    }
+                    options.push((tag, d.str()?.to_vec()));
+                }
+                if !d.is_empty() {
+                    return Err(bad("malformed option list"));
+                }
+                Self::Options(options)
+            }
             _ => return Err(bad("frame is not a configuration frame")),
         };
         if features & config.meta().1 == 0 {
@@ -311,6 +343,7 @@ mod tests {
         );
         case!(Config::Delete, 20, [1]);
         case!(Config::Prune, 21, [1]);
+        case!(Config::Options(vec![(1, b"0:1".to_vec()), (5, b"2".to_vec())]), 75, [2, 1, 3, b'0', b':', b'1', 5, 1, b'2']);
         case!(Config::Output { attrs: true, unchanged: false, mkpath: true, delete_before: false }, 12, [1, 0, 1, 0]);
     }
 

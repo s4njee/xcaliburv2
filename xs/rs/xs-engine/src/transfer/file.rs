@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::acls;
+use crate::attributes;
 use crate::ffi;
 use crate::idmap;
 use crate::protocol::{Attrs, EntryMeta, HardlinkKey, Options};
@@ -40,6 +41,8 @@ pub(super) struct Stat {
     dev: u64,
     ino: u64,
     atime: i64,
+    crtime: i64,
+    rdev: u32,
     /// What `-A`/`-X` found differing from the source before anything was written: the
     /// `IF_ACL`/`IF_XATTR` item flags of fs.cpp (see `note_metadata`).
     differs: MetadataDiffers,
@@ -68,6 +71,10 @@ impl Stat {
     pub(super) fn is_dir(&self) -> bool {
         self.mode & S_IFMT == S_IFDIR
     }
+    /// Whether this process may read it, going by an owner's own bit: all that a mode says for sure.
+    pub(super) fn readable(&self) -> bool {
+        self.mode & 0o400 != 0 || self.uid != ffi::effective_uid() || ffi::is_root()
+    }
     pub(super) fn is_file(&self) -> bool {
         self.mode & S_IFMT == S_IFREG
     }
@@ -93,6 +100,11 @@ impl Stat {
     pub(super) fn mtime(&self) -> i64 {
         self.mtime
     }
+    /// It has changed since: its time is no longer any source's.
+    pub(super) fn touched(&mut self) {
+        self.mtime = i64::MAX;
+    }
+
     pub(super) fn mtime_nsec(&self) -> i64 {
         self.mtime_nsec
     }
@@ -117,6 +129,24 @@ impl Stat {
     pub(super) fn atime(&self) -> i64 {
         self.atime
     }
+    pub(super) fn crtime(&self) -> i64 {
+        self.crtime
+    }
+    /// A device's number, as the wire has it.
+    pub(super) fn rdev(&self) -> u32 {
+        self.rdev
+    }
+
+    /// A destination entry as this transfer sees it: with `--fake-super`, as its xattr says.
+    pub(super) fn of(path: &Path, metadata: &fs::Metadata, opts: &Options) -> Self {
+        let mut stat = Self::from(metadata);
+        if opts.fake_super {
+            if let Some(fake) = crate::fake_super::read(path, metadata) {
+                (stat.mode, stat.uid, stat.gid, stat.rdev) = (fake.mode, fake.uid, fake.gid, fake.rdev);
+            }
+        }
+        stat
+    }
 
     /// `--dest-index`'s copy (receiver/index.rs). `differs` is the source's, not kept.
     pub(super) fn put(&self, e: &mut xs_wire::Encoder) {
@@ -137,6 +167,10 @@ impl Stat {
             dev: d.var()?,
             ino: d.var()?,
             atime: d.svar()?,
+            // Not kept: --dest-index and -N do not go together.
+            crtime: 0,
+            // A device is compared from its own stat (`index::untouched` keeps none).
+            rdev: 0,
             differs: MetadataDiffers::default(),
         })
     }
@@ -154,6 +188,8 @@ impl From<&fs::Metadata> for Stat {
             dev: metadata.dev(),
             ino: metadata.ino(),
             atime: metadata.atime(),
+            crtime: ffi::crtime(metadata),
+            rdev: ffi::wire_rdev(metadata.rdev()),
             differs: MetadataDiffers::default(),
         }
     }
@@ -183,6 +219,8 @@ pub(super) struct InFile {
     /// Everything the completion event needs once the last write returns.
     pub(super) entry: EntryMeta,
     pub(super) before: Option<Stat>,
+    /// An alternate directory's file in place of one the destination lacks, for the output.
+    pub(super) compared: Option<Stat>,
     pub(super) event_path: Vec<u8>,
     pub(super) link_key: Option<HardlinkKey>,
     /// The verified destination prefix already in the output.
@@ -274,7 +312,9 @@ pub(super) fn contiguous(ranges: &[(i64, i64)], total: i64) -> i64 {
 /// The permissions a received regular file ends with (`fs.cpp`, rsync's `dest_mode`): the
 /// source's with -p. Without it, a file replacing a regular file keeps that file's mode, and
 /// a new one gets the source's permission bits less the umask, with no set-id or sticky bits.
-pub(super) fn file_mode(opts: &Options, source_mode: u32, before: Option<&Stat>) -> u32 {
+///
+/// `open` is what a new file may have where it goes: `acls::new_perms`.
+pub(super) fn file_mode(opts: &Options, source_mode: u32, before: Option<&Stat>, open: u32) -> u32 {
     if opts.perms {
         return source_mode & 0o7777;
     }
@@ -283,7 +323,7 @@ pub(super) fn file_mode(opts: &Options, source_mode: u32, before: Option<&Stat>)
             crate::perms::execution_mode(source_mode, existing.mode()) & 0o7777
         }
         Some(existing) if existing.is_file() => existing.mode() & 0o7777,
-        _ => source_mode & 0o777 & !ffi::current_umask(),
+        _ => source_mode & open,
     }
 }
 
@@ -321,6 +361,22 @@ struct OpenTemp {
 static OPEN_TEMPS: Mutex<Vec<(u64, OpenTemp)>> = Mutex::new(Vec::new());
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
+/// Temporary files made, or about to be, whose [`TempGuard`] is not in the registry yet: a
+/// signal waits for them. Set to [`STOPPED`] it lets no more be made.
+static MAKING_TEMPS: AtomicUsize = AtomicUsize::new(0);
+const STOPPED: usize = usize::MAX / 2;
+
+thread_local! {
+    /// This thread has made a temporary file that no guard has taken on.
+    static MADE_TEMP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn temp_registered() {
+    if MADE_TEMP.with(|made| made.replace(false)) {
+        MAKING_TEMPS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// Registers a temporary file until dropped, which is after it was renamed into place or
 /// removed.
 pub(super) struct TempGuard(u64);
@@ -330,6 +386,7 @@ impl TempGuard {
         let id = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
         let entry = OpenTemp { temp: temp.to_path_buf(), final_path: final_path.to_path_buf(), keep };
         OPEN_TEMPS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push((id, entry));
+        temp_registered();
         Self(id)
     }
 }
@@ -347,6 +404,13 @@ impl Drop for TempGuard {
 /// truncate it to its verified prefix and put that in place, as `cleanup_open_outputs`
 /// does. The registry stays locked, so nothing is published after this.
 pub(crate) fn abandon_temps() {
+    // What another thread is making now gets into the registry first, or is given a moment to.
+    if MAKING_TEMPS.fetch_add(STOPPED, Ordering::SeqCst) < STOPPED {
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(200);
+        while MAKING_TEMPS.load(Ordering::SeqCst) != STOPPED && std::time::Instant::now() < until {
+            std::thread::yield_now();
+        }
+    }
     let temps = OPEN_TEMPS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     for (_, open) in temps.iter() {
         let keep = open.keep.as_ref().map_or(0, |keep| keep.load(Ordering::Relaxed));
@@ -420,6 +484,8 @@ pub(super) struct DestDir {
     /// The group a file created here gets: the directory's on macOS, or on Linux when it is
     /// setgid, ours otherwise (`need_dgid`, fs.cpp). A file already in that group needs no fchown.
     new_gid: Option<u32>,
+    /// It has a default ACL, which new files' modes follow instead of the umask.
+    default_acl: bool,
     /// Run when the last holder lets the directory go: its needed files are all in place.
     done: Option<Box<dyn FnOnce() + Send + Sync>>,
 }
@@ -436,6 +502,7 @@ impl DestDir {
                         ffi::effective_gid()
                     }
                 });
+                dir.default_acl = acls::default_perms(path).is_some();
                 dir.fd = Some(fd);
                 return dir;
             }
@@ -445,7 +512,7 @@ impl DestDir {
     }
 
     pub(super) fn by_path(path: &Path) -> Self {
-        Self { path: path.to_path_buf(), fd: None, new_gid: None, done: None }
+        Self { path: path.to_path_buf(), fd: None, new_gid: None, default_acl: false, done: None }
     }
 
     /// Call `done` once nothing holds this directory any more.
@@ -456,13 +523,22 @@ impl DestDir {
 
     pub(super) fn open_inplace(&self, name: &[u8], path: &Path, before: &Stat, read: bool) -> io::Result<File> {
         let result = (|| {
-            let file = match self.fd.as_ref() {
-                Some(fd) => ffi::open_output_at(fd, name, read)?,
+            let open = || match self.fd.as_ref() {
+                Some(fd) => ffi::open_output_at(fd, name, read),
                 None => OpenOptions::new()
                     .read(read)
                     .write(true)
                     .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                    .open(path)?,
+                    .open(path),
+            };
+            let file = match open() {
+                // A read-only file of ours is opened up to be written; it ends with the mode
+                // this transfer gives it.
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                    fs::set_permissions(path, fs::Permissions::from_mode((before.mode() & 0o7777) | 0o600)).map_err(|_| error)?;
+                    open()?
+                }
+                result => result?,
             };
             let metadata = file.metadata()?;
             if !metadata.is_file() || (metadata.dev(), metadata.ino()) != (before.dev(), before.ino()) {
@@ -486,6 +562,30 @@ impl Drop for DestDir {
 }
 
 pub(super) fn create_temp(dir: &Path, name: &[u8]) -> io::Result<(PathBuf, File)> {
+    making_temp(|| new_temp(dir, name))
+}
+
+/// Make a file with `make` that a signal has to remove; the [`TempGuard`] made for it next
+/// says so.
+fn making_temp<T>(make: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    // One made before by this thread was finished without a guard.
+    temp_registered();
+    if MAKING_TEMPS.fetch_add(1, Ordering::SeqCst) >= STOPPED {
+        // The process is about to exit; nothing more is started.
+        MAKING_TEMPS.fetch_sub(1, Ordering::SeqCst);
+        loop {
+            std::thread::park();
+        }
+    }
+    MADE_TEMP.with(|made| made.set(true));
+    let made = make();
+    if made.is_err() {
+        temp_registered();
+    }
+    made
+}
+
+fn new_temp(dir: &Path, name: &[u8]) -> io::Result<(PathBuf, File)> {
     for attempt in 0..100u64 {
         let path = dir.join(OsString::from_vec(temp_name(name, attempt)));
         match OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(&path) {
@@ -538,7 +638,7 @@ pub(super) fn finish_infile(infile: &mut InFile, opts: &Options) -> io::Result<b
         if opts.fsync {
             infile.file.sync_all()?;
         }
-        device_attrs(&infile.file, &infile.attrs.clone().unwrap_or_default(), opts);
+        device_attrs(&infile.file, &infile.final_path, &infile.attrs.clone().unwrap_or_default(), opts);
         return Ok(true);
     }
     if infile.inplace {
@@ -570,18 +670,27 @@ pub(super) fn finish_infile(infile: &mut InFile, opts: &Options) -> io::Result<b
 
 /// A finished temporary file's owner, mode (`attrs.mode` is already `file_mode`'s answer),
 /// times, xattrs and ACLs.
+fn report_xattrs(result: io::Result<bool>, path: &Path) {
+    if let Err(error) = result {
+        attributes::failed("failed to set extended attributes on", path, &error);
+    }
+}
+
 fn set_temp_attrs(file: &File, temp: &Path, attrs: &Attrs, opts: &Options) {
-    idmap::chown_file(file, opts, attrs);
-    let _ = file.set_permissions(fs::Permissions::from_mode(attrs.mode & 0o7777));
+    if opts.fake_super {
+        crate::fake_super::keep(temp, crate::protocol::T_REG, attrs.mode, attrs, 0, opts);
+    } else {
+        idmap::chown_file(file, temp, opts, attrs);
+        attributes::chmod_open(file, temp, attrs.mode & 0o7777);
+    }
     if let Some((atime, mtime)) = file_times(opts, attrs) {
-        let _ = ffi::set_times(temp, atime, mtime, false);
+        attributes::set_times_open(file, temp, atime, mtime);
     }
+    attributes::keep_crtime(temp, crate::protocol::T_REG, attrs, opts);
     if opts.xattrs != 0 {
-        let _ = xattr::apply(&attrs.xattrs, temp, crate::protocol::T_REG, &opts.filters, opts);
+        report_xattrs(xattr::apply(&attrs.xattrs, temp, crate::protocol::T_REG, &opts.filters, opts), temp);
     }
-    if opts.acls {
-        let _ = acls::apply(&attrs.acls, temp, crate::protocol::T_REG, attrs.mode, opts);
-    }
+    attributes::keep_acls_early(temp, crate::protocol::T_REG, attrs, opts);
 }
 
 /// `-b`: where a replaced or deleted `path` is kept: beside it with the suffix, or in the
@@ -612,8 +721,20 @@ pub(super) fn backup(opts: &Options, path: &Path, copy: bool) -> io::Result<bool
     }
     let kept = backup_path(opts, path);
     if opts.backup_dir.is_some() {
-        if let Some(parent) = kept.parent() {
-            fs::create_dir_all(parent)?;
+        make_backup_parents(opts, &kept, path)?;
+    }
+    if opts.safe_links && opts.links && metadata.is_symlink() {
+        // As rsync, a link that would not be made is not kept either.
+        let rel = path.strip_prefix(&opts.backup_base).unwrap_or(path);
+        let parent = rel.parent().map_or(&b""[..], |parent| parent.as_os_str().as_bytes());
+        let link = fs::read_link(path)?;
+        if crate::transfer::unsafe_link(link.as_os_str().as_bytes(), parent) {
+            if opts.info.shows(crate::rsync_options::Topic::Symsafe, 1) {
+                let name = |path: &Path| crate::output::escape_name(path.as_os_str().as_bytes(), opts.raw_names);
+                let text = [b"not backing up unsafe symlink \"", &name(rel)[..], b"\" -> \"", &name(&link), b"\""].concat();
+                crate::output::note(rel.as_os_str().as_bytes(), text);
+            }
+            return Ok(false);
         }
     }
     let copied = |kept: &Path| -> io::Result<()> {
@@ -621,8 +742,16 @@ pub(super) fn backup(opts: &Options, path: &Path, copy: bool) -> io::Result<bool
             let _ = fs::remove_file(kept);
             std::os::unix::fs::symlink(fs::read_link(path)?, kept)
         } else {
-            fs::copy(path, kept)?;
-            File::options().write(true).open(kept)?.set_modified(metadata.modified()?)
+            // Written before it has the mode, which may be read-only.
+            let mut copy = File::create(kept)?;
+            io::copy(&mut File::open(path)?, &mut copy)?;
+            let mode = metadata.mode() & if opts.fake_super { 0o777 } else { 0o7777 };
+            copy.set_permissions(fs::Permissions::from_mode(mode))?;
+            if opts.times {
+                copy.set_modified(metadata.modified()?)
+            } else {
+                Ok(())
+            }
         }
     };
     if copy {
@@ -637,22 +766,123 @@ pub(super) fn backup(opts: &Options, path: &Path, copy: bool) -> io::Result<bool
             result => result?,
         }
     }
+    if opts.info.shows(crate::rsync_options::Topic::Backup, 1) {
+        let rel = path.strip_prefix(&opts.backup_base).unwrap_or(path);
+        let mut shown = match &opts.backup_shown {
+            Some(dir) => dir.join(rel),
+            None => rel.to_path_buf(),
+        }
+        .into_os_string();
+        shown.push(OsStr::from_bytes(&opts.backup_suffix));
+        let name = |path: &Path| crate::output::escape_name(path.as_os_str().as_bytes(), opts.raw_names);
+        let text = [b"backed up ", &name(rel)[..], b" to ", &name(Path::new(&shown))].concat();
+        crate::output::note(rel.as_os_str().as_bytes(), text);
+    }
     Ok(true)
+}
+
+/// The directories on the way to a file kept in `--backup-dir`. Each made here gets the
+/// owner and mode of the one it mirrors, as rsync's do ([`finish_backup_dirs`]).
+fn make_backup_parents(opts: &Options, kept: &Path, path: &Path) -> io::Result<()> {
+    let (Some(dir), Some(parent)) = (&opts.backup_dir, kept.parent()) else { return Ok(()) };
+    if parent.is_dir() {
+        return Ok(());
+    }
+    fs::create_dir_all(dir)?;
+    let Ok(rel) = path.strip_prefix(&opts.backup_base) else { return fs::create_dir_all(parent) };
+    let (mut made, mut mirrored) = (dir.clone(), opts.backup_base.clone());
+    for part in rel.parent().into_iter().flat_map(Path::components) {
+        made.push(part);
+        mirrored.push(part);
+        match fs::create_dir(&made) {
+            Ok(()) => {
+                let (mode, crtime) =
+                    fs::metadata(&mirrored).map_or((0o755, 0), |metadata| (metadata.mode(), ffi::crtime(&metadata)));
+                // This one at once: it decides what is made inside.
+                if mode & 0o2000 != 0 {
+                    attributes::chmod(&made, mode & 0o7777 | 0o700);
+                }
+                crate::context::with(|context| {
+                    context.backup_dirs.lock().unwrap().push((made.clone(), mirrored.clone(), mode, crtime))
+                });
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+/// At the end, when the directories themselves have theirs, give the ones made for backups the
+/// owner and mode of what they mirror.
+pub(super) fn finish_backup_dirs(opts: &Options) {
+    let made = crate::context::with(|context| std::mem::take(&mut *context.backup_dirs.lock().unwrap()));
+    for (made, mirrored, mode, crtime) in made.into_iter().rev() {
+        // One that has gone since had `mode`.
+        let now = fs::symlink_metadata(&mirrored).ok().filter(|metadata| metadata.is_dir());
+        if let Some(metadata) = now.as_ref().filter(|_| opts.acts_as_root() && !opts.fake_super) {
+            attributes::chown(&made, Some(metadata.uid()), Some(metadata.gid()), false);
+        }
+        // Without -p what a set-group-ID directory handed down stays.
+        let inherited = if opts.perms { 0 } else { fs::symlink_metadata(&made).map_or(0, |made| made.mode() & 0o2000) };
+        attributes::chmod(&made, now.as_ref().map_or(mode, |metadata| metadata.mode()) & 0o7777 | inherited);
+        if opts.crtimes {
+            let crtime = now.as_ref().map_or(crtime, ffi::crtime);
+            attributes::keep_crtime(&made, crate::protocol::T_DIR, &Attrs { crtime, ..Attrs::default() }, opts);
+        }
+    }
 }
 
 /// Remove a non-directory, or with `-b` keep it ([`backup`]).
 pub(super) fn remove_or_keep(opts: &Options, path: &Path) -> io::Result<()> {
-    if backup(opts, path, false)? {
+    // As rsync, a backup beside the files is not itself kept when it goes.
+    let is_backup = || {
+        let suffix = &opts.backup_suffix;
+        opts.backup_dir.is_none()
+            && path.file_name().is_some_and(|name| name.len() > suffix.len() && name.as_bytes().ends_with(suffix))
+    };
+    if !is_backup() && backup(opts, path, false)? {
         return Ok(());
     }
     remove_any(path)
+}
+
+/// Move what is there to its backup, if it has one, before a link takes its name.
+pub(super) fn keep(opts: &Options, path: &Path) -> io::Result<()> {
+    if opts.backup {
+        remove_or_keep(opts, path)
+    } else {
+        Ok(())
+    }
+}
+
+/// Keep a file that a link is to replace, with the mode and time it had before this run saw
+/// that it was up to date but for them.
+pub(super) fn keep_as(opts: &Options, path: &Path, before: &Stat) -> io::Result<()> {
+    if backup(opts, path, false)? {
+        let kept = backup_path(opts, path);
+        if fs::symlink_metadata(&kept).is_ok_and(|now| now.nlink() == 1) {
+            attributes::chmod(&kept, before.mode() & 0o7777);
+            attributes::set_times(&kept, None, Some((before.mtime(), before.mtime_nsec())), false);
+        }
+    }
+    Ok(())
 }
 
 /// `--copy-dest`: a matching file copied from an alternate directory instead of sent.
 pub(super) fn copy_from(source: &Path, target: &Path, attrs: &Attrs, opts: &Options) -> io::Result<()> {
     let dir = target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let name = target.file_name().map_or(&b""[..], |name| name.as_bytes());
-    let (temp, mut file) = create_temp(opts.temp_dir.as_deref().unwrap_or(dir), name)?;
+    if opts.inplace && fs::symlink_metadata(target).is_ok_and(|metadata| metadata.is_file()) {
+        backup(opts, target, true)?;
+        let before = Stat::from(&fs::symlink_metadata(target)?);
+        let mut file = DestDir::by_path(dir).open_inplace(name, target, &before, false)?;
+        file.set_len(0)?;
+        io::copy(&mut File::open(source)?, &mut file)?;
+        set_temp_attrs(&file, target, attrs, opts);
+        return Ok(());
+    }
+    let (temp, mut file) = create_temp(opts.temporary().unwrap_or(dir), name)?;
     let _guard = TempGuard::new(&temp, target, None);
     let result = File::open(source).and_then(|mut from| io::copy(&mut from, &mut file)).and_then(|_| {
         if opts.fsync {
@@ -690,7 +920,7 @@ pub(super) fn publish(temp: &Path, final_path: &Path, attrs: &Attrs, opts: &Opti
 /// beside the destination first and rename that, as rsync's `robust_rename` does.
 fn place(temp: &Path, final_path: &Path, attrs: &Attrs, opts: &Options) -> io::Result<()> {
     backup(opts, final_path, false)?;
-    match fs::rename(temp, final_path) {
+    let placed = match fs::rename(temp, final_path) {
         Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
             let dir = final_path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
             let name = final_path.file_name().map_or(&b""[..], |name| name.as_bytes());
@@ -714,7 +944,11 @@ fn place(temp: &Path, final_path: &Path, attrs: &Attrs, opts: &Options) -> io::R
             }
         }
         other => other,
+    };
+    if placed.is_ok() {
+        attributes::keep_acls_late(final_path, attrs, opts);
     }
+    placed
 }
 
 /// `--delay-updates`' end: every finished file put in place, in the order they finished.
@@ -798,22 +1032,23 @@ fn finish_inplace(file: &File, path: &Path, length: u64, attrs: &Attrs, opts: &O
     let (uid, gid) = idmap::targets(opts, attrs);
     let uid = uid.filter(|&id| id != open.uid());
     let gid = gid.filter(|&id| id != open.gid());
-    if uid.is_some() || gid.is_some() {
-        let _ = ffi::fchown_fd(file.as_raw_fd(), uid, gid);
-    }
     let mode = attrs.mode & 0o7777;
-    if open.mode() & 0o7777 != mode || mode & 0o6000 != 0 {
-        file.set_permissions(fs::Permissions::from_mode(mode))?;
+    if opts.fake_super {
+        crate::fake_super::keep(path, crate::protocol::T_REG, mode, attrs, 0, opts);
+    } else {
+        attributes::chown_open(file, path, uid, gid);
+        if open.mode() & 0o7777 != mode || mode & 0o6000 != 0 {
+            attributes::chmod_open(file, path, mode);
+        }
     }
     if opts.xattrs != 0 {
-        let _ = xattr::apply(&attrs.xattrs, path, crate::protocol::T_REG, &opts.filters, opts);
+        report_xattrs(xattr::apply(&attrs.xattrs, path, crate::protocol::T_REG, &opts.filters, opts), path);
     }
-    if opts.acls {
-        let _ = acls::apply(&attrs.acls, path, crate::protocol::T_REG, attrs.mode, opts);
-    }
+    attributes::keep_acls(path, crate::protocol::T_REG, attrs, opts);
     if let Some((atime, mtime)) = file_times(opts, attrs) {
-        let _ = ffi::set_file_times(file, atime, mtime);
+        attributes::set_times_open(file, path, atime, mtime);
     }
+    attributes::keep_crtime(path, crate::protocol::T_REG, attrs, opts);
     if opts.fsync {
         file.sync_all()?;
     }
@@ -823,9 +1058,10 @@ fn finish_inplace(file: &File, path: &Path, length: u64, attrs: &Attrs, opts: &O
 /// Whether a small file the destination lacks may be created under its own name, without a
 /// temporary name and a rename. An interrupted copy then leaves a file whose times were never
 /// set, which the next run's quick check resends; options that would accept such a file as
-/// it is (`-u`, `--size-only`, `--ignore-existing`) keep the temporary name.
+/// it is (`-u`, `--size-only`, `--ignore-existing`), or keep a backup of it (`-b`), keep the
+/// temporary name.
 pub(super) fn direct_create(opts: &Options) -> bool {
-    !(opts.update || opts.size_only || opts.ignore_existing || opts.delay_updates)
+    !(opts.update || opts.size_only || opts.ignore_existing || opts.delay_updates || opts.backup)
 }
 
 /// Write a small file in `dir` with the syscalls fs.cpp makes: create, write, fchown and
@@ -846,7 +1082,7 @@ pub(super) fn write_whole(
         if opts.fsync {
             file.sync_all()?;
         }
-        device_attrs(&file, attrs, opts);
+        device_attrs(&file, final_path, attrs, opts);
         return Ok(());
     }
     if let Some(before) = before.filter(|before| opts.inplace && before.is_file()) {
@@ -870,11 +1106,14 @@ pub(super) fn write_whole(
     // `attrs.mode` is already `file_mode`'s answer, with or without -p.
     let created = (attrs.mode & 0o7777) | 0o600;
     if before.is_none() && direct_create(opts) {
-        match ffi::create_at(fd, name, created) {
+        match making_temp(|| ffi::create_at(fd, name, created)) {
             Ok(file) => {
                 // A signal removes the half-written file, as it would a temporary one.
                 let _guard = TempGuard::new(final_path, final_path, None);
                 let result = fill(dir, name, file, created, attrs, bytes, opts);
+                if result.is_ok() {
+                    attributes::keep_acls_late(final_path, attrs, opts);
+                }
                 if result.is_err() {
                     let _ = ffi::unlink_at(fd, name);
                 }
@@ -893,7 +1132,7 @@ pub(super) fn write_whole(
     let mut made = None;
     for attempt in 0..100u64 {
         let temp = temp_name(name, attempt);
-        match ffi::create_at(fd, &temp, created) {
+        match making_temp(|| ffi::create_at(fd, &temp, created)) {
             Ok(file) => {
                 made = Some((temp, file));
                 break;
@@ -907,6 +1146,9 @@ pub(super) fn write_whole(
     };
     let _guard = TempGuard::new(&dir.path.join(OsString::from_vec(temp.clone())), &dir.path.join(OsStr::from_bytes(name)), None);
     let result = fill(dir, &temp, file, created, attrs, bytes, opts).and_then(|()| ffi::rename_at(fd, &temp, name));
+    if result.is_ok() {
+        attributes::keep_acls_late(final_path, attrs, opts);
+    }
     if result.is_err() {
         let _ = ffi::unlink_at(fd, &temp);
     }
@@ -917,47 +1159,57 @@ pub(super) fn write_whole(
 /// file cut short never carries the source's), xattrs and ACLs. Closes it.
 fn fill(dir: &DestDir, written: &[u8], file: File, created: u32, attrs: &Attrs, bytes: &[u8], opts: &Options) -> io::Result<()> {
     write_contents(&file, bytes, opts)?;
-    let uid = (opts.owner && ffi::is_root() && attrs.uid != ffi::effective_uid()).then_some(attrs.uid);
-    let gid = (opts.group && ffi::can_set_gid(attrs.gid) && Some(attrs.gid) != dir.new_gid).then_some(attrs.gid);
+    if opts.fake_super {
+        crate::fake_super::keep(&dir.path.join(OsStr::from_bytes(written)), crate::protocol::T_REG, attrs.mode, attrs, 0, opts);
+    }
+    let real = !opts.fake_super;
+    let uid = (real && opts.owner && opts.acts_as_root() && attrs.uid != ffi::effective_uid()).then_some(attrs.uid);
+    let gid = (real && opts.group && opts.may_set_gid(attrs.gid) && Some(attrs.gid) != dir.new_gid).then_some(attrs.gid);
     if uid.is_some() || gid.is_some() {
-        let _ = ffi::fchown_fd(file.as_raw_fd(), uid, gid);
+        attributes::chown_open(&file, &dir.path.join(OsStr::from_bytes(written)), uid, gid);
     }
     // Set-id and sticky bits are always set explicitly: create may drop them, and so does fchown.
     let mode = attrs.mode & 0o7777;
-    if mode & 0o7000 != 0 || created & 0o777 & !ffi::current_umask() != mode {
+    if real && (dir.default_acl || mode & 0o7000 != 0 || created & 0o777 & !ffi::current_umask() != mode) {
         file.set_permissions(fs::Permissions::from_mode(mode))?;
     }
     if opts.xattrs != 0 || opts.acls {
         let path = dir.path.join(OsStr::from_bytes(written));
         if opts.xattrs != 0 {
-            let _ = xattr::apply(&attrs.xattrs, &path, crate::protocol::T_REG, &opts.filters, opts);
+            report_xattrs(xattr::apply(&attrs.xattrs, &path, crate::protocol::T_REG, &opts.filters, opts), &path);
         }
-        if opts.acls {
-            let _ = acls::apply(&attrs.acls, &path, crate::protocol::T_REG, attrs.mode, opts);
-        }
+        attributes::keep_acls_early(&path, crate::protocol::T_REG, attrs, opts);
     }
     if let Some((atime, mtime)) = file_times(opts, attrs) {
-        let _ = ffi::set_file_times(&file, atime, mtime);
+        if let Err(error) = ffi::set_file_times(&file, atime, mtime) {
+            attributes::failed("failed to set times on", &dir.path.join(OsStr::from_bytes(written)), &error);
+        }
+    }
+    if opts.crtimes {
+        attributes::keep_crtime(&dir.path.join(OsStr::from_bytes(written)), crate::protocol::T_REG, attrs, opts);
     }
     Ok(())
 }
 
 fn write_whole_by_path(path_dir: &Path, name: &[u8], final_path: &Path, attrs: &Attrs, bytes: &[u8], opts: &Options) -> io::Result<()> {
-    let (temp, file) = create_temp(opts.temp_dir.as_deref().unwrap_or(path_dir), name)?;
+    let (temp, file) = create_temp(opts.temporary().unwrap_or(path_dir), name)?;
     let _guard = TempGuard::new(&temp, final_path, None);
     let result = (|| {
         write_contents(&file, bytes, opts)?;
-        idmap::chown_file(&file, opts, attrs);
-        file.set_permissions(fs::Permissions::from_mode(attrs.mode & 0o7777))?;
+        if opts.fake_super {
+            crate::fake_super::keep(&temp, crate::protocol::T_REG, attrs.mode, attrs, 0, opts);
+        } else {
+            idmap::chown_file(&file, &temp, opts, attrs);
+            file.set_permissions(fs::Permissions::from_mode(attrs.mode & 0o7777))?;
+        }
         if let Some((atime, mtime)) = file_times(opts, attrs) {
-            let _ = ffi::set_times(&temp, atime, mtime, false);
+            attributes::set_times_open(&file, &temp, atime, mtime);
         }
+        attributes::keep_crtime(&temp, crate::protocol::T_REG, attrs, opts);
         if opts.xattrs != 0 {
-            let _ = xattr::apply(&attrs.xattrs, &temp, crate::protocol::T_REG, &opts.filters, opts);
+            report_xattrs(xattr::apply(&attrs.xattrs, &temp, crate::protocol::T_REG, &opts.filters, opts), &temp);
         }
-        if opts.acls {
-            let _ = acls::apply(&attrs.acls, &temp, crate::protocol::T_REG, attrs.mode, opts);
-        }
+        attributes::keep_acls_early(&temp, crate::protocol::T_REG, attrs, opts);
         drop(file);
         publish(&temp, final_path, attrs, opts)
     })();
@@ -969,13 +1221,13 @@ fn write_whole_by_path(path_dir: &Path, name: &[u8], final_path: &Path, attrs: &
 
 /// A device written into gets what rsync gives any file it updates, as far as it may:
 /// owner and group, the source's mode with `-p` only, and times.
-fn device_attrs(file: &File, attrs: &Attrs, opts: &Options) {
-    idmap::chown_file(file, opts, attrs);
+fn device_attrs(file: &File, path: &Path, attrs: &Attrs, opts: &Options) {
+    idmap::chown_file(file, path, opts, attrs);
     if opts.perms {
-        let _ = file.set_permissions(fs::Permissions::from_mode(attrs.mode & 0o7777));
+        attributes::chmod_open(file, path, attrs.mode & 0o7777);
     }
     if let Some((atime, mtime)) = file_times(opts, attrs) {
-        let _ = ffi::set_file_times(file, atime, mtime);
+        attributes::set_times_open(file, path, atime, mtime);
     }
 }
 
@@ -1030,8 +1282,9 @@ fn bulk_listing(path: &Path) -> Option<BTreeMap<Vec<u8>, Stat>> {
                 gid: entry.gid,
                 dev: entry.dev,
                 ino: entry.ino,
-                // The bulk listing carries no access time; -U compares against 0.
-                atime: 0,
+                atime: entry.atime,
+                crtime: entry.crtime,
+                rdev: 0,
                 differs: MetadataDiffers::default(),
             }
         } else {
@@ -1045,9 +1298,9 @@ fn bulk_listing(path: &Path) -> Option<BTreeMap<Vec<u8>, Stat>> {
     Some(map)
 }
 
-pub(super) fn destination_listing(path: &Path) -> BTreeMap<Vec<u8>, Stat> {
+pub(super) fn destination_listing(path: &Path, opts: &Options) -> BTreeMap<Vec<u8>, Stat> {
     #[cfg(target_os = "macos")]
-    if let Some(map) = bulk_listing(path) {
+    if let Some(map) = (!opts.fake_super).then(|| bulk_listing(path)).flatten() {
         return map;
     }
     let mut map = BTreeMap::new();
@@ -1055,7 +1308,8 @@ pub(super) fn destination_listing(path: &Path) -> BTreeMap<Vec<u8>, Stat> {
         for item in items.flatten() {
             // Not followed, and on Linux a statx relative to the directory's fd.
             if let Ok(metadata) = item.metadata() {
-                map.insert(item.file_name().as_bytes().to_vec(), Stat::from(&metadata));
+                let stat = if opts.fake_super { Stat::of(&item.path(), &metadata, opts) } else { Stat::from(&metadata) };
+                map.insert(item.file_name().as_bytes().to_vec(), stat);
             }
         }
     }

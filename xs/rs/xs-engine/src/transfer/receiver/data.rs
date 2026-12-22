@@ -101,12 +101,30 @@ pub(in crate::transfer) fn decode_data(payload: Vec<u8>, features: u64) -> io::R
 /// Write one small file and report it.
 pub(super) fn write_job(r: &Receiving, job: WholeJob) -> io::Result<()> {
     let bytes = &job.records[job.bytes.clone()];
-    write_whole(&job.dir, &job.name, &job.final_path, &job.attrs, bytes, r.opts, job.before.as_ref())?;
+    if let Err(error) = write_whole(&job.dir, &job.name, &job.final_path, &job.attrs, bytes, r.opts, job.before.as_ref()) {
+        // As rsync: a file that cannot be made or replaced is its own error.
+        if !crate::attributes::one_name(&error) {
+            return Err(error);
+        }
+        report_unwritable(&job.final_path, &error);
+        return Ok(());
+    }
+    // What an earlier run kept of it is no use any more.
+    crate::transfer::file::drop_partial(r.opts, &job.final_path);
     r.confirm(&[job.removal])?;
     r.created_files.fetch_add(1, Ordering::Relaxed);
     crate::progress::stats().done_files.fetch_add(1, Ordering::Relaxed);
     crate::progress::small_file_done();
     r.emit_or_defer(job.link_key.as_ref(), &job.event_path, job.event)
+}
+
+fn report_unwritable(path: &std::path::Path, error: &io::Error) {
+    if error.to_string().starts_with(crate::transfer::file::WRITE_FAILED) {
+        crate::progress::eprint(&format!("xs-rs: {error}"));
+        crate::context::with(|context| context.attributes_failed.store(true, Ordering::Relaxed));
+    } else {
+        crate::attributes::call_failed("mkstemp", path, error);
+    }
 }
 
 pub(super) fn data_prefix(d: &mut Decoder<'_>) -> io::Result<ResumePrefix> {
@@ -118,6 +136,7 @@ pub(super) fn data_prefix(d: &mut Decoder<'_>) -> io::Result<ResumePrefix> {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn open_infile(
     dir: &RecvDir,
+    index: u32,
     entry: &EntryMeta,
     total: i64,
     before: Option<Stat>,
@@ -131,6 +150,7 @@ pub(super) fn open_infile(
     let name = dir.rename_to.clone().unwrap_or_else(|| entry.name.clone());
     let final_path = dir.dest.join(OsStr::from_bytes(&name));
     let device = opts.write_devices && is_device(&final_path);
+    let mut unwritable = false;
     let existing = before.as_ref().filter(|before| opts.inplace && before.is_file());
     let inplace = !device && existing.is_some();
     let (temp, file) = if device {
@@ -146,8 +166,18 @@ pub(super) fn open_infile(
         crate::transfer::file::backup(opts, &final_path, true)?;
         (final_path.clone(), out.open_inplace(&name, &final_path, before, delta)?)
     } else {
-        create_temp(opts.temp_dir.as_deref().unwrap_or(&dir.dest), &name)?
+        match create_temp(opts.temporary().unwrap_or(&dir.dest), &name) {
+            Ok(made) => made,
+            // Its data still comes: it is read and dropped, and the rest goes on.
+            Err(error) if crate::attributes::one_name(&error) => {
+                report_unwritable(&final_path, &error);
+                unwritable = true;
+                (std::path::PathBuf::from("/dev/null"), std::fs::OpenOptions::new().read(true).write(true).open("/dev/null")?)
+            }
+            Err(error) => return Err(error),
+        }
     };
+    let device = device || unwritable;
     // --partial-dir: what an earlier run kept there is the prefix NEED offered.
     let kept_at = partial_path(opts, &final_path);
     let basis = kept_at.as_deref().filter(|path| !prefix.is_empty() && !inplace && path.is_file()).unwrap_or(&final_path);
@@ -175,6 +205,7 @@ pub(super) fn open_infile(
         pending: 0,
         entry: entry.clone(),
         before,
+        compared: dir.compared.get(&index).copied(),
         event_path: scan::join_rel(&dir.rel, &entry.name),
         link_key,
         prefix: prefix.size,
@@ -182,7 +213,7 @@ pub(super) fn open_infile(
         chunks: Default::default(),
         delta,
         delta_sum: [0, 0],
-        ok: true,
+        ok: !unwritable,
         slot: crate::progress::FileSlot::claim(&scan::join_rel(&dir.rel, &entry.name), total),
     })
 }
@@ -229,7 +260,9 @@ pub(super) fn process_delta_request(
     let name = dir.rename_to.clone().unwrap_or_else(|| entry.name.clone());
     let path = dir.dest.join(OsStr::from_bytes(&name));
     let checksums = ChecksumSuite::from_features(features).delta;
-    let basis = delta::destination_basis(&path, checksums, opts.delta_seed, opts.inplace).ok().flatten().map(Arc::new);
+    let path = dir.bases_at.get(&idx).cloned().unwrap_or(path);
+    let basis =
+        delta::destination_basis(&path, checksums, opts.delta_seed, opts.inplace, opts.block_size).ok().flatten().map(Arc::new);
     let signature = basis.as_ref().map(|basis| basis.signature.clone());
     let reply = delta::signature_reply(id, idx, signature.as_ref(), opts.compress, opts.compress_level);
     if let Some(basis) = basis {
@@ -308,7 +341,7 @@ pub(super) fn process_data(
                 }
                 crate::perms::apply_attrs(&opts.chmod_rules, &mut attrs, T_REG);
                 ids.apply(&mut attrs, opts);
-                attrs.mode = file_mode(opts, attrs.mode, before.as_ref());
+                attrs.mode = file_mode(opts, attrs.mode, dir.modes_from.get(&idx).or(before.as_ref()), dir.new_perms);
                 let bytes = d.str().map_err(decode_err)?;
                 let start = bytes.as_ptr() as usize - records.as_ptr() as usize;
                 let name = dir.rename_to.clone().unwrap_or_else(|| entry.name.clone());
@@ -316,7 +349,7 @@ pub(super) fn process_data(
                 added_bytes += bytes.len() as u64;
                 let target = dir.out.clone().unwrap_or_else(|| Arc::new(DestDir::by_path(&dir.dest)));
                 dir.received(idx);
-                let code = transferred_code(opts, before.as_ref(), &entry);
+                let code = transferred_code(opts, dir.compared.get(&idx).or(before.as_ref()), &entry);
                 let event = taken_event(&code, &event_path, &event_source, T_REG, bytes.len() as i64, bytes.len() as i64);
                 writes.push(WholeJob {
                     dir: target,
@@ -380,18 +413,16 @@ pub(super) fn process_data(
                             added_bytes += prefix.size as u64;
                         }
                         let restore = if prefix.size > 0 { offered.copied().unwrap_or_default() } else { ResumePrefix::default() };
-                        vacant.insert(open_infile(dir, &entry, total, before, link_key.clone(), restore, resume_digest, is_delta, opts)?)
+                        vacant.insert(open_infile(dir, idx, &entry, total, before, link_key.clone(), restore, resume_digest, is_delta, opts)?)
                     }
                 };
-                if infile.total != Some(total) {
-                    return bad("protocol error: inconsistent file size");
-                }
+                // A file that shrank while it was read ends (status 2) at the size it still had,
+                // and its END may be taken up before chunks sent ahead of it.
+                let known = infile.total.unwrap_or(total);
                 let end = offset + length;
-                if let Some(status) = infile.status {
-                    let strict = if is_delta { status == 0 } else { status != 2 };
-                    if end > total || (strict && total != infile.total.unwrap_or(total)) {
-                        return bad("protocol error: inconsistent file size");
-                    }
+                let agrees = if infile.status == Some(2) { known <= total && end <= known } else { known == total };
+                if !agrees {
+                    return bad("protocol error: inconsistent file size");
                 }
                 if infile.prefix != prefix.size || infile.delta != is_delta {
                     return bad("protocol error: inconsistent transfer method");
@@ -437,6 +468,8 @@ pub(super) fn process_data(
                     infile.slot.add(length as u64);
                     if kind == rec::COPY {
                         crate::progress::stats().matched_bytes.fetch_add(length as u64, Ordering::Relaxed);
+                        let size = u64::from(basis.signature.block_size).max(1);
+                        crate::progress::stats().matched_blocks.fetch_add((length as u64).div_ceil(size), Ordering::Relaxed);
                     }
                 } else {
                     infile.pending += 1;
@@ -488,7 +521,7 @@ pub(super) fn process_data(
                             added_bytes += prefix.size as u64;
                         }
                         let restore = if prefix.size > 0 { offered.copied().unwrap_or_default() } else { ResumePrefix::default() };
-                        vacant.insert(open_infile(dir, &entry, total, before, link_key.clone(), restore, resume_digest, is_delta, opts)?)
+                        vacant.insert(open_infile(dir, idx, &entry, total, before, link_key.clone(), restore, resume_digest, is_delta, opts)?)
                     }
                 };
                 if infile.prefix != prefix.size || infile.delta != is_delta {
@@ -507,7 +540,7 @@ pub(super) fn process_data(
                     }
                 }
                 infile.total = Some(total);
-                attrs.mode = file_mode(opts, attrs.mode, infile.before.as_ref());
+                attrs.mode = file_mode(opts, attrs.mode, dir.modes_from.get(&idx).or(infile.before.as_ref()), dir.new_perms);
                 infile.attrs = Some(attrs);
                 infile.status = Some(status);
                 infile.delta_sum = delta_sum;
@@ -661,7 +694,7 @@ pub(super) fn finish_ready(
         return Ok(0);
     }
     let entry = infile.entry.clone();
-    let before = infile.before;
+    let before = infile.compared.or(infile.before);
     let event_path = infile.event_path.clone();
     let link_key = infile.link_key.clone();
     infiles.remove(&key);

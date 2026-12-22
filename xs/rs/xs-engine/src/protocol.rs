@@ -36,6 +36,10 @@ pub const MAX_DIR_ID: usize = (1 << 20) - 1;
 pub const MAX_PATH_BYTES: usize = 4096;
 /// Room for multibyte filesystem names, including on macOS.
 pub const MAX_COMPONENT_BYTES: usize = 1024;
+/// A directory's `rdev` under `--no-implied-dirs`: one a path only passes through.
+pub const IMPLIED_DIR: u32 = 2;
+/// Set by a receiver on a directory whose name it cannot write (`--iconv`).
+pub const UNNAMED_DIR: u32 = 3;
 const MAX_CONTROL_FRAME: u32 = 8 << 20;
 
 pub fn frame_limit(kind: u8, features: u64) -> u32 {
@@ -150,6 +154,8 @@ pub struct Attrs {
     pub mtime_ns: u32,
     #[allow(dead_code)]
     pub atime: i64,
+    /// When it was made (macOS), sent with `PF_CRTIMES`.
+    pub crtime: i64,
     /// `st_size`, sent for directories and non-regular entries with `PF_OUTPUT`.
     pub size: i64,
     /// The source inode fields `PF_HLINK` carries, in `put_file_attrs` order.
@@ -225,6 +231,9 @@ pub fn put_dir_attrs(e: &mut Encoder, a: &Attrs, features: u64) {
     if features & feature::ATIMES != 0 {
         e.svar(a.atime);
     }
+    if features & feature::CRTIMES != 0 {
+        e.svar(a.crtime);
+    }
 }
 
 pub fn get_dir_attrs(d: &mut Decoder<'_>, features: u64) -> Res<Attrs> {
@@ -234,13 +243,20 @@ pub fn get_dir_attrs(d: &mut Decoder<'_>, features: u64) -> Res<Attrs> {
     let uid = u32::try_from(d.var().map_err(decode_err)?).map_err(|_| io_err("directory uid"))?;
     let gid = u32::try_from(d.var().map_err(decode_err)?).map_err(|_| io_err("directory gid"))?;
     let atime = if features & feature::ATIMES != 0 { d.svar().map_err(decode_err)? } else { 0 };
-    Ok(Attrs { mode, uid, gid, mtime, mtime_ns, atime, size: 0, ..Attrs::default() })
+    let crtime = if features & feature::CRTIMES != 0 { d.svar().map_err(decode_err)? } else { 0 };
+    Ok(Attrs { mode, uid, gid, mtime, mtime_ns, atime, crtime, size: 0, ..Attrs::default() })
 }
 
 /// `source` is the entry's source path, sent as its output and filter source when those are
 /// negotiated.
 pub fn put_entry(e: &mut Encoder, entry: &EntryMeta, source: &[u8], opts: &Options, features: u64) {
-    e.str(&entry.name).byte(entry.kind).var(entry.attrs.mode as u64).svar(entry.attrs.mtime).var(entry.attrs.mtime_ns as u64);
+    let wire = |text| crate::charset::to_wire_or_same(opts, text);
+    let source = &wire(source)[..];
+    e.str(wire(&entry.name))
+        .byte(entry.kind)
+        .var(entry.attrs.mode as u64)
+        .svar(entry.attrs.mtime)
+        .var(entry.attrs.mtime_ns as u64);
     if opts.owner || features & feature::CHOWN != 0 {
         e.var(entry.attrs.uid as u64);
     }
@@ -249,6 +265,9 @@ pub fn put_entry(e: &mut Encoder, entry: &EntryMeta, source: &[u8], opts: &Optio
     }
     if features & feature::ATIMES != 0 {
         e.svar(entry.attrs.atime);
+    }
+    if features & feature::CRTIMES != 0 {
+        e.svar(entry.attrs.crtime);
     }
     match entry.kind {
         T_REG => {
@@ -259,13 +278,13 @@ pub fn put_entry(e: &mut Encoder, entry: &EntryMeta, source: &[u8], opts: &Optio
         }
         T_DIR => {
             // 1 marks a mount point that -x does not descend into.
-            e.var(u64::from(entry.rdev == 1));
+            e.var(u64::from(entry.rdev));
             if features & (feature::RELATIVE | feature::FILES_FROM) != 0 {
                 e.byte(u8::from(entry.selected));
             }
         }
         T_LNK => {
-            e.str(&entry.link);
+            e.str(wire(&entry.link));
         }
         T_CHR | T_BLK => {
             e.var(entry.rdev as u64);
@@ -287,7 +306,9 @@ pub fn put_entry(e: &mut Encoder, entry: &EntryMeta, source: &[u8], opts: &Optio
 }
 
 pub fn get_entry(d: &mut Decoder<'_>, opts: &Options, features: u64) -> Res<EntryMeta> {
-    let name = path_field(d, MAX_COMPONENT_BYTES)?.to_vec();
+    let wire_name = path_field(d, MAX_COMPONENT_BYTES)?.to_vec();
+    let writable = crate::charset::writable(opts, &wire_name);
+    let name = crate::charset::from_wire(opts, wire_name);
     if name.is_empty() || name == b"." || name == b".." || name.contains(&b'/') || name.contains(&0) {
         return bad("protocol error: unsafe file name from sender");
     }
@@ -306,7 +327,8 @@ pub fn get_entry(d: &mut Decoder<'_>, opts: &Options, features: u64) -> Res<Entr
         0
     };
     let atime = if features & feature::ATIMES != 0 { d.svar().map_err(decode_err)? } else { 0 };
-    let mut attrs = Attrs { mode, uid, gid, mtime, mtime_ns, atime, size: 0, ..Attrs::default() };
+    let crtime = if features & feature::CRTIMES != 0 { d.svar().map_err(decode_err)? } else { 0 };
+    let mut attrs = Attrs { mode, uid, gid, mtime, mtime_ns, atime, crtime, size: 0, ..Attrs::default() };
     let mut size = 0i64;
     let mut link = Vec::new();
     let mut rdev = 0u32;
@@ -330,7 +352,7 @@ pub fn get_entry(d: &mut Decoder<'_>, opts: &Options, features: u64) -> Res<Entr
             }
         }
         T_LNK => {
-            link = path_field(d, MAX_PATH_BYTES)?.to_vec();
+            link = crate::charset::from_wire(opts, path_field(d, MAX_PATH_BYTES)?.to_vec());
             if link.contains(&0) {
                 return bad("protocol error: NUL in symlink target");
             }
@@ -349,7 +371,7 @@ pub fn get_entry(d: &mut Decoder<'_>, opts: &Options, features: u64) -> Res<Entr
             size = i64::try_from(d.var().map_err(decode_err)?).map_err(|_| io_err("entry size"))?;
         }
         attrs.size = size;
-        output_source = path_field(d, MAX_PATH_BYTES)?.to_vec();
+        output_source = crate::charset::from_wire(opts, path_field(d, MAX_PATH_BYTES)?.to_vec());
     }
     // `FilterList::absolute_path` of the source, sent when filters, relative paths or
     // files-from are negotiated. Nothing here uses it, so it is checked and not kept.
@@ -359,6 +381,12 @@ pub fn get_entry(d: &mut Decoder<'_>, opts: &Options, features: u64) -> Res<Entr
             return bad("protocol error: NUL in filter source path");
         }
     }
+    // A name this side cannot write: its entry keeps its place in the listing and nothing else.
+    let (kind, rdev) = match (writable, kind) {
+        (true, _) => (kind, rdev),
+        (false, T_DIR) => (T_DIR, UNNAMED_DIR),
+        (false, _) => (T_NONE, 0),
+    };
     Ok(EntryMeta { name, kind, attrs, size, link, rdev, output_source, selected, sum })
 }
 
@@ -367,6 +395,9 @@ pub fn put_file_attrs(e: &mut Encoder, a: &Attrs, features: u64) {
     e.var(a.mode as u64).var(a.uid as u64).var(a.gid as u64).svar(a.mtime).var(a.mtime_ns as u64);
     if features & feature::ATIMES != 0 {
         e.svar(a.atime);
+    }
+    if features & feature::CRTIMES != 0 {
+        e.svar(a.crtime);
     }
     if features & feature::HLINK != 0 {
         put_hlink(e, a);
@@ -380,7 +411,8 @@ pub fn get_file_attrs(d: &mut Decoder<'_>, features: u64) -> Res<Attrs> {
     let mtime = d.svar().map_err(decode_err)?;
     let mtime_ns = u32::try_from(d.var().map_err(decode_err)?).map_err(|_| io_err("file mtime nanoseconds"))?;
     let atime = if features & feature::ATIMES != 0 { d.svar().map_err(decode_err)? } else { 0 };
-    let mut attrs = Attrs { mode, uid, gid, mtime, mtime_ns, atime, size: 0, ..Attrs::default() };
+    let crtime = if features & feature::CRTIMES != 0 { d.svar().map_err(decode_err)? } else { 0 };
+    let mut attrs = Attrs { mode, uid, gid, mtime, mtime_ns, atime, crtime, size: 0, ..Attrs::default() };
     if features & feature::HLINK != 0 {
         (attrs.hdev, attrs.ino, attrs.nlink, attrs.ctime, attrs.ctime_ns) = get_hlink(d)?;
     }
@@ -398,8 +430,12 @@ pub struct Ownership {
     pub group: Vec<u8>,
     pub user_set: bool,
     pub group_set: bool,
-    pub uid: Option<u32>,
-    pub gid: Option<u32>,
+    /// `--usermap` and `--groupmap`, as given; `--chown` is the map `*:NAME` in the fields above.
+    pub user_map: Option<Vec<u8>>,
+    pub group_map: Option<Vec<u8>>,
+    /// The rules of either, resolved on the receiver by `init`.
+    pub user_rules: Vec<crate::idmap::Rule>,
+    pub group_rules: Vec<crate::idmap::Rule>,
 }
 
 impl Ownership {
@@ -407,47 +443,15 @@ impl Ownership {
         self.user_set || self.group_set
     }
 
-    /// Resolve names and numeric ids once, as `init_ownership` does. An unknown
-    /// name leaves that field unset; an id above a `u32` is a syntax error.
+    /// Read the rules once, on the receiver, where their right-hand names mean something. A
+    /// name it does not have is reported and its rule left out, as rsync does.
     pub fn init(&mut self) -> Result<(), String> {
-        self.uid = None;
-        self.gid = None;
-        if self.user_set {
-            self.uid = resolve(&self.user, crate::ffi::user_id)?;
-            if self.uid.is_none() {
-                eprintln!("xs-rs: Unknown --usermap name on receiver: {}", String::from_utf8_lossy(&self.user));
-            }
-        }
-        if self.group_set {
-            self.gid = resolve(&self.group, crate::ffi::group_id)?;
-            if self.gid.is_none() {
-                eprintln!("xs-rs: Unknown --groupmap name on receiver: {}", String::from_utf8_lossy(&self.group));
-            }
-        }
+        let chown = |name: &[u8]| [b"*:", name].concat();
+        let user = if self.user_set { Some(chown(&self.user)) } else { self.user_map.clone() };
+        let group = if self.group_set { Some(chown(&self.group)) } else { self.group_map.clone() };
+        self.user_rules = user.map_or(Ok(Vec::new()), |map| crate::idmap::parse_map("usermap", &map, crate::ffi::user_id))?;
+        self.group_rules = group.map_or(Ok(Vec::new()), |map| crate::idmap::parse_map("groupmap", &map, crate::ffi::group_id))?;
         Ok(())
-    }
-
-    pub fn uid_for(&self, source: u32) -> u32 {
-        self.uid.unwrap_or(source)
-    }
-
-    pub fn gid_for(&self, source: u32) -> u32 {
-        self.gid.unwrap_or(source)
-    }
-}
-
-fn resolve(name: &[u8], lookup: fn(&[u8]) -> Option<u32>) -> Result<Option<u32>, String> {
-    if !name.is_empty() && name.iter().all(u8::is_ascii_digit) {
-        let mut value = 0u64;
-        for &byte in name {
-            value = value * 10 + u64::from(byte - b'0');
-            if value > u32::MAX as u64 {
-                return Err(format!("Invalid ID number: {}", String::from_utf8_lossy(name)));
-            }
-        }
-        Ok(Some(value as u32))
-    } else {
-        Ok(lookup(name))
     }
 }
 
@@ -503,6 +507,9 @@ pub struct Options {
     /// leaves it out, or copies it from there when it matches.
     pub alt_dest: u8,
     pub alt_dirs: Vec<std::path::PathBuf>,
+    /// The receiver's: what `alt_dirs` and `temp_dir` are when the destination turns out to be
+    /// one entry's new name, and so relative to the directory it is in.
+    pub beside: Option<std::sync::Arc<Beside>>,
     /// `-b`: the receiver keeps what it replaces or deletes, as name + `backup_suffix`, or in
     /// `backup_dir` (relative to the destination unless absolute) under its own path.
     pub backup: bool,
@@ -513,6 +520,8 @@ pub struct Options {
     pub backup_suffix: Vec<u8>,
     /// Set by the receiver: the directory `backup_dir` mirrors.
     pub backup_base: std::path::PathBuf,
+    /// Set by the receiver: `backup_dir` as it was given, for the output.
+    pub backup_shown: Option<std::path::PathBuf>,
     pub perms: bool,
     pub times: bool,
     pub omit_dir_times: bool,
@@ -538,6 +547,32 @@ pub struct Options {
     pub skip_compress: Vec<u8>,
     pub skip_compress_set: bool,
     pub ownership: Ownership,
+    /// `--super` or `--no-super`: whether the receiver acts as root, whoever runs it.
+    pub super_user: Option<bool>,
+    /// `--fake-super`: this side keeps owners, modes and devices it cannot set in an xattr
+    /// (fake_super.rs), and reads them back from there.
+    pub fake_super: bool,
+    /// `-y`: a file the destination lacks is updated from a similarly named one there; twice
+    /// looks in the alternate directories too.
+    pub fuzzy: u8,
+    /// `-B`: the delta blocks' size, or 0 to choose by the file's.
+    pub block_size: u32,
+    /// A source argument that does not exist: 1 leaves it out, 2 also deletes it from the
+    /// destination.
+    pub missing_args: u8,
+    /// The peers of this run tell errors --delete need not stop for apart (`SOFT_ERRORS`).
+    pub soft_errors: bool,
+    /// `--no-implied-dirs`: with `-R`, the directories a path only passes through are sent
+    /// without their attributes.
+    pub no_implied_dirs: bool,
+    /// `--iconv`: this side's charset, when names must be converted. They travel in UTF-8.
+    pub iconv: Option<Vec<u8>>,
+    /// What to say, by topic (`-v`, `--info`).
+    pub info: crate::rsync_options::Info,
+    /// The client's word on its peers, for their OPTIONS_CONFIG lists (extra_options.rs):
+    /// `--iconv`'s far charset, and whether the peer is this program (a local copy).
+    pub peer_iconv: Option<Vec<u8>>,
+    pub local_run: bool,
     pub bwlimit: u64,
     pub timeout: u32,
     pub itemize_level: u32,
@@ -570,6 +605,8 @@ pub struct Options {
     pub executability: bool,
     /// `-U` (twice also implies `--open-noatime`), negotiated with `PF_ATIMES`.
     pub atimes: u8,
+    /// `-N`/`--crtimes`, on a Mac.
+    pub crtimes: bool,
     /// `--open-noatime`, negotiated with `PF_OPEN_NOATIME`: the sender reads with O_NOATIME.
     pub open_noatime: bool,
     /// `-S`: the receiver leaves runs of zeros as holes (`PF_SPARSE`, then `F_SPARSE_CONFIG`).
@@ -607,6 +644,9 @@ pub struct Options {
     /// `--delete` and its timings: remove what the source does not have.
     pub del: bool,
     pub delete_after: bool,
+    /// `--delete-delay`, which differs from `--delete` here only in where the output names
+    /// what went.
+    pub delete_delay: bool,
     pub delete_excluded: bool,
     /// `--force`: a directory in the way of a non-directory may be removed with its contents.
     pub force: bool,
@@ -660,11 +700,13 @@ impl Default for Options {
             append: 0,
             alt_dest: 0,
             alt_dirs: Vec::new(),
+            beside: None,
             backup: false,
             remove_source: false,
             backup_dir: None,
             backup_suffix: b"~".to_vec(),
             backup_base: std::path::PathBuf::new(),
+            backup_shown: None,
             perms: false,
             times: false,
             omit_dir_times: false,
@@ -684,6 +726,17 @@ impl Default for Options {
             skip_compress: xs_wire::DEFAULT_SKIP_COMPRESS.as_bytes().to_vec(),
             skip_compress_set: false,
             ownership: Ownership::default(),
+            super_user: None,
+            fake_super: false,
+            fuzzy: 0,
+            block_size: 0,
+            missing_args: 0,
+            soft_errors: false,
+            no_implied_dirs: false,
+            iconv: None,
+            info: crate::rsync_options::Info::default(),
+            peer_iconv: None,
+            local_run: false,
             bwlimit: 0,
             timeout: 0,
             itemize_level: 0,
@@ -708,6 +761,7 @@ impl Default for Options {
             chmod_rules: Vec::new(),
             executability: false,
             atimes: 0,
+            crtimes: false,
             open_noatime: false,
             sparse: false,
             fsync: false,
@@ -729,6 +783,7 @@ impl Default for Options {
             one_fs: 0,
             del: false,
             delete_after: false,
+            delete_delay: false,
             delete_excluded: false,
             force: false,
             max_delete: -1,
@@ -743,9 +798,52 @@ impl Default for Options {
     }
 }
 
+/// `Options::beside`.
+#[derive(Debug, Default)]
+pub struct Beside {
+    pub renamed: std::sync::atomic::AtomicBool,
+    pub alt_dirs: Vec<std::path::PathBuf>,
+    pub temp_dir: Option<std::path::PathBuf>,
+}
+
 impl Options {
+    /// Whether the receiver sets owners and makes devices: root does, unless `--no-super`, and
+    /// so does anyone with `--super` (which may fail) or `--fake-super` (which records them).
+    pub(crate) fn acts_as_root(&self) -> bool {
+        self.fake_super || self.super_user.unwrap_or_else(crate::ffi::is_root)
+    }
+
+    /// Whether the receiver sets a file's group: root any, others one of their own.
+    pub(crate) fn may_set_gid(&self, gid: u32) -> bool {
+        self.acts_as_root() || crate::ffi::can_set_gid(gid)
+    }
+
+    /// `-A`, unless `--fake-super` leaves ACLs out, as rsync's does.
+    pub(crate) fn keeps_acls(&self) -> bool {
+        self.acls && !self.fake_super
+    }
+
+    fn renamed(&self) -> Option<&Beside> {
+        self.beside.as_deref().filter(|beside| beside.renamed.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    pub(crate) fn alternates(&self) -> &[std::path::PathBuf] {
+        self.renamed().map_or(&self.alt_dirs, |beside| &beside.alt_dirs)
+    }
+
+    pub(crate) fn temporary(&self) -> Option<&std::path::Path> {
+        self.renamed().map_or(self.temp_dir.as_deref(), |beside| beside.temp_dir.as_deref())
+    }
+
     pub(crate) fn preserve_mtime(&self, kind: u8) -> bool {
-        self.times && !(kind == T_DIR && self.omit_dir_times || kind == T_LNK && self.omit_link_times)
+        self.times
+            && !(kind == T_DIR && self.omit_dir_times
+                || kind == T_LNK && self.omit_link_times && (!self.fake_super || crate::fake_super::REAL_LINKS))
+    }
+
+    /// Whether an entry of this kind gets its source's creation time.
+    pub(crate) fn preserve_crtime(&self, kind: u8) -> bool {
+        self.crtimes && !(kind == T_DIR && self.omit_dir_times) && !(kind == T_LNK && self.omit_link_times)
     }
 
     /// Transfer rules leave the filename in the directory list, including for `--delete`.
@@ -758,14 +856,9 @@ impl Options {
         (self.owner || self.group) && !self.numeric_ids
     }
 
-    /// `output_enabled` for the flags this client implements.
-    pub fn output_enabled(&self, verbose: i64) -> bool {
-        self.stdout_events(verbose) || self.log_format.is_some()
-    }
-
-    /// Whether items are printed on stdout (`-i`, `-v` or `--out-format`).
-    pub fn stdout_events(&self, verbose: i64) -> bool {
-        self.itemize_level > 0 || verbose > 0 || self.out_format_set
+    /// Whether the receiver's events are wanted: to print, to log, or to count by type.
+    pub fn output_enabled(&self) -> bool {
+        self.itemize_level > 0 || self.out_format_set || self.info.wants_events() || self.log_format.is_some()
     }
 
     /// `output_configure`: `-i` and a format with `%i` need attributes, `-ii` unchanged rows.
@@ -773,7 +866,8 @@ impl Options {
         self.output_attrs = self.itemize_level > 0
             || self.out_format.contains(&b'i')
             || self.log_format.as_ref().is_some_and(|format| format.contains(&b'i'));
-        self.output_unchanged = self.itemize_level > 1;
+        let itemized = self.itemize_level > 0 || self.out_format.contains(&b'i');
+        self.output_unchanged = self.itemize_level > 1 || (itemized && self.info.shows(crate::rsync_options::Topic::Name, 2));
     }
 }
 

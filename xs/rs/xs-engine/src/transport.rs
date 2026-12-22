@@ -588,22 +588,10 @@ pub(crate) fn load_pq_defaults(cli: &mut crate::cli::Cli) -> std::io::Result<()>
         cli.require_pq = Some(matches!(value.as_bytes().to_ascii_lowercase().as_slice(), b"1" | b"yes" | b"true"));
         return Ok(());
     }
-    let explicit = std::env::var_os("XSYNC_CONFIG");
-    let path = match &explicit {
-        Some(path) if path.is_empty() => return Ok(()),
-        Some(path) => PathBuf::from(path),
-        None => {
-            let dir = std::env::var_os("XDG_CONFIG_HOME")
-                .filter(|path| !path.is_empty())
-                .map(PathBuf::from)
-                .or_else(|| std::env::var_os("HOME").filter(|path| !path.is_empty()).map(|home| PathBuf::from(home).join(".config")));
-            let Some(dir) = dir else { return Ok(()) };
-            dir.join("xsync/config")
-        }
-    };
+    let Some((path, required)) = crate::defaults::config_path() else { return Ok(()) };
     let content = match std::fs::read(&path) {
         Ok(content) => content,
-        Err(error) if explicit.is_none() && error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if !required && error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(std::io::Error::new(error.kind(), format!("reading {}: {error}", path.display()))),
     };
     for (index, line) in content.split(|&byte| byte == b'\n').enumerate() {

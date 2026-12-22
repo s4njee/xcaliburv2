@@ -176,8 +176,11 @@ fn bad_rules_and_crtimes_are_refused_before_any_write() {
     fs::write(root.join("src/file"), b"x").unwrap();
     for (args, message) in [
         (&["-a", "--chmod=u+q"][..], "Invalid argument passed to --chmod (u+q)"),
-        (&["-aN"][..], "-N/--crtimes is not supported on this platform"),
+        (&["-aN"][..], "does not support --crtimes (-N)"),
     ] {
+        if cfg!(target_os = "macos") && args == ["-aN"] {
+            continue; // Files there have a creation time.
+        }
         let output = Command::new(xs_rs())
             .env("XSYNC_CONFIG", "")
             .env("XSYNC_FALLBACK", "0")

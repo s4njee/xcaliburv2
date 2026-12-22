@@ -2,8 +2,8 @@
 .B xs-rs
 copies files and trees like
 .BR rsync (1),
-with rsync's command line: it takes rsync's options as well as the ones below, and refuses
-the few it does not support by name. Between two machines it speaks its own stream over ssh,
+with rsync's command line: it takes rsync 3.5's options as well as the ones below, and gives
+rsync's result, output and exit status for them. Between two machines it speaks its own stream over ssh,
 with several streams at once, zstd compression and resumable transfers; when the remote has
 no xs-rs, it runs rsync instead unless
 .B \-\-no\-fallback
@@ -16,6 +16,24 @@ writes the xcalibur suite's NDJSON events to stderr instead: start, progress, an
 file with
 .BR \-i ,
 an error for each failure, and done with the exit status and the totals.
+.SH RSYNC
+These need rsync's own protocol, so xs-rs runs the installed
+.BR rsync (1)
+with the same arguments: a daemon address (\fBhost::module\fR, \fBrsync://\fR), \fB\-\-daemon\fR,
+the batch options, \fB\-\-copy\-as\fR, \fB\-\-old\-args\fR with a remote end, and an
+\fB\-\-rsync\-path\fR that names rsync.
+.PP
+A few things differ on purpose. \fB\-z\fR is always zstd and \fB\-c\fR always XXH3, whichever name
+\fB\-\-compress\-choice\fR or \fB\-\-checksum\-choice\fR gives; a local copy updates large files by delta
+unless \fB\-W\fR is given; a destination inside the source is left out of the copy. \fB\-N\fR
+is not supported.
+.SH DEFAULTS
+Options for every run are read from \fI~/.config/xsync/config\fR, one or more to a line, with
+quotes and backslashes as in a shell and nothing expanded; a line that starts with # is a
+comment. Those in
+.B XSYNC_OPTS
+come after them, and the command line last: the last value of an option wins, and filter
+rules add up (\fB\-\-filter='!'\fR clears those given so far).
 .SH XSH TRANSFERS
 Use \fBxsh:PEER/PATH\fR to reach a paired xshd file service. The path is
 relative to the daemon's working directory. Use \fBxsh:PEER:/PATH\fR for an
@@ -55,6 +73,12 @@ To back up a disk, use it as the local source and a new filename ending in .zst,
 .gz or .bz2 as the destination. The backup is published atomically and is not a live
 filesystem snapshot.
 .SH ENVIRONMENT
+.TP
+.B XSYNC_CONFIG
+The file of defaults to read instead; empty for none.
+.TP
+.B XSYNC_OPTS
+More defaults.
 .TP
 .BR XSYNC_RSH ", " RSYNC_RSH
 The remote shell, as

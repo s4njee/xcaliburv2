@@ -87,7 +87,14 @@ fn listings_read_alike_here_and_remotely() {
         assert!(output.status.success(), "{label}: {}", String::from_utf8_lossy(&output.stderr));
         let mut text = lines(&output);
         // The link's own time is whenever the fixture made it.
-        assert!(text[2].starts_with("lrwxrwxrwx              4 ") && text[2].ends_with(" link"), "{label}: {text:?}");
+        assert!(
+            text[2].starts_with(if cfg!(target_os = "macos") {
+                "lrwxr-xr-x              4 "
+            } else {
+                "lrwxrwxrwx              4 "
+            }) && text[2].ends_with(" link"),
+            "{label}: {text:?}"
+        );
         text[2] = "link".into();
         assert_eq!(
             text,

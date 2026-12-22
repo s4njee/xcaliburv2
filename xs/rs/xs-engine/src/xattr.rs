@@ -135,7 +135,7 @@ fn list(path: &Path) -> io::Result<Vec<Vec<u8>>> {
     Err(io::Error::last_os_error())
 }
 
-fn get(path: &Path, name: &[u8]) -> io::Result<Vec<u8>> {
+pub(crate) fn get(path: &Path, name: &[u8]) -> io::Result<Vec<u8>> {
     let path = path_arg(path)?;
     let name = name_arg(name)?;
     for _ in 0..4 {
@@ -160,7 +160,7 @@ fn get(path: &Path, name: &[u8]) -> io::Result<Vec<u8>> {
     Err(io::Error::last_os_error())
 }
 
-fn set(path: &Path, name: &[u8], value: &[u8]) -> io::Result<()> {
+pub(crate) fn set(path: &Path, name: &[u8], value: &[u8]) -> io::Result<()> {
     let path = path_arg(path)?;
     let name = name_arg(name)?;
     let code = unsafe { lsetxattr(path.as_ptr(), name.as_ptr(), value.as_ptr().cast(), value.len(), 0) };
@@ -171,7 +171,7 @@ fn set(path: &Path, name: &[u8], value: &[u8]) -> io::Result<()> {
     }
 }
 
-fn remove(path: &Path, name: &[u8]) -> io::Result<()> {
+pub(crate) fn remove(path: &Path, name: &[u8]) -> io::Result<()> {
     let path = path_arg(path)?;
     let name = name_arg(name)?;
     let code = unsafe { lremovexattr(path.as_ptr(), name.as_ptr()) };
@@ -280,7 +280,7 @@ pub fn source_xattrs(path: &Path, kind: u8, filters: &FilterList, opts: &Options
         }
     };
     for name in names {
-        if !eligible(&name, filters, true, opts.xattrs, opts.acls) {
+        if !eligible(&name, filters, true, opts.xattrs, opts.acls) || (opts.fake_super && internal(&name)) {
             continue;
         }
         match get(path, &name) {
@@ -315,7 +315,7 @@ fn desired(source: &XattrSet, filters: &FilterList, opts: &Options) -> BTreeMap<
 fn local_values(path: &Path, filters: &FilterList, opts: &Options) -> io::Result<XattrSet> {
     let mut result = XattrSet::default();
     for name in list(path)? {
-        if !eligible(&name, filters, false, opts.xattrs, opts.acls) {
+        if !eligible(&name, filters, false, opts.xattrs, opts.acls) || (opts.fake_super && internal(&name)) {
             continue;
         }
         result.values.insert(name.clone(), get(path, &name)?);
@@ -344,8 +344,36 @@ fn update(source: &XattrSet, path: &Path, kind: u8, filters: &FilterList, opts: 
         Err(error) if unsupported(&error) => XattrSet::default(),
         Err(error) => return Err(error),
     };
+    // Setting one needs write permission, which a read-only file or directory lacks for its
+    // owner: it is given for the moment, as rsync gives it.
+    let opened = if write {
+        use std::os::unix::fs::PermissionsExt;
+        let mode =
+            std::fs::symlink_metadata(path).ok().filter(|m| m.is_file() || m.is_dir()).map(|m| m.permissions().mode() & 0o7777);
+        let differs = wanted.iter().any(|(name, value)| current.values.get(name) != Some(value))
+            || current.values.keys().any(|name| !wanted.contains_key(name) && !filters.xattr_excluded(name, true, false));
+        mode.filter(|mode| differs && mode & 0o200 == 0 && !crate::ffi::is_root())
+            .filter(|mode| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode | 0o200)).is_ok())
+    } else {
+        None
+    };
+    let result = write_values(&wanted, &current, path, filters, write);
+    if let Some(mode) = opened {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
+    }
+    result
+}
+
+fn write_values(
+    wanted: &BTreeMap<Vec<u8>, Vec<u8>>,
+    current: &XattrSet,
+    path: &Path,
+    filters: &FilterList,
+    write: bool,
+) -> io::Result<bool> {
     let mut changed = false;
-    for (name, value) in &wanted {
+    for (name, value) in wanted {
         if current.values.get(name) == Some(value) {
             continue;
         }
@@ -585,6 +613,34 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert!(incoming.drained());
         assert_eq!(incoming.last_id, 0);
+    }
+
+    /// A read-only file or directory takes attributes all the same, and stays read-only.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_read_only_entry_gets_its_attributes() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("xs-xattr-read-only-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("f");
+        std::fs::write(&file, b"x").unwrap();
+        let wanted = set(&[(b"user.a", b"1")]);
+        let opts = Options { xattrs: 1, ..Options::default() };
+        for (path, kind, mode) in [(&file, crate::protocol::T_REG, 0o444), (&dir, crate::protocol::T_DIR, 0o555)] {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+            let changed = apply(&wanted, path, kind, &opts.filters, &opts);
+            assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o7777, mode);
+            match changed {
+                // Not every filesystem has them.
+                Err(error) if unsupported(&error) => {}
+                changed => {
+                    assert!(changed.unwrap());
+                    assert_eq!(get(path, b"user.a").unwrap(), b"1");
+                }
+            }
+        }
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn set(pairs: &[(&[u8], &[u8])]) -> XattrSet {

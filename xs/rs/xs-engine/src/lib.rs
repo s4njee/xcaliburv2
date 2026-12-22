@@ -14,11 +14,14 @@ pub mod api;
 pub mod inbox;
 mod context;
 mod acls;
+mod attributes;
 mod buffers;
+mod charset;
 mod ciphers;
 mod cli;
 mod compression;
 mod config;
+mod defaults;
 mod delta;
 mod device;
 mod disk_image;
@@ -27,6 +30,8 @@ mod job_display;
 mod direct;
 mod direct_secret;
 mod errors;
+mod extra_options;
+mod fake_super;
 mod fallback;
 mod ffi;
 mod filter;
@@ -34,17 +39,19 @@ mod idmap;
 mod journal;
 mod listing;
 mod logfile;
+mod order;
 mod output;
 mod parallel;
 mod perms;
 mod progress;
 mod protocol;
+mod receiver_sandbox;
 mod registry;
 mod relay;
 mod release;
-mod receiver_sandbox;
 mod remote_glob;
 mod resume;
+mod rsync_options;
 mod s3;
 mod scan;
 mod remote;
@@ -253,7 +260,8 @@ const SUPPORTED: u64 = feature::CORE
     | feature::FILES_FROM
     | feature::XATTRS
     | feature::XATTR_STREAM
-    | feature::ACL_POSIX
+    | acls::FEATURES
+    | if ffi::HAS_CRTIMES { feature::CRTIMES } else { 0 }
     | feature::PROGRESS_ACK
     | feature::DELETE_AFTER
     | feature::EXECUTABILITY
@@ -276,7 +284,8 @@ const SUPPORTED: u64 = feature::CORE
     | feature::KEEP_DIRLINKS
     | feature::LAYOUT
     | feature::LINK_DEST
-    | feature::REMOVE_SOURCE;
+    | feature::REMOVE_SOURCE
+    | feature::OPTIONS;
 
 /// Whether the peer must hear the destination layout options (`feature::LAYOUT`): a receiving
 /// peer each of them, a sending one `--append`, whose prefix it trusts or checks.
@@ -317,7 +326,7 @@ fn client_advertised(options: &Options, verbose: i64, role: u8) -> u64 {
     if !options.ownership.requested() {
         features &= !feature::CHOWN;
     }
-    if !options.output_enabled(verbose) {
+    if !options.output_enabled() {
         features &= !feature::OUTPUT;
         if !options.mkpath || role != b'R' {
             features &= !feature::DIR_OUTPUT;
@@ -368,6 +377,9 @@ fn client_advertised(options: &Options, verbose: i64, role: u8) -> u64 {
     if options.atimes == 0 {
         features &= !feature::ATIMES;
     }
+    if !options.crtimes {
+        features &= !feature::CRTIMES;
+    }
     if !options.open_noatime {
         features &= !feature::OPEN_NOATIME;
     }
@@ -409,6 +421,9 @@ fn client_advertised(options: &Options, verbose: i64, role: u8) -> u64 {
     // Both ends act on it, whichever sends.
     if !options.remove_source {
         features &= !feature::REMOVE_SOURCE;
+    }
+    if extra_options::for_peer(options, role).is_empty() {
+        features &= !feature::OPTIONS;
     }
     // The journal is the sender's question to a receiving peer: a local copy or a push.
     if !options.journal || role != b'R' {
@@ -491,14 +506,19 @@ const LISTING_FEATURES: u64 = feature::CORE
     | feature::CVS_FILTERS
     | feature::PRUNE_EMPTY
     | feature::RELATIVE
-    | feature::FILES_FROM;
+    | feature::FILES_FROM
+    | feature::OPTIONS;
 
 /// The first attribute option the client asked for that the negotiated set lacks.
 fn missing_attribute_feature(options: &Options, features: u64, role: u8) -> Option<&'static str> {
-    if options.executability && !options.perms && features & feature::EXECUTABILITY == 0 {
+    if let Some(name) = extra_options::first_missing(options, role).filter(|_| features & feature::OPTIONS == 0) {
+        Some(name)
+    } else if options.executability && !options.perms && features & feature::EXECUTABILITY == 0 {
         Some("--executability")
     } else if options.atimes > 0 && features & feature::ATIMES == 0 {
         Some("--atimes")
+    } else if options.crtimes && features & feature::CRTIMES == 0 {
+        Some("--crtimes")
     } else if options.open_noatime && features & feature::OPEN_NOATIME == 0 {
         Some("--open-noatime")
     } else if options.sparse && role == b'R' && features & feature::SPARSE == 0 {
@@ -775,6 +795,66 @@ impl<R: Read> Read for WireInput<R> {
     }
 }
 
+/// What a server's own command line says (`-M`, `--rsync-path="xs-rs --fake-super"`, or a
+/// wrapper on the far host) that its client's HELLO does not.
+const SERVER_OPTIONS: &[&str] = &[
+    "local-peer",
+    "object-store",
+    "receiver-sandbox",
+    "chown",
+    "chmod",
+    "usermap",
+    "groupmap",
+    "super",
+    "no-super",
+    "fake-super",
+    "no-fake-super",
+    "munge-links",
+    "no-munge-links",
+    "open-noatime",
+    "no-open-noatime",
+    "fsync",
+    "no-fsync",
+    "temp-dir",
+    "iconv",
+    "no-iconv",
+    "log-file",
+    "log-file-format",
+    "outbuf",
+    "stderr",
+    "msgs2stderr",
+    "max-alloc",
+    "ignore-errors",
+    "force",
+    "quiet",
+    "verbose",
+    "motd",
+    "no-motd",
+    "secluded-args",
+    "numeric-ids",
+    "blocking-io",
+];
+
+/// The first option on a server's command line that it would have to ignore.
+fn unheard_server_option(cli: &cli::Cli) -> Option<&str> {
+    cli.named.iter().map(String::as_str).find(|name| !SERVER_OPTIONS.contains(name) && !rsync_options::NO_EFFECT.contains(name))
+}
+
+fn apply_server_options(options: &mut Options, own: &Options) {
+    options.ownership = own.ownership.clone();
+    options.super_user = own.super_user;
+    options.fake_super = own.fake_super;
+    options.munge_links = own.munge_links;
+    options.iconv = own.iconv.clone();
+    options.ignore_errors |= own.ignore_errors;
+    options.force |= own.force;
+    options.numeric_ids |= own.numeric_ids;
+    if own.temp_dir.is_some() {
+        options.temp_dir = own.temp_dir.clone();
+    }
+    options.log_format = own.log_format.clone();
+}
+
 fn server<R: Read, W: Write + Send + 'static>(
     reader: &mut WireInput<R>,
     mut writer: BufWriter<W>,
@@ -797,7 +877,7 @@ fn server<R: Read, W: Write + Send + 'static>(
         return Ok(2);
     }
     let (version, mut hello) = read_hello(&frame.payload)?;
-    hello.options.ownership = server_options.ownership.clone();
+    apply_server_options(&mut hello.options, server_options);
     // Automatic compression is a pushing client's choice: a server compresses only when the
     // client asks with -z, since an explicit "no compression" on its side never reaches the wire.
     hello.options.auto_compress = false;
@@ -874,8 +954,9 @@ fn server<R: Read, W: Write + Send + 'static>(
     hello.options.hard_links = features & feature::HLINK != 0;
     hello.options.executability = features & feature::EXECUTABILITY != 0;
     hello.options.atimes = u8::from(features & feature::ATIMES != 0);
-    hello.options.open_noatime = features & feature::OPEN_NOATIME != 0;
-    hello.options.fsync = features & feature::FSYNC != 0;
+    hello.options.crtimes = features & feature::CRTIMES != 0;
+    hello.options.open_noatime = features & feature::OPEN_NOATIME != 0 || server_options.open_noatime;
+    hello.options.fsync = features & feature::FSYNC != 0 || server_options.fsync;
     hello.options.preallocate = features & feature::PREALLOCATE != 0;
     hello.options.copy_devices = features & feature::COPY_DEVICES != 0;
     hello.options.write_devices = features & feature::WRITE_DEVICES != 0;
@@ -887,6 +968,7 @@ fn server<R: Read, W: Write + Send + 'static>(
     // explicitly configured --rsync-path), since the client's never travel.
     hello.options.chmod_rules = server_options.chmod_rules.clone();
     hello.options.am_server = true;
+    hello.options.local_run = server_options.local_peer;
     hello.options.pushing = hello.role == b'R' && !server_options.local_peer;
     if !list_only && hello.options.ownership.requested() && features & feature::CHOWN == 0 {
         write_message(&mut writer, msg_kind::FATAL, 4, "peer does not support --chown")?;
@@ -911,6 +993,15 @@ fn server<R: Read, W: Write + Send + 'static>(
         write_message(&mut writer, msg_kind::FATAL, code as u64, &text)?;
         writer.flush()?;
         return Ok(code);
+    }
+    if let Some(charset) = hello.options.iconv.take() {
+        let charset = charset::resolve(&charset);
+        if let Err(text) = charset::check(&charset) {
+            write_message(&mut writer, msg_kind::FATAL, 4, &text)?;
+            writer.flush()?;
+            return Ok(4);
+        }
+        hello.options.iconv = Some(charset);
     }
     if hello.role == b'R' {
         if hello.options.ownership.user_set {
@@ -989,7 +1080,28 @@ fn server<R: Read, W: Write + Send + 'static>(
             signals::install(true);
             Watchdog::spawn(control.clone())
         });
-        run_receiver(&mut input, writer, &hello.options, features, &dest, control, None, data_streams(direct_streams, features).1)
+        // -M--log-file: this side's items, beside what the client prints.
+        logfile::line("receiving file list");
+        let mut log = logfile::active().then(|| {
+            let mut log = output::Output::new(&hello.options, 0);
+            log.serve_log(std::path::Path::new(OsStr::from_bytes(&dest)));
+            log
+        });
+        let result = run_receiver(
+            &mut input,
+            writer,
+            &hello.options,
+            features,
+            &dest,
+            control,
+            log.as_mut(),
+            data_streams(direct_streams, features).1,
+        );
+        if let Some(mut log) = log {
+            log.flush();
+            logfile::totals("");
+        }
+        result
     } else {
         let sources = remote_sources(&mut writer, &hello.paths, !server_options.local_peer)?;
         run_sender(
@@ -1457,16 +1569,7 @@ fn spawn_peer(cli: &cli::Cli, host: &[u8], selected: PeerTransport) -> io::Resul
             let mut command = Command::new(program);
             // An object store (F12) pushes and pulls as a remote server does: no --local-peer.
             command.arg("--server").arg(if cli.options.object_store { "--object-store" } else { "--local-peer" });
-            if cli.options.ownership.requested() {
-                let mut value = cli.options.ownership.user.clone();
-                if cli.options.ownership.group_set {
-                    value.push(b':');
-                    value.extend_from_slice(&cli.options.ownership.group);
-                }
-                let mut argument = b"--chown=".to_vec();
-                argument.extend_from_slice(&value);
-                command.arg(OsString::from_vec(argument));
-            }
+            command.args(&cli.remote_options);
             return start_peer(&mut command, false).map(|child| (child, None));
         }
         PeerTransport::Xsh => return start_xsh(cli, host, false),
@@ -1493,6 +1596,10 @@ fn spawn_peer(cli: &cli::Cli, host: &[u8], selected: PeerTransport) -> io::Resul
         }
     }
     command.arg("--server");
+    // The remote shell reads these as words of its command line, as rsync's does.
+    for option in &cli.remote_options {
+        command.arg(OsString::from_vec(remote::shell_quote(option.as_bytes())));
+    }
     DataStreams::hand_to(&mut command)?;
     let report = if helper { transport::helper_report_socket(&mut command).ok() } else { None };
     let child = start_peer(&mut command, false);
@@ -1531,7 +1638,11 @@ fn load_files_from(cli: &mut cli::Cli) -> io::Result<Vec<u8>> {
 fn remote_missing(cli: &cli::Cli, host: &[u8], files_content: &[u8]) -> i32 {
     let host = String::from_utf8_lossy(host);
     let reason = match &cli.rsync_path {
-        Some(program) => format!("the remote program {} was not found on {host}", program.to_string_lossy()),
+        Some(program) => {
+            // Asked for by name: its absence is an error.
+            eprintln!("xs-rs: the remote program {} was not found on {host}", program.to_string_lossy());
+            return remote::NOT_FOUND;
+        }
         None => format!("xs-rs is not installed on {host} (install it with: xs-rs --install {host})"),
     };
     let stdin = (cli.files_from.as_deref() == Some(OsStr::new("-"))).then_some(files_content);
@@ -1549,9 +1660,32 @@ fn listing_printer(cli: &cli::Cli) -> listing::Printer {
 
 /// After a listing: `--stats` and `-v` totals, which count what was listed and nothing sent.
 fn listing_summary(cli: &cli::Cli) {
-    let text = progress::summary(cli.stats, cli.verbose, false, cli.human > 0);
+    let text = progress::summary(&cli.options.info, false, cli.quiet);
     progress::ui_write(false, text.as_bytes());
-    logfile::totals(&progress::summary(cli.stats, cli.verbose_given, false, cli.human > 0));
+    logfile::totals(&progress::summary(&cli.log_info(), false, false));
+}
+
+/// rsync's first line, which depends on how it would go through the list: a run that must
+/// know the whole of it first says so, and one without directories says nothing.
+pub(crate) fn announce_list(cli: &cli::Cli, push: bool) {
+    use rsync_options::Topic;
+    let options = &cli.options;
+    if !options.info.shows(Topic::Flist, 1) {
+        return;
+    }
+    let whole_first = options.delete_before
+        || options.delete_after
+        || options.delay_updates
+        || options.prune_empty
+        || cli.named.iter().any(|name| name == "no-i-r" || name == "qsort");
+    let line: &[u8] = match (options.recursive && !whole_first, push) {
+        (true, true) => b"sending incremental file list\n",
+        (true, false) => b"receiving incremental file list\n",
+        (false, _) if !options.recursive && !options.dir_requested => return,
+        (false, true) => b"building file list ... done\n",
+        (false, false) => b"receiving file list ... done\n",
+    };
+    progress::ui_write(false, line);
 }
 
 /// One server this client talks to, once it has answered the HELLO.
@@ -1648,7 +1782,15 @@ fn open_peer(
                     return Ok(Err(4));
                 }
             }
-            if ssh {
+            // A wrapper that turned out to run rsync, which has answered nothing to a HELLO.
+            if ssh && cli.rsync_path.is_some() && cli.remote_options.is_empty() && matches!(status.code(), Some(1..=35)) {
+                let reason =
+                    format!("{} did not answer as xs-rs", cli.rsync_path.as_deref().unwrap_or_default().to_string_lossy());
+                let stdin = (cli.files_from.as_deref() == Some(OsStr::new("-"))).then_some(files_content);
+                return Ok(Err(fallback::run_rsync(cli, &reason, 12, stdin)));
+            }
+            // -M options can stop a local copy's peer as they can a remote one.
+            if ssh || !cli.remote_options.is_empty() {
                 // As rsync: a stream error, or the shell's own status when that is higher
                 // (ssh's 255).
                 let side = if push { "sender" } else { "Receiver" };
@@ -1793,7 +1935,7 @@ fn open_peer(
         let _ = child.kill();
         let _ = child.wait();
         let stdin = (cli.files_from.as_deref() == Some(OsStr::new("-"))).then_some(files_content);
-        return Ok(Err(fallback::run_rsync(cli, "peer does not support source listing", 4, stdin)));
+        return Ok(Err(fallback::run_rsync_past_xs(cli, "peer does not support source listing", 4, stdin)));
     }
     if cli.options.files_from_set && features & feature::FILES_FROM == 0 {
         eprintln!("xs-rs: peer does not support --files-from");
@@ -1990,6 +2132,9 @@ fn configure_peer(peer: &mut Peer, cli: &mut cli::Cli, role: u8, files_content: 
                 }
             }
             // A push sends what the list names.
+            if let (Some(own), Some(far)) = (&cli.options.iconv, cli.options.peer_iconv.as_ref().filter(|far| *far != b".")) {
+                content = charset::between(far, own, &content);
+            }
             let mut record = Vec::new();
             let mut names = Vec::new();
             crate::config::parse_names(&content, frame.payload[0] == 1, &mut names, &mut record);
@@ -2029,6 +2174,12 @@ fn configure_peer(peer: &mut Peer, cli: &mut cli::Cli, role: u8, files_content: 
             delete_before: cli.options.delete_before,
         }
         .encode();
+        xs_wire::write_frame(output, config.kind, &config.payload)?;
+        output.flush()?;
+        control.note_write(true);
+    }
+    if features & feature::OPTIONS != 0 {
+        let config = Config::Options(extra_options::for_peer(&cli.options, role)).encode();
         xs_wire::write_frame(output, config.kind, &config.payload)?;
         output.flush()?;
         control.note_write(true);
@@ -2100,6 +2251,29 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
         // fails instead, and its first run says how to install xs-rs on the peer.
         cli.fallback = Some(false);
     }
+    // What only rsync does (batch files, --copy-as) goes to it whole, before anything is read.
+    if let Some(reason) = cli.left_to_rsync.filter(|_| !cli.options.list_only || cli.read_batch) {
+        return Ok(fallback::run_rsync(cli, reason, 4, None));
+    }
+    if cli.old_args && cli.paths.iter().any(|path| cli::parse_remote(path).remote) {
+        return Ok(fallback::run_rsync(cli, "--old-args is left to rsync: its remote shell splits the paths", 4, None));
+    }
+    if let Some(when) = cli.stop_at {
+        signals::stop_at(when);
+    }
+    if let Some((own, far)) = &cli.iconv {
+        let own = charset::resolve(own);
+        if let Err(text) = charset::check(&own) {
+            eprintln!("xs-rs: {text}");
+            return Ok(4);
+        }
+        cli.options.iconv = Some(own);
+        cli.options.peer_iconv = Some(far.clone());
+    }
+    let remotes = cli.paths.iter().map(|path| cli::parse_remote(path).remote);
+    cli.options.local_run = !remotes.clone().any(|remote| remote);
+    // Between two remote hosts (`relay`) one may know of it and the other not.
+    cli.options.soft_errors = cli.options.del && !remotes.clone().all(|remote| remote);
     let list_only = cli.options.list_only;
     // As rsync: munged links are only harmless while their prefix leads nowhere.
     if cli.options.munge_links && std::path::Path::new("/rsyncd-munged").is_dir() {
@@ -2113,8 +2287,9 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
     // Progress is on for a terminal unless asked otherwise; -q turns it off, as in C++ xs.
     let progress_on = !list_only && cli.verbose >= 0 && progress::wanted(cli.progress);
     cli.options.progress = progress_on;
-    output::set_human(cli.human);
+    output::set_human(if cli.human_ungrouped { output::PLAIN } else { cli.human });
     output::set_quiet(cli.verbose < 0);
+    context::with(|context| context.all_to_stderr.store(cli.all_to_stderr, std::sync::atomic::Ordering::Relaxed));
     // As rsync: a log that cannot be opened is reported, then ignored.
     if let Some(path) = cli.log_file.clone() {
         if !logfile::open(&path) {
@@ -2152,6 +2327,14 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
     if remote_indices.iter().any(|&i| cli::daemon_address(&cli.paths[i])) {
         let stdin = (cli.files_from.as_deref() == Some(OsStr::new("-"))).then_some(&files_content[..]);
         return Ok(fallback::run_rsync(cli, "rsync daemon addresses are left to rsync", 4, stdin));
+    }
+    // --rsync-path naming rsync: the far side will speak its protocol.
+    if !local {
+        if let Some(command) = cli.rsync_path.as_deref().filter(|command| fallback::names_rsync(command)) {
+            let reason = format!("--rsync-path={} runs rsync", command.to_string_lossy());
+            let stdin = (cli.files_from.as_deref() == Some(OsStr::new("-"))).then_some(&files_content[..]);
+            return Ok(fallback::run_rsync(cli, &reason, 4, stdin));
+        }
     }
     if let Some(name) = &cli.daemon_only {
         let verb = if name == "contimeout" { "connecting to" } else { "accessing" };
@@ -2196,6 +2379,7 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
         // Every path is a source: listed here, or all of them listed by one remote server.
         if local {
             logfile::line("building file list");
+            announce_list(cli, true);
             let code = listing::local(&cli.paths, &cli.options, &listing_printer(cli))?;
             listing_summary(cli);
             return Ok(code);
@@ -2228,6 +2412,19 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
     }
     // F11: both ends on other hosts. rsync refuses this; relay.rs runs one server on each.
     let between_hosts = !object_store && !list_only && remote_indices.len() > 1 && specs.last().is_some_and(|spec| spec.remote);
+    if !local && !between_hosts && !specs.last().is_some_and(|spec| spec.remote) {
+        // As rsync: a pull has one far side, and every source is on it.
+        let sources = &specs[..specs.len() - 1];
+        if let Some(at) = sources.iter().position(|spec| !spec.remote) {
+            eprintln!("Unexpected local arg: {}", cli.paths[at].to_string_lossy());
+            eprintln!("If arg is a remote file/dir, prefix it with a colon (:).");
+            return Ok(1);
+        }
+        if sources.iter().any(|spec| !spec.host.is_empty() && spec.host != sources[0].host) {
+            eprintln!("All source args must come from the same machine.");
+            return Ok(1);
+        }
+    }
     let push = !list_only && !between_hosts && (local || remote_indices.iter().all(|&i| i + 1 == cli.paths.len()));
     // `iroh:ID/PATH` (F8): xs-helper carries the session, so there is no remote shell to name
     // and no rsync to fall back to.
@@ -2252,8 +2449,8 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
             eprintln!("xs-rs: --journal and --watch run on the source's host: run them there, as a push");
             return Ok(1);
         }
-        if cli.options.dest_index && cli.options.atimes > 0 {
-            eprintln!("xs-rs: --dest-index does not work with -U (--atimes)");
+        if cli.options.dest_index && (cli.options.atimes > 0 || cli.options.crtimes) {
+            eprintln!("xs-rs: --dest-index does not work with -U (--atimes) or -N (--crtimes)");
             return Ok(1);
         }
         if cli.options.direct && iroh {
@@ -2292,9 +2489,9 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
             progress::stderr_line(&warning);
         }
     }
-    if cli.options.dest_index && cli.options.atimes > 0 && !list_only {
+    if cli.options.dest_index && (cli.options.atimes > 0 || cli.options.crtimes) && !list_only {
         // Access times change whenever a file is read: an index cannot keep them.
-        eprintln!("xs-rs: --dest-index does not work with -U (--atimes)");
+        eprintln!("xs-rs: --dest-index does not work with -U (--atimes) or -N (--crtimes)");
         return Ok(1);
     }
     if cli.options.journal && !list_only {
@@ -2365,7 +2562,14 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
     } else if !matches!(selected, PeerTransport::Local | PeerTransport::Xsh | PeerTransport::ConnectedXsh(_)) {
         DataStreams::for_client()?;
     }
-    let hello_paths: Vec<OsString> = remote_paths.iter().map(|p| OsString::from_vec(p.clone())).collect();
+    // Paths and the list go to the far side whole, in its charset (`.` is one it must name).
+    let far_charset = cli.options.peer_iconv.clone().filter(|charset| charset != b"." && !local);
+    let to_far = |text: &[u8]| match (&cli.options.iconv, &far_charset) {
+        (Some(own), Some(far)) => charset::between(own, far, text),
+        _ => text.to_vec(),
+    };
+    let hello_paths: Vec<OsString> = remote_paths.iter().map(|p| OsString::from_vec(to_far(p))).collect();
+    let files_content = if push { files_content } else { to_far(&files_content) };
 
     let advertised = client_advertised(&cli.options, cli.verbose, role);
     let mut peer = match open_peer(cli, &host, selected, role, &hello_paths, advertised, &files_content)? {
@@ -2394,6 +2598,7 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
     }
     input.get_mut().finish_setup();
     if list_only {
+        announce_list(cli, false);
         let code = listing::receive(&mut input, &cli.options, features, &listing_printer(cli));
         drop(output);
         // LIST_END is the last thing a server says.
@@ -2426,11 +2631,20 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
         }
     }
 
-    if cli.verbose > 0 {
-        let line: &[u8] = if push { b"sending incremental file list\n" } else { b"receiving incremental file list\n" };
-        progress::ui_write(false, line);
+    if !push && cli.options.cvs_exclude {
+        cli.options.filters.keep_cvs_ignored();
     }
+    announce_list(cli, push);
     let mut events = output::Output::new(&cli.options, cli.verbose);
+    events.log_verbose(cli.verbose_given);
+    if cli.options.info.shows(rsync_options::Topic::DebugDeltasum, 1) {
+        // rsync sends whole files in a local copy unless told otherwise; xs compares there
+        // too, and says what rsync says of the same command line.
+        let whole = cli.options.whole_file || (local && !cli.named.iter().any(|name| name == "no-whole-file" || name == "no-W"));
+        let text = if whole { "disabled for local transfer or --whole-file" } else { "enabled" };
+        events.push(output::message(output::Phase::Compared, b"", true, format!("delta-transmission {text}").into_bytes()));
+    }
+    progress::stats().typed.store(features & feature::OUTPUT != 0, std::sync::atomic::Ordering::Relaxed);
     if !push {
         events.set_destination(std::path::Path::new(OsStr::from_bytes(&local_dest)));
     }
@@ -2453,6 +2667,17 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
         drop(data_out);
         run_receiver(&mut input, output, &cli.options, features, &local_dest, control, Some(&mut events), data_in)
     };
+    if !push && cli.options.info.shows(rsync_options::Topic::Remove, 1) && matches!(result, Ok(0 | 23..=25)) {
+        // What the sender removed last it says after this side has all it needs.
+        while let Ok(Some(frame)) = protocol::read_checked(&mut input, true, features) {
+            if frame.kind == frame_type::MSG {
+                let _ = transfer::msg_code(&frame);
+            }
+        }
+    }
+    for (path, text) in output::take_notes() {
+        events.push(output::message(output::Phase::End, &path, false, text));
+    }
     events.flush();
     drop(input);
     // DONE settles a successful transfer without another round trip. On failure,
@@ -2462,6 +2687,10 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
         if status.code() == Some(30) && (matches!(result, Ok(12)) || xsh && matches!(result, Ok(2) | Err(_))) {
             result = Ok(peer_timeout());
         }
+    }
+    // --remove-source-files: a source that could not be removed is the sender's last word.
+    if !push && cli.options.remove_source && matches!(result, Ok(0)) && child.wait()?.code() == Some(errors::PARTIAL) {
+        result = Ok(errors::PARTIAL);
     }
     let finished = matches!(result, Ok(0 | 23 | 24 | 25));
     if own_terminal {
@@ -2475,9 +2704,9 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
         progress::stop(finished, *result.as_ref().unwrap_or(&12));
     }
     if finished {
-        let text = progress::summary(cli.stats, cli.verbose, cli.options.dry_run, cli.human > 0);
+        let text = progress::summary(&cli.options.info, cli.options.dry_run, cli.quiet);
         progress::ui_write(false, text.as_bytes());
-        logfile::totals(&progress::summary(cli.stats, cli.verbose_given, cli.options.dry_run, cli.human > 0));
+        logfile::totals(&progress::summary(&cli.log_info(), cli.options.dry_run, false));
     }
     result
 }
@@ -2486,6 +2715,10 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
 pub fn main() {
     buffers::limit_arenas();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    // The far side of a real rsync, or a daemon: rsync's own.
+    if fallback::started_by_rsync(&args) && args.iter().any(|arg| arg == "--server" || arg == "--daemon") {
+        std::process::exit(fallback::become_rsync(&args, "this command line"));
+    }
     // A browse session (xxplorer's remote view) has its own protocol and nothing else to parse.
     if args.len() == 1 && args[0] == xs_browse::OPTION {
         std::process::exit(xs_browse::server::serve_stdio());
@@ -2503,6 +2736,16 @@ pub fn main() {
     // Reading the umask sets it for a moment: done here, no other thread can create a file
     // under the wrong mask meanwhile.
     ffi::current_umask();
+    let given = args;
+    let args = if download::has_url(&given) {
+        given.clone()
+    } else {
+        defaults::with_defaults(given.clone()).unwrap_or_else(|message| {
+            eprintln!("xs-rs: {message}");
+            std::process::exit(1)
+        })
+    };
+    let flags = || args.iter().take_while(|arg| *arg != "--");
     let parsed = cli::parse(args.clone());
     if sandbox_requested && parsed.as_ref().is_ok_and(|cli| cli.receiver_sandbox.is_none()) {
         signals::install(server_mode);
@@ -2521,8 +2764,12 @@ pub fn main() {
     let mut cli = match parsed {
         Ok(cli) => cli,
         Err(message) => {
-            let code = if message.starts_with(cli::OPEN_FAILED) { 11 } else { 1 };
-            eprintln!("xs-rs: {}", with_suggestion(message));
+            let code = cli::error_code(&message);
+            if server_mode {
+                eprintln!("xs-rs: on remote machine: {message}");
+            } else {
+                eprintln!("xs-rs: {}", defaults::blame(with_suggestion(message), &given));
+            }
             std::process::exit(code);
         }
     };
@@ -2531,7 +2778,15 @@ pub fn main() {
         return;
     }
     if cli.version {
+        if cli::as_rsync() {
+            // Scripts read this line for what rsync can do.
+            println!("rsync  version {}  protocol version {}", rsync_options::LIKE, rsync_options::LIKE_PROTOCOL);
+        }
         println!("xs-rs {} (protocol {}, git {})", env!("CARGO_PKG_VERSION"), VERSION, env!("XS_RS_GIT"));
+        return;
+    }
+    if let Some(text) = &cli.help_text {
+        print!("{text}");
         return;
     }
     if cli.upgrade {
@@ -2553,6 +2808,19 @@ pub fn main() {
     if !cli.server {
         if let Some(code) = disk_image::run(&cli) {
             std::process::exit(code);
+        }
+    }
+    if cli.server {
+        if let Some(name) = unheard_server_option(&cli) {
+            eprintln!("xs-rs: on remote machine: --{name}: not an option xs takes for the far side alone");
+            std::process::exit(1);
+        }
+        if let Some((own, _)) = &cli.iconv {
+            cli.options.iconv = Some(charset::resolve(own));
+        }
+        if let Some(path) = cli.log_file.clone() {
+            logfile::open(&path);
+            cli.options.log_format = Some(cli.log_file_format.clone().unwrap_or_else(|| b"%i %n%L".to_vec()));
         }
     }
     let result = if cli.server {
@@ -2582,7 +2850,12 @@ pub fn main() {
         Ok(code) => std::process::exit(code),
         Err(error) => {
             eprintln!("xs-rs: {error}");
-            let code = if error.kind() == io::ErrorKind::InvalidData { 2 } else { 12 };
+            let code = match error.kind() {
+                io::ErrorKind::InvalidData => 2,
+                // An argument that cannot be meant (`-R` with `..` in a path).
+                io::ErrorKind::InvalidInput => 1,
+                _ => 12,
+            };
             std::process::exit(code);
         }
     }
@@ -2709,6 +2982,11 @@ usage: xs-rs [options] SRC... DEST
       --lanes=N             fix the xsh data lane count (0 to use QUIC control only, default adaptive)
       --server              speak the server side on stdin/stdout
       --browse              serve a read-only browse session on stdin/stdout (file managers)
+
+rsync's other options work as rsync 3.5's do. rsync itself runs for its daemon
+(host::module, rsync://, --daemon), batch files, --copy-as, --old-args and a remote
+without xs-rs. Options for every run go in ~/.config/xsync/config (or $XSYNC_CONFIG),
+one or more to a line, and in $XSYNC_OPTS; the command line has the last word.
 
 HTTP(S) downloads:
   -s, --split=N             connections per download (also -jN)

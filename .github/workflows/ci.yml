@@ -218,7 +218,14 @@ jobs:
         if: matrix.project == 'xs'
         # Every case in xs/tests/difftest.py, local and through a stand-in ssh, against Ubuntu's
         # rsync (3.2.8; the cases are scored against 3.5.2 too). A case that breaks fails the job.
-        run: python3 xs/tests/difftest.py --xsync "${CARGO_TARGET_DIR:-$PWD/target}/debug/xs-rs" --rsync /usr/bin/rsync
+        # Then every option by itself, 1500 generated trees and command lines (the same ones each
+        # time), and runs killed at random points.
+        run: |
+          xs="${CARGO_TARGET_DIR:-$PWD/target}/debug/xs-rs"
+          python3 xs/tests/difftest.py --xsync "$xs" --rsync /usr/bin/rsync
+          python3 xs/tests/options_test.py --xsync "$xs"
+          python3 xs/tests/difffuzz.py --xsync "$xs" --remote -n 1500 -v
+          python3 xs/tests/interrupt_test.py --xsync "$xs" -n 60
       - name: xsh transfer without SSH
         if: matrix.project == 'xsh'
         run: |

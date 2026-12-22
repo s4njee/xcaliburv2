@@ -56,6 +56,13 @@ pub struct Stats {
     pub created_specials: AtomicU64,
     /// Bytes a delta took from the destination's own copy.
     pub matched_bytes: AtomicU64,
+    /// The blocks they came in, for `-vv`.
+    pub matched_blocks: AtomicU64,
+    /// Entries the output events say are new, and deleted, by file type (`output::Output`).
+    pub new_by_type: [AtomicU64; 8],
+    pub deleted_by_type: [AtomicU64; 8],
+    /// Whether those events came (`--stats` asks for them).
+    pub typed: AtomicBool,
     pub wire_sent: AtomicU64,
     pub wire_recv: AtomicU64,
     pub scan_done: AtomicBool,
@@ -84,6 +91,10 @@ impl Stats {
             created_links: AtomicU64::new(0),
             created_specials: AtomicU64::new(0),
             matched_bytes: AtomicU64::new(0),
+            matched_blocks: AtomicU64::new(0),
+            new_by_type: [const { AtomicU64::new(0) }; 8],
+            deleted_by_type: [const { AtomicU64::new(0) }; 8],
+            typed: AtomicBool::new(false),
             wire_sent: AtomicU64::new(0),
             wire_recv: AtomicU64::new(0),
             scan_done: AtomicBool::new(false),
@@ -1230,8 +1241,14 @@ pub fn restore_cursor() {
     x_term::live::restore_cursor();
 }
 
+/// `--stderr=all`, on the client: nothing goes to stdout.
+pub fn all_to_stderr() -> bool {
+    crate::context::with(|context| context.all_to_stderr.load(Relaxed))
+}
+
 /// Print `text` on stdout or stderr above the live region.
 pub fn ui_write(to_stderr: bool, text: &[u8]) {
+    let to_stderr = to_stderr || all_to_stderr();
     if to_sink(if to_stderr { Stream::Stderr } else { Stream::Stdout }, text, None) {
         return;
     }
@@ -1390,7 +1407,9 @@ fn json_string(value: &[u8]) -> String {
 // ---------------------------------------------------------------- the summary
 
 /// `--stats`, the `-v` summary and the dry-run plan, as `print_summary` prints them.
-pub fn summary(stats: bool, verbose: i64, dry_run: bool, human: bool) -> String {
+pub fn summary(info: &crate::rsync_options::Info, dry_run: bool, quiet: bool) -> String {
+    use crate::rsync_options::Topic;
+    let stats = info.shows(Topic::Stats, 2);
     let s = self::stats();
     let load = |counter: &AtomicU64| counter.load(Relaxed);
     let elapsed = start_time().elapsed().as_secs_f64().max(1e-6);
@@ -1403,53 +1422,68 @@ pub fn summary(stats: bool, verbose: i64, dry_run: bool, human: bool) -> String 
         (t.files, t.bytes)
     };
     let mut out = String::new();
+    if info.shows(Topic::DebugDeltasum, 1) {
+        // Blocks are looked up by hash and compared in one step here: a hit is a match.
+        let matched = load(&s.matched_blocks);
+        let literal = xfer_bytes.saturating_sub(load(&s.matched_bytes));
+        out.push_str(&format!(
+            "total: matches={matched}  hash_hits={matched}  false_alarms=0 data={}\n",
+            if dry_run { 0 } else { literal }
+        ));
+    }
     if stats {
         let (reg, dir, lnk, spec) = (load(&s.files_seen), load(&s.dirs_seen), load(&s.links_seen), load(&s.specials_seen));
-        let (c_reg, c_dir, c_lnk, c_spec) =
-            (load(&s.created_files), load(&s.created_dirs), load(&s.created_links), load(&s.created_specials));
-        let extra = |count: u64, name: &str| if count > 0 { format!(", {name}: {}", fmt_num(count)) } else { String::new() };
+        // `(reg: 3, dir: 1, link: 2, dev: 1, special: 1)`, less the types there are none of.
+        let kinds = |counts: [u64; 5]| {
+            let named: Vec<String> = ["reg", "dir", "link", "dev", "special"]
+                .iter()
+                .zip(counts)
+                .filter(|(_, count)| *count > 0)
+                .map(|(name, count)| format!("{name}: {}", fmt_num(count)))
+                .collect();
+            let total = fmt_num(counts.iter().sum());
+            if named.is_empty() {
+                total
+            } else {
+                format!("{total} ({})", named.join(", "))
+            }
+        };
+        let typed = |by: &[AtomicU64; 8]| {
+            use xs_wire::output::file_type as t;
+            let at = |kind: u8| load(&by[usize::from(kind)]);
+            [at(t::REG), at(t::DIR), at(t::LNK), at(t::CHR) + at(t::BLK), at(t::FIFO) + at(t::SOCK)]
+        };
+        let (created, deleted) = if s.typed.load(Relaxed) {
+            (kinds(typed(&s.new_by_type)), kinds(typed(&s.deleted_by_type)))
+        } else {
+            let created = [&s.created_files, &s.created_dirs, &s.created_links, &s.created_specials].map(load);
+            (kinds([created[0], created[1], created[2], 0, created[3]]), fmt_num(load(&s.deleted)))
+        };
         let matched = load(&s.matched_bytes).min(xfer_bytes);
-        out.push_str(&format!(
-            "\nNumber of files: {} (reg: {}, dir: {}{}{})\n",
-            fmt_num(reg + dir + lnk + spec),
-            fmt_num(reg),
-            fmt_num(dir),
-            extra(lnk, "link"),
-            extra(spec, "special")
-        ));
-        out.push_str(&format!(
-            "Number of created files: {} (reg: {}, dir: {}{}{})\n",
-            fmt_num(c_reg + c_dir + c_lnk + c_spec),
-            fmt_num(c_reg),
-            fmt_num(c_dir),
-            extra(c_lnk, "link"),
-            extra(c_spec, "special")
-        ));
-        out.push_str(&format!("Number of deleted files: {}\n", fmt_num(load(&s.deleted))));
+        out.push_str(&format!("\nNumber of files: {}\n", kinds([reg, dir, lnk, 0, spec])));
+        out.push_str(&format!("Number of created files: {created}\n"));
+        out.push_str(&format!("Number of deleted files: {deleted}\n"));
         out.push_str(&format!("Number of regular files transferred: {}\n", fmt_num(xfer_files)));
         out.push_str(&format!("Total file size: {} bytes\n", fmt_num(total)));
         out.push_str(&format!("Total transferred file size: {} bytes\n", fmt_num(xfer_bytes)));
         out.push_str(&format!("Literal data: {} bytes\n", fmt_num(xfer_bytes - matched)));
         out.push_str(&format!("Matched data: {} bytes\n", fmt_num(matched)));
+        // xs lists directories as it goes, as rsync's incremental recursion does: there is no
+        // list to have built or sent before the files.
+        out.push_str("File list size: 0\nFile list generation time: 0.001 seconds\nFile list transfer time: 0.000 seconds\n");
         out.push_str(&format!("Total bytes sent: {}\n", fmt_num(sent)));
         out.push_str(&format!("Total bytes received: {}\n", fmt_num(recv)));
     }
-    if verbose > 0 || stats {
+    if info.shows(Topic::Stats, 1) {
         let rate = (sent + recv) as f64 / elapsed;
-        let rate = if human {
-            let text = fmt_size(rate as u64);
-            text.strip_suffix('B').map(str::to_string).unwrap_or(text)
-        } else {
-            let text = format!("{rate:.2}");
-            let (whole, fraction) = text.split_once('.').unwrap_or((&text, "00"));
-            format!("{}.{fraction}", fmt_num(whole.parse().unwrap_or(0)))
-        };
+        let rate = crate::output::fmt_dnum(rate, true);
         let speedup = if sent + recv > 0 { total as f64 / (sent + recv) as f64 } else { 0.0 };
         out.push_str(&format!(
-            "\nsent {} bytes  received {} bytes  {rate} bytes/sec\ntotal size is {}  speedup is {speedup:.2}{}\n",
+            "\nsent {} bytes  received {} bytes  {rate} bytes/sec\ntotal size is {}  speedup is {}{}\n",
             fmt_num(sent),
             fmt_num(recv),
             fmt_num(total),
+            crate::output::fmt_dnum(speedup, false),
             if dry_run { " (DRY RUN)" } else { "" }
         ));
         if let Some(hops) = crate::transport::relay_hops() {
@@ -1461,7 +1495,7 @@ pub fn summary(stats: bool, verbose: i64, dry_run: bool, human: bool) -> String 
             out.push_str(&format!("transport is {transport}\n"));
         }
     }
-    if dry_run && verbose >= 0 {
+    if dry_run && !quiet && !crate::cli::as_rsync() {
         out.push_str(&format!(
             "would transfer {} files ({}), delete {}\n",
             fmt_num(xfer_files),

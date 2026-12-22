@@ -23,6 +23,7 @@ use crate::{cli, direct, errors, output, progress, protocol, Peer, WireInput};
 /// Bits that only one end of a transfer acts on, so the two servers may differ in them:
 /// asked of the receiver (or the sender, for `--copy-devices`) as a push or pull asks.
 const ONE_SIDED: u64 = feature::PROGRESS_ACK
+    | feature::OPTIONS
     | feature::SPARSE
     | feature::FSYNC
     | feature::PREALLOCATE
@@ -144,9 +145,7 @@ pub(crate) fn run(cli: &mut cli::Cli, specs: &[cli::RemoteSpec], files_content: 
     receiver.input.get_mut().finish_setup();
     crate::transport::record_relay(source_transport, destination_transport);
 
-    if cli.verbose > 0 {
-        progress::ui_write(false, b"sending incremental file list\n");
-    }
+    crate::announce_list(cli, true);
     progress::stats().acknowledged.store(receiver.features & feature::PROGRESS_ACK != 0, Ordering::Relaxed);
     if progress_on {
         progress::start(progress::Settings {
@@ -200,9 +199,9 @@ pub(crate) fn run(cli: &mut cli::Cli, specs: &[cli::RemoteSpec], files_content: 
         progress::stop(finished, code);
     }
     if finished {
-        let text = progress::summary(cli.stats, cli.verbose, cli.options.dry_run, cli.human > 0);
+        let text = progress::summary(&cli.options.info, cli.options.dry_run, cli.quiet);
         progress::ui_write(false, text.as_bytes());
-        crate::logfile::totals(&progress::summary(cli.stats, cli.verbose_given, cli.options.dry_run, cli.human > 0));
+        crate::logfile::totals(&progress::summary(&cli.log_info(), cli.options.dry_run, false));
     }
     Ok(code)
 }

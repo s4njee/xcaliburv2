@@ -4,6 +4,8 @@
 //! What proves a run listed only what changed: a destination file changed in place, in a
 //! directory nothing touched on the source, is left alone; a full run would put it right.
 
+#![cfg(target_os = "linux")] // inotify; elsewhere --watch checks everything now and then
+
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;

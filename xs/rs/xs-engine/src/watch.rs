@@ -571,7 +571,7 @@ mod inotify {
                     return self.descend(&dir.filters, rel);
                 }
             }
-            let mut filters = Arc::new(self.filters.in_directory(&self.base, false));
+            let mut filters = Arc::new(self.filters.in_directory(&self.base, b"", false));
             let mut at = Vec::new();
             for name in rel.split(|&b| b == b'/').filter(|name| !name.is_empty()) {
                 at = join_rel(&at, name);
@@ -584,7 +584,7 @@ mod inotify {
             if self.merges.is_empty() {
                 filters.clone()
             } else {
-                Arc::new(filters.in_directory(&self.path(rel), false))
+                Arc::new(filters.in_directory(&self.path(rel), rel, false))
             }
         }
 

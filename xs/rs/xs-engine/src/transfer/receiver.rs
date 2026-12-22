@@ -19,6 +19,7 @@ use crate::ffi;
 use crate::idmap;
 use crate::output::Output;
 use crate::protocol::{self, bad, decode_err, feature, frame_type, Attrs, Options};
+use crate::rsync_options::Topic;
 use crate::xattr;
 
 use crate::parallel::WritePool;
@@ -251,8 +252,14 @@ struct Receiving<'a> {
     deleted: AtomicU64,
     /// --delete's extras, removed once every file is in place.
     deletions: Mutex<Vec<(delete::Candidate, DirectoryCharge)>>,
+    /// The transfer has the destination directory's own entry.
+    root_sent: AtomicBool,
+    /// --delete with merge files: each directory's rules as this run first met them.
+    first_rules: Mutex<HashMap<Vec<u8>, Arc<crate::filter::FilterList>>>,
     /// Deletions counted against --max-delete, and whether it stopped them.
     delete_count: AtomicU64,
+    /// Deletions `--max-delete` stopped.
+    delete_skipped: AtomicU64,
     delete_limited: AtomicBool,
     partial_failure: AtomicBool,
     /// Names of types this receiver's options leave out (rsync's "skipping non-regular
@@ -303,14 +310,43 @@ fn send_removals(tx: &FrameTx, entries: &[(u32, u32)]) -> io::Result<()> {
 impl Receiving<'_> {
     /// Report one event: a server receiver sends `F_OUTPUT`; a client receiver renders it.
     fn emit(&self, event: OutputEvent) -> io::Result<()> {
-        if self.opts.am_server {
-            if self.features & feature::OUTPUT != 0 {
-                self.tx.send(frame_type::OUTPUT, event.encode(self.features).payload)?;
-            }
-        } else if let Some(local) = self.local.lock().unwrap().as_deref_mut() {
+        if self.opts.am_server && self.features & feature::OUTPUT != 0 {
+            self.tx.send(
+                frame_type::OUTPUT,
+                crate::charset::event_to_wire(self.opts, event.clone()).encode(self.features).payload,
+            )?;
+        }
+        // The client's own output, or a server's log file.
+        if let Some(local) = self.local.lock().unwrap().as_deref_mut() {
             local.push(event);
         }
         Ok(())
+    }
+
+    /// Whether the client prints the lines [`Self::tell`] sends it.
+    fn speaks(&self) -> bool {
+        self.opts.info.wants_events() && (!self.opts.am_server || self.features & feature::OUTPUT != 0)
+    }
+
+    /// A line about `path` for a client that shows such lines, said as the entries are
+    /// compared. The caller has checked that its topic is on.
+    fn tell(&self, path: &[u8], is_dir: bool, text: String) -> io::Result<()> {
+        self.emit(crate::output::message(crate::output::Phase::Compared, path, is_dir, text.into_bytes()))
+    }
+
+    /// `-vv` (`--info=name2`) names what is already right, unless items do.
+    fn unchanged(&self, path: &[u8], is_dir: bool) -> io::Result<()> {
+        if !self.opts.info.shows(Topic::Name, 2) || self.opts.output_unchanged {
+            return Ok(());
+        }
+        let slash = if is_dir { "/" } else { "" };
+        let name = if path.is_empty() { ".".to_string() } else { self.shown(path) };
+        self.tell(path, is_dir, format!("{name}{slash} is uptodate"))
+    }
+
+    /// A name as the output shows it.
+    fn shown(&self, name: &[u8]) -> String {
+        String::from_utf8_lossy(&crate::output::escape_name(name, self.opts.raw_names)).into_owned()
     }
 
     /// `--remove-source-files`: tell the sender these entries (listing id, index) are in
@@ -447,7 +483,11 @@ impl Receiving<'_> {
         let text = error.to_string();
         let code = if text.starts_with("rejecting ") {
             4
-        } else if text.starts_with(dir::CHANGE_DIR_FAILED) || text.starts_with(dir::NOT_A_DIRECTORY) {
+        } else if text.starts_with(dir::CHANGE_DIR_FAILED)
+            || text.starts_with(dir::NOT_A_DIRECTORY)
+            || text.starts_with(dir::CANNOT_STAT)
+            || text == dir::NOT_A_NAME_FOR_ONE
+        {
             3
         } else if text.starts_with(WRITE_FAILED) {
             // rsync's "error in file IO"
@@ -631,18 +671,33 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
     let dest_path = PathBuf::from(OsString::from_vec(dest.to_vec()));
     // -T and --link-dest's kind: a relative directory is the destination's, as rsync's.
     // A destination that is one file: its directory's.
-    let one_file = dest_path.symlink_metadata().is_ok_and(|m| !m.is_dir());
+    let one_file = !dest_path.is_dir() && dest_path.symlink_metadata().is_ok();
     let base = if one_file { dest_path.parent().unwrap_or(Path::new(".")) } else { dest_path.as_path() };
+    let mut backup_notice = false;
     let resolved;
-    let opts = if opts.temp_dir.is_some() || !opts.alt_dirs.is_empty() || opts.backup_dir.is_some() {
+    let opts = if opts.temp_dir.is_some() || !opts.alt_dirs.is_empty() || opts.backup {
         let mut changed = opts.clone();
+        if !base.exists() && !dest.ends_with(b"/") {
+            let parent = base.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            changed.beside = Some(Arc::new(protocol::Beside {
+                renamed: AtomicBool::new(false),
+                alt_dirs: opts.alt_dirs.iter().map(|dir| parent.join(dir)).filter(|dir| dir.is_dir()).collect(),
+                temp_dir: opts.temp_dir.as_ref().map(|dir| parent.join(dir)),
+            }));
+        }
+        let beside = changed.beside.clone().unwrap_or_default();
+        changed.backup_base = base.to_path_buf();
+        changed.backup_shown = opts.backup_dir.clone();
         if let Some(dir) = &opts.backup_dir {
             changed.backup_dir = Some(base.join(dir));
-            changed.backup_base = base.to_path_buf();
+            backup_notice = opts.info.shows(Topic::Backup, 1) && !base.join(dir).exists();
         }
         if let Some(dir) = &opts.temp_dir {
             let full = base.join(dir);
-            if !full.is_dir() {
+            if !full.is_dir()
+                && (base.exists() || !without_parents(&full).is_dir())
+                && !beside.temp_dir.as_ref().is_some_and(|dir| dir.is_dir())
+            {
                 let text = format!("The temp-dir does not exist: {}", dir.display());
                 if !opts.am_server {
                     crate::progress::eprint(&format!("xs-rs: {text}"));
@@ -657,9 +712,12 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
         // One that does not exist is left out, with rsync's warning.
         changed.alt_dirs.retain_mut(|dir| {
             *dir = base.join(&*dir);
-            // A destination still to be made cannot be walked through yet: `dst/../prev`
-            // is looked for as `prev`, and found through `dst` once it is made.
-            let found = dir.is_dir() || (!base.exists() && without_parents(dir).is_dir());
+            // A destination still to be made (or in a dry run, not made) cannot be walked
+            // through: `dst/../prev` is `prev`.
+            if !base.exists() {
+                *dir = without_parents(dir);
+            }
+            let found = dir.is_dir() || !beside.alt_dirs.is_empty();
             if !found {
                 let name = crate::cli::ALT_DESTS[usize::from(opts.alt_dest.max(1) - 1)];
                 crate::progress::eprint(&format!("--{name} arg does not exist: {}", dir.display()));
@@ -677,13 +735,21 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
     // Before anything is written: this run changes the destination, so whatever was
     // recorded about it no longer holds (registry.rs). A journal run gets the mark to
     // compare, and an indexed one its index.
-    let want_index = !opts.list_only && ((opts.dest_index && !opts.am_server) || features & feature::DEST_INDEX != 0);
+    let want_index =
+        !opts.list_only && !opts.fake_super && ((opts.dest_index && !opts.am_server) || features & feature::DEST_INDEX != 0);
     let begin = crate::registry::begin(&dest_path, opts, want_index);
     if features & feature::JOURNAL != 0 {
         output.send(frame_type::JOURNAL, &begin.mark.clone().unwrap_or_default())?;
     }
     let journal_notes = begin.notes;
     let index = want_index.then(|| index::DestIndex::load(begin.index.as_deref()));
+    if let Err(error) = dir::look_at_destination(&dest_path) {
+        // As rsync, before anything else (a loop of symlinks, a file on the way to it).
+        let message = xs_wire::Message { kind: protocol::msg_kind::FATAL, code: 3, text: error.to_string() };
+        output.send(frame_type::MSG, &message.encode())?;
+        output.finish()?;
+        return Ok(3);
+    }
     let identity = crate::source_guard::destination_payload(&dest_path, opts.receiver_namespace.as_ref())?;
     output.send(frame_type::DEST, &identity)?;
     // A removable destination gets what --fsync gives every disk, minus a sync per file:
@@ -708,7 +774,10 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
         created_links: AtomicU64::new(0),
         deleted: AtomicU64::new(0),
         deletions: Mutex::new(Vec::new()),
+        root_sent: AtomicBool::new(false),
+        first_rules: Mutex::new(HashMap::new()),
         delete_count: AtomicU64::new(0),
+        delete_skipped: AtomicU64::new(0),
         delete_limited: AtomicBool::new(false),
         partial_failure: AtomicBool::new(false),
         skipped: Mutex::new(Vec::new()),
@@ -736,6 +805,9 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
         filesystem,
         removals: Mutex::new(Vec::new()),
     };
+    if let Some(dir) = opts.backup_shown.as_ref().filter(|_| backup_notice) {
+        r.notice(format!("(new) backup_dir is {}", dir.display()));
+    }
     for text in journal_notes {
         r.notice(format!("journal: {text}"));
     }
@@ -815,6 +887,7 @@ fn receive<R: Read, W: Write + Send + 'static>(
         cleanup_partial(&mut data.infiles, opts);
     };
     let mut sender_code: Option<i32> = None;
+    let mut sender_unsure = false;
     let mut ended = false;
     let ack_enabled = opts.am_server && features & feature::PROGRESS_ACK != 0;
     let mut progress_last = (0u64, 0u64, Instant::now());
@@ -898,7 +971,10 @@ fn receive<R: Read, W: Write + Send + 'static>(
                 let mut d = Decoder::new(&frame.payload);
                 match d.var().map_err(decode_err) {
                     Ok(code) => {
-                        sender_code = Some(i32::try_from(code).unwrap_or(23));
+                        let soft = xs_wire::consts::option_tag::SOFT_ERROR;
+                        let own = i32::try_from(code & !soft).unwrap_or(23);
+                        sender_unsure = code & soft == 0 && !matches!(own, 0 | crate::errors::VANISHED);
+                        sender_code = Some(own);
                         ended = true;
                         Ok(())
                     }
@@ -1003,14 +1079,17 @@ fn receive<R: Read, W: Write + Send + 'static>(
     }
     let mut skipped = std::mem::take(&mut *r.skipped.lock().unwrap());
     skipped.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
-    for (name, _charge) in skipped {
+    let silent = opts.info.given(Topic::Nonreg) && !opts.info.shows(Topic::Nonreg, 1);
+    for (name, _charge) in skipped.into_iter().filter(|_| !silent) {
         r.notice(format!("skipping non-regular file \"{}\"", String::from_utf8_lossy(&crate::output::escape_name(&name, opts.raw_names))));
     }
     let mut created_files = r.created_files.load(Ordering::Relaxed);
     let mut hardlinks = r.hardlinks.lock().unwrap();
     if hardlinks.enabled {
-        let local = r.local.lock().unwrap().take();
-        finalize_hardlinks(&mut hardlinks, output, features, opts, &mut created_files, local)?;
+        // Held only for this: the deletions after it are printed too.
+        let mut local = r.local.lock().unwrap();
+        finalize_hardlinks(&mut hardlinks, output, features, opts, &mut created_files, local.as_deref_mut())?;
+        drop(local);
         let linked = std::mem::take(&mut hardlinks.linked);
         r.confirm(&linked)?;
     }
@@ -1021,7 +1100,11 @@ fn receive<R: Read, W: Write + Send + 'static>(
         send_removals(&r.tx, &held)?;
     }
     if opts.del {
-        delete::run(r, sender_code.is_some_and(|code| code != 0));
+        delete::run(r, sender_unsure || crate::errors::listing_unsure());
+        delete::report_limit(r);
+    }
+    for (path, text) in crate::output::take_notes() {
+        r.emit(crate::output::message(crate::output::Phase::End, &path, false, text))?;
     }
     // What has not finished yet, deepest first, so setting a directory's times comes after
     // every change inside it.
@@ -1030,6 +1113,7 @@ fn receive<R: Read, W: Write + Send + 'static>(
     for (final_dir, _charge) in finals {
         apply_final(opts, &final_dir);
     }
+    crate::transfer::file::finish_backup_dirs(opts);
     let mut write_failed = false;
     if let Some(filesystem) = &r.filesystem {
         if let Err(error) = filesystem.check() {
@@ -1056,16 +1140,18 @@ fn receive<R: Read, W: Write + Send + 'static>(
         );
     }
     let sender_code = sender_code.unwrap_or(0);
-    let partial_failure = r.partial_failure.load(Ordering::Relaxed);
+    let partial_failure =
+        r.partial_failure.load(Ordering::Relaxed) || crate::attributes::any_failed() || crate::errors::code() != 0;
     let code = if sender_code != 0 {
         sender_code
     } else if write_failed {
         // rsync's RERR_FILEIO.
         11
+    } else if partial_failure {
+        // As rsync, over the limit of --max-delete.
+        Some(crate::errors::code()).filter(|code| !matches!(code, 0 | 24)).unwrap_or(23)
     } else if r.delete_limited.load(Ordering::Relaxed) {
         delete::DELETE_LIMIT
-    } else if partial_failure {
-        23
     } else {
         0
     };

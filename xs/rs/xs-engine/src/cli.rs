@@ -10,11 +10,38 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
 use crate::protocol::Options;
+use crate::rsync_options::{self, Info, Topic};
 
 #[derive(Clone, Debug, Default)]
 pub struct Cli {
     /// `--contimeout` or `--password-file`, which rsync refuses without a daemon address.
     pub daemon_only: Option<String>,
+    /// `--stderr=all`: informational lines go to stderr too.
+    pub all_to_stderr: bool,
+    /// Why rsync itself must run this command line (`rsync_options::left_to_rsync`).
+    pub left_to_rsync: Option<&'static str>,
+    /// `--read-batch`: its one path is a destination, not something to list.
+    pub read_batch: bool,
+    /// `--old-args`: the remote shell splits remote paths, which only rsync's way of passing
+    /// them allows.
+    pub old_args: bool,
+    /// `-M`/`--remote-option`: options for the remote program alone.
+    pub remote_options: Vec<OsString>,
+    /// `-4` or `-6`, for the ssh this starts.
+    pub ip_version: Option<u8>,
+    /// `--stop-at` and `--stop-after`: when to stop, in seconds since 1970.
+    pub stop_at: Option<i64>,
+    /// `--iconv`: this side's charset and the far side's.
+    pub iconv: Option<(Vec<u8>, Vec<u8>)>,
+    /// `--info=help` or `--debug=help`: what to print instead of running.
+    pub help_text: Option<String>,
+    checksum_choice: crate::rsync_options::ChecksumChoice,
+    /// `--compress-choice`, which decides about `-z` wherever it stands.
+    compress_choice: Option<bool>,
+    /// `--old-dirs`: `-r` with `--exclude='/*/*'`.
+    old_dirs: bool,
+    /// Every option name given, for a server to refuse the ones it cannot honour (`-M`).
+    pub named: Vec<String>,
     /// `--suffix`, until it is known whether `--backup-dir` changes its default.
     backup_suffix: Option<Vec<u8>>,
     /// `-F`s seen: the first is `--filter='dir-merge /.rsync-filter'`, the next ones
@@ -65,7 +92,6 @@ pub struct Cli {
     /// `--progress`, `-P`, `--info=progress2` or their negations; unset is on for a terminal.
     pub progress: Option<bool>,
     pub progress_mode: crate::progress::Mode,
-    pub stats: bool,
     /// `-h` levels: 1 is units of 1000, 2 units of 1024.
     pub human: u8,
     /// `--no-h`: listing sizes as plain digits, not grouped with commas.
@@ -95,6 +121,13 @@ impl Cli {
         self.options.specials = true;
     }
 
+    /// The topics the log file shows: `-v`'s and `--info`'s, `-q` or not.
+    pub fn log_info(&self) -> Info {
+        let mut info = self.options.info;
+        info.settle(self.verbose_given);
+        info
+    }
+
     fn set_progress(&mut self, on: bool, mode: crate::progress::Mode) {
         self.progress = Some(on);
         self.progress_mode = mode;
@@ -120,7 +153,10 @@ impl Cli {
                 self.options.relative = on;
                 self.relative_explicit = true;
             }
-            "from0" => self.options.from0 = on,
+            "from0" => {
+                self.options.from0 = on;
+                self.options.filters.from0 = on;
+            }
             "links" => self.options.links = on,
             "copy-links" => self.options.copy_links = on,
             "safe-links" => self.options.safe_links = on,
@@ -156,7 +192,7 @@ impl Cli {
                 }
             }
             "progress" => self.set_progress(on, crate::progress::Mode::Display),
-            "stats" => self.stats = on,
+            "stats" => self.options.info.set(Topic::Stats, if on { 2 } else { 0 }),
             "human-readable" | "h" => {
                 self.human = if on { self.human.saturating_add(1) } else { 0 };
                 self.human_ungrouped = !on;
@@ -205,10 +241,19 @@ impl Cli {
                     };
                     self.options.delete_before = name == "delete-before";
                     self.options.delete_after = name == "delete-after";
+                    self.options.delete_delay = name == "delete-delay";
                 }
             }
             "open-noatime" => self.options.open_noatime = on,
             "sparse" | "S" => self.options.sparse = on,
+            "fuzzy" => self.options.fuzzy = if on { self.options.fuzzy.saturating_add(1).min(2) } else { 0 },
+            "super" => self.options.super_user = Some(on),
+            "fake-super" => self.options.fake_super = on,
+            "implied-dirs" => self.options.no_implied_dirs = !on,
+            "ignore-missing-args" => self.options.missing_args = u8::from(on),
+            "delete-missing-args" => self.options.missing_args = if on { 2 } else { 0 },
+            "old-dirs" => self.old_dirs = on,
+            "old-args" => self.old_args = on,
             "fsync" => self.options.fsync = on,
             "preallocate" => self.options.preallocate = on,
             "journal" => self.options.journal = on,
@@ -229,10 +274,83 @@ impl Cli {
                     }
                 }
             }
-            "protect-args" | "secluded-args" | "blocking-io" | "motd"
-            | "clone" | "atomic" => {}
+            "secluded-args" | "blocking-io" | "motd" | "clone" | "atomic" => {}
             _ => {}
         }
+    }
+
+    /// The rsync options with a value that `rsync_options` reads.
+    fn valued(&mut self, name: &str, value: OsString) -> Result<(), String> {
+        match name {
+            "max-alloc" => rsync_options::max_alloc(&value)?,
+            "outbuf" => rsync_options::outbuf(&value)?,
+            "stderr" => self.all_to_stderr = rsync_options::stderr_mode(&value)?,
+            "block-size" => self.options.block_size = rsync_options::block_size(&value)?,
+            "checksum-choice" => self.checksum_choice = rsync_options::checksum_choice(&value)?,
+            "compress-choice" => self.compress_choice = Some(rsync_options::compresses(&value)?),
+            // Which seed the block checksums use shows nowhere: xs picks one for each run.
+            "checksum-seed" => {
+                rsync_options::integer(name, &value)?;
+            }
+            // xs speaks its own protocol, or runs rsync with the arguments as given.
+            "protocol" => {
+                let version = rsync_options::integer(name, &value)?;
+                if !(20..=40).contains(&version) {
+                    return Err(BAD_PROTOCOL.into());
+                }
+            }
+            "stop-after" => self.stop_at = Some(rsync_options::stop_after(&value, now())?),
+            "stop-at" => self.stop_at = Some(rsync_options::stop_at(&value, now())?),
+            "usermap" | "groupmap" => {
+                let ownership = &mut self.options.ownership;
+                let (map, chown) = if name == "usermap" {
+                    (&mut ownership.user_map, ownership.user_set)
+                } else {
+                    (&mut ownership.group_map, ownership.group_set)
+                };
+                if chown {
+                    return Err(format!("--{name} conflicts with prior --chown."));
+                }
+                if map.is_some() {
+                    return Err(format!("You can only specify --{name} once."));
+                }
+                crate::idmap::check_map(name, value.as_bytes())?;
+                *map = Some(value.into_vec());
+                // As rsync's: a map asks for the owner or the group by itself.
+                if name == "usermap" {
+                    self.options.owner = true;
+                } else {
+                    self.options.group = true;
+                }
+            }
+            "remote-option" => self.remote_options.push(rsync_options::remote_option(value)?),
+            "iconv" => self.iconv = rsync_options::iconv(&value),
+            "info" => {
+                let value = text(&value);
+                match self.options.info.parse_info(&value) {
+                    Err(help) if help == rsync_options::HELP => self.help_text = Some(rsync_options::info_help()),
+                    result => result?,
+                }
+                if self.options.info.given(Topic::Progress) {
+                    match self.options.info.at(Topic::Progress) {
+                        0 => self.progress = Some(false),
+                        1 => self.set_progress(true, crate::progress::Mode::Display),
+                        _ => self.set_progress(true, crate::progress::Mode::Progress2),
+                    }
+                }
+            }
+            "debug" => match self.options.info.parse_debug(&text(&value)) {
+                Err(help) if help == rsync_options::HELP => self.help_text = Some(rsync_options::debug_help()),
+                result => result?,
+            },
+            // Read by an rsync daemon only.
+            "early-input" => {}
+            _ => {
+                self.left_to_rsync = rsync_options::left_to_rsync(name);
+                self.read_batch |= name == "read-batch";
+            }
+        }
+        Ok(())
     }
 
     fn set_jobs(&mut self, value: &OsStr) -> Result<(), String> {
@@ -242,48 +360,34 @@ impl Cli {
     }
 }
 
+/// rsync's own answer on Linux, which cannot set a creation time.
+const NO_CRTIMES: &str = "This rsync does not support --crtimes (-N)";
+/// rsync's answer to a `--protocol` it cannot speak; its exit code is 2.
+pub const BAD_PROTOCOL: &str = "protocol version mismatch -- is your shell clean?";
+
+fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs() as i64)
+}
+
+/// The exit code of an argument error, by its message: rsync's 11 for a file it cannot
+/// read, 4 for a checksum or compression it does not have, 2 for a protocol, else 1.
+pub fn error_code(message: &str) -> i32 {
+    if message.starts_with(OPEN_FAILED) {
+        11
+    } else if [rsync_options::UNKNOWN_CHECKSUM, rsync_options::UNKNOWN_COMPRESS, rsync_options::BAD_CHECKSUM_CHOICE]
+        .iter()
+        .any(|start| message.starts_with(start))
+    {
+        4
+    } else if message == BAD_PROTOCOL {
+        2
+    } else {
+        1
+    }
+}
+
 /// The start of an argument error that is rsync's "error in file IO" (11), not a syntax error.
 pub const OPEN_FAILED: &str = "failed to open ";
-
-/// Options `main.cpp` names explicitly as unsupported. They are refused rather
-/// than ignored, before a destination is touched.
-const UNSUPPORTED: &[&str] = &[
-    "usermap",
-    "groupmap",
-    "fuzzy",
-    "daemon",
-    "write-batch",
-    "read-batch",
-    "only-write-batch",
-    "super",
-    "fake-super",
-    "iconv",
-    "checksum-seed",
-    "stop-after",
-    "stop-at",
-    "max-alloc",
-    "delete-missing-args",
-    "ignore-missing-args",
-    "trust-sender",
-    "copy-as",
-    "early-input",
-    "remote-option",
-    "block-size",
-    "checksum-choice",
-    "cc",
-    "debug",
-    "outbuf",
-    "inc-recursive",
-    "i-r",
-    "no-protect-args",
-    "ipv4",
-    "ipv6",
-    "msgs2stderr",
-    "new-compress",
-    "old-compress",
-    "implied-dirs",
-    "old-args",
-];
 
 /// rsync's rules for `-b`: `--backup-dir` implies it and makes the suffix empty unless one
 /// is given; without a directory the suffix may be neither empty nor hold a slash, directory
@@ -295,11 +399,20 @@ fn backup_options(options: &mut Options, suffix: Option<Vec<u8>>) -> Result<(), 
         options.backup = true;
     }
     options.backup_suffix = suffix.unwrap_or_else(|| if options.backup_dir.is_some() { Vec::new() } else { b"~".to_vec() });
+    if options.backup_suffix.contains(&b'/') {
+        return Err(format!("--suffix cannot contain slashes: {}", String::from_utf8_lossy(&options.backup_suffix)));
+    }
+    if options.backup_suffix.is_empty() {
+        match &options.backup_dir {
+            None => return Err("--suffix cannot be empty without a --backup-dir".into()),
+            Some(dir) if dir.components().all(|part| part == std::path::Component::CurDir) => {
+                return Err("--suffix cannot be empty when --backup-dir is the same as the dest dir".into());
+            }
+            Some(_) => {}
+        }
+    }
     if !options.backup {
         return Ok(());
-    }
-    if options.backup_suffix.contains(&b'/') {
-        return Err("--suffix cannot contain slashes".into());
     }
     // Backups beside the files change their directories as the run goes: rsync leaves
     // directory times alone then, as -O does.
@@ -307,7 +420,6 @@ fn backup_options(options: &mut Options, suffix: Option<Vec<u8>>) -> Result<(), 
         options.omit_dir_times = true;
     }
     match &options.backup_dir {
-        None if options.backup_suffix.is_empty() => return Err("--suffix cannot be empty without --backup-dir".into()),
         None if options.del && !options.delete_excluded => {
             let mut rule = b"P *".to_vec();
             rule.extend_from_slice(&options.backup_suffix);
@@ -365,23 +477,6 @@ fn layout_options(options: &mut Options) -> Result<(), String> {
     Ok(())
 }
 
-/// What the backlog plans for an option xs refuses, for its error message (UX-U44).
-fn planned(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "usermap" | "groupmap" | "super" | "fake-super" | "checksum-choice" | "block-size" | "ipv4" | "ipv6"
-        | "remote-option" | "iconv" | "fuzzy" => "planned",
-        _ => return None,
-    })
-}
-
-/// `--name is not supported by xs`, and whether it is planned.
-fn refused(name: &str, by: &str) -> String {
-    match planned(name) {
-        Some(plan) => format!("--{name} is not supported by {by} yet ({plan})"),
-        None => format!("--{name} is not supported by {by}"),
-    }
-}
-
 /// Whether this program runs under rsync's name (a link called `rsync`). xs's own additions to
 /// the output (UX-U1, U4, U33, U44) are left out then, so that scripts see what rsync prints.
 pub fn as_rsync() -> bool {
@@ -412,8 +507,21 @@ const RSYNC_LONG: &[&str] = &[
     "only-write-batch", "read-batch", "protocol", "iconv", "checksum-seed", "ipv4", "ipv6", "version", "help",
 ];
 
+/// Whether rsync has the option `--name` (one of its names, `no-` or alias).
+pub fn known_to_rsync(name: &str) -> bool {
+    let known = |name: &str| RSYNC_LONG.contains(&name) || rsync_options::NO_EFFECT.contains(&name);
+    let full = rsync_options::canonical(name);
+    known(full) || full.strip_prefix("no-").is_some_and(|rest| known(rsync_options::canonical(rest)) || rest.len() == 1)
+}
+
+/// Whether `--name` takes its value from the next argument when it has none of its own.
+pub fn takes_value(name: &str) -> bool {
+    let missing = |error: String| error.ends_with("needs a value") || error.ends_with("missing argument");
+    parse(vec![OsString::from(format!("--{name}"))]).err().is_some_and(missing)
+}
+
 /// The edit distance between two names, a swap of neighbours counting as one edit.
-fn distance(a: &[u8], b: &[u8]) -> usize {
+pub(crate) fn distance(a: &[u8], b: &[u8]) -> usize {
     let mut rows = vec![vec![0usize; b.len() + 1]; a.len() + 1];
     for (i, row) in rows.iter_mut().enumerate() {
         row[0] = i;
@@ -454,7 +562,7 @@ pub fn did_you_mean(name: &str, extra: &str) -> Option<String> {
         let option = format!("--{negated}{candidate}");
         match parse([option.as_str(), "src", "dst"].iter().map(OsString::from).collect()) {
             Ok(_) => true,
-            Err(error) => !error.contains("unknown option") && !error.contains("not supported"),
+            Err(error) => !error.contains("unknown option") && error != NO_CRTIMES,
         }
     };
     let most = if bare.len() <= 4 { 1 } else { 2 };
@@ -472,11 +580,6 @@ pub fn did_you_mean(name: &str, extra: &str) -> Option<String> {
         }
     }
     best.map(|(_, candidate)| format!("--{negated}{candidate}"))
-}
-
-fn unsupported(name: &str) -> bool {
-    let bare = name.strip_prefix("no-").unwrap_or(name);
-    UNSUPPORTED.contains(&name) || UNSUPPORTED.contains(&bare)
 }
 
 fn text(arg: &OsStr) -> String {
@@ -522,8 +625,73 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 }
                 None => (long, None),
             };
-            if unsupported(name) {
-                return Err(refused(name.strip_prefix("no-").unwrap_or(name), "xs"));
+            let name = rsync_options::canonical(name);
+            cli.named.push(name.to_string());
+            if inline.is_none() && rsync_options::NO_EFFECT.contains(&name) {
+                continue;
+            }
+            // The options below with a value: `=VALUE`, or the next argument.
+            if matches!(
+                name,
+                "max-alloc"
+                    | "outbuf"
+                    | "stderr"
+                    | "block-size"
+                    | "checksum-choice"
+                    | "checksum-seed"
+                    | "stop-after"
+                    | "stop-at"
+                    | "usermap"
+                    | "groupmap"
+                    | "remote-option"
+                    | "iconv"
+                    | "debug"
+                    | "protocol"
+                    | "copy-as"
+                    | "early-input"
+                    | "write-batch"
+                    | "only-write-batch"
+                    | "read-batch"
+                    | "compress-choice"
+                    | "info"
+            ) {
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| format!("--{name}: missing argument"))?,
+                };
+                cli.valued(name, value)?;
+                continue;
+            }
+            match name {
+                "no-bwlimit" => cli.options.bwlimit = 0,
+                "no-timeout" => cli.options.timeout = 0,
+                "no-contimeout" => cli.daemon_only = None,
+                "no-iconv" => cli.iconv = None,
+                "msgs2stderr" => cli.all_to_stderr = true,
+                "no-msgs2stderr" => cli.all_to_stderr = false,
+                "ipv4" => cli.ip_version = Some(4),
+                "ipv6" => cli.ip_version = Some(6),
+                // rsync's older zlib streams; xs compresses with zstd whichever is asked for.
+                "new-compress" | "old-compress" => {
+                    cli.options.compress = true;
+                    compression_none = false;
+                }
+                _ => {}
+            }
+            if matches!(
+                name,
+                "no-bwlimit"
+                    | "no-timeout"
+                    | "no-contimeout"
+                    | "no-iconv"
+                    | "msgs2stderr"
+                    | "no-msgs2stderr"
+                    | "ipv4"
+                    | "ipv6"
+                    | "new-compress"
+                    | "old-compress"
+            ) {
+                continue;
             }
             // For an rsync daemon, which xs leaves to rsync with the arguments as given. Over
             // a remote shell rsync ignores them, and so does xs.
@@ -570,35 +738,34 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                     Some(value) => value,
                     None => iter.next().ok_or_else(|| "--chown needs a value".to_string())?,
                 };
-                let supported = {
-                    let text = value.as_bytes();
-                    let colon = text.iter().position(|&byte| byte == b':');
-                    let user = &text[..colon.unwrap_or(text.len())];
-                    let group = colon.map(|at| &text[at + 1..]).unwrap_or(&[]);
-                    let ownership = &mut cli.options.ownership;
-                    if text.contains(&b',')
-                        || text.contains(&0)
-                        || (!user.is_empty() && ownership.user_set)
-                        || (!group.is_empty() && ownership.group_set)
-                    {
-                        false
-                    } else {
-                        if !user.is_empty() {
-                            ownership.user = user.to_vec();
-                            ownership.user_set = true;
-                            cli.options.owner = true;
-                        }
-                        if !group.is_empty() {
-                            ownership.group = group.to_vec();
-                            ownership.group_set = true;
-                            cli.options.group = true;
-                        }
-                        true
+                let text = value.as_bytes();
+                let colon = text.iter().position(|&byte| byte == b':');
+                let user = &text[..colon.unwrap_or(text.len())];
+                let group = colon.map(|at| &text[at + 1..]).unwrap_or(&[]);
+                let ownership = &mut cli.options.ownership;
+                for (kind, name, map, given, out) in [
+                    ("user", user, &ownership.user_map, &mut ownership.user_set, &mut ownership.user),
+                    ("group", group, &ownership.group_map, &mut ownership.group_set, &mut ownership.group),
+                ] {
+                    if name.is_empty() {
+                        continue;
                     }
-                };
-                if !supported {
-                    return Err(format!("Invalid or repeated --chown ({})", text(&value)));
+                    if map.is_some() {
+                        return Err(format!("--chown conflicts with prior --{kind}map."));
+                    }
+                    if *given {
+                        return Err(format!("You can only specify a {kind}-affecting --chown once."));
+                    }
+                    // rsync makes it the map `*:NAME`, in which a comma starts another rule.
+                    if name.contains(&b',') {
+                        let rest = name.splitn(2, |&byte| byte == b',').nth(1).unwrap_or_default();
+                        return Err(format!("No colon found in --{kind}map: {}", String::from_utf8_lossy(rest)));
+                    }
+                    *out = name.to_vec();
+                    *given = true;
                 }
+                cli.options.owner |= !user.is_empty();
+                cli.options.group |= !group.is_empty();
                 continue;
             }
             if matches!(name, "backup-dir" | "suffix") {
@@ -633,13 +800,13 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 let value = text(&value);
                 match name {
                     "bwlimit" => cli.options.bwlimit = xs_wire::io_control::parse_rate(&value)?,
-                    "timeout" => cli.options.timeout = xs_wire::io_control::parse_timeout(&value)?,
+                    "timeout" => cli.options.timeout = rsync_options::integer(name, OsStr::new(&value))?.max(0) as u32,
                     "max-size" => cli.options.max_size = xs_wire::io_control::parse_size(&value, name)?,
                     _ => cli.options.min_size = xs_wire::io_control::parse_size(&value, name)?,
                 }
                 continue;
             }
-            if name == "compress-level" || name == "zl" {
+            if name == "compress-level" {
                 let value = match inline {
                     Some(value) => value,
                     None => iter.next().ok_or_else(|| "--compress-level needs a value".to_string())?,
@@ -656,25 +823,10 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                     None => iter.next().ok_or_else(|| "--skip-compress needs a value".to_string())?,
                 };
                 let list = value.as_bytes().to_vec();
-                if !xs_wire::Suffixes::default().assign(&list) {
-                    return Err("invalid --skip-compress suffix list".into());
-                }
-                cli.options.skip_compress = list;
-                cli.options.skip_compress_set = true;
-                continue;
-            }
-            if name == "compress-choice" || name == "zc" {
-                let value = match inline {
-                    Some(value) => value,
-                    None => iter.next().ok_or_else(|| "--compress-choice needs a value".to_string())?,
-                };
-                match text(&value).as_str() {
-                    "zstd" => {
-                        cli.options.compress = true;
-                        compression_none = false;
-                    }
-                    "none" => compression_none = true,
-                    _ => return Err("--compress-choice supports only zstd or none".into()),
+                // rsync takes a malformed list too, and what it can of it; here the default stays.
+                if xs_wire::Suffixes::default().assign(&list) {
+                    cli.options.skip_compress = list;
+                    cli.options.skip_compress_set = true;
                 }
                 continue;
             }
@@ -690,7 +842,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 }
                 continue;
             }
-            if name == "out-format" || name == "log-format" {
+            if name == "out-format" {
                 let value = match inline {
                     Some(value) => value,
                     None => iter.next().ok_or_else(|| format!("--{name} needs a value"))?,
@@ -708,23 +860,6 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                     Some(b"never") => cli.set_progress(false, crate::progress::Mode::Display),
                     Some(b"auto") => {}
                     Some(_) => return Err("--progress accepts auto, always, never or json".into()),
-                }
-                continue;
-            }
-            if name == "info" {
-                let value = match inline {
-                    Some(value) => value,
-                    None => iter.next().ok_or_else(|| "--info needs a value".to_string())?,
-                };
-                for item in value.to_string_lossy().split(',').filter(|item| !item.is_empty()) {
-                    match item.to_ascii_lowercase().as_str() {
-                        "progress2" => cli.set_progress(true, crate::progress::Mode::Progress2),
-                        "progress" | "progress1" => cli.set_progress(true, crate::progress::Mode::Display),
-                        "progress0" => cli.progress = Some(false),
-                        "stats" | "stats1" | "stats2" | "stats3" => cli.stats = true,
-                        "stats0" => cli.stats = false,
-                        _ => return Err(format!("--info={item}: xs-rs supports progress0-2 and stats0-3")),
-                    }
                 }
                 continue;
             }
@@ -828,12 +963,10 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                     Some(value) => value,
                     None => iter.next().ok_or_else(|| format!("--{name} needs a value"))?,
                 };
-                let number: i64 = text(&value).parse().map_err(|_| format!("--{name} requires an integer"))?;
+                let number = rsync_options::integer(name, &value)?;
                 if name == "max-delete" {
-                    if number < 0 {
-                        return Err("--max-delete requires a nonnegative integer".into());
-                    }
-                    cli.options.max_delete = number;
+                    // rsync's -1 deletes nothing and says what it would have, as 0 does.
+                    cli.options.max_delete = number.max(0);
                 } else {
                     cli.options.modify_window = number;
                 }
@@ -879,10 +1012,16 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 continue;
             }
             if matches!(name, "crtimes" | "no-crtimes" | "N") {
-                if name == "no-crtimes" {
-                    continue;
+                if name != "no-crtimes" && !crate::ffi::HAS_CRTIMES {
+                    return Err(NO_CRTIMES.into());
                 }
-                return Err("-N/--crtimes is not supported on this platform".into());
+                cli.options.crtimes = name != "no-crtimes";
+                continue;
+            }
+            if let Some(value) = &inline {
+                if name != "no-progress" {
+                    return Err(format!("--{name}={}: option does not take an argument", value.to_string_lossy()));
+                }
             }
             let (base, on) = match name.strip_prefix("no-") {
                 Some(base) => (base, false),
@@ -913,6 +1052,11 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                     cli.options.relative = on;
                     cli.relative_explicit = true;
                 }
+                // What xs does anyway may be asked for; the other way it has not (XS-N3).
+                "atomic" if !on => {
+                    return Err("--no-atomic: xs puts a file in place whole; --inplace writes over the old one".into());
+                }
+                "clone" if on => return Err("--clone: xs copies the data and makes no clones".into()),
                 // `set_long` owns every other boolean and documented no-op.
                 "archive"
                 | "recursive"
@@ -959,8 +1103,15 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 | "W"
                 | "S"
                 | "ignore-times"
-                | "protect-args"
                 | "secluded-args"
+                | "fuzzy"
+                | "super"
+                | "fake-super"
+                | "implied-dirs"
+                | "ignore-missing-args"
+                | "delete-missing-args"
+                | "old-dirs"
+                | "old-args"
                 | "blocking-io"
                 | "open-noatime"
                 | "sparse"
@@ -984,7 +1135,6 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 | "size-only"
                 | "ignore-existing"
                 | "existing"
-                | "ignore-non-existing"
                 | "one-file-system"
                 | "force"
                 | "ignore-errors"
@@ -1044,15 +1194,14 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                         cli.filter_files = cli.filter_files.saturating_add(1);
                         cli.options.filters.add_filter(rule)?;
                     }
-                    '0' => cli.options.from0 = true,
+                    '0' => cli.set_long("from0", true),
                     // -s (protect-args) is what xs-rs always does.
                     's' => {}
-                    // Not implemented yet, and each changes what a transfer does: refused like
-                    // their long forms, never silently ignored.
                     'u' => cli.options.update = true,
                     'E' => cli.options.executability = true,
                     'U' => cli.set_long("atimes", true),
-                    'N' => return Err("-N/--crtimes is not supported on this platform".into()),
+                    'N' if crate::ffi::HAS_CRTIMES => cli.options.crtimes = true,
+                    'N' => return Err(NO_CRTIMES.into()),
                     'c' => cli.options.checksum = true,
                     'x' => cli.options.one_fs = cli.options.one_fs.saturating_add(1),
                     'O' => cli.options.omit_dir_times = true,
@@ -1109,9 +1258,9 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                         };
                         cli.options.filters.add_filter(value.as_bytes())?;
                     }
-                    '4' => return Err(refused("ipv4", "xs")),
-                    '6' => return Err(refused("ipv6", "xs")),
-                    'B' => return Err(refused("block-size", "xs")),
+                    '4' => cli.ip_version = Some(4),
+                    '6' => cli.ip_version = Some(6),
+                    'V' => cli.version = true,
                     'T' => {
                         let value = if index < bytes.len() {
                             let value = OsString::from_vec(bytes[index..].to_vec());
@@ -1122,9 +1271,25 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                         };
                         cli.options.temp_dir = Some(std::path::PathBuf::from(value));
                     }
-                    'M' => return Err(refused("remote-option", "xs")),
+                    // rsync's -@ is --modify-window.
+                    'B' | 'M' | '@' => {
+                        let value = if index < bytes.len() {
+                            // popt takes `-B=700` as well as `-B700`.
+                            let start = if bytes[index] == b'=' { index + 1 } else { index };
+                            let value = OsString::from_vec(bytes[start..].to_vec());
+                            index = bytes.len();
+                            value
+                        } else {
+                            iter.next().ok_or_else(|| format!("-{ch}: missing argument"))?
+                        };
+                        match ch {
+                            'B' => cli.valued("block-size", value)?,
+                            'M' => cli.valued("remote-option", value)?,
+                            _ => cli.options.modify_window = rsync_options::integer("modify-window", &value)?,
+                        }
+                    }
                     'b' => cli.options.backup = true,
-                    'y' => return Err(refused("fuzzy", "xs")),
+                    'y' => cli.set_long("fuzzy", true),
                     _ => return Err(format!("-{ch}: unknown option")),
                 }
             }
@@ -1132,9 +1297,38 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
         }
         cli.paths.push(arg);
     }
+    if let Some(compress) = cli.compress_choice {
+        cli.options.compress = compress;
+    }
     if compression_none {
         cli.options.compress = false;
     }
+    if cli.checksum_choice.no_transfer {
+        cli.options.whole_file = true;
+    }
+    if cli.options.checksum && cli.checksum_choice.no_checksum {
+        return Err(format!("{}none", rsync_options::BAD_CHECKSUM_CHOICE));
+    }
+    if cli.old_dirs {
+        cli.options.filters.add_filter(b"- /*/*")?;
+        cli.options.recursive = true;
+        cli.recursive_setting = 1;
+    }
+    // Only `%C` shows which checksum -c used: xs compares with XXH3-128 whatever the choice.
+    let shows_checksum = |format: &Option<&[u8]>| format.is_some_and(|format| has_escape(format, b'C'));
+    if cli.checksum_choice.other
+        && [Some(cli.options.out_format.as_slice()), cli.log_file_format.as_deref()].iter().any(shows_checksum)
+    {
+        cli.left_to_rsync = Some("%C with this --checksum-choice is left to rsync");
+    }
+    if cli.iconv.is_none() && !cli.named.iter().any(|name| name.ends_with("iconv")) {
+        cli.iconv = std::env::var_os("RSYNC_ICONV").and_then(|value| rsync_options::iconv(&value));
+    }
+    if cli.options.partial && cli.options.partial_dir.is_none() && !cli.server {
+        cli.options.partial_dir = std::env::var_os("RSYNC_PARTIAL_DIR").filter(|dir| !dir.is_empty()).map(OsString::into_vec);
+    }
+    cli.old_args |= !cli.named.iter().any(|name| name.ends_with("old-args"))
+        && std::env::var("RSYNC_OLD_ARGS").is_ok_and(|value| rsync_options::integer("", OsStr::new(&value)).is_ok_and(|n| n > 0));
     // -A implies -p however the options were ordered: rsync settles it after parsing, so
     // `-A --no-perms` still keeps permissions.
     if cli.options.acls {
@@ -1154,6 +1348,10 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
         if !cli.dirs_explicit {
             cli.options.dir_requested = true;
         }
+    }
+    let options = &cli.options;
+    if options.del && !options.recursive && !options.dir_requested && !cli.server {
+        return Err("--delete does not work without --recursive (-r) or --dirs (-d).".into());
     }
     backup_options(&mut cli.options, cli.backup_suffix.take())?;
     layout_options(&mut cli.options)?;
@@ -1190,9 +1388,12 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
     cli.verbose_given = cli.verbose;
     if cli.quiet {
         cli.verbose = -1;
+        cli.options.info = Info::default();
+    } else {
+        cli.options.info.settle(cli.verbose);
     }
     let itemized = cli.options.itemize_level > 0 || has_escape(&cli.options.out_format, b'i');
-    cli.options.announce_created = cli.verbose_given > 0 || itemized;
+    cli.options.announce_created = cli.log_info().shows(Topic::Name, 1) || itemized;
     cli.options.configure_output();
     Ok(cli)
 }
@@ -1443,19 +1644,37 @@ mod tests {
         for option in ["--bogus", "--bogus=1", "-Z"] {
             assert!(parse(args(&[option, "src", "dst"])).is_err(), "{option}");
         }
-        for option in ["--fuzzy", "--block-size=4096", "--old-args", "--no-protect-args", "-B4096", "-y", "-4"] {
-            assert!(parse(args(&[option, "src", "dst"])).is_err(), "{option}");
+        for option in ["--archive=1", "--block-size=1G", "-Bx", "--timeout=3s", "--iconv", "--outbuf=x"] {
+            assert!(parse(args(&[option])).is_err(), "{option}");
         }
+        assert_eq!(parse(args(&["-aN", "src", "dst"])).is_ok(), crate::ffi::HAS_CRTIMES);
         assert!(parse(args(&["--jobs", "src", "dst"])).is_err());
     }
 
     #[test]
-    fn a_refused_option_says_whether_it_is_planned() {
-        let error = parse(args(&["--fuzzy", "src", "dst"])).unwrap_err();
-        assert_eq!(error, "--fuzzy is not supported by xs yet (planned)");
-        let error = parse(args(&["-y", "src", "dst"])).unwrap_err();
-        assert!(error.ends_with("(planned)"), "{error}");
-        assert_eq!(parse(args(&["--daemon", "src", "dst"])).unwrap_err(), "--daemon is not supported by xs");
+    fn rsyncs_spellings_reach_the_same_options() {
+        let parsed = |args: &[&str]| parse(args.iter().chain(&["src", "dst"]).map(OsString::from).collect()).unwrap();
+        let cli = parsed(&["-a", "--no-o", "--no-g", "--no-p", "--no-t", "--no-l", "--no-D"]);
+        let o = &cli.options;
+        assert!(o.recursive && !(o.owner || o.group || o.perms || o.times || o.links || o.devices || o.specials));
+        let cli = parsed(&["-yy", "-B=1K", "-@2", "--delete-missing-args", "--no-i-d", "--super", "-4", "-M--fake-super"]);
+        let o = &cli.options;
+        assert_eq!((o.fuzzy, o.block_size, o.modify_window, o.missing_args), (2, 1024, 2, 2));
+        assert!(o.no_implied_dirs && o.super_user == Some(true) && !o.fake_super);
+        assert_eq!((cli.ip_version, cli.remote_options), (Some(4), vec![OsString::from("--fake-super")]));
+        let cli = parsed(&["--old-dirs"]);
+        assert!(cli.options.recursive);
+        assert_eq!(cli.options.filters.to_strings(), [b"- /*/*".to_vec()]);
+        assert!(parsed(&["--zc=lz4"]).options.compress && !parsed(&["-z", "--zc=none"]).options.compress);
+        assert!(parsed(&["--cc=none"]).options.whole_file);
+        assert!(parsed(&["--write-batch=b"]).left_to_rsync.is_some() && parsed(&["--copy-as", "me"]).left_to_rsync.is_some());
+        assert!(parsed(&["--cc=md5", "--out-format=%C"]).left_to_rsync.is_some());
+        assert_eq!(error_code(&parse(args(&["-c", "--cc=none", "a", "b"])).unwrap_err()), 4);
+        assert_eq!(error_code(&parse(args(&["--protocol=5", "a", "b"])).unwrap_err()), 2);
+        assert_eq!(
+            parse(args(&["--usermap=1:2", "--chown=me", "a", "b"])).unwrap_err(),
+            "--chown conflicts with prior --usermap."
+        );
     }
 
     #[test]
@@ -1509,8 +1728,8 @@ mod tests {
                 &["--link-dest=a", "--compare-dest=b"][..],
                 "ERROR: the --compare-dest option conflicts with the --link-dest option",
             ),
-            (&["-b", "--suffix="], "--suffix cannot be empty without --backup-dir"),
-            (&["-b", "--suffix=a/b"], "--suffix cannot contain slashes"),
+            (&["-b", "--suffix="], "--suffix cannot be empty without a --backup-dir"),
+            (&["-b", "--suffix=a/b"], "--suffix cannot contain slashes: a/b"),
         ] {
             assert_eq!(parsed(args).err().as_deref(), Some(error), "{args:?}");
         }
@@ -1519,14 +1738,22 @@ mod tests {
         assert_eq!(parsed(&many).err().as_deref(), Some("ERROR: at most 20 --copy-dest args may be specified"));
         let cli = parsed(&["--link-dest", "../a", "--link-dest=/b"]).unwrap();
         assert_eq!((cli.options.alt_dest, cli.options.alt_dirs.len()), (1, 2));
-        let cli = parsed(&["-b", "--delete"]).unwrap();
+        let cli = parsed(&["-rb", "--delete"]).unwrap();
         assert!(cli.options.backup && cli.options.omit_dir_times && cli.options.backup_suffix == b"~");
         assert_eq!(cli.options.filters.to_strings(), [b"P *~".to_vec()]);
-        let cli = parsed(&["--backup-dir=old", "--delete"]).unwrap();
+        let cli = parsed(&["-r", "--backup-dir=old", "--delete"]).unwrap();
         assert!(cli.options.backup && !cli.options.omit_dir_times && cli.options.backup_suffix.is_empty());
         assert_eq!(cli.options.filters.to_strings(), [b"P /old/".to_vec()]);
-        assert!(parsed(&["--backup-dir=/var/old", "--delete"]).unwrap().options.filters.to_strings().is_empty());
+        assert!(parsed(&["-r", "--backup-dir=/var/old", "--delete"]).unwrap().options.filters.to_strings().is_empty());
         assert!(!parsed(&["--suffix=.x"]).unwrap().options.backup);
+    }
+
+    #[test]
+    fn what_xs_cannot_do_is_refused() {
+        for (args, word) in [(["--no-atomic"], "--inplace"), (["--clone"], "no clones")] {
+            assert!(parse(args.iter().map(OsString::from).collect()).err().unwrap().contains(word), "{args:?}");
+        }
+        assert!(parse(["--atomic", "--no-clone"].iter().map(OsString::from).collect()).is_ok());
     }
 
     #[test]
@@ -1537,8 +1764,7 @@ mod tests {
         assert_eq!(did_you_mean("progres", "").as_deref(), Some("--progress"));
         assert_eq!(did_you_mean("ignore-exist", "").as_deref(), Some("--ignore-existing"));
         assert_eq!(did_you_mean("lanez", "      --lanes=N   lanes").as_deref(), Some("--lanes"));
-        // Refused options are not suggested; nonsense gets nothing.
-        assert_eq!(did_you_mean("daemom", ""), None);
+        assert_eq!(did_you_mean("fuzy", "").as_deref(), Some("--fuzzy"));
         assert_eq!(did_you_mean("frobnicate", ""), None);
     }
 
@@ -1548,7 +1774,7 @@ mod tests {
             assert!(parse(args(&[option, "src", "dst"])).is_ok(), "{option}");
         }
         assert_eq!(parse(args(&["-axx", "src", "dst"])).unwrap().options.one_fs, 2);
-        let error = parse(args(&["--delete-before", "--delete-after", "src", "dst"])).unwrap_err();
+        let error = parse(args(&["-r", "--delete-before", "--delete-after", "src", "dst"])).unwrap_err();
         assert!(error.contains("You may not combine multiple --delete-WHEN options."), "{error}");
     }
 

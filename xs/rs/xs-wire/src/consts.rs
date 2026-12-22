@@ -82,6 +82,10 @@ pub mod frame_type {
     /// xs-rs only (`feature::REMOVE_SOURCE`): entries now in place at the destination, which
     /// the sender may remove: a var count, then a listing id and an index for each.
     pub const REMOVE: u8 = 72;
+    /// xs-rs only (`feature::OPTIONS`), the last configuration frame: a var count, then for
+    /// each option a tag byte (`option_tag`) and its value (a str). A server refuses a tag it
+    /// does not know. (73 and 74 are taken by work not merged here yet.)
+    pub const OPTIONS_CONFIG: u8 = 75;
 }
 
 /// Directory frame flags (`DF_*`).
@@ -216,6 +220,42 @@ pub mod feature {
     /// xs-rs only: `--remove-source-files`. The receiver says in REMOVE frames which entries
     /// are in place, and the sender removes their sources.
     pub const REMOVE_SOURCE: u64 = 1 << 59;
+    /// xs-rs only: the client asks for options that have no bit of their own, in
+    /// OPTIONS_CONFIG. The word is full, so later options go there too. (Bits 60 to 62 are
+    /// taken by work not merged here yet.)
+    pub const OPTIONS: u64 = 1 << 63;
+}
+
+/// The options an OPTIONS_CONFIG frame carries.
+pub mod option_tag {
+    /// `--usermap` and `--groupmap` rules, for a receiving peer.
+    pub const USERMAP: u8 = 1;
+    pub const GROUPMAP: u8 = 2;
+    /// `--super` (`1`) or `--no-super` (`0`), for a receiving peer.
+    pub const SUPER: u8 = 3;
+    /// `--fake-super`, for the peer of a local copy (a remote one gets it from `-M`).
+    pub const FAKE_SUPER: u8 = 4;
+    /// `-y`'s level, for a receiving peer.
+    pub const FUZZY: u8 = 5;
+    /// `-B`'s block size in bytes, for a receiving peer.
+    pub const BLOCK_SIZE: u8 = 6;
+    /// `--ignore-missing-args` (`1`) or `--delete-missing-args` (`2`).
+    pub const MISSING_ARGS: u8 = 7;
+    /// `--no-implied-dirs`: implied directories are marked in the listing.
+    pub const NO_IMPLIED_DIRS: u8 = 8;
+    /// With `--delete`: DATA_END's code may carry `SOFT_ERROR`. Nothing is lost without it.
+    pub const SOFT_ERRORS: u8 = 11;
+    /// `--from0` for the per-directory merge files the peer reads.
+    pub const FROM0: u8 = 12;
+    /// `--delete-delay`, for a receiving peer that would otherwise take it for `--delete`.
+    pub const DELETE_DELAY: u8 = 13;
+    /// Added to DATA_END's code when none of the sender's errors could have left a file that
+    /// is there out of the listing, so that --delete may go on.
+    pub const SOFT_ERROR: u64 = 0x100;
+    /// `--iconv`: the peer's charset. Names travel in UTF-8.
+    pub const ICONV: u8 = 9;
+    /// `--info`'s levels, one byte each, in `Info`'s order.
+    pub const INFO: u8 = 10;
 }
 
 /// The boolean options of HELLO, one byte each, in `WIRE_V3_BOOL_OPTS` order.

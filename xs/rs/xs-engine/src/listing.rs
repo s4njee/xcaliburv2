@@ -105,7 +105,8 @@ pub fn walk(sources: &[OsString], opts: &Options, emit: &mut dyn FnMut(Event) ->
         let source = root.base.join(".");
         emit(Event::Item(item(opts, b".".to_vec(), T_DIR, attrs, attrs.size, Vec::new(), &source)))?;
     }
-    let root_filters = if selection.is_some() { FilterList::default() } else { opts.filters.in_directory(&root.base, false) };
+    let root_filters =
+        if selection.is_some() { FilterList::default() } else { opts.filters.in_directory(&root.base, b"", false) };
     let root_dev = root.attrs.as_ref().map_or(0, |attrs| attrs.hdev);
     let mut stack = vec![Frame {
         entries: prepare(opts, root.entries, b"", &root_filters, selection.is_some(), root_dev),
@@ -144,7 +145,7 @@ pub fn walk(sources: &[OsString], opts: &Options, emit: &mut dyn FnMut(Event) ->
                 (selection.dirs.get(&rel).map(|dir| dir.entries.clone()).unwrap_or_default(), Arc::new(FilterList::default()))
             }
             None => {
-                let own = Arc::new(frame.filters.in_directory(&entry.path, false));
+                let own = Arc::new(entry.filters.as_ref().unwrap_or(&frame.filters).in_directory(&entry.path, &rel, false));
                 let mut listed = Vec::new();
                 for dir in std::iter::once(&entry.path).chain(&entry.also) {
                     match scan::scan_dir_filtered(dir, opts, &own, &rel) {
@@ -168,7 +169,16 @@ fn prepare(opts: &Options, entries: Vec<SourceEntry>, rel: &[u8], filters: &Filt
     let mut entries: Vec<SourceEntry> = if selected {
         entries
     } else {
-        entries.into_iter().filter(|entry| !filters.excluded(&scan::join_rel(rel, &entry.meta.name), entry.meta.kind == T_DIR)).collect()
+        entries
+            .into_iter()
+            .filter(|entry| {
+                !entry
+                    .filters
+                    .as_deref()
+                    .unwrap_or(filters)
+                    .excluded(&scan::join_rel(rel, &entry.meta.name), entry.meta.kind == T_DIR)
+            })
+            .collect()
     };
     if opts.one_fs > 0 && dev != 0 {
         entries.retain_mut(|entry| {
@@ -318,13 +328,19 @@ pub fn serve<W: Write + Send + 'static>(
     output.route_diagnostics();
     let tx = output.tx();
     let mut count = 0u64;
+    let wire = |text: &[u8]| crate::charset::to_wire_or_same(opts, text).into_owned();
     let code = walk(sources, opts, &mut |event| {
         match event {
             Event::Item(item) => {
                 let mut e = Encoder::new();
-                e.str(&item.path).byte(item.kind).var(u64::from(item.mode)).var(item.size as u64).svar(item.mtime).str(&item.target);
+                e.str(wire(&item.path))
+                    .byte(item.kind)
+                    .var(u64::from(item.mode))
+                    .var(item.size as u64)
+                    .svar(item.mtime)
+                    .str(wire(&item.target));
                 if carries_source(features) {
-                    e.str(&item.source);
+                    e.str(wire(&item.source));
                 }
                 tx.send_bounded(frame_type::LIST_ENTRY, e.bytes)?;
                 count += 1;
@@ -356,7 +372,7 @@ pub fn path_valid(path: &[u8]) -> bool {
     })
 }
 
-fn decode(payload: &[u8], features: u64) -> Option<Item> {
+fn decode(payload: &[u8], opts: &Options, features: u64) -> Option<Item> {
     let mut d = Decoder::new(payload);
     let path = protocol::path_field(&mut d, protocol::MAX_PATH_BYTES).ok()?;
     let kind = d.byte().ok()?;
@@ -373,7 +389,16 @@ fn decode(payload: &[u8], features: u64) -> Option<Item> {
         && !target.contains(&0)
         && !source.contains(&0)
         && (kind == T_LNK || target.is_empty());
-    valid.then(|| Item { path: path.to_vec(), kind, mode: mode as u32, size: size as i64, mtime, target: target.to_vec(), source: source.to_vec() })
+    let own = |text: &[u8]| crate::charset::from_wire(opts, text.to_vec());
+    valid.then(|| Item {
+        path: own(path),
+        kind,
+        mode: mode as u32,
+        size: size as i64,
+        mtime,
+        target: own(target),
+        source: own(source),
+    })
 }
 
 /// The client's side of a remote listing (`receive_listing`): print each entry with this
@@ -430,7 +455,7 @@ pub fn receive<R: Read>(input: &mut R, opts: &Options, features: u64, printer: &
                 return Ok(code as i32);
             }
             frame_type::LIST_ENTRY => {
-                let Some(mut item) = decode(&frame.payload, features) else {
+                let Some(mut item) = decode(&frame.payload, opts, features) else {
                     return protocol::bad("protocol error: malformed listing entry");
                 };
                 item.mode = crate::perms::apply(&opts.chmod_rules, item.mode, item.kind) & 0o7777;
@@ -456,7 +481,12 @@ mod tests {
 
     #[test]
     fn lines_read_as_rsync_prints_them() {
+        extern "C" {
+            fn tzset();
+        }
         std::env::set_var("TZ", "UTC");
+        // SAFETY: a plain call; another test may have looked at the clock with the zone before.
+        unsafe { tzset() };
         let text = |item: &Item, links, ungrouped| String::from_utf8(line(item, links, ungrouped, false).unwrap()).unwrap();
         assert_eq!(text(&sample(T_REG, 0o644), false, false), "-rw-r--r--      2,012,345 2020/09/13 12:26:40 a b\n");
         assert_eq!(text(&sample(T_DIR, 0o1750), false, true), "drwxr-x--T     2012345 2020/09/13 12:26:40 a b\n");
@@ -482,7 +512,7 @@ mod tests {
             if features == 0 {
                 expected.source.clear();
             }
-            assert_eq!(decode(&e.bytes, features), Some(expected));
+            assert_eq!(decode(&e.bytes, &Options::default(), features), Some(expected));
         }
         for path in [&b"../x"[..], b"/x", b"a//b", b"a/./b", b"", b"a/"] {
             assert!(!path_valid(path), "{path:?}");
@@ -490,6 +520,6 @@ mod tests {
         assert!(path_valid(b".") && path_valid(b"a/b c"));
         let mut e = Encoder::new();
         e.str(b"f").byte(T_REG).var(0o644).var(1).svar(0).str(b"target");
-        assert_eq!(decode(&e.bytes, 0), None, "a target on a regular file");
+        assert_eq!(decode(&e.bytes, &Options::default(), 0), None, "a target on a regular file");
     }
 }

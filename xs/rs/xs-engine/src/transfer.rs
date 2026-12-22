@@ -10,7 +10,7 @@ use xs_wire::Frame;
 
 use crate::protocol::{decode_err, msg_kind};
 
-fn msg_code(frame: &Frame) -> io::Result<Option<i32>> {
+pub(crate) fn msg_code(frame: &Frame) -> io::Result<Option<i32>> {
     let message = xs_wire::Message::decode(&frame.payload).map_err(decode_err)?;
     if message.kind == msg_kind::FATAL {
         if !message.text.is_empty() {
@@ -22,7 +22,7 @@ fn msg_code(frame: &Frame) -> io::Result<Option<i32>> {
         crate::progress::eprint(&format!("xs-rs: {}", message.text));
     }
     if message.kind == msg_kind::OUT && !message.text.is_empty() {
-        crate::output::info(&message.text);
+        crate::output::sender_line(&message.text);
     }
     Ok(None)
 }
