@@ -32,7 +32,8 @@ pub(crate) use mutations::{cloud_note, locked_note, rename_finished, trash_chang
 mod computer;
 pub(crate) use computer::tilde;
 #[cfg(target_os = "linux")]
-pub(crate) use network::{own_mounts, remote_folder_changed, unmounted_share};
+pub(crate) use network::remote_folder_changed;
+pub(crate) use network::{own_mounts, unmounted_share};
 mod gallery;
 mod gallery_view;
 mod list_view;

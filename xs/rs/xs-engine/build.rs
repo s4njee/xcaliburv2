@@ -10,11 +10,26 @@ fn main() {
         println!("cargo:rustc-link-lib=static=xxhash");
         println!("cargo:rustc-link-lib=static=zstd");
     } else {
+        homebrew_libraries();
         println!("cargo:rustc-link-lib=dylib=xxhash");
         println!("cargo:rustc-link-lib=dylib=zstd");
     }
     println!("cargo:rustc-env=XS_RS_GIT={}", git_revision());
     release_keys();
+}
+
+/// The linker on a Mac does not look in Homebrew's folders, so ask pkg-config where they are.
+fn homebrew_libraries() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
+        return;
+    }
+    for library in ["libxxhash", "libzstd"] {
+        let Ok(output) = Command::new("pkg-config").args(["--variable=libdir", library]).output() else { return };
+        let folder = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if output.status.success() && !folder.is_empty() {
+            println!("cargo:rustc-link-search=native={folder}");
+        }
+    }
 }
 
 fn release_keys() {

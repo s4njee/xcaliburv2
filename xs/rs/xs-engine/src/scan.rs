@@ -248,7 +248,7 @@ fn scan_bulk(path: &Path, rel: &[u8], opts: &Options) -> Option<Vec<SourceEntry>
                 };
                 SourceEntry { meta, path: child, also: Vec::new() }
             }
-            _ => match entry_for(&child, item.name, opts) {
+            _ => match entry_for(&child, item.name.clone(), opts) {
                 Ok(entry) => entry,
                 Err(error) => {
                     crate::errors::stat_failed(&child, Some(&join_rel(rel, &item.name)), &error, opts.copy_links);
