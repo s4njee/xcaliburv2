@@ -4,6 +4,7 @@ pub mod archive;
 mod attributes;
 mod control;
 mod coordinate;
+pub mod downloads;
 pub mod draft;
 pub mod import;
 mod journal;

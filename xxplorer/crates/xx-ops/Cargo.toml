@@ -7,6 +7,9 @@ rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 publish = false
 [dependencies]
+xs-download.workspace = true
+rusqlite.workspace = true
+url.workspace = true
 xx-archive.workspace = true
 xx-core.workspace = true
 anyhow.workspace = true
@@ -26,12 +29,17 @@ zstd.workspace = true
 block2.workspace = true
 libc.workspace = true
 objc2.workspace = true
+# The list of URLs Finder shows as "Where from".
+plist = "1.10"
 objc2-foundation = { workspace = true, features = ["std", "block2", "NSError", "NSFileCoordinator", "NSFileManager", "NSPathUtilities", "NSString", "NSURL"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2-foundation = { workspace = true, features = ["NSFilePresenter", "NSFileVersion", "NSOperation"] }
 
 [dev-dependencies]
+# A server whose certificate nobody trusts.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
+rustls = { workspace = true, features = ["aws_lc_rs", "std"] }
 aes.workspace = true
 cbc.workspace = true
 pbkdf2.workspace = true
