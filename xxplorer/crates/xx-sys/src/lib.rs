@@ -32,6 +32,7 @@ pub mod clipboard;
 #[path = "clipboard_macos.rs"]
 pub mod clipboard;
 pub mod cloud;
+pub mod copied;
 pub mod dbus;
 pub mod diskutil;
 pub mod downloads;
@@ -43,6 +44,7 @@ pub mod finder_sidebar;
 pub mod format;
 #[cfg(target_os = "macos")]
 pub mod get_info;
+pub mod git;
 pub mod icons;
 #[cfg(target_os = "macos")]
 pub mod image_text;
@@ -51,6 +53,7 @@ pub mod imager;
 pub mod images;
 pub mod inhibit;
 pub mod jobview;
+pub mod kernel_mount;
 pub mod login_servers;
 #[cfg(target_os = "macos")]
 pub mod media;
@@ -77,6 +80,7 @@ pub mod scripting;
 pub mod send_to;
 #[cfg(target_os = "macos")]
 pub mod services;
+pub mod share_info;
 pub mod share_sheet;
 #[cfg(target_os = "macos")]
 pub mod spotlight;

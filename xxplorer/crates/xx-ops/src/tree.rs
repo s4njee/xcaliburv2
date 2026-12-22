@@ -976,6 +976,10 @@ pub(crate) struct Checkpoint {
 pub(crate) struct CopyHooks<'a> {
     pub before: &'a BTreeMap<PathBuf, Checkpoint>,
     pub progress: &'a mut dyn FnMut(u64) -> io::Result<()>,
+    /// The walk reaches an entry: its path below the item (empty for the item itself), and
+    /// whether it is a regular file. Once for every entry the plan counted, a resumed one
+    /// too. For showing only (V22), so it can't fail the copy.
+    pub entering: &'a mut dyn FnMut(&Path, bool),
     /// Keep what has been copied. On a Mac it has only been handed to the disk.
     /// `None` comes before a file that takes a while: now is the time to settle the others.
     pub save: &'a mut dyn FnMut(Option<Checkpoint>) -> io::Result<()>,
@@ -1011,6 +1015,7 @@ pub(crate) fn copy(
         &mut CopyHooks {
             before: &BTreeMap::new(),
             progress,
+            entering: &mut |_, _| {},
             save: &mut |_| Ok(()),
             dropped: &mut Dropped::default(),
             resumed: true,
@@ -1042,6 +1047,7 @@ fn copy_walk(
     relative: &Path,
     hooks: &mut CopyHooks<'_>,
 ) -> io::Result<()> {
+    (hooks.entering)(relative, expected.kind == Kind::Regular);
     (hooks.progress)(0)?;
     let meta = src.entry_metadata(from)?;
     if Stamp::of(&meta)? != expected {

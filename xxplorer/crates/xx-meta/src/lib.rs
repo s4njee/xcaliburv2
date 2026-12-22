@@ -3,7 +3,7 @@
 //!
 //! - Images: dimensions from the header (`imagesize`), then EXIF (`kamadak-exif`) for date
 //!   taken, camera and rotation.
-//! - Audio: length, bit rate, artist, album and title (`lofty`), cover art skipped.
+//! - Audio: length, bit rate, artist, album, track number and title (`lofty`), cover art skipped.
 //! - Video: dimensions, length, bit rate and creation time from `ffprobe`, when installed.
 //! - PDF: pages, authors and title from the Info dictionary: `lopdf`'s metadata loader for
 //!   files up to 32 MB, Poppler's `pdfinfo` (when installed) for bigger ones.

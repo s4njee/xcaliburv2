@@ -1,0 +1,33 @@
+.SH DESCRIPTION
+The command line currently supports a simulated backup for testing progress reporting
+and scripts. Repository commands marked "not yet implemented" exit with an error.
+No command reads a password file, runs a password command or changes a repository.
+.SH OUTPUT
+With \fB\-\-json\fR, each line on standard output contains one job event.
+The \fBevent\fR field identifies the event and \fBdata\fR holds its payload.
+A completed job emits a final \fBfinished\fR event with counters, including on partial
+success. Check the exit status to distinguish complete and partial success.
+Failed and cancelled jobs end without a finished event.
+Diagnostics go to standard error. Quiet and verbose modes leave JSON events intact.
+.SH EXIT STATUS
+.TP
+.B 0
+Success.
+.TP
+.B 1
+Fatal error, cancellation, invalid usage or an unimplemented command.
+.TP
+.B 3
+Partial success. The job completed but some entries failed.
+.SH EXAMPLES
+Stream a simulated job as newline-delimited JSON.
+.PP
+.nf
+xxbackup \-\-json fake\-job
+.fi
+.PP
+Exercise partial success without opening the named file.
+.PP
+.nf
+xxbackup fake\-job example.txt \-\-outcome partial
+.fi

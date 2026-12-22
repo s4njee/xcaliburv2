@@ -109,6 +109,7 @@ actions!(
         DiskUsageDelete,
         DiskUsageUndo,
         DiskUsageMenu,
+        DiskUsageReveal,
     ]
 );
 
@@ -134,6 +135,8 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("delete", DiskUsageTrash, c),
         KeyBinding::new("shift-delete", DiskUsageDelete, c),
         KeyBinding::new("ctrl-z", DiskUsageUndo, c),
+        // V4: the item in its folder, as Show original is in the file list.
+        KeyBinding::new("ctrl-alt-r", DiskUsageReveal, c),
         KeyBinding::new("shift-f10", DiskUsageMenu, c),
         KeyBinding::new("menu", DiskUsageMenu, c),
     ]
@@ -148,6 +151,43 @@ pub enum ScanState {
     Cached(std::time::SystemTime),
     /// An ncdu export opened with `xxdu --import` (§3.5).
     Imported,
+    /// A folder on a share with no saved scan: asking before reading it all over the network
+    /// (N19).
+    AskFirst,
+}
+
+/// The most threads a scan of a share uses (N19): a server answers a few readers as fast as
+/// 32, and others using it aren't starved.
+const SHARE_THREADS: usize = 4;
+
+/// Threads for a scan: `[diskusage] threads` (unset: the scanner's own count), at most
+/// [`SHARE_THREADS`] on a share (N19).
+fn scan_threads(setting: Option<u32>, on_share: bool) -> usize {
+    match (setting, on_share) {
+        (Some(n), true) => (n as usize).clamp(1, SHARE_THREADS),
+        (None, true) => SHARE_THREADS,
+        (n, false) => n.map_or(0, |n| n as usize),
+    }
+}
+
+/// The share a scanned folder is on (N19).
+#[derive(Clone, Debug)]
+struct OnShare {
+    /// The folder's own address (`smb://nas/media/Films`): its scan is kept by it. `None` for
+    /// a mount whose address isn't known (another xxplorer's), kept by path as local ones are.
+    address: Option<String>,
+    protocol: String,
+}
+
+/// The share holding `root`, if it is on one.
+fn on_share(root: &Path, cx: &App) -> Option<OnShare> {
+    let own = crate::shell::own_mounts(cx);
+    let own = |p: &Path| own.iter().find(|(m, _)| m == p).map(|(_, uri)| uri.clone());
+    let (share, info) = xx_sys::share_info::containing(root, &own)?;
+    Some(OnShare {
+        address: xx_sys::share_info::folder_address(root, &share, &info),
+        protocol: info.protocol_text(),
+    })
 }
 
 impl ScanState {
@@ -158,6 +198,7 @@ impl ScanState {
             ScanState::Cancelled => "cancelled",
             ScanState::Cached(_) => "cached",
             ScanState::Imported => "imported",
+            ScanState::AskFirst => "ask",
         }
     }
 }
@@ -218,6 +259,9 @@ pub struct DiskUsageView {
     /// On a Mac's APFS volume (MAC-D8): what the disk says is used, and where the space the
     /// scan didn't count goes.
     disk_note: Option<(u64, String)>,
+    /// The share the folder is on: asked about before a scan, scanned gently, its scan kept by
+    /// address (N19).
+    share: Option<OnShare>,
     focus: FocusHandle,
     list_scroll: UniformListScrollHandle,
     _updates: Task<()>,
@@ -300,6 +344,7 @@ impl DiskUsageView {
             stale: None,
             free: None,
             disk_note: None,
+            share: None,
             focus: cx.focus_handle(),
             list_scroll: UniformListScrollHandle::new(),
             _updates: Task::ready(()),
@@ -310,7 +355,10 @@ impl DiskUsageView {
                 view.tree = Some(Arc::new(tree));
                 view.tree_changed(cx);
             }
-            None => view.open(cx),
+            None => {
+                view.share = on_share(&view.root, cx);
+                view.open(cx);
+            }
         }
         view
     }
@@ -318,11 +366,17 @@ impl DiskUsageView {
     /// The cached scan of the root if there is one for the shared settings, else a scan.
     fn open(&mut self, cx: &mut Context<Self>) {
         if !self.use_scan_cache(cx) {
-            self.start_scan(cx);
+            self.scan_or_ask(cx);
             return;
         }
         let root = self.root.clone();
-        let task = cx.background_spawn(async move { xx_du::cache::load(&cache_dir(), &root) });
+        let address = self.share.as_ref().and_then(|s| s.address.clone());
+        let task = cx.background_spawn(async move {
+            match address {
+                Some(address) => xx_du::cache::load_for_share(&cache_dir(), &address, &root),
+                None => xx_du::cache::load(&cache_dir(), &root),
+            }
+        });
         self.started = Some(std::time::Instant::now());
         self._updates = cx.spawn(async move |this, cx| {
             let cached = task.await;
@@ -336,9 +390,24 @@ impl DiskUsageView {
                         cx,
                     );
                 }
-                None => v.start_scan(cx),
+                None => v.scan_or_ask(cx),
             });
         });
+    }
+
+    /// Scan, or on a share ask first: reading all of it over the network is slow and loads
+    /// the server (N19).
+    fn scan_or_ask(&mut self, cx: &mut Context<Self>) {
+        if self.share.is_none() {
+            self.start_scan(cx);
+            return;
+        }
+        self.state = ScanState::AskFirst;
+        self.started = None;
+        self.publish(cx);
+        // No map yet to announce the view: the window lists it and takes its title from this.
+        cx.emit(DiskUsageEvent::Changed);
+        cx.notify();
     }
 
     fn use_scan_cache(&self, cx: &App) -> bool {
@@ -405,7 +474,7 @@ impl DiskUsageView {
                 .chain(&self.session_excludes)
                 .cloned()
                 .collect(),
-            threads: prefs.threads.map_or(0, |n| n as usize),
+            threads: scan_threads(prefs.threads, self.share.is_some()),
             ..ScanOptions::default()
         }
     }
@@ -430,8 +499,15 @@ impl DiskUsageView {
                 }
                 if self.state == ScanState::Done && self.use_scan_cache(cx) {
                     let tree = tree.clone();
+                    let address = self.share.as_ref().and_then(|s| s.address.clone());
                     cx.background_spawn(async move {
-                        if let Err(e) = xx_du::cache::save(&cache_dir(), &tree) {
+                        let saved = match address {
+                            Some(address) => {
+                                xx_du::cache::save_for_share(&cache_dir(), &tree, &address)
+                            }
+                            None => xx_du::cache::save(&cache_dir(), &tree),
+                        };
+                        if let Err(e) = saved {
                             tracing::warn!("saving the disk usage cache: {e}");
                         }
                     })
@@ -1716,6 +1792,65 @@ impl DiskUsageView {
         .detach();
     }
 
+    /// Before a share is scanned (N19): what scanning it costs, and Scan.
+    fn render_ask_first(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        let (address, protocol) = self
+            .share
+            .as_ref()
+            .map(|s| {
+                let place = s
+                    .address
+                    .clone()
+                    .unwrap_or_else(|| self.root.display().to_string());
+                (place, s.protocol.clone())
+            })
+            .unwrap_or_default();
+        let this = cx.weak_entity();
+        div()
+            .id("du-ask-first")
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .max_w(px(460.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(10.))
+                    .text_center()
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("This folder is on a network share"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(p.text_muted)
+                            .child(format!("{address} · {protocol}")),
+                    )
+                    .child(div().text_size(px(13.)).child(format!(
+                        "Scanning reads every folder over the network. It can take a long \
+                         time, and slows the server for everyone using it, so xxplorer reads \
+                         with {SHARE_THREADS} threads at most. The result is kept, so the \
+                         folder opens at once next time."
+                    )))
+                    .child(
+                        Button::new("Scan")
+                            .id(40)
+                            .variant(Variant::Default)
+                            .on_activate(move |_, cx| {
+                                let _ = this.update(cx, |v, cx| v.rescan(cx));
+                            }),
+                    ),
+            )
+    }
+
     fn render_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let g = &self.progress;
@@ -1745,6 +1880,7 @@ impl DiskUsageView {
                     format_size(total)
                 )
             }
+            ScanState::AskFirst => "Not scanned yet · on a network share".to_owned(),
             ScanState::Cached(at) => {
                 format!(
                     "{} items · {} · scanned {}",
@@ -1868,6 +2004,11 @@ impl Render for DiskUsageView {
                 }
             }))
             .on_action(cx.listener(|v, _: &DiskUsageUndo, _, cx| v.undo(cx)))
+            .on_action(cx.listener(|v, _: &DiskUsageReveal, _, cx| {
+                if let Some(p) = v.selected.clone() {
+                    cx.emit(DiskUsageEvent::Reveal(p));
+                }
+            }))
             .on_action(cx.listener(|v, _: &DiskUsageMenu, window, cx| {
                 if let Some(p) = v.selected.clone() {
                     let at = v.map_origin.get() + point(gpui::px(40.), gpui::px(40.));
@@ -1880,24 +2021,29 @@ impl Render for DiskUsageView {
             .bg(p.background)
             .text_color(p.text)
             .child(self.render_toolbar(cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .child(self.render_map(window, cx))
-                    .child(
-                        div()
-                            .w(px(380.))
-                            .flex_none()
-                            .flex()
-                            .flex_col()
-                            .border_l_1()
-                            .border_color(palette(cx).border)
-                            .child(self.render_list(cx))
-                            .child(self.render_legend(cx)),
-                    ),
-            )
+            .when(self.state == ScanState::AskFirst, |d| {
+                d.child(self.render_ask_first(cx))
+            })
+            .when(self.state != ScanState::AskFirst, |d| {
+                d.child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .child(self.render_map(window, cx))
+                        .child(
+                            div()
+                                .w(px(380.))
+                                .flex_none()
+                                .flex()
+                                .flex_col()
+                                .border_l_1()
+                                .border_color(palette(cx).border)
+                                .child(self.render_list(cx))
+                                .child(self.render_legend(cx)),
+                        ),
+                )
+            })
             .child(self.render_status(cx))
             .child(self.render_overlays(window))
     }
@@ -1914,6 +2060,7 @@ fn files_label(count: String, n: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::{SHARE_THREADS, scan_threads};
     use crate::theme::ThemeChoice;
     use gpui::WindowAppearance;
     use xx_du::Class;
@@ -1971,5 +2118,19 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_share_is_scanned_with_few_threads() {
+        assert_eq!(
+            scan_threads(None, false),
+            0,
+            "local: the scanner's own count"
+        );
+        assert_eq!(scan_threads(Some(12), false), 12);
+        assert_eq!(scan_threads(None, true), SHARE_THREADS);
+        assert_eq!(scan_threads(Some(32), true), SHARE_THREADS);
+        assert_eq!(scan_threads(Some(2), true), 2, "fewer if asked");
+        assert_eq!(scan_threads(Some(0), true), 1);
     }
 }

@@ -207,7 +207,22 @@ jobs:
           fi
       - name: Build
         run: cargo build --locked ${{ matrix.packages }} ${{ matrix.features }} --all-targets
+      - name: Install xxbackup checksum tool
+        if: matrix.project == 'xxbackup'
+        # Ubuntu 24.04 ships b3sum 1.2, which rejects the v1 carriage-return escape.
+        run: cargo install --locked b3sum --version '=1.8.7'
+      - name: Install nextest
+        if: matrix.project == 'xxbackup'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.151
+      - name: Test xxbackup
+        if: matrix.project == 'xxbackup'
+        run: |
+          cargo nextest run --locked ${{ matrix.packages }}
+          cargo test --locked --doc ${{ matrix.packages }}
       - name: Test
+        if: matrix.project != 'xxbackup'
         # Without CI and GITHUB_ACTIONS: xc switches to plain progress output under CI, and its tests
         # expect a plain environment (the ones about CI mode set the variables themselves).
         run: env -u CI -u GITHUB_ACTIONS cargo test --locked --no-fail-fast ${{ matrix.packages }} ${{ matrix.features }}

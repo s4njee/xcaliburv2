@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Polish backlog B18 (cursors) on a private headless labwc and private bus, metal light theme:
-#   1. a folder that takes longer than 300 ms to list shows a busy strip at the top of the view
+#   1. a folder that takes longer than 300 ms to list shows a busy strip at the top of the view,
+#      filling from the left,
 #      while it loads, and the strip goes when the listing is done; a quick folder never shows
 #      it. The slow folder is made slow by strace, which delays each directory read in it (and
 #      only in it) by 250 ms,
@@ -37,9 +38,16 @@ if [[ "${1:-}" == --nested ]]; then
         awk -v a="$1" -v b="$2" -v t="$3" 'BEGIN { split(a, x, ","); split(b, y, ",");
             for (i = 1; i <= 3; i++) { d = x[i] - y[i]; if (d < 0) d = -d; if (d > t) exit 1 } }'
     }
-    STRIP_X=${B18_STRIP_X:-750} STRIP_Y=${B18_STRIP_Y:-53}
+    # The strip is 2 px along the view's top edge and fills from the left, so look down a short
+    # column near the view's left edge rather than at one pixel.
+    STRIP_X=${B18_STRIP_X:-272} STRIP_Y=${B18_STRIP_Y:-40} STRIP_H=${B18_STRIP_H:-24}
     strip() { # IMAGE: is the busy strip showing?
-        near "$(px "$1" "$STRIP_X" "$STRIP_Y")" 37,99,196 30
+        local rgb
+        while read -r rgb; do
+            near "$rgb" 229,72,77 30 && return 0 # metal-light's accent, as copies' bars
+        done < <(magick "$1" -crop "1x$STRIP_H+$STRIP_X+$STRIP_Y" +repage -depth 8 txt:- |
+            sed -n 's/.*(\([0-9]*\),\([0-9]*\),\([0-9]*\).*/\1,\2,\3/p')
+        return 1
     }
     # Glide from (X, Y) to (TX, TY) in small steps, as pointer commands.
     glide() {

@@ -56,6 +56,9 @@ pub struct Volume {
     pub media: Media,
     /// Mounted read-only (MAC-E9): NTFS on a Mac, a card with its lock switch on.
     pub read_only: bool,
+    /// The filesystem's UUID, which stays the same each time the drive is plugged in: what
+    /// "When Plugged In" (MAC-E8) remembers it by. None when the system doesn't say.
+    pub uuid: Option<String>,
 }
 
 /// What kind of drive a volume is on (MAC-E3).
@@ -175,13 +178,14 @@ impl Volume {
             image: false,
             media: Media::Disk,
             read_only: m.options.split(',').any(|option| option == "ro"),
+            uuid: None,
             pool: None,
         }
     }
 }
 
 /// mountinfo escapes space, tab, newline and backslash as `\ooo` octal.
-fn unescape(field: &[u8]) -> Vec<u8> {
+pub(crate) fn unescape(field: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(field.len());
     let mut i = 0;
     while i < field.len() {
@@ -234,6 +238,7 @@ const NETWORK_TYPES: &[&str] = &[
     "sshfs",
     "fuse.sshfs",
     "fuse.xxplorer-sftp",
+    "fuse.xxplorer-xs",
     "fuse.rclone",
     "davfs",
     "fuse.davfs2",
@@ -389,7 +394,8 @@ pub fn share_address(fs_type: &str, source: &str) -> Option<String> {
 }
 
 /// The address to reconnect a gvfs share by (`smb-share:server=nas,share=media` is
-/// `smb://nas/media`); `None` for schemes Connect to Server doesn't handle.
+/// `smb://nas/media`, with its port when GVfs names one); `None` for schemes Connect to Server
+/// doesn't handle.
 pub fn gvfs_address(name: &str) -> Option<String> {
     let (scheme, rest) = name.split_once(':')?;
     let field = |key: &str| {
@@ -398,8 +404,24 @@ pub fn gvfs_address(name: &str) -> Option<String> {
             .find(|(k, _)| *k == key)
             .map(|(_, v)| v.to_owned())
     };
+    // `server:port`, IPv6 in brackets; a port that isn't a number is left out.
+    let place = |host: String| {
+        let host = if host.contains(':') && !host.starts_with('[') {
+            format!("[{host}]")
+        } else {
+            host
+        };
+        match field("port").filter(|port| port.parse::<u16>().is_ok()) {
+            Some(port) => format!("{host}:{port}"),
+            None => host,
+        }
+    };
     match scheme {
-        "smb-share" => Some(format!("smb://{}/{}", field("server")?, field("share")?)),
+        "smb-share" => Some(format!(
+            "smb://{}/{}",
+            place(field("server")?),
+            field("share")?
+        )),
         "nfs" => {
             let host = field("host")?;
             let host = if host.contains(':') && !host.starts_with('[') {
@@ -411,7 +433,7 @@ pub fn gvfs_address(name: &str) -> Option<String> {
             Some(server.with_share(&nfs_prefix(rest)).uri().to_owned())
         }
         "sftp" => {
-            let host = field("host")?;
+            let host = place(field("host")?);
             Some(match field("user") {
                 Some(user) => format!("sftp://{user}@{host}/"),
                 None => format!("sftp://{host}/"),
@@ -509,11 +531,13 @@ pub fn unmount_as_user(path: &Path) -> anyhow::Result<()> {
 }
 
 /// Mounted volumes the sidebar shows, in mount-table order with Root first. `gvfs_shares`
-/// lists the entries of the gvfs FUSE directory (each is one share), if it's mounted.
+/// lists the entries of this session's gvfs FUSE directory (each is one share), mounted at
+/// `gvfs_root`; other sessions' (another user's, or a test's) are left out.
 /// `user_mounts` are the mount points fstab lets users unmount ([`user_unmountable`]).
 pub fn volumes_from_mounts(
     entries: &[MountEntry],
     user: &str,
+    gvfs_root: Option<&Path>,
     gvfs_shares: &[OsString],
     user_mounts: &[PathBuf],
 ) -> Vec<Volume> {
@@ -530,6 +554,9 @@ pub fn volumes_from_mounts(
             continue;
         }
         if m.fs_type == "fuse.gvfsd-fuse" {
+            if gvfs_root != Some(p.as_path()) {
+                continue;
+            }
             for share in gvfs_shares {
                 let mut v =
                     Volume::mounted(VolumeKind::Network, gvfs_label(&share.to_string_lossy()), m);
@@ -541,15 +568,15 @@ pub fn volumes_from_mounts(
             continue;
         }
         if NETWORK_TYPES.contains(&m.fs_type.as_str()) {
-            let label = if m.fs_type == "fuse.xxplorer-sftp" {
-                m.source.clone()
-            } else {
-                label
-            };
+            // xxplorer's own SFTP and xs mounts are named for their server.
+            let own = m.fs_type.starts_with("fuse.xxplorer-");
+            let label = if own { m.source.clone() } else { label };
             let mut v = Volume::mounted(VolumeKind::Network, label, m);
-            // NFS and CIFS from fstab: Unmount only where the user may (N8). xxplorer's own
-            // SFTP mounts are disconnected by xxplorer instead.
-            v.can_unmount = m.fs_type != "fuse.xxplorer-sftp" && user_mounts.contains(p);
+            // NFS and CIFS from fstab: Unmount only where the user may (N8), and the kernel
+            // mounts of xxplorer's mount helper (N16). xxplorer's own FUSE mounts are
+            // disconnected by xxplorer instead.
+            v.can_unmount =
+                !own && (user_mounts.contains(p) || crate::kernel_mount::is_helper_mount(p, user));
             out.push(v);
             continue;
         }
@@ -561,6 +588,44 @@ pub fn volumes_from_mounts(
         }
     }
     out
+}
+
+/// S32: the mounted filesystems on this machine's disks that the sidebar leaves out (`/boot`,
+/// `/home`, `/var/log`…), for Settings' "System mounts". Not `/`, not what `listed` already
+/// has, and nothing virtual (`/proc`, `/run`, squashfs snaps). Named by their path, as the
+/// last part alone ("log") says little.
+pub fn system_mounts(entries: &[MountEntry], listed: &[Volume]) -> Vec<Volume> {
+    let mut out: Vec<Volume> = Vec::new();
+    for m in entries {
+        let p = m.mount_point.as_path();
+        let on_disk = m.source.starts_with("/dev/")
+            || matches!(m.fs_type.as_str(), "zfs" | "btrfs" | "bcachefs");
+        let virtual_place = ["/proc", "/sys", "/dev", "/run", "/snap", "/tmp"]
+            .iter()
+            .any(|root| p.starts_with(root));
+        let known = |v: &Volume| v.mount_point.as_deref() == Some(p);
+        if !on_disk
+            || p == Path::new("/")
+            || virtual_place
+            || m.fs_type == "squashfs"
+            || NETWORK_TYPES.contains(&m.fs_type.as_str())
+            || listed.iter().any(known)
+            || out.iter().any(known)
+        {
+            continue;
+        }
+        let mut v = Volume::mounted(VolumeKind::Local, p.display().to_string(), m);
+        v.can_unmount = false;
+        out.push(v);
+    }
+    out
+}
+
+/// [`system_mounts`] on this machine, beside `listed`.
+#[cfg(target_os = "linux")]
+pub fn current_system_mounts(listed: &[Volume]) -> Vec<Volume> {
+    let text = std::fs::read("/proc/self/mountinfo").unwrap_or_default();
+    system_mounts(&parse_mountinfo(&text), listed)
 }
 
 /// Whether `v` is a ZFS dataset inside another listed one: `tank/movies` at `/mnt/raid6/movies`
@@ -588,14 +653,28 @@ pub fn current_volumes() -> Vec<Volume> {
     let text = std::fs::read("/proc/self/mountinfo").unwrap_or_default();
     let entries = parse_mountinfo(&text);
     let user = std::env::var("USER").unwrap_or_default();
-    let gvfs = entries
-        .iter()
-        .find(|m| m.fs_type == "fuse.gvfsd-fuse")
-        .and_then(|m| std::fs::read_dir(&m.mount_point).ok())
+    // This session's GVfs bridge: the mount table also shows other users' and other
+    // sessions', whose shares aren't this user's (and can't be read).
+    let gvfs_root = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(|runtime| PathBuf::from(runtime).join("gvfs"))
+        .filter(|root| {
+            entries
+                .iter()
+                .any(|m| m.fs_type == "fuse.gvfsd-fuse" && m.mount_point == *root)
+        });
+    let gvfs = gvfs_root
+        .as_deref()
+        .and_then(|root| std::fs::read_dir(root).ok())
         .map(|rd| rd.flatten().map(|e| e.file_name()).collect::<Vec<_>>())
         .unwrap_or_default();
     let fstab = std::fs::read("/etc/fstab").unwrap_or_default();
-    volumes_from_mounts(&entries, &user, &gvfs, &user_unmountable(&fstab))
+    volumes_from_mounts(
+        &entries,
+        &user,
+        gvfs_root.as_deref(),
+        &gvfs,
+        &user_unmountable(&fstab),
+    )
 }
 
 /// The GVfs share holding `path` when it lies under `gvfs_root` (the GVfs FUSE bridge,
@@ -652,6 +731,39 @@ pub use crate::drives::wait_for_change;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// S32: what "System mounts" adds on a machine like the owner's, and what it never does.
+    #[test]
+    fn system_mounts_are_the_disk_mounts_left_out() {
+        let entry = |at: &str, fs: &str, source: &str| MountEntry {
+            mount_point: at.into(),
+            fs_type: fs.into(),
+            source: source.into(),
+            options: "rw".into(),
+        };
+        let entries = [
+            entry("/", "zfs", "zpcachyos/ROOT/cos/root"),
+            entry("/boot", "vfat", "/dev/nvme0n1p1"),
+            entry("/home", "zfs", "zpcachyos/ROOT/cos/home"),
+            entry("/mnt/raid6", "zfs", "tank"),
+            entry("/var/log", "zfs", "zpcachyos/ROOT/cos/varlog"),
+            entry("/proc", "proc", "proc"),
+            entry("/run/user/1000", "tmpfs", "tmpfs"),
+            entry("/snap/core/1", "squashfs", "/dev/loop3"),
+            entry("/tmp", "tmpfs", "tmpfs"),
+            entry("/srv/share", "nfs4", "nas:/share"),
+            entry("/home", "zfs", "zpcachyos/ROOT/cos/home"),
+        ];
+        let listed = volumes_from_mounts(&entries, "me", None, &[], &[]);
+        let system = system_mounts(&entries, &listed);
+        let labels: Vec<&str> = system.iter().map(|v| v.label.as_str()).collect();
+        assert_eq!(labels, ["/boot", "/home", "/var/log"]);
+        assert!(
+            system
+                .iter()
+                .all(|v| v.kind == VolumeKind::Local && !v.can_unmount)
+        );
+    }
 
     #[test]
     fn a_drive_is_known_by_what_the_system_says_of_it() {
@@ -821,7 +933,7 @@ bad line
 45 40 8:17 / /mnt/raid6/stick rw shared:14 - ext4 /dev/sdb1 rw
 46 35 0:55 / /mnt/alone rw shared:15 - zfs bare/alone rw
 ";
-        let all = volumes_from_mounts(&parse_mountinfo(text.as_bytes()), "me", &[], &[]);
+        let all = volumes_from_mounts(&parse_mountinfo(text.as_bytes()), "me", None, &[], &[]);
         let shown: Vec<&str> = all
             .iter()
             .filter(|v| !is_nested_dataset(v, &all))
@@ -841,7 +953,13 @@ bad line
             OsString::from("sftp:host=mars,user=me"),
             OsString::from("smb-share:server=nas,share=media"),
         ];
-        let v = volumes_from_mounts(&e, "me", &shares, &[]);
+        let v = volumes_from_mounts(
+            &e,
+            "me",
+            Some(Path::new("/run/user/1000/gvfs")),
+            &shares,
+            &[],
+        );
         let labels: Vec<(&str, VolumeKind)> =
             v.iter().map(|v| (v.label.as_str(), v.kind)).collect();
         assert_eq!(
@@ -863,6 +981,76 @@ bad line
         );
     }
 
+    /// N15: another session's GVfs bridge in the mount table (another user, or a test's
+    /// private one) doesn't list this session's shares again, or its own.
+    #[test]
+    fn only_this_sessions_gvfs_shares_are_listed() {
+        let text = format!(
+            "{SAMPLE}61 31 0:51 / /tmp/test/runtime/gvfs rw,nosuid shared:41 - fuse.gvfsd-fuse gvfsd-fuse rw\n"
+        );
+        let e = parse_mountinfo(text.as_bytes());
+        let shares = [OsString::from("smb-share:server=nas,share=media")];
+        let at = |root: Option<&Path>| -> Vec<PathBuf> {
+            volumes_from_mounts(&e, "me", root, &shares, &[])
+                .into_iter()
+                .filter(is_gvfs_share)
+                .filter_map(|v| v.mount_point)
+                .collect()
+        };
+        let test = Path::new("/tmp/test/runtime/gvfs");
+        assert_eq!(
+            at(Some(test)),
+            [test.join("smb-share:server=nas,share=media")]
+        );
+        let own = Path::new("/run/user/1000/gvfs");
+        assert_eq!(
+            at(Some(own)),
+            [own.join("smb-share:server=nas,share=media")]
+        );
+        assert!(at(None).is_empty(), "no bridge of this session's");
+    }
+
+    #[test]
+    fn the_mount_helpers_shares_can_be_disconnected() {
+        let line = |id: u32, at: &str, fs: &str, source: &str| {
+            format!("{id} 1 0:{id} / {at} rw,nosuid,nodev - {fs} {source} rw\n")
+        };
+        let table = [
+            line(
+                40,
+                "/run/media/me/net/media\\040on\\040nas",
+                "cifs",
+                "//nas/media",
+            ),
+            line(
+                41,
+                "/run/media/me/net/temp\\040on\\040freya",
+                "nfs4",
+                "freya:/temp",
+            ),
+            line(42, "/mnt/other", "cifs", "//nas/other"),
+            line(43, "/run/media/you/net/x\\040on\\040nas", "cifs", "//nas/x"),
+        ]
+        .concat();
+        let v = volumes_from_mounts(&parse_mountinfo(table.as_bytes()), "me", None, &[], &[]);
+        let unmountable = |at: &str| {
+            v.iter()
+                .find(|v| v.mount_point.as_deref() == Some(Path::new(at)))
+                .map(|v| (v.kind, v.can_unmount))
+        };
+        let network = Some((VolumeKind::Network, true));
+        assert_eq!(unmountable("/run/media/me/net/media on nas"), network);
+        assert_eq!(unmountable("/run/media/me/net/temp on freya"), network);
+        assert_eq!(
+            unmountable("/mnt/other"),
+            Some((VolumeKind::Network, false))
+        );
+        assert_eq!(
+            unmountable("/run/media/you/net/x on nas"),
+            Some((VolumeKind::Network, false))
+        );
+    }
+
     #[test]
     fn fstab_user_mounts_can_be_unmounted() {
         let fstab = b"\
@@ -879,14 +1067,20 @@ nas:/other /mnt/other nfs4 rw,username=x 0 0
             [PathBuf::from("/mnt/nas"), PathBuf::from("/mnt/My Media")]
         );
         let e = parse_mountinfo(SAMPLE.as_bytes());
-        let v = volumes_from_mounts(&e, "me", &[], &user);
+        let v = volumes_from_mounts(&e, "me", None, &[], &user);
         let nas = v.iter().find(|v| v.label == "nas").unwrap();
         assert!(nas.can_unmount, "fstab says user");
-        let v = volumes_from_mounts(&e, "me", &[], &[]);
+        let v = volumes_from_mounts(&e, "me", None, &[], &[]);
         let nas = v.iter().find(|v| v.label == "nas").unwrap();
         assert!(!nas.can_unmount, "only root may unmount it");
         let shares = [OsString::from("smb-share:server=nas,share=media")];
-        let v = volumes_from_mounts(&e, "me", &shares, &[]);
+        let v = volumes_from_mounts(
+            &e,
+            "me",
+            Some(Path::new("/run/user/1000/gvfs")),
+            &shares,
+            &[],
+        );
         assert!(is_gvfs_share(
             v.iter().find(|v| v.label == "media on nas").unwrap()
         ));
@@ -922,6 +1116,19 @@ nas:/other /mnt/other nfs4 rw,username=x 0 0
         assert_eq!(
             gvfs_address("sftp:host=mars,user=me").as_deref(),
             Some("sftp://me@mars/")
+        );
+        // A port GVfs names is kept (N14: Connect As… reached port 445 without it).
+        assert_eq!(
+            gvfs_address("smb-share:port=4455,server=127.0.0.1,share=private,user=me").as_deref(),
+            Some("smb://127.0.0.1:4455/private")
+        );
+        assert_eq!(
+            gvfs_address("smb-share:port=x,server=fe80::1,share=s").as_deref(),
+            Some("smb://[fe80::1]/s")
+        );
+        assert_eq!(
+            gvfs_address("sftp:host=mars,port=2222").as_deref(),
+            Some("sftp://mars:2222/")
         );
         assert_eq!(gvfs_address("dav:host=x"), None);
         assert_eq!(

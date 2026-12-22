@@ -31,6 +31,9 @@ pub(super) const LIST_PAD_Y: f32 = 4.;
 /// more than its type's icon.
 pub(super) const ROW_THUMBNAIL: f32 = 48.;
 
+/// A line of an icon's wrapped name (S18). A one-line name keeps the theme's line height.
+pub(super) const LABEL_LINE: f32 = 18.;
+
 /// About how high a group's heading is among the tiles.
 const HEADING: f32 = 34.;
 
@@ -42,21 +45,33 @@ pub(super) struct Grid {
     /// Row pitch: tile plus the gap below it.
     pub row_h: f32,
     pub icon: f32,
+    /// The tile's padding above and below.
+    pub pad: f32,
+}
+
+/// An icon tile's padding above and below: 10, or 6 when compact (S31).
+pub(super) fn tile_pad() -> f32 {
+    if crate::theme::compact() { 6. } else { 10. }
 }
 
 impl Grid {
-    pub fn new(width: f32, icon: f32) -> Self {
+    /// Tiles for `icon`-sized icons whose names take up to `lines` lines (S18), with `pad`
+    /// above and below (S31).
+    pub fn new(width: f32, icon: f32, lines: u8, pad: f32) -> Self {
         let min_tile = icon + 48.; // 64 px icon → the design's 112 px minimum
         let avail = (width - 2. * GRID_PAD).max(min_tile);
         let cols = (((avail + GRID_GAP) / (min_tile + GRID_GAP)).floor() as usize).max(1);
         let tile_w = (avail - GRID_GAP * (cols as f32 - 1.)) / cols as f32;
-        let tile_h = icon + 64.;
+        // The gaps and the size line take 24; a one-line name the design's 20.
+        let name = (LABEL_LINE * f32::from(lines.max(1))).max(20.);
+        let tile_h = icon + 2. * pad + 24. + name;
         Self {
             cols,
             tile_w,
             tile_h,
             row_h: tile_h + GRID_GAP,
             icon,
+            pad,
         }
     }
 
@@ -360,7 +375,12 @@ impl Shell {
         let w = crate::scale::units(self.view_bounds.size.width);
         // First frame: nothing measured yet; assume the default window minus the sidebar.
         let w = if w > 1. { w } else { 1280. - 221. };
-        Grid::new(w, self.settings.icon_size())
+        Grid::new(
+            w,
+            self.icon_size(),
+            crate::settings::icon_label_lines(),
+            tile_pad(),
+        )
     }
 
     pub(super) fn scroll_offset(&self) -> Point<Pixels> {
@@ -747,7 +767,7 @@ impl Shell {
             let (ic, color) = kind_icon(e.kind, p);
             icon(ic, size, color).into_any_element()
         };
-        decorate(glyph, e, size, p, cx)
+        decorate(glyph, e, self.git_status(e, cx), size, p, cx)
     }
 
     /// The icon view's and preview's large glyph: a filled folder, or a page with the
@@ -757,7 +777,8 @@ impl Shell {
             GlyphSize::Tile(a) => a,
             GlyphSize::Preview => 112.,
         };
-        decorate(self.bare_glyph(e, at, p, cx), e, area, p, cx)
+        let git = self.git_status(e, cx);
+        decorate(self.bare_glyph(e, at, p, cx), e, git, area, p, cx)
     }
 
     fn bare_glyph(&self, e: &Entry, at: GlyphSize, p: Palette, cx: &App) -> AnyElement {
@@ -876,23 +897,40 @@ impl Shell {
 
 /// Emblems and translucency on an item's icon or thumbnail (B10), as Dolphin draws them: hidden
 /// items at half opacity, and a badge in the corner for a symbolic link, a mount point, or an
-/// item this user can't open (a lock).
-fn decorate(glyph: AnyElement, e: &Entry, size: f32, p: Palette, cx: &App) -> AnyElement {
+/// item this user can't open (a lock); and how it stands with Git (B24), in colour.
+fn decorate(
+    glyph: AnyElement,
+    e: &Entry,
+    git: Option<xx_sys::git::GitStatus>,
+    size: f32,
+    p: Palette,
+    cx: &App,
+) -> AnyElement {
+    use xx_sys::git::GitStatus;
     static WHO: std::sync::LazyLock<xx_core::entry::Identity> =
         std::sync::LazyLock::new(xx_core::entry::Identity::current);
     let mut emblems = Vec::new();
     if !e.readable_by(&WHO) {
-        emblems.push(("lock", "Can't be opened"));
+        emblems.push(("lock", "Can't be opened", p.text));
     }
     if e.is_alias {
-        emblems.push(("link", "Alias"));
+        emblems.push(("link", "Alias", p.text));
     } else if e.is_symlink {
-        emblems.push(("link", "Link"));
+        emblems.push(("link", "Link", p.text));
     } else if e.mount_point {
-        emblems.push(("drive", "Mount point"));
+        emblems.push(("drive", "Mount point", p.text));
     }
     if e.cloud.as_ref().is_some_and(|status| status.shared) {
-        emblems.push(("users", "Shared"));
+        emblems.push(("users", "Shared", p.text));
+    }
+    if let Some(git) = git {
+        let (ic, color) = match git {
+            GitStatus::Untracked => ("question", p.text_muted),
+            GitStatus::Added => ("plus", p.success),
+            GitStatus::Modified => ("pencil", p.warning),
+            GitStatus::Conflicted => ("exclamation", p.danger),
+        };
+        emblems.push((ic, git.label(), color));
     }
     emblems.truncate(2);
     if !e.hidden && emblems.is_empty() {
@@ -905,34 +943,39 @@ fn decorate(glyph: AnyElement, e: &Entry, size: f32, p: Palette, cx: &App) -> An
         .flex_none()
         .when(e.hidden, |d| d.opacity(0.5))
         .child(glyph)
-        .children(emblems.into_iter().enumerate().map(|(i, (ic, label))| {
-            let corner = div()
-                .absolute()
-                .bottom(px(-badge * 0.2))
-                .size(px(badge))
-                .rounded_full()
-                .bg(p.background)
-                .border_1()
-                .border_color(p.border)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(if ic == "lock" && badge > 14. {
-                    // Its two lines run together on the small mark of a list row.
-                    badge_icon("lock-badge", badge * 0.72, badge * 0.72, p.dark, cx)
-                        .into_any_element()
-                } else {
-                    icon(ic, badge * 0.72, p.text).into_any_element()
-                })
-                .id(gpui::SharedString::from(format!("emblem-{label}")))
-                .aria_label(label);
-            // The first emblem sits bottom-right; a second one bottom-left.
-            if i == 0 {
-                corner.right(px(-badge * 0.2))
-            } else {
-                corner.left(px(-badge * 0.2))
-            }
-        }))
+        .children(
+            emblems
+                .into_iter()
+                .enumerate()
+                .map(|(i, (ic, label, color))| {
+                    let corner = div()
+                        .absolute()
+                        .bottom(px(-badge * 0.2))
+                        .size(px(badge))
+                        .rounded_full()
+                        .bg(p.background)
+                        .border_1()
+                        .border_color(p.border)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(if ic == "lock" && badge > 14. {
+                            // Its two lines run together on the small mark of a list row.
+                            badge_icon("lock-badge", badge * 0.72, badge * 0.72, p.dark, cx)
+                                .into_any_element()
+                        } else {
+                            icon(ic, badge * 0.72, color).into_any_element()
+                        })
+                        .id(gpui::SharedString::from(format!("emblem-{label}")))
+                        .aria_label(label);
+                    // The first emblem sits bottom-right; a second one bottom-left.
+                    if i == 0 {
+                        corner.right(px(-badge * 0.2))
+                    } else {
+                        corner.left(px(-badge * 0.2))
+                    }
+                }),
+        )
         .into_any_element()
 }
 
@@ -995,19 +1038,31 @@ mod tests {
     #[test]
     fn grid_matches_the_design_at_1280() {
         // 1280 window − 221 sidebar = 1059 content; − 32 padding = 1027 → 8 columns.
-        let g = Grid::new(1059., 64.);
+        let g = Grid::new(1059., 64., 1, 10.);
         assert_eq!(g.cols, 8);
         assert!(g.tile_w >= 112.);
         assert_eq!(g.tile_h, 128.);
-        let narrow = Grid::new(100., 64.);
+        let narrow = Grid::new(100., 64., 1, 10.);
         assert_eq!(narrow.cols, 1);
-        let big = Grid::new(1059., 256.);
+        let big = Grid::new(1059., 256., 1, 10.);
         assert_eq!(big.cols, 3);
+        // S18: each line a name may take beyond the first makes the tiles taller, not wider.
+        let two = Grid::new(1059., 64., 2, 10.);
+        assert_eq!((two.cols, two.tile_w), (g.cols, g.tile_w));
+        assert_eq!(two.tile_h, 64. + 44. + 36.);
+        assert_eq!(Grid::new(1059., 64., 4, 10.).tile_h, 64. + 44. + 72.);
+        assert_eq!(
+            Grid::new(1059., 64., 4, 10.).row_h,
+            64. + 44. + 72. + GRID_GAP
+        );
+        // S31: compact tiles are 8 px shorter, and as wide.
+        let compact = Grid::new(1059., 64., 1, 6.);
+        assert_eq!((compact.cols, compact.tile_h), (g.cols, 120.));
     }
 
     #[test]
     fn grid_hits() {
-        let g = Grid::new(1059., 64.);
+        let g = Grid::new(1059., 64., 1, 10.);
         let r = |x0: f32, y0: f32, x1: f32, y1: f32| {
             // Grid::hits takes design-space bounds. Other UI tests can change the
             // process-wide scale, so don't feed already scaled pixels to it.

@@ -66,7 +66,11 @@ if [[ "${1:-}" == --nested ]]; then
             pos=$(at e3-submenu "$3") || fail "the submenu has $3"
             read -r x y <<< "$pos"
         else
-            pos=$(at e3-menu "$2") || fail "the menu has $2"
+            # The WORD on Extract Here's row: the menu also has Open Terminal Here.
+            top=$(awk -F '\t' '$1 == "Extract" && (t == "" || $3 < t) { t = $3 } END { print t }' "$W/e3-menu.words")
+            pos=$(awk -F '\t' -v w="^$2[|.,:;!]*$" -v y="${top:-0}" \
+                '$1 ~ w && $3 - y <= 4 && y - $3 <= 4 { print $2, $3; exit }' "$W/e3-menu.words")
+            [[ -n "$pos" ]] || fail "the menu has Extract $2"
             read -r x y <<< "$pos"
         fi
         ptr move "$x" "$y" click
@@ -74,7 +78,9 @@ if [[ "${1:-}" == --nested ]]; then
     "$cargo_target/debug/spike-set-scale" 1 1280 800 >/dev/null
     "$cargo_target/debug/xxplorer" "$h" >"$W/app.log" 2>&1 &
     app=$!
-    sleep 3
+    # Under load the window can take seconds to show: wait until the app answers on D-Bus.
+    for _ in {1..150}; do [[ -n "$(here)" ]] && break; sleep 0.1; done
+    sleep 2
     before=$(rss)
     # Rows: big.tar.zst (101), damaged.tar.gz (133).
     menu_pick 101 Here

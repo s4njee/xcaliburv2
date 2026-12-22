@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 use crate::mime::MimeDb;
 
+pub const XVIEW_DESKTOP_ID: &str = "dev.xcalibur.xview.desktop";
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct DesktopEntry {
     /// Desktop file ID, e.g. `org.kde.kate.desktop`.
@@ -115,6 +117,32 @@ pub(crate) fn which(prog: &str) -> bool {
     std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).any(|d| d.join(prog).is_file()))
         .unwrap_or(false)
+}
+
+fn xview_exec_valid(entry: &DesktopEntry) -> bool {
+    let Some(args) = entry.exec.as_deref().and_then(crate::launch::tokenize) else {
+        return false;
+    };
+    !entry.terminal
+        && args.iter().any(|arg| arg == "%F")
+        && args
+            .first()
+            .is_some_and(|program| executable(&program.replace("%%", "%")))
+}
+
+fn executable(program: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let executable = |path: &Path| {
+        path.metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    };
+    if program.contains('/') {
+        executable(Path::new(program))
+    } else {
+        std::env::var_os("PATH").is_some_and(|paths| {
+            std::env::split_paths(&paths).any(|dir| executable(&dir.join(program)))
+        })
+    }
 }
 
 #[derive(Default)]
@@ -258,6 +286,13 @@ impl AppIndex {
             .get(id)
             .filter(|e| !e.hidden && e.exec.is_some())
             .filter(|e| e.try_exec.as_deref().is_none_or(which))
+            .filter(|e| e.id != XVIEW_DESKTOP_ID || xview_exec_valid(e))
+    }
+
+    /// xview's explicit handoff entry. It accepts the entire selection in one invocation.
+    pub fn xview(&self) -> Option<&DesktopEntry> {
+        self.usable(XVIEW_DESKTOP_ID)
+            .filter(|entry| !entry.no_display)
     }
 
     /// The default app for `mime`, walking the subclass ancestry (so `application/toml` falls
@@ -269,7 +304,12 @@ impl AppIndex {
             {
                 return Some(e);
             }
-            if let Some(e) = self.candidates_exact(&m).into_iter().next() {
+            // xview opts in to file associations through an explicit desktop preference.
+            if let Some(e) = self
+                .candidates_exact(&m)
+                .into_iter()
+                .find(|e| e.id != XVIEW_DESKTOP_ID)
+            {
                 return Some(e);
             }
         }
@@ -336,6 +376,49 @@ mod tests {
     fn write(dir: &Path, name: &str, body: &str) {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::write(dir.join(name), body).unwrap();
+    }
+
+    #[test]
+    fn xview_is_available_without_becoming_an_implicit_default() {
+        let root = tempfile::tempdir().unwrap();
+        let apps = root.path().join("applications");
+        let conf = root.path().join("mimeapps.list");
+        let mime_db = MimeDb::load();
+        let template = "[Desktop Entry]\nType=Application\nName=xview\nExec=/usr/bin/true -- %F\nMimeType=image/png;\n";
+        write(&apps, XVIEW_DESKTOP_ID, template);
+        let index = AppIndex::load_from(
+            std::slice::from_ref(&apps),
+            std::slice::from_ref(&conf),
+            "C",
+        );
+        assert!(index.xview().is_some());
+        assert_eq!(
+            index.apps_for(&mime_db, "image/png")[0].id,
+            XVIEW_DESKTOP_ID
+        );
+        assert!(index.default_for(&mime_db, "image/png").is_none());
+        write(
+            root.path(),
+            "mimeapps.list",
+            &format!("[Default Applications]\nimage/png={XVIEW_DESKTOP_ID};\n"),
+        );
+        let index = AppIndex::load_from(
+            std::slice::from_ref(&apps),
+            std::slice::from_ref(&conf),
+            "C",
+        );
+        assert_eq!(
+            index.default_for(&mime_db, "image/png").unwrap().id,
+            XVIEW_DESKTOP_ID
+        );
+        write(
+            &apps,
+            XVIEW_DESKTOP_ID,
+            &template.replace("/usr/bin/true", "/no-such-xview"),
+        );
+        let index = AppIndex::load_from(&[apps], &[conf], "C");
+        assert!(index.xview().is_none());
+        assert!(index.apps_for(&mime_db, "image/png").is_empty());
     }
 
     #[test]

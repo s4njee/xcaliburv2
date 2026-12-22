@@ -1,0 +1,155 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XXBACKUP 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xxbackup \- Back up files and restore snapshots
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxxbackup\fR [\fB\-\-repo\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-command\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIsubcommands\fR>
+.SH DESCRIPTION
+The command line currently supports a simulated backup for testing progress reporting
+and scripts. Repository commands marked "not yet implemented" exit with an error.
+No command reads a password file, runs a password command or changes a repository.
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-\-repo\fR \fI<REPO>\fR
+Local repository path or configured name
+.TP
+\fB\-\-password\-file\fR \fI<FILE>\fR
+Read the password from FILE (reserved, currently unused)
+.TP
+\fB\-\-password\-command\fR \fI<COMMAND>\fR
+Read the password from COMMAND\*(Aqs stdout (reserved, currently unused)
+.TP
+\fB\-\-json\fR
+Stream one JSON object per job event to stdout
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+Suppress human\-readable progress and summaries
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Show job phases (\-vv also shows individual entries)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SUBCOMMANDS
+.TP
+xxbackup\-init(1)
+Create a repository (not yet implemented)
+.TP
+xxbackup\-key(1)
+List, add, remove, export or rotate keys and change passwords (not yet implemented)
+.TP
+xxbackup\-backup(1)
+Back up files, standard input or command output (not yet implemented)
+.TP
+xxbackup\-snapshots(1)
+List and filter snapshots (not yet implemented)
+.TP
+xxbackup\-ls(1)
+List paths in a snapshot (not yet implemented)
+.TP
+xxbackup\-find(1)
+Search snapshots by name or hash (not yet implemented)
+.TP
+xxbackup\-diff(1)
+Compare two snapshots (not yet implemented)
+.TP
+xxbackup\-restore(1)
+Restore a snapshot or selected paths (not yet implemented)
+.TP
+xxbackup\-dump(1)
+Stream a file or directory from a snapshot (not yet implemented)
+.TP
+xxbackup\-mount(1)
+Mount snapshots read\-only with FUSE (not yet implemented)
+.TP
+xxbackup\-stats(1)
+Show repository size and deduplication statistics (not yet implemented)
+.TP
+xxbackup\-forget(1)
+Select snapshots for removal under a retention policy (not yet implemented)
+.TP
+xxbackup\-prune(1)
+Remove unreferenced data and repack parts (not yet implemented)
+.TP
+xxbackup\-check(1)
+Verify repository structure and stored data (not yet implemented)
+.TP
+xxbackup\-repair(1)
+Rebuild an index or repair damaged snapshots (not yet implemented)
+.TP
+xxbackup\-copy(1)
+Copy snapshots between repositories (not yet implemented)
+.TP
+xxbackup\-replicate(1)
+Continuously replicate a repository (not yet implemented)
+.TP
+xxbackup\-rewrite(1)
+Create a revised snapshot with selected paths removed (not yet implemented)
+.TP
+xxbackup\-unlock(1)
+Remove stale repository locks (not yet implemented)
+.TP
+xxbackup\-serve(1)
+Serve a repository to remote clients (not yet implemented)
+.TP
+xxbackup\-import\-tar(1)
+Import a tar stream as a snapshot (not yet implemented)
+.TP
+xxbackup\-export(1)
+Export a standalone snapshot to disk or tape (not yet implemented)
+.TP
+xxbackup\-drill(1)
+Run a verification restore (not yet implemented)
+.TP
+xxbackup\-daemon(1)
+Control the backup daemon (not yet implemented)
+.TP
+xxbackup\-plan(1)
+Validate, import, export or compare backup plans (not yet implemented)
+.TP
+xxbackup\-role(1)
+Print a repository access policy (not yet implemented)
+.TP
+xxbackup\-fake\-job(1)
+Simulate a backup to test progress and exit codes without accessing files
+.SH OUTPUT
+With \fB\-\-json\fR, each line on standard output contains one job event.
+The \fBevent\fR field identifies the event and \fBdata\fR holds its payload.
+A completed job emits a final \fBfinished\fR event with counters, including on partial
+success. Check the exit status to distinguish complete and partial success.
+Failed and cancelled jobs end without a finished event.
+Diagnostics go to standard error. Quiet and verbose modes leave JSON events intact.
+.SH EXIT STATUS
+.TP
+.B 0
+Success.
+.TP
+.B 1
+Fatal error, cancellation, invalid usage or an unimplemented command.
+.TP
+.B 3
+Partial success. The job completed but some entries failed.
+.SH EXAMPLES
+Stream a simulated job as newline-delimited JSON.
+.PP
+.nf
+xxbackup \-\-json fake\-job
+.fi
+.PP
+Exercise partial success without opening the named file.
+.PP
+.nf
+xxbackup fake\-job example.txt \-\-outcome partial
+.fi

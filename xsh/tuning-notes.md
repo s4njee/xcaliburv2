@@ -401,6 +401,17 @@ Measured as context switches from `/proc/PID/task/*/status` over 330 s, two buil
 - **On a Raspberry Pi 5 copies matter.** A profile of the holder sending at 110 MiB/s: 58% AES-GCM (aws-lc's ARMv8
   kernel) and 33% `memcpy`. On freya one copy of a GiB costs 0.02 s. `perf` works on neo without root for one's own
   processes (`perf record -e cycles:u -p PID`).
+- (2026-12-16) **Encrypt from where the data is.** aws-lc-rs 1.19 has `LessSafeKey::seal_out_of_place_scatter`: one
+  slice of plaintext in, ciphertext out elsewhere, and an extra slice (a TLS 1.3 record's type byte) encrypted ahead of
+  the tag. It works for AES-GCM and ChaCha20, and rustls reads the records. It saved 3–4% of CPU per GiB on both
+  machines.
+- **But a read straight into a big buffer costs more than a copy, on the Pi.** `readv` from a pipe into a 16 MiB ring
+  took 59 µs per read against 24 µs into a 256 KiB buffer that stays in cache, which then costs a `memcpy`. Writes to
+  cold memory are what cost; moving them from user space into the kernel makes them dearer.
+- **The arm64 build's `memcpy` is zig's compiler-rt** (musl), a loop of 16-byte loads and stores. glibc's is faster,
+  which matters most on the Pi.
+- **Tokio stops reading once a read comes back short** (epoll and kqueue say when more arrives). A loop built on
+  `AsyncFd::try_io` must do the same with `clear_ready`, or it reads in small pieces.
 
 ## BBR3 in noq (xsh)
 

@@ -97,6 +97,9 @@ impl Shell {
                 Some(original) => self.show_item(original, cx),
                 None => self.status_notice("What this link points to is gone".into(), cx),
             }
+        } else if self.is_searching() {
+            // V4: in search results, Recents and Tags, Finder's ⌘R: the item in its folder.
+            self.show_item(path, cx);
         }
     }
 

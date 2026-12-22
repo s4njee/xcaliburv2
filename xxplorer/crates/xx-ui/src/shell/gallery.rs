@@ -18,6 +18,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, canvas, div, img, list,
     prelude::*,
 };
+use mkit::button::{Button, Size as ButtonSize, Variant};
 use mkit::context_menu::MenuItem;
 use xx_gallery::{Album, Item};
 
@@ -72,8 +73,28 @@ impl Show {
     }
 }
 
-/// Thumbnail sizes, in design units.
-const TILES: [(&str, f32); 3] = [("S", 96.), ("M", 132.), ("L", 180.)];
+/// The thumbnail sizes the status bar's zoom slider (and Ctrl+= and Ctrl+−) steps through, in
+/// design units.
+const TILE_SIZES: [f32; 10] = [64., 80., 96., 112., 132., 156., 180., 220., 260., 320.];
+/// The page's S, M and L buttons: three of those steps.
+const PRESETS: [(&str, usize); 3] = [("S", 2), ("M", 4), ("L", 6)];
+/// M.
+const DEFAULT_TILE: usize = 4;
+
+/// The step nearest `size` (the remembered `[gallery] size`), or M.
+fn tile_level(size: Option<u16>) -> usize {
+    let Some(size) = size else {
+        return DEFAULT_TILE;
+    };
+    let size = f32::from(size);
+    (0..TILE_SIZES.len())
+        .min_by(|&a, &b| {
+            (TILE_SIZES[a] - size)
+                .abs()
+                .total_cmp(&(TILE_SIZES[b] - size).abs())
+        })
+        .unwrap_or(DEFAULT_TILE)
+}
 
 #[derive(Clone, Debug, PartialEq)]
 struct Key {
@@ -107,16 +128,25 @@ pub(super) struct View {
     selected: Option<PathBuf>,
     list: ListState,
     layout: RefCell<Option<(Key, Rc<Layout>)>>,
+    /// This visit asked for all the thumbnails, and which scan of the Gallery they were asked
+    /// for (a scan still finding photos adds more).
+    making: bool,
+    queued: std::cell::Cell<Option<u64>>,
+    /// The thumbnails' width as last drawn, for the size to make them at.
+    tile_w: std::cell::Cell<f32>,
     /// The index state last published to `Locations`: (generation, scanning).
     published: std::cell::Cell<(u64, bool)>,
 }
 
 impl View {
-    fn new() -> Self {
+    fn new(tile: usize) -> Self {
         Self {
             scope: None,
             show: Show::All,
-            tile: 1,
+            tile,
+            making: false,
+            queued: std::cell::Cell::new(None),
+            tile_w: std::cell::Cell::new(TILE_SIZES[tile]),
             selected: None,
             list: ListState::new(0, ListAlignment::Top, gpui::px(600.)),
             layout: RefCell::new(None),
@@ -284,6 +314,43 @@ impl Shell {
         self.gallery.is_some()
     }
 
+    /// While the Gallery covers the pane, the zoom slider sizes its thumbnails: the step it is
+    /// at and the last one.
+    pub(super) fn gallery_zoom(&self) -> Option<(u8, u8)> {
+        let view = self.gallery.as_ref()?;
+        Some((view.tile as u8, (TILE_SIZES.len() - 1) as u8))
+    }
+
+    /// Back to M; false when no Gallery covers the pane.
+    pub(super) fn reset_gallery_zoom(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.gallery.is_none() {
+            return false;
+        }
+        self.set_gallery_zoom(DEFAULT_TILE, cx);
+        true
+    }
+
+    /// The Gallery's thumbnail size, for the status bar.
+    pub(super) fn gallery_tile_size(&self) -> Option<f32> {
+        Some(TILE_SIZES[self.gallery.as_ref()?.tile])
+    }
+
+    /// Size the Gallery's thumbnails at step `level` (clamped), and remember it. Whether it
+    /// changed; false when no Gallery covers the pane.
+    pub(super) fn set_gallery_zoom(&mut self, level: usize, cx: &mut Context<Self>) -> bool {
+        let level = level.min(TILE_SIZES.len() - 1);
+        let Some(view) = &mut self.gallery else {
+            return false;
+        };
+        if view.tile == level {
+            return false;
+        }
+        view.tile = level;
+        crate::settings::set_gallery_size(TILE_SIZES[level] as u16, cx);
+        cx.notify();
+        true
+    }
+
     pub(super) fn can_go_up_in_gallery(&self) -> bool {
         self.gallery
             .as_ref()
@@ -301,7 +368,8 @@ impl Shell {
             .update(cx, |field, cx| field.set_query(String::new(), cx));
         self.listing.set_filter("");
         self.listing.clear_selection();
-        self.gallery = Some(View::new());
+        let tile = tile_level(crate::settings::gallery(cx).size);
+        self.gallery = Some(View::new(tile));
         crate::gallery::ensure(cx);
         self.publish(cx);
         cx.notify();
@@ -430,6 +498,8 @@ impl Shell {
                 MenuItem::new("pin-file", "Pin to My Computer").icon("icons/monitor.svg")
             },
             MenuItem::new("copy-path", "Copy path").icon("icons/link.svg"),
+            MenuItem::separator(),
+            MenuItem::new("gallery-make-thumbnails", "Make all thumbnails").icon("icons/image.svg"),
         ];
         if let Some(item) = crate::gallery::snapshot(cx)
             .items
@@ -437,6 +507,9 @@ impl Shell {
             .find(|item| item.path == path)
         {
             let entry = media_entry(item, cx);
+            if super::xview::eligible(&[&entry], cx) {
+                items.insert(1, MenuItem::new(super::xview::MENU_ID, super::xview::LABEL));
+            }
             if let Some(menu) = super::conversion::menu(&[&entry], cx) {
                 items.insert(2, menu);
             }
@@ -470,6 +543,7 @@ impl Shell {
         };
         match id {
             "gallery-open" => self.open_or_run(path, window, cx),
+            "gallery-make-thumbnails" => self.make_gallery_thumbnails(cx),
             "gallery-reveal" => {
                 if let Some(dir) = path.parent() {
                     self.navigate_and_select(dir.to_path_buf(), vec![path.clone()], cx);
@@ -524,11 +598,23 @@ impl Shell {
         };
         let snap = crate::gallery::snapshot(cx);
         let width = crate::scale::units(self.view_bounds.size.width).max(320.);
-        let base = TILES[view.tile].1;
+        let base = TILE_SIZES[view.tile];
         let avail = (width - 2. * PAD_X - SCRUBBER).max(base);
         let cols = (((avail + GAP) / (base + GAP)).floor() as usize).max(1);
         let tile_w = ((avail - GAP * (cols as f32 - 1.)) / cols as f32).floor();
         let layout = view.layout(&snap, cols);
+        view.tile_w.set(tile_w);
+        if view.making && view.queued.get() != Some(snap.generation) {
+            let entries: Vec<_> = snap
+                .items
+                .iter()
+                .map(|item| media_entry(item, cx))
+                .collect();
+            // None: the thumbnailers aren't known yet; the next frame asks again.
+            if crate::thumbnails::make_all(&entries, tile_w, cx).is_some() {
+                view.queued.set(Some(snap.generation));
+            }
+        }
         // A scan finished (or started) since `Locations` was last told: tell it.
         if view.published.get() != (snap.generation, snap.scanning) {
             view.published.set((snap.generation, snap.scanning));
@@ -666,6 +752,7 @@ impl Shell {
             .flex_1()
             .min_h_0()
             .child(strip)
+            .children(self.thumbnails_bar(view, &snap, p, cx))
             .child(body)
             // The pane's width, for the number of columns (as the file views record it).
             .child(
@@ -693,6 +780,98 @@ impl Shell {
                 .size_full(),
             )
             .into_any_element()
+    }
+
+    /// Make thumbnails of the whole Gallery at the size it shows, behind what is on screen.
+    fn make_gallery_thumbnails(&mut self, cx: &mut Context<Self>) {
+        crate::settings::set_gallery_offered(cx);
+        if let Some(view) = &mut self.gallery {
+            view.making = true;
+            view.queued.set(None);
+        }
+        cx.notify();
+    }
+
+    /// Under the header: on the first visit, the offer to make all the thumbnails; while they
+    /// are made, how far it got.
+    fn thumbnails_bar(
+        &self,
+        view: &View,
+        snap: &crate::gallery::Snapshot,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let button = |id: usize, label: &'static str, variant| {
+            Button::new(label)
+                .id(id)
+                .size(ButtonSize::Small)
+                .variant(variant)
+        };
+        let bar = div()
+            .id("gallery-thumbnails")
+            .debug_selector(|| "gallery-thumbnails".into())
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .px(px(PAD_X))
+            .py(px(8.))
+            .border_b_1()
+            .border_color(p.border)
+            .text_size(px(12.5));
+        if let Some((done, total)) = crate::thumbnails::making_all(cx) {
+            let fraction = done as f32 / total.max(1) as f32;
+            let text = format!(
+                "Making thumbnails… {} of {}",
+                xx_core::format_count(done as u64),
+                xx_core::format_count(total as u64)
+            );
+            return Some(
+                bar.role(Role::ProgressIndicator)
+                    .aria_label(SharedString::from(text.clone()))
+                    .child(div().text_color(p.text).whitespace_nowrap().child(text))
+                    .child(
+                        div().flex_1().h(px(4.)).rounded(px(2.)).bg(p.muted).child(
+                            div()
+                                .h_full()
+                                .rounded(px(2.))
+                                .bg(p.accent)
+                                .w(gpui::relative(fraction)),
+                        ),
+                    )
+                    .child(button(0, "Stop", Variant::Outline).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            crate::thumbnails::stop_making_all(cx);
+                            if let Some(view) = &mut this.gallery {
+                                view.making = false;
+                            }
+                            cx.notify();
+                        },
+                    )))
+                    .into_any_element(),
+            );
+        }
+        if view.making || snap.items.is_empty() || crate::settings::gallery(cx).offered {
+            return None;
+        }
+        let text = format!(
+            "Make thumbnails for all {} photos and videos now? Then the Gallery scrolls without \
+             waiting for them. They're made in the background, after what's on screen.",
+            xx_core::format_count(snap.items.len() as u64)
+        );
+        Some(
+            bar.child(div().flex_1().min_w_0().text_color(p.text).child(text))
+                .child(
+                    button(1, "Make thumbnails", Variant::Default)
+                        .on_click(cx.listener(|this, _, _, cx| this.make_gallery_thumbnails(cx))),
+                )
+                .child(
+                    button(2, "Not now", Variant::Ghost).on_click(cx.listener(|_, _, _, cx| {
+                        crate::settings::set_gallery_offered(cx);
+                        cx.notify();
+                    })),
+                )
+                .into_any_element(),
+        )
     }
 
     /// The bar under the header: the Gallery folders (or the album's path), what to show and
@@ -799,6 +978,7 @@ impl Shell {
             .and_then(|path| snap.items.iter().find(|item| &item.path == path))
         {
             let entry = media_entry(item, cx);
+            right = right.children(self.xview_button("library-xview", &entry, p, cx));
             if let Some(kind) = crate::convert::Kind::from_entry(&entry) {
                 right = right.child(
                     toggle(
@@ -830,16 +1010,13 @@ impl Shell {
             );
         }
         right = right.child(div().w(px(10.)));
-        for (i, (label, _)) in TILES.iter().enumerate() {
+        for (i, (label, level)) in PRESETS.into_iter().enumerate() {
             right = right.child(
-                toggle(("gallery-size", i).into(), label, view.tile == i).on_click(cx.listener(
-                    move |this, _: &ClickEvent, _, cx| {
-                        if let Some(view) = &mut this.gallery {
-                            view.tile = i;
-                        }
-                        cx.notify();
-                    },
-                )),
+                toggle(("gallery-size", i).into(), label, view.tile == level).on_click(
+                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.set_gallery_zoom(level, cx);
+                    }),
+                ),
             );
         }
         div()
@@ -1101,4 +1278,97 @@ fn tile_row(
         .gap(px(GAP))
         .children(cells)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    #[test]
+    fn a_remembered_size_lands_on_the_nearest_step() {
+        assert_eq!(TILE_SIZES[tile_level(None)], 132., "M");
+        assert_eq!(TILE_SIZES[tile_level(Some(180))], 180.);
+        assert_eq!(TILE_SIZES[tile_level(Some(100))], 96.);
+        assert_eq!(tile_level(Some(32)), 0);
+        assert_eq!(tile_level(Some(512)), TILE_SIZES.len() - 1);
+        for (label, level) in PRESETS {
+            assert!(level < TILE_SIZES.len(), "{label}");
+        }
+    }
+
+    /// The status bar's zoom sizes the Gallery's thumbnails while it covers the pane, and
+    /// leaves the listing underneath alone (2026-12-16).
+    #[gpui::test]
+    fn the_zoom_slider_sizes_the_gallery(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            crate::theme::apply(
+                crate::theme::ThemeChoice::Dark,
+                gpui::WindowAppearance::Dark,
+                cx,
+            );
+            cx.set_global(crate::Views(xx_core::ViewStore::default()));
+        });
+        let folder = temp.path().to_path_buf();
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::new(folder, cx));
+        cx.run_until_parked();
+        let listing = cx.update(|_, cx| {
+            shell.update(cx, |shell, cx| {
+                assert_eq!(shell.gallery_zoom(), None, "no Gallery yet");
+                let listing = shell.settings.zoom_level();
+                // Not `show_gallery`, which would index the real Pictures folder.
+                shell.gallery = Some(View::new(tile_level(None)));
+                cx.notify();
+                listing
+            })
+        });
+        cx.run_until_parked();
+        let slider_at = |shell: &Shell, cx: &App| {
+            let (key, slider, _) = shell.zoom_slider.as_ref().unwrap();
+            (key.1, slider.read(cx).values()[0])
+        };
+        cx.update(|_, cx| {
+            let level = shell.read(cx).gallery_zoom().unwrap().0;
+            assert_eq!(slider_at(shell.read(cx), cx), (true, f64::from(level)));
+            shell.update(cx, |shell, cx| {
+                shell.zoom(1, cx);
+                assert_eq!(shell.gallery_tile_size(), Some(156.));
+                shell.zoom(-3, cx);
+                assert_eq!(shell.gallery_tile_size(), Some(96.));
+                assert!(!shell.set_gallery_zoom(2, cx), "S is where it is");
+                assert!(shell.set_gallery_zoom(99, cx));
+                assert_eq!(shell.gallery_tile_size(), Some(320.), "clamped");
+                assert_eq!(
+                    shell.settings.zoom_level(),
+                    listing,
+                    "the listing kept its zoom"
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let last = (TILE_SIZES.len() - 1) as f64;
+            assert_eq!(
+                slider_at(shell.read(cx), cx),
+                (true, last),
+                "the slider follows"
+            );
+            shell.update(cx, |shell, cx| {
+                shell.reset_view_zoom(cx);
+                assert_eq!(shell.gallery_tile_size(), Some(132.), "back to M");
+                // "Make thumbnails": this visit asks for them, once the page is drawn.
+                shell.make_gallery_thumbnails(cx);
+                let view = shell.gallery.as_ref().unwrap();
+                assert!(view.making && view.queued.get().is_none());
+                shell.gallery = None;
+                shell.zoom(1, cx);
+                assert_ne!(
+                    shell.settings.zoom_level(),
+                    listing,
+                    "the listing's own again"
+                );
+            });
+        });
+    }
 }

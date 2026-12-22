@@ -4,7 +4,8 @@
 //   XV_SPIKE_SECONDS=N   quit after N seconds and print the numbers as one JSON line
 //   XV_SPIKE_WARMUP=N    seconds before measuring starts (default 2)
 //   XV_SPIKE_SOFTWARE=1  decode on the CPU instead of VA-API
-//   XV_SPIKE_ZEROCOPY=1  keep frames on the GPU: VA-API dmabufs imported through EGL (OpenGL backend)
+//   XV_SPIKE_ZEROCOPY=1  keep frames on the GPU: VA-API dmabufs imported into Vulkan, or through EGL
+//                        with QSG_RHI_BACKEND=opengl
 //   XV_SPIKE_SCREENSHOT=PATH  save the window to PATH just before quitting
 //   XV_SPIKE_GRAB=N      grab the pointer and keyboard N seconds after start
 //   QSG_RHI_BACKEND      vulkan (the default here), opengl
@@ -21,6 +22,7 @@
 #include <cstdio>
 
 #include "videoitem.h"
+#include "vulkanimport.h"
 #include "waylandinput.h"
 
 #include <QKeyEvent>
@@ -48,9 +50,7 @@ public:
 
 int main(int argc, char **argv)
 {
-    if (qEnvironmentVariableIsSet("XV_SPIKE_ZEROCOPY"))
-        QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL);
-    else if (qEnvironmentVariableIsEmpty("QSG_RHI_BACKEND"))
+    if (qEnvironmentVariableIsEmpty("QSG_RHI_BACKEND"))
         QQuickWindow::setGraphicsApi(QSGRendererInterface::Vulkan);
     QGuiApplication app(argc, argv);
     app.setApplicationName("xv-qt6-spike");
@@ -68,6 +68,9 @@ int main(int argc, char **argv)
     // GPU timestamps, so QRhiCommandBuffer::lastCompletedGpuTime reports the item's GPU time.
     QQuickGraphicsConfiguration config;
     config.setTimestamps(true);
+    // Ignored on OpenGL. Vulkan needs these to import the decoder's dmabufs.
+    if (qEnvironmentVariableIsSet("XV_SPIKE_ZEROCOPY"))
+        config.setDeviceExtensions(VulkanImport::deviceExtensions());
     window->setGraphicsConfiguration(config);
     window->show();
     KeyLog keylog;

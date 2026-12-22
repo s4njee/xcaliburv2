@@ -42,6 +42,8 @@ struct Stats {
     // GPU time of the item's last completed frame (QRhiCommandBuffer::lastCompletedGpuTime).
     Series gpu;
     uint64_t shown = 0;
+    // Decoder surfaces imported into Vulkan so far. It stops growing once the pool is known.
+    uint64_t imported = 0;
     // From the moment a decoded frame was handed to Qt until the swap that first showed it.
     Series handoff_to_swap;
     // Interval between swaps of the whole window.

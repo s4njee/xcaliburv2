@@ -25,4 +25,5 @@ run -p xon --lib docs_tests
 run -p xsend --lib docs_tests
 run -p xt --lib docs_tests
 run -p xsum --lib docs_tests
+run -p xxbackup --bin xxbackup docs_tests
 git status --short -- man completions

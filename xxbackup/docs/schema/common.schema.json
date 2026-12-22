@@ -1,0 +1,194 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://xxbackup.invalid/v1/common.schema.json",
+  "$defs": {
+    "id": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
+    "hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "uint": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615},
+    "time": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"},
+    "snapshotId": {"type": "string", "pattern": "^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{16}$"},
+    "base64": {
+      "type": "string",
+      "pattern": "^(?:[a-zA-Z0-9+/]{4})*(?:[a-zA-Z0-9+/]{2}==|[a-zA-Z0-9+/]{3}=)?$"
+    },
+    "bytes": {
+      "oneOf": [
+        {"type": "string", "pattern": "^[^\\u0000]+$"},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["b64"],
+          "properties": {"b64": {"$ref": "common.schema.json#/$defs/base64", "minLength": 4}}
+        }
+      ]
+    },
+    "path": {
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^(?!\\.{1,2}(?:/|$))(?![\\s\\S]*?/\\.\\.?(?:/|$))[^/\\u0000]+(?:/[^/\\u0000]+)*$"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["b64"],
+          "properties": {"b64": {"$ref": "common.schema.json#/$defs/base64", "minLength": 4}}
+        }
+      ]
+    },
+    "part": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "size", "idx_b3", "idx_size"],
+      "properties": {
+        "id": {"$ref": "common.schema.json#/$defs/hash"},
+        "size": {"$ref": "common.schema.json#/$defs/uint"},
+        "idx_b3": {"$ref": "common.schema.json#/$defs/hash"},
+        "idx_size": {"$ref": "common.schema.json#/$defs/uint"}
+      }
+    },
+    "location": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["part", "member"],
+          "properties": {
+            "part": {"$ref": "common.schema.json#/$defs/hash"},
+            "member": {"$ref": "common.schema.json#/$defs/path"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["chunks"],
+          "properties": {
+            "chunks": {"type": "array", "items": {"$ref": "common.schema.json#/$defs/hash"}, "minItems": 1}
+          }
+        }
+      ]
+    },
+    "extent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["offset", "length"],
+      "properties": {
+        "offset": {"$ref": "common.schema.json#/$defs/uint"},
+        "length": {"type": "integer", "minimum": 1, "maximum": 18446744073709551615}
+      }
+    },
+    "entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "type",
+        "mode",
+        "uid",
+        "gid",
+        "uname",
+        "gname",
+        "mtime_ns",
+        "size",
+        "xattrs",
+        "acl",
+        "target",
+        "group",
+        "device",
+        "sparse",
+        "b3",
+        "loc"
+      ],
+      "properties": {
+        "path": {"$ref": "common.schema.json#/$defs/path"},
+        "type": {"enum": ["file", "dir", "symlink", "hardlink", "fifo", "char", "block"]},
+        "mode": {"type": "integer", "minimum": 0, "maximum": 4095},
+        "uid": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "gid": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "uname": {"oneOf": [{"type": "null"}, {"$ref": "common.schema.json#/$defs/bytes"}]},
+        "gname": {"oneOf": [{"type": "null"}, {"$ref": "common.schema.json#/$defs/bytes"}]},
+        "mtime_ns": {"type": "integer", "minimum": -9223372036854775808, "maximum": 9223372036854775807},
+        "size": {"$ref": "common.schema.json#/$defs/uint"},
+        "xattrs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "value"],
+            "properties": {
+              "name": {"$ref": "common.schema.json#/$defs/bytes"},
+              "value": {"$ref": "common.schema.json#/$defs/base64"}
+            }
+          }
+        },
+        "acl": {
+          "oneOf": [
+            {"type": "null"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["access", "default"],
+              "properties": {
+                "access": {"oneOf": [{"type": "null"}, {"type": "string", "minLength": 1}]},
+                "default": {"oneOf": [{"type": "null"}, {"type": "string", "minLength": 1}]}
+              }
+            }
+          ]
+        },
+        "target": {"oneOf": [{"type": "null"}, {"$ref": "common.schema.json#/$defs/bytes"}]},
+        "group": {"oneOf": [{"type": "null"}, {"$ref": "common.schema.json#/$defs/uint"}]},
+        "device": {
+          "oneOf": [
+            {"type": "null"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["major", "minor"],
+              "properties": {
+                "major": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+                "minor": {"type": "integer", "minimum": 0, "maximum": 4294967295}
+              }
+            }
+          ]
+        },
+        "sparse": {
+          "oneOf": [
+            {"type": "null"},
+            {"type": "array", "items": {"$ref": "common.schema.json#/$defs/extent"}}
+          ]
+        },
+        "b3": {"$ref": "common.schema.json#/$defs/hash"},
+        "loc": {"$ref": "common.schema.json#/$defs/location"}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"type": {"enum": ["file", "hardlink"]}}},
+          "else": {"properties": {"loc": {"required": ["part"]}, "sparse": {"const": null}}}
+        },
+        {
+          "if": {"properties": {"type": {"enum": ["symlink", "hardlink"]}}},
+          "then": {"properties": {"target": {"$ref": "common.schema.json#/$defs/bytes"}}},
+          "else": {"properties": {"target": {"const": null}}}
+        },
+        {
+          "if": {"properties": {"type": {"enum": ["block", "char"]}}},
+          "then": {"properties": {"device": {"type": "object"}}},
+          "else": {"properties": {"device": {"const": null}}}
+        },
+        {
+          "if": {"properties": {"type": {"enum": ["hardlink"]}}},
+          "then": {
+            "properties": {
+              "group": {"$ref": "common.schema.json#/$defs/uint"},
+              "target": {"$ref": "common.schema.json#/$defs/path"}
+            }
+          }
+        },
+        {
+          "if": {"properties": {"type": {"enum": ["file", "hardlink"]}}},
+          "else": {"properties": {"group": {"const": null}, "size": {"const": 0}}}
+        }
+      ]
+    }
+  }
+}

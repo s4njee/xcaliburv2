@@ -376,6 +376,7 @@ pub fn merge(mut volumes: Vec<Volume>, disks: &[Disk]) -> Vec<Volume> {
             volume.can_unmount = true;
             volume.drive.clone_from(&disk.device);
             volume.image = disk.image;
+            volume.uuid.clone_from(&disk.uuid);
             if let Some(name) = &disk.name {
                 volume.label.clone_from(name);
             }
@@ -411,6 +412,7 @@ pub fn merge(mut volumes: Vec<Volume>, disks: &[Disk]) -> Vec<Volume> {
                 image: disk.image,
                 media: media_of(disks, disk),
                 read_only: false,
+                uuid: disk.uuid.clone(),
                 pool: None,
             });
             continue;
@@ -442,6 +444,7 @@ pub fn merge(mut volumes: Vec<Volume>, disks: &[Disk]) -> Vec<Volume> {
             image: disk.image,
             media: media_of(disks, disk),
             read_only: false,
+            uuid: disk.uuid.clone(),
             pool: None,
         });
     }
@@ -759,6 +762,7 @@ mod tests {
             image: false,
             media: crate::mounts::Media::Disk,
             read_only: false,
+            uuid: None,
             pool: None,
         }
     }

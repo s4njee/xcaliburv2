@@ -220,6 +220,15 @@ pub enum JobProgress {
         index: usize,
         bytes: u64,
     },
+    /// The copy reaches an entry (V22), named from the item's own name down: `Photos/a.jpg`
+    /// inside item `Photos`. Once for every entry `Planning` counted, folders included, so
+    /// what is left can be counted; `file` says a regular file's data comes next. For showing
+    /// only.
+    Entering {
+        index: usize,
+        path: PathBuf,
+        file: bool,
+    },
     Ready {
         index: usize,
     },
@@ -1600,6 +1609,9 @@ impl Job {
             let before = self.states[index].checkpoints.clone();
             let mut bytes = 0_u64;
             let mut dropped = Dropped::default();
+            // The entry reached, told with the progress report that follows at once: both go
+            // through `report`.
+            let entered = std::cell::RefCell::new(None::<(PathBuf, bool)>);
             #[cfg(target_os = "macos")]
             let plain = self.no_companions && !crate::native::stores_attributes(target);
             let copied = tree::copy_resume(
@@ -1611,8 +1623,19 @@ impl Job {
                 &mut CopyHooks {
                     before: &before,
                     progress: &mut |count| {
+                        if let Some((path, file)) = entered.borrow_mut().take() {
+                            report(JobProgress::Entering { index, path, file })?;
+                        }
                         bytes = bytes.saturating_add(count);
                         report(JobProgress::Copying { index, bytes })
+                    },
+                    entering: &mut |relative, file| {
+                        let path = if relative.as_os_str().is_empty() {
+                            PathBuf::from(name)
+                        } else {
+                            Path::new(name).join(relative)
+                        };
+                        *entered.borrow_mut() = Some((path, file));
                     },
                     save: &mut |entry| {
                         let record = entry.map(|entry| Record::Checkpoint { index, entry });

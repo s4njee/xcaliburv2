@@ -1,5 +1,7 @@
 #include "videoitem.h"
 #include "decoder.h"
+#include "dmabuf.h"
+#include "vulkanimport.h"
 
 #include <QFile>
 #include <QOpenGLContext>
@@ -9,11 +11,10 @@
 
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
-#include <drm_fourcc.h>
+#include <deque>
 
 extern "C" {
 #include <libavutil/frame.h>
-#include <libavutil/hwcontext_drm.h>
 #include <libavutil/pixfmt.h>
 }
 
@@ -60,7 +61,14 @@ QShader load_shader(const QString &name)
 class VideoRenderer : public QQuickRhiItemRenderer
 {
 public:
-    ~VideoRenderer() override { av_frame_free(&frame_); }
+    ~VideoRenderer() override
+    {
+        vulkan_.reset(); // waits for the GPU, so the frames below are no longer read
+        for (Retired &r : retired_)
+            av_frame_free(&r.frame);
+        av_frame_free(&frame_);
+        av_frame_free(&next_);
+    }
 
 protected:
     void initialize(QRhiCommandBuffer *) override
@@ -108,12 +116,22 @@ protected:
         const int64_t t0 = now_ns();
         QRhiResourceUpdateBatch *u = rhi()->nextResourceUpdateBatch();
         const bool fresh = next_ != nullptr;
+        // Give back the frames the GPU has finished with. Until then the decoder must not write
+        // over their surfaces.
+        tick_++;
+        while (!retired_.empty() && tick_ >= retired_.front().last_use + frames_in_flight()) {
+            av_frame_free(&retired_.front().frame);
+            retired_.pop_front();
+        }
         if (fresh) {
-            av_frame_free(&frame_);
+            if (frame_)
+                retired_.push_back({frame_, tick_ - 1});
             frame_ = next_;
             next_ = nullptr;
-            if (frame_->format == AV_PIX_FMT_DRM_PRIME)
-                import(frame_);
+            if (frame_->format == AV_PIX_FMT_DRM_PRIME && rhi()->backend() == QRhi::Vulkan)
+                import_vulkan(frame_);
+            else if (frame_->format == AV_PIX_FMT_DRM_PRIME)
+                import_gl(frame_);
             else
                 upload(u, frame_);
         }
@@ -137,14 +155,18 @@ protected:
         u->updateDynamicBuffer(ubuf_.get(), 64, 16, rect);
         u->updateDynamicBuffer(ubuf_.get(), 80, 16, params);
 
+        if (surface_)
+            vulkan_->acquire(cb, *surface_);
         cb->beginPass(renderTarget(), QColor(0x0b, 0x0c, 0x0d), {1.0f, 0}, u);
         if (frame_) {
             cb->setGraphicsPipeline(pipeline_.get());
             cb->setViewport({0, 0, float(out.width()), float(out.height())});
-            cb->setShaderResources();
+            cb->setShaderResources(surface_ ? surface_->bindings.get() : srb_.get());
             cb->draw(4);
         }
         cb->endPass();
+        if (surface_)
+            vulkan_->release(cb, *surface_);
 
         const int64_t t1 = now_ns();
         std::lock_guard g(item_->stats.lock);
@@ -165,14 +187,25 @@ private:
         uv_->create();
         if (!srb_)
             srb_.reset(rhi()->newShaderResourceBindings());
-        const auto stages = QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage;
-        srb_->setBindings({QRhiShaderResourceBinding::uniformBuffer(0, stages, ubuf_.get()),
-                           QRhiShaderResourceBinding::sampledTexture(
-                               1, QRhiShaderResourceBinding::FragmentStage, y_.get(), sampler_.get()),
-                           QRhiShaderResourceBinding::sampledTexture(
-                               2, QRhiShaderResourceBinding::FragmentStage, uv_.get(), sampler_.get())});
-        srb_->create();
+        bind(srb_.get(), y_.get(), uv_.get());
         size_ = size;
+    }
+
+    void bind(QRhiShaderResourceBindings *srb, QRhiTexture *y, QRhiTexture *uv)
+    {
+        const auto fragment = QRhiShaderResourceBinding::FragmentStage;
+        srb->setBindings({QRhiShaderResourceBinding::uniformBuffer(
+                              0, QRhiShaderResourceBinding::VertexStage | fragment, ubuf_.get()),
+                          QRhiShaderResourceBinding::sampledTexture(1, fragment, y, sampler_.get()),
+                          QRhiShaderResourceBinding::sampledTexture(2, fragment, uv, sampler_.get())});
+        srb->create();
+    }
+
+    // How many renders may pass before the GPU has certainly finished with a frame. OpenGL
+    // reports 1 although its driver queues work, so allow it one more.
+    uint64_t frames_in_flight() const
+    {
+        return uint64_t(std::max(2, rhi()->resourceLimit(QRhi::FramesInFlight)));
     }
 
     // NV12 planes straight from the decoder's buffers: no copy on our side. QRhi copies them into
@@ -192,12 +225,28 @@ private:
         plane(uv_.get(), 1, f->height / 2);
     }
 
-    // Zero-copy: the decoder's dmabufs become GL textures through EGL images, and QRhi draws
+    // Zero-copy on Vulkan: the decoder's dmabufs are images on Qt's own device (vulkanimport.cpp).
+    void import_vulkan(AVFrame *f)
+    {
+        if (!vulkan_)
+            vulkan_ = std::make_unique<VulkanImport>(rhi());
+        surface_ = vulkan_->surface(f);
+        {
+            std::lock_guard g(item_->stats.lock);
+            item_->stats.imported = vulkan_->surfaces();
+        }
+        if (!surface_->bindings) {
+            surface_->bindings.reset(rhi()->newShaderResourceBindings());
+            bind(surface_->bindings.get(), surface_->texture[0].get(), surface_->texture[1].get());
+        }
+    }
+
+    // Zero-copy on OpenGL: the dmabufs become GL textures through EGL images, and QRhi draws
     // those textures as its own (QRhiTexture::createFrom). No pixel passes through the CPU.
-    void import(AVFrame *f)
+    void import_gl(AVFrame *f)
     {
         if (rhi()->backend() != QRhi::OpenGLES2)
-            qFatal("zero-copy needs the OpenGL backend (QSG_RHI_BACKEND=opengl)");
+            qFatal("zero-copy needs the Vulkan or OpenGL backend");
         auto *gl = QOpenGLContext::currentContext()->functions();
         if (!egl_display_) {
             egl_display_ = eglGetCurrentDisplay();
@@ -205,22 +254,7 @@ private:
             destroy_image_ = reinterpret_cast<PFNEGLDESTROYIMAGEKHRPROC>(eglGetProcAddress("eglDestroyImageKHR"));
             target_texture_ = reinterpret_cast<ImageTargetTexture>(eglGetProcAddress("glEGLImageTargetTexture2DOES"));
         }
-        auto *d = reinterpret_cast<const AVDRMFrameDescriptor *>(f->data[0]);
-        // The planes, whether VA-API exported one NV12 layer or separate R8 and GR88 layers.
-        struct Plane { uint32_t fourcc; int w, h, object; ptrdiff_t offset, pitch; };
-        Plane planes[2];
-        int n = 0;
-        for (int l = 0; l < d->nb_layers && n < 2; l++) {
-            const AVDRMLayerDescriptor &layer = d->layers[l];
-            for (int p = 0; p < layer.nb_planes && n < 2; p++, n++) {
-                const bool chroma = n == 1;
-                planes[n] = {chroma ? uint32_t(DRM_FORMAT_GR88) : uint32_t(DRM_FORMAT_R8),
-                             chroma ? f->width / 2 : f->width, chroma ? f->height / 2 : f->height,
-                             layer.planes[p].object_index, layer.planes[p].offset, layer.planes[p].pitch};
-            }
-        }
-        if (n != 2)
-            qFatal("expected two planes, got %d", n);
+        const std::array<DmabufPlane, 2> planes = dmabuf_planes(f);
         if (!gl_tex_[0]) {
             gl->glGenTextures(2, gl_tex_);
             for (unsigned t : gl_tex_) {
@@ -238,13 +272,12 @@ private:
             img = EGL_NO_IMAGE_KHR;
         }
         for (int i = 0; i < 2; i++) {
-            const Plane &p = planes[i];
-            const AVDRMObjectDescriptor &obj = d->objects[p.object];
-            EGLint attrs[] = {EGL_WIDTH, p.w, EGL_HEIGHT, p.h, EGL_LINUX_DRM_FOURCC_EXT, EGLint(p.fourcc),
-                              EGL_DMA_BUF_PLANE0_FD_EXT, obj.fd, EGL_DMA_BUF_PLANE0_OFFSET_EXT, EGLint(p.offset),
+            const DmabufPlane &p = planes[i];
+            EGLint attrs[] = {EGL_WIDTH, p.width, EGL_HEIGHT, p.height, EGL_LINUX_DRM_FOURCC_EXT, EGLint(p.fourcc),
+                              EGL_DMA_BUF_PLANE0_FD_EXT, p.fd, EGL_DMA_BUF_PLANE0_OFFSET_EXT, EGLint(p.offset),
                               EGL_DMA_BUF_PLANE0_PITCH_EXT, EGLint(p.pitch),
-                              EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT, EGLint(obj.format_modifier & 0xffffffff),
-                              EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT, EGLint(obj.format_modifier >> 32), EGL_NONE};
+                              EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT, EGLint(p.modifier & 0xffffffff),
+                              EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT, EGLint(p.modifier >> 32), EGL_NONE};
             images_[i] = create_image_(egl_display_, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, nullptr, attrs);
             if (images_[i] == EGL_NO_IMAGE_KHR)
                 qFatal("eglCreateImageKHR failed: 0x%x", eglGetError());
@@ -258,14 +291,7 @@ private:
             y_->createFrom({quint64(gl_tex_[0]), 0});
             uv_.reset(rhi()->newTexture(QRhiTexture::RG8, QSize(f->width / 2, f->height / 2)));
             uv_->createFrom({quint64(gl_tex_[1]), 0});
-            srb_->setBindings({QRhiShaderResourceBinding::uniformBuffer(
-                                   0, QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage,
-                                   ubuf_.get()),
-                               QRhiShaderResourceBinding::sampledTexture(
-                                   1, QRhiShaderResourceBinding::FragmentStage, y_.get(), sampler_.get()),
-                               QRhiShaderResourceBinding::sampledTexture(
-                                   2, QRhiShaderResourceBinding::FragmentStage, uv_.get(), sampler_.get())});
-            srb_->create();
+            bind(srb_.get(), y_.get(), uv_.get());
             size_ = size;
             imported_ = true;
         }
@@ -283,6 +309,10 @@ private:
     AVFrame *frame_ = nullptr;
     AVFrame *next_ = nullptr;
     int64_t next_handed_ = 0;
+    struct Retired { AVFrame *frame; uint64_t last_use; };
+    std::deque<Retired> retired_; // replaced frames the GPU may still be reading
+    uint64_t tick_ = 0;           // renders so far
+    VulkanImport::Surface *surface_ = nullptr;
     QSize size_;
     QRhiRenderPassDescriptor *rp_ = nullptr;
     std::unique_ptr<QRhiSampler> sampler_;
@@ -290,6 +320,7 @@ private:
     std::unique_ptr<QRhiTexture> y_, uv_;
     std::unique_ptr<QRhiShaderResourceBindings> srb_;
     std::unique_ptr<QRhiGraphicsPipeline> pipeline_;
+    std::unique_ptr<VulkanImport> vulkan_;
 };
 
 QVariantMap summarise(Stats &s, QString *line)
@@ -299,6 +330,7 @@ QVariantMap summarise(Stats &s, QString *line)
     m["decoded"] = qulonglong(s.decoded);
     m["shown"] = qulonglong(s.shown);
     m["dropped"] = qulonglong(s.dropped);
+    m["imported_surfaces"] = qulonglong(s.imported);
     m["decode_p50"] = s.decode.pct(50);
     m["decode_p95"] = s.decode.pct(95);
     m["render_cpu_p50"] = s.render_cpu.pct(50);

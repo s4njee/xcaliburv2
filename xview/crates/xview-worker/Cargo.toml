@@ -1,0 +1,18 @@
+[package]
+name = "xview-worker"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+image = { workspace = true, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
+rustix = { workspace = true, features = ["fs", "process"] }
+tiff = "0.11"
+xview-core = { path = "../xview-core" }
+zeroize.workspace = true
+pdfium-render = { version = "=0.9.7", default-features = false, features = ["pdfium_8125", "thread_safe"] }
+tempfile.workspace = true
+cfb = "0.14"
+zip.workspace = true

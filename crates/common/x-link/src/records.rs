@@ -41,6 +41,9 @@ const MOST_AES_RECORDS: u64 = 1 << 24;
 const READ: usize = 256 << 10;
 /// How much may wait in a writer for the kernel before it takes no more.
 const MOST_WAITING: usize = 256 << 10;
+/// Pieces shorter than this are copied together into one record. A longer one is encrypted from
+/// where it is, which saves a copy of the bulk of what is sent.
+const GATHER: usize = 512;
 
 /// Follows the records that pass, to know where one ends.
 #[derive(Default)]
@@ -317,7 +320,7 @@ impl DetachedLane {
             LaneWriter {
                 output,
                 key: Key::new(&self.send)?,
-                sealed: Vec::new(),
+                sealed: Outgoing::default(),
                 written: 0,
                 ended: false,
                 count: LaneCount::default(),
@@ -365,23 +368,30 @@ impl Key {
         &mut self,
         kind: u8,
         data: &mut Pieces<'_, '_>,
-        output: &mut Vec<u8>,
+        output: &mut Outgoing,
     ) -> io::Result<()> {
         let nonce = self.nonce()?;
-        let count = data.left.min(PLAIN);
+        let count = data.record(PLAIN);
         let length = (count + 1 + TAG) as u16;
         let [high, low] = length.to_be_bytes();
         let header = [DATA, 3, 3, high, low];
-        output.extend_from_slice(&header);
-        let start = output.len();
-        data.take(count, output);
-        output.push(kind);
-        let tag = self
-            .key
-            .seal_in_place_separate_tag(nonce, Aad::from(header), &mut output[start..])
-            .map_err(|_| io::Error::other("cannot encrypt"))?;
-        output.extend_from_slice(tag.as_ref());
-        Ok(())
+        let (head, body) = output.room(HEADER + count + 1 + TAG).split_at_mut(HEADER);
+        head.copy_from_slice(&header);
+        let (sealed, kind_and_tag) = body.split_at_mut(count);
+        let aad = Aad::from(header);
+        let done = match data.whole(count) {
+            Some(plain) => {
+                self.key
+                    .seal_out_of_place_scatter(nonce, aad, plain, sealed, &[kind], kind_and_tag)
+            }
+            None => {
+                data.copy(sealed);
+                self.key
+                    .seal_in_place_scatter(nonce, aad, sealed, &[kind], kind_and_tag)
+            }
+        };
+        data.skip(count);
+        done.map_err(|_| io::Error::other("cannot encrypt"))
     }
 
     /// The type and the length of what one record holds. The data takes the record's place.
@@ -422,19 +432,100 @@ impl<'a, 'b> Pieces<'a, 'b> {
         }
     }
 
-    fn take(&mut self, mut count: usize, output: &mut Vec<u8>) {
+    /// How much the next record holds: at most `most`, and either all of one long piece or only
+    /// short ones.
+    fn record(&self, most: usize) -> usize {
+        let mut count = 0;
+        let mut at = self.at;
+        for piece in self.rest {
+            let length = piece.len() - at;
+            at = 0;
+            if length >= GATHER {
+                return if count == 0 { length.min(most) } else { count };
+            }
+            count += length;
+            if count >= most {
+                return most;
+            }
+        }
+        count
+    }
+
+    /// The next `count` bytes, if one piece holds them.
+    fn whole(&self, count: usize) -> Option<&'b [u8]> {
+        let mut at = self.at;
+        for piece in self.rest {
+            if at < piece.len() {
+                return piece.get(at..at + count);
+            }
+            at = 0;
+        }
+        None
+    }
+
+    /// Copy the next bytes, as many as `output` holds, without taking them.
+    fn copy(&self, output: &mut [u8]) {
+        let mut filled = 0;
+        let mut at = self.at;
+        for piece in self.rest {
+            let part = (piece.len() - at).min(output.len() - filled);
+            output[filled..filled + part].copy_from_slice(&piece[at..at + part]);
+            filled += part;
+            at = 0;
+        }
+    }
+
+    fn skip(&mut self, mut count: usize) {
         self.left -= count;
-        while count > 0 {
-            let piece = &self.rest[0][self.at..];
-            let part = piece.len().min(count);
-            output.extend_from_slice(&piece[..part]);
+        while count > 0
+            || self
+                .rest
+                .first()
+                .is_some_and(|piece| self.at == piece.len())
+        {
+            let part = (self.rest[0].len() - self.at).min(count);
             count -= part;
             self.at += part;
-            if part == piece.len() {
+            if self.at == self.rest[0].len() {
                 self.rest = &self.rest[1..];
                 self.at = 0;
             }
         }
+    }
+}
+
+/// Records that wait to be sent. The bytes after them were written before and stay, so that a
+/// record is sealed into them without zeroing them first.
+#[derive(Default)]
+struct Outgoing {
+    bytes: Vec<u8>,
+    end: usize,
+}
+
+impl Outgoing {
+    fn room(&mut self, count: usize) -> &mut [u8] {
+        let start = self.end;
+        self.end += count;
+        if self.bytes.len() < self.end {
+            self.bytes.resize(self.end, 0);
+        }
+        &mut self.bytes[start..self.end]
+    }
+
+    fn len(&self) -> usize {
+        self.end
+    }
+
+    fn clear(&mut self) {
+        self.end = 0;
+    }
+}
+
+impl std::ops::Deref for Outgoing {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.bytes[..self.end]
     }
 }
 
@@ -548,7 +639,7 @@ impl AsyncRead for LaneReader {
 pub struct LaneWriter {
     output: OwnedWriteHalf,
     key: Key,
-    sealed: Vec<u8>,
+    sealed: Outgoing,
     written: usize,
     /// Whether the peer is being told that nothing follows.
     ended: bool,
@@ -564,8 +655,6 @@ impl LaneWriter {
     pub fn push(&mut self, data: &[&[u8]]) -> io::Result<()> {
         let mut data = Pieces::new(data);
         self.count.add(data.left);
-        self.sealed
-            .reserve(data.left + (data.left / PLAIN + 1) * (HEADER + 1 + TAG));
         while data.left > 0 {
             self.key.seal(DATA, &mut data, &mut self.sealed)?;
         }

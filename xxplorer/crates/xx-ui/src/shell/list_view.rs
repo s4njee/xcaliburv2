@@ -142,6 +142,7 @@ fn media_text(e: &Entry, c: Column, dates: &Dates) -> String {
         Column::Bitrate => m.bitrate.map(|b| format!("{b} kbit/s")).unwrap_or_default(),
         Column::Artist => text(&m.artist),
         Column::Album => text(&m.album),
+        Column::Track => m.track.map(|n| n.to_string()).unwrap_or_default(),
         Column::Title => text(&m.title),
         Column::Pages => m.pages.map(|p| p.to_string()).unwrap_or_default(),
         Column::Authors => text(&m.authors),
@@ -149,7 +150,8 @@ fn media_text(e: &Entry, c: Column, dates: &Dates) -> String {
     }
 }
 
-struct DraggedColumn(Column);
+/// A column header being dragged; Settings' column list (S17) drags the same.
+pub(crate) struct DraggedColumn(pub(crate) Column);
 
 impl Render for DraggedColumn {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -572,9 +574,12 @@ impl Shell {
                         }
                         .unwrap_or_else(|| super::name_line(e, cx).into_any_element()),
                     )
+                    .children(self.draft_mark(&e.path, p))
                     .children(crate::tags::dots(&e.tags, 11., p.background))
                     .children(self.progress_bar(e, 48., p)),
-            );
+            )
+            // LAB-1: going to the Trash in the draft.
+            .when(self.draft_trashing(&e.path), |row| row.opacity(0.5));
         if self.has_cloud_column() {
             row = row.child(
                 div()

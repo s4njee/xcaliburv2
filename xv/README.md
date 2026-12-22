@@ -699,10 +699,18 @@ video](spikes/qt6-video/screenshot-dark.png)
 - **Input:** KWin confirmed the pointer lock and the shortcut capture. All relative motion
   arrived, Alt+Tab and Super reached the window, and keys came with their evdev codes. Qt has
   none of this built in, but exposes enough of its Wayland connection to add it without a patch.
+- **On the 144 Hz monitor:** the window kept 144 Hz (7.0 ms between frames at the median) and
+  the zero-copy path decoded every frame at 1440p144 and 4K60, under heavy load from encodes.
+  The copy path fell behind: 86% of 1440p144 frames and 80% of 4K60 frames were ready in time.
 
-Not tried yet: the real 144 Hz monitor, zero-copy on Vulkan (OpenGL's swap added about 8 ms),
-macOS, Windows, and how the Rust session code would sit under a Qt app. Qt also means C++ or QML
-beside Rust, and Blackbird's widgets written again in QML; only its colours and fonts carry over.
+- **Zero-copy on Vulkan** (2026-12-21) shows exactly the same pixels as the copy path, and is as
+  fast as zero-copy on OpenGL: a 4K frame is ready in 5.6 ms against 11 ms with the copy. An
+  earlier note here that OpenGL added about 8 ms was wrong. It came from single runs whose timing
+  depended on where they started in the screen's refresh cycle.
+
+Not tried yet: Vulkan zero-copy on the 144 Hz monitor, macOS, Windows, and how the Rust session
+code would sit under a Qt app. Qt also means C++ or QML beside Rust, and Blackbird's widgets
+written again in QML; only its colours and fonts carry over.
 
 ## License
 

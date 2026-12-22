@@ -566,13 +566,19 @@ impl Shell {
         let mime = cx.try_global::<Desktop>().map(|d| d.mime.clone());
         let load = cx.background_spawn(async move {
             let all = crate::recents::all();
+            // Files on a share that isn't mounted stay listed: opening one mounts it (N15).
+            let unmounted =
+                |path: &std::path::Path| super::network::unmounted_share(path).is_some();
             let list = match kind {
-                Recents::Files => xx_desktop::recent::files(&all, 200),
+                Recents::Files => xx_desktop::recent::files_or(&all, 200, unmounted),
                 Recents::Locations => xx_desktop::recent::folders(&all, &home, 100),
             };
             list.into_iter()
                 .filter_map(|recent| {
-                    let mut entry = xx_core::fs::stat_entry(&recent.path)?;
+                    let mut entry = xx_core::fs::stat_entry(&recent.path).or_else(|| {
+                        unmounted(&recent.path)
+                            .then(|| Entry::new(recent.path.clone(), false, 0, None))
+                    })?;
                     entry.accessed = Some(recent.used);
                     annotate(&mut entry, mime.as_deref());
                     Some(entry)

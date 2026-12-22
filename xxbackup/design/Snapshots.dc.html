@@ -4,43 +4,19 @@
 <meta charset="utf-8">
 <title>xxbackup — Snapshots</title>
 <script src="./support.js"></script>
-<link rel="stylesheet" href="theme/blackbird-indigo.css">
 <link rel="stylesheet" href="ds/blackbird/components/bundle.css">
+<link rel="stylesheet" href="theme/xxplorer-dark.css">
 <script src="ds/blackbird/components/bundle.js"></script>
 </head>
 <body>
 <x-dc>
-<helmet>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap">
-<style>
-body{margin:0;background:#0b0c0d}
-a{color:#a5b0fb}a:hover{color:#c7cdfd}
-</style>
-</helmet>
-<div style="min-height: 900px; display: flex; flex-direction: column; background: var(--bg-app); color: var(--text-body); font-family: var(--font-sans); font-size: 12px; font-variant-numeric: tabular-nums; border: 1px solid var(--border-window); box-sizing: border-box">
+<div style="min-height: 900px; display: flex; background: var(--bg-canvas); color: var(--text-body); font-family: var(--font-sans); font-size: var(--body-size); line-height: var(--body-line-height); font-variant-numeric: tabular-nums; border: 1px solid var(--border-window); box-sizing: border-box">
 
-  <header style="min-height: 52px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 12px; background: var(--bg-toolbar); border-bottom: 1px solid var(--border-default)">
-    <div style="display: flex; align-items: center; gap: 8px; padding-right: 6px">
+  <nav class="xb-sidebar" aria-label="Sections">
+    <div style="display: flex; align-items: center; gap: 10px; height: 60px; padding: 0 8px">
       <span aria-hidden="true" style="width: 12px; height: 12px; border: 2px solid var(--accent); border-radius: 2px"></span>
       <span style="font-size: 13px; font-weight: 600; letter-spacing: 0.04em; color: var(--text-primary)">xxbackup</span>
     </div>
-    <div style="display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border: 1px solid var(--border-control); border-radius: 7px; background: var(--bg-control)">
-      <x-import component-from-global-scope="Blackbird.StatusDot" state="connected" label="Connected"></x-import>
-      <span style="color: var(--text-secondary)">xxbackupd</span><span style="color: var(--text-dim)">· local · root</span>
-    </div>
-    <x-import component-from-global-scope="Blackbird.TextField" glyph="⌕" placeholder="Search all snapshots — name, path or BLAKE3…" aria-label="Search all snapshots" style="flex: 1 1 300px; max-width: 560px"></x-import>
-    <div style="flex: 1 1 0"></div>
-    <x-import component-from-global-scope="Blackbird.Button" glyph="▶" size="lg">Back up now</x-import>
-    <x-import component-from-global-scope="Blackbird.Button" variant="primary" size="lg">Restore…</x-import>
-    <div style="display: flex; gap: 4px; padding-left: 6px">
-      <x-import component-from-global-scope="Blackbird.IconButton" label="Minimize">–</x-import>
-      <x-import component-from-global-scope="Blackbird.IconButton" label="Maximize">□</x-import>
-      <x-import component-from-global-scope="Blackbird.IconButton" label="Close">✕</x-import>
-    </div>
-  </header>
-
-  <div style="flex: 1 1 auto; display: flex; flex-wrap: wrap; min-height: 0">
-    <nav aria-label="Sections" style="flex: 1 0 220px; max-width: 260px; background: var(--bg-sidebar); border-right: 1px solid var(--border-default); padding: 14px 0; display: flex; flex-direction: column; gap: 2px; box-sizing: border-box">
       <div class="bb-caption">Protect</div>
       <x-import component-from-global-scope="Blackbird.SidebarItem" label="Overview"></x-import>
       <x-import component-from-global-scope="Blackbird.SidebarItem" label="Plans" count="6"></x-import>
@@ -64,6 +40,23 @@ a{color:#a5b0fb}a:hover{color:#c7cdfd}
       </div>
     </nav>
 
+  <div class="xb-panel">
+  <header style="min-height: 52px; box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 12px; background: var(--bg-toolbar); border-bottom: 1px solid var(--border-default)">
+    <span style="font-weight: 600">Snapshots</span>
+    <div style="display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border: 1px solid var(--border-control); border-radius: 7px; background: var(--bg-control)">
+      <x-import component-from-global-scope="Blackbird.StatusDot" state="connected" label="Connected"></x-import>
+      <span style="color: var(--text-secondary)">xxbackupd</span><span style="color: var(--text-dim)">· local · root</span>
+    </div>
+    <x-import component-from-global-scope="Blackbird.TextField" glyph="⌕" placeholder="Search all snapshots — name, path or BLAKE3…" aria-label="Search all snapshots" style="flex: 1 1 300px; max-width: 560px"></x-import>
+    <div style="flex: 1 1 0"></div>
+    <x-import component-from-global-scope="Blackbird.Button" glyph="▶" size="lg">Back up now</x-import>
+    <x-import component-from-global-scope="Blackbird.Button" variant="primary" size="lg">Restore…</x-import>
+    <div style="display: flex; gap: 4px; padding-left: 6px">
+      <x-import component-from-global-scope="Blackbird.IconButton" label="Minimize">–</x-import>
+      <x-import component-from-global-scope="Blackbird.IconButton" label="Maximize">□</x-import>
+      <x-import component-from-global-scope="Blackbird.IconButton" label="Close">✕</x-import>
+    </div>
+  </header>
     <main style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; box-sizing: border-box">
       <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 14px 16px 12px; border-bottom: 1px solid var(--border-default)">
         <h1 style="margin: 0 8px 0 0; font-size: 18px; font-weight: 600; color: var(--text-primary)">Snapshots</h1>
@@ -80,7 +73,7 @@ a{color:#a5b0fb}a:hover{color:#c7cdfd}
           <sc-for list="{{ days }}" as="d" hint-placeholder-count="3">
             <div style="padding: 10px 14px 4px; font-size: 10.5px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-dim)">{{ d.label }}</div>
             <sc-for list="{{ d.snaps }}" as="s" hint-placeholder-count="3">
-              <button type="button" onClick="{{ s.pick }}" aria-pressed="{{ s.sel }}" style="width: 100%; display: grid; grid-template-columns: 44px 1fr auto; gap: 8px; align-items: center; min-height: 40px; padding: 4px 14px; border: none; background: {{ s.bg }}; box-shadow: {{ s.bar }}; font: inherit; font-size: 12px; text-align: left; color: var(--text-body); cursor: pointer">
+              <button type="button" onClick="{{ s.pick }}" aria-pressed="{{ s.sel }}" style="width: 100%; display: grid; grid-template-columns: 44px 1fr auto; gap: 8px; align-items: center; min-height: 40px; padding: 4px 14px; border: none; background: {{ s.bg }}; border-radius: var(--radius-control); font: inherit; font-size: 12px; text-align: left; color: var(--text-body); cursor: pointer">
                 <span style="color: var(--text-primary); font-weight: 500">{{ s.time }}</span>
                 <span style="display: flex; flex-direction: column; gap: 1px; min-width: 0">
                   <span style="color: var(--text-secondary)">{{ s.plan }}</span>
@@ -106,7 +99,7 @@ a{color:#a5b0fb}a:hover{color:#c7cdfd}
                 <span></span><span>Name ▲</span><span style="text-align: right">Size</span><span>Modified</span><span>Change</span><span>BLAKE3</span>
               </div>
               <sc-for list="{{ files }}" as="f" hint-placeholder-count="12">
-                <div style="height: 26px; display: grid; grid-template-columns: 20px minmax(180px, 1fr) 84px 130px 90px 150px; gap: 10px; align-items: center; padding: 0 14px; border-top: 1px solid var(--border-row); background: {{ f.bg }}; box-shadow: {{ f.bar }}">
+                <div style="height: var(--h-row-compact); display: grid; grid-template-columns: 20px minmax(180px, 1fr) 84px 130px 90px 150px; gap: 10px; align-items: center; padding: 0 14px; border-top: 1px solid var(--border-row); background: {{ f.bg }}; border-radius: var(--radius-control)">
                   <x-import component-from-global-scope="Blackbird.Checkbox" label="" checked="{{ f.checked }}" aria-label="Select"></x-import>
                   <span style="color: var(--text-name); overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ f.icon }} {{ f.name }}</span>
                   <span style="text-align: right; color: var(--text-muted)">{{ f.size }}</span>
@@ -149,9 +142,7 @@ a{color:#a5b0fb}a:hover{color:#c7cdfd}
         </aside>
       </div>
     </main>
-  </div>
-
-  <footer style="min-height: 28px; display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 4px 14px; background: var(--bg-toolbar); border-top: 1px solid var(--border-default); font-size: 11.5px; color: var(--text-dim)">
+  <footer style="min-height: 28px; box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 4px 14px; background: var(--bg-toolbar); border-top: 1px solid var(--accent); font-size: 11.5px; color: var(--text-dim)">
     <span>xxbackupd 0.1.0 · format v1 · xc e176e70 · xs-rs</span>
     <span>Next: db-hourly at 14:00</span>
     <x-import component-from-global-scope="Blackbird.LabelChip" tone="apps">Object Lock 30 d</x-import>
@@ -159,6 +150,7 @@ a{color:#a5b0fb}a:hover{color:#c7cdfd}
     <x-import component-from-global-scope="Blackbird.Rate" direction="up" value="182" unit="MB/s"></x-import>
     <x-import component-from-global-scope="Blackbird.Rate" direction="down" value="—" unit=""></x-import>
   </footer>
+  </div>
 </div>
 </x-dc>
 <script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
@@ -167,8 +159,7 @@ class Component extends DCLogic {
   renderVals() {
     const sel = this.state.sel;
     const mk = (key, time, plan, id, delta) => ({ key, time, plan, id, delta, sel: sel === key,
-      bg: sel === key ? 'var(--accent-tint-strong)' : 'transparent',
-      bar: sel === key ? 'inset 3px 0 0 var(--accent)' : 'none',
+      bg: sel === key ? 'var(--selected)' : 'transparent',
       pick: () => this.setState({ sel: key }) });
     const days = [
       { label: 'Today · Sun 6 Dec', snaps: [mk('a', '13:42', 'home-daily', '20261206T134200Z-4c1e', '+212 MB'), mk('b', '12:42', 'home-daily', '20261206T124200Z-91aa', '+38 MB'), mk('c', '11:42', 'home-daily', '20261206T114200Z-0d7f', '+4 MB'), mk('d', '02:00', 'home-daily', '20261206T020000Z-e3b2', '+1.2 GB')] },
@@ -191,9 +182,9 @@ class Component extends DCLogic {
       ['·', 'scratch.tex', '—', '—', 'Deleted', 'error', '—', false],
     ];
     const files = rows.map((r, i) => ({ icon: r[0], name: r[1], size: r[2], mod: r[3], change: r[4], tone: r[5], b3: r[6], checked: r[7],
-      bg: r[1] === 'thesis.tex' ? 'var(--accent-tint-strong)' : z(i), bar: r[1] === 'thesis.tex' ? 'inset 3px 0 0 var(--accent)' : 'none' }));
+      bg: r[1] === 'thesis.tex' ? 'var(--selected)' : z(i) }));
     const vr = [['Today 13:42', '184 KB', 'This', 'accent'], ['Today 11:42', '181 KB', 'Changed', 'neutral'], ['Yesterday 18:42', '176 KB', 'Changed', 'neutral'], ['Dec 3, 02:00', '160 KB', 'Changed', 'neutral'], ['Nov 29 (weekly)', '151 KB', 'Changed', 'neutral'], ['Nov 1 (monthly)', '98 KB', 'Changed', 'neutral'], ['Oct 2 (monthly)', '22 KB', 'First seen', 'cyan']];
-    const versions = vr.map((v, i) => ({ when: v[0], size: v[1], label: v[2], tone: v[3], bg: i === 0 ? 'var(--accent-tint)' : 'transparent' }));
+    const versions = vr.map((v, i) => ({ when: v[0], size: v[1], label: v[2], tone: v[3], bg: i === 0 ? 'var(--selected)' : 'transparent' }));
     const all = days.flatMap((d) => d.snaps);
     const cur = all.find((s) => s.sel) || all[0];
     return { yes: true, score: 80, days, files, versions,

@@ -61,8 +61,9 @@ if [[ "${1:-}" == --nested ]]; then
     ptr move 300 164 click
     keys shift-f10
     grim "$out/b4-menu.png"
-    # Rename… is the 10th row since the seldom-used items went under Tools (UI-6).
-    ptr move 430 410 wait 200 click
+    # Rename… is the 11th row: the seldom-used items went under Tools (UI-6), and Pin to My
+    # Computer came in above it.
+    ptr move 430 438 wait 200 click
     keys m e n u enter
     exists menu.md || fail "Rename… from the item menu"
     pass "Rename… in the context menu edits in place (menu.md)"

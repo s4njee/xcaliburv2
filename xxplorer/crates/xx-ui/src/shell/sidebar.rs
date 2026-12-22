@@ -280,10 +280,9 @@ impl Shell {
         None
     }
 
-    /// The computers nearby, as Finder lists them under Network (MAC-N2): a click connects as
-    /// Connect to Server does, which lists the server's shares, or for a Mac that shares only
+    /// The computers nearby, as Finder lists them under Network (MAC-N2, N13): a click connects
+    /// as Connect to Server does, which lists the server's shares, or for a Mac that shares only
     /// its screen opens Screen Sharing (MAC-N6); the menu offers both.
-    #[cfg(target_os = "macos")]
     pub(super) fn nearby_rows(&self, p: Palette, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
         use xx_sys::nearby::Kind;
         let Some(nearby) = cx.try_global::<super::network::Nearby>() else {
@@ -311,7 +310,11 @@ impl Shell {
                 .on_click(
                     cx.listener(move |this, _, window, cx| match &clicked.address {
                         Some(address) => this.connect_address(address, window, cx),
+                        #[cfg(target_os = "macos")]
                         None => this.share_screen_of(clicked.name.clone(), cx),
+                        // Linux lists only machines with an address.
+                        #[cfg(target_os = "linux")]
+                        None => {}
                     }),
                 )
                 .on_mouse_down(
@@ -326,27 +329,14 @@ impl Shell {
             .collect()
     }
 
-    #[cfg(target_os = "linux")]
-    pub(super) fn nearby_rows(&self, _: Palette, _: &mut Context<Self>) -> Vec<Stateful<Div>> {
-        Vec::new()
-    }
-
-    /// Connect at Login (MAC-N7), for a saved server or a mounted share that can: ticked when
-    /// it will. Linux has no login step for it yet (share backlog N15).
+    /// Connect at Login (MAC-N7, N15), for a saved server or a mounted share that can: ticked
+    /// when it will.
     fn login_item(&self, item: &SidebarItem) -> Option<MenuItem> {
-        #[cfg(target_os = "macos")]
-        {
-            let server = super::network::login_server(item)?;
-            Some(
-                MenuItem::new("sb-login", "Connect at Login")
-                    .checked(super::network::connects_at_login(&server)),
-            )
-        }
-        #[cfg(target_os = "linux")]
-        {
-            let _ = item;
-            None
-        }
+        let server = super::network::login_server(item)?;
+        Some(
+            MenuItem::new("sb-login", "Connect at Login")
+                .checked(super::network::connects_at_login(&server)),
+        )
     }
 
     /// The sidebar: Places, or the Folders tree when F7 switched to it.
@@ -1068,6 +1058,19 @@ impl Shell {
                         MenuItem::new("sb-import-photos", "Import Photos…").icon("icons/image.svg"),
                     );
                 }
+                // MAC-E8: what plugging this device in does. Import only for a camera's card.
+                if let Some(now) = crate::plugged::choice(volume, cx) {
+                    use xx_core::plugged::OnPlug;
+                    let card = super::photo_import::has_photos(volume);
+                    let options = (OnPlug::ALL.into_iter())
+                        .filter(|on| *on != OnPlug::Import || card || now == OnPlug::Import)
+                        .map(|on| {
+                            MenuItem::new(format!("sb-plugged-{}", on.token()), on.label())
+                                .checked(on == now)
+                        })
+                        .collect();
+                    top.push(MenuItem::new("sb-plugged", "When Plugged In").submenu(options));
+                }
                 if let Some(label) = self.removal_label(volume, cx) {
                     top.push(MenuItem::new("sb-eject", label).icon("icons/eject.svg"));
                 }
@@ -1272,7 +1275,6 @@ impl Shell {
                 let text = "Settings → View shows the cloud folders again";
                 self.status_notice(text.into(), cx);
             }
-            #[cfg(target_os = "macos")]
             ("sb-login", item) => {
                 if let Some(server) = super::network::login_server(&item) {
                     self.toggle_login_server(server, cx);
@@ -1335,6 +1337,15 @@ impl Shell {
             }
             ("sb-import-photos", SidebarItem::Volume(volume)) => {
                 self.prompt_photo_import(volume, window, cx)
+            }
+            (id, SidebarItem::Volume(volume)) if id.starts_with("sb-plugged-") => {
+                let token = id.trim_start_matches("sb-plugged-");
+                if let (Some(on), Some(device)) = (
+                    xx_core::plugged::OnPlug::from_token(token),
+                    crate::plugged::device_id(&volume),
+                ) {
+                    crate::plugged::choose(device, &volume.label, on, cx);
+                }
             }
             _ => {}
         }
@@ -1467,6 +1478,7 @@ mod tests {
             image: false,
             media: xx_sys::mounts::Media::Disk,
             read_only: false,
+            uuid: None,
             pool: None,
         };
         let stick = volume("/org/freedesktop/UDisks2/block_devices/sdb1", true);

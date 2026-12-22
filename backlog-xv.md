@@ -234,6 +234,17 @@ As the owner, I know shape B adds no latency and feels like one app.
   - On KDE the session window opens on the app's screen, raises with the app and carries the
     app's icon and app ID. On macOS it shows in the app's Dock entry.
 
+**G1.5 · Spike: the session window in Qt 6.** (M)
+As the owner, I know whether a toolkit that can draw its own GPU textures avoids GPUI's gaps.
+- **Status (2026-12-15) · Spiked on Linux.** [xv/spikes/qt6-video](xv/spikes/qt6-video/RESULTS.md):
+  a `QQuickRhiItem` draws VA-API frames inside the Qt Quick scene, with xxplorer's Dark theme
+  around and over it. Zero-copy through EGL dmabuf import halved 4K decode time (6.2 against
+  11.4 ms) and Qt's own work was 0.07 ms a frame. Pointer lock, relative motion, Alt+Tab and
+  Super and evdev key codes worked in a private KWin with no patch to Qt. On the real 144 Hz
+  monitor (2026-12-20) the window kept 144 Hz and zero-copy decoded every frame of 1440p144 and
+  4K60. Zero-copy on Vulkan works too (2026-12-21): the same pixels as the copy path, and the
+  same speed as OpenGL. Open: Rust integration, macOS and Windows.
+
 **G1.4 · Decide and record.** (S)
 As the owner, the choice and its numbers are written down.
 - **Done when:** a row in xv/plan.md's decisions log names shape A or B, links the spikes'
@@ -545,6 +556,7 @@ As a user, the README, a man page and the suite's docs cover the app, with scree
 | Question | Options | Suggested |
 |---|---|---|
 | Where the session lives (G1) | A: all in GPUI, with patches on three platforms / B: GPUI app with a separate session process | B first, A only if G1.1 and G1.2 meet §2's bar on all three platforms |
+| The toolkit | GPUI, as xxplorer / Qt 6, which can show the video in the window (G1.5) | Decide after the Qt spike's last open item on Linux, Rust integration (the 144 Hz run and Vulkan zero-copy passed, 2026-12-21) |
 | The app's binary name | `xxv`, after xxplorer and xxtract / `xv-app` / bare `xv` opens the app when not started from a terminal | `xxv` for the binary. Bare `xv` from a desktop launcher opens it too |
 | xv's accent | Teal / cyan / green | Teal, unless the AA test fails; green reads as a status colour |
 | The default theme | Blackbird dark, as in xxtract / System, as in xxplorer | System, as in xxplorer: the app sits beside the desktop all day |

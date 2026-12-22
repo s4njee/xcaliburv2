@@ -8,6 +8,7 @@
 //! accent = "#e5484d" # a colour, plasma (the desktop's accent colour) or theme
 //! badges = "blue"    # the cloud and lock badges: blue or metal
 //! corners = "rounded" # rounded, or sharp (square corners everywhere)
+//! density = "comfortable" # comfortable, or compact (shorter rows, tighter tiles and sidebar)
 //! scale = "plasma"   # "plasma" (follow Plasma's font size) or a percentage, 80 to 160
 //!
 //! [behaviour]
@@ -25,6 +26,14 @@
 //!
 //! [view]
 //! dates = "relative" # relative ("Today, 14:02") or absolute
+//! default_mode = "last"        # what folders with no view of their own open in (S16): last
+//!                              # (the view used last), list, icons, columns or gallery
+//! default_icon_size = 64       # with a mode chosen: icon view's icons, 32 to 512 px
+//! default_list_icon_size = 16  # the list and column views' icons, 16 to 96 px
+//! default_columns = ["modified", "size", "kind"] # the list view's columns after Name
+//! icon_label_lines = 1         # lines an icon's name may wrap to, 1 to 4 (S18)
+//! match_contents = false       # folders with no view of their own that are mostly pictures,
+//!                              # music or videos open in that type's view (V21)
 //!
 //! [general]                    # settings backlog S10
 //! startup = "session"          # session (reopen the last windows), home, or a folder's path
@@ -41,12 +50,34 @@
 //! system_files = false         # Mac: Ctrl+H also shows ._*, .DS_Store and the like (MAC-F6)
 //! companion_files = true       # Mac: keep tags in ._* files on disks that can't store them
 //! keep_pairs = false           # moving IMG_1.HEIC asks about IMG_1.MOV too (MAC-Q6)
+//! git_status = true            # badges on changed, new and unknown items in a Git work tree
 //! natural_sort = true          # "file2" before "file10" (S3)
 //! case_sensitive = false       # "B" before "a" when true
 //! folders_first = true         # for folders that haven't set their own
 //!
+//! [preview]                    # the preview pane, F11 (settings backlog S19)
+//! fields = ["kind", "size", "modified", "where"] # its rows, of: kind, size, created,
+//!                              # modified, cloud, dimensions, duration, codecs, audio, taken,
+//!                              # camera, pages, title, artist, album, track, authors, where,
+//!                              # permissions. Left out: all of them
+//! play_media = true            # audio and video play where the system can play them
+//!
+//! [menu]                       # the context menu (settings backlog S34)
+//! hide = ["paste-from"]        # built-in items left out, by their ids in Settings
+//! servicemenus_disabled = []   # service menu actions left out, by their action names, as
+//!                              # Dolphin's kservicemenurc names them (also honoured)
+//! show_delete = false          # Delete permanently next to Move to Trash
+//!
+//! [statusbar]                 # settings backlog S33
+//! mode = "full"                # full (path, counts, free space, zoom), compact or hidden
+//! zoom = true                  # the zoom slider, in the full bar
+//! free_space = true            # "12 GB free"
+//!
 //! [sidebar]
 //! zfs_datasets = false         # list the ZFS datasets inside a listed pool or dataset too
+//! usage_bars = true            # a bar under each drive, how full it is
+//! system_mounts = false        # Linux: /boot, /home and the other disk mounts left out
+//! empty_drives = false         # Linux: card readers and disc drives with nothing in them
 //! computer = true              # Mac, Locations (MAC-D3): the computer, then hard_disks,
 //!                              # external_disks, disk_images and servers, each true or false
 //!
@@ -228,6 +259,37 @@ impl BadgeStyle {
     }
 }
 
+/// How tightly the window is spaced (S31): the theme's own spacing, or shorter rows, tighter
+/// tiles and a tighter sidebar in any theme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Density {
+    #[default]
+    Comfortable,
+    Compact,
+}
+
+impl Density {
+    pub const ALL: [Density; 2] = [Density::Comfortable, Density::Compact];
+
+    pub fn token(self) -> &'static str {
+        match self {
+            Density::Comfortable => "comfortable",
+            Density::Compact => "compact",
+        }
+    }
+
+    pub fn from_token(token: &str) -> Option<Density> {
+        Self::ALL.into_iter().find(|d| d.token() == token)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Density::Comfortable => "Comfortable",
+            Density::Compact => "Compact",
+        }
+    }
+}
+
 /// The shape of the window's corners: the theme's rounding, or square everywhere (2026-12-14).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Corners {
@@ -397,6 +459,175 @@ impl Click {
     }
 }
 
+/// The `config.toml` keys behind each section of the settings pane (S40), by the section's
+/// token, as `(table, key)`. Resetting a section takes these out of the file, so they read as
+/// their defaults; every other key and comment stays. `[gallery]` is not here: it records the
+/// Gallery's folders and its own state rather than settings.
+pub const SECTION_KEYS: &[(&str, &[(&str, &str)])] = &[
+    (
+        "appearance",
+        &[
+            ("appearance", "theme"),
+            ("appearance", "accent"),
+            ("appearance", "badges"),
+            ("appearance", "corners"),
+            ("appearance", "density"),
+            ("appearance", "tint"),
+            ("appearance", "scale"),
+            ("appearance", "font"),
+            ("appearance", "mono_font"),
+        ],
+    ),
+    (
+        "general",
+        &[
+            ("general", "startup"),
+            ("general", "startup_split"),
+            ("general", "external_open"),
+            ("general", "tab_bar"),
+            ("general", "terminal_app"),
+            ("general", "middle_click"),
+            ("general", "split_close"),
+        ],
+    ),
+    (
+        "files",
+        &[
+            ("files", "show_hidden"),
+            ("files", "remember_hidden"),
+            ("files", "hidden_folders"),
+            ("files", "honour_hidden_file"),
+            ("files", "hidden_last"),
+            ("files", "system_files"),
+            ("files", "hide_patterns"),
+        ],
+    ),
+    (
+        "view",
+        &[
+            ("view", "dates"),
+            ("view", "default_mode"),
+            ("view", "default_icon_size"),
+            ("view", "default_list_icon_size"),
+            ("view", "default_columns"),
+            ("view", "icon_label_lines"),
+            ("view", "match_contents"),
+            ("files", "natural_sort"),
+            ("files", "case_sensitive"),
+            ("files", "folders_first"),
+            ("files", "extensions"),
+            ("files", "folder_size"),
+            ("files", "size_units"),
+            ("files", "companion_files"),
+            ("files", "keep_pairs"),
+            ("files", "git_status"),
+            ("statusbar", "mode"),
+            ("statusbar", "zoom"),
+            ("statusbar", "free_space"),
+            ("sidebar", "zfs_datasets"),
+            ("sidebar", "usage_bars"),
+            ("sidebar", "system_mounts"),
+            ("sidebar", "empty_drives"),
+            ("sidebar", "cloud"),
+            ("sidebar", "cloud_apps"),
+            ("sidebar", "airdrop"),
+            ("sidebar", "computer"),
+            ("sidebar", "hard_disks"),
+            ("sidebar", "external_disks"),
+            ("sidebar", "disk_images"),
+            ("sidebar", "servers"),
+        ],
+    ),
+    (
+        "behaviour",
+        &[
+            ("behaviour", "click"),
+            ("behaviour", "tooltips"),
+            ("behaviour", "tips"),
+            ("behaviour", "typing"),
+            ("behaviour", "rename"),
+            ("behaviour", "rename_select"),
+            ("search", "index"),
+            ("confirm", "run_executables"),
+        ],
+    ),
+    (
+        "previews",
+        &[
+            ("previews", "enabled"),
+            ("previews", "folders"),
+            ("previews", "local_limit_mb"),
+            ("previews", "remote"),
+            ("previews", "remote_limit_mb"),
+            ("previews", "types"),
+            ("behaviour", "system_quick_look"),
+            ("preview", "fields"),
+            ("preview", "play_media"),
+        ],
+    ),
+    (
+        "menu",
+        &[
+            ("menu", "hide"),
+            ("menu", "servicemenus_disabled"),
+            ("menu", "show_delete"),
+        ],
+    ),
+    (
+        "confirmations",
+        &[
+            ("confirm", "trash"),
+            ("confirm", "cloud_trash"),
+            ("confirm", "delete"),
+            ("confirm", "empty_trash"),
+            ("confirm", "close_tabs"),
+        ],
+    ),
+    (
+        "archives",
+        &[
+            ("archives", "open"),
+            ("archives", "extract_here"),
+            ("archives", "console"),
+            ("archives", "close_when_done"),
+            ("archives", "trash_archive_after"),
+            ("archives", "publish_damaged"),
+            ("archives", "external_tools"),
+            ("archives", "zip_encoding"),
+        ],
+    ),
+    (
+        "diskusage",
+        &[
+            ("diskusage", "size"),
+            ("diskusage", "one_filesystem"),
+            ("diskusage", "hidden"),
+            ("diskusage", "exclude"),
+            ("diskusage", "colours"),
+            ("diskusage", "cushions"),
+            ("diskusage", "labels"),
+            ("diskusage", "min_tile"),
+            ("diskusage", "cache_scans"),
+            ("diskusage", "threads"),
+        ],
+    ),
+];
+
+/// The keys of the section `token` names (none for one without keys in this file).
+pub fn section_keys(token: &str) -> &'static [(&'static str, &'static str)] {
+    SECTION_KEYS
+        .iter()
+        .find(|(t, _)| *t == token)
+        .map_or(&[], |(_, keys)| keys)
+}
+
+/// Where [`Config::reset`] keeps the file as it was: `config.toml.bak` beside it.
+pub fn backup_of(file: &Path) -> std::path::PathBuf {
+    let mut name = file.as_os_str().to_owned();
+    name.push(".bak");
+    std::path::PathBuf::from(name)
+}
+
 /// Everything read from `config.toml`. Missing keys take their defaults.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -407,9 +638,15 @@ pub struct Config {
     pub badges: BadgeStyle,
     /// Rounded or square corners on panels, rows, buttons and menus.
     pub corners: Corners,
+    /// The theme's spacing, or compact (S31).
+    pub density: Density,
     /// The dark themes' background tint (`appearance.tint`).
     pub tint: BackgroundTint,
     pub scale: Scale,
+    /// The interface font family (`appearance.font`, S30); `None` is the theme's own.
+    pub font: Option<String>,
+    /// The monospace font family (`appearance.mono_font`); `None` is the theme's own.
+    pub mono_font: Option<String>,
     pub click: Click,
     /// Hover tooltips on items (B15), on unless turned off.
     pub tooltips: bool,
@@ -441,8 +678,11 @@ impl Default for Config {
             accent_chosen: false,
             badges: BadgeStyle::default(),
             corners: Corners::default(),
+            density: Density::default(),
             tint: BackgroundTint::default(),
             scale: Scale::default(),
+            font: None,
+            mono_font: None,
             click: Click::default(),
             tooltips: true,
             tips: true,
@@ -558,6 +798,29 @@ token_enum!(
     }
 );
 token_enum!(
+    /// How sizes are written on Linux (`[files] size_units`, S5); the Mac writes them as Finder.
+    SizeUnits {
+        /// 1 KB is 1,000 bytes, as the design writes them.
+        Decimal = "decimal",
+        /// As Plasma's KFormat: binary KiB unless kdeglobals' `[Locale] BinaryUnitDialect` says
+        /// otherwise, as Dolphin.
+        Plasma = "plasma",
+        /// 1 KiB is 1,024 bytes.
+        Binary = "binary",
+    }
+);
+impl SizeUnits {
+    /// The style to write sizes in, given Plasma's `BinaryUnitDialect` (0 IEC, 1 JEDEC, 2 metric).
+    pub fn style(self, plasma: Option<u8>) -> crate::entry::SizeStyle {
+        use crate::entry::SizeStyle;
+        match (self, plasma) {
+            (SizeUnits::Decimal, _) | (SizeUnits::Plasma, Some(2)) => SizeStyle::Decimal,
+            (SizeUnits::Plasma, Some(1)) => SizeStyle::Jedec,
+            (SizeUnits::Binary | SizeUnits::Plasma, _) => SizeStyle::Binary,
+        }
+    }
+}
+token_enum!(
     /// Opening an executable file (`[confirm] run_executables`, S24).
     RunExecutables {
         /// Ask: Run, Run in terminal or Open.
@@ -581,11 +844,35 @@ token_enum!(
     TabBar { WhenNeeded = "when-needed", Always = "always" }
 );
 token_enum!(
+    /// How much status bar shows (`[statusbar] mode`, S33).
+    StatusBar {
+        /// The path, the counts and selection, free space and the zoom slider.
+        Full = "full",
+        /// A slimmer bar with only the counts, selection and free space.
+        Compact = "compact",
+        /// None; the selection goes to the window's title, and a notice still shows.
+        Hidden = "hidden",
+    }
+);
+token_enum!(
     /// Middle-clicking a folder (`[general] middle_click`, S12).
     MiddleClick {
         BackgroundTab = "background-tab",
         ForegroundTab = "foreground-tab",
         Window = "window",
+    }
+);
+token_enum!(
+    /// How renaming one item starts (`[behaviour] rename`, S21): in the view, as Dolphin and
+    /// Finder do, or in a dialog. Several items always get the batch dialog.
+    RenameStyle { Inline = "inline", Dialog = "dialog" }
+);
+token_enum!(
+    /// What renaming selects first (`[behaviour] rename_select`, S21).
+    RenameSelect {
+        /// The name without its extension.
+        Stem = "stem",
+        All = "all",
     }
 );
 token_enum!(
@@ -604,11 +891,16 @@ pub struct GeneralPrefs {
     /// Folders first for folders without view settings of their own.
     pub folders_first: bool,
     pub typing: Typing,
+    /// How renaming starts, and what it selects (S21).
+    pub rename: RenameStyle,
+    pub rename_select: RenameSelect,
     /// The search backend (`[search] index`).
     pub search_index: SearchIndex,
     pub extensions: Extensions,
     /// What folders show for their size (S4).
     pub folder_size: FolderSize,
+    /// The units sizes are written in (S5).
+    pub size_units: SizeUnits,
     /// The cloud folders in the sidebar, and those of apps under iCloud Drive (MAC-C4).
     pub cloud_section: bool,
     pub cloud_apps: bool,
@@ -633,12 +925,47 @@ pub struct GeneralPrefs {
     pub split_close: SplitClose,
     /// The sidebar and My Computer list a ZFS pool's nested datasets, not the pool alone.
     pub zfs_datasets: bool,
+    /// S32: the sidebar draws how full each drive is.
+    pub usage_bars: bool,
+    /// S32, Linux: the sidebar also lists `/boot`, `/home` and the other disk mounts.
+    pub system_mounts: bool,
+    /// S32, Linux: the sidebar also lists card readers and disc drives with nothing in them.
+    pub empty_drives: bool,
     /// Mac: a copy to a disk that can't store tags and comments gets a `._name` file with them.
     pub companion_files: bool,
     /// Mac: Space opens Apple's Quick Look panel instead of ours.
     pub system_quick_look: bool,
     /// Moving or trashing one of a pair (a Live Photo, RAW and JPEG) asks about the other.
     pub keep_pairs: bool,
+    /// Items in a Git work tree get a badge for how they stand with Git (B24).
+    pub git_status: bool,
+    /// How much status bar shows (S33).
+    pub status_bar: StatusBar,
+    /// The status bar's zoom slider.
+    pub status_zoom: bool,
+    /// The status bar's free space.
+    pub status_free_space: bool,
+    /// What folders with no view of their own open in (S16): `None` is the last-used view.
+    /// The zooms and columns go with a chosen mode, and are kept while it is `None`.
+    pub default_mode: Option<crate::view::ViewMode>,
+    pub default_icon_zoom: u8,
+    pub default_list_zoom: u8,
+    pub default_columns: Vec<crate::view::Column>,
+    /// How many lines an icon's name may wrap to, 1 to 4 (S18).
+    pub icon_label_lines: u8,
+    /// Folders with no view of their own that are mostly pictures, music or videos open in
+    /// that folder type's view (V21).
+    pub match_contents: bool,
+    /// The preview pane's rows (S19), in [`PreviewField::ALL`] order.
+    pub preview_fields: Vec<PreviewField>,
+    /// Audio and video play in the preview where the system can play them (S19).
+    pub play_media: bool,
+    /// The context menu's built-in items left out (`[menu] hide`, S34), by their ids.
+    pub menu_hidden: Vec<String>,
+    /// Service menu actions left out (`[menu] servicemenus_disabled`), by action name.
+    pub services_disabled: Vec<String>,
+    /// Delete permanently next to Move to Trash (`[menu] show_delete`).
+    pub show_delete: bool,
 }
 
 impl Default for GeneralPrefs {
@@ -650,9 +977,12 @@ impl Default for GeneralPrefs {
             case_sensitive: false,
             folders_first: true,
             typing: Typing::Select,
+            rename: RenameStyle::Inline,
+            rename_select: RenameSelect::Stem,
             search_index: SearchIndex::Auto,
             extensions: Extensions::Show,
             folder_size: FolderSize::Items,
+            size_units: SizeUnits::Decimal,
             cloud_section: true,
             cloud_apps: false,
             airdrop: true,
@@ -672,16 +1002,44 @@ impl Default for GeneralPrefs {
             middle_click: MiddleClick::BackgroundTab,
             split_close: SplitClose::Inactive,
             zfs_datasets: false,
+            usage_bars: true,
+            system_mounts: false,
+            empty_drives: false,
             companion_files: true,
             system_quick_look: false,
             keep_pairs: false,
+            git_status: true,
+            status_bar: StatusBar::Full,
+            status_zoom: true,
+            status_free_space: true,
+            default_mode: None,
+            default_icon_zoom: crate::view::NewFolderView::default().icon_zoom,
+            default_list_zoom: crate::view::NewFolderView::default().list_zoom,
+            default_columns: crate::view::NewFolderView::default().columns,
+            icon_label_lines: 1,
+            match_contents: false,
+            preview_fields: PreviewField::ALL.to_vec(),
+            play_media: true,
+            menu_hidden: Vec::new(),
+            services_disabled: Vec::new(),
+            show_delete: false,
         }
     }
 }
 
 impl GeneralPrefs {
+    /// The view chosen for folders with none of their own (S16), if one is.
+    pub fn new_folder_view(&self) -> Option<crate::view::NewFolderView> {
+        self.default_mode.map(|mode| crate::view::NewFolderView {
+            mode,
+            icon_zoom: self.default_icon_zoom,
+            list_zoom: self.default_list_zoom,
+            columns: self.default_columns.clone(),
+        })
+    }
+
     /// The `true`/`false` keys: table, key, field.
-    fn switches(&mut self) -> [(&'static str, &'static str, &mut bool); 21] {
+    fn switches(&mut self) -> [(&'static str, &'static str, &mut bool); 30] {
         [
             ("general", "startup_split", &mut self.startup_split),
             ("files", "natural_sort", &mut self.natural_sort),
@@ -693,6 +1051,9 @@ impl GeneralPrefs {
             ("confirm", "empty_trash", &mut self.confirm_empty_trash),
             ("confirm", "close_tabs", &mut self.confirm_close_tabs),
             ("sidebar", "zfs_datasets", &mut self.zfs_datasets),
+            ("sidebar", "usage_bars", &mut self.usage_bars),
+            ("sidebar", "system_mounts", &mut self.system_mounts),
+            ("sidebar", "empty_drives", &mut self.empty_drives),
             ("sidebar", "cloud", &mut self.cloud_section),
             ("sidebar", "cloud_apps", &mut self.cloud_apps),
             ("sidebar", "airdrop", &mut self.airdrop),
@@ -708,17 +1069,30 @@ impl GeneralPrefs {
                 &mut self.system_quick_look,
             ),
             ("files", "keep_pairs", &mut self.keep_pairs),
+            ("files", "git_status", &mut self.git_status),
+            ("statusbar", "zoom", &mut self.status_zoom),
+            ("statusbar", "free_space", &mut self.status_free_space),
+            ("view", "match_contents", &mut self.match_contents),
+            ("preview", "play_media", &mut self.play_media),
+            ("menu", "show_delete", &mut self.show_delete),
         ]
     }
 
     /// The keys with a word for a value: table, key, the value now.
-    fn words(&self) -> [(&'static str, &'static str, String); 10] {
+    fn words(&self) -> [(&'static str, &'static str, String); 15] {
         [
             ("general", "startup", self.startup.token()),
             ("behaviour", "typing", self.typing.token().into()),
+            ("behaviour", "rename", self.rename.token().into()),
+            (
+                "behaviour",
+                "rename_select",
+                self.rename_select.token().into(),
+            ),
             ("search", "index", self.search_index.token().into()),
             ("files", "extensions", self.extensions.token().into()),
             ("files", "folder_size", self.folder_size.token().into()),
+            ("files", "size_units", self.size_units.token().into()),
             (
                 "confirm",
                 "run_executables",
@@ -732,6 +1106,12 @@ impl GeneralPrefs {
             ("general", "tab_bar", self.tab_bar.token().into()),
             ("general", "middle_click", self.middle_click.token().into()),
             ("general", "split_close", self.split_close.token().into()),
+            ("statusbar", "mode", self.status_bar.token().into()),
+            (
+                "view",
+                "default_mode",
+                self.default_mode.map_or("last", |mode| mode.token()).into(),
+            ),
         ]
     }
 
@@ -743,14 +1123,26 @@ impl GeneralPrefs {
         match key {
             "startup" => set(&mut self.startup, Startup::from_token(text)),
             "typing" => set(&mut self.typing, Typing::from_token(text)),
+            "rename" => set(&mut self.rename, RenameStyle::from_token(text)),
+            "rename_select" => set(&mut self.rename_select, RenameSelect::from_token(text)),
             "index" => set(&mut self.search_index, SearchIndex::from_token(text)),
             "extensions" => set(&mut self.extensions, Extensions::from_token(text)),
             "folder_size" => set(&mut self.folder_size, FolderSize::from_token(text)),
+            "size_units" => set(&mut self.size_units, SizeUnits::from_token(text)),
             "run_executables" => set(&mut self.run_executables, RunExecutables::from_token(text)),
             "external_open" => set(&mut self.external_open, ExternalOpen::from_token(text)),
             "tab_bar" => set(&mut self.tab_bar, TabBar::from_token(text)),
             "middle_click" => set(&mut self.middle_click, MiddleClick::from_token(text)),
             "split_close" => set(&mut self.split_close, SplitClose::from_token(text)),
+            "mode" => set(&mut self.status_bar, StatusBar::from_token(text)),
+            "default_mode" if text == "last" => {
+                self.default_mode = None;
+                true
+            }
+            "default_mode" => {
+                let mode = crate::view::ViewMode::from_token(text);
+                set(&mut self.default_mode, mode.map(Some))
+            }
             _ => false,
         }
     }
@@ -819,6 +1211,125 @@ impl PreviewType {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GalleryPrefs {
     pub folders: Option<Vec<std::path::PathBuf>>,
+    /// The thumbnails' size in design units, as the zoom slider left it (`[gallery] size`,
+    /// 2026-12-16). `None`: the page's own default.
+    pub size: Option<u16>,
+    /// Whether the Gallery has offered to make all its thumbnails (`[gallery] offered`): it
+    /// asks on the first visit only.
+    pub offered: bool,
+}
+
+/// The sizes `[gallery] size` accepts.
+pub const GALLERY_SIZES: std::ops::RangeInclusive<u16> = 32..=512;
+
+/// A row of the preview pane (S19), in the pane's order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PreviewField {
+    Kind,
+    Size,
+    Created,
+    Modified,
+    /// A cloud file's status (here, in the cloud, on its way).
+    Cloud,
+    Dimensions,
+    Duration,
+    Codecs,
+    /// A recording's sample rate and channels.
+    Audio,
+    Taken,
+    Camera,
+    Pages,
+    Title,
+    Artist,
+    Album,
+    Track,
+    Authors,
+    Where,
+    Permissions,
+}
+
+impl PreviewField {
+    pub const ALL: [PreviewField; 19] = [
+        PreviewField::Kind,
+        PreviewField::Size,
+        PreviewField::Created,
+        PreviewField::Modified,
+        PreviewField::Cloud,
+        PreviewField::Dimensions,
+        PreviewField::Duration,
+        PreviewField::Codecs,
+        PreviewField::Audio,
+        PreviewField::Taken,
+        PreviewField::Camera,
+        PreviewField::Pages,
+        PreviewField::Title,
+        PreviewField::Artist,
+        PreviewField::Album,
+        PreviewField::Track,
+        PreviewField::Authors,
+        PreviewField::Where,
+        PreviewField::Permissions,
+    ];
+
+    /// The row's label in the pane.
+    pub fn label(self) -> &'static str {
+        match self {
+            PreviewField::Kind => "Kind",
+            PreviewField::Size => "Size",
+            PreviewField::Created => "Created",
+            PreviewField::Modified => "Modified",
+            PreviewField::Cloud => "Cloud",
+            PreviewField::Dimensions => "Dimensions",
+            PreviewField::Duration => "Duration",
+            PreviewField::Codecs => "Codecs",
+            PreviewField::Audio => "Audio",
+            PreviewField::Taken => "Taken",
+            PreviewField::Camera => "Camera",
+            PreviewField::Pages => "Pages",
+            PreviewField::Title => "Title",
+            PreviewField::Artist => "Artist",
+            PreviewField::Album => "Album",
+            PreviewField::Track => "Track",
+            PreviewField::Authors => "Authors",
+            PreviewField::Where => "Where",
+            PreviewField::Permissions => "Permissions",
+        }
+    }
+
+    /// The word in `[preview] fields`: the label, lower case.
+    pub fn token(self) -> &'static str {
+        match self {
+            PreviewField::Kind => "kind",
+            PreviewField::Size => "size",
+            PreviewField::Created => "created",
+            PreviewField::Modified => "modified",
+            PreviewField::Cloud => "cloud",
+            PreviewField::Dimensions => "dimensions",
+            PreviewField::Duration => "duration",
+            PreviewField::Codecs => "codecs",
+            PreviewField::Audio => "audio",
+            PreviewField::Taken => "taken",
+            PreviewField::Camera => "camera",
+            PreviewField::Pages => "pages",
+            PreviewField::Title => "title",
+            PreviewField::Artist => "artist",
+            PreviewField::Album => "album",
+            PreviewField::Track => "track",
+            PreviewField::Authors => "authors",
+            PreviewField::Where => "where",
+            PreviewField::Permissions => "permissions",
+        }
+    }
+
+    pub fn from_token(token: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|f| f.token() == token)
+    }
+
+    /// The field a row labelled `label` belongs to; None for rows that are always shown
+    /// (an online-only file's "Contents").
+    pub fn of_label(label: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|f| f.label() == label)
+    }
 }
 
 /// Thumbnails (`[previews]`, S26). `XXPLORER_THUMBNAILS=0` still turns them all off.
@@ -1151,12 +1662,26 @@ impl Config {
         if let Some(p) = parse_gallery(&doc, &mut config.gallery) {
             problem = Some(p);
         }
+        if let Some(p) = parse_gallery_size(&doc, &mut config.gallery) {
+            problem = Some(p);
+        }
         if let Some(badges) = appearance("badges") {
             match badges.as_str().and_then(BadgeStyle::from_token) {
                 Some(b) => config.badges = b,
                 None => {
                     problem = Some(Problem(
                         "config.toml: appearance.badges must be \"blue\" or \"metal\"".into(),
+                    ))
+                }
+            }
+        }
+        if let Some(density) = appearance("density") {
+            match density.as_str().and_then(Density::from_token) {
+                Some(d) => config.density = d,
+                None => {
+                    problem = Some(Problem(
+                        "config.toml: appearance.density must be \"comfortable\" or \"compact\""
+                            .into(),
                     ))
                 }
             }
@@ -1168,6 +1693,23 @@ impl Config {
                     problem = Some(Problem(
                         "config.toml: appearance.corners must be \"rounded\" or \"sharp\"".into(),
                     ))
+                }
+            }
+        }
+        for (key, font) in [
+            ("font", &mut config.font),
+            ("mono_font", &mut config.mono_font),
+        ] {
+            match appearance(key).map(|v| v.as_str()) {
+                None => {}
+                Some(Some(family)) => {
+                    let family = family.trim();
+                    *font = (!family.is_empty()).then(|| family.to_owned());
+                }
+                Some(None) => {
+                    problem = Some(Problem(format!(
+                        "config.toml: appearance.{key} must be a font family's name, in quotes"
+                    )))
                 }
             }
         }
@@ -1284,6 +1826,16 @@ impl Config {
             .filter_map(|p| p.to_str())
             .collect();
         save_value(file, "gallery", "folders", folders.into())
+    }
+
+    /// Write `[gallery] offered = true`.
+    pub fn save_gallery_offered(file: &Path) -> std::io::Result<()> {
+        save_value(file, "gallery", "offered", true.into())
+    }
+
+    /// Write `[gallery] size`.
+    pub fn save_gallery_size(file: &Path, size: u16) -> std::io::Result<()> {
+        save_value(file, "gallery", "size", i64::from(size).into())
     }
 
     /// Write the `[previews]` keys whose values differ between `old` and `new`.
@@ -1428,6 +1980,35 @@ impl Config {
                 save_value(file, table, key, after.into())?;
             }
         }
+        // S16's sizes are written in pixels, and the columns as their words.
+        if old.default_icon_zoom != new.default_icon_zoom {
+            let px = new_folder_icon_px(new.default_icon_zoom);
+            save_value(file, "view", "default_icon_size", px.into())?;
+        }
+        if old.default_list_zoom != new.default_list_zoom {
+            let px = new_folder_list_px(new.default_list_zoom);
+            save_value(file, "view", "default_list_icon_size", px.into())?;
+        }
+        if old.icon_label_lines != new.icon_label_lines {
+            let lines = i64::from(new.icon_label_lines);
+            save_value(file, "view", "icon_label_lines", lines.into())?;
+        }
+        if old.preview_fields != new.preview_fields {
+            let words: toml_edit::Array = new.preview_fields.iter().map(|f| f.token()).collect();
+            save_value(file, "preview", "fields", words.into())?;
+        }
+        if old.default_columns != new.default_columns {
+            let words: toml_edit::Array = new.default_columns.iter().map(|c| c.token()).collect();
+            save_value(file, "view", "default_columns", words.into())?;
+        }
+        if old.menu_hidden != new.menu_hidden {
+            let words: toml_edit::Array = new.menu_hidden.iter().collect();
+            save_value(file, "menu", "hide", words.into())?;
+        }
+        if old.services_disabled != new.services_disabled {
+            let words: toml_edit::Array = new.services_disabled.iter().collect();
+            save_value(file, "menu", "servicemenus_disabled", words.into())?;
+        }
         Ok(())
     }
 
@@ -1443,9 +2024,72 @@ impl Config {
         save_appearance(file, "accent", accent.token().into())
     }
 
+    /// Write `density` into `file`, as [`Config::save_theme`] does.
+    pub fn save_density(file: &Path, density: Density) -> std::io::Result<()> {
+        save_appearance(file, "density", density.token().into())
+    }
+
     /// Write `corners` into `file`, as [`Config::save_theme`] does.
     pub fn save_corners(file: &Path, corners: Corners) -> std::io::Result<()> {
         save_appearance(file, "corners", corners.token().into())
+    }
+
+    /// Write the interface (`mono` false) or monospace font family into `file`; `None` takes the
+    /// key out, so the theme's own font is used.
+    pub fn save_font(file: &Path, mono: bool, family: Option<&str>) -> std::io::Result<()> {
+        let key = if mono { "mono_font" } else { "font" };
+        match family {
+            Some(family) => save_appearance(file, key, family.into()),
+            None => edit(file, |doc| {
+                if let Some(table) = doc.get_mut("appearance").and_then(Item::as_table_like_mut) {
+                    table.remove(key);
+                }
+                Ok(())
+            }),
+        }
+    }
+
+    /// Take `keys` (`(table, key)`) out of `file`, so they read as their defaults (S40). The file
+    /// as it was is copied to [`backup_of`] first; every other key and every comment outside
+    /// the keys taken out stay. A missing file needs no reset.
+    pub fn reset(file: &Path, keys: &[(&str, &str)]) -> std::io::Result<()> {
+        if !file.exists() {
+            return Ok(());
+        }
+        std::fs::copy(file, backup_of(file))?;
+        edit(file, |doc| {
+            for (table, key) in keys {
+                if let Some(table) = doc.get_mut(table).and_then(Item::as_table_like_mut) {
+                    table.remove(key);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Write what differs between `old` and `new` in the settings an import from another file
+    /// manager sets (S39): tooltips, the general, hidden-item, thumbnail and archive settings.
+    /// The file is copied to [`backup_of`] first.
+    pub fn save_changes(file: &Path, old: &Config, new: &Config) -> std::io::Result<()> {
+        if file.exists() {
+            std::fs::copy(file, backup_of(file))?;
+        }
+        if old.tooltips != new.tooltips {
+            Config::save_tooltips(file, new.tooltips)?;
+        }
+        Config::save_general(file, &old.general, &new.general)?;
+        Config::save_hidden(file, &old.hidden, &new.hidden)?;
+        Config::save_previews(file, &old.previews, &new.previews)?;
+        Config::save_archives(file, &old.archives, &new.archives)
+    }
+
+    /// Reset every section's keys ([`SECTION_KEYS`]), as [`Config::reset`] does.
+    pub fn reset_all(file: &Path) -> std::io::Result<()> {
+        let keys: Vec<(&str, &str)> = SECTION_KEYS
+            .iter()
+            .flat_map(|(_, keys)| keys.iter().copied())
+            .collect();
+        Config::reset(file, &keys)
     }
 
     /// Write `tint` into `file`, as [`Config::save_theme`] does.
@@ -1622,21 +2266,155 @@ fn parse_general(doc: &DocumentMut, prefs: &mut GeneralPrefs) -> Option<Problem>
             )));
         }
     }
+    // S16: sizes in pixels, each one of the zoom levels'.
+    let sizes = [
+        (
+            "default_icon_size",
+            &mut prefs.default_icon_zoom,
+            new_folder_icon_px as fn(u8) -> i64,
+            crate::view::ICON_SIZES.len(),
+        ),
+        (
+            "default_list_icon_size",
+            &mut prefs.default_list_zoom,
+            new_folder_list_px,
+            crate::view::ROW_SIZES.len(),
+        ),
+    ];
+    for (key, slot, px, levels) in sizes {
+        let Some(value) = get("view", key) else {
+            continue;
+        };
+        let allowed: Vec<i64> = (0..levels as u8).map(px).collect();
+        match value
+            .as_integer()
+            .and_then(|n| allowed.iter().position(|&size| size == n))
+        {
+            Some(level) => *slot = level as u8,
+            None => {
+                let listed: Vec<String> = allowed.iter().map(i64::to_string).collect();
+                problem = Some(Problem(format!(
+                    "config.toml: view.{key} must be one of {}",
+                    listed.join(", ")
+                )));
+            }
+        }
+    }
+    if let Some(value) = get("view", "icon_label_lines") {
+        match value.as_integer().filter(|n| (1..=4).contains(n)) {
+            Some(lines) => prefs.icon_label_lines = lines as u8,
+            None => {
+                problem = Some(Problem(
+                    "config.toml: view.icon_label_lines must be 1, 2, 3 or 4".into(),
+                ))
+            }
+        }
+    }
+    // S34: lists of names; ids this version doesn't know are kept and do nothing.
+    for (key, slot) in [
+        ("hide", &mut prefs.menu_hidden),
+        ("servicemenus_disabled", &mut prefs.services_disabled),
+    ] {
+        let Some(value) = get("menu", key) else {
+            continue;
+        };
+        let words: Option<Vec<String>> = value.as_array().and_then(|array| {
+            (array.iter())
+                .map(|word| word.as_str().map(str::to_owned))
+                .collect()
+        });
+        match words {
+            Some(words) => *slot = words,
+            None => {
+                problem = Some(Problem(format!(
+                    "config.toml: menu.{key} must be a list of names, such as [\"paste-from\"]"
+                )))
+            }
+        }
+    }
+    if let Some(value) = get("preview", "fields") {
+        let fields: Option<Vec<PreviewField>> = value.as_array().and_then(|array| {
+            array
+                .iter()
+                .map(|word| word.as_str().and_then(PreviewField::from_token))
+                .collect()
+        });
+        match fields {
+            Some(fields) => {
+                prefs.preview_fields = PreviewField::ALL
+                    .into_iter()
+                    .filter(|f| fields.contains(f))
+                    .collect();
+            }
+            None => {
+                problem = Some(Problem(
+                    "config.toml: preview.fields must be a list of row names, such as \
+                     [\"kind\", \"size\", \"modified\"]"
+                        .into(),
+                ))
+            }
+        }
+    }
+    if let Some(value) = get("view", "default_columns") {
+        let columns: Option<Vec<crate::view::Column>> = value.as_array().and_then(|array| {
+            array
+                .iter()
+                .map(|word| {
+                    word.as_str()
+                        .and_then(crate::view::Column::from_token)
+                        .filter(|column| !column.trash_only())
+                })
+                .collect()
+        });
+        match columns {
+            Some(mut columns) => {
+                let mut seen = std::collections::HashSet::new();
+                columns.retain(|column| seen.insert(*column));
+                prefs.default_columns = columns;
+            }
+            None => {
+                problem = Some(Problem(
+                    "config.toml: view.default_columns must be a list of column names, such as \
+                     [\"modified\", \"size\", \"kind\"]"
+                        .into(),
+                ))
+            }
+        }
+    }
     problem
+}
+
+/// The icon view's icon size, in pixels, at a zoom level (S16's `default_icon_size`).
+fn new_folder_icon_px(level: u8) -> i64 {
+    let sizes = crate::view::ICON_SIZES;
+    sizes[(level as usize).min(sizes.len() - 1)] as i64
+}
+
+/// The list's icon size, in pixels, at a zoom level (S16's `default_list_icon_size`).
+fn new_folder_list_px(level: u8) -> i64 {
+    let sizes = crate::view::ROW_SIZES;
+    sizes[(level as usize).min(sizes.len() - 1)].1 as i64
 }
 
 /// "a", "b" or "c": the words a word-valued general key takes.
 fn word_list(key: &str) -> String {
     let words: Vec<&str> = match key {
         "typing" => Typing::ALL.iter().map(|v| v.token()).collect(),
+        "rename" => RenameStyle::ALL.iter().map(|v| v.token()).collect(),
+        "rename_select" => RenameSelect::ALL.iter().map(|v| v.token()).collect(),
         "index" => SearchIndex::ALL.iter().map(|v| v.token()).collect(),
         "extensions" => Extensions::ALL.iter().map(|v| v.token()).collect(),
         "folder_size" => FolderSize::ALL.iter().map(|v| v.token()).collect(),
+        "size_units" => SizeUnits::ALL.iter().map(|v| v.token()).collect(),
         "run_executables" => RunExecutables::ALL.iter().map(|v| v.token()).collect(),
         "external_open" => ExternalOpen::ALL.iter().map(|v| v.token()).collect(),
         "tab_bar" => TabBar::ALL.iter().map(|v| v.token()).collect(),
         "middle_click" => MiddleClick::ALL.iter().map(|v| v.token()).collect(),
         "split_close" => SplitClose::ALL.iter().map(|v| v.token()).collect(),
+        "mode" => StatusBar::ALL.iter().map(|v| v.token()).collect(),
+        "default_mode" => std::iter::once("last")
+            .chain(crate::view::ViewMode::ALL.iter().map(|v| v.token()))
+            .collect(),
         _ => Vec::new(),
     };
     let quoted: Vec<String> = words.iter().map(|w| format!("\"{w}\"")).collect();
@@ -1644,6 +2422,36 @@ fn word_list(key: &str) -> String {
         Some((last, [])) => last.clone(),
         Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
         None => String::new(),
+    }
+}
+
+fn parse_gallery_size(doc: &DocumentMut, prefs: &mut GalleryPrefs) -> Option<Problem> {
+    let table = doc.get("gallery")?;
+    if let Some(offered) = table.get("offered") {
+        match offered.as_bool() {
+            Some(offered) => prefs.offered = offered,
+            None => {
+                return Some(Problem(
+                    "config.toml: gallery.offered must be true or false".into(),
+                ));
+            }
+        }
+    }
+    let value = table.get("size")?;
+    match value
+        .as_integer()
+        .and_then(|n| u16::try_from(n).ok())
+        .filter(|n| GALLERY_SIZES.contains(n))
+    {
+        Some(size) => {
+            prefs.size = Some(size);
+            None
+        }
+        None => Some(Problem(format!(
+            "config.toml: gallery.size must be a whole number from {} to {}",
+            GALLERY_SIZES.start(),
+            GALLERY_SIZES.end()
+        ))),
     }
 }
 
@@ -2127,8 +2935,11 @@ mod tests {
                     accent_chosen: false,
                     badges: BadgeStyle::Blue,
                     corners: Corners::Rounded,
+                    density: Density::Comfortable,
                     tint: BackgroundTint::Theme,
                     scale: Scale::Plasma,
+                    font: None,
+                    mono_font: None,
                     click: Click::Plasma,
                     tooltips: true,
                     tips: true,
@@ -2172,12 +2983,35 @@ mod tests {
         let (config, problem) = Config::parse("[appearance]\ncorners = \"bevelled\"\n");
         assert_eq!(config.corners, Corners::Rounded);
         assert!(problem.unwrap().0.contains("\"sharp\""));
+        assert_eq!(Config::load(&file).0.density, Density::Comfortable);
+        Config::save_density(&file, Density::Compact).unwrap();
+        assert_eq!(Config::load(&file).0.density, Density::Compact);
+        let (config, problem) = Config::parse("[appearance]\ndensity = \"cosy\"\n");
+        assert_eq!(config.density, Density::Comfortable);
+        assert!(problem.unwrap().0.contains("\"compact\""));
         assert_eq!(Config::load(&file).0.tint, BackgroundTint::Theme);
         Config::save_tint(&file, BackgroundTint::Violet).unwrap();
         assert_eq!(Config::load(&file).0.tint, BackgroundTint::Violet);
         let (config, problem) = Config::parse("[appearance]\ntint = \"plaid\"\n");
         assert_eq!(config.tint, BackgroundTint::Theme);
         assert!(problem.unwrap().0.contains("violet"));
+        assert_eq!(Config::load(&file).0.font, None);
+        Config::save_font(&file, false, Some("Noto Sans")).unwrap();
+        Config::save_font(&file, true, Some("JetBrains Mono")).unwrap();
+        let config = Config::load(&file).0;
+        assert_eq!(config.font.as_deref(), Some("Noto Sans"));
+        assert_eq!(config.mono_font.as_deref(), Some("JetBrains Mono"));
+        Config::save_font(&file, false, None).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(!text.lines().any(|l| l.starts_with("font ")), "{text}");
+        assert!(text.contains("mono_font = \"JetBrains Mono\""));
+        assert_eq!(Config::load(&file).0.font, None, "the theme's own again");
+        assert_eq!(
+            Config::parse("[appearance]\nfont = \"  \"\n").0.font,
+            None,
+            "blank is the theme's own"
+        );
+        assert!(Config::parse("[appearance]\nmono_font = 3\n").1.is_some());
         Config::save_scale(&file, Scale::Percent(125)).unwrap();
         assert!(
             std::fs::read_to_string(&file)
@@ -2220,6 +3054,79 @@ mod tests {
         assert!(problem.unwrap().0.contains("behaviour.click"));
     }
 
+    /// Every key the pane saves belongs to one section, so "Reset all" reaches it.
+    #[test]
+    fn every_saved_key_belongs_to_one_section() {
+        let all: Vec<(&str, &str)> = SECTION_KEYS
+            .iter()
+            .flat_map(|(_, keys)| keys.iter().copied())
+            .collect();
+        let mut sorted = all.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), all.len(), "no key is in two sections");
+        let mut general = GeneralPrefs::default();
+        let words = general.words();
+        let switches = general.switches();
+        for (table, key) in switches
+            .iter()
+            .map(|(t, k, _)| (*t, *k))
+            .chain(words.iter().map(|(t, k, _)| (*t, *k)))
+        {
+            assert!(all.contains(&(table, key)), "[{table}] {key}");
+        }
+        assert_eq!(section_keys("confirmations").len(), 5);
+        assert!(section_keys("keyboard").is_empty());
+    }
+
+    /// Resetting a section takes out only its keys, keeps comments and unknown keys, and keeps
+    /// the file as it was beside it; resetting everything leaves a file that reads as defaults.
+    #[test]
+    fn a_reset_takes_out_only_its_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        let text = "# mine\n[appearance]\ntheme = \"light\" # picked in June\nwallpaper = \"x\"\n\n[confirm]\ntrash = false\ndelete = false\n\n[behaviour]\ntooltips = false\n";
+        std::fs::write(&file, text).unwrap();
+        Config::reset(&file, section_keys("confirmations")).unwrap();
+        assert_eq!(std::fs::read_to_string(backup_of(&file)).unwrap(), text);
+        let after = std::fs::read_to_string(&file).unwrap();
+        assert!(after.contains("# mine") && after.contains("# picked in June"));
+        assert!(after.contains("wallpaper = \"x\""), "unknown keys stay");
+        let config = Config::load(&file).0;
+        let defaults = GeneralPrefs::default();
+        assert_eq!(config.general.confirm_trash, defaults.confirm_trash);
+        assert!(config.general.confirm_delete, "back to asking");
+        assert_eq!(config.theme, Theme::Light, "other sections stay");
+        assert!(!config.tooltips);
+
+        Config::reset_all(&file).unwrap();
+        let after = std::fs::read_to_string(&file).unwrap();
+        assert!(after.contains("# mine") && after.contains("wallpaper = \"x\""));
+        assert_eq!(Config::load(&file), (Config::default(), None));
+        assert!(
+            std::fs::read_to_string(backup_of(&file))
+                .unwrap()
+                .contains("theme = \"light\""),
+            "the backup is the file before this reset"
+        );
+        let mut new = Config::load(&file).0;
+        new.tooltips = false;
+        new.general.startup_split = true;
+        new.hidden.show = true;
+        new.previews.remote = true;
+        new.archives.open = OpenArchives::App;
+        Config::save_changes(&file, &Config::default(), &new).unwrap();
+        assert_eq!(
+            Config::load(&file).0,
+            new,
+            "every imported setting is saved"
+        );
+        assert!(std::fs::read_to_string(&file).unwrap().contains("# mine"));
+        let missing = dir.path().join("none.toml");
+        Config::reset_all(&missing).unwrap();
+        assert!(!missing.exists() && !backup_of(&missing).exists());
+    }
+
     #[test]
     fn scales_are_plasma_or_a_snapped_percentage() {
         let scale = |v: &str| Config::parse(&format!("[appearance]\nscale = {v}\n"));
@@ -2253,10 +3160,16 @@ mod tests {
         let (config, problem) = Config::parse(
             "[general]\nstartup = \"/home/u/work\"\nstartup_split = true\n\
              [files]\nnatural_sort = false\ncase_sensitive = true\nfolders_first = false\n\
-             [behaviour]\ntyping = \"filter\"\n[sidebar]\nzfs_datasets = true\n",
+             [behaviour]\ntyping = \"filter\"\n[sidebar]\nzfs_datasets = true\n\
+             usage_bars = false\nsystem_mounts = true\nempty_drives = true\n",
         );
         assert!(problem.is_none(), "{problem:?}");
         assert!(config.general.zfs_datasets && !GeneralPrefs::default().zfs_datasets);
+        // S32's three, each the other way from its default.
+        let d = GeneralPrefs::default();
+        assert!(d.usage_bars && !d.system_mounts && !d.empty_drives);
+        let g = &config.general;
+        assert!(!g.usage_bars && g.system_mounts && g.empty_drives);
         let g = &config.general;
         assert_eq!(g.startup, Startup::Folder("/home/u/work".into()));
         assert!(g.startup_split && !g.natural_sort && g.case_sensitive && !g.folders_first);
@@ -2331,6 +3244,34 @@ mod tests {
     }
 
     #[test]
+    fn the_status_bar_parses_saves_and_names_its_words() {
+        let g = Config::default().general;
+        assert_eq!(g.status_bar, StatusBar::Full);
+        assert!(g.status_zoom && g.status_free_space);
+        let (config, problem) =
+            Config::parse("[statusbar]\nmode = \"compact\"\nzoom = false\nfree_space = false\n");
+        assert!(problem.is_none(), "{problem:?}");
+        let g = config.general;
+        assert_eq!(g.status_bar, StatusBar::Compact);
+        assert!(!g.status_zoom && !g.status_free_space);
+        let (_, problem) = Config::parse("[statusbar]\nmode = \"small\"\n");
+        assert_eq!(
+            problem.unwrap().0,
+            "config.toml: statusbar.mode must be \"full\", \"compact\" or \"hidden\""
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        let hidden = GeneralPrefs {
+            status_bar: StatusBar::Hidden,
+            ..GeneralPrefs::default()
+        };
+        Config::save_general(&file, &GeneralPrefs::default(), &hidden).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("[statusbar]\nmode = \"hidden\""), "{text}");
+        assert_eq!(Config::parse(&text).0.general, hidden);
+    }
+
+    #[test]
     fn folder_size_parses_saves_and_names_its_words() {
         assert_eq!(Config::default().general.folder_size, FolderSize::Items);
         let (config, problem) = Config::parse("[files]\nfolder_size = \"size\"\n");
@@ -2351,6 +3292,275 @@ mod tests {
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.contains("[files]\nfolder_size = \"none\""), "{text}");
         assert_eq!(Config::parse(&text).0.general.folder_size, FolderSize::None);
+    }
+
+    #[test]
+    fn context_menu_choices_parse_and_save() {
+        let general = Config::default().general;
+        assert!(general.menu_hidden.is_empty() && general.services_disabled.is_empty());
+        assert!(!general.show_delete);
+        let (config, problem) = Config::parse(
+            "[menu]\nhide = [\"paste-from\", \"future-item\"]\n\
+             servicemenus_disabled = [\"compressHere\"]\nshow_delete = true\n",
+        );
+        assert!(problem.is_none(), "{problem:?}");
+        assert_eq!(config.general.menu_hidden, ["paste-from", "future-item"]);
+        assert_eq!(config.general.services_disabled, ["compressHere"]);
+        assert!(config.general.show_delete);
+        let (_, problem) = Config::parse("[menu]\nhide = \"paste-from\"\n");
+        assert!(problem.unwrap().0.contains("menu.hide must be a list"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        std::fs::write(&file, "# mine\n[menu]\nhide = [\"select-all\"] # keep\n").unwrap();
+        let chosen = GeneralPrefs {
+            menu_hidden: vec!["select-all".into(), "tags".into()],
+            services_disabled: vec!["openTerminalHere".into()],
+            show_delete: true,
+            ..GeneralPrefs::default()
+        };
+        let before = GeneralPrefs {
+            menu_hidden: vec!["select-all".into()],
+            ..GeneralPrefs::default()
+        };
+        Config::save_general(&file, &before, &chosen).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.starts_with("# mine\n"), "{text}");
+        assert_eq!(Config::parse(&text).0.general, chosen);
+    }
+
+    #[test]
+    fn preview_pane_settings_parse_and_save() {
+        let general = Config::default().general;
+        assert_eq!(general.preview_fields, PreviewField::ALL);
+        assert!(general.play_media);
+        // Any order in the file; the pane's order in the settings.
+        let (config, problem) =
+            Config::parse("[preview]\nfields = [\"where\", \"kind\"]\nplay_media = false\n");
+        assert!(problem.is_none(), "{problem:?}");
+        assert_eq!(
+            config.general.preview_fields,
+            [PreviewField::Kind, PreviewField::Where]
+        );
+        assert!(!config.general.play_media);
+        let (config, problem) = Config::parse("[preview]\nfields = [\"kind\", \"colour\"]\n");
+        assert!(
+            problem
+                .unwrap()
+                .0
+                .starts_with("config.toml: preview.fields must be a list")
+        );
+        assert_eq!(config.general.preview_fields, PreviewField::ALL);
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        let few = GeneralPrefs {
+            preview_fields: vec![PreviewField::Size, PreviewField::Track],
+            play_media: false,
+            ..GeneralPrefs::default()
+        };
+        Config::save_general(&file, &GeneralPrefs::default(), &few).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("[preview]\n"), "{text}");
+        assert!(text.contains("fields = [\"size\", \"track\"]\n"), "{text}");
+        assert!(text.contains("play_media = false\n"), "{text}");
+        assert_eq!(Config::parse(&text).0.general, few);
+        assert_eq!(PreviewField::of_label("Track"), Some(PreviewField::Track));
+        assert_eq!(PreviewField::of_label("Contents"), None);
+    }
+
+    #[test]
+    fn match_contents_parses_and_saves() {
+        assert!(!Config::default().general.match_contents);
+        let (config, problem) = Config::parse("[view]\nmatch_contents = true\n");
+        assert!(problem.is_none(), "{problem:?}");
+        assert!(config.general.match_contents);
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        let on = GeneralPrefs {
+            match_contents: true,
+            ..GeneralPrefs::default()
+        };
+        Config::save_general(&file, &GeneralPrefs::default(), &on).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("[view]\nmatch_contents = true"), "{text}");
+        assert!(Config::parse(&text).0.general.match_contents);
+    }
+
+    #[test]
+    fn icon_label_lines_parse_and_save() {
+        assert_eq!(Config::default().general.icon_label_lines, 1);
+        let (config, problem) = Config::parse("[view]\nicon_label_lines = 3\n");
+        assert!(problem.is_none(), "{problem:?}");
+        assert_eq!(config.general.icon_label_lines, 3);
+        for bad in ["0", "5", "\"two\""] {
+            let (config, problem) = Config::parse(&format!("[view]\nicon_label_lines = {bad}\n"));
+            assert_eq!(
+                problem.unwrap().0,
+                "config.toml: view.icon_label_lines must be 1, 2, 3 or 4"
+            );
+            assert_eq!(config.general.icon_label_lines, 1);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        let four = GeneralPrefs {
+            icon_label_lines: 4,
+            ..GeneralPrefs::default()
+        };
+        Config::save_general(&file, &GeneralPrefs::default(), &four).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("[view]\nicon_label_lines = 4"), "{text}");
+        assert_eq!(Config::parse(&text).0.general, four);
+    }
+
+    #[test]
+    fn new_folder_view_parses_and_saves() {
+        use crate::view::{Column, ViewMode};
+        let g = Config::default().general;
+        assert_eq!(g.new_folder_view(), None, "the last-used view, as before");
+        let (config, problem) = Config::parse(
+            "[view]\ndefault_mode = \"icons\"\ndefault_icon_size = 128\n\
+             default_list_icon_size = 22\ndefault_columns = [\"size\", \"created\", \"size\"]\n",
+        );
+        assert!(problem.is_none(), "{problem:?}");
+        let view = config.general.new_folder_view().unwrap();
+        assert_eq!(
+            (view.mode, view.icon_zoom, view.list_zoom),
+            (ViewMode::Icons, 4, 1)
+        );
+        assert_eq!(view.columns, [Column::Size, Column::Created], "once each");
+        for (text, says) in [
+            (
+                "default_mode = \"tiles\"",
+                "view.default_mode must be \"last\", \"list\", \"icons\", \"columns\" or \"gallery\"",
+            ),
+            (
+                "default_icon_size = 100",
+                "view.default_icon_size must be one of 32, 48, 64, 96, 128, 192, 256, 384, 512",
+            ),
+            (
+                "default_list_icon_size = \"big\"",
+                "view.default_list_icon_size must be one of 16, 22, 32, 48, 64, 96",
+            ),
+            (
+                "default_columns = [\"origin\"]",
+                "view.default_columns must be a list",
+            ),
+            (
+                "default_columns = \"size\"",
+                "view.default_columns must be a list",
+            ),
+        ] {
+            let (_, problem) = Config::parse(&format!("[view]\n{text}\n"));
+            let problem = problem.unwrap().0;
+            assert!(
+                problem.starts_with(&format!("config.toml: {says}")),
+                "{problem}"
+            );
+        }
+        // Saved as pixels and words, and read back the same.
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        let chosen = GeneralPrefs {
+            default_mode: Some(ViewMode::Columns),
+            default_icon_zoom: 0,
+            default_list_zoom: 5,
+            default_columns: vec![Column::Kind, Column::Modified],
+            ..GeneralPrefs::default()
+        };
+        Config::save_general(&file, &GeneralPrefs::default(), &chosen).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        for line in [
+            "default_mode = \"columns\"",
+            "default_icon_size = 32",
+            "default_list_icon_size = 96",
+            "default_columns = [\"kind\", \"modified\"]",
+        ] {
+            assert!(text.contains(line), "{line} in {text}");
+        }
+        assert_eq!(Config::parse(&text).0.general, chosen);
+        // Back to the last-used view keeps the chosen sizes and columns for next time.
+        let last = GeneralPrefs {
+            default_mode: None,
+            ..chosen.clone()
+        };
+        Config::save_general(&file, &chosen, &last).unwrap();
+        let back = Config::parse(&std::fs::read_to_string(&file).unwrap())
+            .0
+            .general;
+        assert_eq!(back, last);
+    }
+
+    #[test]
+    fn rename_settings_parse_and_save() {
+        let g = Config::default().general;
+        assert_eq!(
+            (g.rename, g.rename_select),
+            (RenameStyle::Inline, RenameSelect::Stem)
+        );
+        let (config, problem) =
+            Config::parse("[behaviour]\nrename = \"dialog\"\nrename_select = \"all\"\n");
+        assert!(problem.is_none(), "{problem:?}");
+        let g = config.general;
+        assert_eq!(
+            (g.rename, g.rename_select),
+            (RenameStyle::Dialog, RenameSelect::All)
+        );
+        let (_, problem) = Config::parse("[behaviour]\nrename = \"popup\"\n");
+        assert_eq!(
+            problem.unwrap().0,
+            "config.toml: behaviour.rename must be \"inline\" or \"dialog\""
+        );
+        let (_, problem) = Config::parse("[behaviour]\nrename_select = \"name\"\n");
+        assert_eq!(
+            problem.unwrap().0,
+            "config.toml: behaviour.rename_select must be \"stem\" or \"all\""
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        let dialog = GeneralPrefs {
+            rename: RenameStyle::Dialog,
+            rename_select: RenameSelect::All,
+            ..GeneralPrefs::default()
+        };
+        Config::save_general(&file, &GeneralPrefs::default(), &dialog).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            text.contains("[behaviour]\nrename = \"dialog\"\nrename_select = \"all\""),
+            "{text}"
+        );
+        assert_eq!(Config::parse(&text).0.general, dialog);
+    }
+
+    #[test]
+    fn size_units_parse_save_and_follow_plasma() {
+        use crate::entry::SizeStyle;
+        assert_eq!(Config::default().general.size_units, SizeUnits::Decimal);
+        let (config, problem) = Config::parse("[files]\nsize_units = \"plasma\"\n");
+        assert!(problem.is_none(), "{problem:?}");
+        assert_eq!(config.general.size_units, SizeUnits::Plasma);
+        let (_, problem) = Config::parse("[files]\nsize_units = \"kib\"\n");
+        assert_eq!(
+            problem.unwrap().0,
+            "config.toml: files.size_units must be \"decimal\", \"plasma\" or \"binary\""
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        let binary = GeneralPrefs {
+            size_units: SizeUnits::Binary,
+            ..GeneralPrefs::default()
+        };
+        Config::save_general(&file, &GeneralPrefs::default(), &binary).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("size_units = \"binary\""), "{text}");
+        assert_eq!(Config::parse(&text).0.general.size_units, SizeUnits::Binary);
+        // Plasma's: KFormat's IEC unless kdeglobals picks JEDEC (1) or metric (2).
+        let plasma = SizeUnits::Plasma;
+        assert_eq!(plasma.style(None), SizeStyle::Binary);
+        assert_eq!(plasma.style(Some(0)), SizeStyle::Binary);
+        assert_eq!(plasma.style(Some(1)), SizeStyle::Jedec);
+        assert_eq!(plasma.style(Some(2)), SizeStyle::Decimal);
+        assert_eq!(SizeUnits::Decimal.style(Some(0)), SizeStyle::Decimal);
+        assert_eq!(SizeUnits::Binary.style(Some(2)), SizeStyle::Binary);
     }
 
     #[test]
@@ -2428,6 +3638,28 @@ mod tests {
         let text = std::fs::read_to_string(&file).unwrap();
         assert_eq!(Config::parse(&text).0.gallery, config.gallery, "{text}");
         assert!(Config::parse("[gallery]\nfolders = 3\n").1.is_some());
+        // The tile size the zoom slider leaves, beside the folders.
+        assert_eq!(config.gallery.size, None);
+        Config::save_gallery_size(&file, 180).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        let again = Config::parse(&text).0.gallery;
+        assert_eq!(
+            (again.size, again.folders),
+            (Some(180), config.gallery.folders),
+            "{text}"
+        );
+        assert!(!again.offered, "not offered yet");
+        Config::save_gallery_offered(&file).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        let again = Config::parse(&text).0.gallery;
+        assert!(again.offered, "{text}");
+        assert_eq!(again.size, Some(180));
+        assert!(Config::parse("[gallery]\noffered = 1\n").1.is_some());
+        for bad in ["0", "9000", "\"big\""] {
+            let (config, problem) = Config::parse(&format!("[gallery]\nsize = {bad}\n"));
+            assert_eq!(config.gallery.size, None);
+            assert!(problem.is_some_and(|p| p.0.contains("32 to 512")), "{bad}");
+        }
     }
 
     #[cfg(target_os = "macos")]

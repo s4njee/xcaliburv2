@@ -1,0 +1,26 @@
+[package]
+name = "xb-ui"
+description = "Desktop views and daemon client"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+xb-proto.workspace = true
+blackbird.workspace = true
+gpui.workspace = true
+mkit.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+resvg.workspace = true
+roxmltree.workspace = true
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"

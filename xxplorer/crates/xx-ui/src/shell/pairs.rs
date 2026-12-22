@@ -40,6 +40,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.drafting(cx) {
+            self.draft_move(paths, destination, cx);
+            return;
+        }
         self.with_other_halves(paths, Then::Move(destination), window, cx);
     }
 

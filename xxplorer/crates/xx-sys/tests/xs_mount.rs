@@ -160,8 +160,8 @@ fn a_remote_folder_reads_like_a_local_one_and_refuses_changes() {
     mount.disconnect().unwrap();
 }
 
-/// A real machine: `XS_MOUNT_COMMAND` is the command line that starts `xs-rs --browse` there
-/// (for example `ssh host xs-rs --browse`). A manual check; it mounts the remote home folder.
+/// A real machine: `XS_MOUNT_COMMAND` is the command line that starts `xs --browse` there
+/// (for example `ssh host xs --browse`). A manual check; it mounts the remote home folder.
 #[test]
 #[ignore]
 fn a_real_host() {
@@ -217,7 +217,7 @@ fn a_real_host() {
 }
 
 /// Copies onto and off a mount run as xs transfers. The "remote" is this machine: a stand-in
-/// for ssh runs the command it is given here, with the xs-rs under test first on the PATH.
+/// for ssh runs the command it is given here, with the xs under test first on the PATH.
 #[test]
 fn copies_onto_and_off_a_mount_run_as_xs_transfers() {
     use std::os::unix::fs::PermissionsExt;
@@ -228,7 +228,7 @@ fn copies_onto_and_off_a_mount_run_as_xs_transfers() {
         return;
     }
     let Some(program) = copy::program() else {
-        eprintln!("skipped: no xs-rs here (set XXPLORER_XS_RS)");
+        eprintln!("skipped: no xs here (set XXPLORER_XS_RS)");
         return;
     };
     let work = tempfile::tempdir().unwrap();
@@ -326,8 +326,8 @@ fn copies_onto_and_off_a_mount_run_as_xs_transfers() {
     assert!(xs::remote_of(&at).is_none(), "a gone mount is forgotten");
 }
 
-/// Copies with a real machine (a manual check): `XS_MOUNT_COMMAND` starts `xs-rs --browse`
-/// there, `XS_COPY_RSH` and `XS_COPY_HOST` are xs-rs's `-e` and `HOST:`, and `XS_COPY_DIR` is
+/// Copies with a real machine (a manual check): `XS_MOUNT_COMMAND` starts `xs --browse`
+/// there, `XS_COPY_RSH` and `XS_COPY_HOST` are xs's `-e` and `HOST:`, and `XS_COPY_DIR` is
 /// a scratch folder there, relative to its home, holding a folder `src`.
 #[test]
 #[ignore]
@@ -341,7 +341,7 @@ fn copies_with_a_real_host() {
     ) else {
         return;
     };
-    let program = copy::program().expect("xs-rs here");
+    let program = copy::program().expect("xs here");
     let words: Vec<&str> = line.split_whitespace().collect();
     let mut command = std::process::Command::new(words[0]);
     command.args(&words[1..]);

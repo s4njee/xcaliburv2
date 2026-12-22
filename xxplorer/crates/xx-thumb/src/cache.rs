@@ -102,6 +102,82 @@ pub fn prune(root: &Path, limit: u64, keep: u64) {
     }
 }
 
+/// What the shared thumbnail folders hold (S27): pictures and their bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Usage {
+    pub files: u64,
+    pub bytes: u64,
+}
+
+/// The freedesktop folders under `root`: each size's, and every program's `fail/` folder.
+/// Nothing else under it, and no link is followed.
+fn shared_folders(root: &Path) -> Vec<PathBuf> {
+    let is_dir = |path: &Path| fs::symlink_metadata(path).is_ok_and(|m| m.is_dir());
+    let mut folders: Vec<PathBuf> = Flavor::ALL
+        .into_iter()
+        .map(|flavor| root.join(flavor.dir()))
+        .filter(|folder| is_dir(folder))
+        .collect();
+    let fail = root.join("fail");
+    if is_dir(&fail) {
+        folders.extend(
+            fs::read_dir(&fail)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|folder| is_dir(folder)),
+        );
+    }
+    folders
+}
+
+/// The thumbnails (`.png` files, not links) directly in `folder`, with their sizes.
+fn pictures_in(folder: &Path) -> impl Iterator<Item = (PathBuf, u64)> {
+    fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path)
+                .ok()
+                .filter(fs::Metadata::is_file)?;
+            path.extension()
+                .is_some_and(|ext| ext == "png")
+                .then_some((path, meta.len()))
+        })
+}
+
+/// How much the shared thumbnail folders under `root` hold. Blocking: call it in the
+/// background.
+pub fn usage(root: &Path) -> Usage {
+    let mut usage = Usage::default();
+    for folder in shared_folders(root) {
+        for (_, bytes) in pictures_in(&folder) {
+            usage.files += 1;
+            usage.bytes += bytes;
+        }
+    }
+    usage
+}
+
+/// Delete every thumbnail in the shared folders under `root` (Settings' Clear thumbnails,
+/// S27), and only those: the folders stay, and so does anything else under `root`. What was
+/// deleted. Every program makes them again as needed. Blocking.
+pub fn clear(root: &Path) -> Usage {
+    let mut cleared = Usage::default();
+    for folder in shared_folders(root) {
+        for (path, bytes) in pictures_in(&folder) {
+            if fs::remove_file(&path).is_ok() {
+                cleared.files += 1;
+                cleared.bytes += bytes;
+            }
+        }
+    }
+    cleared
+}
+
 /// The file's URI as the spec (and GLib/KIO) write it: `file://` plus the absolute path with
 /// every byte percent-encoded except unreserved characters and `!$&'()*+,;=:@/`.
 pub fn file_uri(path: &Path) -> String {
@@ -368,6 +444,59 @@ pub fn should_skip(path: &Path, root: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// S27: the size counts, and clearing deletes, only the thumbnails in the freedesktop
+    /// folders: not their folders, not other files, not what a link points to.
+    #[test]
+    fn clearing_deletes_only_the_shared_thumbnails() {
+        let root = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let write = |path: PathBuf, bytes: usize| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, vec![0u8; bytes]).unwrap();
+            path
+        };
+        let r = root.path();
+        let kept = [
+            write(r.join("notes.txt"), 7),
+            write(r.join("loose.png"), 7),
+            write(r.join("normal/partial.tmp"), 7),
+            write(r.join("other/a.png"), 7),
+            write(elsewhere.path().join("target.png"), 7),
+        ];
+        let gone = [
+            write(r.join("normal/a.png"), 10),
+            write(r.join("large/b.png"), 20),
+            write(r.join("xx-large/c.png"), 30),
+            write(r.join("fail/gnome-thumbnail-factory/d.png"), 40),
+            write(r.join("fail").join(FAIL_DIR).join("e.png"), 50),
+        ];
+        std::os::unix::fs::symlink(&kept[4], r.join("normal/link.png")).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), r.join("x-large")).unwrap();
+        assert_eq!(
+            usage(r),
+            Usage {
+                files: 5,
+                bytes: 150
+            }
+        );
+        assert_eq!(
+            clear(r),
+            Usage {
+                files: 5,
+                bytes: 150
+            }
+        );
+        assert!(gone.iter().all(|path| !path.exists()));
+        assert!(kept.iter().all(|path| path.exists()), "{kept:?}");
+        assert!(r.join("normal").is_dir() && r.join("fail").join(FAIL_DIR).is_dir());
+        assert!(
+            r.join("normal/link.png").symlink_metadata().is_ok(),
+            "links stay"
+        );
+        assert_eq!(usage(r), Usage::default());
+        assert_eq!(usage(&r.join("missing")), Usage::default());
+    }
     use std::ffi::OsStr;
 
     #[test]

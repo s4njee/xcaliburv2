@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use crate::scale::px;
 use gpui::{
-    Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription, WeakEntity, Window,
-    div, prelude::*, uniform_list,
+    Context, Entity, EntityId, Focusable, IntoElement, ParentElement, Render, Styled, Subscription,
+    WeakEntity, Window, div, prelude::*, uniform_list,
 };
 use mkit::button::{Button, Size, Variant};
 use mkit::context_menu::MenuItem;
@@ -52,6 +52,7 @@ pub(super) enum RetryWith {
 
 pub(super) struct ExtractPrompt {
     dialog: Entity<Dialog>,
+    view: Entity<crate::extract::ExtractDialog>,
     retry: RetryWith,
     _subs: Vec<Subscription>,
 }
@@ -433,7 +434,10 @@ pub(super) fn extract_menu(selected: &[&xx_core::Entry]) -> Vec<MenuItem> {
         return Vec::new();
     }
     let all_archives = archives.len() == selected.len();
-    let documents = archives.iter().all(|e| is_document(e));
+    // Documents and programs (a setup .exe, an AppImage) keep Extract Here in the submenu.
+    let documents = archives
+        .iter()
+        .all(|e| is_document(e) || archive::is_program_name(&e.path));
     let mut sub = Vec::new();
     if archives.len() == 1 {
         let name = archive::folder_name(&archives[0].path);
@@ -452,7 +456,11 @@ pub(super) fn extract_menu(selected: &[&xx_core::Entry]) -> Vec<MenuItem> {
         "extract-here-trash",
         "Extract Here, Then Move Archive to Trash",
     ));
-    if archives.len() == 1 {
+    // Testing and browsing read through libarchive, which 7-Zip's formats are beyond (EXT-FMT).
+    if archives.len() == 1
+        && !archive::seven_zip_only(&archives[0].path)
+        && !archive::is_program_name(&archives[0].path)
+    {
         sub.push(MenuItem::separator());
         sub.push(MenuItem::new("archive-test", "Test Archive"));
         sub.push(MenuItem::new("archive-browse", "Open in Archive Browser"));
@@ -521,7 +529,7 @@ impl Shell {
     ) {
         let (tx, rx) = async_channel::unbounded();
         let log = crate::extract::log_path(&params.source);
-        let Some(control) = crate::operations::enqueue_extract(
+        let Some((job, control)) = crate::operations::enqueue_extract(
             crate::operations::ExtractRequest {
                 source: params.source.clone(),
                 output: params.output.clone(),
@@ -551,7 +559,24 @@ impl Shell {
             d.reveal_when_done(reveal);
             d
         });
-        self.show_extract_dialog(view, RetryWith::Extract(params), window, cx);
+        let retry = RetryWith::Extract(params);
+        // EXT-JOBS: the job's card shows the dialog again, in the pane in front of the window
+        // it was clicked in.
+        let (again, again_retry) = (view.clone(), retry.clone());
+        crate::operations::set_reopen(
+            job,
+            std::rc::Rc::new(move |window, cx| {
+                let Some(Some(workspace)) = window.root::<crate::workspace::Workspace>() else {
+                    return;
+                };
+                let shell = workspace.read(cx).active_browser();
+                shell.update(cx, |shell, cx| {
+                    shell.show_extract_dialog(again.clone(), again_retry.clone(), window, cx)
+                });
+            }),
+            cx,
+        );
+        self.show_extract_dialog(view, retry, window, cx);
     }
 
     /// Test Archive: decode everything, write nothing; the dialog shows each member.
@@ -597,6 +622,8 @@ impl Shell {
         self.show_extract_dialog(view, RetryWith::Test(source, options), window, cx);
     }
 
+    /// Show `view` in a dialog of its own, over any already showing. Shown already, it comes
+    /// to the top.
     fn show_extract_dialog(
         &mut self,
         view: Entity<crate::extract::ExtractDialog>,
@@ -604,6 +631,13 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(ix) = self.extract_prompts.iter().position(|p| p.view == view) {
+            let prompt = self.extract_prompts.remove(ix);
+            self.extract_prompts.push(prompt);
+            cx.notify();
+            return;
+        }
+        let id = view.entity_id();
         let title = view.read(cx).title();
         let content = view.clone();
         let dialog = cx.new(move |cx| {
@@ -614,20 +648,23 @@ impl Shell {
         let events = cx.subscribe_in(
             &view,
             window,
-            |shell, _, event: &crate::extract::DialogEvent, window, cx| match event {
-                crate::extract::DialogEvent::Close => shell.close_extract_dialog(window, cx),
+            move |shell, _, event: &crate::extract::DialogEvent, window, cx| match event {
+                crate::extract::DialogEvent::Close => shell.close_extract_dialog(id, window, cx),
                 crate::extract::DialogEvent::Reveal(path) => {
                     let path = path.clone();
-                    shell.close_extract_dialog(window, cx);
+                    shell.close_extract_dialog(id, window, cx);
                     if let Some(parent) = path.parent() {
                         shell.navigate_and_select(parent.to_path_buf(), vec![path.clone()], cx);
                     }
                 }
                 crate::extract::DialogEvent::Retry(password) => {
-                    let Some(retry) = shell.extract_prompt.as_ref().map(|p| p.retry.clone()) else {
+                    let Some(retry) = (shell.extract_prompts.iter())
+                        .find(|p| p.view.entity_id() == id)
+                        .map(|p| p.retry.clone())
+                    else {
                         return;
                     };
-                    shell.close_extract_dialog(window, cx);
+                    shell.close_extract_dialog(id, window, cx);
                     match retry {
                         RetryWith::Extract(mut params) => {
                             if let Some(pw) = password {
@@ -648,32 +685,42 @@ impl Shell {
         let dismissed = cx.subscribe_in(
             &dialog,
             window,
-            |shell, _, change: &OpenChanged, window, cx| {
+            move |shell, _, change: &OpenChanged, window, cx| {
                 if !change.0 {
                     // Escape or the close button: the job keeps running in the background.
-                    shell.close_extract_dialog(window, cx);
+                    shell.close_extract_dialog(id, window, cx);
                 }
             },
         );
-        self.extract_prompt = Some(ExtractPrompt {
+        self.extract_prompts.push(ExtractPrompt {
             dialog,
+            view,
             retry,
             _subs: vec![events, dismissed],
         });
         cx.notify();
     }
 
-    fn close_extract_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.extract_prompt = None;
-        window.focus(&self.list_focus, cx);
+    /// Hide the Extract dialog of the view `id`; its job goes on, and its card shows it again.
+    fn close_extract_dialog(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.extract_prompts.len();
+        self.extract_prompts.retain(|p| p.view.entity_id() != id);
+        if self.extract_prompts.len() == before {
+            return;
+        }
+        // The dialog under it, if any, takes the keyboard.
+        match self.extract_prompts.last() {
+            Some(below) => below.dialog.focus_handle(cx).focus(window, cx),
+            None => window.focus(&self.list_focus, cx),
+        }
         cx.notify();
     }
 
-    pub(crate) fn extract_dialog(&self) -> Option<Entity<Dialog>> {
-        self.extract_options
-            .as_ref()
-            .map(|p| p.dialog.clone())
-            .or_else(|| self.extract_prompt.as_ref().map(|p| p.dialog.clone()))
+    /// The Extract dialogs to draw, bottom first: those showing jobs, then Extract To…'s.
+    pub(crate) fn extract_dialogs(&self) -> Vec<Entity<Dialog>> {
+        (self.extract_prompts.iter().map(|p| p.dialog.clone()))
+            .chain(self.extract_options.as_ref().map(|p| p.dialog.clone()))
+            .collect()
     }
 
     /// Extract To…: the options dialog, then the Extract dialog.
@@ -768,6 +815,11 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A file on a share that isn't mounted (from Recent): mount it, then open it (N15).
+        if let Some((server, inside)) = super::network::unmounted_share(&path) {
+            self.remount_then(server, inside, true, window, cx);
+            return;
+        }
         // A Smart Folder (MAC-X3) opens here, as in Finder.
         #[cfg(target_os = "macos")]
         if path.extension().is_some_and(|ext| ext == "savedSearch") {

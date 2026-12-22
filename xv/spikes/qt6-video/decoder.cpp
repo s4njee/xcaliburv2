@@ -70,6 +70,10 @@ std::string Decoder::start()
             return "VA-API device: " + error_text(r);
         codec_->hw_device_ctx = av_buffer_ref(device_);
         codec_->get_format = pick_vaapi;
+        // Surfaces held outside the decoder on the zero-copy path: one waiting, one on screen
+        // and those the GPU has not finished with (videoitem.cpp).
+        if (zero_copy_)
+            codec_->extra_hw_frames = 8;
     }
     if ((r = avcodec_open2(codec_, codec, nullptr)) < 0)
         return "open decoder: " + error_text(r);

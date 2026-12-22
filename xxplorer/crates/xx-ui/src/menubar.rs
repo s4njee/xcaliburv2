@@ -216,6 +216,8 @@ pub fn menus(state: &State) -> Vec<Menu> {
             some_here,
         ),
         command("New File", "new-file", here),
+        // LAB-1, an experiment: moves, renames and trash that wait for Apply.
+        item("Start or Stop Draft (Experimental)", ToggleDraft, here),
         MenuItem::separator(),
         item("Open", OpenSelected, some),
         item("Open in New Tab", OpenInTab, some_here),
@@ -348,7 +350,17 @@ pub fn menus(state: &State) -> Vec<Menu> {
             groups,
             files.is_some_and(|files| files.can_group),
         ),
+        submenu(
+            "Optimise For",
+            xx_core::FolderType::ALL
+                .iter()
+                .map(|t| command(t.label(), format!("folder-type:{}", t.token()), true))
+                .collect(),
+            any,
+        ),
         command("Use These Settings for All Folders", "view:global", any),
+        command("Apply to All Subfolders", "view:below", any),
+        command("Use as Defaults", "view:as-default", any),
         MenuItem::separator(),
         item(
             on(

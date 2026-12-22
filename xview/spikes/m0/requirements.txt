@@ -1,0 +1,8 @@
+# Runtime for the headless M0 probes and fixture checks.
+pillow==13.0.0
+pypdfium2==5.15.2
+olefile==0.47
+pypdf==7.4.2
+# Fixture authoring only
+python-docx==1.2.0
+reportlab==5.1.3

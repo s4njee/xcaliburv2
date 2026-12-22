@@ -271,6 +271,7 @@ mod tests {
             image: false,
             media: crate::mounts::Media::Disk,
             read_only: false,
+            uuid: None,
             pool: None,
         }
     }

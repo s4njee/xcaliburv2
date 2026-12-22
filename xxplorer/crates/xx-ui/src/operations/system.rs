@@ -126,11 +126,11 @@ mod tests {
                 control: xx_ops::JobControl::default(),
                 paused,
                 status: String::new(),
-                progress: super::super::TransferProgress {
+                progress: Box::new(super::super::TransferProgress {
                     planned_bytes: planned,
                     finished_bytes: finished,
                     ..Default::default()
-                },
+                }),
                 tracker: None,
                 converted: Vec::new(),
             },

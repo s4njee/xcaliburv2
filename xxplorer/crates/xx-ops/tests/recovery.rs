@@ -451,6 +451,70 @@ fn sigkill_during_copy_resumes_without_touching_done_items() {
     assert_eq!(fs::read(f.dst.join("second/z")).unwrap(), second);
 }
 
+/// V22: the copy names every entry the plan counted, from the item's name down, and a file
+/// before its bytes are counted.
+#[test]
+fn every_entry_is_named_and_a_file_before_its_bytes() {
+    let f = Fixture::new();
+    fs::create_dir_all(f.src.join("album/inner")).unwrap();
+    fs::write(f.src.join("album/a.txt"), b"alpha").unwrap();
+    fs::write(f.src.join("album/inner/b.txt"), b"beta!").unwrap();
+    fs::write(f.src.join("album/empty"), b"").unwrap();
+    symlink("a.txt", f.src.join("album/link")).unwrap();
+    fs::write(f.src.join("single"), b"one file").unwrap();
+    let paths = [f.src.join("album"), f.src.join("single")];
+    let mut planned = 0;
+    let mut job = Job::create(&f.jobs, &paths, &f.dst, Transfer::Copy, |event| {
+        if let JobProgress::Planning { entries, .. } = event {
+            planned = entries;
+        }
+        Ok(())
+    })
+    .unwrap();
+    // (item, path, is a file, the item's bytes while this entry was the last one named)
+    let mut events: Vec<(usize, PathBuf, bool, u64)> = Vec::new();
+    let outcome = job
+        .run(|event| {
+            match event {
+                JobProgress::Entering { index, path, file } => events.push((index, path, file, 0)),
+                JobProgress::Copying { index, bytes } if bytes > 0 => {
+                    let last = events
+                        .last_mut()
+                        .expect("an entry is named before any bytes");
+                    assert_eq!(last.0, index);
+                    last.3 = last.3.max(bytes);
+                }
+                _ => {}
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    let mut named: Vec<(usize, &Path, bool)> =
+        events.iter().map(|e| (e.0, e.1.as_path(), e.2)).collect();
+    named.sort();
+    assert_eq!(
+        named,
+        vec![
+            (0, Path::new("album"), false),
+            (0, Path::new("album/a.txt"), true),
+            (0, Path::new("album/empty"), true),
+            (0, Path::new("album/inner"), false),
+            (0, Path::new("album/inner/b.txt"), true),
+            (0, Path::new("album/link"), false),
+            (1, Path::new("single"), true),
+        ],
+        "every entry once"
+    );
+    assert_eq!(planned, named.len() as u64, "as many as the plan counted");
+    // Bytes are a running total for the item, and only move while a file is the one named.
+    let total = |index: usize| events.iter().filter(|e| e.0 == index).map(|e| e.3).max();
+    assert_eq!((total(0), total(1)), (Some(10), Some(8)), "{events:?}");
+    let folder = events.iter().find(|e| e.1 == Path::new("album")).unwrap();
+    assert_eq!(folder.3, 0, "a folder has no bytes of its own");
+    assert_eq!(fs::read(f.dst.join("album/inner/b.txt")).unwrap(), b"beta!");
+}
+
 #[test]
 #[ignore = "subprocess for the SIGKILL test"]
 fn job_process() {

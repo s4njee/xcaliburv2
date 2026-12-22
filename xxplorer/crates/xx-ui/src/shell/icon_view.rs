@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use super::gestures::up_and_down;
-use super::views::{GRID_GAP, GRID_PAD, GlyphSize, Grid, Line, Lines};
+use super::views::{GRID_GAP, GRID_PAD, GlyphSize, Grid, LABEL_LINE, Line, Lines};
 use super::{Shell, ViewMode};
 use crate::theme::Palette;
 
@@ -151,6 +151,47 @@ impl Shell {
             self.selectable(ix, glyph, g.icon, p, cx)
         };
         let e = &self.listing.entries()[ix];
+        let renaming = self.is_renaming(&e.path);
+        // S18: names wrap to the chosen lines; the focused item, selected, shows all of its
+        // name, over the tiles below.
+        let lines = if gallery {
+            1
+        } else {
+            crate::settings::icon_label_lines()
+        };
+        let expand = !gallery && !renaming && selected && self.listing.is_cursor(&e.path);
+        let label = |clamp: Option<u8>| {
+            let pill = div()
+                .max_w(px(g.tile_w))
+                .flex_none()
+                .px(px(6.))
+                .rounded(p.corner(4.))
+                .overflow_hidden()
+                .when(selected, |d| {
+                    d.bg(p.text)
+                        .text_color(p.surface)
+                        .font_weight(FontWeight::MEDIUM)
+                });
+            match clamp {
+                Some(1) => pill.child(super::centered_name_line(e, cx)),
+                Some(lines) => pill.child(
+                    div()
+                        .text_center()
+                        .line_height(px(LABEL_LINE))
+                        .line_clamp(usize::from(lines))
+                        .text_ellipsis()
+                        .child(super::shown_name(e, cx)),
+                ),
+                None => pill.child(
+                    div()
+                        .text_center()
+                        .when(lines > 1, |d| d.line_height(px(LABEL_LINE)))
+                        .child(super::shown_name(e, cx)),
+                ),
+            }
+        };
+        let shown = (!renaming).then(|| label(Some(lines)));
+        let full = expand.then(|| label(None));
         let tile = div()
             .id(ElementId::Path(e.path.as_path().into()))
             .role(Role::ListBoxOption)
@@ -167,11 +208,7 @@ impl Shell {
             .items_center()
             .gap(px(if gallery { 2. } else { 4. }))
             .px(px(6.))
-            .py(px(if gallery {
-                super::gallery_view::TILE_PAD
-            } else {
-                10.
-            }))
+            .py(px(g.pad))
             .when(gallery, |d| {
                 d.relative().text_size(px(11.)).line_height(px(16.))
             })
@@ -223,22 +260,25 @@ impl Shell {
                     .flatten(),
                 |tile, editor| tile.child(div().w(px(g.tile_w)).flex().child(editor)),
             )
-            .when(!self.is_renaming(&e.path), |tile| {
-                tile.child(
-                    // The design's label is `max-width: 100%` plus padding in content-box, so it may
-                    // use the tile's padding too: the full tile width.
-                    div()
-                        .max_w(px(g.tile_w))
-                        .flex_none()
-                        .px(px(6.))
-                        .rounded(p.corner(4.))
-                        .overflow_hidden()
-                        .when(selected, |d| {
-                            d.bg(p.text)
-                                .text_color(p.surface)
-                                .font_weight(FontWeight::MEDIUM)
-                        })
-                        .child(super::centered_name_line(e, cx)),
+            // The design's label is `max-width: 100%` plus padding in content-box, so it may use
+            // the tile's padding too: the full tile width.
+            .children(shown)
+            // Drawn after everything else, so the next row doesn't cover it; it takes the clicks
+            // on it, rather than the tile it lies over.
+            .when_some(full, |tile, full| {
+                tile.relative().child(
+                    gpui::deferred(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .w(px(g.tile_w))
+                            .top(px(g.pad + g.icon + 4.))
+                            .flex()
+                            .justify_center()
+                            .occlude()
+                            .child(full),
+                    )
+                    .with_priority(1),
                 )
             })
             // The strip has no room for the size, which is under the preview.

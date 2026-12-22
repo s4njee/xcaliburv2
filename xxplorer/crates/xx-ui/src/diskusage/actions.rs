@@ -54,7 +54,8 @@ impl DiskUsageView {
                     "Show in xxplorer"
                 },
             )
-            .icon("icons/folder.svg"),
+            .icon("icons/folder.svg")
+            .shortcut(crate::words::pick("Ctrl+Alt+R", "")),
             MenuItem::new("terminal", "Open Terminal Here").icon("icons/terminal.svg"),
             MenuItem::new("copy-path", "Copy path").icon("icons/link.svg"),
             MenuItem::new("properties", crate::words::PROPERTIES),

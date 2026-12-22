@@ -135,6 +135,24 @@ impl Tool {
         }
     }
 
+    /// What 7-Zip takes `archive` to be: the outermost `Type` of `7z l -slt` ("7z", "Dmg",
+    /// "SquashFS", "PE"). None for the other tools, or when 7-Zip can't say.
+    pub fn archive_type(&self, archive: &Path) -> Option<String> {
+        if self.kind != ToolKind::SevenZip {
+            return None;
+        }
+        let out = Command::new(&self.program)
+            .args(["l", "-slt", "--"])
+            .arg(archive)
+            .env("LC_ALL", "C")
+            // No password to give: one asked for fails at once rather than waits.
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        archive_type_in(&String::from_utf8_lossy(&out.stdout))
+    }
+
     /// The command for extracting `archive` into `dest`. No password in it: that goes on stdin.
     pub fn command(&self, archive: &Path, dest: &Path, password: bool) -> Command {
         let mut c = Command::new(&self.program);
@@ -142,7 +160,9 @@ impl Tool {
             ToolKind::SevenZip => {
                 let mut out = std::ffi::OsString::from("-o");
                 out.push(dest);
-                c.args(["x", "-y", "-bb1", "-bso1", "-bse2", "-bsp1"])
+                // `-sns-`: no alternate streams, which would come out as files named
+                // `name:com.apple.provenance` (a Mac disk image has one per file, EXT-FMT).
+                c.args(["x", "-y", "-sns-", "-bb1", "-bso1", "-bse2", "-bsp1"])
                     .arg(out)
                     .arg("--")
                     .arg(archive);
@@ -173,6 +193,23 @@ impl Tool {
         c.env("LC_ALL", "C.UTF-8");
         c
     }
+}
+
+/// The first `Type = …` of 7-Zip's technical listing: the file itself, before its members.
+fn archive_type_in(listing: &str) -> Option<String> {
+    listing
+        .lines()
+        .find_map(|l| l.strip_prefix("Type = "))
+        .map(|t| t.trim().to_owned())
+        .filter(|t| !t.is_empty())
+}
+
+/// Whether 7-Zip's type for a file is a program's: its sections are all 7-Zip would extract
+/// (EXT-FMT). A self-extracting archive reports the archive inside ("7z", "Nsis") instead.
+pub fn is_program_type(kind: &str) -> bool {
+    ["PE", "ELF", "MachO", "Mub", "TE", "COFF"]
+        .iter()
+        .any(|p| kind.eq_ignore_ascii_case(p))
 }
 
 /// What the tool reported, as it ran.
@@ -384,6 +421,20 @@ pub fn mentions(args: &[&OsStr], needle: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// EXT-FMT: a self-extracting archive is its archive; a plain program is a program.
+    #[test]
+    fn tells_programs_from_self_extracting_archives() {
+        let sfx = "--\nPath = setup.exe\nType = 7z\nOffset = 412104\n\n----------\nPath = pack\n";
+        assert_eq!(archive_type_in(sfx).as_deref(), Some("7z"));
+        let plain = "--\nPath = true.exe\nType = ELF\n\n----------\nPath = NULL\nType = NULL\n";
+        assert_eq!(archive_type_in(plain).as_deref(), Some("ELF"));
+        assert_eq!(archive_type_in("Can not open the file as archive"), None);
+        assert!(is_program_type("PE") && is_program_type("ELF") && is_program_type("MachO"));
+        for archive in ["7z", "Nsis", "SquashFS", "Dmg", "zip"] {
+            assert!(!is_program_type(archive), "{archive}");
+        }
+    }
 
     #[test]
     fn reads_seven_zip_progress_and_refusals() {

@@ -69,6 +69,7 @@ fn platform_key(action: &str, key: &str) -> String {
         ("ToggleFolders", "f7") => "cmd-alt-t".into(),
         ("TogglePreview", "f11") => "cmd-shift-p".into(),
         ("NextTab" | "PreviousTab" | "MakeAlias", _) => key.into(),
+        ("DiskUsageReveal", _) => "cmd-r".into(),
         _ => key.replace("ctrl-", "cmd-"),
     }
 }
@@ -82,10 +83,12 @@ fn mkit_bindings(cx: &mut App) {
     cx.bind_keys(mkit::split_pane::default_key_bindings());
     cx.bind_keys(mkit::text_field::default_key_bindings());
     cx.bind_keys(mkit::search_field::default_key_bindings());
+    cx.bind_keys(mkit::combobox::default_key_bindings());
     cx.bind_keys(mkit::context_menu::default_key_bindings());
     cx.bind_keys(mkit::inline_alert::default_key_bindings());
     cx.bind_keys(mkit::tabs::default_key_bindings());
     cx.bind_keys(mkit::switch::default_key_bindings());
+    cx.bind_keys(mkit::link::default_key_bindings());
     cx.bind_keys(mkit::slider::default_key_bindings());
 }
 
@@ -214,6 +217,7 @@ const MENU_ACTIONS: &[(&str, &str)] = &[
     ("duplicate-files", "DuplicateFiles"),
     ("rename-files", "RenameFiles"),
     ("make-alias", "MakeAlias"),
+    ("folder-with-selection", "NewFolderWithSelection"),
     ("copy-other-pane", "CopyToOtherPane"),
     ("move-other-pane", "MoveToOtherPane"),
     ("trash-files", "TrashFiles"),
@@ -221,6 +225,7 @@ const MENU_ACTIONS: &[(&str, &str)] = &[
     ("new-folder", "NewFolder"),
     ("trash", "DiskUsageTrash"),
     ("delete", "DiskUsageDelete"),
+    ("reveal", "DiskUsageReveal"),
 ];
 
 /// On a Mac, show the keys in effect beside a menu's commands instead of the design's Linux

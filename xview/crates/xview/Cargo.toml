@@ -1,0 +1,16 @@
+[package]
+name = "xview"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+gpui_platform = { workspace = true, features = ["wayland", "x11"] }
+xview-core = { path = "../xview-core" }
+xview-ui = { path = "../xview-ui" }
+xview-worker = { path = "../xview-worker" }
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -13,6 +13,9 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET libavformat libavcodec libavutil)
 pkg_check_modules(WAYLAND REQUIRED IMPORTED_TARGET wayland-client)
 pkg_check_modules(EGL REQUIRED IMPORTED_TARGET egl libdrm)
+# Header files only (Arch: vulkan-headers). A checkout of KhronosGroup/Vulkan-Headers also works:
+# -DVulkan_INCLUDE_DIR=.../Vulkan-Headers/include
+find_path(Vulkan_INCLUDE_DIR vulkan/vulkan.h REQUIRED)
 pkg_get_variable(WL_PROTOCOLS wayland-protocols pkgdatadir)
 find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
 
@@ -36,7 +39,8 @@ qt_add_executable(xv-qt6-spike main.cpp decoder.cpp decoder.h stats.h ${PROTOCOL
 qt_add_qml_module(xv-qt6-spike
     URI XvSpike
     QML_FILES Main.qml
-    SOURCES videoitem.cpp videoitem.h waylandinput.cpp waylandinput.h)
+    SOURCES videoitem.cpp videoitem.h waylandinput.cpp waylandinput.h
+            vulkanimport.cpp vulkanimport.h dmabuf.h)
 
 qt_add_shaders(xv-qt6-spike "shaders"
     PREFIX "/shaders"
@@ -52,7 +56,7 @@ qt_add_resources(xv-qt6-spike "fonts"
           ${BLACKBIRD_FONTS}/XcaliburInter-SemiBold.ttf
           ${BLACKBIRD_FONTS}/XcaliburOpenMono-Regular.ttf)
 
-target_include_directories(xv-qt6-spike PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+target_include_directories(xv-qt6-spike PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${Vulkan_INCLUDE_DIR})
 target_link_libraries(xv-qt6-spike PRIVATE
     Qt6::Quick Qt6::GuiPrivate PkgConfig::FFMPEG PkgConfig::WAYLAND PkgConfig::EGL)
 

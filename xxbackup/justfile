@@ -1,0 +1,16 @@
+packages := "-p xb-console -p xb-core -p xb-format -p xb-fuse -p xb-proto -p xb-store -p xb-ui -p xxbackup -p xxbackup-desktop -p xxbackupd"
+
+default: build
+
+build *args:
+    cargo build --locked {{packages}} {{args}}
+
+test *args:
+    cargo test --locked {{packages}} {{args}}
+
+check:
+    cargo fmt {{packages}} --check
+    cargo clippy --locked {{packages}} --all-targets -- -D warnings
+
+run *args:
+    cargo run --locked -p xxbackup -- {{args}}

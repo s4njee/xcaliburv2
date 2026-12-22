@@ -27,6 +27,7 @@ encoding video. xsh must beat ssh there**, not only on idle machines.
 | LT3 | **Done.** It had cost every command 20–40 ms |
 | LT4 | **Done.** A session starts one round trip after the client asks, and a waiting holder hides the scope's 8 ms |
 | RS4 | **Done.** QUIC is confirmed on AES-256-GCM, and picks ChaCha20 where either end lacks AES. Kernel TLS and the copies left are not worth changing |
+| RS8 | **Partly done.** Records are sealed from where the data is, one copy fewer at every lane's sender: 3–4% less CPU on the cable and the Pi. On the Pi both ends still cost 2.5–2.7 s per GiB against ssh's 2.2–2.4 with AES-GCM |
 | LT5 | **Done.** A keystroke takes 2.4–3.1 ms beside a pipe on the same connection. At password prompts keys go on a 20 ms clock with dummy frames, as with ssh |
 | RS6 | **Done.** BW1 and RS3 fixed it. xsh slows an encode less than ssh does, and about as much as ssh with AES-GCM |
 
@@ -101,7 +102,7 @@ Raspberry Pi 5 on 1 GbE with one of its four cores on a kiosk browser (load 1.2�
   congestion control that keeps queues short (BBR) needs a kernel module that only root can load, on both machines.
 - **The Pi:** 1 GbE sets the speed. The holder costs 1.8 s per GiB against sshd's 1.3–1.6 with AES-GCM. A profile of it
   sending: 58% AES-GCM and 33% `memcpy`. 20 points of that copy output into the buffer kept for reconnects, and 13 copy it
-  into the sealed record. On freya copies are 3% (RS4); the Pi's memory is slower. See RS8.
+  into the sealed record. On freya copies are 3% (RS4); the Pi's memory is slower. RS8 removed the second.
 - **A login shell on a warm connection** is 7–13 ms behind warm ssh, here as on the cable.
 
 ## How it was measured
@@ -411,12 +412,37 @@ encode more than ssh does.
 - **Checked:** all 17 suites. `phase1` failed once, with a connection's path "unknown" in `status`, and passed the next six
   times with this build and the one before. It runs without systemd, so it does not reach this change.
 
-**RS8 · One copy fewer in the holder.** S
+**RS8 · One copy fewer in the holder.** S, partly done
 - **Why:** on a Raspberry Pi 5 the holder costs 1.8 s per GiB against sshd's 1.3–1.6, and a third of its time is
   `memcpy` (TB2). Output is read into a buffer, copied into the buffer kept for reconnects, and copied again into the
   sealed record.
 - **Done when:** the holder reads output straight into the kept buffer, and both ends together cost no more CPU per GiB
   than ssh with AES-GCM on neo, with no row on the cable worse.
+- **Changed:** the copy into the sealed record went instead. Reading straight into the kept buffer cost more (below).
+- **Done:** a lane's writer seals a record from where its data is (`seal_out_of_place_scatter` in aws-lc-rs, with the
+  record's type as the extra byte). Pieces under 512 bytes, such as frame headers and keys, are gathered and copied
+  as before, so a record now ends where a long piece ends. The buffer of records keeps its bytes between sends, so
+  nothing is zeroed first. This helps the holder, the client sending up, and every forward.
+- **Measured** on 2026-12-16 against the RS4 build, 8 rounds each, medians:
+
+  | CPU per GiB, s | ssh, AES-GCM | before | after |
+  |---|---|---|---|
+  | Pi down, both ends (far holder) | 2.24 | 2.73 (1.64) | 2.66 (1.60) |
+  | Pi up, both ends (near client) | 2.38 | 2.56 (0.64) | 2.53 (0.62) |
+  | Cable down, both ends (far holder) | 1.11 | 1.04 (0.71) | 1.01 (0.68) |
+  | Cable up, both ends (near client) | 1.57 | 1.48 (0.52) | 1.42 (0.50) |
+
+  The cable's pipes went from 1,051 to 1,075 MiB/s down and 867 to 881 up; keystrokes stayed at 0.8–1.2 ms, and 4–5
+  beside a transfer on the Pi. A profile of the holder on the Pi: AES-GCM 69%, `memcpy` 21%, all of it into the kept
+  buffer.
+- **Tried and dropped:** reading output straight into a ring buffer, under the lock with `readv`. The holder cost more
+  on the Pi (1.81–1.86 s per GiB against 1.66–1.71) with twice the time slices. Clearing readiness after a short read,
+  as tokio does, fixed nothing; neither did leaving its memory unzeroed. `strace` showed the same number of reads, each
+  taking 59 µs against 24: the kernel's copy into the large, cold ring costs more than a copy into a small buffer
+  that stays in cache, plus `memcpy` from there.
+- **Left:** both ends on the Pi still cost 13–19% more than ssh with AES-GCM. Two thirds of the holder's time there is
+  its own code, and most of that is AES-GCM. The copy into the kept buffer is the last one; it could only go with a
+  kept buffer small enough to stay in cache.
 
 ## BW: match ssh in bulk
 
@@ -696,7 +722,7 @@ encode more than ssh does.
 | 11 | LT5 | Done. Keystrokes stay quick beside a copy, and password prompts hide their rhythm |
 | 12 | RS4 | Done. The cipher is checked and chosen by processor; kTLS and copies are not worth it |
 | 13 | TB2 | Done. Wi-Fi and an idle Pi: ahead of ssh, but costlier on the Pi |
-| 14 | RS8 | Next. The copy that costs a Pi a third of the holder's time |
+| 14 | RS8 | Partly done. One copy fewer at every sender; the Pi is still 13–19% behind ssh with AES-GCM |
 
 ## Rules
 

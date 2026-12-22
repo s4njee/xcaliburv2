@@ -338,23 +338,61 @@ impl Entry {
     }
 }
 
-/// Human size in the design's format: "1.2 KB", "182.4 MB", "3.4 GB" (decimal units, as
-/// Dolphin's default).
+/// How sizes are written on Linux (S5): the units, and what a kilo is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SizeStyle {
+    /// "1.2 KB" of 1,000 bytes, the design's.
+    #[default]
+    Decimal,
+    /// "1.2 KiB" of 1,024 bytes, Plasma's KFormat default.
+    Binary,
+    /// "1.2 KB" of 1,024 bytes, KFormat's JEDEC dialect.
+    Jedec,
+}
+
+static SIZE_STYLE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// The style [`format_size`] writes in from now on; whether it changed. Set by the UI from
+/// settings, as it is read in every view and job.
+pub fn set_size_style(style: SizeStyle) -> bool {
+    use std::sync::atomic::Ordering;
+    SIZE_STYLE.swap(style as u8, Ordering::Relaxed) != style as u8
+}
+
+pub fn size_style() -> SizeStyle {
+    match SIZE_STYLE.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => SizeStyle::Binary,
+        2 => SizeStyle::Jedec,
+        _ => SizeStyle::Decimal,
+    }
+}
+
+/// Human size in the chosen style: "1.2 KB", "182.4 MB", "3.4 GB" (on the Mac, as Finder).
 pub fn format_size(bytes: u64) -> String {
     if cfg!(target_os = "macos") {
         return finder_size(bytes, crate::dates::decimal_point());
     }
-    const UNITS: [&str; 5] = ["KB", "MB", "GB", "TB", "PB"];
-    if bytes < 1000 {
+    format_size_as(bytes, size_style())
+}
+
+/// One decimal from a kilo on, as the design and Plasma's KFormat write it.
+pub fn format_size_as(bytes: u64, style: SizeStyle) -> String {
+    let (kilo, units) = match style {
+        SizeStyle::Decimal => (1000.0, ["KB", "MB", "GB", "TB", "PB"]),
+        SizeStyle::Binary => (1024.0, ["KiB", "MiB", "GiB", "TiB", "PiB"]),
+        SizeStyle::Jedec => (1024.0, ["KB", "MB", "GB", "TB", "PB"]),
+    };
+    if (bytes as f64) < kilo {
         return format!("{bytes} B");
     }
-    let mut value = bytes as f64 / 1000.0;
+    let mut value = bytes as f64 / kilo;
     let mut unit = 0;
-    while value >= 1000.0 && unit < UNITS.len() - 1 {
-        value /= 1000.0;
+    // Rounded, 1023.96 KiB would read "1024.0 KiB": move up once it would.
+    while value >= kilo - 0.05 && unit < units.len() - 1 {
+        value /= kilo;
         unit += 1;
     }
-    format!("{value:.1} {}", UNITS[unit])
+    format!("{value:.1} {}", units[unit])
 }
 
 /// As Finder writes it (MAC-A17): whole kilobytes, one decimal for megabytes, two from
@@ -603,6 +641,20 @@ mod tests {
             Some(EntryKind::Archive)
         );
         assert_eq!(EntryKind::from_mime("application/x-sharedlib"), None);
+    }
+
+    /// S5: the three styles, and a value that rounds up to the next unit.
+    #[test]
+    fn sizes_in_each_style() {
+        use SizeStyle::*;
+        let all = |bytes| [Decimal, Binary, Jedec].map(|style| format_size_as(bytes, style));
+        assert_eq!(all(612), ["612 B", "612 B", "612 B"]);
+        assert_eq!(all(1_000), ["1.0 KB", "1000 B", "1000 B"]);
+        assert_eq!(all(1_536), ["1.5 KB", "1.5 KiB", "1.5 KB"]);
+        assert_eq!(all(5 << 30), ["5.4 GB", "5.0 GiB", "5.0 GB"]);
+        assert_eq!(all(999_960), ["1.0 MB", "976.5 KiB", "976.5 KB"]);
+        assert_eq!(format_size_as(1_048_525, Binary), "1.0 MiB");
+        assert_eq!(format_size_as(u64::MAX, Binary), "16384.0 PiB");
     }
 
     #[test]

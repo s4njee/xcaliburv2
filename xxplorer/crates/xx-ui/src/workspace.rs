@@ -1,10 +1,11 @@
 //! The workspace owns tabs and panes. The browser in each pane owns its location and selection.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use crate::scale::px;
 use gpui::{
-    App, AppContext, ClickEvent, Context, Entity, EntityId, ExternalPaths, FocusHandle,
+    AnyElement, App, AppContext, ClickEvent, Context, Entity, EntityId, ExternalPaths, FocusHandle,
     InteractiveElement, IntoElement, KeyBinding, MouseButton, ParentElement, Render, Role,
     ScrollHandle, Styled, Subscription, Window, WindowBounds, actions, div, prelude::*,
 };
@@ -182,10 +183,43 @@ impl Tab {
     }
 }
 
+/// The sidebar sliding in (`showing`) or out (B26).
+#[derive(Clone, Copy)]
+struct Slide {
+    serial: u64,
+    showing: bool,
+    duration: Duration,
+    until: Instant,
+}
+
+/// The sidebar clipped to a width that grows from nothing, or shrinks to it, over the slide.
+fn sliding(sidebar: AnyElement, slide: Slide, room: f32) -> AnyElement {
+    use gpui::AnimationExt as _;
+    let ease = |t: f32| crate::motion::ease_out(t);
+    div()
+        .flex_none()
+        .h_full()
+        .overflow_hidden()
+        .child(sidebar)
+        .with_animation(
+            gpui::ElementId::NamedInteger("sidebar-slide".into(), slide.serial),
+            gpui::Animation::new(slide.duration).with_easing(ease),
+            move |column, t| {
+                let shown = if slide.showing { t } else { 1. - t };
+                column.w(px(room * shown))
+            },
+        )
+        .into_any_element()
+}
+
 pub struct Workspace {
     tabs: Vec<Tab>,
     selected: usize,
     sidebar_visible: bool,
+    /// B26: the sidebar sliding in or out, while it does.
+    sidebar_slide: Option<Slide>,
+    /// Serials for [`Slide`]s, so a toggle mid-slide starts a fresh one.
+    slides: u64,
     tabs_scroll: ScrollHandle,
     tabs_focus: FocusHandle,
     /// Last title sent to the compositor; the taskbar and Alt+Tab show it (backlog B1).
@@ -365,6 +399,7 @@ impl Workspace {
             return;
         }
         let pane = cx.new(crate::settings_pane::SettingsPane::new);
+        let searched = pane.clone();
         if let Some(section) = section {
             pane.update(cx, |pane, cx| pane.show(section, cx));
         }
@@ -387,10 +422,10 @@ impl Workspace {
                 }
             },
         );
-        let focus = dialog.clone();
+        // Into the pane's search (S29), so that typing finds a setting at once.
         window.on_next_frame(move |window, _| {
             window.on_next_frame(move |window, cx| {
-                let handle = gpui::Focusable::focus_handle(focus.read(cx), cx);
+                let handle = searched.read(cx).search_focus(cx);
                 window.focus(&handle, cx);
             })
         });
@@ -590,6 +625,8 @@ impl Workspace {
             tabs,
             selected: state.active_tab,
             sidebar_visible: state.sidebar_visible,
+            sidebar_slide: None,
+            slides: 0,
             tabs_scroll: ScrollHandle::new(),
             tabs_focus: cx.focus_handle().tab_stop(true),
             window_title: String::new(),
@@ -781,6 +818,11 @@ impl Workspace {
         self.tabs[self.selected].active()
     }
 
+    /// The file view in front: the active tab's active pane.
+    pub(crate) fn active_browser(&self) -> Entity<crate::shell::Shell> {
+        self.active().browser.clone()
+    }
+
     /// Show `problem` in the active pane's message bar.
     pub(crate) fn note_problem(
         &mut self,
@@ -836,6 +878,27 @@ impl Workspace {
         for (path, selection) in groups {
             self.add_tab(path, selection, false, window, cx);
         }
+    }
+
+    /// A device just plugged in (MAC-E8): open it in a tab, and start Import Photos… on it if
+    /// `import`.
+    pub(crate) fn open_plugged(
+        &mut self,
+        volume: xx_sys::mounts::Volume,
+        import: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(at) = volume.mount_point.clone() else {
+            return;
+        };
+        self.add_tab(at, Vec::new(), true, window, cx);
+        if import {
+            self.active()
+                .browser
+                .update(cx, |shell, cx| shell.import_plugged(volume, window, cx));
+        }
+        window.activate_window();
     }
 
     fn add_tab(
@@ -1563,6 +1626,36 @@ impl Workspace {
         crate::session::update(id, state, cx);
     }
 
+    /// Start the sidebar sliding in or out (B26), unless motion is off; when the slide ends, a
+    /// sidebar that slid out stops being drawn.
+    fn slide_sidebar(&mut self, showing: bool, cx: &mut Context<Self>) {
+        let Some(duration) = crate::motion::duration(|m| m.normal_ms, cx) else {
+            self.sidebar_slide = None;
+            return;
+        };
+        self.slides += 1;
+        let serial = self.slides;
+        self.sidebar_slide = Some(Slide {
+            serial,
+            showing,
+            duration,
+            until: Instant::now() + duration,
+        });
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(duration).await;
+            let _ = this.update(cx, |this, cx| {
+                if this
+                    .sidebar_slide
+                    .is_some_and(|slide| slide.serial == serial)
+                {
+                    this.sidebar_slide = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn render_tabs(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("workspace-tabs")
@@ -1814,8 +1907,16 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         self.menus_after_frame(window, cx);
-        // The focused pane's folder, as Dolphin titles its windows.
-        let title = window_title(&self.tabs[self.selected].title(cx));
+        // The focused pane's folder, as Dolphin titles its windows; with the status bar hidden,
+        // the selection too (S33).
+        let tab = &self.tabs[self.selected];
+        let mut folder = tab.title(cx);
+        if tab.disk_usage().is_none()
+            && let Some(selection) = tab.active().browser.read(cx).title_selection(cx)
+        {
+            folder = format!("{folder} — {selection}");
+        }
+        let title = window_title(&folder);
         if title != self.window_title {
             window.set_window_title(&title);
             self.window_title = title;
@@ -1884,6 +1985,7 @@ impl Render for Workspace {
             )
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
                 this.sidebar_visible = !this.sidebar_visible;
+                this.slide_sidebar(this.sidebar_visible, cx);
                 this.sync(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleFolders, window, cx| {
@@ -1893,6 +1995,9 @@ impl Render for Workspace {
                 } else {
                     xx_core::folder_tree::SidebarMode::Folders
                 };
+                if !this.sidebar_visible {
+                    this.slide_sidebar(true, cx);
+                }
                 this.sidebar_visible = true;
                 crate::sidebar_mode::set(mode, cx);
                 // The keyboard goes with it: into the tree, or back to the files.
@@ -1933,14 +2038,23 @@ impl Render for Workspace {
         let tab = &self.tabs[self.selected];
         let split_open = tab.disk_usage.is_none().then_some(tab.split.is_some());
         let active = tab.active().browser.clone();
+        // B26: a sidebar sliding out is still drawn until it is gone.
+        let slide = self
+            .sidebar_slide
+            .filter(|slide| Instant::now() < slide.until);
+        let drawn = self.sidebar_visible || slide.is_some_and(|slide| !slide.showing);
         let (root, sidebar, toolbar) = active.update(cx, |pane, cx| {
             (
                 Shell::shell_actions(root, cx),
-                self.sidebar_visible
-                    .then(|| pane.render_sidebar(p, window, cx)),
+                drawn.then(|| pane.render_sidebar(p, window, cx).into_any_element()),
                 pane.render_header(p, !self.sidebar_visible, split_open, window, cx),
             )
         });
+        let room = crate::widgets::sidebar_room(crate::theme::sidebar_width(), p);
+        let sidebar = match slide {
+            Some(slide) => sidebar.map(|sidebar| sliding(sidebar, slide, room)),
+            None => sidebar,
+        };
         let browser = match (&tab.disk_usage, &tab.split) {
             (Some((du, _)), _) => du.clone().into_any_element(),
             (None, Some(split)) => split.divider.clone().into_any_element(),
@@ -1980,7 +2094,7 @@ impl Render for Workspace {
         let format = active.read(cx).format_dialog();
         let photo_import = active.read(cx).photo_import_dialog();
         let archive = active.read(cx).archive_dialog();
-        let extract = active.read(cx).extract_dialog();
+        let extract = active.read(cx).extract_dialogs();
         let convert = active.read(cx).convert_dialog();
         let network = active.read(cx).connection_dialog();
         crate::csd::decorate(
@@ -2042,9 +2156,10 @@ impl Render for Workspace {
                 .when_some(convert, |root, dialog| {
                     root.child(crate::shell::properties::overlay(dialog))
                 })
-                .when_some(extract, |root, dialog| {
-                    root.child(crate::shell::properties::overlay(dialog))
-                })
+                .children(
+                    (extract.into_iter().enumerate())
+                        .map(|(step, dialog)| crate::shell::properties::overlay_at(dialog, step)),
+                )
                 .when_some(network, |root, dialog| {
                     root.child(crate::shell::properties::overlay(dialog))
                 })

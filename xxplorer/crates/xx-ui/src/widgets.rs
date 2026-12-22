@@ -62,7 +62,7 @@ pub fn section_label(
 /// the content, a rounded box on the Mac and in the macOS themes (a larger, quieter card, as
 /// Tahoe's), or the window itself in Dark.
 pub fn sidebar_column(width: f32, p: Palette) -> Div {
-    let boxed = (crate::mac_frame::active() || p.mac) && !p.panels;
+    let boxed = sidebar_boxed(p);
     div()
         .w(px(width))
         .flex_none()
@@ -81,6 +81,16 @@ pub fn sidebar_column(width: f32, p: Palette) -> Div {
         .pb(px(12.))
         .flex()
         .flex_col()
+}
+
+/// Whether [`sidebar_column`] is a box with a margin round it, not a bar.
+fn sidebar_boxed(p: Palette) -> bool {
+    (crate::mac_frame::active() || p.mac) && !p.panels
+}
+
+/// The room a [`sidebar_column`] `width` wide takes, its margin included (B26's slide).
+pub fn sidebar_room(width: f32, p: Palette) -> f32 {
+    if sidebar_boxed(p) { width + 16. } else { width }
 }
 
 /// What stands beside [`sidebar_column`]: in Dark a rounded panel set into the window.
@@ -138,9 +148,13 @@ pub fn sidebar_row_with(
 ) -> Stateful<Div> {
     div()
         .id(id)
-        .h(px(
-            if p.panels || p.mac { 28. } else { 32. } + crate::theme::sidebar_icons().1
-        ))
+        .h(px(if p.panels || p.mac { 28. } else { 32. }
+            + crate::theme::sidebar_icons().1
+            - if crate::theme::compact() {
+                crate::theme::COMPACT_SIDEBAR
+            } else {
+                0.
+            }))
         .flex()
         .flex_none()
         .items_center()

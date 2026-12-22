@@ -936,6 +936,7 @@ mod tests {
             image: false,
             media: xx_sys::mounts::Media::Disk,
             read_only: false,
+            uuid: None,
             pool: None,
         };
         assert_eq!(drive_kind(&volume("vfat", true)), "USB");

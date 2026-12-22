@@ -84,6 +84,13 @@ impl Shell {
 
     /// Listing the folder failed: explain why.
     pub(super) fn listing_failed(&mut self, error: &std::io::Error, cx: &mut Context<Self>) {
+        // A restored tab or a path given at launch, on a share that isn't mounted: mount it
+        // and list it again (N15). The problem shows meanwhile, and stays if that fails.
+        if error.kind() == std::io::ErrorKind::NotFound
+            && let Some((server, inside)) = super::network::unmounted_share(&self.location)
+        {
+            self.remount_first = Some((server, inside, false));
+        }
         let volumes = crate::volumes::list(cx);
         let path = self.location.clone();
         let on = crate::volumes::containing(&volumes, &path)
@@ -521,6 +528,7 @@ mod tests {
             image: false,
             media: xx_sys::mounts::Media::Disk,
             read_only: false,
+            uuid: None,
             pool: None,
         }
     }
@@ -537,7 +545,10 @@ mod tests {
                 cx,
             );
             cx.set_global(crate::Views(xx_core::ViewStore::default()));
-            cx.set_global(Volumes { list: volumes });
+            cx.set_global(Volumes {
+                list: volumes,
+                ..Default::default()
+            });
         });
         let path = dir.to_path_buf();
         cx.add_window_view(|_, cx| Shell::new(path, cx))
@@ -627,7 +638,7 @@ mod tests {
         let share = volume(VolumeKind::Network, "media on nas", Some(dir.path()), None);
         let (shell, visual) = shell_on(dir.path(), vec![share], cx);
         shell.update(visual, |s, cx| s.note_volume(cx));
-        visual.update(|_, cx| cx.set_global(Volumes { list: Vec::new() }));
+        visual.update(|_, cx| cx.set_global(Volumes::default()));
         shell.update(visual, |s, cx| s.volumes_changed(cx));
         assert_eq!(
             kind(&shell, visual),
@@ -649,6 +660,7 @@ mod tests {
         visual.update(|_, cx| {
             cx.set_global(Volumes {
                 list: vec![attached],
+                ..Default::default()
             })
         });
         shell.update(visual, |s, cx| s.volumes_changed(cx));
@@ -660,7 +672,7 @@ mod tests {
             })
         );
         // Unplugged: nothing to mount, so Go up.
-        visual.update(|_, cx| cx.set_global(Volumes { list: Vec::new() }));
+        visual.update(|_, cx| cx.set_global(Volumes::default()));
         shell.update(visual, |s, cx| {
             s.problem = None;
             s.home_volume = Some(Home {

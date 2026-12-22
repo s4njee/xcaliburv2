@@ -1,0 +1,29 @@
+[package]
+name = "xb-store"
+description = "Repository storage backends"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+cap-std.workspace = true
+getrandom.workspace = true
+xb-format.workspace = true
+xs-wire.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { workspace = true, features = ["fs"] }
+
+[dev-dependencies]
+blake3.workspace = true
+tar.workspace = true
+tempfile.workspace = true
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"

@@ -11,14 +11,19 @@ use gpui::{
     ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, IntoElement, KeyDownEvent,
     ParentElement, Render, Role, Stateful, Styled, Subscription, Window, div, prelude::*,
 };
+use mkit::button::{Button, Size as ButtonSize, Variant};
+use mkit::combobox::{
+    Combobox, Commit, InputChanged, OpenNext, OptionItem as FontItem, OptionSelected,
+};
 use mkit::form_layout::{FormLayout, FormRow};
+use mkit::search_field::{ClearSearch, SearchChanged, SearchField};
 use mkit::select::{OptionItem, Select, ValueChanged as SelectChanged};
 use mkit::slider::Slider;
 use mkit::switch::Switch;
 use xx_core::config::{
     Accent, ArchivePrefs, BackgroundTint, BadgeStyle, Click, ConsoleDetail, Corners,
     DiskUsagePrefs, DuColours, DuHidden, DuSize, ExternalTools, ExtractHere, GeneralPrefs,
-    OpenArchives, PreviewPrefs, PreviewType, Scale, SearchIndex, Startup, Theme, Typing,
+    OpenArchives, PreviewPrefs, PreviewType, Scale, SearchIndex, Startup, StatusBar, Theme, Typing,
 };
 use xx_core::dates::DateStyle;
 use xx_core::hidden::{HiddenFolders, HiddenPrefs, Remember};
@@ -52,10 +57,12 @@ enum Section {
     Archives,
     DiskUsage,
     Keyboard,
+    Advanced,
+    ContextMenu,
 }
 
 impl Section {
-    const ALL: [Section; 10] = [
+    const ALL: [Section; 12] = [
         Section::Appearance,
         Section::General,
         Section::Files,
@@ -63,9 +70,11 @@ impl Section {
         Section::Behaviour,
         Section::Previews,
         Section::Confirmations,
+        Section::ContextMenu,
         Section::Archives,
         Section::DiskUsage,
         Section::Keyboard,
+        Section::Advanced,
     ];
 
     /// Its icon in the sidebar.
@@ -79,8 +88,10 @@ impl Section {
             Section::Files => "folder",
             Section::View => "columns",
             Section::Archives => "archive",
+            Section::ContextMenu => "list",
             Section::DiskUsage => "treemap",
             Section::Keyboard => "keyboard",
+            Section::Advanced => "file-text",
         }
     }
 
@@ -94,8 +105,10 @@ impl Section {
             Section::Files => "files",
             Section::View => "view",
             Section::Archives => "archives",
+            Section::ContextMenu => "menu",
             Section::DiskUsage => "diskusage",
             Section::Keyboard => "keyboard",
+            Section::Advanced => "advanced",
         }
     }
 
@@ -109,8 +122,10 @@ impl Section {
             Section::Files => "Files & folders",
             Section::View => "View",
             Section::Archives => "Archives",
+            Section::ContextMenu => "Context menu",
             Section::DiskUsage => "Disk usage",
             Section::Keyboard => "Keyboard",
+            Section::Advanced => "Advanced",
         }
     }
 }
@@ -127,6 +142,131 @@ struct HiddenControls {
     patterns: Entity<mkit::text_field::TextField>,
     /// The pending apply of `patterns`, replaced on each keystroke.
     patterns_apply: Option<gpui::Task<()>>,
+}
+
+/// The `[menu]` controls (S34): a box per built-in item that can go, per service menu action,
+/// and Delete beside Move to Trash.
+struct MenuControls {
+    items: Vec<(
+        crate::menu_choices::Choice,
+        Entity<mkit::checkbox::Checkbox>,
+    )>,
+    /// Ticked when shown; those Dolphin turned off can't be ticked here.
+    services: Vec<(
+        crate::shell::service_menus::ServiceAction,
+        Entity<mkit::checkbox::Checkbox>,
+        bool,
+    )>,
+    show_delete: Entity<Switch>,
+}
+
+impl MenuControls {
+    fn new(prefs: &GeneralPrefs, cx: &mut Context<SettingsPane>) -> Self {
+        let items = crate::menu_choices::choices()
+            .into_iter()
+            .map(|choice| {
+                let on = !prefs.menu_hidden.contains(&choice.key);
+                let label = choice.label.clone();
+                (
+                    choice,
+                    cx.new(|_| mkit::checkbox::Checkbox::controlled(label, on)),
+                )
+            })
+            .collect();
+        let dolphin = xx_desktop::servicemenus::hidden_by_dolphin();
+        let services = crate::shell::Shell::all_service_actions(cx)
+            .into_iter()
+            .map(|action| {
+                let by_dolphin = dolphin.contains(&action.name);
+                let on = !by_dolphin && !prefs.services_disabled.contains(&action.name);
+                let label = match &action.submenu {
+                    Some(submenu) => format!("{} ({submenu})", action.label),
+                    None => action.label.clone(),
+                };
+                let checkbox = cx
+                    .new(|_| mkit::checkbox::Checkbox::controlled(label, on).disabled(by_dolphin));
+                (action, checkbox, by_dolphin)
+            })
+            .collect();
+        Self {
+            items,
+            services,
+            show_delete: cx.new(|_| {
+                Switch::controlled(
+                    "Delete permanently next to Move to Trash",
+                    prefs.show_delete,
+                )
+            }),
+        }
+    }
+
+    fn subscriptions(&self, cx: &mut Context<SettingsPane>) -> Vec<Subscription> {
+        use mkit::checkbox::ChangeRequested;
+        // `hide` keeps the menu's order; a name this version doesn't know stays in the file.
+        fn set(list: &mut Vec<String>, name: &str, shown: bool) {
+            list.retain(|n| n != name);
+            if !shown {
+                list.push(name.to_owned());
+            }
+        }
+        let mut subs: Vec<Subscription> = (self.items.iter())
+            .map(|(choice, checkbox)| {
+                let key = choice.key.clone();
+                cx.subscribe(checkbox, move |this, checkbox, ev: &ChangeRequested, cx| {
+                    let on = ev.0;
+                    this.pick_general(|p| set(&mut p.menu_hidden, &key, on), cx);
+                    checkbox.update(cx, |checkbox, cx| checkbox.set_checked(on, cx));
+                })
+            })
+            .collect();
+        subs.extend(self.services.iter().filter(|(_, _, dolphin)| !dolphin).map(
+            |(action, checkbox, _)| {
+                let name = action.name.clone();
+                cx.subscribe(checkbox, move |this, checkbox, ev: &ChangeRequested, cx| {
+                    let on = ev.0;
+                    this.pick_general(|p| set(&mut p.services_disabled, &name, on), cx);
+                    checkbox.update(cx, |checkbox, cx| checkbox.set_checked(on, cx));
+                })
+            },
+        ));
+        subs.push(cx.subscribe(
+            &self.show_delete,
+            |this, switch, ev: &mkit::switch::ChangeRequested, cx| {
+                let on = ev.0;
+                this.pick_general(|p| p.show_delete = on, cx);
+                switch.update(cx, |switch, cx| {
+                    switch.set_checked(on);
+                    cx.notify();
+                });
+            },
+        ));
+        subs
+    }
+
+    /// Show `prefs`, as the file now has them.
+    fn show(&self, prefs: &GeneralPrefs, cx: &mut Context<SettingsPane>) {
+        let boxes = (self.items.iter())
+            .map(|(choice, checkbox)| (checkbox, !prefs.menu_hidden.contains(&choice.key)))
+            .chain(self.services.iter().map(|(action, checkbox, dolphin)| {
+                (
+                    checkbox,
+                    !dolphin && !prefs.services_disabled.contains(&action.name),
+                )
+            }));
+        for (checkbox, on) in boxes {
+            checkbox.update(cx, |checkbox, cx| {
+                if checkbox.is_checked() != on {
+                    checkbox.set_checked(on, cx);
+                }
+            });
+        }
+        self.show_delete.update(cx, |switch, cx| {
+            if switch.is_checked() != prefs.show_delete {
+                switch.set_checked(prefs.show_delete);
+                cx.notify();
+            }
+        });
+    }
 }
 
 /// The `[archives]` controls (plan-extract §9).
@@ -299,17 +439,49 @@ impl ArchiveControls {
     }
 }
 
+/// The shared thumbnail cache, as Settings ▸ Previews shows it (S27).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ThumbCache {
+    Unmeasured,
+    Measuring,
+    Measured(xx_thumb::cache::Usage),
+    Clearing,
+    Cleared(xx_thumb::cache::Usage),
+}
+
 /// Startup (S10), sorting rules (S3) and typing (S20).
 struct GeneralControls {
     startup: Entity<Select>,
     folder: Entity<mkit::text_field::TextField>,
     split: Entity<Switch>,
     typing: Entity<Select>,
+    rename: Entity<Select>,
+    rename_select: Entity<Select>,
+    /// The view for folders with none of their own (S16).
+    new_mode: Entity<Select>,
+    new_icon_size: Entity<Select>,
+    new_list_size: Entity<Select>,
+    /// Lines an icon's name may wrap to (S18).
+    icon_lines: Entity<Select>,
+    /// Folders mostly of pictures, music or videos open in that type's view (V21).
+    match_contents: Entity<Switch>,
+    /// Their columns (S17): the header menu's, then its media ones.
+    columns: Vec<(xx_core::Column, Entity<mkit::checkbox::Checkbox>)>,
+    /// The preview pane's rows (S19), in its order.
+    preview_fields: Vec<(
+        xx_core::config::PreviewField,
+        Entity<mkit::checkbox::Checkbox>,
+    )>,
+    /// Audio and video play in the preview (S19).
+    play_media: Entity<Switch>,
     search_index: Entity<Select>,
     natural: Entity<Switch>,
     case_sensitive: Entity<Switch>,
     folders_first: Entity<Switch>,
     zfs_datasets: Entity<Switch>,
+    usage_bars: Entity<Switch>,
+    system_mounts: Entity<Switch>,
+    empty_drives: Entity<Switch>,
     cloud_section: Entity<Switch>,
     airdrop: Entity<Switch>,
     locations_computer: Entity<Switch>,
@@ -320,13 +492,18 @@ struct GeneralControls {
     companion_files: Entity<Switch>,
     system_quick_look: Entity<Switch>,
     keep_pairs: Entity<Switch>,
+    git_status: Entity<Switch>,
     external_open: Entity<Select>,
     tab_bar: Entity<Select>,
+    status_bar: Entity<Select>,
+    status_zoom: Entity<Switch>,
+    status_free_space: Entity<Switch>,
     middle_click: Entity<Select>,
     split_close: Entity<Select>,
     run_executables: Entity<Select>,
     extensions: Entity<Select>,
     folder_size: Entity<Select>,
+    size_units: Entity<Select>,
     confirm_trash: Entity<Switch>,
     confirm_cloud_trash: Entity<Switch>,
     confirm_delete: Entity<Switch>,
@@ -340,6 +517,17 @@ fn startup_id(startup: &Startup) -> &'static str {
         Startup::Home => "home",
         Startup::Folder(_) => "folder",
     }
+}
+
+/// The word for the view new folders open in (S16): "last" for the last-used view.
+fn new_mode_token(prefs: &GeneralPrefs) -> &'static str {
+    prefs.default_mode.map_or("last", xx_core::ViewMode::token)
+}
+
+/// A zoom level as the Select's option id.
+fn level_token(level: u8) -> &'static str {
+    const LEVELS: [&str; 9] = ["0", "1", "2", "3", "4", "5", "6", "7", "8"];
+    LEVELS[(level as usize).min(LEVELS.len() - 1)]
 }
 
 impl GeneralControls {
@@ -370,6 +558,26 @@ impl GeneralControls {
                 startup_id(&prefs.startup),
                 cx,
             ),
+            preview_fields: xx_core::config::PreviewField::ALL
+                .into_iter()
+                .map(|field| {
+                    let on = prefs.preview_fields.contains(&field);
+                    let checkbox =
+                        cx.new(|_| mkit::checkbox::Checkbox::controlled(field.label(), on));
+                    (field, checkbox)
+                })
+                .collect(),
+            play_media: cx.new(|_| Switch::controlled("Play audio and video", prefs.play_media)),
+            columns: xx_core::Column::choosable(false)
+                .into_iter()
+                .chain(xx_core::Column::MEDIA)
+                .map(|column| {
+                    let on = prefs.default_columns.contains(&column);
+                    let checkbox =
+                        cx.new(|_| mkit::checkbox::Checkbox::controlled(column.label(), on));
+                    (column, checkbox)
+                })
+                .collect(),
             folder: cx.new(|cx| {
                 let mut field = mkit::text_field::TextField::new(cx)
                     .with_label("Folder")
@@ -386,6 +594,73 @@ impl GeneralControls {
                     ("search", "Filters, then searches below"),
                 ],
                 prefs.typing.token(),
+                cx,
+            ),
+            new_mode: select(
+                "New folders open in",
+                &[
+                    ("last", "The view used last"),
+                    ("list", "List"),
+                    ("icons", "Icons"),
+                    ("columns", "Columns"),
+                    ("gallery", "Gallery"),
+                ],
+                new_mode_token(prefs),
+                cx,
+            ),
+            new_icon_size: select(
+                "Icon view",
+                &[
+                    ("0", "Icon view at 32 px"),
+                    ("1", "Icon view at 48 px"),
+                    ("2", "Icon view at 64 px"),
+                    ("3", "Icon view at 96 px"),
+                    ("4", "Icon view at 128 px"),
+                    ("5", "Icon view at 192 px"),
+                    ("6", "Icon view at 256 px"),
+                    ("7", "Icon view at 384 px"),
+                    ("8", "Icon view at 512 px"),
+                ],
+                level_token(prefs.default_icon_zoom),
+                cx,
+            ),
+            icon_lines: select(
+                "Icon names",
+                &[
+                    ("1", "One line"),
+                    ("2", "Up to two lines"),
+                    ("3", "Up to three lines"),
+                    ("4", "Up to four lines"),
+                ],
+                level_token(prefs.icon_label_lines),
+                cx,
+            ),
+            new_list_size: select(
+                "List and columns",
+                &[
+                    ("0", "Lists at 16 px"),
+                    ("1", "Lists at 22 px"),
+                    ("2", "Lists at 32 px"),
+                    ("3", "Lists at 48 px"),
+                    ("4", "Lists at 64 px"),
+                    ("5", "Lists at 96 px"),
+                ],
+                level_token(prefs.default_list_zoom),
+                cx,
+            ),
+            rename: select(
+                "Rename",
+                &[("inline", "In the view"), ("dialog", "In a dialog")],
+                prefs.rename.token(),
+                cx,
+            ),
+            rename_select: select(
+                "Renaming selects",
+                &[
+                    ("stem", "The name without its extension"),
+                    ("all", "The whole name"),
+                ],
+                prefs.rename_select.token(),
                 cx,
             ),
             search_index: select(
@@ -413,6 +688,9 @@ impl GeneralControls {
                 Switch::controlled("Capitals first (case-sensitive)", prefs.case_sensitive)
             }),
             folders_first: cx.new(|_| Switch::controlled("Folders first", prefs.folders_first)),
+            match_contents: cx.new(|_| {
+                Switch::controlled("Match pictures, music and videos", prefs.match_contents)
+            }),
             airdrop: cx.new(|_| Switch::controlled("Show AirDrop", prefs.airdrop)),
             locations_computer: cx
                 .new(|_| Switch::controlled("Computer", prefs.locations_computer)),
@@ -425,11 +703,17 @@ impl GeneralControls {
             cloud_section: cx
                 .new(|_| Switch::controlled("Show cloud folders", prefs.cloud_section)),
             zfs_datasets: cx.new(|_| Switch::controlled("Show ZFS datasets", prefs.zfs_datasets)),
+            usage_bars: cx
+                .new(|_| Switch::controlled("Show how full drives are", prefs.usage_bars)),
+            system_mounts: cx
+                .new(|_| Switch::controlled("Show system mounts", prefs.system_mounts)),
+            empty_drives: cx.new(|_| Switch::controlled("Show empty drives", prefs.empty_drives)),
             companion_files: cx
                 .new(|_| Switch::controlled("Keep tags in “._” files", prefs.companion_files)),
             system_quick_look: cx
                 .new(|_| Switch::controlled("Use Apple’s Quick Look", prefs.system_quick_look)),
             keep_pairs: cx.new(|_| Switch::controlled("Keep pairs together", prefs.keep_pairs)),
+            git_status: cx.new(|_| Switch::controlled("Show Git status", prefs.git_status)),
             external_open: select(
                 "From other apps",
                 &[
@@ -440,6 +724,19 @@ impl GeneralControls {
                 prefs.external_open.token(),
                 cx,
             ),
+            status_bar: select(
+                "Status bar",
+                &[
+                    ("full", "Full"),
+                    ("compact", "Compact"),
+                    ("hidden", "Hidden"),
+                ],
+                prefs.status_bar.token(),
+                cx,
+            ),
+            status_zoom: cx.new(|_| Switch::controlled("Zoom slider", prefs.status_zoom)),
+            status_free_space: cx
+                .new(|_| Switch::controlled("Free space", prefs.status_free_space)),
             tab_bar: select(
                 "Tab bar",
                 &[
@@ -498,6 +795,16 @@ impl GeneralControls {
                 prefs.folder_size.token(),
                 cx,
             ),
+            size_units: select(
+                "Size units",
+                &[
+                    ("decimal", "Decimal (1 KB = 1,000 bytes)"),
+                    ("binary", "Binary (1 KiB = 1,024 bytes)"),
+                    ("plasma", pick("As Plasma", "")),
+                ],
+                prefs.size_units.token(),
+                cx,
+            ),
             confirm_trash: cx
                 .new(|_| Switch::controlled("Moving to the Trash", prefs.confirm_trash)),
             confirm_cloud_trash: cx.new(|_| {
@@ -549,6 +856,7 @@ impl GeneralControls {
             switch(&self.natural, cx, |p, on| p.natural_sort = on),
             switch(&self.case_sensitive, cx, |p, on| p.case_sensitive = on),
             switch(&self.folders_first, cx, |p, on| p.folders_first = on),
+            switch(&self.match_contents, cx, |p, on| p.match_contents = on),
             switch(&self.cloud_section, cx, |p, on| p.cloud_section = on),
             switch(&self.airdrop, cx, |p, on| p.airdrop = on),
             switch(&self.locations_computer, cx, |p, on| {
@@ -563,11 +871,16 @@ impl GeneralControls {
                 p.locations_servers = on
             }),
             switch(&self.zfs_datasets, cx, |p, on| p.zfs_datasets = on),
+            switch(&self.usage_bars, cx, |p, on| p.usage_bars = on),
+            switch(&self.system_mounts, cx, |p, on| p.system_mounts = on),
+            switch(&self.empty_drives, cx, |p, on| p.empty_drives = on),
             switch(&self.companion_files, cx, |p, on| p.companion_files = on),
+            switch(&self.play_media, cx, |p, on| p.play_media = on),
             switch(&self.system_quick_look, cx, |p, on| {
                 p.system_quick_look = on
             }),
             switch(&self.keep_pairs, cx, |p, on| p.keep_pairs = on),
+            switch(&self.git_status, cx, |p, on| p.git_status = on),
             switch(&self.confirm_trash, cx, |p, on| p.confirm_trash = on),
             switch(&self.confirm_cloud_trash, cx, |p, on| {
                 p.confirm_cloud_trash = on
@@ -585,6 +898,13 @@ impl GeneralControls {
             select(&self.tab_bar, cx, |p, v| {
                 word(&mut p.tab_bar, TabBar::from_token(v))
             }),
+            select(&self.status_bar, cx, |p, v| {
+                word(&mut p.status_bar, StatusBar::from_token(v))
+            }),
+            switch(&self.status_zoom, cx, |p, on| p.status_zoom = on),
+            switch(&self.status_free_space, cx, |p, on| {
+                p.status_free_space = on
+            }),
             select(&self.middle_click, cx, |p, v| {
                 word(&mut p.middle_click, MiddleClick::from_token(v))
             }),
@@ -600,11 +920,35 @@ impl GeneralControls {
                     xx_core::config::Extensions::from_token(v),
                 )
             }),
+            select(&self.new_mode, cx, |p, v| {
+                p.default_mode = xx_core::ViewMode::from_token(v);
+            }),
+            select(&self.new_icon_size, cx, |p, v| {
+                word(&mut p.default_icon_zoom, v.parse().ok())
+            }),
+            select(&self.icon_lines, cx, |p, v| {
+                word(&mut p.icon_label_lines, v.parse().ok())
+            }),
+            select(&self.new_list_size, cx, |p, v| {
+                word(&mut p.default_list_zoom, v.parse().ok())
+            }),
+            select(&self.rename, cx, |p, v| {
+                word(&mut p.rename, xx_core::config::RenameStyle::from_token(v))
+            }),
+            select(&self.rename_select, cx, |p, v| {
+                word(
+                    &mut p.rename_select,
+                    xx_core::config::RenameSelect::from_token(v),
+                )
+            }),
             select(&self.folder_size, cx, |p, v| {
                 word(
                     &mut p.folder_size,
                     xx_core::config::FolderSize::from_token(v),
                 )
+            }),
+            select(&self.size_units, cx, |p, v| {
+                word(&mut p.size_units, xx_core::config::SizeUnits::from_token(v))
             }),
             cx.subscribe(&self.search_index, |this, _, ev: &SelectChanged, cx| {
                 if let Some(index) = ev.0.as_deref().and_then(SearchIndex::from_token) {
@@ -649,6 +993,60 @@ impl GeneralControls {
                 },
             ),
         ]
+        .into_iter()
+        // S19: the pane keeps its own order, whatever order they're ticked in.
+        .chain(
+            self.preview_fields
+                .iter()
+                .map(|(field, checkbox)| {
+                    let field = *field;
+                    cx.subscribe(
+                        checkbox,
+                        move |this, checkbox, ev: &mkit::checkbox::ChangeRequested, cx| {
+                            let on = ev.0;
+                            this.pick_general(
+                                |p| {
+                                    let shown: Vec<_> = xx_core::config::PreviewField::ALL
+                                        .into_iter()
+                                        .filter(|f| {
+                                            if *f == field {
+                                                on
+                                            } else {
+                                                p.preview_fields.contains(f)
+                                            }
+                                        })
+                                        .collect();
+                                    p.preview_fields = shown;
+                                },
+                                cx,
+                            );
+                            checkbox.update(cx, |checkbox, cx| checkbox.set_checked(on, cx));
+                        },
+                    )
+                })
+                .collect::<Vec<_>>(),
+        )
+        // S17: a column ticked goes last; one unticked goes.
+        .chain(self.columns.iter().map(|(column, checkbox)| {
+            let column = *column;
+            cx.subscribe(
+                checkbox,
+                move |this, checkbox, ev: &mkit::checkbox::ChangeRequested, cx| {
+                    let on = ev.0;
+                    this.pick_general(
+                        |p| {
+                            p.default_columns.retain(|c| *c != column);
+                            if on {
+                                p.default_columns.push(column);
+                            }
+                        },
+                        cx,
+                    );
+                    checkbox.update(cx, |checkbox, cx| checkbox.set_checked(on, cx));
+                },
+            )
+        }))
+        .collect()
     }
 
     /// Show what `config.toml` says after a hand edit.
@@ -656,14 +1054,22 @@ impl GeneralControls {
         for (select, token) in [
             (&self.startup, startup_id(&prefs.startup)),
             (&self.typing, prefs.typing.token()),
+            (&self.rename, prefs.rename.token()),
+            (&self.new_mode, new_mode_token(prefs)),
+            (&self.new_icon_size, level_token(prefs.default_icon_zoom)),
+            (&self.new_list_size, level_token(prefs.default_list_zoom)),
+            (&self.icon_lines, level_token(prefs.icon_label_lines)),
+            (&self.rename_select, prefs.rename_select.token()),
             (&self.search_index, prefs.search_index.token()),
             (&self.external_open, prefs.external_open.token()),
             (&self.tab_bar, prefs.tab_bar.token()),
+            (&self.status_bar, prefs.status_bar.token()),
             (&self.middle_click, prefs.middle_click.token()),
             (&self.split_close, prefs.split_close.token()),
             (&self.run_executables, prefs.run_executables.token()),
             (&self.extensions, prefs.extensions.token()),
             (&self.folder_size, prefs.folder_size.token()),
+            (&self.size_units, prefs.size_units.token()),
         ] {
             select.update(cx, |select, cx| {
                 if select.value() != Some(token) {
@@ -676,6 +1082,7 @@ impl GeneralControls {
             (&self.natural, prefs.natural_sort),
             (&self.case_sensitive, prefs.case_sensitive),
             (&self.folders_first, prefs.folders_first),
+            (&self.match_contents, prefs.match_contents),
             (&self.cloud_section, prefs.cloud_section),
             (&self.airdrop, prefs.airdrop),
             (&self.locations_computer, prefs.locations_computer),
@@ -684,9 +1091,16 @@ impl GeneralControls {
             (&self.locations_images, prefs.locations_images),
             (&self.locations_servers, prefs.locations_servers),
             (&self.zfs_datasets, prefs.zfs_datasets),
+            (&self.usage_bars, prefs.usage_bars),
+            (&self.system_mounts, prefs.system_mounts),
+            (&self.empty_drives, prefs.empty_drives),
             (&self.companion_files, prefs.companion_files),
             (&self.system_quick_look, prefs.system_quick_look),
+            (&self.play_media, prefs.play_media),
             (&self.keep_pairs, prefs.keep_pairs),
+            (&self.git_status, prefs.git_status),
+            (&self.status_zoom, prefs.status_zoom),
+            (&self.status_free_space, prefs.status_free_space),
             (&self.confirm_trash, prefs.confirm_trash),
             (&self.confirm_cloud_trash, prefs.confirm_cloud_trash),
             (&self.confirm_delete, prefs.confirm_delete),
@@ -697,6 +1111,22 @@ impl GeneralControls {
                 if switch.is_checked() != on {
                     switch.set_checked(on);
                     cx.notify();
+                }
+            });
+        }
+        for (field, checkbox) in &self.preview_fields {
+            let on = prefs.preview_fields.contains(field);
+            checkbox.update(cx, |checkbox, cx| {
+                if checkbox.is_checked() != on {
+                    checkbox.set_checked(on, cx);
+                }
+            });
+        }
+        for (column, checkbox) in &self.columns {
+            let on = prefs.default_columns.contains(column);
+            checkbox.update(cx, |checkbox, cx| {
+                if checkbox.is_checked() != on {
+                    checkbox.set_checked(on, cx);
                 }
             });
         }
@@ -1040,17 +1470,327 @@ fn split_patterns(text: &str) -> Vec<String> {
 }
 
 /// The pane's close button.
+/// A setting's row, as the search sees it (S29): its label and its description, with the words
+/// in [`KEYWORDS`] for its label.
+struct Row {
+    label: String,
+    control: gpui::AnyElement,
+    description: Option<String>,
+    /// What the search also finds the row by: the labels of the choices in it.
+    also: String,
+}
+
+impl Row {
+    fn new(label: impl Into<String>, control: impl IntoElement) -> Self {
+        Self {
+            label: label.into(),
+            control: control.into_any_element(),
+            description: None,
+            also: String::new(),
+        }
+    }
+
+    fn also(mut self, words: impl Into<String>) -> Self {
+        self.also = words.into();
+        self
+    }
+
+    fn description(mut self, text: impl Into<String>) -> Self {
+        self.description = Some(text.into());
+        self
+    }
+}
+
+/// How many of each section's rows the search found, by `Section as usize`.
+type Found = Rc<RefCell<[usize; Section::ALL.len()]>>;
+
+/// One section's form. While searching it keeps only the rows that match, and counts them.
+#[derive(IntoElement)]
+struct Form {
+    layout: FormLayout,
+    section: Section,
+    words: Rc<[String]>,
+    found: Found,
+}
+
+impl Form {
+    fn row(mut self, row: Row) -> Self {
+        let haystack = [
+            self.section.label(),
+            &row.label,
+            row.description.as_deref().unwrap_or(""),
+            keywords(&row.label),
+            &row.also,
+        ];
+        if !found(&self.words, &haystack) {
+            return self;
+        }
+        self.found.borrow_mut()[self.section as usize] += 1;
+        let mut shown = FormRow::new(row.label, row.control);
+        if let Some(description) = row.description {
+            shown = shown.description(description);
+        }
+        self.layout = self.layout.row(shown);
+        self
+    }
+}
+
+impl RenderOnce for Form {
+    fn render(self, _: &mut Window, _: &mut gpui::App) -> impl IntoElement {
+        self.layout
+    }
+}
+
+/// Whether every word typed is in one of the row's texts. Case doesn't matter, and plain quotes
+/// and dashes typed match the typographic ones the labels use.
+fn found(words: &[String], texts: &[&str]) -> bool {
+    let texts: Vec<String> = texts.iter().map(|t| fold(t)).collect();
+    words
+        .iter()
+        .all(|w| texts.iter().any(|t| t.contains(w.as_str())))
+}
+
+/// Lower case, without the quotes and dashes that labels write typographically.
+fn fold(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\u{2018}' | '\u{2019}' => '\'',
+            '\u{201c}' | '\u{201d}' => '"',
+            '\u{2013}' | '\u{2014}' => '-',
+            c => c,
+        })
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Words a row is also found by, which its label and description don't use: other apps' names
+/// for the setting, and what it's about. By label, as a label can show in two places.
+const KEYWORDS: &[(&str, &str)] = &[
+    ("Theme", "dark light mode appearance colour scheme"),
+    ("Icons", "icon theme symbols"),
+    ("Badges", "emblems tags overlay"),
+    ("Corners", "rounded radius"),
+    (
+        "Density",
+        "compact comfortable spacing dense rows padding tight",
+    ),
+    ("Background", "tint window colour"),
+    ("Font", "typeface family text interface ui"),
+    (
+        "Monospace font",
+        "typeface family fixed width code terminal",
+    ),
+    ("Accent colour", "color highlight selection"),
+    ("Scale", "zoom size bigger smaller interface ui text font"),
+    ("Open items", "single click double click activate launch"),
+    ("Tooltips", "hover popup info"),
+    ("Tips", "hints help"),
+    ("Typing", "type ahead find as you type filter keyboard"),
+    (
+        "Rename",
+        "rename name inline in place dialog select extension stem f2",
+    ),
+    ("Search with", "index baloo spotlight plocate locate find"),
+    ("Programs", "executable run script binary launch"),
+    (
+        "Start with",
+        "startup launch open home restore session last",
+    ),
+    ("Other apps", "open folder default file manager"),
+    (
+        "Status bar",
+        "statusbar footer free space zoom slider selection",
+    ),
+    ("Devices", "plugged usb stick card camera autoplay import"),
+    ("Tab bar", "tabs"),
+    (
+        "Terminal application",
+        "console shell konsole terminal command line",
+    ),
+    ("Middle click", "new tab wheel button"),
+    ("Split view", "dual pane two panes side by side"),
+    (
+        "Ask before",
+        "confirm confirmation dialog warn trash delete empty close tabs",
+    ),
+    ("Thumbnails", "previews images pictures photos video"),
+    ("Quick Look", "space preview"),
+    ("Up to", "size limit large files"),
+    ("Network", "shares remote smb nfs sftp"),
+    ("Kinds", "file types pdf video images"),
+    (
+        "Cache",
+        "thumbnail cache clear delete size disk space cleanup thumbnails",
+    ),
+    (
+        "Preview pane",
+        "preview pane inspector information panel details rows fields metadata f11 width",
+    ),
+    (
+        "Media",
+        "preview pane play audio video music sound playback inline",
+    ),
+    ("Dates", "time format modified clock 24-hour"),
+    ("Names", "file names truncate wrap"),
+    ("Folders", "directories first sort"),
+    ("Extensions", "file extension suffix type"),
+    ("Folder sizes", "item count size column"),
+    (
+        "Size units",
+        "bytes kb kib mb mib gb gib decimal binary plasma",
+    ),
+    (
+        "Folder views",
+        "per folder global view remember forget reset display style",
+    ),
+    (
+        "Icon names",
+        "icon label name lines wrap long names truncate",
+    ),
+    (
+        "New folders",
+        "default view mode new folder icons list columns gallery zoom icon size folder type \
+         optimise pictures music videos photos match contents",
+    ),
+    (
+        "Sidebar",
+        "places side bar usage bars system mounts empty drives card reader zfs",
+    ),
+    ("Locations", "places drives devices"),
+    ("USB drives and shares", "removable network mount eject"),
+    ("Photo pairs", "raw jpeg heic live photos"),
+    ("Git", "version control repository vcs badges"),
+    ("Hidden items", "dotfiles dot files show hidden"),
+    ("Dot-folders", "dotfiles hidden"),
+    (".hidden", "hidden list file"),
+    ("System files", "hidden protected"),
+    ("Sort", "order natural numbers"),
+    ("Also hide", "patterns filter ignore"),
+    ("Double-click", "archive open zip"),
+    ("Extract Here", "unzip unpack archive"),
+    ("Console", "output log extract"),
+    ("Damaged", "corrupt broken archive"),
+    ("7-Zip, unrar", "external tools rar 7z"),
+    ("Zip names", "encoding codepage characters"),
+    ("Sizes", "disk usage space"),
+    ("Colours", "colors map kinds"),
+    ("Map", "treemap"),
+    ("Scans", "disk usage cache"),
+    ("Settings file", "config.toml edit text editor open"),
+    ("Reset", "defaults restore factory backup"),
+    (pick("Dolphin", ""), "import kde dolphinrc migrate settings"),
+];
+
+fn keywords(label: &str) -> &'static str {
+    KEYWORDS
+        .iter()
+        .find(|(l, _)| *l == label)
+        .map_or("", |(_, words)| words)
+}
+
+/// What was typed in the search, as words to find.
+fn search_words(query: &str) -> Rc<[String]> {
+    query.split_whitespace().map(fold).collect()
+}
+
+/// `path` for reading, with the home folder as `~`.
+fn tilde(path: &std::path::Path) -> String {
+    match path.strip_prefix(xx_core::paths::home()) {
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => path.display().to_string(),
+    }
+}
+
+/// The font pickers' option for the theme's own family.
+const THEME_FONT: &str = "theme";
+
+/// A font picker (S30): the theme's own family, then the installed ones.
+fn font_picker(
+    label: &str,
+    installed: &[String],
+    current: Option<&str>,
+    cx: &mut Context<SettingsPane>,
+) -> Entity<Combobox> {
+    let options = font_options(installed, current);
+    let value = current.unwrap_or(THEME_FONT).to_owned();
+    cx.new(|_| Combobox::new(label, options, Some(value)))
+}
+
+/// The theme's own family, then each installed family once, in alphabetical order, leaving out
+/// the platform's hidden ones (names starting with a dot). A family in the settings that isn't
+/// installed is offered too, so the picker shows what the file says.
+fn font_options(installed: &[String], current: Option<&str>) -> Vec<FontItem> {
+    let mut names: Vec<&str> = installed
+        .iter()
+        .map(|n| n.as_str())
+        .filter(|n| !n.is_empty() && !n.starts_with('.'))
+        .collect();
+    names.sort_by_cached_key(|n| (n.to_lowercase(), *n));
+    names.dedup();
+    let mut options = vec![FontItem::new(THEME_FONT, THEME_FONT_LABEL)];
+    if let Some(current) = current.filter(|c| !names.contains(c)) {
+        options.push(FontItem::new(current, format!("{current} (not installed)")));
+    }
+    options.extend(names.into_iter().map(|n| FontItem::new(n, n)));
+    options
+}
+
+/// The theme's own family in the font pickers.
+const THEME_FONT_LABEL: &str = "Theme\u{2019}s own";
+
+/// Typing into a font picker that shows a family's name replaces the name rather than adding to
+/// its end: mkit's combobox keeps the label in the field and has no select-all.
+fn type_over_label(picker: &Entity<Combobox>, query: &str, cx: &mut gpui::App) {
+    let value = picker.read(cx).value().map(str::to_owned);
+    if let Some(typed) = typed_over(query, value.as_deref()) {
+        picker.update(cx, |picker, cx| picker.set_query(typed, cx));
+    }
+}
+
+/// What was typed after the label of `value` (a font picker's option id), if `query` is that
+/// label with something typed after it.
+fn typed_over(query: &str, value: Option<&str>) -> Option<String> {
+    let value = value?;
+    let shown = if value == THEME_FONT {
+        THEME_FONT_LABEL.to_owned()
+    } else {
+        value.to_owned()
+    };
+    [format!("{value} (not installed)"), shown]
+        .into_iter()
+        .find(|label| query.len() > label.len() && query.starts_with(label.as_str()))
+        .map(|label| query[label.len()..].to_owned())
+}
+
+/// The words the Keyboard section is found by: it's one editor, not a form of rows.
+const KEYBOARD_WORDS: [&str; 2] = ["Keyboard", "shortcuts keys bindings hotkeys accelerators"];
+
 pub struct Close;
 impl EventEmitter<Close> for SettingsPane {}
 
+/// S15: the folders' own views that "Forget All Folders' Views…" took away, for its Undo, until
+/// xxplorer quits.
+#[derive(Default)]
+struct ForgottenViews(xx_core::view::Forgotten);
+impl gpui::Global for ForgottenViews {}
+
 pub struct SettingsPane {
     section: Section,
+    /// The search over the sidebar (S29), and the words typed in it.
+    search: Entity<SearchField>,
+    words: Rc<[String]>,
+    found: Found,
     /// The sidebar, which the arrow keys move through.
     nav_focus: FocusHandle,
     theme: Entity<Select>,
     icons: Entity<Select>,
     badges: Entity<Select>,
     corners: Entity<Select>,
+    /// Comfortable or compact (S31).
+    density: Entity<Select>,
+    /// The interface and monospace font families (S30).
+    font: Entity<Combobox>,
+    mono_font: Entity<Combobox>,
     tint: Entity<Select>,
     accent: Entity<Select>,
     /// A custom accent as `#rrggbb`; applied once it reads as a colour.
@@ -1070,11 +1810,30 @@ pub struct SettingsPane {
     archives: ArchiveControls,
     disk_usage: DiskUsageControls,
     general: GeneralControls,
+    /// What the context menu shows (S34).
+    menu: MenuControls,
     terminal: Entity<Select>,
     previews: PreviewControls,
     keyboard: Entity<crate::keymap_editor::KeymapEditor>,
     /// Saving `config.toml` failed; shown under the control.
     save_error: Option<String>,
+    /// What the last reset did (S40), shown under the section.
+    reset_note: Option<String>,
+    /// "Reset All Settings…" was clicked and waits for its confirmation.
+    confirm_reset_all: bool,
+    /// S15: one view for all folders, as the View menu's "Use these settings for all folders".
+    one_view: Entity<Switch>,
+    /// "Forget All Folders' Views…" was clicked and waits for its confirmation.
+    confirm_forget_views: bool,
+    /// The shared thumbnail cache's size, and clearing it (S27).
+    thumb_cache: ThumbCache,
+    /// "Clear Thumbnails…" was clicked and waits for its confirmation.
+    confirm_clear_thumbs: bool,
+    /// What the last import from Dolphin did, or why it failed (S39); None while it runs too.
+    #[cfg(target_os = "linux")]
+    dolphin: Option<Result<xx_desktop::dolphin::Report, String>>,
+    #[cfg(target_os = "linux")]
+    importing: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -1117,6 +1876,15 @@ impl SettingsPane {
                 Some(current.token().into()),
             )
         });
+        let installed = cx.text_system().all_font_names();
+        let config = crate::settings::get(cx).config.clone();
+        let font = font_picker("Font", &installed, config.font.as_deref(), cx);
+        let mono_font = font_picker(
+            "Monospace font",
+            &installed,
+            config.mono_font.as_deref(),
+            cx,
+        );
         let current = crate::settings::corners(cx);
         let corners = cx.new(|_| {
             Select::new(
@@ -1124,6 +1892,17 @@ impl SettingsPane {
                 Corners::ALL
                     .iter()
                     .map(|c| OptionItem::new(c.token(), c.label()))
+                    .collect(),
+                Some(current.token().into()),
+            )
+        });
+        let current = crate::settings::density(cx);
+        let density = cx.new(|_| {
+            Select::new(
+                "Density",
+                xx_core::config::Density::ALL
+                    .iter()
+                    .map(|d| OptionItem::new(d.token(), d.label()))
                     .collect(),
                 Some(current.token().into()),
             )
@@ -1262,6 +2041,35 @@ impl SettingsPane {
         });
         let general = GeneralControls::new(&crate::settings::general(cx), cx);
         subs.extend(general.subscriptions(cx));
+        let menu = MenuControls::new(&crate::settings::general(cx), cx);
+        subs.extend(menu.subscriptions(cx));
+        let global = cx
+            .try_global::<crate::Views>()
+            .is_some_and(|v| v.0.is_global());
+        let one_view = cx.new(|_| Switch::controlled("One view for all folders", global));
+        subs.extend([
+            cx.subscribe(&one_view, |_, _, ev: &mkit::switch::ChangeRequested, cx| {
+                let on = ev.0;
+                if cx.has_global::<crate::Views>() {
+                    cx.update_global::<crate::Views, _>(|v, _| {
+                        let current = v.0.default.clone();
+                        v.0.set_global(on, current);
+                        if let Err(e) = v.0.save() {
+                            tracing::warn!("saving view properties: {e}");
+                        }
+                    });
+                }
+            }),
+            // The View menu switches it too.
+            cx.observe_global::<crate::Views>(|this, cx| {
+                let on = cx.global::<crate::Views>().0.is_global();
+                this.one_view.update(cx, |switch, cx| {
+                    switch.set_checked(on);
+                    cx.notify();
+                });
+                cx.notify();
+            }),
+        ]);
         let previews = PreviewControls::new(&crate::settings::previews(cx), cx);
         subs.extend(previews.subscriptions(cx));
         subs.extend([
@@ -1325,11 +2133,33 @@ impl SettingsPane {
                     this.saved(task, cx);
                 }
             }),
+            cx.subscribe(&font, |this, _, ev: &OptionSelected, cx| {
+                this.pick_font(false, &ev.0, cx);
+            }),
+            cx.subscribe(&mono_font, |this, _, ev: &OptionSelected, cx| {
+                this.pick_font(true, &ev.0, cx);
+            }),
+            cx.subscribe(&font, |_, picker, ev: &InputChanged, cx| {
+                type_over_label(&picker, &ev.0, cx);
+            }),
+            cx.subscribe(&mono_font, |_, picker, ev: &InputChanged, cx| {
+                type_over_label(&picker, &ev.0, cx);
+            }),
             cx.subscribe(&corners, |this, _, ev: &SelectChanged, cx| {
                 if let Some(corners) = ev.0.as_deref().and_then(Corners::from_token)
                     && (crate::settings::corners(cx) != corners || this.save_error.is_some())
                 {
                     let task = crate::settings::set_corners(corners, cx);
+                    this.saved(task, cx);
+                }
+            }),
+            cx.subscribe(&density, |this, _, ev: &SelectChanged, cx| {
+                if let Some(density) =
+                    ev.0.as_deref()
+                        .and_then(xx_core::config::Density::from_token)
+                    && (crate::settings::density(cx) != density || this.save_error.is_some())
+                {
+                    let task = crate::settings::set_density(density, cx);
                     this.saved(task, cx);
                 }
             }),
@@ -1419,6 +2249,7 @@ impl SettingsPane {
                     (&this.accent, accent_id(crate::settings::accent_setting(cx))),
                     (&this.badges, config.badges.token()),
                     (&this.corners, config.corners.token()),
+                    (&this.density, config.density.token()),
                     (&this.tint, config.tint.token()),
                     (&this.click, config.click.token()),
                     (&this.dates, date_token(config.dates)),
@@ -1427,6 +2258,17 @@ impl SettingsPane {
                     select.update(cx, |select, cx| {
                         if select.value() != Some(token) {
                             select.set_value(Some(token.into()), cx);
+                        }
+                    });
+                }
+                for (picker, family) in [
+                    (&this.font, &config.font),
+                    (&this.mono_font, &config.mono_font),
+                ] {
+                    let id = family.as_deref().unwrap_or(THEME_FONT);
+                    picker.update(cx, |picker, cx| {
+                        if picker.value() != Some(id) {
+                            picker.set_value(Some(id.into()), cx);
                         }
                     });
                 }
@@ -1449,16 +2291,30 @@ impl SettingsPane {
                 this.archives.show(&config.archives, cx);
                 this.disk_usage.show(&config.disk_usage, cx);
                 this.general.show(&config.general, cx);
+                this.menu.show(&config.general, cx);
                 this.previews.show(&config.previews, cx);
             }),
         ]);
+        let search = cx.new(|_| SearchField::new("Search settings").placeholder("Search"));
+        subs.push(
+            cx.subscribe(&search, |this: &mut Self, _, ev: &SearchChanged, cx| {
+                this.words = search_words(&ev.query);
+                cx.notify();
+            }),
+        );
         Self {
             section,
+            search,
+            words: Rc::from([]),
+            found: Rc::default(),
             nav_focus: cx.focus_handle().tab_stop(true),
             theme,
             icons,
             badges,
             corners,
+            density,
+            font,
+            mono_font,
             tint,
             accent,
             accent_hex,
@@ -1474,11 +2330,63 @@ impl SettingsPane {
             archives,
             disk_usage,
             general,
+            menu,
             terminal,
             previews,
             keyboard: cx.new(crate::keymap_editor::KeymapEditor::new),
             save_error: None,
+            reset_note: None,
+            confirm_reset_all: false,
+            one_view,
+            confirm_forget_views: false,
+            thumb_cache: ThumbCache::Unmeasured,
+            confirm_clear_thumbs: false,
+            #[cfg(target_os = "linux")]
+            dolphin: None,
+            #[cfg(target_os = "linux")]
+            importing: false,
             _subs: subs,
+        }
+    }
+
+    /// A font picker, where Enter takes the first family that matches what is typed: mkit's
+    /// combobox commits only a row highlighted with the arrow keys, so its Commit is caught on
+    /// the way down and sent again after the first row is highlighted.
+    fn render_font_picker(&self, mono: bool, cx: &mut Context<Self>) -> Div {
+        let picker = if mono { &self.mono_font } else { &self.font };
+        let keys = picker.clone();
+        div()
+            .debug_selector(move || {
+                if mono {
+                    "settings-mono-font"
+                } else {
+                    "settings-font"
+                }
+                .into()
+            })
+            .capture_action(cx.listener(move |_, _: &Commit, window, cx| {
+                let picker = keys.read(cx);
+                if picker.is_open() && picker.active_option().is_none() {
+                    cx.stop_propagation();
+                    window.dispatch_action(Box::new(OpenNext), cx);
+                    window.dispatch_action(Box::new(Commit), cx);
+                }
+            }))
+            .child(picker.clone())
+    }
+
+    /// Use the font family `id` names (or the theme's own) and save it, unless it is in use.
+    fn pick_font(&mut self, mono: bool, id: &str, cx: &mut Context<Self>) {
+        let family = (id != THEME_FONT).then(|| id.to_owned());
+        let config = &crate::settings::get(cx).config;
+        let now = if mono {
+            &config.mono_font
+        } else {
+            &config.font
+        };
+        if *now != family || self.save_error.is_some() {
+            let task = crate::settings::set_font(mono, family, cx);
+            self.saved(task, cx);
         }
     }
 
@@ -1524,19 +2432,16 @@ impl SettingsPane {
             div().flex().flex_col().gap(px(8.)).child(top).child(below)
         };
         let c = &self.disk_usage;
-        FormLayout::new()
-            .id(Section::DiskUsage as usize)
-            .label("Disk usage")
-            .label_width(120.)
-            .row(FormRow::new(
+        self.form(Section::DiskUsage)
+            .row(Row::new(
                 "Sizes",
                 row("settings-du-size", c.size.clone().into_any_element()),
             ))
-            .row(FormRow::new(
+            .row(Row::new(
                 "Colours",
                 row("settings-du-colours", c.colours.clone().into_any_element()),
             ))
-            .row(FormRow::new(
+            .row(Row::new(
                 "Map",
                 stack(
                     row(
@@ -1546,14 +2451,14 @@ impl SettingsPane {
                     row("settings-du-labels", c.labels.clone().into_any_element()),
                 ),
             ))
-            .row(FormRow::new(
+            .row(Row::new(
                 "Smallest tile",
                 row(
                     "settings-du-min-tile",
                     c.min_tile.clone().into_any_element(),
                 ),
             ))
-            .row(FormRow::new(
+            .row(Row::new(
                 "Scans",
                 stack(
                     row(
@@ -1563,11 +2468,11 @@ impl SettingsPane {
                     row("settings-du-cache", c.cache.clone().into_any_element()),
                 ),
             ))
-            .row(FormRow::new(
+            .row(Row::new(
                 "Hidden items",
                 row("settings-du-hidden", c.hidden.clone().into_any_element()),
             ))
-            .row(FormRow::new(
+            .row(Row::new(
                 "Skip",
                 row("settings-du-exclude", c.exclude.clone().into_any_element()),
             ))
@@ -1829,12 +2734,9 @@ impl SettingsPane {
         // A fixed id: FormLayout's default takes a new one per construction, i.e. per frame,
         // which loses a click on the controls inside when a frame lands between press and
         // release (mkit bug, same class as Tooltip's; see plan §11).
-        FormLayout::new()
-            .id(Section::Appearance as usize)
-            .label("Appearance")
-            .label_width(120.)
+        self.form(Section::Appearance)
             .row(
-                FormRow::new(
+                Row::new(
                     "Theme",
                     div()
                         .debug_selector(|| "settings-theme".into())
@@ -1843,7 +2745,7 @@ impl SettingsPane {
                 .description("System follows your desktop's light or dark setting."),
             )
             .row(
-                FormRow::new(
+                Row::new(
                     "Icons",
                     div()
                         .debug_selector(|| "settings-icons".into())
@@ -1863,7 +2765,7 @@ impl SettingsPane {
                 ),
             )
             .row(
-                FormRow::new(
+                Row::new(
                     "Badges",
                     div()
                         .debug_selector(|| "settings-badges".into())
@@ -1872,7 +2774,7 @@ impl SettingsPane {
                 .description("The marks for cloud files and items you can't open."),
             )
             .row(
-                FormRow::new(
+                Row::new(
                     "Corners",
                     div()
                         .debug_selector(|| "settings-corners".into())
@@ -1882,8 +2784,17 @@ impl SettingsPane {
                     "Rounded, or sharp: square panels, rows, buttons and menus everywhere.",
                 ),
             )
+
             .row(
-                FormRow::new(
+                Row::new("Font", self.render_font_picker(false, cx))
+                .description("The text of every window. Type to find a family."),
+            )
+            .row(
+                Row::new("Monospace font", self.render_font_picker(true, cx))
+                .description("Paths, file contents and consoles, and sizes in some themes."),
+            )
+            .row(
+                Row::new(
                     "Background",
                     div()
                         .debug_selector(|| "settings-tint".into())
@@ -1892,7 +2803,7 @@ impl SettingsPane {
                 .description("Dark themes only: all but black, with a barely noticeable colour, or the theme's own."),
             )
             .row(
-                FormRow::new(
+                Row::new(
                     "Accent colour",
                     div()
                         .flex()
@@ -1908,7 +2819,7 @@ impl SettingsPane {
                 .description(accent),
             )
             .row(
-                FormRow::new(
+                Row::new(
                     "Scale",
                     div()
                         .flex()
@@ -1941,6 +2852,15 @@ impl SettingsPane {
                 )
                 .description(source),
             )
+            .row(
+                Row::new(
+                    "Density",
+                    div()
+                        .debug_selector(|| "settings-density".into())
+                        .child(self.density.clone()),
+                )
+                .description("Compact: shorter rows, tighter icon tiles and sidebar."),
+            )
     }
 
     fn render_behaviour(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -1955,12 +2875,9 @@ impl SettingsPane {
             Click::Double => "A click selects; a double click opens.".to_owned(),
         };
         let general = crate::settings::general(cx);
-        FormLayout::new()
-            .id(Section::Behaviour as usize)
-            .label("Behaviour")
-            .label_width(120.)
+        self.form(Section::Behaviour)
             .row(
-                FormRow::new(
+                Row::new(
                     "Open items",
                     div()
                         .debug_selector(|| "settings-click".into())
@@ -1969,7 +2886,7 @@ impl SettingsPane {
                 .description(open),
             )
             .row(
-                FormRow::new(
+                Row::new(
                     "Tooltips",
                     div()
                         .debug_selector(|| "settings-tooltips".into())
@@ -1978,7 +2895,7 @@ impl SettingsPane {
                 .description("Preview and details after resting on an item."),
             )
             .row(
-                FormRow::new(
+                Row::new(
                     "Tips",
                     div()
                         .debug_selector(|| "settings-tips".into())
@@ -1987,7 +2904,7 @@ impl SettingsPane {
                 .description("A shortcut or feature worth knowing, under an empty folder."),
             )
             .row(
-                FormRow::new(
+                Row::new(
                     "Typing",
                     div()
                         .debug_selector(|| "settings-typing".into())
@@ -2000,7 +2917,27 @@ impl SettingsPane {
                 }),
             )
             .row(
-                FormRow::new(
+                Row::new(
+                    "Rename",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .debug_selector(|| "settings-rename".into())
+                                .child(self.general.rename.clone()),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| "settings-rename-select".into())
+                                .child(self.general.rename_select.clone()),
+                        ),
+                )
+                .description("For one item; several get the batch dialog."),
+            )
+            .row(
+                Row::new(
                     "Search with",
                     div()
                         .debug_selector(|| "settings-search-index".into())
@@ -2026,7 +2963,7 @@ impl SettingsPane {
                 }),
             )
             .row(
-                FormRow::new(
+                Row::new(
                     "Programs",
                     div()
                         .debug_selector(|| "settings-run-executables".into())
@@ -2036,6 +2973,67 @@ impl SettingsPane {
                     "Scripts and binaries marked executable. On drives and shares, always ask.",
                 ),
             )
+            .row(
+                Row::new("Devices", self.render_plugged(cx))
+                    .description("Chosen in a drive’s sidebar menu, under When Plugged In."),
+            )
+    }
+
+    /// MAC-E8: each device with a choice, and its choices as links; the one in effect in bold.
+    fn render_plugged(&self, cx: &Context<Self>) -> gpui::AnyElement {
+        use xx_core::plugged::OnPlug;
+        let p = palette(cx);
+        let devices = crate::plugged::devices(cx);
+        if devices.is_empty() {
+            return div()
+                .debug_selector(|| "settings-devices".into())
+                .text_color(p.text_muted)
+                .child("None yet")
+                .into_any_element();
+        }
+        div()
+            .debug_selector(|| "settings-devices".into())
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .children(devices.into_iter().enumerate().map(|(i, device)| {
+                // Import is for a camera's card, which only the sidebar can tell.
+                let choices = (OnPlug::ALL.into_iter())
+                    .filter(|on| *on != OnPlug::Import || device.plugged == OnPlug::Import)
+                    .map(|on| {
+                        let now = on == device.plugged;
+                        let (id, name) = (device.id.clone(), device.name.clone());
+                        div()
+                            .id(gpui::SharedString::from(format!(
+                                "plugged-{i}-{}",
+                                on.token()
+                            )))
+                            .debug_selector(move || format!("settings-plugged-{i}-{}", on.token()))
+                            .when(now, |d| d.text_color(p.text).font_weight(p.title_weight()))
+                            .when(!now, |d| {
+                                d.role(Role::Button)
+                                    .text_color(p.link)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                                        crate::plugged::choose(&id, &name, on, cx);
+                                    }))
+                            })
+                            .child(on.label())
+                    });
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .min_w(px(140.))
+                            .text_color(p.text)
+                            .child(device.name.clone()),
+                    )
+                    .children(choices)
+            }))
+            .into_any_element()
     }
 
     fn render_general(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -2049,12 +3047,9 @@ impl SettingsPane {
             div().debug_selector(move || selector.into()).child(control)
         };
         let g = &self.general;
-        FormLayout::new()
-            .id(Section::General as usize)
-            .label("General")
-            .label_width(120.)
+        self.form(Section::General)
             .row(
-                FormRow::new(
+                Row::new(
                     "Start with",
                     div()
                         .flex()
@@ -2081,7 +3076,7 @@ impl SettingsPane {
                 .description(startup),
             )
             .row(
-                FormRow::new(
+                Row::new(
                     "Other apps",
                     row(
                         "settings-external-open",
@@ -2090,12 +3085,12 @@ impl SettingsPane {
                 )
                 .description("Where a folder opens when another app or a second xxplorer asks."),
             )
-            .row(FormRow::new(
+            .row(Row::new(
                 "Tab bar",
                 row("settings-tab-bar", g.tab_bar.clone().into_any_element()),
             ))
             .row(
-                FormRow::new(
+                Row::new(
                     "Terminal application",
                     row(
                         "settings-terminal",
@@ -2105,7 +3100,7 @@ impl SettingsPane {
                 .description("Used by Open Terminal Here."),
             )
             .row(
-                FormRow::new(
+                Row::new(
                     "Middle click",
                     row(
                         "settings-middle-click",
@@ -2117,7 +3112,7 @@ impl SettingsPane {
                     "On a folder, or ⌘-click on a place.",
                 )),
             )
-            .row(FormRow::new(
+            .row(Row::new(
                 "Split view",
                 row(
                     "settings-split-close",
@@ -2126,17 +3121,97 @@ impl SettingsPane {
             ))
     }
 
+    /// S34: the context menu's items, grouped as the menu shows them, then service menus.
+    fn render_menu(&self, cx: &Context<Self>) -> impl IntoElement {
+        use crate::menu_choices::Group;
+        let p = palette(cx);
+        let m = &self.menu;
+        let mut form = self.form(Section::ContextMenu);
+        for group in Group::ALL {
+            let boxes: Vec<_> = (m.items.iter())
+                .filter(|(choice, _)| choice.group == group)
+                .map(|(_, checkbox)| div().w(px(210.)).child(checkbox.clone()))
+                .collect();
+            if boxes.is_empty() {
+                continue;
+            }
+            let labels: Vec<&str> = (m.items.iter())
+                .filter(|(choice, _)| choice.group == group)
+                .map(|(choice, _)| choice.label.as_str())
+                .collect();
+            let row = Row::new(
+                group.label(),
+                div()
+                    .debug_selector(move || format!("settings-menu-{}", group.label()))
+                    .flex()
+                    .flex_wrap()
+                    .gap_x(px(14.))
+                    .gap_y(px(6.))
+                    .children(boxes),
+            )
+            .also(labels.join(" "));
+            form = form.row(match group {
+                Group::Items => row.description(
+                    "Open, Cut, Copy, Rename, Move to Trash and Properties are always there.",
+                ),
+                Group::Space => row,
+                Group::Tools => row
+                    .description("In both menus, under Tools when there are two or more of them."),
+            });
+        }
+        let services: Vec<gpui::AnyElement> = if m.services.is_empty() {
+            vec![
+                div()
+                    .text_color(p.text_muted)
+                    .child("No service menus are installed.")
+                    .into_any_element(),
+            ]
+        } else {
+            (m.services.iter())
+                .map(|(_, checkbox, _)| div().child(checkbox.clone()).into_any_element())
+                .collect()
+        };
+        form.row(
+            Row::new(
+                "Delete",
+                div()
+                    .debug_selector(|| "settings-menu-delete".into())
+                    .child(m.show_delete.clone()),
+            )
+            .description("Shift+Delete deletes permanently either way."),
+        )
+        .row(
+            Row::new(
+                "Service menus",
+                div()
+                    .debug_selector(|| "settings-menu-services".into())
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .children(services),
+            )
+            .also(
+                (m.services.iter())
+                    .map(|(action, ..)| action.label.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
+            .description(pick(
+                "KDE's service menus, Dolphin's too. Those turned off in Dolphin's Configure \
+                 \u{25b8} Context Menu stay off here.",
+                "Actions installed as service menus.",
+            )),
+        )
+    }
+
     fn render_confirmations(&self) -> impl IntoElement {
         let row = |selector: &'static str, control: gpui::AnyElement| {
             div().debug_selector(move || selector.into()).child(control)
         };
         let g = &self.general;
-        FormLayout::new()
-            .id(Section::Confirmations as usize)
-            .label("Confirmations")
-            .label_width(120.)
+        self.form(Section::Confirmations)
             .row(
-                FormRow::new(
+                Row::new(
                     "Ask before",
                     div()
                         .flex()
@@ -2161,7 +3236,7 @@ impl SettingsPane {
             )
     }
 
-    fn render_previews(&self) -> impl IntoElement {
+    fn render_previews(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let row = |selector: &'static str, control: gpui::AnyElement| {
             div().debug_selector(move || selector.into()).child(control)
         };
@@ -2171,11 +3246,8 @@ impl SettingsPane {
             .iter()
             .map(|(_, checkbox)| div().w(px(140.)).child(checkbox.clone()).into_any_element())
             .collect();
-        FormLayout::new()
-            .id(Section::Previews as usize)
-            .label("Previews")
-            .label_width(120.)
-            .row(FormRow::new(
+        self.form(Section::Previews)
+            .row(Row::new(
                 "Thumbnails",
                 div()
                     .flex()
@@ -2192,7 +3264,7 @@ impl SettingsPane {
             ))
             .when(cfg!(target_os = "macos"), |form| {
                 form.row(
-                    FormRow::new(
+                    Row::new(
                         "Quick Look",
                         div().child(self.general.system_quick_look.clone()),
                     )
@@ -2201,7 +3273,7 @@ impl SettingsPane {
                     ),
                 )
             })
-            .row(FormRow::new(
+            .row(Row::new(
                 "Up to",
                 row(
                     "settings-previews-local-limit",
@@ -2209,7 +3281,7 @@ impl SettingsPane {
                 ),
             ))
             .row(
-                FormRow::new(
+                Row::new(
                     "Network",
                     div()
                         .flex()
@@ -2226,7 +3298,7 @@ impl SettingsPane {
                 )
                 .description("SFTP, SMB, NFS and other mounted shares: every tile reads the file."),
             )
-            .row(FormRow::new(
+            .row(Row::new(
                 "Kinds",
                 div()
                     .debug_selector(|| "settings-previews-kinds".into())
@@ -2235,6 +3307,202 @@ impl SettingsPane {
                     .gap(px(8.))
                     .children(kinds),
             ))
+            // S19: the preview pane (F11).
+            .row(
+                Row::new(
+                    "Preview pane",
+                    div()
+                        .debug_selector(|| "settings-preview-fields".into())
+                        .flex()
+                        .flex_wrap()
+                        .gap_x(px(14.))
+                        .gap_y(px(6.))
+                        .children(
+                            self.general
+                                .preview_fields
+                                .iter()
+                                .map(|(_, checkbox)| div().w(px(120.)).child(checkbox.clone())),
+                        ),
+                )
+                .description("The rows beside the files. Drag its left edge to resize it."),
+            )
+            .row(
+                Row::new(
+                    "Media",
+                    div()
+                        .debug_selector(|| "settings-play-media".into())
+                        .child(self.general.play_media.clone()),
+                )
+                .description(if cfg!(target_os = "macos") {
+                    "In Quick Look. Off: a still frame and the details."
+                } else {
+                    "Where the system can play them. Linux has no player yet."
+                }),
+            )
+            .row(self.render_thumbnail_cache(cx))
+    }
+
+    /// S27: work out, in the background, what the shared thumbnail folders hold.
+    fn measure_thumbnails(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            self.thumb_cache,
+            ThumbCache::Measuring | ThumbCache::Clearing
+        ) {
+            return;
+        }
+        self.thumb_cache = ThumbCache::Measuring;
+        cx.notify();
+        // Tests never read the real cache.
+        if cfg!(test) {
+            return;
+        }
+        let task =
+            cx.background_spawn(async { xx_thumb::cache::usage(&xx_thumb::cache::cache_root()) });
+        cx.spawn(async move |this, cx| {
+            let usage = task.await;
+            this.update(cx, |this, cx| {
+                if this.thumb_cache == ThumbCache::Measuring {
+                    this.thumb_cache = ThumbCache::Measured(usage);
+                    cx.notify();
+                }
+            })
+        })
+        .detach();
+    }
+
+    /// S27: delete the shared folders' thumbnails, in the background; the views make them
+    /// again for what they show.
+    fn clear_thumbnails(&mut self, cx: &mut Context<Self>) {
+        self.confirm_clear_thumbs = false;
+        if self.thumb_cache == ThumbCache::Clearing {
+            return;
+        }
+        self.thumb_cache = ThumbCache::Clearing;
+        cx.notify();
+        let task =
+            cx.background_spawn(async { xx_thumb::cache::clear(&xx_thumb::cache::cache_root()) });
+        cx.spawn(async move |this, cx| {
+            let cleared = task.await;
+            this.update(cx, |this, cx| {
+                this.thumb_cache = ThumbCache::Cleared(cleared);
+                crate::thumbnails::settings_changed(cx);
+                cx.notify();
+            })
+        })
+        .detach();
+    }
+
+    fn render_thumbnail_cache(&self, cx: &mut Context<Self>) -> Row {
+        let p = palette(cx);
+        let this = cx.entity().downgrade();
+        let size = |usage: xx_thumb::cache::Usage| {
+            let n = usage.files;
+            format!(
+                "{} in {} thumbnail{}",
+                xx_core::format_size(usage.bytes),
+                xx_core::format_count(n),
+                if n == 1 { "" } else { "s" }
+            )
+        };
+        let line = |text: String| {
+            div()
+                .debug_selector(|| "settings-thumbnail-cache-size".into())
+                .whitespace_normal()
+                .child(text)
+        };
+        let button = |label: &str, id: usize, variant: Variant| {
+            Button::new(label.to_owned())
+                .id(id)
+                .size(ButtonSize::Small)
+                .variant(variant)
+        };
+        let control: gpui::AnyElement = match self.thumb_cache {
+            ThumbCache::Measured(usage) if self.confirm_clear_thumbs => {
+                let (yes, no) = (this.clone(), this);
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .whitespace_normal()
+                            .child(format!("Delete {}?", size(usage))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .debug_selector(|| "settings-clear-thumbnails-yes".into())
+                                    .child(button("Clear", 60, Variant::Destructive).on_activate(
+                                        move |_, cx| {
+                                            let _ = yes
+                                                .update(cx, |this, cx| this.clear_thumbnails(cx));
+                                        },
+                                    )),
+                            )
+                            .child(button("Cancel", 61, Variant::Outline).on_activate(
+                                move |_, cx| {
+                                    let _ = no.update(cx, |this, cx| {
+                                        this.confirm_clear_thumbs = false;
+                                        cx.notify();
+                                    });
+                                },
+                            )),
+                    )
+                    .into_any_element()
+            }
+            ThumbCache::Measured(usage) => div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .child(line(if usage.files == 0 {
+                    "Empty".to_owned()
+                } else {
+                    size(usage)
+                }))
+                .when(usage.files > 0, |row| {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .debug_selector(|| "settings-clear-thumbnails".into())
+                            .child(
+                                button(
+                                    pick("Clear thumbnails…", "Clear Thumbnails…"),
+                                    62,
+                                    Variant::Outline,
+                                )
+                                .on_activate(move |_, cx| {
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.confirm_clear_thumbs = true;
+                                        cx.notify();
+                                    });
+                                }),
+                            ),
+                    )
+                })
+                .into_any_element(),
+            ThumbCache::Cleared(usage) => {
+                line(format!("Cleared {}.", size(usage))).into_any_element()
+            }
+            ThumbCache::Clearing => line("Clearing…".to_owned()).into_any_element(),
+            ThumbCache::Unmeasured | ThumbCache::Measuring => {
+                line("Working out the size…".to_owned()).into_any_element()
+            }
+        };
+        let root = xx_thumb::cache::cache_root();
+        let shown = match std::env::var_os("HOME") {
+            Some(home) => match root.strip_prefix(&home) {
+                Ok(rest) => format!("~/{}", rest.display()),
+                Err(_) => root.display().to_string(),
+            },
+            None => root.display().to_string(),
+        };
+        Row::new("Cache", div().text_color(p.text).child(control)).description(format!(
+            "{} {shown}, and made again as needed.",
+            pick("Shared with Dolphin and GNOME, in", "In")
+        ))
     }
 
     fn render_view(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -2248,12 +3516,19 @@ impl SettingsPane {
             DateStyle::Relative => format!("\u{201c}{shown}\u{201d}, then the full date."),
             DateStyle::Absolute => format!("Always the full date: \u{201c}{shown}\u{201d}."),
         };
-        FormLayout::new()
-            .id(Section::View as usize)
-            .label("View")
-            .label_width(120.)
+        // S33: what each status bar shows, and where the selection goes without one.
+        let mode = crate::settings::general(cx).status_bar;
+        let (full, hidden) = (mode == StatusBar::Full, mode == StatusBar::Hidden);
+        let status_bar = match mode {
+            StatusBar::Full => "The path, the item count and selection, free space and zoom.",
+            StatusBar::Compact => "A slimmer bar with the item count, selection and free space.",
+            StatusBar::Hidden => {
+                "The selection shows in the window’s title; notices still show in a slim bar."
+            }
+        };
+        self.form(Section::View)
             .row(
-                FormRow::new(
+                Row::new(
                     "Dates",
                     div()
                         .debug_selector(|| "settings-dates".into())
@@ -2262,7 +3537,7 @@ impl SettingsPane {
                 .description(description),
             )
             .row(
-                FormRow::new(
+                Row::new(
                     "Names",
                     div()
                         .flex()
@@ -2282,7 +3557,7 @@ impl SettingsPane {
                 .description("How names sort in every folder."),
             )
             .row(
-                FormRow::new(
+                Row::new(
                     "Folders",
                     div()
                         .debug_selector(|| "settings-sort-folders-first".into())
@@ -2291,7 +3566,7 @@ impl SettingsPane {
                 .description("For folders without a sort order of their own."),
             )
             .row(
-                FormRow::new(
+                Row::new(
                     "Extensions",
                     div()
                         .debug_selector(|| "settings-extensions".into())
@@ -2300,7 +3575,7 @@ impl SettingsPane {
                 .description("Renaming shows the whole name; the Kind column keeps the type."),
             )
             .row(
-                FormRow::new(
+                Row::new(
                     "Folder sizes",
                     div()
                         .debug_selector(|| "settings-folder-size".into())
@@ -2308,34 +3583,122 @@ impl SettingsPane {
                 )
                 .description("In the Size column and under icons, worked out in the background."),
             )
+            .when(cfg!(not(target_os = "macos")), |form| {
+                form.row(
+                    Row::new(
+                        "Size units",
+                        div()
+                            .debug_selector(|| "settings-size-units".into())
+                            .child(self.general.size_units.clone()),
+                    )
+                    .description(
+                        pick(
+                            "Everywhere sizes show: the list, status bar, Properties and jobs. Plasma\u{2019}s are binary unless set otherwise.",
+                            "",
+                        ),
+                    ),
+                )
+            })
+            .row(self.render_folder_views(cx))
+            .row(self.render_new_folders(&crate::settings::general(cx), cx))
+            .row(
+                Row::new(
+                    "Icon names",
+                    div()
+                        .debug_selector(|| "settings-icon-names".into())
+                        .child(self.general.icon_lines.clone()),
+                )
+                .description("In the icon view. The selected item shows its whole name."),
+            )
+            .row(
+                Row::new(
+                    "Status bar",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .debug_selector(|| "settings-status-bar".into())
+                                .child(self.general.status_bar.clone()),
+                        )
+                        .when(full, |d| {
+                            d.child(
+                                div()
+                                    .debug_selector(|| "settings-status-zoom".into())
+                                    .child(self.general.status_zoom.clone()),
+                            )
+                        })
+                        .when(!hidden, |d| {
+                            d.child(
+                                div()
+                                    .debug_selector(|| "settings-status-free".into())
+                                    .child(self.general.status_free_space.clone()),
+                            )
+                        }),
+                )
+                .description(status_bar),
+            )
             // The Mac lists what is in /Volumes, where a pool's datasets never are.
             .when(cfg!(target_os = "linux"), |form| {
                 form.row(
-                    FormRow::new(
+                    Row::new(
                         "Sidebar",
                         div()
-                            .debug_selector(|| "settings-zfs-datasets".into())
-                            .child(self.general.zfs_datasets.clone()),
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .debug_selector(|| "settings-usage-bars".into())
+                                    .child(self.general.usage_bars.clone()),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| "settings-zfs-datasets".into())
+                                    .child(self.general.zfs_datasets.clone()),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| "settings-system-mounts".into())
+                                    .child(self.general.system_mounts.clone()),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| "settings-empty-drives".into())
+                                    .child(self.general.empty_drives.clone()),
+                            ),
                     )
-                    .description("Off lists a ZFS pool without the datasets inside it."),
+                    .description("System mounts: /boot, /home and so on. Empty drives: no card or disc in."),
                 )
             })
             .when(cfg!(target_os = "macos"), |form| {
                 form.row(
-                    FormRow::new(
+                    Row::new(
                         "Sidebar",
                         div()
-                            .debug_selector(|| "settings-cloud-section".into())
-                            .child(self.general.cloud_section.clone()),
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .debug_selector(|| "settings-cloud-section".into())
+                                    .child(self.general.cloud_section.clone()),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| "settings-usage-bars".into())
+                                    .child(self.general.usage_bars.clone()),
+                            ),
                     )
                     .description("iCloud Drive and other providers' folders."),
                 )
                 .row(
-                    FormRow::new("AirDrop", div().child(self.general.airdrop.clone()))
+                    Row::new("AirDrop", div().child(self.general.airdrop.clone()))
                         .description("Drop files on it in the sidebar to send them."),
                 )
                 .row(
-                    FormRow::new(
+                    Row::new(
                         "Locations",
                         div()
                             .debug_selector(|| "settings-locations".into())
@@ -2351,7 +3714,7 @@ impl SettingsPane {
                     .description("What the sidebar lists under Locations, as in Finder."),
                 )
                 .row(
-                    FormRow::new(
+                    Row::new(
                         "USB drives and shares",
                         div()
                             .debug_selector(|| "settings-companion-files".into())
@@ -2363,7 +3726,7 @@ impl SettingsPane {
                     ),
                 )
                 .row(
-                    FormRow::new(
+                    Row::new(
                         "Photo pairs",
                         div().child(self.general.keep_pairs.clone()),
                     )
@@ -2371,6 +3734,15 @@ impl SettingsPane {
                         "Moving or trashing half of a Live Photo, or of a RAW and its JPEG, asks \
                          about the other half.",
                     ),
+                )
+                .row(
+                    Row::new(
+                        "Git",
+                        div()
+                            .debug_selector(|| "settings-git-status".into())
+                            .child(self.general.git_status.clone()),
+                    )
+                    .description("Badges on changed, new and unknown items in a repository."),
                 )
             })
     }
@@ -2385,12 +3757,9 @@ impl SettingsPane {
             Some(bad) => format!("\u{201c}{bad}\u{201d} isn't a valid pattern; it's skipped."),
             None => "Comma-separated, like *~ or node_modules.".into(),
         };
-        FormLayout::new()
-            .id(Section::Files as usize)
-            .label("Files & folders")
-            .label_width(120.)
+        self.form(Section::Files)
             .row(
-                FormRow::new(
+                Row::new(
                     "Hidden items",
                     row(
                         "settings-hidden-show",
@@ -2403,7 +3772,7 @@ impl SettingsPane {
                 )),
             )
             .row(
-                FormRow::new(
+                Row::new(
                     pick("Ctrl+H", "Show Hidden Files"),
                     row(
                         "settings-hidden-remember",
@@ -2416,7 +3785,7 @@ impl SettingsPane {
                 }),
             )
             .row(
-                FormRow::new(
+                Row::new(
                     "Dot-folders",
                     row(
                         "settings-hidden-folders",
@@ -2434,7 +3803,7 @@ impl SettingsPane {
                     ),
                 }),
             )
-            .row(FormRow::new(
+            .row(Row::new(
                 ".hidden",
                 row(
                     "settings-hidden-honour",
@@ -2443,7 +3812,7 @@ impl SettingsPane {
             ))
             .when(cfg!(target_os = "macos"), |form| {
                 form.row(
-                    FormRow::new(
+                    Row::new(
                         "System files",
                         row(
                             "settings-hidden-system",
@@ -2453,7 +3822,7 @@ impl SettingsPane {
                     .description("Such as .DS_Store, and the “._” files on USB drives."),
                 )
             })
-            .row(FormRow::new(
+            .row(Row::new(
                 "Sort",
                 row(
                     "settings-hidden-last",
@@ -2461,7 +3830,7 @@ impl SettingsPane {
                 ),
             ))
             .row(
-                FormRow::new(
+                Row::new(
                     "Also hide",
                     row(
                         "settings-hidden-patterns",
@@ -2482,15 +3851,12 @@ impl SettingsPane {
         let stack = |top: gpui::Div, below: gpui::Div| {
             div().flex().flex_col().gap(px(8.)).child(top).child(below)
         };
-        FormLayout::new()
-            .id(Section::Archives as usize)
-            .label("Archives")
-            .label_width(120.)
-            .row(FormRow::new(
+        self.form(Section::Archives)
+            .row(Row::new(
                 "Double-click",
                 row("settings-archives-open", a.open.clone().into_any_element()),
             ))
-            .row(FormRow::new(
+            .row(Row::new(
                 "Extract Here",
                 stack(
                     row(
@@ -2503,7 +3869,7 @@ impl SettingsPane {
                     ),
                 ),
             ))
-            .row(FormRow::new(
+            .row(Row::new(
                 "Console",
                 stack(
                     row(
@@ -2517,7 +3883,7 @@ impl SettingsPane {
                 ),
             ))
             .row(
-                FormRow::new(
+                Row::new(
                     "Damaged",
                     row(
                         "settings-archives-damaged",
@@ -2531,7 +3897,7 @@ impl SettingsPane {
                 }),
             )
             .row(
-                FormRow::new(
+                Row::new(
                     "7-Zip, unrar",
                     row(
                         "settings-archives-tools",
@@ -2540,7 +3906,7 @@ impl SettingsPane {
                 )
                 .description(external_tools_note(&prefs)),
             )
-            .row(FormRow::new(
+            .row(Row::new(
                 "Zip names",
                 row(
                     "settings-archives-encoding",
@@ -2550,6 +3916,738 @@ impl SettingsPane {
     }
 
     /// The sections as the command palette offers them (UI-8): token, label and icon.
+    /// `section`'s form, which keeps only the rows the search finds.
+    fn form(&self, section: Section) -> Form {
+        Form {
+            layout: FormLayout::new()
+                .id(section as usize)
+                .label(section.label())
+                .label_width(120.),
+            section,
+            words: self.words.clone(),
+            found: self.found.clone(),
+        }
+    }
+
+    fn searching(&self) -> bool {
+        !self.words.is_empty()
+    }
+
+    /// The search field's focus, where the pane's keyboard focus starts (S29).
+    pub(crate) fn search_focus(&self, cx: &gpui::App) -> FocusHandle {
+        gpui::Focusable::focus_handle(self.search.read(cx), cx)
+    }
+
+    fn render_section(&self, section: Section, cx: &mut Context<Self>) -> gpui::AnyElement {
+        match section {
+            Section::Appearance => self.render_appearance(cx).into_any_element(),
+            Section::Behaviour => self.render_behaviour(cx).into_any_element(),
+            Section::General => self.render_general(cx).into_any_element(),
+            Section::Confirmations => self.render_confirmations().into_any_element(),
+            Section::Previews => {
+                // S27: measured the first time the section, or a search, shows it.
+                if self.thumb_cache == ThumbCache::Unmeasured {
+                    let this = cx.entity().downgrade();
+                    cx.defer(move |cx| {
+                        let _ = this.update(cx, |this, cx| this.measure_thumbnails(cx));
+                    });
+                }
+                self.render_previews(cx).into_any_element()
+            }
+            Section::Files => self.render_files(cx).into_any_element(),
+            Section::View => self.render_view(cx).into_any_element(),
+            Section::Archives => self.render_archives(cx).into_any_element(),
+            Section::ContextMenu => self.render_menu(cx).into_any_element(),
+            Section::DiskUsage => self.render_disk_usage().into_any_element(),
+            Section::Keyboard => self.keyboard.clone().into_any_element(),
+            Section::Advanced => self.render_advanced(cx).into_any_element(),
+        }
+    }
+
+    /// Reset `section`'s settings, or all of them (S40), and say where the old file is.
+    fn reset(&mut self, section: Option<Section>, cx: &mut Context<Self>) {
+        let task = crate::settings::reset(section.map(Section::token), cx);
+        // The icon style lives with the views, not in config.toml.
+        if matches!(section, None | Some(Section::Appearance)) {
+            let style = xx_core::IconStyle::default();
+            crate::choose_icon_style(style, cx);
+            self.icons.update(cx, |icons, cx| {
+                icons.set_value(Some(style.token().into()), cx)
+            });
+        }
+        self.confirm_reset_all = false;
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(backup) => {
+                        let what = if section.is_some() {
+                            "This section is back to its defaults."
+                        } else {
+                            "Every section is back to its defaults."
+                        };
+                        this.reset_note = Some(match backup {
+                            Some(backup) => format!(
+                                "{what} The file as it was is kept beside it, as {}.",
+                                backup
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_default()
+                            ),
+                            None => what.to_owned(),
+                        });
+                        this.save_error = None;
+                    }
+                    Err(e) => this.save_error = Some(format!("Couldn't reset: {e}")),
+                }
+                cx.notify();
+            })
+        })
+        .detach();
+    }
+
+    /// Bring Dolphin's settings over, then say what changed and what had no match (S39).
+    #[cfg(target_os = "linux")]
+    fn import_dolphin(&mut self, cx: &mut Context<Self>) {
+        if self.importing {
+            return;
+        }
+        self.importing = true;
+        self.dolphin = None;
+        let task = crate::settings::import_dolphin(cx);
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.importing = false;
+                this.dolphin = Some(result.map_err(|e| format!("Couldn't import: {e}")));
+                cx.notify();
+            })
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The Dolphin row's control: its button, then what the last import did.
+    #[cfg(target_os = "linux")]
+    fn render_dolphin(&self, p: Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let this = cx.entity().downgrade();
+        let line = |text: String| {
+            div()
+                .whitespace_normal()
+                .text_size(px(12.))
+                .text_color(p.text_muted)
+                .child(text)
+        };
+        let mut lines: Vec<gpui::Div> = Vec::new();
+        match &self.dolphin {
+            None if self.importing => lines.push(line(
+                pick("Reading Dolphin\u{2019}s settings\u{2026}", "").into(),
+            )),
+            None => {}
+            Some(Err(error)) => lines.push(line(error.clone()).text_color(p.danger)),
+            Some(Ok(report)) if !report.found => lines.push(line(
+                pick("Dolphin\u{2019}s settings aren\u{2019}t here.", "").into(),
+            )),
+            Some(Ok(report)) => {
+                if report.changed.is_empty() {
+                    lines.push(line(
+                        pick(
+                            "Nothing to change: Dolphin\u{2019}s settings match these, or are its \
+                         defaults.",
+                            "",
+                        )
+                        .into(),
+                    ));
+                } else {
+                    lines.push(line("Changed:".into()).text_color(p.text));
+                    lines.extend(
+                        (report.changed.iter())
+                            .map(|(setting, value)| line(format!("{setting}: {value}"))),
+                    );
+                    lines.push(line(
+                        "The file as it was is kept beside it, as config.toml.bak.".into(),
+                    ));
+                }
+                if !report.unmatched.is_empty() {
+                    lines.push(line("No equivalent here yet:".into()).text_color(p.text));
+                    lines.extend(report.unmatched.iter().map(|what| line(what.clone())));
+                }
+            }
+        }
+        div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(4.))
+            .child(
+                div()
+                    .debug_selector(|| "settings-import-dolphin".into())
+                    .child(
+                        Button::new(pick("Import Dolphin\u{2019}s Settings", ""))
+                            .id(45)
+                            .size(ButtonSize::Small)
+                            .variant(Variant::Outline)
+                            .disabled(self.importing)
+                            .on_activate(move |_, cx| {
+                                let _ = this.update(cx, |this, cx| this.import_dolphin(cx));
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "settings-dolphin-report".into())
+                    .pt(px(4.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .children(lines),
+            )
+            .into_any_element()
+    }
+
+    /// The button under a section that resets it, and what the last reset did.
+    fn render_reset_section(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+        let this = cx.entity().downgrade();
+        let section = self.section;
+        div()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .pt(px(8.))
+            .border_t_1()
+            .border_color(p.subtle_border)
+            .child(
+                div()
+                    .debug_selector(|| "settings-reset-section".into())
+                    .child(
+                        Button::new("Reset This Section")
+                            .id(40)
+                            .size(ButtonSize::Small)
+                            .variant(Variant::Outline)
+                            .on_activate(move |_, cx| {
+                                let _ = this.update(cx, |this, cx| this.reset(Some(section), cx));
+                            }),
+                    ),
+            )
+            .children(self.reset_note.clone().map(|note| {
+                div()
+                    .debug_selector(|| "settings-reset-note".into())
+                    .flex_1()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_size(px(12.))
+                    .text_color(p.text_muted)
+                    .child(note)
+            }))
+    }
+
+    /// S15: one view for all folders or one each, and forgetting the folders' own views, which
+    /// asks first and can be undone until xxplorer quits.
+    /// S16: the view folders with none of their own open in.
+    fn render_new_folders(&self, general: &GeneralPrefs, cx: &Context<Self>) -> Row {
+        let chosen = general.default_mode.is_some();
+        Row::new(
+            "New folders",
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .debug_selector(|| "settings-new-folders".into())
+                        .child(self.general.new_mode.clone()),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "settings-match-contents".into())
+                        .child(self.general.match_contents.clone()),
+                )
+                .when(chosen, |controls| {
+                    controls
+                        .child(self.general.new_icon_size.clone())
+                        .child(self.general.new_list_size.clone())
+                        .child(self.render_default_columns(general, cx))
+                }),
+        )
+        .description(if chosen {
+            format!(
+                "Drag to reorder the columns. View ▸ {} copies a folder's view.",
+                crate::words::pick("Use as default for new folders", "Use as Defaults")
+            )
+        } else {
+            "Folders with no view of their own open as you last viewed one.".to_owned()
+        })
+    }
+
+    /// S17: the columns new folders' lists show after Name, in order and dragged to reorder,
+    /// then the others to tick, as the header menu offers them.
+    fn render_default_columns(&self, general: &GeneralPrefs, cx: &Context<Self>) -> gpui::Div {
+        let p = crate::theme::palette(cx);
+        let checkbox = |column: xx_core::Column| {
+            self.general
+                .columns
+                .iter()
+                .find(|(c, _)| *c == column)
+                .map(|(_, checkbox)| checkbox.clone())
+        };
+        let caption = |text: &'static str| {
+            div()
+                .text_size(px(11.))
+                .text_color(p.text_muted)
+                .child(text)
+        };
+        let shown = general
+            .default_columns
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, &column)| {
+                let checkbox = checkbox(column)?;
+                Some(
+                    div()
+                        .id(("settings-default-column", ix))
+                        .debug_selector(move || {
+                            format!("settings-default-column-{}", column.token())
+                        })
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .px(px(6.))
+                        .py(px(3.))
+                        .rounded(p.corner(4.))
+                        .border_1()
+                        .border_color(p.border)
+                        .cursor_grab()
+                        .child(crate::widgets::icon("grip", 14., p.text_muted))
+                        .child(checkbox)
+                        .on_drag(column, |column, _, _, cx| {
+                            cx.new(|_| crate::shell::DraggedColumn(*column))
+                        })
+                        .drag_over::<xx_core::Column>(move |row, _, _, _| {
+                            row.border_color(p.accent)
+                        })
+                        .on_drop(cx.listener(move |this, dragged: &xx_core::Column, _, cx| {
+                            let dragged = *dragged;
+                            this.pick_general(
+                                |prefs| {
+                                    xx_core::view::place_column(
+                                        &mut prefs.default_columns,
+                                        dragged,
+                                        column,
+                                    );
+                                },
+                                cx,
+                            );
+                        })),
+                )
+            });
+        let others = |media: bool| {
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_x(px(14.))
+                .gap_y(px(6.))
+                .children(
+                    self.general
+                        .columns
+                        .iter()
+                        .filter(|(column, _)| {
+                            column.is_media() == media && !general.default_columns.contains(column)
+                        })
+                        .map(|(_, checkbox)| checkbox.clone()),
+                )
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(caption("Columns after Name"))
+            .child(div().flex().flex_col().gap(px(4.)).children(shown))
+            .when(general.default_columns.is_empty(), |list| {
+                list.child(div().text_color(p.text_muted).child("Name only"))
+            })
+            .child(caption("More columns"))
+            .child(others(false))
+            .child(caption("From inside files"))
+            .child(others(true))
+    }
+
+    fn render_folder_views(&self, cx: &Context<Self>) -> Row {
+        let count = cx
+            .try_global::<crate::Views>()
+            .map_or(0, |v| v.0.folder_count());
+        let forgotten = cx.try_global::<ForgottenViews>().map_or(0, |f| f.0.len());
+        let folders = |n: usize| match n {
+            1 => "1 folder".to_owned(),
+            n => format!("{n} folders"),
+        };
+        let this = cx.entity().downgrade();
+        let button = |label: &str, id: usize, variant: Variant| {
+            Button::new(label.to_owned())
+                .id(id)
+                .size(ButtonSize::Small)
+                .variant(variant)
+        };
+        let controls: gpui::AnyElement = if self.confirm_forget_views {
+            let (yes, no) = (this.clone(), this);
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(div().whitespace_normal().child(format!(
+                    "Forget the views of {}? Undo stays offered until xxplorer quits.",
+                    folders(count)
+                )))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .debug_selector(|| "settings-forget-views-yes".into())
+                                .child(button("Forget", 46, Variant::Destructive).on_activate(
+                                    move |_, cx| {
+                                        let _ = yes.update(cx, |this, cx| this.forget_views(cx));
+                                    },
+                                )),
+                        )
+                        .child(
+                            button("Cancel", 47, Variant::Outline).on_activate(move |_, cx| {
+                                let _ = no.update(cx, |this, cx| {
+                                    this.confirm_forget_views = false;
+                                    cx.notify();
+                                });
+                            }),
+                        ),
+                )
+                .into_any_element()
+        } else if forgotten > 0 {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .debug_selector(|| "settings-forget-views-undo".into())
+                        .child(
+                            button("Undo", 48, Variant::Outline).on_activate(move |_, cx| {
+                                let _ = this.update(cx, |this, cx| this.undo_forget_views(cx));
+                            }),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(palette(cx).text_muted)
+                        .child(format!("Forgot the views of {}.", folders(forgotten))),
+                )
+                .into_any_element()
+        } else if count > 0 {
+            // In a row, so the button keeps its own width.
+            div()
+                .flex()
+                .debug_selector(|| "settings-forget-views".into())
+                .child(
+                    button(
+                        "Forget All Folders\u{2019} Views\u{2026}",
+                        49,
+                        Variant::Outline,
+                    )
+                    .on_activate(move |_, cx| {
+                        let _ = this.update(cx, |this, cx| {
+                            this.confirm_forget_views = true;
+                            cx.notify();
+                        });
+                    }),
+                )
+                .into_any_element()
+        } else {
+            div().into_any_element()
+        };
+        Row::new(
+            "Folder views",
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .debug_selector(|| "settings-one-view".into())
+                        .child(self.one_view.clone()),
+                )
+                .child(controls),
+        )
+        .description(match count {
+            0 => "No folder has a view of its own.".to_owned(),
+            n => format!(
+                "{} have a view of their own, kept while one is used for all.",
+                folders(n)
+            ),
+        })
+    }
+
+    fn forget_views(&mut self, cx: &mut Context<Self>) {
+        self.confirm_forget_views = false;
+        if cx.has_global::<crate::Views>() {
+            let gone = cx.update_global::<crate::Views, _>(|v, _| {
+                let gone = v.0.forget_folders();
+                if let Err(e) = v.0.save() {
+                    tracing::warn!("saving view properties: {e}");
+                }
+                gone
+            });
+            cx.set_global(ForgottenViews(gone));
+        }
+        cx.notify();
+    }
+
+    fn undo_forget_views(&mut self, cx: &mut Context<Self>) {
+        let gone = cx
+            .try_global::<ForgottenViews>()
+            .map(|f| f.0.clone())
+            .unwrap_or_default();
+        cx.set_global(ForgottenViews::default());
+        if cx.has_global::<crate::Views>() {
+            cx.update_global::<crate::Views, _>(|v, _| {
+                v.0.restore_folders(gone);
+                if let Err(e) = v.0.save() {
+                    tracing::warn!("saving view properties: {e}");
+                }
+            });
+        }
+        cx.notify();
+    }
+
+    /// The settings file and resetting everything (S40).
+    fn render_advanced(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        let shown = crate::settings::file(cx).map_or_else(
+            || "None (the settings aren't saved)".to_owned(),
+            |file| tilde(&file),
+        );
+        let open = Button::new("Open in Text Editor")
+            .id(41)
+            .size(ButtonSize::Small)
+            .variant(Variant::Outline)
+            .on_activate(|_, cx| crate::settings::open_file_in_editor(cx));
+        let this = cx.entity().downgrade();
+        let reset: gpui::AnyElement = if self.confirm_reset_all {
+            let (yes, no) = (this.clone(), this);
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .whitespace_normal()
+                        .child("Reset every section to its defaults?"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .debug_selector(|| "settings-reset-all-yes".into())
+                                .child(
+                                    Button::new("Reset All")
+                                        .id(43)
+                                        .size(ButtonSize::Small)
+                                        .variant(Variant::Destructive)
+                                        .on_activate(move |_, cx| {
+                                            let _ = yes.update(cx, |this, cx| this.reset(None, cx));
+                                        }),
+                                ),
+                        )
+                        .child(
+                            Button::new("Cancel")
+                                .id(44)
+                                .size(ButtonSize::Small)
+                                .variant(Variant::Outline)
+                                .on_activate(move |_, cx| {
+                                    let _ = no.update(cx, |this, cx| {
+                                        this.confirm_reset_all = false;
+                                        cx.notify();
+                                    });
+                                }),
+                        ),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .debug_selector(|| "settings-reset-all".into())
+                .child(
+                    Button::new("Reset All Settings\u{2026}")
+                        .id(42)
+                        .size(ButtonSize::Small)
+                        .variant(Variant::Outline)
+                        .on_activate(move |_, cx| {
+                            let _ = this.update(cx, |this, cx| {
+                                this.confirm_reset_all = true;
+                                cx.notify();
+                            });
+                        }),
+                )
+                .into_any_element()
+        };
+        self.form(Section::Advanced)
+            .row(
+                Row::new(
+                    "Settings file",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .debug_selector(|| "settings-file".into())
+                                .font_family(crate::theme::mono())
+                                .text_size(px(12.))
+                                .child(shown),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| "settings-open-file".into())
+                                .child(open),
+                        ),
+                )
+                .description("What the pane saves. Changes made there apply at once."),
+            )
+            .row(
+                Row::new(
+                    "Reset",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(px(8.))
+                        .child(reset)
+                        .children(self.reset_note.clone().map(|note| {
+                            div()
+                                .debug_selector(|| "settings-reset-note".into())
+                                .whitespace_normal()
+                                .text_size(px(12.))
+                                .text_color(p.text_muted)
+                                .child(note)
+                        })),
+                )
+                .description("Your own keys and comments in the file stay."),
+            )
+            .when(cfg!(target_os = "linux"), |form| {
+                #[cfg(target_os = "linux")]
+                let control = self.render_dolphin(p, cx);
+                #[cfg(not(target_os = "linux"))]
+                let control = div().into_any_element();
+                form.row(
+                    Row::new(pick("Dolphin", ""), control)
+                        .description("Startup, sorting, hidden items, thumbnails and more."),
+                )
+            })
+    }
+
+    /// What the search found: each section with rows that match, under its name, which opens
+    /// the whole section. The rows' controls work here as they do in their section.
+    fn render_found(&self, p: Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
+        *self.found.borrow_mut() = Default::default();
+        let mut parts = Vec::new();
+        for section in Section::ALL {
+            let body = if section == Section::Keyboard {
+                if !found(&self.words, &KEYBOARD_WORDS) {
+                    continue;
+                }
+                self.found.borrow_mut()[section as usize] = 1;
+                div()
+                    .text_color(p.text_muted)
+                    .child("Every command's keys can be changed there.")
+                    .into_any_element()
+            } else {
+                let body = self.render_section(section, cx);
+                if self.found.borrow()[section as usize] == 0 {
+                    continue;
+                }
+                body
+            };
+            let heading = div()
+                .id(("settings-found", section as usize))
+                .debug_selector(move || format!("settings-found-{}", section.token()))
+                .role(Role::Link)
+                .aria_label(format!("Open {}", section.label()))
+                .cursor_pointer()
+                .text_color(p.link)
+                .font_weight(p.title_weight())
+                .child(section.label())
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.leave_search(section, window, cx);
+                }));
+            parts.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .child(heading)
+                    .child(body),
+            );
+        }
+        if parts.is_empty() {
+            return div()
+                .debug_selector(|| "settings-found-nothing".into())
+                .text_color(p.text_muted)
+                .child(format!(
+                    "No settings match \u{201c}{}\u{201d}.",
+                    self.words.join(" ")
+                ))
+                .into_any_element();
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(28.))
+            .children(parts)
+            .into_any_element()
+    }
+
+    /// The first section the search found anything in.
+    fn first_found(&self) -> Option<Section> {
+        let found = self.found.borrow();
+        Section::ALL.into_iter().find(|s| found[*s as usize] > 0)
+    }
+
+    /// Empty the search and show `section`, with the sidebar focused.
+    fn leave_search(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |field, cx| field.set_query("", cx));
+        self.words = Rc::from([]);
+        window.focus(&self.nav_focus, cx);
+        self.go(section, cx);
+    }
+
+    /// The search over the sections: Enter opens the first section it found, and Escape in an
+    /// empty field closes Settings as it does elsewhere in the pane. The field binds Escape to
+    /// its own clear, which would swallow it even with nothing to clear, so that is caught on
+    /// its way down.
+    fn render_search(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .debug_selector(|| "settings-search".into())
+            .px(px(8.))
+            .pb(px(8.))
+            .flex_none()
+            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                if e.keystroke.key == "enter"
+                    && this.searching()
+                    && let Some(section) = this.first_found()
+                {
+                    cx.stop_propagation();
+                    this.leave_search(section, window, cx);
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &ClearSearch, _, cx| {
+                if !this.searching() {
+                    cx.stop_propagation();
+                    cx.emit(Close);
+                }
+            }))
+            .child(self.search.clone())
+    }
+
     pub(crate) fn sections() -> Vec<(&'static str, &'static str, String)> {
         (Section::ALL.into_iter())
             .map(|s| (s.token(), s.label(), format!("icons/{}.svg", s.icon())))
@@ -2565,6 +4663,10 @@ impl SettingsPane {
 
     /// Show `section`, from the sidebar or the arrow keys.
     fn go(&mut self, section: Section, cx: &mut Context<Self>) {
+        if section != self.section {
+            self.reset_note = None;
+            self.confirm_reset_all = false;
+        }
         self.section = section;
         cx.notify();
     }
@@ -2578,14 +4680,17 @@ impl SettingsPane {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let focused = self.nav_focus.is_focused(window) && window.last_input_was_keyboard();
+        let search = self.render_search(cx);
+        let searching = self.searching();
+        let found = *self.found.borrow();
         let rows = Section::ALL.into_iter().enumerate().map(|(i, section)| {
-            let on = section == self.section;
+            let on = section == self.section && !searching;
             sidebar_row(
                 ("settings-section", i),
                 section.icon(),
                 section.label(),
                 on,
-                false,
+                searching && found[section as usize] == 0,
                 p,
             )
             .debug_selector(move || format!("settings-section-{}", section.token()))
@@ -2600,8 +4705,7 @@ impl SettingsPane {
                 gpui::transparent_black()
             })
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                window.focus(&this.nav_focus, cx);
-                this.go(section, cx);
+                this.leave_search(section, window, cx);
             }))
         });
         sidebar_column(width, p)
@@ -2616,6 +4720,7 @@ impl SettingsPane {
                     .font_weight(p.title_weight())
                     .child("Settings"),
             )
+            .child(search)
             .child(
                 div()
                     .id("settings-sections")
@@ -2664,7 +4769,11 @@ impl SettingsPane {
             .border_color(p.chrome_edge)
             .font_weight(p.title_weight())
             .text_color(p.text)
-            .child(self.section.label())
+            .child(if self.searching() {
+                "Search"
+            } else {
+                self.section.label()
+            })
             .child(tip(
                 "Close (Esc)",
                 icon_button("settings-close", "close", 28., p.text_muted, p)
@@ -2706,18 +4815,14 @@ impl Render for SettingsPane {
         let room = |side: gpui::Pixels| crate::scale::units(side) - 2. * MARGIN;
         let width = WIDTH.min(room(viewport.width));
         let height = HEIGHT.min(room(viewport.height)).max(240.);
-        let body = match self.section {
-            Section::Appearance => self.render_appearance(cx).into_any_element(),
-            Section::Behaviour => self.render_behaviour(cx).into_any_element(),
-            Section::General => self.render_general(cx).into_any_element(),
-            Section::Confirmations => self.render_confirmations().into_any_element(),
-            Section::Previews => self.render_previews().into_any_element(),
-            Section::Files => self.render_files(cx).into_any_element(),
-            Section::View => self.render_view(cx).into_any_element(),
-            Section::Archives => self.render_archives(cx).into_any_element(),
-            Section::DiskUsage => self.render_disk_usage().into_any_element(),
-            Section::Keyboard => self.keyboard.clone().into_any_element(),
+        let body = if self.searching() {
+            self.render_found(p, cx)
+        } else {
+            self.render_section(self.section, cx)
         };
+        let reset = (!self.searching()
+            && !xx_core::config::section_keys(self.section.token()).is_empty())
+        .then(|| self.render_reset_section(p, cx));
         // mkit's dialog pads its content and puts the title above it. The sidebar runs the
         // dialog's full height, so the pane takes that room over: it is laid out at the size
         // left inside, and paints over the whole surface.
@@ -2764,6 +4869,7 @@ impl Render for SettingsPane {
                                     // mkit controls wider than it.
                                     .when(height < HEIGHT, |d| d.overflow_y_scroll())
                                     .child(body)
+                                    .children(reset)
                                     .child(self.render_problems(cx)),
                             ),
                     ),
@@ -2830,7 +4936,7 @@ mod tests {
         visual.update(|window, cx| window.draw(cx).clear(cx));
         let option = visual
             .debug_bounds("mkit-select-option-1")
-            .expect("an open list");
+            .unwrap_or_else(|| panic!("an open list for {row}"));
         visual.simulate_click(option.center(), Modifiers::none());
         visual.run_until_parked();
     }
@@ -2946,12 +5052,12 @@ mod tests {
         };
         let section =
             |visual: &mut gpui::VisualTestContext| visual.update(|_, cx| pane.read(cx).section);
-        click("settings-section-keyboard", visual);
-        assert_eq!(section(visual), Section::Keyboard);
+        click("settings-section-advanced", visual);
+        assert_eq!(section(visual), Section::Advanced);
         visual.simulate_keystrokes("down");
         assert_eq!(section(visual), Section::Appearance, "round the end");
         visual.simulate_keystrokes("down up up");
-        assert_eq!(section(visual), Section::Keyboard);
+        assert_eq!(section(visual), Section::Advanced);
         visual.simulate_keystrokes("home");
         assert_eq!(section(visual), Section::Appearance);
         let closed = Rc::new(std::cell::Cell::new(false));
@@ -2961,6 +5067,238 @@ mod tests {
                 .detach()
         });
         click("settings-close", visual);
+        assert!(closed.get());
+    }
+
+    #[test]
+    fn the_search_finds_rows_by_any_of_their_words() {
+        let words = search_words("  Dark   MODE ");
+        assert!(found(
+            &words,
+            &["Appearance", "Theme", "", keywords("Theme")]
+        ));
+        assert!(!found(
+            &words,
+            &["Appearance", "Icons", "", keywords("Icons")]
+        ));
+        // Typographic quotes in a description match plain ones typed.
+        let words = search_words("don't ask");
+        assert!(found(
+            &words,
+            &["Each dialog\u{2019}s \u{201c}Don\u{2019}t ask again\u{201d}"]
+        ));
+        assert!(
+            found(&search_words(""), &["anything"]),
+            "no words, every row"
+        );
+        for (label, _) in KEYWORDS {
+            assert!(
+                KEYWORDS.iter().filter(|(l, _)| l == label).count() == 1,
+                "{label} is listed once"
+            );
+        }
+    }
+
+    /// "Reset This Section" takes only that section's keys out of the file, keeps a backup and
+    /// applies the defaults at once; Reset All asks first.
+    #[gpui::test]
+    fn resetting_a_section_applies_its_defaults(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        std::fs::write(
+            &file,
+            "[confirm]\ndelete = false # mine\n\n[behaviour]\ntooltips = false\n",
+        )
+        .unwrap();
+        cx.update(|cx| {
+            crate::settings::install_file(file.clone(), cx);
+            crate::theme::apply(
+                crate::theme::ThemeChoice::Dark,
+                gpui::WindowAppearance::Dark,
+                cx,
+            );
+        });
+        let (surround, visual) = cx.add_window_view(|_, cx| Surround(cx.new(SettingsPane::new)));
+        let pane = visual.update(|_, cx| surround.read(cx).0.clone());
+        pane.update(visual, |pane, cx| pane.go(Section::Confirmations, cx));
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        let click = |selector: &'static str, visual: &mut gpui::VisualTestContext| {
+            visual.update(|window, cx| window.draw(cx).clear(cx));
+            let bounds = visual.debug_bounds(selector).expect(selector);
+            visual.simulate_click(bounds.center(), Modifiers::none());
+            visual.run_until_parked();
+        };
+        click("settings-reset-section", visual);
+        visual.read(|cx| {
+            let config = &crate::settings::get(cx).config;
+            assert!(config.general.confirm_delete, "back to asking");
+            assert!(!config.tooltips, "Behaviour is untouched");
+        });
+        assert!(xx_core::config::backup_of(&file).exists());
+        assert!(visual.update(|_, cx| pane.read(cx).reset_note.is_some()));
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(visual.debug_bounds("settings-reset-note").is_some());
+
+        pane.update(visual, |pane, cx| pane.go(Section::Advanced, cx));
+        click("settings-reset-all", visual);
+        visual.read(|cx| assert!(!crate::settings::get(cx).config.tooltips, "it asks first"));
+        click("settings-reset-all-yes", visual);
+        visual.read(|cx| assert!(crate::settings::get(cx).config.tooltips));
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("tooltips"), "{text}");
+    }
+
+    #[test]
+    fn the_font_list_is_the_themes_then_each_family_once() {
+        let installed =
+            ["Noto Sans", ".SF NS", "inter", "Noto Sans", "", "Geist"].map(String::from);
+        let ids = |current| -> Vec<String> {
+            font_options(&installed, current)
+                .into_iter()
+                .map(|o| o.id)
+                .collect()
+        };
+        assert_eq!(ids(None), [THEME_FONT, "Geist", "inter", "Noto Sans"]);
+        assert_eq!(
+            ids(Some("Geist")).len(),
+            4,
+            "an installed pick isn't added again"
+        );
+        let gone = font_options(&installed, Some("Comic Neue"));
+        assert_eq!(gone[1].id, "Comic Neue");
+        assert!(gone[1].label.contains("not installed"));
+    }
+
+    #[test]
+    fn typing_after_a_fonts_name_replaces_it() {
+        assert_eq!(
+            typed_over("Theme\u{2019}s ownd", Some(THEME_FONT)).as_deref(),
+            Some("d")
+        );
+        assert_eq!(typed_over("Geistje", Some("Geist")).as_deref(), Some("je"));
+        assert_eq!(
+            typed_over("Comic Neue (not installed)x", Some("Comic Neue")).as_deref(),
+            Some("x")
+        );
+        assert_eq!(
+            typed_over("Geis", Some("Geist")),
+            None,
+            "a deletion is an edit"
+        );
+        assert_eq!(typed_over("Geist", Some("Geist")), None);
+        assert_eq!(typed_over("xGeist", Some("Geist")), None);
+        assert_eq!(typed_over("abc", None), None);
+    }
+
+    /// A family picked in the pane is every window's font at once, and the theme's own comes
+    /// back when picked.
+    #[gpui::test]
+    fn picking_a_font_applies_it(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::settings::install(xx_core::config::Config::default(), cx);
+            crate::theme::refresh(cx);
+        });
+        let theirs = cx.update(|cx| crate::theme::palette(cx).font);
+        let (pane, visual) = cx.add_window_view(|_, cx| SettingsPane::new(cx));
+        pane.update(visual, |pane, cx| pane.pick_font(false, "Noto Sans", cx));
+        visual.read(|cx| {
+            assert_eq!(
+                crate::settings::get(cx).config.font.as_deref(),
+                Some("Noto Sans")
+            );
+            assert_eq!(crate::theme::palette(cx).font, "Noto Sans");
+        });
+        pane.update(visual, |pane, cx| pane.pick_font(false, THEME_FONT, cx));
+        visual.read(|cx| {
+            assert_eq!(crate::settings::get(cx).config.font, None);
+            assert_eq!(crate::theme::palette(cx).font, theirs);
+        });
+    }
+
+    /// Typing in the search shows only the rows that match, under their sections; Enter opens
+    /// the first section, and Escape clears the search, then closes Settings.
+    #[gpui::test]
+    fn typing_in_the_search_filters_the_rows(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::settings::install(xx_core::config::Config::default(), cx);
+            crate::theme::apply(
+                crate::theme::ThemeChoice::Dark,
+                gpui::WindowAppearance::Dark,
+                cx,
+            );
+        });
+        cx.update(|cx| cx.bind_keys(mkit::search_field::default_key_bindings()));
+        let (surround, visual) = cx.add_window_view(|_, cx| Surround(cx.new(SettingsPane::new)));
+        let pane = visual.update(|_, cx| surround.read(cx).0.clone());
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        visual.update(|window, cx| {
+            let search = pane.read(cx).search_focus(cx);
+            window.focus(&search, cx);
+        });
+        visual.simulate_input("trash");
+        visual.run_until_parked();
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        let found = |visual: &mut gpui::VisualTestContext, section: Section| {
+            visual.update(|_, cx| pane.read(cx).found.borrow()[section as usize])
+        };
+        assert!(
+            found(visual, Section::Confirmations) > 0,
+            "Ask before: Trash"
+        );
+        assert_eq!(found(visual, Section::Appearance), 0);
+        assert_eq!(found(visual, Section::Keyboard), 0);
+        assert!(
+            visual
+                .debug_bounds("settings-found-confirmations")
+                .is_some()
+        );
+        assert!(visual.debug_bounds("settings-confirm-trash").is_some());
+        assert!(
+            visual.debug_bounds("settings-theme").is_none(),
+            "the rest is hidden"
+        );
+
+        // Enter opens the first section with a match: Confirmations, or on a Mac View, whose
+        // Photo pairs row mentions trashing.
+        let first = (Section::ALL.into_iter())
+            .find(|&section| found(visual, section) > 0)
+            .unwrap();
+        assert_eq!(
+            first,
+            if cfg!(target_os = "macos") {
+                Section::View
+            } else {
+                Section::Confirmations
+            }
+        );
+        visual.simulate_keystrokes("enter");
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        visual.update(|_, cx| {
+            let pane = pane.read(cx);
+            assert!(!pane.searching());
+            assert_eq!(pane.section, first);
+        });
+
+        visual.update(|window, cx| {
+            let search = pane.read(cx).search_focus(cx);
+            window.focus(&search, cx);
+        });
+        visual.simulate_input("zzq");
+        visual.run_until_parked();
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(visual.debug_bounds("settings-found-nothing").is_some());
+
+        let closed = Rc::new(std::cell::Cell::new(false));
+        let seen = closed.clone();
+        visual.update(|_, cx| {
+            cx.subscribe(&pane, move |_, _: &Close, _| seen.set(true))
+                .detach()
+        });
+        visual.simulate_keystrokes("escape");
+        visual.run_until_parked();
+        assert!(!visual.update(|_, cx| pane.read(cx).searching()));
+        assert!(!closed.get(), "the first Escape only clears");
+        visual.simulate_keystrokes("escape");
         assert!(closed.get());
     }
 

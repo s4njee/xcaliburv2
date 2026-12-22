@@ -117,9 +117,19 @@ fn loaded_from_disk((config, problem): (Config, Option<Problem>), cx: &mut App) 
     if gallery {
         crate::gallery::roots_changed(cx);
     }
-    // Sorting rules (S3): panes re-read their view settings when Views changes.
-    if resort && cx.has_global::<crate::Views>() {
-        cx.update_global::<crate::Views, _>(|_, _| {});
+    // Sorting rules (S3) and the view for new folders (S16): panes re-read their view
+    // settings when Views changes.
+    if resort {
+        apply_new_folder_view(cx);
+    }
+}
+
+/// Give the view store the view chosen for folders with none of their own (S16); panes
+/// re-read their view settings, as for any change to Views.
+pub fn apply_new_folder_view(cx: &mut App) {
+    let chosen = general(cx).new_folder_view();
+    if cx.has_global::<crate::Views>() {
+        cx.update_global::<crate::Views, _>(|views, _| views.0.new_folders = chosen);
     }
 }
 
@@ -192,6 +202,48 @@ pub fn set_gallery(
     })
 }
 
+/// Remember that the Gallery offered to make all its thumbnails (`[gallery] offered`).
+pub fn set_gallery_offered(cx: &mut App) {
+    if !cx.has_global::<Settings>() {
+        return;
+    }
+    let settings = cx.global_mut::<Settings>();
+    if settings.config.gallery.offered {
+        return;
+    }
+    settings.config.gallery.offered = true;
+    let Some(file) = settings.file.clone() else {
+        return;
+    };
+    cx.background_spawn(async move {
+        if let Err(e) = Config::save_gallery_offered(&file) {
+            tracing::warn!("saving the Gallery's offer: {e}");
+        }
+    })
+    .detach();
+}
+
+/// Remember the Gallery's thumbnail size (`[gallery] size`), as the zoom slider sets it.
+pub fn set_gallery_size(size: u16, cx: &mut App) {
+    if !cx.has_global::<Settings>() {
+        return;
+    }
+    let settings = cx.global_mut::<Settings>();
+    if settings.config.gallery.size == Some(size) {
+        return;
+    }
+    settings.config.gallery.size = Some(size);
+    let Some(file) = settings.file.clone() else {
+        return;
+    };
+    cx.background_spawn(async move {
+        if let Err(e) = Config::save_gallery_size(&file, size) {
+            tracing::warn!("saving the Gallery's size: {e}");
+        }
+    })
+    .detach();
+}
+
 /// Thumbnail settings (S26); the defaults when not set up (tests).
 pub fn previews(cx: &App) -> xx_core::config::PreviewPrefs {
     cx.try_global::<Settings>()
@@ -233,6 +285,29 @@ pub fn general(cx: &App) -> xx_core::config::GeneralPrefs {
         .unwrap_or_default()
 }
 
+/// How many lines an icon's name may wrap to (S18), for the icon grid's layout, which is
+/// worked out without an `App` at hand.
+static ICON_LABEL_LINES: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
+
+pub fn icon_label_lines() -> u8 {
+    ICON_LABEL_LINES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Lay the icon grid out with the chosen lines per name (S18).
+pub fn apply_icon_label_lines(cx: &App) {
+    let lines = general(cx).icon_label_lines.clamp(1, 4);
+    ICON_LABEL_LINES.store(lines, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Write sizes everywhere in the chosen units (S5), Plasma's read from kdeglobals. Unit tests
+/// share the style, so they leave it alone.
+pub fn apply_size_units(cx: &App) {
+    let style = general(cx)
+        .size_units
+        .style(crate::plasma::size_dialect(cx));
+    xx_core::entry::set_size_style(style);
+}
+
 /// Apply S3/S10/S20 settings now (open listings re-sort), then save the keys that changed.
 pub fn set_general(
     prefs: xx_core::config::GeneralPrefs,
@@ -245,10 +320,12 @@ pub fn set_general(
     let old = std::mem::replace(&mut settings.config.general, prefs.clone());
     let file = settings.file.clone();
     // Panes re-read their view settings (and so the sorting rules) when Views changes.
-    if cx.has_global::<crate::Views>() {
-        cx.update_global::<crate::Views, _>(|_, _| {});
+    apply_new_folder_view(cx);
+    // Names (S2), sizes (S5) and the tab bar (S12) redraw.
+    if !cfg!(test) {
+        apply_size_units(cx);
+        apply_icon_label_lines(cx);
     }
-    // Names (S2) and the tab bar (S12) redraw.
     cx.refresh_windows();
     cx.background_spawn(async move {
         match file {
@@ -283,6 +360,18 @@ pub fn set_disk_usage(
             None => Ok(()),
         }
     })
+}
+
+/// Settings read from `file` and saved there (tests).
+#[cfg(test)]
+pub(crate) fn install_file(file: PathBuf, cx: &mut App) {
+    let (config, problem) = Config::load(&file);
+    cx.set_global(Settings {
+        config,
+        problem,
+        env_theme: None,
+        file: Some(file),
+    });
 }
 
 /// Settings without a file behind them (tests).
@@ -483,6 +572,27 @@ pub fn set_badges(badges: BadgeStyle, cx: &mut App) -> Task<std::io::Result<()>>
     })
 }
 
+/// The theme's spacing, or compact (S31).
+pub fn density(cx: &App) -> xx_core::config::Density {
+    cx.try_global::<Settings>()
+        .map(|s| s.config.density)
+        .unwrap_or_default()
+}
+
+/// The density picked in the settings pane: every window is laid out again now, then saved.
+pub fn set_density(density: xx_core::config::Density, cx: &mut App) -> Task<std::io::Result<()>> {
+    let settings = cx.global_mut::<Settings>();
+    settings.config.density = density;
+    let file = settings.file.clone();
+    crate::theme::refresh(cx);
+    cx.background_spawn(async move {
+        match file {
+            Some(file) => Config::save_density(&file, density),
+            None => Ok(()),
+        }
+    })
+}
+
 /// Rounded or square corners.
 pub fn corners(cx: &App) -> Corners {
     cx.try_global::<Settings>()
@@ -508,6 +618,115 @@ pub fn set_tint(tint: BackgroundTint, cx: &mut App) -> Task<std::io::Result<()>>
             None => Ok(()),
         }
     })
+}
+
+/// The interface (`mono` false) or monospace font family picked in the settings pane (S30),
+/// `None` for the theme's own: applied to every window now, then saved.
+pub fn set_font(mono: bool, family: Option<String>, cx: &mut App) -> Task<std::io::Result<()>> {
+    let settings = cx.global_mut::<Settings>();
+    if mono {
+        settings.config.mono_font = family.clone();
+    } else {
+        settings.config.font = family.clone();
+    }
+    let file = settings.file.clone();
+    crate::theme::refresh(cx);
+    cx.background_spawn(async move {
+        match file {
+            Some(file) => Config::save_font(&file, mono, family.as_deref()),
+            None => Ok(()),
+        }
+    })
+}
+
+/// Reset the keys of the settings pane's section `token`, or of every section (S40): the file
+/// is kept beside itself as `config.toml.bak`, the keys are taken out, and the file is read back
+/// so the defaults apply at once. Answers where the backup is (None without a file).
+pub fn reset(
+    section: Option<&'static str>,
+    cx: &mut App,
+) -> Task<std::io::Result<Option<PathBuf>>> {
+    let file = cx.global::<Settings>().file.clone();
+    cx.spawn(async move |cx| {
+        let Some(file) = file else {
+            return Ok(None);
+        };
+        let (loaded, backup) = cx
+            .background_spawn(async move {
+                match section {
+                    Some(token) => Config::reset(&file, xx_core::config::section_keys(token))?,
+                    None => Config::reset_all(&file)?,
+                }
+                let backup = xx_core::config::backup_of(&file);
+                std::io::Result::Ok((Config::load(&file), backup.exists().then_some(backup)))
+            })
+            .await?;
+        cx.update(|cx| loaded_from_disk(loaded, cx));
+        Ok(backup)
+    })
+}
+
+/// Bring Dolphin's settings over (S39): map them onto the settings in effect, save what
+/// changed (the file as it was is kept as `config.toml.bak`) and apply it at once. Answers what
+/// changed and what Dolphin has that xxplorer doesn't.
+#[cfg(target_os = "linux")]
+pub fn import_dolphin(cx: &mut App) -> Task<std::io::Result<xx_desktop::dolphin::Report>> {
+    let settings = cx.global::<Settings>();
+    let (old, file) = (settings.config.clone(), settings.file.clone());
+    cx.spawn(async move |cx| {
+        let (new, report) = cx
+            .background_spawn(async move {
+                let mut new = old.clone();
+                let dolphin = xx_desktop::dolphin::Dolphin::read();
+                let report =
+                    xx_desktop::dolphin::import(&dolphin, &mut new, &xx_core::paths::home());
+                if let Some(file) = &file
+                    && !report.changed.is_empty()
+                {
+                    Config::save_changes(file, &old, &new)?;
+                }
+                std::io::Result::Ok((new, report))
+            })
+            .await?;
+        if !report.changed.is_empty() {
+            cx.update(|cx| loaded_from_disk((new, None), cx));
+        }
+        Ok(report)
+    })
+}
+
+/// The settings file, `config.toml` (None in tests).
+pub fn file(cx: &App) -> Option<PathBuf> {
+    cx.try_global::<Settings>().and_then(|s| s.file.clone())
+}
+
+/// Open the settings file in the text editor: the default app for plain text on Linux (a
+/// `.toml` may belong to anything), TextEdit's role on a Mac (`open -t`).
+pub fn open_file_in_editor(cx: &mut App) {
+    let Some(file) = file(cx) else { return };
+    // The file may not be there yet, with every setting at its default.
+    if !file.exists() {
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(&file, "# xxplorer settings: see Settings in the app.\n");
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = cx;
+        if let Err(e) = std::process::Command::new("/usr/bin/open")
+            .arg("-t")
+            .arg(&file)
+            .spawn()
+        {
+            tracing::warn!("opening {}: {e}", file.display());
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    match crate::openers::default(&file, "text/plain", cx) {
+        Some(app) => crate::openers::open(&app.id, vec![file], None, cx, |_, _| {}),
+        None => crate::shell::open_file(&file, cx),
+    }
 }
 
 /// The corners picked in the settings pane: applied to every window now, then saved.

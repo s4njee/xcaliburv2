@@ -11,6 +11,14 @@ use super::Shell;
 struct Services(Vec<ServiceMenu>);
 impl Global for Services {}
 
+/// A service menu action as Settings lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ServiceAction {
+    pub name: String,
+    pub label: String,
+    pub submenu: Option<String>,
+}
+
 pub(crate) fn init(cx: &mut App) {
     let task = cx.background_spawn(async { load() });
     cx.spawn(async move |cx| {
@@ -59,6 +67,8 @@ impl Shell {
         let mut top = Vec::new();
         let mut inline = Vec::new();
         let mut submenus: Vec<(String, Vec<MenuItem>)> = Vec::new();
+        // S34: turned off in Settings or in Dolphin.
+        let off = crate::menu_choices::services_off(cx);
         for (menu_index, menu) in services.0.iter().enumerate() {
             if !menu.matches(db, &mimes, "file") {
                 continue;
@@ -67,17 +77,22 @@ impl Shell {
                 .actions
                 .iter()
                 .enumerate()
+                .filter(|(_, entry)| !off.contains(menu.action_name(entry)))
                 .map(|(action_index, entry)| {
                     MenuItem::new(
                         format!("service:{menu_index}:{action_index}"),
                         entry.name.clone(),
                     )
                 });
+            let actions: Vec<MenuItem> = actions.collect();
+            if actions.is_empty() {
+                continue;
+            }
             if let Some(submenu) = &menu.submenu {
                 if let Some((_, group)) = submenus.iter_mut().find(|(name, _)| name == submenu) {
                     group.extend(actions);
                 } else {
-                    submenus.push((submenu.clone(), actions.collect()));
+                    submenus.push((submenu.clone(), actions));
                 }
             } else if menu.priority == Priority::TopLevel {
                 top.extend(actions);
@@ -97,6 +112,33 @@ impl Shell {
             top.push(MenuItem::new("service-menu", "Actions").submenu(inline));
         }
         top
+    }
+
+    /// Every installed service menu action, for Settings ▸ Context menu (S34): its name,
+    /// its label, and the submenu it sits in.
+    pub(crate) fn all_service_actions(cx: &App) -> Vec<ServiceAction> {
+        let Some(services) = cx.try_global::<Services>() else {
+            return Vec::new();
+        };
+        let mut out: Vec<ServiceAction> = Vec::new();
+        for menu in &services.0 {
+            for entry in &menu.actions {
+                let name = menu.action_name(entry).to_owned();
+                if out.iter().any(|a| a.name == name) {
+                    continue;
+                }
+                out.push(ServiceAction {
+                    name,
+                    label: entry.name.clone(),
+                    submenu: menu.submenu.clone(),
+                });
+            }
+        }
+        out.sort_by(|a, b| {
+            (a.submenu.as_deref().unwrap_or(""), a.label.to_lowercase())
+                .cmp(&(b.submenu.as_deref().unwrap_or(""), b.label.to_lowercase()))
+        });
+        out
     }
 
     pub(super) fn launch_service(&mut self, id: &str, paths: Vec<PathBuf>, cx: &mut Context<Self>) {

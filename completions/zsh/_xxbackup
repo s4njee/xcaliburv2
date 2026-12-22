@@ -1,0 +1,623 @@
+#compdef xxbackup
+
+autoload -U is-at-least
+
+_xxbackup() {
+    typeset -A opt_args
+    typeset -a _arguments_options
+    local ret=1
+
+    if is-at-least 5.2; then
+        _arguments_options=(-s -S -C)
+    else
+        _arguments_options=(-s -C)
+    fi
+
+    local context curcontext="$curcontext" state line
+    _arguments "${_arguments_options[@]}" : \
+'--repo=[Local repository path or configured name]:REPO:_files' \
+'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
+'--json[Stream one JSON object per job event to stdout]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+":: :_xxbackup_commands" \
+"*::: :->xxbackup" \
+&& ret=0
+    case $state in
+    (xxbackup)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xxbackup-command-$line[1]:"
+        case $line[1] in
+            (init)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Local repository path or configured name]:REPO:_files' \
+'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
+'--json[Stream one JSON object per job event to stdout]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::OPERAND -- Reserved command arguments:_default' \
+&& ret=0
+;;
+(key)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Local repository path or configured name]:REPO:_files' \
+'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
+'--json[Stream one JSON object per job event to stdout]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::OPERAND -- Reserved command arguments:_default' \
+&& ret=0
+;;
+(backup)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Local repository path or configured name]:REPO:_files' \
+'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
+'--json[Stream one JSON object per job event to stdout]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::OPERAND -- Reserved command arguments:_default' \
+&& ret=0
+;;
+(snapshots)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Local repository path or configured name]:REPO:_files' \
+'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
+'--json[Stream one JSON object per job event to stdout]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::OPERAND -- Reserved command arguments:_default' \
+&& ret=0
+;;
+(ls)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Local repository path or configured name]:REPO:_files' \
+'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
+'--json[Stream one JSON object per job event to stdout]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::OPERAND -- Reserved command arguments:_default' \
+&& ret=0
+;;
+(find)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Local repository path or configured name]:REPO:_files' \
+'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
+'--json[Stream one JSON object per job event to stdout]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::OPERAND -- Reserved command arguments:_default' \
+&& ret=0
+;;
+(diff)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Local repository path or configured name]:REPO:_files' \
+'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
+'--json[Stream one JSON object per job event to stdout]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::OPERAND -- Reserved command arguments:_default' \
+&& ret=0
+;;
+(restore)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Local repository path or configured name]:REPO:_files' \
+'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
+'--json[Stream one JSON object per job event to stdout]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::OPERAND -- Reserved command arguments:_default' \
+&& ret=0
+;;
+(dump)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Local repository path or configured name]:REPO:_files' \
+'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
+'--json[Stream one JSON object per job event to stdout]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::OPERAND -- Reserved command arguments:_default' \
+&& ret=0
+;;
+(mount)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Local repository path or configured name]:REPO:_files' \
+'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
+'--json[Stream one JSON object per job event to stdout]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::OPERAND -- Reserved command arguments:_default' \
+&& ret=0
+;;
+(stats)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Local repository path or configured name]:REPO:_files' \
+'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
+'--json[Stream one JSON object per job event to stdout]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::OPERAND -- Reserved command arguments:_default' \
+&& ret=0
+;;
+(forget)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Local repository path or configured name]:REPO:_files' \
+'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
+'--json[Stream one JSON object per job event to stdout]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::OPERAND -- Reserved command arguments:_default' \
+&& ret=0
+;;
+(prune)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Local repository path or configured name]:REPO:_files' \
+'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
+'--json[Stream one JSON object per job event to stdout]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::OPERAND -- Reserved command arguments:_default' \
+&& ret=0
+;;
+(check)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Local repository path or configured name]:REPO:_files' \
+'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
+'--json[Stream one JSON object per job event to stdout]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::OPERAND -- Reserved command arguments:_default' \
+&& ret=0
+;;
+(repair)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Local repository path or configured name]:REPO:_files' \
+'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
+'--json[Stream one JSON object per job event to stdout]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::OPERAND -- Reserved command arguments:_default' \
+&& ret=0
+;;
+(copy)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Local repository path or configured name]:REPO:_files' \
+'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
+'--json[Stream one JSON object per job event to stdout]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::OPERAND -- Reserved command arguments:_default' \
+&& ret=0
+;;
+(replicate)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Local repository path or configured name]:REPO:_files' \
+'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
+'--json[Stream one JSON object per job event to stdout]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::OPERAND -- Reserved command arguments:_default' \
+&& ret=0
+;;
+(rewrite)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Local repository path or configured name]:REPO:_files' \
+'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
+'--json[Stream one JSON object per job event to stdout]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::OPERAND -- Reserved command arguments:_default' \
+&& ret=0
+;;
+(unlock)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Local repository path or configured name]:REPO:_files' \
+'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
+'--json[Stream one JSON object per job event to stdout]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::OPERAND -- Reserved command arguments:_default' \
+&& ret=0
+;;
+(serve)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Local repository path or configured name]:REPO:_files' \
+'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
+'--json[Stream one JSON object per job event to stdout]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::OPERAND -- Reserved command arguments:_default' \
+&& ret=0
+;;
+(import-tar)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Local repository path or configured name]:REPO:_files' \
+'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
+'--json[Stream one JSON object per job event to stdout]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::OPERAND -- Reserved command arguments:_default' \
+&& ret=0
+;;
+(export)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Local repository path or configured name]:REPO:_files' \
+'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
+'--json[Stream one JSON object per job event to stdout]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::OPERAND -- Reserved command arguments:_default' \
+&& ret=0
+;;
+(drill)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Local repository path or configured name]:REPO:_files' \
+'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
+'--json[Stream one JSON object per job event to stdout]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::OPERAND -- Reserved command arguments:_default' \
+&& ret=0
+;;
+(daemon)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Local repository path or configured name]:REPO:_files' \
+'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
+'--json[Stream one JSON object per job event to stdout]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::OPERAND -- Reserved command arguments:_default' \
+&& ret=0
+;;
+(plan)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Local repository path or configured name]:REPO:_files' \
+'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
+'--json[Stream one JSON object per job event to stdout]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::OPERAND -- Reserved command arguments:_default' \
+&& ret=0
+;;
+(role)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Local repository path or configured name]:REPO:_files' \
+'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
+'--json[Stream one JSON object per job event to stdout]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::OPERAND -- Reserved command arguments:_default' \
+&& ret=0
+;;
+(fake-job)
+_arguments "${_arguments_options[@]}" : \
+'--outcome=[Simulated job outcome]:STATUS:(success partial failed cancelled)' \
+'--repo=[Local repository path or configured name]:REPO:_files' \
+'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
+'--json[Stream one JSON object per job event to stdout]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'::PATH -- Entry name to report:_files' \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+}
+
+(( $+functions[_xxbackup_commands] )) ||
+_xxbackup_commands() {
+    local commands; commands=(
+'init:Create a repository (not yet implemented)' \
+'key:List, add, remove, export or rotate keys and change passwords (not yet implemented)' \
+'backup:Back up files, standard input or command output (not yet implemented)' \
+'snapshots:List and filter snapshots (not yet implemented)' \
+'ls:List paths in a snapshot (not yet implemented)' \
+'find:Search snapshots by name or hash (not yet implemented)' \
+'diff:Compare two snapshots (not yet implemented)' \
+'restore:Restore a snapshot or selected paths (not yet implemented)' \
+'dump:Stream a file or directory from a snapshot (not yet implemented)' \
+'mount:Mount snapshots read-only with FUSE (not yet implemented)' \
+'stats:Show repository size and deduplication statistics (not yet implemented)' \
+'forget:Select snapshots for removal under a retention policy (not yet implemented)' \
+'prune:Remove unreferenced data and repack parts (not yet implemented)' \
+'check:Verify repository structure and stored data (not yet implemented)' \
+'repair:Rebuild an index or repair damaged snapshots (not yet implemented)' \
+'copy:Copy snapshots between repositories (not yet implemented)' \
+'replicate:Continuously replicate a repository (not yet implemented)' \
+'rewrite:Create a revised snapshot with selected paths removed (not yet implemented)' \
+'unlock:Remove stale repository locks (not yet implemented)' \
+'serve:Serve a repository to remote clients (not yet implemented)' \
+'import-tar:Import a tar stream as a snapshot (not yet implemented)' \
+'export:Export a standalone snapshot to disk or tape (not yet implemented)' \
+'drill:Run a verification restore (not yet implemented)' \
+'daemon:Control the backup daemon (not yet implemented)' \
+'plan:Validate, import, export or compare backup plans (not yet implemented)' \
+'role:Print a repository access policy (not yet implemented)' \
+'fake-job:Simulate a backup to test progress and exit codes without accessing files' \
+    )
+    _describe -t commands 'xxbackup commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__backup_commands] )) ||
+_xxbackup__subcmd__backup_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup backup commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__check_commands] )) ||
+_xxbackup__subcmd__check_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup check commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__copy_commands] )) ||
+_xxbackup__subcmd__copy_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup copy commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__daemon_commands] )) ||
+_xxbackup__subcmd__daemon_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup daemon commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__diff_commands] )) ||
+_xxbackup__subcmd__diff_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup diff commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__drill_commands] )) ||
+_xxbackup__subcmd__drill_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup drill commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__dump_commands] )) ||
+_xxbackup__subcmd__dump_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup dump commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__export_commands] )) ||
+_xxbackup__subcmd__export_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup export commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__fake-job_commands] )) ||
+_xxbackup__subcmd__fake-job_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup fake-job commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__find_commands] )) ||
+_xxbackup__subcmd__find_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup find commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__forget_commands] )) ||
+_xxbackup__subcmd__forget_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup forget commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__import-tar_commands] )) ||
+_xxbackup__subcmd__import-tar_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup import-tar commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__init_commands] )) ||
+_xxbackup__subcmd__init_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup init commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__key_commands] )) ||
+_xxbackup__subcmd__key_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup key commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__ls_commands] )) ||
+_xxbackup__subcmd__ls_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup ls commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__mount_commands] )) ||
+_xxbackup__subcmd__mount_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup mount commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__plan_commands] )) ||
+_xxbackup__subcmd__plan_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup plan commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__prune_commands] )) ||
+_xxbackup__subcmd__prune_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup prune commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__repair_commands] )) ||
+_xxbackup__subcmd__repair_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup repair commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__replicate_commands] )) ||
+_xxbackup__subcmd__replicate_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup replicate commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__restore_commands] )) ||
+_xxbackup__subcmd__restore_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup restore commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__rewrite_commands] )) ||
+_xxbackup__subcmd__rewrite_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup rewrite commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__role_commands] )) ||
+_xxbackup__subcmd__role_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup role commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__serve_commands] )) ||
+_xxbackup__subcmd__serve_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup serve commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__snapshots_commands] )) ||
+_xxbackup__subcmd__snapshots_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup snapshots commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__stats_commands] )) ||
+_xxbackup__subcmd__stats_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup stats commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__unlock_commands] )) ||
+_xxbackup__subcmd__unlock_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup unlock commands' commands "$@"
+}
+
+if [ "$funcstack[1]" = "_xxbackup" ]; then
+    _xxbackup "$@"
+else
+    compdef _xxbackup xxbackup
+fi

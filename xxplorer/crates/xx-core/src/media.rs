@@ -21,6 +21,8 @@ pub struct Media {
     pub bitrate: Option<u32>,
     pub artist: Option<Box<str>>,
     pub album: Option<Box<str>>,
+    /// The song's number on its album (V21).
+    pub track: Option<u32>,
     pub title: Option<Box<str>>,
     pub pages: Option<u32>,
     pub authors: Option<Box<str>>,

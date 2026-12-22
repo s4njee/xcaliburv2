@@ -73,8 +73,11 @@ async fn a_lane_goes_on_elsewhere_with_what_was_on_its_way() {
             };
             let writing = async {
                 for part in down.chunks(70_000) {
-                    let (one, other) = part.split_at(part.len() / 3);
-                    writer.push(&[b"", one, b"", other]).unwrap();
+                    // Short pieces are gathered and long ones sealed where they are.
+                    let (head, rest) = part.split_at(7);
+                    let (one, other) = rest.split_at(rest.len() / 3);
+                    let (short, other) = other.split_at(300);
+                    writer.push(&[b"", head, one, b"", short, other]).unwrap();
                     writer.flush().await.unwrap();
                 }
                 writer.finish().await.unwrap();

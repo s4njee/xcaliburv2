@@ -118,6 +118,216 @@ pub fn step_highlight(current: Option<usize>, count: usize, step: isize) -> Opti
     }
 }
 
+/// A favourite server's own options (share backlog N17), kept in its bookmark in
+/// `user-places.xbel`, in a metadata block of xxplorer's that Dolphin keeps
+/// (`spikes/places-metadata/RESULTS.md`). xxplorer honours Read only on any mount; the rest are
+/// mount options for the kernel client ([`ServerOptions::kernel_options`]), which GVfs has no
+/// way to take.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServerOptions {
+    /// xxplorer changes nothing on the share: copies off it only.
+    pub read_only: bool,
+    /// The oldest SMB dialect to accept.
+    pub smb_min: Option<SmbMin>,
+    /// Refuse an SMB connection the server won't encrypt.
+    pub smb_encrypt: bool,
+    pub nfs_version: Option<NfsVersion>,
+    /// Soft (calls fail after the timeout) or hard (calls wait for the server); the client's
+    /// own choice when `None`.
+    pub soft: Option<bool>,
+    /// How long an NFS call waits for an answer before it's sent again, in seconds (1 to 600).
+    pub timeout_s: Option<u32>,
+    /// Mount with the kernel client through xxplorer's mount helper (N16) instead of GVfs.
+    pub kernel: bool,
+}
+
+/// The oldest SMB dialect a connection accepts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SmbMin {
+    /// SMB 3.0 or later.
+    Smb3,
+    /// SMB 3.1.1 only.
+    Smb311,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NfsVersion {
+    V3,
+    V4,
+    V4_1,
+    V4_2,
+}
+
+impl SmbMin {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Smb3 => "3.0",
+            Self::Smb311 => "3.1.1",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        [Self::Smb3, Self::Smb311]
+            .into_iter()
+            .find(|v| v.key() == key.trim())
+    }
+}
+
+impl NfsVersion {
+    pub const ALL: [Self; 4] = [Self::V3, Self::V4, Self::V4_1, Self::V4_2];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::V3 => "3",
+            Self::V4 => "4",
+            Self::V4_1 => "4.1",
+            Self::V4_2 => "4.2",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|v| v.key() == key.trim())
+    }
+}
+
+impl ServerOptions {
+    /// Whether these are the defaults, which aren't written.
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The `(element, value)` pairs written in the bookmark's xxplorer metadata.
+    pub fn to_fields(&self) -> Vec<(&'static str, String)> {
+        let mut out = Vec::new();
+        if self.read_only {
+            out.push(("ReadOnly", "true".to_owned()));
+        }
+        if let Some(min) = self.smb_min {
+            out.push(("SmbMinVersion", min.key().to_owned()));
+        }
+        if self.smb_encrypt {
+            out.push(("SmbEncrypt", "true".to_owned()));
+        }
+        if let Some(version) = self.nfs_version {
+            out.push(("NfsVersion", version.key().to_owned()));
+        }
+        if let Some(soft) = self.soft {
+            out.push(("Mount", if soft { "soft" } else { "hard" }.to_owned()));
+        }
+        if let Some(timeout) = self.timeout_s {
+            out.push(("Timeout", timeout.to_string()));
+        }
+        if self.kernel {
+            out.push(("KernelClient", "true".to_owned()));
+        }
+        out
+    }
+
+    /// Take one element of the metadata block; unknown ones and bad values are ignored.
+    pub fn set_field(&mut self, name: &str, value: &str) {
+        let value = value.trim();
+        match name {
+            "ReadOnly" => self.read_only = value == "true",
+            "SmbMinVersion" => self.smb_min = SmbMin::from_key(value),
+            "SmbEncrypt" => self.smb_encrypt = value == "true",
+            "NfsVersion" => self.nfs_version = NfsVersion::from_key(value),
+            "Mount" => {
+                self.soft = match value {
+                    "soft" => Some(true),
+                    "hard" => Some(false),
+                    _ => None,
+                }
+            }
+            "Timeout" => self.timeout_s = value.parse().ok().filter(|t| (1..=600).contains(t)),
+            "KernelClient" => self.kernel = value == "true",
+            _ => {}
+        }
+    }
+
+    /// The `-o` options for mounting `scheme` (`smb` or `nfs`) with the kernel client
+    /// (`mount.cifs`, `mount.nfs`), for the mount helper (N16). Empty for other schemes.
+    pub fn kernel_options(&self, scheme: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let ro = if self.read_only { "ro" } else { "rw" };
+        match scheme {
+            "smb" => {
+                out.push(ro.to_owned());
+                // cifs has no "at least": `vers=3` takes 3.0 or later; 3.1.1 is the newest.
+                out.push(
+                    match self.smb_min {
+                        None => "vers=default",
+                        Some(SmbMin::Smb3) => "vers=3",
+                        Some(SmbMin::Smb311) => "vers=3.1.1",
+                    }
+                    .to_owned(),
+                );
+                if self.smb_encrypt {
+                    out.push("seal".to_owned());
+                }
+                if let Some(soft) = self.soft {
+                    out.push(if soft { "soft" } else { "hard" }.to_owned());
+                }
+            }
+            "nfs" => {
+                out.push(ro.to_owned());
+                if let Some(version) = self.nfs_version {
+                    out.push(format!("nfsvers={}", version.key()));
+                }
+                if let Some(soft) = self.soft {
+                    out.push(if soft { "soft" } else { "hard" }.to_owned());
+                }
+                // `timeo` counts tenths of a second.
+                if let Some(timeout) = self.timeout_s {
+                    out.push(format!("timeo={}", timeout.saturating_mul(10)));
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+}
+
+/// An address as a share is known by: scheme, host (lower case) and port, then the path
+/// without a trailing `/`; the user is left out, as options are the share's, whoever signs in.
+fn share_key(address: &str) -> Option<(String, String)> {
+    let (scheme, rest) = address.trim().split_once("://")?;
+    let (authority, path) = match rest.find('/') {
+        Some(at) => rest.split_at(at),
+        None => (rest, ""),
+    };
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    if host.is_empty() {
+        return None;
+    }
+    let server = format!(
+        "{}://{}",
+        scheme.to_ascii_lowercase(),
+        host.to_ascii_lowercase()
+    );
+    Some((server, path.trim_end_matches('/').to_owned()))
+}
+
+/// Whether a mounted share's address and a favourite's are the same share: the same server,
+/// and one path holds the other. A favourite is often a folder inside the share
+/// (`smb://nas/media/Films` on `smb://nas/media`), and GVfs may mount an NFS export above the
+/// folder typed.
+pub fn same_share(mounted: &str, favourite: &str) -> bool {
+    let (Some((server_a, path_a)), Some((server_b, path_b))) =
+        (share_key(mounted), share_key(favourite))
+    else {
+        return false;
+    };
+    let within = |inner: &str, outer: &str| {
+        inner == outer
+            || inner
+                .strip_prefix(outer)
+                .is_some_and(|r| r.starts_with('/'))
+    };
+    server_a == server_b && (within(&path_a, &path_b) || within(&path_b, &path_a))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,5 +400,74 @@ mod tests {
         assert_eq!(step_highlight(Some(0), 3, -1), None);
         // The list shrank under the highlight (typing filtered it).
         assert_eq!(step_highlight(Some(5), 3, 0), None);
+    }
+
+    #[test]
+    fn server_options_round_trip_their_fields() {
+        let all = ServerOptions {
+            read_only: true,
+            smb_min: Some(SmbMin::Smb311),
+            smb_encrypt: true,
+            nfs_version: Some(NfsVersion::V4_2),
+            soft: Some(true),
+            timeout_s: Some(30),
+            kernel: true,
+        };
+        let mut back = ServerOptions::default();
+        for (name, value) in all.to_fields() {
+            back.set_field(name, &value);
+        }
+        assert_eq!(back, all);
+        assert!(ServerOptions::default().to_fields().is_empty());
+        assert!(ServerOptions::default().is_default());
+        // Bad values and unknown elements leave the default.
+        let mut odd = ServerOptions::default();
+        odd.set_field("NfsVersion", "5");
+        odd.set_field("Mount", "sideways");
+        odd.set_field("Timeout", "0");
+        odd.set_field("Colour", "blue");
+        assert!(odd.is_default());
+    }
+
+    #[test]
+    fn kernel_options_for_cifs_and_nfs() {
+        let defaults = ServerOptions::default();
+        assert_eq!(defaults.kernel_options("smb"), ["rw", "vers=default"]);
+        assert_eq!(defaults.kernel_options("nfs"), ["rw"]);
+        assert!(defaults.kernel_options("sftp").is_empty());
+        let smb = ServerOptions {
+            read_only: true,
+            smb_min: Some(SmbMin::Smb3),
+            smb_encrypt: true,
+            soft: Some(false),
+            ..ServerOptions::default()
+        };
+        assert_eq!(smb.kernel_options("smb"), ["ro", "vers=3", "seal", "hard"]);
+        let nfs = ServerOptions {
+            nfs_version: Some(NfsVersion::V4_1),
+            soft: Some(true),
+            timeout_s: Some(15),
+            ..ServerOptions::default()
+        };
+        assert_eq!(
+            nfs.kernel_options("nfs"),
+            ["rw", "nfsvers=4.1", "soft", "timeo=150"]
+        );
+    }
+
+    #[test]
+    fn a_mount_and_a_favourite_are_one_share_by_server_and_path() {
+        assert!(same_share("smb://nas/media", "smb://bob@NAS/media/Films/"));
+        assert!(same_share("smb://nas:445/media", "smb://nas:445/media"));
+        assert!(same_share(
+            "nfs://freya/mnt/raid6",
+            "nfs://freya/mnt/raid6/temp"
+        ));
+        assert!(same_share("sftp://mars", "sftp://me@mars/home/me"));
+        assert!(!same_share("smb://nas/media", "smb://nas/mediaold"));
+        assert!(!same_share("smb://nas/media", "smb://nas:4455/media"));
+        assert!(!same_share("smb://nas/media", "nfs://nas/media"));
+        assert!(!same_share("smb://nas/media", "smb://other/media"));
+        assert!(!same_share("not an address", "smb://nas/media"));
     }
 }

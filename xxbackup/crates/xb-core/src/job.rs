@@ -1,0 +1,264 @@
+//! Threaded jobs shared by the CLI and daemon. A worker reports cumulative
+//! progress, asks one question at a time and returns success or an error.
+//! The runtime owns question IDs, terminal events and the final result.
+//! Reading the stream is optional unless the worker needs an answer.
+
+mod path;
+mod runtime;
+
+pub use path::JobPath;
+pub use runtime::{JobContext, JobControl, JobHandle, Receiver, start};
+pub use xc_core::error::{Error, ErrorKind, ErrorReport, Result};
+pub use xc_core::job::{JobId, Status};
+pub use xc_core::progress::{EntryOutcome, Phase, QUEUE_CAPACITY, Summary};
+pub use xc_core::questions::{
+    FileKind, FileState, OnConflict, QuestionId, Resolution, Scope, Timestamp,
+};
+
+use serde::{Deserialize, Serialize};
+
+/// A repository is a local path or a configured name. Credentials are
+/// supplied separately. Operations gain more options in their own stories.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
+pub enum Request {
+    Init {
+        repo: JobPath,
+    },
+    Backup {
+        repo: JobPath,
+        sources: Vec<JobPath>,
+        #[serde(default)]
+        dry_run: bool,
+    },
+    Snapshots {
+        repo: JobPath,
+    },
+    Restore {
+        repo: JobPath,
+        snapshot: String,
+        target: JobPath,
+        #[serde(default)]
+        conflicts: OnConflict,
+        #[serde(default)]
+        dry_run: bool,
+    },
+    Check {
+        repo: JobPath,
+        #[serde(default)]
+        read_data: bool,
+    },
+    Forget {
+        repo: JobPath,
+        snapshots: Vec<String>,
+    },
+    Prune {
+        repo: JobPath,
+    },
+    Copy {
+        repo: JobPath,
+        destination: JobPath,
+        snapshots: Vec<String>,
+    },
+    Unlock {
+        repo: JobPath,
+    },
+}
+
+impl Request {
+    /// Check the request before spawning a thread or doing any I/O.
+    pub fn validate(&self) -> Result<()> {
+        let repo = match self {
+            Self::Backup { sources, .. }
+                if sources.is_empty() || sources.iter().any(JobPath::is_empty) =>
+            {
+                return Err(Error::invalid_request("backup needs nonempty source paths"));
+            }
+            Self::Restore {
+                snapshot, target, ..
+            } if snapshot.is_empty() || target.is_empty() => {
+                return Err(Error::invalid_request(
+                    "restore needs a snapshot and target",
+                ));
+            }
+            Self::Copy { destination, .. } if destination.is_empty() => {
+                return Err(Error::invalid_request("copy needs a destination"));
+            }
+            Self::Forget { snapshots, .. } if snapshots.is_empty() => {
+                return Err(Error::invalid_request("forget needs at least one snapshot"));
+            }
+            Self::Copy { snapshots, .. } | Self::Forget { snapshots, .. }
+                if snapshots.iter().any(String::is_empty) =>
+            {
+                return Err(Error::invalid_request("empty snapshot identifier"));
+            }
+            Self::Init { repo }
+            | Self::Backup { repo, .. }
+            | Self::Snapshots { repo }
+            | Self::Restore { repo, .. }
+            | Self::Check { repo, .. }
+            | Self::Forget { repo, .. }
+            | Self::Prune { repo }
+            | Self::Copy { repo, .. }
+            | Self::Unlock { repo } => repo,
+        };
+        if repo.is_empty() {
+            return Err(Error::invalid_request("a repository is required"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Warning {
+    pub path: Option<JobPath>,
+    pub message: String,
+}
+
+/// The same event envelope as xc. Bytes, scan and dedup figures are
+/// cumulative. Per-part sizes are the bytes actually stored.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "event", content = "data", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Event {
+    Totals {
+        entries: Option<u64>,
+        bytes: Option<u64>,
+    },
+    Scan {
+        files: u64,
+        bytes: u64,
+    },
+    Phase(Phase),
+    EntryStarted {
+        id: u64,
+        path: JobPath,
+        size: Option<u64>,
+    },
+    Bytes {
+        input: u64,
+        output: u64,
+    },
+    EntryFinished {
+        id: u64,
+        outcome: EntryOutcome,
+        entries_done: u64,
+    },
+    Warning(Warning),
+    Question(Question),
+    PartSealed {
+        part: String,
+        bytes: u64,
+    },
+    PartUploaded {
+        part: String,
+        bytes: u64,
+    },
+    Dedup {
+        chunks_reused: u64,
+        bytes_saved: u64,
+    },
+    SnapshotCommitted {
+        snapshot: String,
+    },
+    Finished(Summary),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Question {
+    pub id: QuestionId,
+    #[serde(flatten)]
+    pub kind: QuestionKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "question", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum QuestionKind {
+    Conflict {
+        path: JobPath,
+        existing: FileState,
+        incoming: FileState,
+        keep_both_name: JobPath,
+    },
+    Confirmation {
+        message: String,
+    },
+    Password {
+        repo: JobPath,
+        attempt: u32,
+    },
+}
+
+/// A zeroizing value with no formatting or serialization traits.
+pub struct Secret(xc_core::questions::Secret);
+
+impl Secret {
+    pub fn new(bytes: impl Into<Vec<u8>>) -> Self {
+        Self(xc_core::questions::Secret::new(bytes))
+    }
+
+    pub fn expose(&self) -> &[u8] {
+        self.0.expose()
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "answer", rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
+pub enum Answer {
+    Conflict {
+        resolution: Resolution,
+        #[serde(default)]
+        scope: Scope,
+    },
+    Confirm {
+        yes: bool,
+    },
+    Skip,
+    /// In-process only. A job transcript must never contain credentials.
+    #[serde(skip)]
+    Password {
+        password: Secret,
+    },
+}
+
+impl Answer {
+    fn fits(&self, question: &QuestionKind) -> bool {
+        match (question, self) {
+            (
+                QuestionKind::Conflict { .. },
+                Self::Conflict {
+                    resolution: Resolution::Rename { name },
+                    scope,
+                },
+            ) => {
+                *scope == Scope::Item
+                    && !matches!(name.as_str(), "" | "." | "..")
+                    && !name.contains(['/', '\0'])
+            }
+            (QuestionKind::Conflict { .. }, Self::Conflict { .. })
+            | (QuestionKind::Confirmation { .. }, Self::Confirm { .. })
+            | (QuestionKind::Password { .. }, Self::Password { .. } | Self::Skip) => true,
+            _ => false,
+        }
+    }
+}
+
+/// Authoritative counters and diagnostics, including progress lost by a slow reader.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobResult {
+    pub status: Status,
+    pub summary: Summary,
+    pub failed_entries: u64,
+    pub snapshot: Option<String>,
+    pub warnings: Vec<Warning>,
+    pub error: Option<ErrorReport>,
+}
+
+impl JobResult {
+    pub fn succeeded(&self) -> bool {
+        self.status == Status::Succeeded
+    }
+}

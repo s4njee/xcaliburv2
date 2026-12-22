@@ -6,6 +6,8 @@
 mod nfs_bridge;
 #[cfg(target_os = "macos")]
 pub(crate) use nfs_bridge::bridged;
+#[cfg(target_os = "linux")]
+pub mod leftovers;
 pub mod sftp;
 #[cfg(target_os = "linux")]
 pub mod xs;
@@ -37,7 +39,7 @@ pub enum Protocol {
     Sftp,
     /// NFSv3 through GVfs: no sign-in, read-only in xxplorer (share backlog N6).
     Nfs,
-    /// Another machine through an xs browse session (`xs-rs --browse` over ssh), read-only
+    /// Another machine through an xs browse session (`xs --browse` over ssh), read-only
     /// through FUSE. Linux only: a Mac has no FUSE (backlog.md, MAC-DEC7).
     Xs,
     /// A WebDAV folder (`http://` or `https://`) through NetFS. Mac only (MAC-N6).
@@ -68,6 +70,16 @@ const ADDRESS_HELP: &str = "Enter an address such as smb://server/share, \\\\ser
 #[cfg(target_os = "linux")]
 const ADDRESS_HELP: &str = "Enter an address such as smb://server/share, \\\\server\\share, \
      nfs://server/export, sftp://server/folder, xs://host/folder, or a server name";
+
+/// Whether a typed address is only a host, perhaps with a user: `nas`, `mbp.local`,
+/// `alice@mbp`. No scheme, port, password, share or path. Connect to Server tries SSH (xs, then
+/// SFTP) for one before SMB.
+pub fn host_only(address: &str) -> bool {
+    let address = address.trim();
+    !address.is_empty()
+        && !address.contains("://")
+        && !address.contains(['/', '\\', ':', ' ', '\t'])
+}
 
 impl Server {
     /// Parse an address and drop any password in it ([`Server::parse_typed`] keeps it).
@@ -313,7 +325,11 @@ pub enum MountResult {
 #[cfg(target_os = "linux")]
 pub fn remount(server: &Server) -> anyhow::Result<()> {
     match server.protocol {
-        Protocol::Smb => mount_smb(server, None).map(drop),
+        // Asked for a password: there's none remembered, and nobody to ask.
+        Protocol::Smb => match mount_smb(server, None)? {
+            MountResult::Mounted(_) => Ok(()),
+            MountResult::Authentication(_) => bail!("needs a password that isn't remembered"),
+        },
         Protocol::Nfs => mount_nfs(server).map(drop),
         Protocol::Sftp | Protocol::Xs => bail!("xxplorer's own mounts reconnect from the bar"),
         Protocol::WebDav | Protocol::Afp => bail!("Only a Mac connects to WebDAV and AFP"),
@@ -673,6 +689,27 @@ async fn mount_location(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_host_alone_is_told_from_a_full_address() {
+        for host in ["nas", " mbp.local ", "alice@mbp", "192.168.1.85"] {
+            assert!(host_only(host), "{host}");
+        }
+        for address in [
+            "",
+            "smb://nas",
+            "sftp://mbp.local",
+            "nas/share",
+            "\\\\nas\\share",
+            "//nas/share",
+            "nas:2222",
+            "alice:secret@nas",
+            "[::1]",
+            "two words",
+        ] {
+            assert!(!host_only(address), "{address}");
+        }
+    }
 
     #[test]
     fn addresses_keep_encoded_names() {

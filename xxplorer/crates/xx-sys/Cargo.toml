@@ -28,6 +28,8 @@ tokio = { workspace = true, features = ["io-util", "net", "rt-multi-thread", "sy
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gio.workspace = true
+# The mount helper (N16): who pkexec says called it.
+libc.workspace = true
 tempfile.workspace = true
 fuser.workspace = true
 xs-browse = { path = "../../../xs/rs/xs-browse" }
@@ -41,6 +43,8 @@ flate2.workspace = true
 ttf-parser = "0.25"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# Paste from another computer (LAB-12): the names in hosts.toml.
+x-hosts.workspace = true
 # Remote folders through a loopback NFS server (MAC-N5, spike D7).
 nessie-nfsserve = "=0.4.4"
 async-trait = "0.1"

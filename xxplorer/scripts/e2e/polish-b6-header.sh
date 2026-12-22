@@ -56,8 +56,8 @@ if [[ "${1:-}" == --nested ]]; then
     done
 
     launch 800
-    # "…" sits right after Back/Forward: 220 + 12 + 66 + 8, 30 px wide.
-    "$W/pointer" 800 600 move 321 24 click
+    # "…" sits right after Up, Back and Forward: about 355, 30 px wide.
+    "$W/pointer" 800 600 move 355 24 click
     sleep 0.6
     grim "$out/b6-folded-800.png"
     # The menu lists the nearest parent first, in its first row (right of the button's tooltip).

@@ -8,6 +8,7 @@ pub use blackbird::csd;
 mod cli_tools;
 pub mod diskusage;
 mod doctor;
+mod drafts;
 pub mod extract;
 pub mod gallery;
 pub mod hidden;
@@ -19,6 +20,8 @@ pub mod mac_icons;
 #[cfg(target_os = "macos")]
 mod mac_services;
 pub mod menubar;
+mod menu_choices;
+pub mod motion;
 #[cfg(target_os = "macos")]
 mod notices;
 mod openers;
@@ -27,6 +30,8 @@ pub mod palette;
 pub mod pinned;
 pub mod places;
 pub mod plasma;
+pub mod plugged;
+pub mod preview_width;
 mod quit;
 mod recents;
 pub mod scale;
@@ -226,6 +231,22 @@ pub fn init(cx: &mut App) {
         mac_icons::init(cx);
         text_keys::init(cx);
     }
+    // SFTP and xs:// mounts a killed xxplorer left behind (XXPLORER-N4).
+    #[cfg(target_os = "linux")]
+    if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_absolute())
+    {
+        cx.background_executor()
+            .spawn(async move {
+                let swept =
+                    xx_sys::network::leftovers::sweep(&xx_sys::network::leftovers::roots(&runtime));
+                for path in &swept.unmounted {
+                    tracing::info!("unmounted a dead remote folder: {}", path.display());
+                }
+            })
+            .detach();
+    }
     // Relative dates (B16): "Today" turns into "Yesterday" at midnight without other changes.
     cx.spawn(async |cx| {
         loop {
@@ -238,6 +259,7 @@ pub fn init(cx: &mut App) {
     })
     .detach();
     scale::set(settings::scale(cx));
+    theme::use_fonts(cx);
     theme::apply_with_accent(
         settings::theme_choice(cx),
         gpui::WindowAppearance::Dark,
@@ -257,6 +279,7 @@ pub fn init(cx: &mut App) {
     cx.set_global(Views(ViewStore::load(
         xx_desktop::xdg::state_home().join("xxplorer/views"),
     )));
+    settings::apply_new_folder_view(cx);
     let home = xx_desktop::xdg::home();
     let user_dirs =
         std::fs::read_to_string(xx_desktop::xdg::config_home().join("user-dirs.dirs")).ok();
@@ -265,15 +288,18 @@ pub fn init(cx: &mut App) {
         ..IconPrefs::default()
     });
     operations::init(cx);
+    drafts::init(cx);
     quit::init(cx);
     #[cfg(target_os = "macos")]
     notices::init(cx);
     convert::presets::init(cx);
     thumbnails::init(cx);
+    plugged::init(cx);
     volumes::init(cx);
     shell::watch_wakes(cx);
     places::init(cx);
     sidebar_mode::init(cx);
+    preview_width::init(cx);
     send_to::init(cx);
     #[cfg(target_os = "macos")]
     mac_services::init(cx);
@@ -319,7 +345,10 @@ pub fn serve_requests(
 fn targets(paths: &[PathBuf], select: bool) -> Vec<(PathBuf, Vec<PathBuf>)> {
     let mut out: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
     for p in paths {
-        let (dir, item) = if select || !p.is_dir() {
+        // On a share that isn't mounted, nothing can be looked at yet: go there, which mounts
+        // it, and a file is shown selected in its folder then (N15).
+        let unmounted = shell::unmounted_share(p).is_some();
+        let (dir, item) = if select || (!unmounted && !p.is_dir()) {
             (
                 p.parent()
                     .map(Path::to_path_buf)
@@ -337,6 +366,18 @@ fn targets(paths: &[PathBuf], select: bool) -> Vec<(PathBuf, Vec<PathBuf>)> {
     out
 }
 
+/// The window to answer in: the active one, else the last one used, else any.
+pub(crate) fn frontmost_workspace(cx: &App) -> Option<WindowHandle<Workspace>> {
+    let windows = cx.windows();
+    let recent = cx.try_global::<RecentWindow>().and_then(|w| w.0);
+    cx.active_window()
+        .into_iter()
+        .chain(recent)
+        .filter(|w| windows.contains(w))
+        .chain(windows.iter().copied())
+        .find_map(|w| w.downcast::<Workspace>())
+}
+
 pub fn handle_request(req: Request, cx: &mut App) {
     let properties = matches!(req, Request::Properties { .. });
     let (mut paths, select, target) = match req {
@@ -352,15 +393,7 @@ pub fn handle_request(req: Request, cx: &mut App) {
     if properties && paths.is_empty() {
         return;
     }
-    let windows = cx.windows();
-    let recent = cx.try_global::<RecentWindow>().and_then(|w| w.0);
-    let existing = cx
-        .active_window()
-        .into_iter()
-        .chain(recent)
-        .filter(|w| windows.contains(w))
-        .chain(windows.iter().copied())
-        .find_map(|w| w.downcast::<Workspace>());
+    let existing = frontmost_workspace(cx);
     // S12: another app (or `xxplorer PATH`) asking for a folder: this window, a tab or a
     // window. `--tab` and `--new-window` say for themselves.
     let target = if target == OpenTarget::Current && !paths.is_empty() && !properties {
@@ -469,15 +502,7 @@ pub fn handle_request(req: Request, cx: &mut App) {
 /// An `smb://` or `nfs://` link from another app, or `xxplorer smb://…` (share backlog N10):
 /// Connect to Server with that address in the most recent window, or a new one at Home.
 fn connect_request(address: String, cx: &mut App) {
-    let windows = cx.windows();
-    let recent = cx.try_global::<RecentWindow>().and_then(|w| w.0);
-    let existing = cx
-        .active_window()
-        .into_iter()
-        .chain(recent)
-        .filter(|w| windows.contains(w))
-        .chain(windows.iter().copied())
-        .find_map(|w| w.downcast::<Workspace>());
+    let existing = frontmost_workspace(cx);
     let window = match existing {
         Some(window) => window,
         None => match open_window(xx_desktop::xdg::home(), cx) {

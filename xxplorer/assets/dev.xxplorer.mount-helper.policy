@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!-- xxplorer's mount helper (share backlog N16): kernel SMB and NFS mounts under
+     /run/media/$USER/net, with options from a fixed list. Installed by
+     scripts/install-mount-helper.sh. To mount without the administrator password, change
+     allow_active to "yes" here, or add a rule in /etc/polkit-1/rules.d. -->
+<policyconfig>
+  <vendor>xxplorer</vendor>
+  <action id="dev.xxplorer.mount-helper">
+    <description>Mount a network share with the kernel client</description>
+    <message>Authentication is required to mount a network share</message>
+    <icon_name>folder-remote</icon_name>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/xxplorer/xxplorer-mount-helper</annotate>
+  </action>
+</policyconfig>

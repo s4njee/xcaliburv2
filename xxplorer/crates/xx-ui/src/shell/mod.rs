@@ -13,6 +13,7 @@ mod column_layout;
 mod column_view;
 mod conversion;
 mod devices;
+mod draft;
 mod empty_folder;
 mod file_ops;
 mod file_progress;
@@ -20,6 +21,7 @@ mod folder_sizes;
 mod folder_tree;
 mod format;
 mod fresh;
+mod git;
 mod header_fit;
 mod icon_view;
 mod inline_rename;
@@ -30,15 +32,18 @@ pub(crate) use mutations::{cloud_note, locked_note, rename_finished, trash_chang
 mod computer;
 pub(crate) use computer::tilde;
 #[cfg(target_os = "linux")]
-pub(crate) use network::remote_folder_changed;
+pub(crate) use network::{own_mounts, remote_folder_changed, unmounted_share};
 mod gallery;
 mod gallery_view;
 mod list_view;
+pub(crate) use list_view::DraggedColumn;
 mod mutations;
 mod network;
 mod pairs;
-mod photo_import;
+mod paste_from;
+pub(crate) mod photo_import;
 mod preview;
+mod xview;
 pub use preview::{TogglePreview, ToggleQuickLook};
 #[cfg(target_os = "macos")]
 mod batch_rename;
@@ -58,6 +63,7 @@ mod rich_preview;
 mod scrollbar;
 mod search;
 mod send_to;
+mod server_bar;
 pub(crate) mod service_menus;
 mod share;
 #[cfg(target_os = "macos")]
@@ -66,11 +72,9 @@ mod uninstall;
 /// Start watching for resume and the network coming back (share backlog N9, MAC-N3).
 pub(crate) fn watch_wakes(cx: &mut App) {
     network::watch_wakes(cx);
-    // Computers nearby, in the sidebar's Network (MAC-N2).
-    #[cfg(target_os = "macos")]
+    // Computers nearby, in the sidebar's Network (MAC-N2, N13).
     network::watch_nearby(cx);
-    // Servers chosen to connect at login (MAC-N7).
-    #[cfg(target_os = "macos")]
+    // Servers chosen to connect at login (MAC-N7, N15).
     network::login_servers_at_start(cx);
 }
 mod sidebar;
@@ -103,7 +107,8 @@ use xx_core::fs::{ListOptions, count_visible, hidden_entry_state, stat_entry};
 use xx_core::group::GroupBy;
 use xx_core::history::{History, PaneView, Visit};
 use xx_core::{
-    BandMode, Column, Entry, Listing, Rows, SortKey, ViewMode, ViewSettings, format_size,
+    BandMode, Column, Entry, FolderType, Listing, Rows, SortKey, ViewMode, ViewSettings,
+    format_size,
 };
 use xx_desktop::mime::MimeDb;
 use xx_desktop::places::PlaceTarget;
@@ -180,6 +185,7 @@ actions!(
         DuplicateFiles,
         NewFolderWithSelection,
         EmptyTrash,
+        ToggleDraft,
         GoComputer,
         GoRecents,
         GoDesktop,
@@ -221,6 +227,12 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-cmd-a", MakeAlias, l),
         #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-r", ShowOriginal, l),
+        // V3: Finder's ⌃⌘N, with Ctrl+Alt standing for it as elsewhere on Linux.
+        #[cfg(target_os = "linux")]
+        KeyBinding::new("ctrl-alt-n", NewFolderWithSelection, l),
+        // V4: Finder's ⌘R (a link's original; a result's own folder).
+        #[cfg(target_os = "linux")]
+        KeyBinding::new("ctrl-alt-r", ShowOriginal, l),
         KeyBinding::new("ctrl-h", ToggleHidden, s),
         KeyBinding::new("alt-.", ToggleHidden, s),
         KeyBinding::new("ctrl-1", ShowList, s),
@@ -386,6 +398,16 @@ pub struct Shell {
     home_volume: Option<problems::Home>,
     /// Where to return inside a share once Reconnect has mounted it again.
     reconnect_to: Option<PathBuf>,
+    /// Open the file at `reconnect_to` once its share is mounted, rather than go to it (N15).
+    open_after_remount: bool,
+    /// A saved path on a share that isn't mounted: its server, the path inside the share, and
+    /// whether it's a file to open. Connected at the next frame, where the sign-in sheet can
+    /// show (N15).
+    remount_first: Option<(xx_sys::network::Server, PathBuf, bool)>,
+    /// Who a share's root is connected as, with Connect As… and Disconnect (N14).
+    server_bar: Option<server_bar::ServerBar>,
+    /// The share Connect As…'s sign-in sheet replaces once Connect is pressed (N14).
+    sign_in_replaces: Option<PathBuf>,
     generation: u64,
     cancel: Arc<AtomicBool>,
     /// Stops the media-metadata job that's running (a new one replaces it).
@@ -394,6 +416,8 @@ pub struct Shell {
     cloud: cloud::CloudWatch,
     /// Other apps' progress on items here (MAC-H3).
     file_progress: file_progress::FileProgress,
+    /// B24: Git's badges for the folder shown.
+    git: git::GitWatch,
     pending_select: Vec<PathBuf>,
     /// How many items are still in the Trash the Mac app had before it used the system's.
     old_trash: usize,
@@ -415,6 +439,8 @@ pub struct Shell {
     /// What counts as hidden, from the settings (S1); compared by pointer to notice changes.
     hidden_rules: Arc<xx_core::hidden::HiddenRules>,
     settings: ViewSettings,
+    /// The type this folder was recognised as (V21), while it has no view of its own.
+    folder_type: Option<FolderType>,
     free: Option<(u64, u64)>,
     scroll: UniformListScrollHandle,
     scrollbar: scrollbar::Scrollbar,
@@ -453,6 +479,10 @@ pub struct Shell {
     dragging: Option<Vec<PathBuf>>,
     /// B18: the listing has been loading for longer than [`SLOW_LOAD`]; a busy strip shows.
     slow_load: bool,
+    /// B26: view switches so far, naming each one's fade-in; 0 before the first.
+    view_fades: u64,
+    /// B26: a zoom easing from the sizes it started at.
+    zoom_motion: Option<ZoomMotion>,
     /// Where the drag that sprang folders open started (and the history depth then).
     spring_origin: Option<(PathBuf, usize)>,
     /// Whether the search field has been in a rendered frame. mkit's `SearchField` panics if
@@ -485,7 +515,8 @@ pub struct Shell {
     archive_prompt: Option<archives::ArchivePrompt>,
     convert_prompt: Option<conversion::Prompt>,
     /// The Extract dialog (plan-extract §4), while shown.
-    extract_prompt: Option<archives::ExtractPrompt>,
+    /// The Extract dialogs showing, oldest first; they stack (EXT-JOBS).
+    extract_prompts: Vec<archives::ExtractPrompt>,
     extract_options: Option<archives::OptionsPrompt>,
     network_connecting: bool,
     /// Counts connection attempts, so a cancelled one's late answer is told apart.
@@ -495,7 +526,8 @@ pub struct Shell {
     item_tip: item_tip::ItemTip,
     /// The status bar's zoom slider for the current view (B17), rebuilt when the view changes,
     /// as each view has its own number of levels.
-    zoom_slider: Option<(ViewMode, Entity<mkit::slider::Slider>, Subscription)>,
+    /// The status bar's zoom slider, for this view, or for the Gallery's thumbnails (true).
+    zoom_slider: Option<((ViewMode, bool), Entity<mkit::slider::Slider>, Subscription)>,
     /// Bumped by every status notice, so a confirmation's timer only clears its own.
     notice_generation: u64,
     notice: Option<String>,
@@ -520,6 +552,12 @@ pub struct Shell {
     column_resize: Option<column_layout::Resize>,
     /// The sidebar's Folders tree (F7), when shown.
     folders: folder_tree::Folders,
+    /// LAB-1: how the draft changed each listed item, while drafting.
+    draft_marks: HashMap<PathBuf, xx_core::draft::Mark>,
+    /// The draft bar lists its changes.
+    draft_changes_open: bool,
+    /// LAB-12: a paste from another computer, waiting for its SFTP mount.
+    pending_paste: Option<paste_from::PendingPaste>,
 }
 
 impl Shell {
@@ -548,8 +586,8 @@ impl Shell {
         let id = cx.entity_id();
         cx.on_release(move |_, cx| crate::unpublish(id, cx))
             .detach();
-        // What failed to connect at the last login, said once, in the first window (MAC-N7).
-        #[cfg(target_os = "macos")]
+        // What failed to connect at the last login, said once, in the first window (MAC-N7,
+        // N15: only when no notification could say it).
         network::tell_login_failures(cx);
 
         let (search, search_sub) = Self::make_search(&location, cx);
@@ -571,11 +609,16 @@ impl Shell {
             problem: None,
             home_volume: None,
             reconnect_to: None,
+            open_after_remount: false,
+            remount_first: None,
+            server_bar: None,
+            sign_in_replaces: None,
             generation: 0,
             cancel: Arc::new(AtomicBool::new(false)),
             media_cancel: Arc::new(AtomicBool::new(false)),
             cloud: Default::default(),
             file_progress: Default::default(),
+            git: Default::default(),
             pending_select: Vec::new(),
             old_trash: 0,
             of_tag: false,
@@ -588,6 +631,7 @@ impl Shell {
             show_hidden: false,
             hidden_rules: Arc::default(),
             settings,
+            folder_type: None,
             free: None,
             scroll: UniformListScrollHandle::new(),
             scrollbar: scrollbar::Scrollbar::default(),
@@ -611,6 +655,8 @@ impl Shell {
             spring: Default::default(),
             dragging: None,
             slow_load: false,
+            view_fades: 0,
+            zoom_motion: None,
             spring_origin: None,
             search_mounted: std::cell::Cell::new(false),
             header_press: None,
@@ -629,7 +675,7 @@ impl Shell {
             photo_import: None,
             archive_prompt: None,
             convert_prompt: None,
-            extract_prompt: None,
+            extract_prompts: Vec::new(),
             extract_options: None,
             network_connecting: false,
             network_attempt: 0,
@@ -651,6 +697,9 @@ impl Shell {
             preview: preview::PreviewState::default(),
             column_resize: None,
             folders: Default::default(),
+            draft_marks: HashMap::new(),
+            draft_changes_open: false,
+            pending_paste: None,
         };
         if cx.has_global::<Views>() {
             cx.observe_global::<Views>(Self::apply_view_settings)
@@ -666,6 +715,7 @@ impl Shell {
         }
         #[cfg(target_os = "linux")]
         Self::observe_remote_changes(cx);
+        Self::observe_drafts(cx);
         if attached {
             Self::observe_trash(cx);
             Self::observe_renames(cx);
@@ -833,8 +883,11 @@ impl Shell {
     /// Keep the status bar's zoom slider in step with the view (B17): a new one when the view
     /// (and so its number of levels) changes, the level when Ctrl+= or the wheel moved it.
     fn sync_zoom_slider(&mut self, cx: &mut Context<Self>) {
-        let mode = self.settings.mode;
-        let (level, max) = self.settings.zoom_level();
+        // Over the Gallery it sizes the Gallery's thumbnails, not the listing it covers.
+        let mode = (self.settings.mode, self.is_gallery());
+        let (level, max) = self
+            .gallery_zoom()
+            .unwrap_or_else(|| self.settings.zoom_level());
         if self.zoom_slider.as_ref().is_none_or(|(m, _, _)| *m != mode) {
             let slider = cx.new(|_| {
                 mkit::slider::Slider::new("Zoom", f64::from(level), 0., f64::from(max), 1.)
@@ -842,9 +895,16 @@ impl Shell {
             let sub = cx.subscribe(
                 &slider,
                 |this, _, ev: &mkit::slider::ChangeRequested, cx| {
-                    if let Some(&value) = ev.0.first()
-                        && this.settings.set_zoom_level(value.round() as u8)
-                    {
+                    let Some(&value) = ev.0.first() else {
+                        return;
+                    };
+                    if this.is_gallery() {
+                        this.set_gallery_zoom(value.round() as usize, cx);
+                        return;
+                    }
+                    let was = this.zoom_sizes();
+                    if this.settings.set_zoom_level(value.round() as u8) {
+                        this.ease_zoom_from(was, cx);
                         let cursor = this.listing.cursor_index();
                         this.save_settings(cx);
                         this.after_selection(cursor, cx);
@@ -884,6 +944,7 @@ impl Shell {
             self.watcher = None;
             self.watch_task = None;
             self.forget_cloud();
+            self.forget_git();
         }
     }
 
@@ -988,6 +1049,7 @@ impl Shell {
             return;
         }
         self.settings.mode = mode;
+        self.view_fades += 1;
         self.scrollbar.cancel();
         self.band = None;
         self.column_resize = None;
@@ -1054,7 +1116,11 @@ impl Shell {
         let same_place = location == self.location && self.generation > 1;
         crate::thumbnails::forget_pending(cx);
         self.listing.clear();
+        self.draft_marks.clear();
         self.forget_cloud();
+        if !same_place {
+            self.forget_git();
+        }
         self.pending_updates.clear();
         self.listing.loading = true;
         self.slow_load = false;
@@ -1070,6 +1136,7 @@ impl Shell {
         })
         .detach();
         self.clear_problem();
+        self.server_bar = None;
         self.location = location.clone();
         self.share_root = network::share_root(&location, cx);
         self.on_share = self.share_root.is_some() || network::on_network_volume(&location, cx);
@@ -1081,6 +1148,7 @@ impl Shell {
         self.menu = None;
         self.file_prompt = None;
         self.network_dialog = None;
+        self.sign_in_replaces = None;
         self.band = None;
         self.column_resize = None;
         self.typeahead.0.clear();
@@ -1088,10 +1156,14 @@ impl Shell {
         if !same_place && location != xx_desktop::places::trash_files_dir() {
             crate::visits::visit(&location, cx);
         }
+        if !same_place {
+            self.folder_type = None;
+        }
         if !same_place || was_searching {
             // A new folder, or the end of a search: its own view properties, no filter.
             if let Some(v) = cx.try_global::<Views>() {
-                self.settings = folder_settings(&v.0, &location, &crate::settings::general(cx));
+                let settings = folder_settings(&v.0, &location, &crate::settings::general(cx));
+                self.settings = self.typed(settings, &v.0);
             }
             self.listing.set_filter("");
         }
@@ -1126,14 +1198,25 @@ impl Shell {
             cx.notify();
             return;
         }
+        // While drafting, the folder the drafted one really is (a new one has none).
+        let watched = crate::drafts::real_path(&location, cx);
         if let Some(w) = self.watcher.as_mut()
             && self.visible
         {
-            w.set_dirs([location.as_path()]);
+            w.set_dirs(watched.as_deref());
         }
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         if self.settings.mode == ViewMode::Columns {
             self.refresh_columns(cx);
+        }
+        if let Some(draft) = crate::drafts::active(cx) {
+            self.load_drafted(draft, generation, cx);
+            self.publish(cx);
+            if !same_place {
+                cx.emit(PaneEvent::LocationChanged);
+            }
+            cx.notify();
+            return;
         }
 
         let (tx, rx) = async_channel::unbounded::<Vec<Entry>>();
@@ -1200,7 +1283,11 @@ impl Shell {
                 this.listing.loading = false;
                 this.server_answered(cx);
                 match result {
-                    Ok(()) => this.note_volume(cx),
+                    Ok(()) => {
+                        this.note_volume(cx);
+                        this.note_server(cx);
+                        this.match_contents(cx);
+                    }
                     Err(e) => this.listing_failed(&e, cx),
                 }
                 this.apply_pending_select();
@@ -1225,6 +1312,7 @@ impl Shell {
                 this.load_media(cx);
                 this.follow_cloud(cx);
                 this.follow_file_progress(cx);
+                this.follow_git(cx);
                 this.publish(cx);
                 cx.notify();
             })
@@ -1439,7 +1527,8 @@ impl Shell {
     }
 
     fn apply_updates(&mut self, updates: Vec<Update>, cx: &mut Context<Self>) {
-        if self.is_trash() {
+        // A drafted folder is listed again whole: the disk's paths aren't the draft's.
+        if self.is_trash() || self.drafting(cx) {
             if !updates.is_empty() && !self.listing.loading {
                 self.load(self.location.clone(), self.selected_paths(), cx);
             }
@@ -1480,6 +1569,7 @@ impl Shell {
                     // A folder added, renamed or removed here changes the Folders tree.
                     folders_moved |= entry.as_ref().is_none_or(|e| e.is_dir);
                     self.cloud_item_changed(&path);
+                    self.git_item_changed();
                     match entry.zip(state) {
                         Some((e, (hidden, true))) => {
                             let mut e = *e;
@@ -1632,11 +1722,9 @@ impl Shell {
             }
             return;
         }
-        let settings = folder_settings(
-            &cx.global::<Views>().0,
-            &self.location,
-            &crate::settings::general(cx),
-        );
+        let views = &cx.global::<Views>().0;
+        let settings = folder_settings(views, &self.location, &crate::settings::general(cx));
+        let settings = self.typed(settings, views);
         if self.settings == settings {
             return;
         }
@@ -1658,6 +1746,93 @@ impl Shell {
             self.select_gallery_first();
         }
         self.after_selection(self.listing.cursor_index(), cx);
+    }
+
+    /// `settings` with the type this folder was recognised as (V21), while it still opens in
+    /// the view for new folders.
+    fn typed(&self, mut settings: ViewSettings, views: &xx_core::ViewStore) -> ViewSettings {
+        if let Some(folder_type) = self.folder_type
+            && views.is_new(&self.location)
+            && !self.is_trash()
+        {
+            folder_type.apply(&mut settings);
+        }
+        settings
+    }
+
+    /// V21: a folder with no view of its own that is mostly pictures, music or videos opens
+    /// in that type's view, when Settings ▸ View ▸ New folders allows it. Not saved: the
+    /// folder keeps following its contents until its view is changed.
+    fn match_contents(&mut self, cx: &mut Context<Self>) {
+        if !crate::settings::general(cx).match_contents
+            || self.folder_type.is_some()
+            || self.is_searching()
+            || self.is_trash()
+            || self.covered()
+            || !cx
+                .try_global::<Views>()
+                .is_some_and(|v| v.0.is_new(&self.location))
+        {
+            return;
+        }
+        let files = self
+            .listing
+            .entries()
+            .iter()
+            .filter(|e| !e.is_dir && !FolderType::is_sidecar(&e.display_name))
+            .map(
+                |e| match xx_meta::format(&e.display_name, e.mime.as_deref()) {
+                    Some(xx_meta::Format::Image) => Some(FolderType::Pictures),
+                    Some(xx_meta::Format::Audio) => Some(FolderType::Music),
+                    Some(xx_meta::Format::Video) => Some(FolderType::Videos),
+                    _ => None,
+                },
+            );
+        let Some(folder_type) = FolderType::detect(files) else {
+            return;
+        };
+        self.folder_type = Some(folder_type);
+        let mut settings = self.settings.clone();
+        folder_type.apply(&mut settings);
+        self.show_settings(settings, false, cx);
+    }
+
+    /// Optimise this folder for `folder_type` (V21): its view, columns and sort, saved as
+    /// the folder's own.
+    fn set_folder_type(&mut self, folder_type: FolderType, cx: &mut Context<Self>) {
+        let mut settings = self.settings.clone();
+        folder_type.apply(&mut settings);
+        self.folder_type = None;
+        self.show_settings(settings, true, cx);
+    }
+
+    /// Show the folder in `settings`, saved as its own or not.
+    fn show_settings(&mut self, settings: ViewSettings, save: bool, cx: &mut Context<Self>) {
+        let mode_changed = self.settings.mode != settings.mode;
+        self.settings = settings;
+        if mode_changed {
+            self.view_fades += 1;
+            self.scrollbar.cancel();
+        }
+        self.band = None;
+        self.column_resize = None;
+        self.listing.set_sort(self.settings.sort);
+        if mode_changed && self.settings.mode == ViewMode::Columns {
+            self.refresh_columns(cx);
+        } else {
+            self.columns.resort(self.settings.sort);
+        }
+        if mode_changed && self.settings.mode == ViewMode::Gallery {
+            self.select_gallery_first();
+        }
+        let cursor = self.listing.cursor_index();
+        if save {
+            self.save_settings(cx);
+        } else {
+            cx.notify();
+        }
+        self.after_selection(cursor, cx);
+        self.load_media(cx);
     }
 
     fn set_sort_key(&mut self, key: SortKey, cx: &mut Context<Self>) {
@@ -1760,10 +1935,26 @@ impl Shell {
     }
 
     fn zoom(&mut self, delta: i32, cx: &mut Context<Self>) {
+        if let Some((level, _)) = self.gallery_zoom() {
+            let level = (i32::from(level) + delta).max(0) as usize;
+            self.set_gallery_zoom(level, cx);
+            return;
+        }
+        let was = self.zoom_sizes();
         if self.settings.zoom(delta) {
+            self.ease_zoom_from(was, cx);
             let cursor = self.listing.cursor_index();
             self.save_settings(cx);
             self.after_selection(cursor, cx);
+        }
+    }
+
+    fn reset_view_zoom(&mut self, cx: &mut Context<Self>) {
+        if !self.reset_gallery_zoom(cx) {
+            let was = self.zoom_sizes();
+            self.settings.reset_zoom();
+            self.ease_zoom_from(was, cx);
+            self.save_settings(cx);
         }
     }
 
@@ -1789,6 +1980,15 @@ impl Shell {
         // Going to the folder a search or Recent view sits in shows the folder itself.
         if dir == self.location && (self.is_searching() || self.covered()) {
             self.load(dir, items, cx);
+            return;
+        }
+        // A saved path (a bookmark, a restored tab, Recent) on a share that isn't mounted:
+        // mount it first (N15).
+        if dir != self.location
+            && let Some((server, inside)) = network::unmounted_share(&dir)
+        {
+            self.remount_first = Some((server, inside, false));
+            cx.notify();
             return;
         }
         if dir == self.location {
@@ -2202,9 +2402,10 @@ impl Shell {
         self.after_selection(None, cx);
     }
 
-    /// The list and column views' row height and icon size at this zoom, in this theme.
+    /// The list and column views' row height and icon size at this zoom, in this theme; on
+    /// the way there while a zoom eases (B26).
     fn row_size(&self) -> (f32, f32) {
-        self.settings.row_size_for(if crate::theme::mac() {
+        let (row, icon) = self.settings.row_size_for(if crate::theme::mac() {
             Rows::Mac
         } else if crate::theme::panels() {
             Rows::Panels
@@ -2212,7 +2413,54 @@ impl Shell {
             Rows::Dense
         } else {
             Rows::Normal
-        })
+        });
+        // S31: compact density shortens every theme's rows.
+        let row = if crate::theme::compact() {
+            crate::theme::compact_row(row, icon)
+        } else {
+            row
+        };
+        match self.zooming() {
+            Some((t, from)) => (
+                crate::motion::lerp(from.row.0, row, t),
+                crate::motion::lerp(from.row.1, icon, t),
+            ),
+            None => (row, icon),
+        }
+    }
+
+    /// The icon view's icon size, on the way there while a zoom eases (B26).
+    pub(super) fn icon_size(&self) -> f32 {
+        let icon = self.settings.icon_size();
+        match self.zooming() {
+            Some((t, from)) => crate::motion::lerp(from.icon, icon, t),
+            None => icon,
+        }
+    }
+
+    /// The sizes the views show now, for a zoom about to change them.
+    fn zoom_sizes(&self) -> ZoomSizes {
+        ZoomSizes {
+            row: self.row_size(),
+            icon: self.icon_size(),
+        }
+    }
+
+    /// Ease from `was` to the zoom just set (B26), unless motion is off.
+    fn ease_zoom_from(&mut self, was: ZoomSizes, cx: &mut Context<Self>) {
+        self.zoom_motion =
+            crate::motion::duration(|m| m.normal_ms, cx).map(|duration| ZoomMotion {
+                from: was,
+                duration,
+                start: Instant::now(),
+            });
+    }
+
+    /// How far a zoom has eased (0 to 1) and where it started, while it does.
+    fn zooming(&self) -> Option<(f32, ZoomSizes)> {
+        let motion = self.zoom_motion.as_ref()?;
+        let t = motion.start.elapsed().as_secs_f32() / motion.duration.as_secs_f32();
+        (t < 1.).then(|| (crate::motion::ease_out(t), motion.from))
     }
 
     /// Visible rows in the active view (PageUp/PageDown).
@@ -2386,6 +2634,7 @@ impl Shell {
 
     fn view_menu(&self, cx: &App) -> MenuItem {
         let m = self.settings.mode;
+        let global = cx.try_global::<Views>().is_some_and(|v| v.0.is_global());
         let style = cx
             .try_global::<crate::IconPrefs>()
             .map(|p| p.style)
@@ -2415,9 +2664,32 @@ impl Shell {
                     })
                     .collect(),
             ),
-            MenuItem::new("view:global", "Use these settings for all folders")
-                .checked(cx.try_global::<Views>().is_some_and(|v| v.0.is_global())),
+            self.folder_type_menu(),
+            MenuItem::new("view:global", "Use these settings for all folders").checked(global),
+            // S15: Dolphin's "Apply to all sub-folders"; nothing to do while one view is used
+            // for all folders, or for search results.
+            MenuItem::new("view:below", "Apply to all sub-folders")
+                .disabled(global || self.is_searching() || self.covered()),
+            // S16: Finder's "Use as Defaults".
+            MenuItem::new("view:as-default", "Use as default for new folders")
+                .disabled(self.is_searching() || self.covered() || self.is_trash()),
         ])
+    }
+
+    /// V21: Explorer's "Optimise this folder for", checked when the view is a type's.
+    fn folder_type_menu(&self) -> MenuItem {
+        let current = FolderType::of(&self.settings);
+        MenuItem::new("folder-type", "Optimise for")
+            .submenu(
+                FolderType::ALL
+                    .iter()
+                    .map(|t| {
+                        MenuItem::new(format!("folder-type:{}", t.token()), t.label())
+                            .checked(current == Some(*t))
+                    })
+                    .collect(),
+            )
+            .disabled(self.is_searching() || self.covered() || self.is_trash())
     }
 
     /// What most people seldom use, one level down (UI-6): the assistants, Analyze disk
@@ -2442,11 +2714,9 @@ impl Shell {
         let item = |c: &Column| {
             MenuItem::new(col_id(*c), c.label()).checked(self.settings.columns.contains(c))
         };
-        let mut items: Vec<MenuItem> = Column::ALL
+        // Settings' list for new folders (S17) offers the same.
+        let mut items: Vec<MenuItem> = Column::choosable(self.is_trash())
             .iter()
-            // Original location and deletion time exist only for items in Trash.
-            .filter(|c| !c.is_media() && (!c.trash_only() || self.is_trash()))
-            .filter(|c| c.is_available())
             .map(item)
             .collect();
         // Read from inside the files, in the background, only while shown.
@@ -2590,6 +2860,8 @@ impl Shell {
                     .icon("icons/copy.svg")
                     .shortcut(pick("Ctrl+V", "")),
             );
+            // LAB-12, an experiment.
+            items.push(MenuItem::new("paste-from", "Paste from Another Computer…"));
             items.push(MenuItem::separator());
             items.push(
                 MenuItem::new("terminal", "Open Terminal Here")
@@ -2629,11 +2901,30 @@ impl Shell {
                     .icon("icons/file.svg")
                     .shortcut("Enter"),
             );
-            if cfg!(target_os = "macos")
-                && let [entry] = self.listing.selected_entries().as_slice()
-                && (entry.is_alias || entry.is_symlink)
-            {
-                items.push(MenuItem::new("show-original", alias::SHOW).shortcut(pick("Cmd+R", "")));
+            // V4: a link's original; an item's own folder in a result list (search, Recents,
+            // Tags); a link pointed elsewhere, a broken one above all.
+            if let [entry] = self.listing.selected_entries().as_slice() {
+                if entry.is_alias || entry.is_symlink {
+                    items.push(
+                        MenuItem::new("show-original", alias::SHOW)
+                            .icon("icons/search.svg")
+                            .shortcut(pick("Ctrl+Alt+R", "")),
+                    );
+                } else if self.is_searching() {
+                    items.push(
+                        MenuItem::new(
+                            "show-original",
+                            pick("Open file location", "Show in Enclosing Folder"),
+                        )
+                        .icon("icons/folder.svg")
+                        .shortcut(pick("Ctrl+Alt+R", "")),
+                    );
+                }
+                if entry.is_symlink && !self.is_trash() {
+                    items.push(
+                        MenuItem::new("repoint-link", "Repoint link…").icon("icons/link.svg"),
+                    );
+                }
             }
             if package_contents_target(&targets).is_some() {
                 items.push(MenuItem::new(
@@ -2657,6 +2948,9 @@ impl Shell {
                     MenuItem::new("open-new-window", "Open in new window")
                         .icon("icons/maximize.svg"),
                 );
+            }
+            if xview::eligible(&self.listing.selected_entries(), cx) {
+                items.push(MenuItem::new(xview::MENU_ID, xview::LABEL).icon("icons/image.svg"));
             }
             // Open with: apps for the first target's type (shared by all targets).
             let mut apps = (self.listing.selected_entries().first()).map_or_else(Vec::new, |e| {
@@ -2734,6 +3028,13 @@ impl Shell {
                     .shortcut("F2"),
             );
             items.push(MenuItem::new("duplicate-files", "Duplicate here").icon("icons/copy.svg"));
+            if !self.is_trash() && !self.is_searching() && !self.covered() {
+                items.push(
+                    MenuItem::new("folder-with-selection", "New folder with selection")
+                        .icon("icons/folder.svg")
+                        .shortcut(pick("Ctrl+Alt+N", "")),
+                );
+            }
             if cfg!(target_os = "macos") && !self.is_searching() && !self.covered() {
                 items.push(
                     MenuItem::new("make-alias", alias::MAKE)
@@ -2877,6 +3178,15 @@ impl Shell {
                     .shortcut("Delete")
                     .destructive(true),
             );
+            // S34: Delete beside it, when chosen (Dolphin's "Delete" item).
+            if crate::settings::general(cx).show_delete {
+                items.push(
+                    MenuItem::new("delete-permanent", "Delete permanently")
+                        .icon("icons/trash.svg")
+                        .shortcut("Shift+Delete")
+                        .destructive(true),
+                );
+            }
             // Several items get one summary with their combined size.
             items.push(MenuItem::separator());
             items.push(
@@ -2884,6 +3194,8 @@ impl Shell {
                     .shortcut(pick("Alt+Enter", "")),
             );
         }
+        // S34: what Settings ▸ Context menu turned off.
+        crate::menu_choices::leave_out(&mut items, &crate::menu_choices::hidden_now(cx));
         self.disable_refused(&mut items, &targets);
         self.show_menu(items, targets, position, window, cx);
         if let Some(menu) = &mut self.menu {
@@ -2900,6 +3212,7 @@ impl Shell {
             "paste-files",
             "duplicate-files",
             "make-alias",
+            "folder-with-selection",
         ];
         let removes: &[&str] = &[
             "cut-files",
@@ -3208,6 +3521,15 @@ impl Shell {
             self.navigate(path, cx);
             return;
         }
+        if let Some(folder_type) = id
+            .strip_prefix("folder-type:")
+            .and_then(FolderType::from_token)
+        {
+            if !self.is_searching() && !self.covered() && !self.is_trash() {
+                self.set_folder_type(folder_type, cx);
+            }
+            return;
+        }
         if let Some(token) = id.strip_prefix("group:") {
             self.settings.group = GroupBy::from_token(token);
             let cursor = self.listing.cursor_index();
@@ -3270,9 +3592,17 @@ impl Shell {
             _ if id.starts_with("cloud-") => self.run_cloud_item(id, cx),
             "share-files" => self.share_files(targets, window.mouse_position(), window, cx),
             "make-alias" => self.make_aliases(targets, self.location.clone(), cx),
+            "folder-with-selection" => self.folder_with_selection(window, cx),
             "show-original" => self.show_original(&ShowOriginal, window, cx),
+            "repoint-link" => {
+                if let [link] = targets.as_slice() {
+                    self.prompt_repoint(link.clone(), window, cx);
+                }
+            }
             "drop-alias" => {
-                if let Some(to) = self.menu.as_ref().and_then(|m| m.drop_destination.clone()) {
+                if let Some(to) = self.menu.as_ref().and_then(|m| m.drop_destination.clone())
+                    && !self.held_by_draft("Making an alias", cx)
+                {
                     self.make_aliases(targets, to, cx);
                 }
             }
@@ -3300,6 +3630,7 @@ impl Shell {
                     }
                 }
             }
+            xview::MENU_ID => self.launch_xview(targets, cx),
             "open-with-other" => self.prompt_open_with_other(targets, window, cx),
             "new-link" => self.prompt_new_link(false, window, cx),
             "new-url-link" => self.prompt_new_link(true, window, cx),
@@ -3372,7 +3703,11 @@ impl Shell {
             "copy-files" => self.clipboard_copy(targets, false, cx),
             "cut-files" => self.clipboard_copy(targets, true, cx),
             "paste-files" => self.clipboard_paste(window, cx),
-            "duplicate-files" => crate::operations::duplicate(targets, self.location.clone(), cx),
+            "paste-from" => self.prompt_paste_from(window, cx),
+            "duplicate-files" if !self.held_by_draft("Duplicate", cx) => {
+                crate::operations::duplicate(targets, self.location.clone(), cx)
+            }
+            "duplicate-files" => {}
             "drop-copy" | "drop-move" | "drop-link" => {
                 if let Some(destination) =
                     self.menu.as_ref().and_then(|m| m.drop_destination.clone())
@@ -3384,7 +3719,7 @@ impl Shell {
                     };
                     if operation == xx_ops::Transfer::Move {
                         self.move_files(targets, destination, window, cx);
-                    } else {
+                    } else if !self.held_by_draft("Copying and linking", cx) {
                         crate::operations::enqueue(targets, destination, operation, cx);
                     }
                 }
@@ -3484,12 +3819,45 @@ impl Shell {
                     self.apply_view_settings(cx);
                 }
             }
+            "view:below" if !self.is_searching() && !self.covered() => {
+                if cx.has_global::<Views>() {
+                    let (here, current) = (self.location.clone(), self.settings.clone());
+                    let below = cx.update_global::<Views, _>(|v, _| {
+                        let below = v.0.apply_below(&here, &current);
+                        if let Err(e) = v.0.save() {
+                            tracing::warn!("saving view properties: {e}");
+                        }
+                        below
+                    });
+                    self.status_notice(
+                        match below {
+                            0 => "Sub-folders without a view of their own use this one".into(),
+                            1 => "This view now applies to 1 sub-folder too".into(),
+                            n => format!("This view now applies to {n} sub-folders too"),
+                        },
+                        cx,
+                    );
+                }
+            }
+            "view:as-default" if !self.is_searching() && !self.covered() && !self.is_trash() => {
+                let view = &self.settings;
+                let mut prefs = crate::settings::general(cx);
+                prefs.default_mode = Some(view.mode);
+                prefs.default_icon_zoom = view.icon_zoom;
+                prefs.default_list_zoom = view.list_zoom;
+                prefs.default_columns = view.columns.clone();
+                let task = crate::settings::set_general(prefs, cx);
+                cx.spawn(async move |_, _| {
+                    if let Err(e) = task.await {
+                        tracing::warn!("saving the view for new folders: {e}");
+                    }
+                })
+                .detach();
+                self.status_notice("New folders will open in this view".into(), cx);
+            }
             "zoom-in" => self.zoom(1, cx),
             "zoom-out" => self.zoom(-1, cx),
-            "zoom-reset" => {
-                self.settings.reset_zoom();
-                self.save_settings(cx);
-            }
+            "zoom-reset" => self.reset_view_zoom(cx),
             other => {
                 if let Some(style) = other
                     .strip_prefix("icons:")
@@ -4188,6 +4556,8 @@ impl Shell {
             && !self.is_computer()
             && !self.is_trash();
         let slash_drawn = p.panels && crumbs.first().is_some_and(|root| &root.label[..] == "/");
+        // Crumbs that are folders: not the Gallery's albums, My Computer or the Trash.
+        let folder_crumbs = !self.is_gallery() && !self.is_computer() && !self.is_trash();
         for (i, crumb) in crumbs.into_iter().enumerate().skip(fit.first) {
             if i > fit.first && !(i == 1 && slash_drawn) {
                 row = row.child(crumb_separator(p));
@@ -4204,6 +4574,7 @@ impl Shell {
                 .is_some()
                 .then(|| path.display().to_string());
             let folders = (current && title).then(|| every.clone());
+            let target = folder_crumbs.then(|| path.clone());
             let crumb = div()
                 .id(("crumb", i))
                 .role(Role::Link)
@@ -4249,19 +4620,31 @@ impl Shell {
                 }))
                 .when_some(ic, |d, ic| d.child(icon(ic, 14., p.text_muted)))
                 .child(div().min_w_0().truncate().child(label))
-                // A Mac's window title: drag the folder out of it, and ⌘-click or right-click
-                // for the folders above (MAC-A9).
+                // A Mac's window title: ⌘-click or right-click for the folders above (MAC-A9).
                 .when(current && title, |d| {
                     let every = every.clone();
-                    let d = d.on_mouse_down(
+                    d.on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, e: &MouseDownEvent, window, cx| {
                             cx.stop_propagation();
                             this.open_folded_crumbs(every.clone(), e.position, window, cx);
                         }),
-                    );
-                    self.entry_drag(d, &self.location, true, cx)
+                    )
                 });
+            // V1: a crumb drags its folder (to other apps, the sidebar or another folder), takes
+            // drops, and a drag held over it opens it, as Dolphin's, Finder's and Explorer's.
+            let crumb = match target {
+                Some(target) => {
+                    let crumb = self.entry_drag(crumb, &target, true, cx);
+                    let crumb = if current {
+                        crumb
+                    } else {
+                        Self::spring_target(crumb, target.clone(), cx)
+                    };
+                    Self::folder_drop(crumb, target, cx)
+                }
+                None => crumb,
+            };
             row = match real {
                 Some(real) => row.child(tip(real, crumb)),
                 None => row.child(crumb),
@@ -4472,6 +4855,11 @@ impl Shell {
                 ViewMode::Gallery => self.render_gallery_view(p, cx),
             }
         };
+        // B26: a view just switched to fades in from faint.
+        let body = match crate::motion::duration(|m| m.normal_ms, cx) {
+            Some(duration) if self.view_fades > 0 => view_fade(body, self.view_fades, duration),
+            _ => body,
+        };
         // F11: the inspector beside the list and icon views. Columns and Gallery have previews.
         let body = if self.preview.inspector
             && matches!(self.settings.mode, ViewMode::List | ViewMode::Icons)
@@ -4496,6 +4884,7 @@ impl Shell {
         // MAC-X2: where a search looks, and its kind, tag and date.
         #[cfg(target_os = "macos")]
         let trash_bar = trash_bar.or_else(|| self.render_search_bar(p, cx));
+        let trash_bar = self.render_draft_bar(p, cx).or(trash_bar);
         let body = if old_trash.is_some() || trash_bar.is_some() {
             div()
                 .flex()
@@ -4518,18 +4907,22 @@ impl Shell {
                 .flex_1()
                 .min_h_0()
                 .child(body)
-                .child(
-                    div()
-                        .id("loading-strip")
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .child(mkit::progress::Progress::new("Loading folder", 0.).indeterminate()),
-                )
+                .child(loading_strip(self.generation, cx))
                 .into_any_element()
         } else {
             body
+        };
+        // N14: the server bar at a share's root, under any message bar.
+        let body = match self.render_server_bar(cx) {
+            Some(bar) => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .child(bar)
+                .child(div().flex().flex_col().flex_1().min_h_0().child(body))
+                .into_any_element(),
+            None => body,
         };
         // B7: the message bar sits above the view.
         let body = match self.render_problem() {
@@ -4604,8 +4997,9 @@ impl Shell {
             .on_action(cx.listener(|this, _: &NewFolderWithSelection, window, cx| {
                 this.folder_with_selection(window, cx)
             }))
+            .on_action(cx.listener(|this, _: &ToggleDraft, _, cx| this.toggle_draft(cx)))
             .on_action(cx.listener(|this, _: &DuplicateFiles, _, cx| {
-                if !this.is_trash() {
+                if !this.is_trash() && !this.held_by_draft("Duplicate", cx) {
                     let here = this.location.clone();
                     crate::operations::duplicate(this.selected_paths(), here, cx)
                 }
@@ -4708,6 +5102,12 @@ impl Shell {
         s
     }
 
+    /// DU-LINKS: scan the disk this folder is on, from the top of its filesystem.
+    fn analyze_this_disk(&mut self, cx: &mut Context<Self>) {
+        let root = xx_du::mounts::MountTable::current().top_of_path(&self.location);
+        cx.emit(PaneEvent::AnalyzeDiskUsage(root));
+    }
+
     /// "12 GB free", and whether that is low (B17); None until measured, and with a notice.
     fn free_text(&self) -> Option<(String, bool)> {
         if self.notice.is_some() {
@@ -4721,6 +5121,22 @@ impl Shell {
         })
     }
 
+    /// Whether the status bar shows (S33): unless hidden in Settings, and then still while it
+    /// has a notice to give, as a compact bar.
+    fn shows_status(&self, cx: &App) -> bool {
+        crate::settings::general(cx).status_bar != xx_core::config::StatusBar::Hidden
+            || self.notice.is_some()
+    }
+
+    /// The selection as the hidden status bar would say it, for the window's title (S33).
+    pub(crate) fn title_selection(&self, cx: &App) -> Option<String> {
+        if crate::settings::general(cx).status_bar != xx_core::config::StatusBar::Hidden {
+            return None;
+        }
+        let sel = self.listing.selected_entries();
+        selection_summary(&sel, self.listing.selected_bytes())
+    }
+
     fn render_status(
         &self,
         p: Palette,
@@ -4728,6 +5144,16 @@ impl Shell {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        // S33: the compact bar has no path or zoom slider; a hidden one shows that way too
+        // while it has a notice.
+        let (compact, zoom_on, free_on) = {
+            let prefs = crate::settings::general(cx);
+            (
+                prefs.status_bar != xx_core::config::StatusBar::Full,
+                prefs.status_zoom,
+                prefs.status_free_space,
+            )
+        };
         // Takes the width the status text leaves; measured each frame so the path can fold.
         let measured = self.status_path_width.clone();
         let shell = cx.entity_id();
@@ -4837,13 +5263,15 @@ impl Shell {
             );
         }
         div()
-            .min_h(px(28.))
+            .id("status-bar")
+            .debug_selector(|| "status-bar".into())
+            .min_h(px(if compact { 22. } else { 28. }))
             .flex()
             .flex_none()
             .items_center()
             .justify_between()
             .gap(px(8.))
-            .px(px(12.))
+            .px(px(if compact { 10. } else { 12. }))
             .border_t_1()
             .border_color(if active && self.in_split {
                 p.focus
@@ -4854,10 +5282,10 @@ impl Shell {
             })
             .when(active, |d| d.bg(p.chrome_fill()))
             .when(!active, |d| d.bg(p.background))
-            .text_size(px(12.))
-            .line_height(px(16.))
+            .text_size(px(if compact { 11. } else { 12. }))
+            .line_height(px(if compact { 14. } else { 16. }))
             .text_color(p.text_muted)
-            .child(crumbs)
+            .when(!compact, |d| d.child(crumbs))
             .child(
                 div()
                     .flex_none()
@@ -4987,53 +5415,75 @@ impl Shell {
                                 ),
                         )
                     })
-                    .when_some(self.free_text(), |d, (free, low)| {
-                        d.child("·").child(
-                            div()
-                                .id("free-space")
-                                .when(low, |d| {
-                                    d.text_color(p.warning)
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .aria_label(format!("Low disk space: {free}"))
-                                })
-                                .child(free),
-                        )
+                    .when_some(self.free_text().filter(|_| free_on), |d, (free, low)| {
+                        let text = div()
+                            .id("free-space")
+                            .debug_selector(|| "free-space".into())
+                            // DU-LINKS: low, it leads to a scan of the disk.
+                            .when(low, |d| {
+                                d.text_color(p.warning)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .role(Role::Link)
+                                    .aria_label(format!(
+                                        "Low disk space: {free}. Analyze disk usage"
+                                    ))
+                                    .cursor_pointer()
+                                    .hover(|d| d.underline())
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.analyze_this_disk(cx)
+                                    }))
+                            })
+                            .child(free);
+                        d.child("·").child(if low {
+                            crate::widgets::tip("Analyze disk usage", text).into_any_element()
+                        } else {
+                            text.into_any_element()
+                        })
                     })
-                    .children(self.zoom_slider.as_ref().map(|(_, slider, _)| {
-                        // UI-7: the size the slider sets, beside it and in its tooltip. It
-                        // moves in whole zoom steps, as Ctrl+= and Ctrl+− do.
-                        let size = format!("{} px", self.settings.zoom_icon_size());
-                        let tip_text = format!(
-                            "Icon size: {size} · {}",
-                            crate::words::pick(
-                                "Ctrl+= and Ctrl+− zoom, Ctrl+0 resets",
-                                "⌘= and ⌘− zoom, ⌘0 resets"
-                            )
-                        );
-                        // The gap clears the thumb, which overhangs the track's ends.
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(14.))
-                            .ml(px(6.))
-                            .child(
+                    .children(
+                        self.zoom_slider
+                            .as_ref()
+                            .filter(|_| !compact && zoom_on)
+                            .map(|(_, slider, _)| {
+                                // UI-7: the size the slider sets, beside it and in its tooltip. It
+                                // moves in whole zoom steps, as Ctrl+= and Ctrl+− do.
+                                let (what, size) = match self.gallery_tile_size() {
+                                    Some(size) => ("Thumbnail size", size),
+                                    None => ("Icon size", self.settings.zoom_icon_size()),
+                                };
+                                let size = format!("{size} px");
+                                let tip_text = format!(
+                                    "{what}: {size} · {}",
+                                    crate::words::pick(
+                                        "Ctrl+= and Ctrl+− zoom, Ctrl+0 resets",
+                                        "⌘= and ⌘− zoom, ⌘0 resets"
+                                    )
+                                );
+                                // The gap clears the thumb, which overhangs the track's ends.
                                 div()
-                                    .id("zoom-size")
-                                    .debug_selector(|| "zoom-size".into())
-                                    .text_size(px(11.))
-                                    .text_color(p.text_faint)
-                                    .whitespace_nowrap()
-                                    .child(size),
-                            )
-                            .child(tip(
-                                tip_text,
-                                div()
-                                    .id("zoom-slider")
-                                    .debug_selector(|| "zoom-slider".into())
-                                    .w(px(96.))
-                                    .child(slider.clone()),
-                            ))
-                    })),
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(14.))
+                                    .ml(px(6.))
+                                    .child(
+                                        div()
+                                            .id("zoom-size")
+                                            .debug_selector(|| "zoom-size".into())
+                                            .text_size(px(11.))
+                                            .text_color(p.text_faint)
+                                            .whitespace_nowrap()
+                                            .child(size),
+                                    )
+                                    .child(tip(
+                                        tip_text,
+                                        div()
+                                            .id("zoom-slider")
+                                            .debug_selector(|| "zoom-slider".into())
+                                            .w(px(96.))
+                                            .child(slider.clone()),
+                                    ))
+                            }),
+                    ),
             )
     }
 }
@@ -5100,6 +5550,77 @@ const CONFIRMATION: Duration = Duration::from_secs(4);
 const UNDO_NOTICE: Duration = Duration::from_secs(8);
 /// B18: how long a folder may take to list before the busy strip shows.
 const SLOW_LOAD: Duration = Duration::from_millis(300);
+
+/// The sizes the views show at one zoom: row height and icon size, and the icon view's icon.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ZoomSizes {
+    row: (f32, f32),
+    icon: f32,
+}
+
+/// B26: a zoom easing from the sizes it started at to the new zoom's.
+struct ZoomMotion {
+    from: ZoomSizes,
+    duration: Duration,
+    start: Instant,
+}
+/// How long the loading strip takes to creep to [`creep`]'s end, at Plasma's normal speed.
+const LOADING_CREEP: Duration = Duration::from_secs(20);
+
+/// B18: the strip over a folder that is slow to list, 2 px along the view's top edge. A listing
+/// has no known total, so it fills from the left fast at first, then ever slower, and never
+/// reaches the end; it goes when the listing does. With animations off it is a still 30%.
+fn loading_strip(generation: u64, cx: &App) -> AnyElement {
+    use gpui::AnimationExt as _;
+    let p = crate::theme::palette(cx);
+    let strip = div()
+        .id("loading-strip")
+        .role(Role::ProgressIndicator)
+        .aria_label("Loading folder")
+        .aria_description("In progress")
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .h(px(2.));
+    let fill = div().h_full().bg(p.accent);
+    let ms = crate::plasma::animation_ms(LOADING_CREEP.as_millis() as f32, cx);
+    if ms <= 0. {
+        return strip.child(fill.w(gpui::relative(0.3))).into_any_element();
+    }
+    strip
+        .child(fill.with_animation(
+            gpui::ElementId::NamedInteger("loading-strip".into(), generation),
+            gpui::Animation::new(Duration::from_millis(ms as u64)),
+            |fill, t| fill.w(gpui::relative(creep(t))),
+        ))
+        .into_any_element()
+}
+
+/// B26: the view, fading in from faint over `duration`; `serial` names the switch.
+fn view_fade(view: AnyElement, serial: u64, duration: Duration) -> AnyElement {
+    use gpui::AnimationExt as _;
+    let ease = |t: f32| crate::motion::ease_out(t);
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .child(view)
+        .with_animation(
+            gpui::ElementId::NamedInteger("view-fade".into(), serial),
+            gpui::Animation::new(duration).with_easing(ease),
+            |view, t| view.opacity(crate::motion::lerp(0.25, 1., t)),
+        )
+        .into_any_element()
+}
+
+/// The loading strip's fill for a share `t` of [`LOADING_CREEP`]: about a sixth after 1 s, two
+/// fifths after 3 s, four fifths after 10 s, and short of nine tenths at the end.
+fn creep(t: f32) -> f32 {
+    0.9 * (1. - (-4. * t.clamp(0., 1.)).exp())
+}
 
 /// The status bar's selection part (B17): "1 selected · notes.txt · 2 KB" for one item (no
 /// size for a folder). Several of one kind say it once (UI-5): "3 files selected · 4.3 KB",
@@ -5536,10 +6057,7 @@ impl Shell {
             }))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(1, cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom(-1, cx)))
-            .on_action(cx.listener(|this, _: &ZoomReset, _, cx| {
-                this.settings.reset_zoom();
-                this.save_settings(cx)
-            }))
+            .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.reset_view_zoom(cx)))
             .on_action(
                 cx.listener(|this, _: &FocusSearch, window, cx| this.focus_search(window, cx)),
             )
@@ -5597,6 +6115,24 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_groups(cx);
+        if let Some((server, inside, open)) = self.remount_first.take() {
+            cx.defer_in(window, move |this, window, cx| {
+                this.remount_then(server, inside, open, window, cx)
+            });
+        }
+        // B26: a zoom easing draws every frame, keeping the cursor in view as rows grow or
+        // shrink, and once more at the end.
+        if let Some(motion) = &self.zoom_motion {
+            if motion.start.elapsed() < motion.duration {
+                window.request_animation_frame();
+            } else {
+                self.zoom_motion = None;
+            }
+            if let Some(ix) = self.listing.cursor_index() {
+                self.scroll
+                    .scroll_to_item(self.scroll_row(ix), ScrollStrategy::Nearest);
+            }
+        }
         let p = palette(cx);
         // The file views' own palette: light inside dark chrome (theme "dark-chrome").
         let content = crate::theme::palette(cx);
@@ -5657,7 +6193,9 @@ impl Render for Shell {
                 }
             }))
             .child(self.render_content(content, window, cx))
-            .child(self.render_status(p, self.pane_active, window, cx));
+            .when(self.shows_status(cx), |d| {
+                d.child(self.render_status(p, self.pane_active, window, cx))
+            });
         let pane = Self::history_buttons(pane, cx);
         let root = div()
             .id("shell")
@@ -5686,7 +6224,9 @@ impl Render for Shell {
                             .flex_col()
                             .child(self.render_header(p, false, None, window, cx))
                             .child(self.render_content(content, window, cx))
-                            .child(self.render_status(p, true, window, cx)),
+                            .when(self.shows_status(cx), |d| {
+                                d.child(self.render_status(p, true, window, cx))
+                            }),
                     )
             })
             .children(item_tip)
@@ -5741,10 +6281,12 @@ impl Render for Shell {
                 (!self.attached).then(|| self.archive_dialog()).flatten(),
                 |d, dialog| d.child(properties::overlay(dialog)),
             )
-            .when_some(
-                (!self.attached).then(|| self.extract_dialog()).flatten(),
-                |d, dialog| d.child(properties::overlay(dialog)),
-            )
+            .when(!self.attached, |d| {
+                d.children(
+                    (self.extract_dialogs().into_iter().enumerate())
+                        .map(|(step, dialog)| properties::overlay_at(dialog, step)),
+                )
+            })
             .when_some(
                 (!self.attached).then(|| self.convert_dialog()).flatten(),
                 |d, dialog| d.child(properties::overlay(dialog)),
@@ -5859,6 +6401,16 @@ fn text_width(window: &Window, text: &str, weight: FontWeight) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_loading_strip_fills_from_the_left_and_never_finishes() {
+        let steps: Vec<f32> = (0..=20).map(|i| super::creep(i as f32 / 20.)).collect();
+        assert_eq!(steps[0], 0.);
+        assert!(steps.windows(2).all(|w| w[1] > w[0]), "{steps:?}");
+        assert!(steps[1] > 0.15, "it moves at once: {steps:?}");
+        assert!(steps[20] < 0.9, "it never claims to be done: {steps:?}");
+        assert_eq!(super::creep(3.), steps[20]);
+    }
 
     #[test]
     fn history_menus_name_folders_and_tell_twins_apart() {

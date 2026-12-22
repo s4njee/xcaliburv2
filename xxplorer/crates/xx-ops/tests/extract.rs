@@ -84,8 +84,11 @@ fn every_common_format_extracts_the_same_tree() {
             ("t.zip", &["--format", "zip"][..]),
         ] {
             let out = a.join(name);
+            // A UTF-8 locale: under C, bsdtar can't put the non-ASCII name in a xar and
+            // writes a member with none.
             if run(Command::new("bsdtar")
                 .current_dir(&src)
+                .env("LC_ALL", "C.UTF-8")
                 .arg("-cf")
                 .arg(&out)
                 .args(flags)
@@ -639,6 +642,117 @@ fn output_names_drop_every_archive_suffix() {
         assert!(archive::is_extractable_name(Path::new(name)), "{name}");
     }
     assert!(!archive::is_extractable_name(Path::new("photo.jpg")));
+}
+
+/// EXT-FMT: the formats read through 7-Zip on request. A self-extracting `.exe` and `.zipx`
+/// with newer methods extract the same tree; a plain program named `.exe` is refused rather
+/// than having its sections unpacked; the names lose their suffixes.
+#[test]
+fn later_formats_go_through_seven_zip() {
+    if !have("7z") {
+        return;
+    }
+    for (name, folder) in [
+        ("setup.exe", "setup"),
+        ("Tool-x86_64.AppImage", "Tool-x86_64"),
+        ("CB8-1.0.3-arm64.dmg", "CB8-1.0.3-arm64"),
+        ("rootfs.squashfs", "rootfs"),
+        ("base.sqfs", "base"),
+        ("new.zipx", "new"),
+    ] {
+        assert_eq!(archive::folder_name(Path::new(name)), folder, "{name}");
+        assert!(archive::is_extractable_name(Path::new(name)), "{name}");
+    }
+    // A Lightroom-style catalog, not a Snap package.
+    assert!(!archive::is_extractable_name(Path::new("catalog.snap")));
+    assert!(archive::seven_zip_only(Path::new("x.DMG")));
+    assert!(archive::is_program_name(Path::new("x.AppImage")));
+    assert!(!archive::seven_zip_only(Path::new("setup.exe")));
+
+    let f = tempfile::tempdir().unwrap();
+    tree(f.path());
+    let src = f.path().join("src");
+    let make = |name: &str, args: &[&str]| {
+        let path = f.path().join(name);
+        assert!(run(Command::new("7z")
+            .current_dir(&src)
+            .args(["a", "-bso0", "-bsp0"])
+            .args(args)
+            .arg(&path)
+            .arg("tree")));
+        path
+    };
+    let control = JobControl::default();
+    for (i, (archive, what)) in [
+        (make("setup.exe", &["-sfx7zCon.sfx"]), "self-extracting 7z"),
+        (make("ppmd.zipx", &["-tzip", "-mm=PPMd"]), "zipx, PPMd"),
+        (
+            make("d64.zipx", &["-tzip", "-mm=Deflate64"]),
+            "zipx, Deflate64",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let out = f.path().join(format!("out{i}"));
+        archive::extract(&archive, &out, &control, quiet)
+            .unwrap_or_else(|e| panic!("{what}: {e:#}"));
+        check_tree(&out, what);
+    }
+
+    let program = f.path().join("tool.exe");
+    fs::copy("/usr/bin/true", &program).unwrap();
+    let e = archive::extract(&program, &f.path().join("prog"), &control, quiet).unwrap_err();
+    assert!(
+        matches!(
+            archive::reader_error(&e),
+            Some(xx_archive::Error::NotAnArchive(m)) if m.contains("program")
+        ),
+        "{e:#}"
+    );
+    assert!(!f.path().join("prog").exists(), "nothing published");
+}
+
+/// EXT-FMT on real images, which can't be made here (no `mksquashfs`, no `hdiutil`):
+/// `XX_EXT_FMT_SAMPLES` lists them, colon-separated; each extracts and publishes something.
+/// Run with `TMPDIR` on a disk: a disk image's contents can be large.
+#[test]
+#[ignore = "needs sample images: XX_EXT_FMT_SAMPLES=a.dmg:b.AppImage"]
+fn real_disk_images_extract() {
+    let samples = std::env::var_os("XX_EXT_FMT_SAMPLES").expect("XX_EXT_FMT_SAMPLES");
+    let f = tempfile::tempdir().unwrap();
+    for (i, sample) in std::env::split_paths(&samples).enumerate() {
+        let out = f.path().join(format!("out{i}"));
+        let mut notes = Vec::new();
+        archive::extract(&sample, &out, &JobControl::default(), |p| {
+            match p {
+                Progress::Note(n) if !n.starts_with("tool: ") => notes.push(n),
+                Progress::Member {
+                    path,
+                    outcome: MemberOutcome::Skipped(why) | MemberOutcome::Warning(why),
+                    ..
+                } => notes.push(format!("{}: {why}", path.display())),
+                _ => {}
+            }
+            Ok(())
+        })
+        .unwrap_or_else(|e| panic!("{}: {e:#}", sample.display()));
+        let files = walk_count(&out);
+        eprintln!("{}: {files} files; {}", sample.display(), notes.join(" | "));
+        assert!(files > 0, "{}", sample.display());
+    }
+}
+
+fn walk_count(dir: &Path) -> usize {
+    fs::read_dir(dir).map_or(0, |entries| {
+        entries
+            .flatten()
+            .map(|e| match e.file_type() {
+                Ok(t) if t.is_dir() => walk_count(&e.path()),
+                _ => 1,
+            })
+            .sum()
+    })
 }
 
 /// A stored zip whose names are raw bytes, without the UTF-8 flag (as old Windows and DOS

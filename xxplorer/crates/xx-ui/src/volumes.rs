@@ -13,6 +13,10 @@ use xx_sys::mounts::{Volume, VolumeKind};
 #[derive(Default)]
 pub struct Volumes {
     pub list: Vec<Volume>,
+    /// S32: what the sidebar lists only when Settings asks: system mounts (they have a mount
+    /// point) and empty drives (they have none). Never in `list`, so a path is never said to
+    /// be on `/home` rather than on the root disk.
+    pub more: Vec<Volume>,
 }
 impl Global for Volumes {}
 
@@ -37,15 +41,22 @@ impl Global for CloudIcons {}
 /// The Mac says when a drive comes or goes, so there only free space waits for it.
 const REFRESH: Duration = Duration::from_secs(if cfg!(target_os = "macos") { 10 } else { 3 });
 
-fn scan(udisks: Option<&xx_sys::udisks::UDisks>) -> Vec<Volume> {
+/// The volumes, then [`Volumes::more`].
+fn scan(udisks: Option<&xx_sys::udisks::UDisks>) -> (Vec<Volume>, Vec<Volume>) {
     let mut list = xx_sys::mounts::current_volumes();
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    let mut more = Vec::new();
     if let Some(u) = udisks
         && let Ok(s) = u.snapshot()
     {
         list = xx_sys::udisks::merge(list, &s);
         list = xx_sys::zfs::merge_pools(list, &s, &xx_sys::zfs::imported_members(&s));
+        #[cfg(target_os = "linux")]
+        more.extend(xx_sys::udisks::empty_drives(&s));
     }
-    for v in &mut list {
+    #[cfg(target_os = "linux")]
+    more.extend(xx_sys::mounts::current_system_mounts(&list));
+    for v in list.iter_mut().chain(more.iter_mut()) {
         // Free space for local volumes only: statvfs on a dead network server can hang.
         if v.kind != VolumeKind::Network
             && let Some(m) = &v.mount_point
@@ -53,7 +64,7 @@ fn scan(udisks: Option<&xx_sys::udisks::UDisks>) -> Vec<Volume> {
             v.usage = xx_core::fs::free_space(m).ok();
         }
     }
-    list
+    (list, more)
 }
 
 /// The computer's name (MAC-D3): the Mac's, as Finder shows it, once read; "My Computer" until
@@ -104,10 +115,12 @@ pub fn init(cx: &mut App) {
             image: false,
             media: xx_sys::mounts::Media::Disk,
             read_only: false,
+            uuid: None,
             pool: None,
         }],
+        more: Vec::new(),
     });
-    let (tx, rx) = async_channel::unbounded::<(Vec<Volume>, Vec<CloudPlace>)>();
+    let (tx, rx) = async_channel::unbounded::<((Vec<Volume>, Vec<Volume>), Vec<CloudPlace>)>();
     let spawned = std::thread::Builder::new()
         .name("xxplorer-volumes".into())
         .spawn(move || {
@@ -134,8 +147,8 @@ pub fn init(cx: &mut App) {
                                 xx_sys::timemachine::data_volume(),
                             );
                         }
-                        mark_backup_disks(&mut found.0);
-                        find_own_icons(&found.0);
+                        mark_backup_disks(&mut found.0.0);
+                        find_own_icons(&found.0.0);
                     }
                     if tx.send_blocking(found).is_err() {
                         return;
@@ -150,13 +163,18 @@ pub fn init(cx: &mut App) {
         return;
     }
     cx.spawn(async move |cx| {
-        while let Ok((list, cloud)) = rx.recv().await {
+        while let Ok(((list, more), cloud)) = rx.recv().await {
             cx.update(|cx| {
-                cx.set_global(Volumes { list });
+                // MAC-E8: a device just plugged in, once the sidebar lists it.
+                let plugged = list.clone();
+                cx.set_global(Volumes { list, more });
+                // Shares kept read-only may have come or gone (N17).
+                crate::places::sync_read_only(cx);
                 read_cloud_icons(&cloud, cx);
                 cx.set_global(CloudPlaces(cloud));
                 read_cloud_apps(cx).detach();
                 cx.refresh_windows();
+                crate::plugged::volumes_changed(&plugged, cx);
             });
         }
     })
@@ -210,16 +228,32 @@ pub fn list(cx: &App) -> Vec<Volume> {
 }
 
 /// The volumes the sidebar and My Computer list: without the datasets inside a listed ZFS pool
-/// unless Settings → View → Sidebar asks for them. [`list`] has them all.
+/// unless Settings → View → Sidebar asks for them, and with the system mounts and empty drives
+/// it asks for (S32). [`list`] has the volumes alone.
 pub fn listed(cx: &App) -> Vec<Volume> {
     let all = list(cx);
-    if crate::settings::general(cx).zfs_datasets {
-        return all;
-    }
-    all.iter()
-        .filter(|v| !xx_sys::mounts::is_nested_dataset(v, &all))
-        .cloned()
-        .collect()
+    let prefs = crate::settings::general(cx);
+    let mut out: Vec<Volume> = if prefs.zfs_datasets {
+        all
+    } else {
+        all.iter()
+            .filter(|v| !xx_sys::mounts::is_nested_dataset(v, &all))
+            .cloned()
+            .collect()
+    };
+    let more = cx
+        .try_global::<Volumes>()
+        .map(|v| v.more.as_slice())
+        .unwrap_or_default();
+    out.extend(
+        more.iter()
+            .filter(|v| match v.mount_point {
+                Some(_) => prefs.system_mounts,
+                None => prefs.empty_drives,
+            })
+            .cloned(),
+    );
+    out
 }
 
 pub fn cloud_places(cx: &App) -> Vec<CloudPlace> {
@@ -354,11 +388,11 @@ pub fn read_only_text(v: &Volume) -> String {
     }
 }
 
-/// Why nothing can be written at `path`, if so: an NFS share xxplorer only reads (N6), or a
-/// drive mounted read-only (MAC-E9).
+/// Why nothing can be written at `path`, if so: an NFS share xxplorer only reads (N6), a share
+/// kept read-only in its options (N17), or a drive mounted read-only (MAC-E9).
 pub fn read_only_reason(path: &Path, cx: &App) -> Option<String> {
-    if xx_core::shares::read_only_share(path) {
-        return Some(xx_core::shares::ReadOnlyShare.to_string());
+    if let Some(why) = xx_core::shares::why_read_only(path) {
+        return Some(why.to_string());
     }
     read_only_drive(&list(cx), path).map(read_only_text)
 }
@@ -394,6 +428,7 @@ mod tests {
             image: false,
             media: xx_sys::mounts::Media::Stick,
             read_only: false,
+            uuid: None,
             pool: None,
         };
         let media = Path::new("/Volumes");
@@ -424,6 +459,7 @@ mod tests {
             image: false,
             media: xx_sys::mounts::Media::Card,
             read_only,
+            uuid: None,
             pool: None,
         };
         let list = vec![
@@ -469,6 +505,7 @@ mod tests {
             image: false,
             media: xx_sys::mounts::Media::Disk,
             read_only: false,
+            uuid: None,
             pool: None,
         };
         cx.update(|cx| {
@@ -476,6 +513,16 @@ mod tests {
                 list: vec![
                     dataset("tank", "/mnt/raid6"),
                     dataset("tank/movies", "/mnt/raid6/movies"),
+                ],
+                // S32: a system mount and an empty drive, listed only when asked for.
+                more: vec![
+                    dataset("zpcachyos/ROOT/cos/home", "/home"),
+                    Volume {
+                        id: "empty:/drives/reader".into(),
+                        label: "Card reader".into(),
+                        mount_point: None,
+                        ..dataset("", "/")
+                    },
                 ],
             });
             let labels = |cx: &App| -> Vec<String> {
@@ -496,6 +543,27 @@ mod tests {
             };
             crate::settings::install(config, cx);
             assert_eq!(labels(cx), ["tank", "tank/movies"]);
+            for (system_mounts, empty_drives, also) in [
+                (true, false, &["zpcachyos/ROOT/cos/home"][..]),
+                (false, true, &["Card reader"][..]),
+            ] {
+                let general = GeneralPrefs {
+                    system_mounts,
+                    empty_drives,
+                    ..Default::default()
+                };
+                let config = Config {
+                    general,
+                    ..Default::default()
+                };
+                crate::settings::install(config, cx);
+                let mut want = vec!["tank"];
+                want.extend(also);
+                assert_eq!(labels(cx), want);
+            }
+            // What is on /home is still on the root disk, as far as the list knows.
+            let home = std::path::Path::new("/home/me/a.txt");
+            assert!(containing(&cx.global::<Volumes>().list, home).is_none());
         });
     }
 }

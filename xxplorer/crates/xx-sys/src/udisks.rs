@@ -58,6 +58,8 @@ pub struct UDrive {
     /// The medium in it: `thumb`, `flash_sd`, `optical_dvd`… (MAC-E3).
     pub media: String,
     pub optical: bool,
+    /// A medium is in it (always, for a drive whose medium doesn't come out).
+    pub media_available: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -118,6 +120,7 @@ pub fn snapshot_from(objects: HashMap<OwnedObjectPath, Interfaces>) -> Snapshot 
                     connection_bus: str_prop(&ifaces, DRIVE, "ConnectionBus"),
                     media: str_prop(&ifaces, DRIVE, "Media"),
                     optical: bool_prop(&ifaces, DRIVE, "Optical"),
+                    media_available: bool_prop(&ifaces, DRIVE, "MediaAvailable"),
                 },
             );
         }
@@ -212,7 +215,56 @@ pub(crate) fn can_eject(d: &UDrive) -> bool {
 }
 
 /// What kind of drive a block is on (MAC-E3).
-fn media_of(drive: Option<&UDrive>, b: &UBlock) -> Media {
+/// S32: drives waiting for a medium (an empty card reader, a disc drive with no disc), for
+/// Settings' "Empty drives". Each is a row with nothing to mount; opening it says so.
+pub fn empty_drives(s: &Snapshot) -> Vec<Volume> {
+    let mut drives: Vec<&UDrive> = (s.drives.values())
+        .filter(|d| d.media_removable && !d.media_available)
+        .collect();
+    drives.sort_by(|a, b| a.path.cmp(&b.path));
+    drives
+        .into_iter()
+        .map(|d| {
+            let media = media_of(Some(d), &UBlock::default());
+            let name = format!("{} {}", d.vendor.trim(), d.model.trim());
+            let label = match name.trim() {
+                "" if media == Media::Disc => "Disc drive".to_owned(),
+                "" => "Card reader".to_owned(),
+                name => name.to_owned(),
+            };
+            Volume {
+                id: format!("{EMPTY}{}", d.path),
+                label,
+                kind: VolumeKind::Local,
+                mount_point: None,
+                fs_type: String::new(),
+                source: String::new(),
+                usage: None,
+                block: None,
+                removable: true,
+                can_unmount: false,
+                can_eject: false,
+                locked: false,
+                drive: Some(d.path.clone()),
+                image: false,
+                media,
+                read_only: false,
+                uuid: None,
+                pool: None,
+            }
+        })
+        .collect()
+}
+
+/// How an [`empty_drives`] row's id starts.
+const EMPTY: &str = "empty:";
+
+/// Whether `v` is a drive with nothing in it ([`empty_drives`]).
+pub fn is_empty_drive(v: &Volume) -> bool {
+    v.id.starts_with(EMPTY)
+}
+
+pub(crate) fn media_of(drive: Option<&UDrive>, b: &UBlock) -> Media {
     Media::guess(&MediaFacts {
         bus: drive.map_or("", |d| &d.connection_bus),
         media: drive.map_or("", |d| &d.media),
@@ -237,6 +289,7 @@ pub fn merge(mut volumes: Vec<Volume>, s: &Snapshot) -> Vec<Volume> {
         let can_eject = drive.is_some_and(can_eject);
         let on = drive.map(|d| d.path.clone());
         let media = media_of(drive, b);
+        let uuid = Some(b.uuid.clone()).filter(|uuid| !uuid.is_empty());
         match (&b.mount_points, &b.cleartext) {
             (Some(points), _) if !points.is_empty() => {
                 for v in volumes.iter_mut() {
@@ -248,6 +301,7 @@ pub fn merge(mut volumes: Vec<Volume>, s: &Snapshot) -> Vec<Volume> {
                         v.can_eject = can_eject;
                         v.drive.clone_from(&on);
                         v.media = media;
+                        v.uuid.clone_from(&uuid);
                         if !b.label.is_empty() && v.kind == VolumeKind::Local {
                             v.label = b.label.clone();
                         }
@@ -271,6 +325,7 @@ pub fn merge(mut volumes: Vec<Volume>, s: &Snapshot) -> Vec<Volume> {
                 image: false,
                 media,
                 read_only: false,
+                uuid: uuid.clone(),
                 pool: None,
             }),
             (None, Some(None)) if !b.hint_system || removable => volumes.push(Volume {
@@ -290,6 +345,7 @@ pub fn merge(mut volumes: Vec<Volume>, s: &Snapshot) -> Vec<Volume> {
                 image: false,
                 media,
                 read_only: false,
+                uuid: uuid.clone(),
                 pool: None,
             }),
             _ => {}
@@ -500,6 +556,47 @@ mod tests {
     use super::*;
     use crate::mounts::{parse_mountinfo, volumes_from_mounts};
 
+    /// S32: an empty card reader and an empty disc drive are rows that say what they are; a
+    /// drive with its medium in, or one whose medium doesn't come out, isn't.
+    #[test]
+    fn empty_drives_are_those_waiting_for_a_medium() {
+        let mut s = Snapshot::default();
+        for (path, model, optical, removable_media, available) in [
+            ("/drives/reader", "SD/MMC Card Reader", false, true, false),
+            ("/drives/dvd", "", true, true, false),
+            ("/drives/full", "SD/MMC Card Reader", false, true, true),
+            ("/drives/ssd", "Samsung SSD", false, false, false),
+        ] {
+            s.drives.insert(
+                path.into(),
+                UDrive {
+                    path: path.into(),
+                    model: model.into(),
+                    optical,
+                    media_removable: removable_media,
+                    media_available: available,
+                    connection_bus: "usb".into(),
+                    ..Default::default()
+                },
+            );
+        }
+        let empty = empty_drives(&s);
+        let rows: Vec<(&str, &str, Media)> = (empty.iter())
+            .map(|v| (v.id.as_str(), v.label.as_str(), v.media))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("empty:/drives/dvd", "Disc drive", Media::Disc),
+                ("empty:/drives/reader", "SD/MMC Card Reader", Media::Card),
+            ]
+        );
+        assert!(empty.iter().all(|v| is_empty_drive(v)
+            && v.mount_point.is_none()
+            && v.block.is_none()
+            && !v.can_eject));
+    }
+
     fn snap() -> Snapshot {
         let drive = |path: &str, removable: bool, bus: &str| UDrive {
             path: path.into(),
@@ -566,7 +663,7 @@ mod tests {
             b"1 0 0:1 / / rw - btrfs /dev/nvme0n1p2 rw\n\
               2 1 8:17 / /run/media/me/STICK rw - vfat /dev/sdb1 rw\n",
         );
-        let v = merge(volumes_from_mounts(&mounts, "me", &[], &[]), &snap());
+        let v = merge(volumes_from_mounts(&mounts, "me", None, &[], &[]), &snap());
         let summary: Vec<(String, bool, bool, bool, bool)> = v
             .iter()
             .map(|v| {

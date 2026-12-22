@@ -2,11 +2,12 @@
 //! (backlog B12): edits made here are written there and reloaded at once, and edits made by
 //! Dolphin or a KDE file dialog arrive through a watch on the file's folder.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{App, AppContext, Global, Task};
 use xx_desktop::places::Places;
+use xx_sys::mounts::VolumeKind;
 
 #[derive(Default)]
 pub struct SharedPlaces {
@@ -21,6 +22,7 @@ pub fn init(cx: &mut App) {
         places: Arc::new(xx_desktop::places::read()),
         show_all: false,
     });
+    sync_read_only(cx);
     let file = xx_desktop::places::places_file();
     let Some(dir) = file.parent().map(Path::to_path_buf) else {
         return;
@@ -103,7 +105,83 @@ pub fn set(places: Places, cx: &mut App) {
     if !shared.places.any_hidden() {
         shared.show_all = false;
     }
+    sync_read_only(cx);
     cx.refresh_windows();
+}
+
+/// Addresses kept read-only for this run only: typed in Connect to Server with Read only
+/// ticked, and not favourites, which keep the option in their bookmark (N17).
+#[derive(Default)]
+struct ReadOnlyThisRun(Vec<String>);
+impl Global for ReadOnlyThisRun {}
+
+/// Keep `address` read-only for this run, or not.
+pub(crate) fn read_only_this_run(address: &str, on: bool, cx: &mut App) {
+    let run = &mut cx.default_global::<ReadOnlyThisRun>().0;
+    run.retain(|kept| kept != address);
+    if on {
+        run.push(address.to_owned());
+    }
+    sync_read_only(cx);
+}
+
+/// Tell the write gate (`xx_core::shares`) which shares the user keeps read-only (N17): the
+/// favourites with Read only in their options, and those chosen for this run. Again when the
+/// places or the mounts change.
+pub(crate) fn sync_read_only(cx: &mut App) {
+    let mut addresses: Vec<String> = (get(cx).server_options.iter())
+        .filter(|(_, options)| options.read_only)
+        .map(|(address, _)| address.clone())
+        .collect();
+    if let Some(run) = cx.try_global::<ReadOnlyThisRun>() {
+        addresses.extend(run.0.iter().cloned());
+    }
+    if addresses.is_empty() {
+        xx_core::shares::set_chosen(None);
+        return;
+    }
+    // Shares mounted elsewhere than GVfs's folder (xxplorer's own SFTP and xs mounts, the
+    // kernel client's) are known by their mount points, looked up now: the gate is asked on
+    // every frame and every write, and mustn't read the mount table each time.
+    let mut mounts: Vec<(PathBuf, String)> = crate::shell::own_mounts(cx);
+    for volume in crate::volumes::list(cx) {
+        let Some(root) = volume
+            .mount_point
+            .filter(|_| volume.kind == VolumeKind::Network)
+        else {
+            continue;
+        };
+        if xx_sys::mounts::gvfs_share_root(&root).is_none()
+            && !mounts.iter().any(|(mounted, _)| *mounted == root)
+            && let Some(address) =
+                xx_sys::share_info::lookup(&root, &|_| None).and_then(|info| info.address)
+        {
+            mounts.push((root, address));
+        }
+    }
+    xx_core::shares::set_chosen(Some(Arc::new(kept_read_only(addresses, mounts))));
+}
+
+/// Whether a path is on one of the shares at `addresses`: a GVfs share folder by its name,
+/// another mount by `mounts` (mount point, address). Touches nothing on disk.
+fn kept_read_only(
+    addresses: Vec<String>,
+    mounts: Vec<(PathBuf, String)>,
+) -> impl Fn(&Path) -> bool + Send + Sync {
+    move |path: &Path| {
+        let address = match xx_sys::mounts::gvfs_share_root(path) {
+            Some((root, _)) => root
+                .file_name()
+                .and_then(|name| xx_sys::mounts::gvfs_address(&name.to_string_lossy())),
+            None => (mounts.iter())
+                .filter(|(root, _)| path.starts_with(root))
+                .max_by_key(|(root, _)| root.as_os_str().len())
+                .map(|(_, address)| address.clone()),
+        };
+        address.is_some_and(|address| {
+            (addresses.iter()).any(|kept| xx_core::servers::same_share(&address, kept))
+        })
+    }
 }
 
 /// Run `edit` on the places file off the UI thread, then show the result in every window.
@@ -131,4 +209,35 @@ pub(crate) fn label(place: &xx_desktop::places::Place) -> String {
         return name;
     }
     place.title.clone()
+}
+
+#[cfg(test)]
+mod read_only_tests {
+    use super::*;
+
+    /// N17: shares kept read-only are found from a path alone, by GVfs's folder name (any user)
+    /// or by a known mount point, and nothing else is.
+    #[test]
+    fn a_path_on_a_share_kept_read_only_is_found_without_the_disk() {
+        let kept = kept_read_only(
+            vec!["smb://bob@nas/media/Films".into(), "sftp://mars".into()],
+            vec![
+                (
+                    "/home/me/.cache/xx/mars".into(),
+                    "sftp://me@mars/home/me".into(),
+                ),
+                ("/mnt/other".into(), "nfs://freya/export".into()),
+            ],
+        );
+        let gvfs = Path::new("/run/user/1000/gvfs");
+        assert!(kept(
+            &gvfs.join("smb-share:server=nas,share=media,user=alice/a.txt")
+        ));
+        assert!(kept(&gvfs.join("smb-share:server=nas,share=media")));
+        assert!(!kept(&gvfs.join("smb-share:server=nas,share=other/a.txt")));
+        assert!(kept(&gvfs.join("sftp:host=mars,user=me/home/me/x")));
+        assert!(kept(Path::new("/home/me/.cache/xx/mars/notes.txt")));
+        assert!(!kept(Path::new("/mnt/other/x")));
+        assert!(!kept(Path::new("/home/me/notes.txt")));
+    }
 }

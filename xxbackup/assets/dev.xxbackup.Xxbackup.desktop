@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=xxbackup
+GenericName=Backup Manager
+Comment=Back up files, browse snapshots and restore data
+Exec=xxbackup-desktop
+TryExec=xxbackup-desktop
+Icon=dev.xxbackup.Xxbackup
+Terminal=false
+Categories=Utility;Archiving;
+Keywords=backup;restore;snapshot;recovery;

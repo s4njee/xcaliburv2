@@ -41,3 +41,42 @@ fn a_cached_scan_comes_back_for_its_root_only() {
     std::fs::write(&file, b"not zstd").unwrap();
     assert!(cache::load(dir.path(), &root).is_none());
 }
+
+/// A share's scan is found by its address after a remount, at the new mount point (N19).
+#[test]
+fn a_shares_scan_follows_it_to_a_new_mount_point() {
+    let data = tempfile::tempdir().unwrap();
+    let before = data.path().canonicalize().unwrap().join("host-abc");
+    write(&before.join("Films/big.mkv"), 300_000);
+    write(&before.join("notes.txt"), 2_000);
+    let tree = scan_path(
+        &before,
+        &ScanOptions::default(),
+        &Arc::new(AtomicBool::new(false)),
+        |_, _| {},
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let address = "smb://nas/media";
+    assert!(cache::load_for_share(dir.path(), address, &before).is_none());
+    cache::save_for_share(dir.path(), &tree, address).unwrap();
+    // Mounted again somewhere else: the old folder is gone.
+    let after = data.path().canonicalize().unwrap().join("host-xyz");
+    std::fs::rename(&before, &after).unwrap();
+    let (back, _) = cache::load_for_share(dir.path(), address, &after).expect("found again");
+    assert_eq!(back.info.root, after);
+    assert!(back.info.imported);
+    assert_eq!(back.path(ROOT), after);
+    let films = back
+        .find(&after.join("Films"))
+        .expect("the tree is under the new root");
+    assert_eq!(back.path(films), after.join("Films"));
+    assert_eq!(
+        back.size(ROOT, SizeMode::Apparent),
+        tree.size(ROOT, SizeMode::Apparent)
+    );
+    // Another folder of the share, or another server, has none.
+    assert!(cache::load_for_share(dir.path(), "smb://nas/media/Films", &after).is_none());
+    assert!(cache::load_for_share(dir.path(), "smb://other/media", &after).is_none());
+    // The path-keyed cache is separate.
+    assert!(cache::load(dir.path(), &after).is_none());
+}

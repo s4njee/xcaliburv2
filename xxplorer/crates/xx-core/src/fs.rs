@@ -45,43 +45,87 @@ pub fn list_dir(dir: &Path, opts: &ListOptions) -> io::Result<Vec<Entry>> {
 pub const FIRST_BATCH: usize = 256;
 pub const BATCH: usize = 4096;
 
+/// The folder Finder shows inside `dir` as if its items were there: since macOS 10.15 Apple's
+/// own apps live in `/System/Applications`, and Finder lists them in `/Applications` (and its
+/// Utilities in `/Applications/Utilities`). None elsewhere, and on Linux.
+pub fn merged_folder(dir: &Path) -> Option<&'static Path> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    if dir == Path::new("/Applications") {
+        Some(Path::new("/System/Applications"))
+    } else if dir == Path::new("/Applications/Utilities") {
+        Some(Path::new("/System/Applications/Utilities"))
+    } else {
+        None
+    }
+}
+
 /// Stream `dir` in unsorted batches (`FIRST_BATCH`, then `BATCH`). `on_batch` returns `false`
-/// to cancel (the user navigated away). Opening the directory is the only hard error.
+/// to cancel (the user navigated away). Opening the directory is the only hard error. With
+/// `dir`'s items come those of its [`merged_folder`], under their own paths.
 pub fn list_dir_streaming(
     dir: &Path,
+    opts: &ListOptions,
+    on_batch: impl FnMut(Vec<Entry>) -> bool,
+) -> io::Result<()> {
+    stream(dir, merged_folder(dir), opts, on_batch)
+}
+
+/// `dir`, then the items of `merged` that `dir` has no item of the same name for.
+fn stream(
+    dir: &Path,
+    merged: Option<&Path>,
     opts: &ListOptions,
     mut on_batch: impl FnMut(Vec<Entry>) -> bool,
 ) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt;
-    let hidden_file = read_hidden_file_for(dir, opts);
-    let dir_dev = std::fs::metadata(dir).ok().map(|m| m.dev());
     let mut batch = Vec::with_capacity(FIRST_BATCH);
     let mut limit = FIRST_BATCH;
-    for item in std::fs::read_dir(dir)? {
-        let Ok(item) = item else { continue };
-        let name = item.file_name();
-        let name_lossy = name.to_string_lossy();
-        let mut hidden = opts.hidden(&name_lossy, &hidden_file);
-        // Hidden items that won't show skip the stat; only dot-folders under "always hide"
-        // need their kind first.
-        if hidden && !opts.show_hidden {
-            continue;
-        }
-        let Some(mut entry) = stat_entry_in(&item.path(), dir_dev) else {
-            continue;
+    let mut names = HashSet::new();
+    for (folder, own) in std::iter::once((dir, true)).chain(merged.map(|m| (m, false))) {
+        let items = match std::fs::read_dir(folder) {
+            Ok(items) => items,
+            Err(e) if own => return Err(e),
+            // A folder that isn't there (or can't be read) just adds nothing.
+            Err(_) => break,
         };
-        hidden |= entry.hidden;
-        if !opts.shown(&name_lossy, entry.is_dir, hidden) {
-            continue;
-        }
-        entry.hidden = hidden;
-        batch.push(entry);
-        if batch.len() >= limit {
-            if !on_batch(std::mem::take(&mut batch)) {
-                return Ok(());
+        let hidden_file = read_hidden_file_for(folder, opts);
+        let dir_dev = std::fs::metadata(folder).ok().map(|m| m.dev());
+        for item in items {
+            let Ok(item) = item else { continue };
+            let name = item.file_name();
+            if merged.is_some() {
+                if !own && names.contains(&name) {
+                    continue;
+                }
+                if own {
+                    names.insert(name.clone());
+                }
             }
-            limit = BATCH;
-            batch.reserve(BATCH);
+            let name_lossy = name.to_string_lossy();
+            let mut hidden = opts.hidden(&name_lossy, &hidden_file);
+            // Hidden items that won't show skip the stat; only dot-folders under "always hide"
+            // need their kind first.
+            if hidden && !opts.show_hidden {
+                continue;
+            }
+            let Some(mut entry) = stat_entry_in(&item.path(), dir_dev) else {
+                continue;
+            };
+            hidden |= entry.hidden;
+            if !opts.shown(&name_lossy, entry.is_dir, hidden) {
+                continue;
+            }
+            entry.hidden = hidden;
+            batch.push(entry);
+            if batch.len() >= limit {
+                if !on_batch(std::mem::take(&mut batch)) {
+                    return Ok(());
+                }
+                limit = BATCH;
+                batch.reserve(BATCH);
+            }
         }
     }
     if !batch.is_empty() {
@@ -657,6 +701,61 @@ mod tests {
         assert!(l.permissions().starts_with('d'));
         let d = stat_entry(&dir.path().join("d")).unwrap();
         assert!(!d.is_symlink && !d.is_regular_file());
+    }
+
+    /// Apple's own apps show in Applications, as in Finder (2026-12-16); a name in both is the
+    /// folder's own.
+    #[test]
+    fn a_merged_folder_adds_what_the_folder_lacks() {
+        let temp = tempfile::tempdir().unwrap();
+        let (apps, system) = (temp.path().join("Applications"), temp.path().join("System"));
+        for (dir, names) in [
+            (&apps, &["Firefox.app", "Safari.app", "Utilities"][..]),
+            (
+                &system,
+                &["Mail.app", "Safari.app", "Utilities", ".hidden-app"][..],
+            ),
+        ] {
+            for name in names {
+                fs::create_dir_all(dir.join(name)).unwrap();
+            }
+        }
+        let mut all = Vec::new();
+        let opts = ListOptions::default();
+        stream(&apps, Some(&system), &opts, |batch| {
+            all.extend(batch);
+            true
+        })
+        .unwrap();
+        sort_entries(&mut all);
+        let paths: Vec<_> = all.iter().map(|e| e.path.clone()).collect();
+        assert_eq!(
+            paths,
+            [
+                apps.join("Firefox.app"),
+                system.join("Mail.app"),
+                apps.join("Safari.app"),
+                apps.join("Utilities"),
+            ]
+        );
+        // Only the folder itself must be there.
+        let gone = temp.path().join("gone");
+        assert!(stream(&apps, Some(&gone), &opts, |_| true).is_ok());
+        assert!(stream(&gone, Some(&apps), &opts, |_| true).is_err());
+        assert_eq!(merged_folder(Path::new("/tmp")), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn applications_has_apples_own_apps() {
+        let all = list_dir(Path::new("/Applications"), &ListOptions::default()).unwrap();
+        let calculator = Path::new("/System/Applications/Calculator.app");
+        assert!(all.iter().any(|e| e.path == calculator));
+        let names: HashSet<_> = all.iter().map(|e| e.path.file_name().unwrap()).collect();
+        assert_eq!(names.len(), all.len(), "each name once");
+        let utilities = list_dir(Path::new("/Applications/Utilities"), &Default::default());
+        let terminal = Path::new("/System/Applications/Utilities/Terminal.app");
+        assert!(utilities.unwrap().iter().any(|e| e.path == terminal));
     }
 
     #[test]

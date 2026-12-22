@@ -32,7 +32,9 @@ if [[ "${1:-}" == --nested ]]; then
     }
     "$cargo_target/debug/spike-set-scale" 1 1280 800 >/dev/null
     "$cargo_target/debug/xxplorer" "$H" >"$W/app.log" 2>&1 &
-    sleep 3
+    # Under load the window can take seconds to map: a click before it lands on the desktop.
+    for _ in {1..150}; do titles | grep -qx "Home — xxplorer" && break; sleep 0.1; done
+    sleep 1.5
     # Rows: docs y 101, a.txt 133.
     if "${B11_PROBE:-false}"; then
         ptr move 300 101 right-click
