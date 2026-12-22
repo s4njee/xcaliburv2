@@ -2262,21 +2262,23 @@ See also: man xc.
 [xc test -h]
 Read every archive member and check its integrity without extracting it
 
-Usage: xc test [OPTIONS] <ARCHIVE>
+Usage: xc test [OPTIONS] <ARCHIVE> [MEMBER]...
 
 Arguments:
-  <ARCHIVE>  Archive to test. Use - to read a tar stream from stdin
+  <ARCHIVE>    Archive to test. Use - to read a tar stream from stdin
+  [MEMBER]...  Verify only these archive members or directory subtrees
 
 Options:
-      --password-file <FILE>  Read one password from a file. A final newline is optional
+      --glob <PATTERN>        Match a glob against archive paths. May be repeated
   -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
-      --password-fd <FD>      Read the password from an already-open descriptor
+      --password-file <FILE>  Read one password from a file. A final newline is optional
   -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-      --identity <FILE>       Open an age-encrypted archive with the identities in FILE: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files
+      --password-fd <FD>      Read the password from an already-open descriptor
       --strict                Fail if the operation encounters any warnings
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
+      --identity <FILE>       Open an age-encrypted archive with the identities in FILE: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files
       --warnings-file <FILE>  Write every warning to a new file
       --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
+      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
       --no-config             Ignore the configuration file. XC_* variables still apply
   -h, --help                  Print help (see more with '--help')
 
@@ -2285,30 +2287,44 @@ See also: man xc.
 [xc test --help]
 Read every archive member and check its integrity without extracting it
 
-Usage: xc test [OPTIONS] <ARCHIVE>
+Usage: xc test [OPTIONS] <ARCHIVE> [MEMBER]...
 
 Arguments:
   <ARCHIVE>
           Archive to test. Use - to read a tar stream from stdin
 
+  [MEMBER]...
+          Verify only these archive members or directory subtrees
+
 Options:
-      --password-file <FILE>
-          Read one password from a file. A final newline is optional
+      --glob <PATTERN>
+          Match a glob against archive paths. May be repeated
 
   -q, --quiet
           Hide progress and routine messages. Errors and warning summaries still print
 
-      --password-fd <FD>
-          Read the password from an already-open descriptor
+      --password-file <FILE>
+          Read one password from a file. A final newline is optional
 
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions
 
-      --identity <FILE>
-          Open an age-encrypted archive with the identities in FILE: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files
+      --password-fd <FD>
+          Read the password from an already-open descriptor
 
       --strict
           Fail if the operation encounters any warnings
+
+      --identity <FILE>
+          Open an age-encrypted archive with the identities in FILE: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
 
       --progress <MODE>
           Control progress on stderr (default: auto)
@@ -2319,14 +2335,6 @@ Options:
           - plain:  Print periodic, screen-reader-friendly sentences without redraws
           - never:  Do not show progress
           - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
-
-      --warnings-file <FILE>
-          Write every warning to a new file
-
-      --color <WHEN>
-          Control terminal color (default: auto)
-
-          [possible values: auto, always, never]
 
       --no-config
           Ignore the configuration file. XC_* variables still apply

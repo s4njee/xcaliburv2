@@ -25,6 +25,8 @@ mod encoding;
 mod framed;
 mod nested;
 mod probe;
+#[cfg(feature = "libarchive")]
+mod protected_7z;
 mod read;
 mod scan;
 mod sevenzip;
@@ -309,6 +311,9 @@ pub struct EntryInfo {
     pub crc32: Option<u32>,
     /// Whether its contents are encrypted.
     pub encrypted: bool,
+    /// Whether the ZIP member uses the weak ZipCrypto scheme.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub weak_encryption: bool,
     /// Its permission bits, including setuid, setgid and sticky.
     pub mode: Option<u32>,
     /// Its owner's user id.
@@ -353,7 +358,7 @@ pub(crate) struct Facts {
 impl Facts {
     /// These facts, with what the 7z or RAR headers say.
     fn with(mut self, headers: sevenzip::Headers) -> Self {
-        self.solid = headers.solid;
+        self.solid = headers.solid.or(self.solid);
         self.encrypted_headers |= headers.encrypted_headers;
         self.multi_volume |= headers.multi_volume;
         self
@@ -367,6 +372,7 @@ pub struct OpenOptions {
     cache: Option<IndexCache>,
     max_depth: u32,
     max_spool: u64,
+    password: Option<Arc<crate::archive_secret::Secret>>,
 }
 
 impl Default for OpenOptions {
@@ -376,6 +382,7 @@ impl Default for OpenOptions {
             cache: None,
             max_depth: 8,
             max_spool: 8 << 30,
+            password: None,
         }
     }
 }
@@ -418,6 +425,27 @@ impl OpenOptions {
         self.max_depth = max_depth;
         self.max_spool = max_spool;
         self
+    }
+    /// Supply a password for protected headers and member reads. The
+    /// resulting index keeps it in memory and skips the persistent cache.
+    pub fn password(mut self, password: crate::questions::Secret) -> Result<Self> {
+        self.password = Some(password.into_archive_password()?);
+        Ok(self)
+    }
+
+    fn with_password<T>(&self, read: impl FnOnce() -> T) -> T {
+        if let Some(password) = &self.password {
+            crate::archive_secret::with(Some(Arc::clone(password)), None, read)
+        } else {
+            read()
+        }
+    }
+
+    /// The cache, unless a password is in use: protected names are never cached.
+    fn validated_cache(&self) -> Option<&IndexCache> {
+        self.cache
+            .as_ref()
+            .filter(|_| crate::archive_secret::current().is_none())
     }
 }
 
@@ -467,6 +495,7 @@ pub struct ArchiveIndex {
     store: Store,
     facts: Facts,
     cached: bool,
+    password: Option<Arc<crate::archive_secret::Secret>>,
     /// Built on first use.
     tree: OnceLock<tree::Tree>,
     /// A `.tar.zst`'s seek table, when it has one.
@@ -510,7 +539,9 @@ impl ArchiveIndex {
     /// Index an already open regular file, keeping the caller's display path.
     #[doc(hidden)]
     pub fn open_file(path: &Path, file: File, options: &OpenOptions) -> Result<Self> {
-        Self::build(path, file, options).map_err(|error| error.in_archive(path))
+        options.with_password(|| {
+            Self::build(path, file, options).map_err(|error| error.in_archive(path))
+        })
     }
 
     fn build(path: &Path, file: File, options: &OpenOptions) -> Result<Self> {
@@ -530,16 +561,10 @@ impl ArchiveIndex {
             let n = file.read_at(&mut magic, 0)?;
             crate::envelope::is_age(&magic[..n])
         };
-        let canonical = options
-            .cache
-            .as_ref()
-            .filter(|_| !encrypted)
-            .and_then(|_| std::fs::canonicalize(path).ok());
-        let cached = options
-            .cache
-            .as_ref()
-            .zip(canonical.as_deref())
-            .and_then(|(cache, canonical)| cache.load(canonical, &identity));
+        let cache = options.validated_cache().filter(|_| !encrypted);
+        let canonical = cache.and_then(|_| std::fs::canonicalize(path).ok());
+        let key = cache.zip(canonical.as_deref());
+        let cached = key.and_then(|(cache, canonical)| cache.load(canonical, &identity));
         let mut source: Arc<dyn Source> = Arc::new(FileSource { file, identity });
         if encrypted {
             source = Arc::new(crate::envelope::AgeSource::open(source)?);
@@ -548,8 +573,10 @@ impl ArchiveIndex {
         let (format, store, facts) = match cached {
             Some(index) => index,
             None => {
-                let built = scan::build(&source, progress)?;
-                if let Some((cache, canonical)) = options.cache.as_ref().zip(canonical.as_deref()) {
+                let built = Self::scan_index(path, &source, progress)?;
+                if let Some((cache, canonical)) = key
+                    && !built.2.encrypted_headers
+                {
                     cache.save(canonical, &identity, built.0, &built.1, &built.2);
                 }
                 built
@@ -571,6 +598,15 @@ impl ArchiveIndex {
         validator: Option<&str>,
         options: &OpenOptions,
     ) -> Result<Self> {
+        options.with_password(|| Self::build_source(path, source, validator, options))
+    }
+
+    fn build_source(
+        path: &Path,
+        source: Arc<dyn ArchiveSource>,
+        validator: Option<&str>,
+        options: &OpenOptions,
+    ) -> Result<Self> {
         let progress = &options.progress;
         let len = source.len();
         progress.begin(Some(len), Phase::Scanning);
@@ -587,15 +623,16 @@ impl ArchiveIndex {
                 inode: hash.finish(),
             }
         });
-        let key = options.cache.as_ref().zip(identity.as_ref());
+        let key = options.validated_cache().zip(identity.as_ref());
         let cached = key.and_then(|(cache, identity)| cache.load(path, identity));
         let was_cached = cached.is_some();
         let (format, store, facts) = match cached {
             Some(built) => built,
             None => {
-                let built =
-                    scan::build(&source, progress).map_err(|error| error.in_archive(path))?;
-                if let Some((cache, identity)) = key {
+                let built = Self::scan_index(path, &source, progress)?;
+                if let Some((cache, identity)) = key
+                    && !built.2.encrypted_headers
+                {
                     cache.save(path, identity, built.0, &built.1, &built.2);
                 }
                 built
@@ -612,11 +649,53 @@ impl ArchiveIndex {
     fn scan(path: PathBuf, source: Arc<dyn Source>, progress: &Progress) -> Result<Self> {
         let len = source.len();
         progress.begin(Some(len), Phase::Scanning);
-        let (format, store, facts) =
-            scan::build(&source, progress).map_err(|error| error.in_archive(&path))?;
+        let (format, store, facts) = Self::scan_index(&path, &source, progress)?;
         progress.external_input(len);
         progress.finish();
         Ok(Self::assemble(path, format, source, store, facts))
+    }
+
+    fn scan_index(
+        path: &Path,
+        source: &Arc<dyn Source>,
+        progress: &Progress,
+    ) -> Result<(Format, Store, Facts)> {
+        let mut result = scan::build(source, progress);
+        let mut attempt = if crate::archive_secret::current().is_some() {
+            2u32
+        } else {
+            1
+        };
+        while let Err(error) = result {
+            if !matches!(
+                error.kind(),
+                crate::ErrorKind::PasswordRequired | crate::ErrorKind::WrongPassword
+            ) {
+                return Err(error.in_archive(path));
+            }
+            let Some(password) = crate::archive_secret::ask(path, None, attempt)? else {
+                return Err(error.in_archive(path));
+            };
+            result = crate::archive_secret::with(Some(Arc::clone(&password)), None, || {
+                scan::build(source, progress)
+            });
+            if result.is_ok() {
+                crate::archive_secret::accepted(password);
+            }
+            attempt = attempt.saturating_add(1);
+        }
+        result
+    }
+
+    #[cfg(feature = "libarchive")]
+    pub(crate) fn has_protected_7z(&self) -> bool {
+        self.format == Format::SevenZip
+            && (self.facts.encrypted_headers
+                || self
+                    .store
+                    .records
+                    .iter()
+                    .any(|record| record.has(flag::PROTECTED_7Z)))
     }
 
     fn assemble(
@@ -643,6 +722,7 @@ impl ArchiveIndex {
             store,
             facts,
             cached: false,
+            password: crate::archive_secret::current(),
             tree: OnceLock::new(),
             before: OnceLock::new(),
             guessed,
@@ -911,8 +991,71 @@ impl ArchiveIndex {
     /// as a directory, with `PasswordRequired` for an encrypted member, and
     /// with `SourceChanged` when the archive changed since it was indexed.
     pub fn read(&self, id: EntryId) -> Result<MemberReader> {
+        if let Some(password) = &self.password {
+            crate::archive_secret::with(Some(Arc::clone(password)), None, || self.read_entry(id))
+        } else {
+            self.read_entry(id)
+        }
+    }
+
+    /// Retry a protected member using the same archive source and entry ID.
+    pub fn read_with_password(
+        &self,
+        id: EntryId,
+        password: crate::questions::Secret,
+    ) -> Result<MemberReader> {
+        let password = password.into_archive_password()?;
+        crate::archive_secret::with(Some(password), None, || self.read_entry(id))
+    }
+
+    pub(crate) fn authenticate(&self, id: EntryId) -> Result<()> {
+        let info = self
+            .entry(id)
+            .ok_or_else(|| Error::invalid_request("unknown archive entry"))?;
+        if !info.encrypted {
+            return Ok(());
+        }
+        let member = self.extraction_entry(&info).path;
+        let verify = |mut reader: MemberReader| {
+            crate::copy(&mut reader, &mut std::io::sink())
+                .map(|_| ())
+                .map_err(Error::from)
+                .map_err(|error| error.in_archive(&self.path).at_member(&member))
+        };
+        let mut result = self.read(id).and_then(verify);
+        let mut attempt = if self.password.is_some() || crate::archive_secret::current().is_some() {
+            2u32
+        } else {
+            1
+        };
+        while let Err(error) = result {
+            if !matches!(
+                error.kind(),
+                crate::ErrorKind::PasswordRequired | crate::ErrorKind::WrongPassword
+            ) {
+                return Err(error);
+            }
+            let Some(password) = crate::archive_secret::ask(&self.path, Some(&member), attempt)?
+            else {
+                return Err(error);
+            };
+            result = crate::archive_secret::with(Some(Arc::clone(&password)), None, || {
+                self.read_entry(id).and_then(verify)
+            });
+            if result.is_ok() {
+                crate::archive_secret::accepted(password);
+            }
+            attempt = attempt.saturating_add(1);
+        }
+        self.source.check()
+    }
+
+    fn read_entry(&self, id: EntryId) -> Result<MemberReader> {
         let (id, record) = self.contents_of(id)?;
         self.source.check()?;
+        if self.format == Format::Rar && record.has(flag::ENCRYPTED) {
+            return Err(crate::archive_secret::unsupported_rar().in_archive(&self.path));
+        }
         read::open(
             &self.source,
             self.format,
@@ -1032,6 +1175,8 @@ impl ArchiveIndex {
             .get(id.0 as usize)
             .ok_or_else(|| Error::invalid_request(format!("there is no entry {}", id.0)))?;
         let name = temp::file_name(&self.text(self.store.name(record), Some(record)));
+        let (content_id, _) = self.contents_of(id)?;
+        self.authenticate(content_id)?;
         let mut reader = self.read(id)?;
         let session = area.session()?;
         let dir = session.slot()?;
@@ -1171,6 +1316,7 @@ impl ArchiveIndex {
             method: (record.method != store::NO_METHOD).then(|| Method::from_zip(record.method)),
             crc32: record.has(flag::CRC).then_some(record.crc),
             encrypted: record.has(flag::ENCRYPTED),
+            weak_encryption: record.has(flag::WEAK_ZIP_CRYPTO),
             mode: record.has(flag::MODE).then_some(record.mode),
             uid: record.has(flag::UID).then_some(record.uid),
             gid: record.has(flag::GID).then_some(record.gid),
@@ -1444,6 +1590,7 @@ mod tests {
                 store,
                 facts,
                 cached: false,
+                password: None,
                 tree: OnceLock::new(),
                 before: OnceLock::new(),
                 guessed,

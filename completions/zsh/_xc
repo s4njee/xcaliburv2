@@ -1056,6 +1056,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 ;;
 (test)
 _arguments "${_arguments_options[@]}" : \
+'*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
 '*--identity=[Open an age-encrypted archive with the identities in FILE\: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files]:FILE:_files' \
@@ -1075,10 +1076,12 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':archive -- Archive to test. Use - to read a tar stream from stdin:_files' \
+'*::members -- Verify only these archive members or directory subtrees:_files' \
 && ret=0
 ;;
 (t)
 _arguments "${_arguments_options[@]}" : \
+'*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
 '*--identity=[Open an age-encrypted archive with the identities in FILE\: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files]:FILE:_files' \
@@ -1098,6 +1101,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':archive -- Archive to test. Use - to read a tar stream from stdin:_files' \
+'*::members -- Verify only these archive members or directory subtrees:_files' \
 && ret=0
 ;;
 (worker)

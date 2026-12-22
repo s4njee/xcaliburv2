@@ -600,6 +600,12 @@ enum Action {
     Test {
         /// Archive to test. Use - to read a tar stream from stdin.
         archive: PathBuf,
+        /// Verify only these archive members or directory subtrees.
+        #[arg(value_name = "MEMBER")]
+        members: Vec<PathBuf>,
+        /// Match a glob against archive paths. May be repeated.
+        #[arg(long, value_name = "PATTERN")]
+        glob: Vec<String>,
         #[command(flatten)]
         password: passwd::Input,
         #[command(flatten)]
@@ -1401,6 +1407,8 @@ fn run(cli: Cli) -> Result<()> {
         }
         Action::Test {
             archive,
+            members,
+            glob,
             password,
             age,
             progress,
@@ -1413,12 +1421,17 @@ fn run(cli: Cli) -> Result<()> {
                 kind: Kind::Archive,
             };
             let keys = age.install(&password, &archive, true)?;
-            (
-                Request::Test(job::Test { archive }),
-                progress.mode(root),
-                job,
-                (password, keys),
-            )
+            let request = if members.is_empty() && glob.is_empty() {
+                Request::Test(job::Test { archive })
+            } else {
+                let selection = members
+                    .into_iter()
+                    .map(job::MemberSelector::Tree)
+                    .chain(glob.into_iter().map(job::MemberSelector::Glob))
+                    .collect();
+                Request::TestSelected(job::TestSelected { archive, selection })
+            };
+            (request, progress.mode(root), job, (password, keys))
         }
         Action::Extract {
             archive,
@@ -1514,17 +1527,19 @@ fn run(cli: Cli) -> Result<()> {
         .validate()
         .map_err(|error| diagnostics::validation_error(&request, error))?;
     let display = progress::terminal(mode, job);
-    let Request::Test(test) = &request else {
-        unreachable!("all other commands return from their arm");
+    let archive = match &request {
+        Request::Test(test) => &test.archive,
+        Request::TestSelected(test) => &test.archive,
+        _ => unreachable!("all other commands return from their arm"),
     };
     let (password, _keys) = password;
-    let outcome = password.access(&test.archive, true, || {
+    let outcome = password.access(archive, true, || {
         stdout::with_stdout(|stdout| job::run(&request, Some(stdout), display.progress()))
             .map_err(|error| diagnostics::job_error(&request, error))
     })?;
-    match (outcome, request) {
-        (job::Outcome::Tested { entries }, Request::Test(test)) => {
-            let archive = input_name(&test.archive);
+    match outcome {
+        job::Outcome::Tested { entries } => {
+            let archive = input_name(archive);
             let noun = if entries == 1 { "entry" } else { "entries" };
             display.finish_named(&format!("Tested {archive} ({entries} {noun})"));
         }

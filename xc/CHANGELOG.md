@@ -19,3 +19,10 @@ New options for `xc create`:
 
 - `-C DIR` finds the inputs in DIR.
 - `--as SRC=DST` adds SRC under the name DST.
+
+New elsewhere:
+
+- `xc test ARCHIVE [MEMBER…]` and `--glob` check only those members.
+- 7z archives with encrypted data or headers can be read with a password.
+- The engine can plan an extraction, roll a planned one back, and create an archive from sources
+  with their own names. See [docs/jobs.md](docs/jobs.md).

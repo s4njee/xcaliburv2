@@ -181,6 +181,7 @@ default-members = [
     "apps/xxtract/crates/xxtract",
 ]
 exclude = [
+    "xc/vendor/sevenz-rust2",
     "xs/rs/vendor", "xxplorer/vendor", "crates/common/x-link/vendor",
     "xs/third_party",
     "xxbackup/third_party",

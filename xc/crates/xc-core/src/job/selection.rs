@@ -55,29 +55,32 @@ impl ExtractSelected {
     }
 
     fn selectors(&self) -> Result<Vec<Selector>> {
-        if self.selection.is_empty() && self.extract.members.is_empty() {
-            return Err(Error::invalid_request(
-                "at least one archive member selector is required",
-            ));
-        }
-        self.extract
-            .members
-            .iter()
-            .map(|path| literal(path, true))
-            .chain(self.selection.iter().map(|selector| {
-                match selector {
-                    MemberSelector::Path(path) => literal(path, false),
-                    MemberSelector::Tree(path) => literal(path, true),
-                    MemberSelector::Glob(pattern) => GlobBuilder::new(pattern)
-                        .literal_separator(true)
-                        .build()
-                        .map(|glob| Selector::Glob(glob.compile_matcher()))
-                        .map_err(|error| Error::invalid_request(error.to_string())),
-                    MemberSelector::Id(id) => Ok(Selector::Id(*id)),
-                }
-            }))
-            .collect()
+        selectors(&self.extract.members, &self.selection)
     }
+}
+
+pub(super) fn selectors(paths: &[PathBuf], selection: &[MemberSelector]) -> Result<Vec<Selector>> {
+    if selection.is_empty() && paths.is_empty() {
+        return Err(Error::invalid_request(
+            "at least one archive member selector is required",
+        ));
+    }
+    paths
+        .iter()
+        .map(|path| literal(path, true))
+        .chain(selection.iter().map(|selector| {
+            match selector {
+                MemberSelector::Path(path) => literal(path, false),
+                MemberSelector::Tree(path) => literal(path, true),
+                MemberSelector::Glob(pattern) => GlobBuilder::new(pattern)
+                    .literal_separator(true)
+                    .build()
+                    .map(|glob| Selector::Glob(glob.compile_matcher()))
+                    .map_err(|error| Error::invalid_request(error.to_string())),
+                MemberSelector::Id(id) => Ok(Selector::Id(*id)),
+            }
+        }))
+        .collect()
 }
 
 fn literal(path: &Path, subtree: bool) -> Result<Selector> {
@@ -85,13 +88,27 @@ fn literal(path: &Path, subtree: bool) -> Result<Selector> {
     Ok(Selector::Literal { path, subtree })
 }
 
-enum Selector {
+pub(super) enum Selector {
     Literal { path: PathBuf, subtree: bool },
     Glob(GlobMatcher),
     Id(EntryId),
 }
 
 impl Selector {
+    pub(super) fn matches(&self, id: EntryId, name: &Path) -> bool {
+        match self {
+            Self::Literal { path, subtree } => {
+                if *subtree {
+                    name.starts_with(path)
+                } else {
+                    name == path
+                }
+            }
+            Self::Glob(matcher) => matcher.is_match(name),
+            Self::Id(selected) => *selected == id,
+        }
+    }
+
     fn parent<'a>(&'a self, name: &'a Path) -> Option<&'a Path> {
         match self {
             Self::Literal { path, .. } => path.parent(),
@@ -214,6 +231,26 @@ impl Selected {
     pub(super) fn open(request: &ExtractSelected, progress: &Progress) -> Result<Self> {
         let selectors = request.selectors()?;
         let file = source(&request.extract.archive)?;
+        Self::open_index(request, file, progress, None, &selectors)
+    }
+
+    pub(super) fn open_file(
+        request: &ExtractSelected,
+        file: File,
+        progress: &Progress,
+        omitted: &mut super::preflight::Omissions,
+    ) -> Result<Self> {
+        let selectors = request.selectors()?;
+        Self::open_index(request, file, progress, Some(omitted), &selectors)
+    }
+
+    fn open_index(
+        request: &ExtractSelected,
+        file: File,
+        progress: &Progress,
+        omitted: Option<&mut super::preflight::Omissions>,
+        selectors: &[Selector],
+    ) -> Result<Self> {
         // Extraction owns the final progress event.
         progress.phase(Phase::Scanning);
         let index = Arc::new(ArchiveIndex::open_file(
@@ -221,17 +258,18 @@ impl Selected {
             file,
             &OpenOptions::new(),
         )?);
-        Self::resolve(index, request, &selectors)
+        Self::resolve(index, request, selectors, omitted)
     }
 
     pub(super) fn for_members(index: Arc<ArchiveIndex>, request: &ExtractSelected) -> Result<Self> {
-        Self::resolve(index, request, &request.selectors()?)
+        Self::resolve(index, request, &request.selectors()?, None)
     }
 
     fn resolve(
         index: Arc<ArchiveIndex>,
         request: &ExtractSelected,
         selectors: &[Selector],
+        mut omitted: Option<&mut super::preflight::Omissions>,
     ) -> Result<Self> {
         let lookup = SelectorIndex::new(selectors)?;
         let mut selected = Vec::new();
@@ -247,7 +285,16 @@ impl Selected {
                 .unwrap_or(&member.path);
             if let Some(selector) = lookup.find(info.id, name, &mut matched) {
                 let selector = &selectors[selector];
-                let normalized = normalized?.unwrap_or_default();
+                let normalized = match normalized {
+                    Ok(path) => path.unwrap_or_default(),
+                    Err(error) => match &mut omitted {
+                        Some(omitted) => {
+                            omitted.rejected(&member, error);
+                            continue;
+                        }
+                        None => return Err(error),
+                    },
+                };
                 let normalized = normalized.as_path();
                 let name = if request.re_root {
                     selector
@@ -270,6 +317,8 @@ impl Selected {
                         contents: matches!(member.kind, Kind::File).then_some(info.id),
                         sparse: info.sparse,
                     });
+                } else if let Some(omitted) = omitted.as_deref_mut() {
+                    omitted.stripped(&member);
                 }
             }
         }
@@ -311,6 +360,12 @@ impl Selected {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn planned_entries(&self) -> impl Iterator<Item = (&Path, &Entry)> {
+        self.rows
+            .iter()
+            .map(|row| (row.original.as_path(), &row.entry))
     }
 
     fn resolve_hardlinks(
@@ -425,6 +480,20 @@ impl Selected {
             root = Some(first);
         }
         root
+    }
+
+    pub(super) fn authenticate(&self, skip_mac_metadata: bool) -> Result<()> {
+        let mut authenticated = HashSet::new();
+        for row in &self.rows {
+            if let Some(id) = row.contents
+                && (!skip_mac_metadata || !entry::is_mac_metadata(&row.original))
+                && self.index.entry(id).is_some_and(|info| info.encrypted)
+                && authenticated.insert(id)
+            {
+                self.index.authenticate(id)?;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn read(

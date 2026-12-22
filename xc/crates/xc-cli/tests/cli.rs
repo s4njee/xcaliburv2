@@ -5196,6 +5196,7 @@ fn gnu_tar_parser_diagnostics() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn gnu_tar_selinux_pax_contexts_and_option_order() {
     const CONTEXT: &[u8] = b"system_u:object_r:tmp_t:s0";
@@ -5285,6 +5286,7 @@ fn gnu_tar_selinux_pax_contexts_and_option_order() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn xct_selinux_relabel_warnings_do_not_discard_members() {
     const INVALID: &[u8] = b"xc-fixture-is-not-a-valid-selinux-context";
@@ -5372,6 +5374,7 @@ fn xct_selinux_relabel_warnings_do_not_discard_members() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn gnu_tar_selinux_roundtrip_on_labeled_filesystem() {
     const ATTR: &str = "security.selinux";
@@ -5496,6 +5499,7 @@ fn gnu_tar_selinux_roundtrip_on_labeled_filesystem() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn gnu_tar_linux_xattrs_and_acls() {
     let dir = tempdir().unwrap();
@@ -9607,7 +9611,7 @@ fn rar_legacy_and_modern_reads_do_not_need_an_executable() {
         None,
     );
     assert!(!encrypted.status.success());
-    assert!(String::from_utf8_lossy(&encrypted.stderr).contains("encrypted archive member"));
+    assert!(String::from_utf8_lossy(&encrypted.stderr).contains("cannot decrypt encrypted RAR"));
     assert!(!root.join("blocked/foo.txt").exists());
 }
 
