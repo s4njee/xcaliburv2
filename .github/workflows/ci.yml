@@ -154,9 +154,16 @@ jobs:
           echo "2b539cf067b2ad48e1baa5093dbaa8818b73542d1222a0ffde9dc5f2922ea62e  7zip.tar.xz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/7zip"
           tar -xJf 7zip.tar.xz -C "$RUNNER_TEMP/7zip" 7zz
-          ln -s 7zz "$RUNNER_TEMP/7zip/7z"
+          # The Linux archive has no self-extractor module; the installer of the same release does.
+          curl -fsSLo 7zip-setup.exe https://github.com/ip7z/7zip/releases/download/26.06/7z2606.exe
+          echo "5e38f80c3752de43887e7a99ad10668c14bf64dcc929a636510b54616ea7dec7  7zip-setup.exe" | sha256sum -c -
+          "$RUNNER_TEMP/7zip/7zz" e -bso0 -bsp0 -o"$RUNNER_TEMP/7zip" 7zip-setup.exe 7zCon.sfx
+          # Run by its full path, 7zz finds the module beside it.
+          printf '#!/bin/sh\nexec "%s" "$@"\n' "$RUNNER_TEMP/7zip/7zz" > "$RUNNER_TEMP/7zip/7z"
+          chmod +x "$RUNNER_TEMP/7zip/7z"
           echo "$RUNNER_TEMP/7zip" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/7zip/7z" i > 7z-info.txt && sed -n 2p 7z-info.txt
+          "$RUNNER_TEMP/7zip/7z" a -bso0 -bsp0 -sfx7zCon.sfx sfx-check.exe 7z-info.txt
       # Ubuntu 24.04 lets AppArmor refuse unprivileged user namespaces, which xs's receiver sandbox needs.
       - name: Allow user namespaces
         if: matrix.project == 'xs'
