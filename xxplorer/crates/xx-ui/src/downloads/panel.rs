@@ -736,3 +736,48 @@ impl Render for DownloadPanel {
             .children(self.menu.as_ref().map(|(menu, _)| menu.clone()))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use xx_ops::downloads::{DownloadOptions, DownloadQueue};
+
+    /// Typed links are listed on Enter, for the folder in view; what isn't a link stays.
+    #[gpui::test]
+    fn typed_links_join_the_list(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let queue =
+            DownloadQueue::open(&dir.path().join("state.sqlite"), DownloadOptions::default())
+                .unwrap();
+        let downloads = cx.update(|cx| {
+            crate::theme::apply(
+                crate::theme::ThemeChoice::Dark,
+                gpui::WindowAppearance::Dark,
+                cx,
+            );
+            cx.bind_keys(key_bindings());
+            super::super::install(Ok(queue), cx)
+        });
+        let folder = dir.path().to_path_buf();
+        let shown = downloads.clone();
+        let (panel, cx) =
+            cx.add_window_view(|window, cx| DownloadPanel::new(shown, folder, window, cx));
+        cx.run_until_parked();
+        // Nobody listens there, so nothing is fetched.
+        cx.simulate_input("http://127.0.0.1:9/a.iso nonsense http://127.0.0.1:9/b.iso");
+        // The panes move on, but these links still go where they were going.
+        panel.update(cx, |panel, cx| panel.follow("/".into(), cx));
+        cx.simulate_keystrokes("enter");
+        let names = downloads.read_with(cx, |downloads, _| {
+            let rows = downloads.rows.iter();
+            rows.map(|row| (row.name.clone(), row.folder.clone()))
+                .collect::<Vec<_>>()
+        });
+        let at = |name: &str| (name.into(), dir.path().to_path_buf());
+        assert_eq!(names, [at("a.iso"), at("b.iso")]);
+        panel.read_with(cx, |panel, cx| {
+            assert_eq!(panel.field.read(cx).text(), "nonsense");
+            assert!(panel.message.is_some());
+        });
+    }
+}

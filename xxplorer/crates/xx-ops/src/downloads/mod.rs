@@ -887,6 +887,7 @@ impl Place for Placing<'_> {
     }
 
     fn complete(&self, file: &std::fs::File) {
+        origin::usual_permissions(file);
         let url = self
             .shared
             .lock()

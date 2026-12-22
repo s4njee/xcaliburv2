@@ -3,6 +3,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
@@ -452,7 +453,11 @@ fn removing_deletes_the_partial_file_and_keeps_a_finished_one() {
             good()
         }
     });
-    let setup = setup(options());
+    // Room for the small one beside the two slow ones.
+    let setup = setup(DownloadOptions {
+        per_server: 12,
+        ..options()
+    });
     let links = ["big", "big", "small"].map(|path| server.link(path, &setup.folder));
     let ids = setup.queue.add(links.into()).unwrap();
     setup.done(ids[2]);
@@ -684,6 +689,10 @@ fn the_file_says_where_it_came_from() {
     let url = link.url.to_string();
     let id = setup.queue.add(vec![link]).unwrap()[0];
     let path = setup.done(id).path();
+    // The partial file was private; the finished one is like any other new file.
+    std::fs::write(setup.folder.join("new"), "").unwrap();
+    let mode = |path: &Path| path.metadata().unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&path), mode(&setup.folder.join("new")));
     let read = |name: &str| {
         let mut value = vec![0; 4096];
         let n = rustix::fs::getxattr(&path, name, &mut value[..]).unwrap();
@@ -777,7 +786,10 @@ fn a_killed_download_continues() {
         .spawn()
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(30);
-    while server.sent() < SIZE as u64 / 2 {
+    // Until each of the four streams has a 4 MiB checkpoint on disk. What the server has sent
+    // says little on a busy machine: much of it can still be on its way.
+    let saved = || xs_download::saved(&folder.join("big.iso")).unwrap_or(0);
+    while saved() < 16 * MIB as u64 {
         assert!(Instant::now() < deadline, "{} sent", server.sent());
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -798,8 +810,8 @@ fn a_killed_download_continues() {
         (row.name.as_os_str(), row.total),
         (OsStr::new("big.iso"), Some(SIZE as u64))
     );
-    // Each of the four streams can lose what came since its last 4 MiB checkpoint.
-    assert!(row.done >= SIZE as u64 / 2 - 4 * 5 * MIB as u64, "{row:?}");
+    // What was saved is still there.
+    assert!(row.done >= 16 * MIB as u64, "{row:?}");
     std::thread::sleep(Duration::from_millis(200));
     let before = server.sent();
     setup.queue.resume(id).unwrap();
