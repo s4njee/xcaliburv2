@@ -306,6 +306,39 @@ jobs:
       - name: Verify launchd scheduling and catch-up
         run: 'cargo test --locked -p xt --test cli launch_agent:: -- --ignored'
 
+  # xxplorer on Apple silicon (MAC-T1): the matrix above builds only what Linux compiles.
+  xxplorer-macos:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.matrix).*.project, 'xxplorer')
+    name: xxplorer (macOS)
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      # The app is built with its own libarchive; the tests use the same one.
+      XX_BUNDLED_LIBARCHIVE: '1'
+    steps:
+      - uses: actions/checkout@v5
+      - name: Toolchain
+        run: rustup toolchain install && rustc --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: xxplorer-macos
+      - name: Bundled libarchive
+        run: xxplorer/scripts/fetch-libarchive.sh
+      - name: Packages
+        # The same list as `just check` and `just test` use.
+        run: echo "PACKAGES=$(sed -n 's/^packages := "\(.*\)"/\1/p' xxplorer/justfile)" >> "$GITHUB_ENV"
+      - name: Format
+        run: cargo fmt $PACKAGES --check
+      - name: Clippy
+        run: cargo clippy --locked $PACKAGES --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked $PACKAGES --no-fail-fast
+      - name: Bundle
+        run: |
+          xxplorer/scripts/bundle-macos.sh --debug "$RUNNER_TEMP/bundle"
+          codesign --verify --deep "$RUNNER_TEMP/bundle/XXplorer.app"
+
   # Every crate's license and every dependency's source, for the whole workspace (was xxplorer's).
   deny:
     runs-on: ubuntu-24.04

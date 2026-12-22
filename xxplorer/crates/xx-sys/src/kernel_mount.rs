@@ -34,6 +34,7 @@ pub const BUSY: i32 = 16;
 pub const CREDENTIALS_MAX: usize = 4096;
 
 /// The share types the helper unmounts.
+#[cfg(target_os = "linux")]
 const KERNEL_TYPES: &[&str] = &["cifs", "smb3", "nfs", "nfs4"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -444,6 +445,7 @@ pub fn options_for(
 }
 
 /// What the mount table says is mounted at `target`, if anything: its type.
+#[cfg(target_os = "linux")]
 fn mounted_type(mountinfo: &[u8], target: &Path) -> Option<String> {
     crate::mounts::parse_mountinfo(mountinfo)
         .into_iter()

@@ -1450,7 +1450,7 @@ name=${source##*/}
 printf partial > encoded.webp
 printf '%s' "$$" > "$root/$name.pid"
 i=0
-while [ "$i" -lt 300 ]; do
+while [ "$i" -lt 1500 ]; do
   if [ "$name" = quick.png ] && [ -f "$root/finish-quick" ]; then
     printf complete > encoded.webp
     exit 0
@@ -1471,7 +1471,7 @@ exit 99
         let control = JobControl::default();
         let quick = dir.path().join("quick.webp");
         let wait = |condition: &dyn Fn() -> bool| {
-            let deadline = Instant::now() + Duration::from_secs(4);
+            let deadline = Instant::now() + Duration::from_secs(20);
             while !condition() {
                 if Instant::now() >= deadline {
                     control.cancel();
