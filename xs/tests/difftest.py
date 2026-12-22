@@ -2157,6 +2157,12 @@ def fixture_remote(arg):
     return arg.startswith(("fakehost:{ROOT}", "someone@fakehost:{ROOT}"))
 
 
+def needs_ssh(step):
+    """Whether a step is about the remote shell itself, or the directory it starts in: an xsh
+    peer has no command to run, and starts in its own home."""
+    return any(arg.startswith("--rsync-path=") and arg != "--rsync-path={BIN}" or re.match("--files-from=:[^{]", arg) for arg in step)
+
+
 def xsh_step(step, peer):
     """Use an xsh endpoint that can access the same absolute fixture paths."""
     args = iter(step)
@@ -2166,6 +2172,8 @@ def xsh_step(step, peer):
             assert next(args) == "{SSH}"
         elif arg == "--rsync-path={BIN}":
             continue
+        elif arg.startswith("--files-from=fakehost:"):
+            result.append(arg.replace("fakehost:", ":", 1))
         elif fixture_remote(arg):
             _, _, path = arg.partition(":")
             result.append(f"xsh:{peer}:{path}")
@@ -2469,7 +2477,8 @@ def main():
     selected = [c for c in CASES
                 if not args.filter or any(f in c.name for f in args.filter)]
     if args.xsh_peer:
-        selected = [c for c in selected if any(fixture_remote(arg) for step in c.steps for arg in step)]
+        selected = [c for c in selected if any(fixture_remote(arg) for step in c.steps for arg in step)
+                    and not any(map(needs_ssh, c.steps))]
     if args.list:
         for c in selected:
             print(c.name)

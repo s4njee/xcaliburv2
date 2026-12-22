@@ -207,6 +207,10 @@ jobs:
           fi
       - name: Build
         run: cargo build --locked ${{ matrix.packages }} ${{ matrix.features }} --all-targets
+      - name: Allow user namespaces
+        if: matrix.project == 'xs'
+        # Ubuntu 24.04 denies them to ordinary programs; the receiver sandbox test skips itself without.
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Test
         # Without CI and GITHUB_ACTIONS: xc switches to plain progress output under CI, and its tests
         # expect a plain environment (the ones about CI mode set the variables themselves).

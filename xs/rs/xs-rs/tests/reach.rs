@@ -104,6 +104,8 @@ fn receiver_sandbox_confines_the_filesystem_copy() {
     let copied = host.push("confined/destination", &options, &[]);
     let error = stderr(&copied);
     if error.contains("creating a user namespace: Operation not permitted")
+        // Ubuntu 24.04's AppArmor lets one be made, and nothing be done in it.
+        || error.contains("mapping the sandbox uid: Operation not permitted")
         || error.contains("preparing the Landlock ruleset: Function not implemented")
         || error.contains("preparing the Landlock ruleset: Operation not supported")
         || error.contains("receiver sandbox requires Landlock ABI 3")
