@@ -158,6 +158,7 @@ impl Drop for Lab {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "needs inotify")]
 fn a_watch_copies_what_changes() {
     for push in [false, true] {
         let lab = Lab::new("changes");
@@ -189,6 +190,7 @@ fn a_watch_copies_what_changes() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "needs inotify")]
 fn a_run_lists_only_the_directories_that_changed() {
     let lab = Lab::new("only");
     let watch = lab.watch(&["-av"], None);
@@ -202,6 +204,7 @@ fn a_run_lists_only_the_directories_that_changed() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "needs inotify")]
 fn a_file_with_other_hard_links_sets_off_a_full_run() {
     let lab = Lab::new("links");
     fs::hard_link(lab.src.join("a/one"), lab.src.join("b/one")).unwrap();
@@ -213,6 +216,7 @@ fn a_file_with_other_hard_links_sets_off_a_full_run() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "needs inotify")]
 fn excluded_directories_set_off_nothing() {
     let lab = Lab::new("excluded");
     lab.write("skip/x", "x");
@@ -227,6 +231,7 @@ fn excluded_directories_set_off_nothing() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "needs inotify")]
 fn a_failed_run_is_followed_by_a_full_one() {
     let lab = Lab::new("retry");
     // A remote shell that fails while `down` exists: a dropped connection.
@@ -251,6 +256,7 @@ fn a_failed_run_is_followed_by_a_full_one() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "needs inotify")]
 fn the_source_going_away_ends_the_watch() {
     let lab = Lab::new("gone");
     let watch = lab.watch(&["-a"], None);
