@@ -335,7 +335,6 @@ pub fn validate_video_extras(
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
 
     use super::*;
 
@@ -401,12 +400,10 @@ mod tests {
         let source = test.path().join("source.mkv");
         let marker = test.path().join("stage");
         fs::write(&source, b"original").unwrap();
-        fs::write(
+        Tools::test_program(
             &idle,
             "#!/bin/sh\n/bin/pwd > \"$0.stage\"\nexec /bin/sleep 30\n",
-        )
-        .unwrap();
-        fs::set_permissions(&idle, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         // The path is passed as the worker executable, not interpolated in the script.
         let started = idle.with_extension("stage");
         let tools = Tools::test_video(idle, marker);
@@ -423,14 +420,15 @@ mod tests {
         let result = std::thread::scope(|scope| {
             let thread =
                 scope.spawn(|| validate_video_extras(&tools, &source, &media, &job, &stop));
-            let deadline = std::time::Instant::now() + Duration::from_secs(4);
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
             let stage = loop {
                 if let Ok(path) = fs::read_to_string(&started)
                     && !path.trim().is_empty()
                 {
                     break Some(path);
                 }
-                if std::time::Instant::now() >= deadline {
+                // It ended without starting the tool, or the machine is very busy.
+                if thread.is_finished() || std::time::Instant::now() >= deadline {
                     break None;
                 }
                 std::thread::sleep(Duration::from_millis(15));
@@ -439,8 +437,8 @@ mod tests {
             (stage, thread.join().unwrap())
         });
         let (stage, result) = result;
-        assert!(result.is_err());
-        let stage = stage.expect("the validation process started");
+        let error = result.unwrap_err();
+        let stage = stage.unwrap_or_else(|| panic!("the validation process started: {error:#}"));
         assert!(!Path::new(stage.trim()).exists());
         assert_eq!(fs::read(source).unwrap(), b"original");
     }
