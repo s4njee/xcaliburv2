@@ -132,7 +132,11 @@ jobs:
         if: matrix.apt == 'archive' && steps.gnutar.outputs.cache-hit != 'true'
         working-directory: ${{ runner.temp }}
         run: |
-          curl -fsSLo gnutar.tar.xz https://ftp.gnu.org/gnu/tar/tar-1.35.tar.xz
+          # ftp.gnu.org is slow or down at times; its mirrors have the same file.
+          for from in https://ftp.gnu.org/gnu https://ftpmirror.gnu.org/gnu; do
+            curl -fsSL --connect-timeout 20 --max-time 120 --retry 3 --retry-all-errors \
+              -o gnutar.tar.xz "$from/tar/tar-1.35.tar.xz" && break
+          done
           echo "4d62ff37342ec7aed748535323930c7cf94acf71c3591882b26a7ea50f3edc16  gnutar.tar.xz" | sha256sum -c -
           tar -xJf gnutar.tar.xz
           cd tar-1.35
