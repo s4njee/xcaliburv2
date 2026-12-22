@@ -602,7 +602,7 @@ fn visit_impl(
             input,
             report.and_then(|(_, _, hint)| hint),
             report.map(|(progress, phase, _)| (progress, phase)),
-            visit_if(guard_members(None, include), visitor),
+            visit_if(include, visitor),
         );
     }
 
@@ -628,16 +628,6 @@ fn visit_impl(
     }
     let native = match format {
         Format::Tar(filter) => {
-            let archive_bytes = if filter == Filter::None {
-                None
-            } else {
-                input
-                    .get_ref()
-                    .metadata()
-                    .ok()
-                    .filter(std::fs::Metadata::is_file)
-                    .map(|metadata| metadata.len())
-            };
             let expected = report
                 .and_then(|_| input.get_ref().metadata().ok())
                 .filter(std::fs::Metadata::is_file)
@@ -648,7 +638,7 @@ fn visit_impl(
                 Cursor::new(prefix).chain(input),
                 expected,
                 report.map(|(progress, phase, _)| (progress, phase)),
-                visit_if(guard_members(archive_bytes, include), visitor),
+                visit_if(include, visitor),
             );
         }
         Format::Zip => Container::Zip,
@@ -667,36 +657,36 @@ fn visit_impl(
         .map_err(|error| error.with_kind(ErrorKind::InvalidRequest))?;
     #[cfg(feature = "libarchive")]
     {
-        let length = file.metadata()?.len();
-        if format == Format::SevenZip || format == Format::Zip && crate::limits::active().is_some()
-        {
-            // Check ZIP local ranges and 7z dictionaries before asking the
-            // payload decoder to read member data.
+        #[cfg(target_os = "macos")]
+        let appledouble = format == Format::Zip && crate::macos_metadata::enabled();
+        #[cfg(not(target_os = "macos"))]
+        let appledouble = false;
+        if format == Format::SevenZip || appledouble {
             let index = crate::browse::ArchiveIndex::open_file(
                 path,
                 file.try_clone()?,
                 &crate::browse::OpenOptions::new(),
             )?;
             #[cfg(target_os = "macos")]
-            if format == Format::Zip && crate::macos_metadata::enabled() {
+            if appledouble {
                 for info in index
                     .entries()
                     .filter(|info| crate::macos_metadata::is_sidecar(Path::new(&info.name)))
                 {
                     crate::limits::check(
                         info.size,
-                        crate::macos_metadata::maximum_bytes(),
+                        crate::macos_metadata::MAXIMUM_BYTES,
                         "AppleDouble metadata bytes",
                     )?;
                 }
             }
             if index.has_protected_7z() {
-                let mut include = guard_members(Some(length), include);
+                let mut include = include;
                 let mut visitor = visitor;
                 for info in index.entries() {
                     crate::check_interrupt()?;
                     let entry = index.extraction_entry(&info);
-                    if !include(&entry)? {
+                    if !include(&entry) {
                         continue;
                     }
                     if matches!(entry.kind, crate::entry::Kind::File) {
@@ -715,7 +705,7 @@ fn visit_impl(
                 return Ok(());
             }
         }
-        native::visit(file, native, guard_members(Some(length), include), visitor)
+        native::visit(file, native, include, visitor)
     }
     #[cfg(not(feature = "libarchive"))]
     {
@@ -724,32 +714,12 @@ fn visit_impl(
     }
 }
 
-fn guard_members(
-    archive_bytes: Option<u64>,
-    mut include: impl FnMut(&Entry) -> bool,
-) -> impl FnMut(&Entry) -> Result<bool> {
-    let limits = crate::limits::active();
-    let mut budget = crate::limits::Budget::for_archive(archive_bytes);
-    move |entry| {
-        if let (Some(limits), Some(budget)) = (&limits, &mut budget) {
-            budget.add(&entry.path, entry.size)?;
-            if let crate::entry::Kind::Symlink(target) | crate::entry::Kind::Hardlink(target) =
-                &entry.kind
-            {
-                crate::limits::path(target, limits)
-                    .map_err(|error| error.at_member(&entry.path))?;
-            }
-        }
-        Ok(include(entry))
-    }
-}
-
 fn visit_if(
-    mut include: impl FnMut(&Entry) -> Result<bool>,
+    mut include: impl FnMut(&Entry) -> bool,
     mut visit: impl FnMut(&Entry, &mut dyn EntryContent) -> Result<()>,
 ) -> impl FnMut(&Entry, &mut dyn EntryContent) -> Result<()> {
     move |entry, data| {
-        if include(entry)? {
+        if include(entry) {
             visit(entry, data)?;
         }
         Ok(())
@@ -817,39 +787,13 @@ fn non_tar_stream(filter: Filter) -> Error {
 }
 
 pub(crate) fn decode_tar<'a>(filter: Filter, input: impl Read + 'a) -> Result<impl Read + 'a> {
-    let mut decoded = decode_stream(filter, input)?;
+    let mut decoded = filter.reader(input)?;
     let mut first = Vec::new();
     if filter != Filter::None && (&mut decoded).take(1).read_to_end(&mut first)? == 0 {
         // An empty tar contains end-of-archive blocks, not zero bytes.
         return Err(non_tar_stream(filter));
     }
     Ok(Cursor::new(first).chain(decoded))
-}
-
-pub(crate) fn decode_stream<'a>(
-    filter: Filter,
-    input: impl Read + 'a,
-) -> Result<Box<dyn Read + 'a>> {
-    if let Some(limits) = crate::limits::active() {
-        let decoded: Box<dyn Read + 'a> = if filter == Filter::None {
-            Box::new(input)
-        } else {
-            let count = crate::limits::InputCount::default();
-            let decoded = filter.reader(crate::limits::CountInput(input, count.clone()))?;
-            Box::new(crate::limits::StreamRatio::new(
-                decoded,
-                count,
-                limits.expansion_ratio,
-            ))
-        };
-        Ok(Box::new(crate::limits::Bounded::new(
-            decoded,
-            limits.decoded_bytes,
-            "decoded stream bytes",
-        )))
-    } else {
-        filter.reader(input)
-    }
 }
 
 pub(crate) fn tar_error(filter: Filter, error: Error, decoded: &mut dyn Read) -> Error {

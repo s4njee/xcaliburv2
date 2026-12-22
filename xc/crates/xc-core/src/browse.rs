@@ -359,7 +359,6 @@ pub struct OpenOptions {
     cache: Option<IndexCache>,
     max_depth: u32,
     max_spool: u64,
-    limits: Option<crate::job::ExtractionLimits>,
     password: Option<Arc<crate::archive_secret::Secret>>,
 }
 
@@ -370,7 +369,6 @@ impl Default for OpenOptions {
             cache: None,
             max_depth: 8,
             max_spool: 8 << 30,
-            limits: None,
             password: None,
         }
     }
@@ -415,13 +413,6 @@ impl OpenOptions {
         self.max_spool = max_spool;
         self
     }
-    /// Apply resource limits when indexing and reading members. Nested
-    /// archives inherit these limits from the outermost archive.
-    pub fn extraction_limits(mut self, limits: crate::job::ExtractionLimits) -> Self {
-        self.limits = Some(limits);
-        self
-    }
-
     /// Supply a password for protected headers and member reads. The
     /// resulting index keeps it in memory and skips the persistent cache.
     pub fn password(mut self, password: crate::questions::Secret) -> Result<Self> {
@@ -437,18 +428,11 @@ impl OpenOptions {
         }
     }
 
-    fn bounds(&self) -> crate::job::ExtractionLimits {
-        self.limits
-            .or_else(crate::limits::active)
-            .unwrap_or_default()
-    }
+    /// The cache, unless a password is in use: protected names are never cached.
     fn validated_cache(&self) -> Option<&IndexCache> {
-        // Cached indexes passed validation with the default bounds. Changing
-        // them requires a fresh scan so source ranges and decoders are checked.
-        self.cache.as_ref().filter(|_| {
-            self.bounds() == crate::job::ExtractionLimits::default()
-                && crate::archive_secret::current().is_none()
-        })
+        self.cache
+            .as_ref()
+            .filter(|_| crate::archive_secret::current().is_none())
     }
 }
 
@@ -498,7 +482,6 @@ pub struct ArchiveIndex {
     store: Store,
     facts: Facts,
     cached: bool,
-    limits: crate::job::ExtractionLimits,
     password: Option<Arc<crate::archive_secret::Secret>>,
     /// Built on first use.
     tree: OnceLock<tree::Tree>,
@@ -544,8 +527,7 @@ impl ArchiveIndex {
     #[doc(hidden)]
     pub fn open_file(path: &Path, file: File, options: &OpenOptions) -> Result<Self> {
         options.with_password(|| {
-            crate::limits::scope(options.bounds(), || Self::build(path, file, options))
-                .map_err(|error| error.in_archive(path))
+            Self::build(path, file, options).map_err(|error| error.in_archive(path))
         })
     }
 
@@ -592,11 +574,7 @@ impl ArchiveIndex {
         validator: Option<&str>,
         options: &OpenOptions,
     ) -> Result<Self> {
-        options.with_password(|| {
-            crate::limits::scope(options.bounds(), || {
-                Self::build_source(path, source, validator, options)
-            })
-        })
+        options.with_password(|| Self::build_source(path, source, validator, options))
     }
 
     fn build_source(
@@ -625,7 +603,7 @@ impl ArchiveIndex {
         let cached = key.and_then(|(cache, identity)| cache.load(path, identity));
         let was_cached = cached.is_some();
         let (format, store, facts) = match cached {
-            Some(index) => index,
+            Some(built) => built,
             None => {
                 let built = Self::scan_index(path, &source, progress)?;
                 if let Some((cache, identity)) = key
@@ -720,7 +698,6 @@ impl ArchiveIndex {
             store,
             facts,
             cached: false,
-            limits: crate::limits::active().unwrap_or_default(),
             password: crate::archive_secret::current(),
             tree: OnceLock::new(),
             before: OnceLock::new(),
@@ -750,11 +727,6 @@ impl ArchiveIndex {
         let mut file = match self.source.duplicate_file()? {
             Some(file) => file,
             None => {
-                crate::limits::check(
-                    self.source.len(),
-                    self.limits.temporary_bytes,
-                    "temporary bytes",
-                )?;
                 let mut spool = tempfile::tempfile()?;
                 let mut input = source::Cursor::whole(self.source.clone());
                 let copied = crate::copy(&mut input, &mut spool)?;
@@ -1024,15 +996,13 @@ impl ArchiveIndex {
         if self.format == Format::Rar && record.has(flag::ENCRYPTED) {
             return Err(crate::archive_secret::unsupported_rar().in_archive(&self.path));
         }
-        crate::limits::scope(self.limits, || {
-            read::open(
-                &self.source,
-                self.format,
-                self.frames.as_ref(),
-                id.0,
-                record,
-            )
-        })
+        read::open(
+            &self.source,
+            self.format,
+            self.frames.as_ref(),
+            id.0,
+            record,
+        )
         .map_err(|error| {
             error.in_archive(&self.path).at_member(Path::new(
                 &String::from_utf8_lossy(self.store.name(record)).into_owned(),
@@ -1139,8 +1109,7 @@ impl ArchiveIndex {
             .get(id.0 as usize)
             .ok_or_else(|| Error::invalid_request(format!("there is no entry {}", id.0)))?;
         let name = temp::file_name(&self.text(self.store.name(record), Some(record)));
-        let (content_id, content) = self.contents_of(id)?;
-        crate::limits::check(content.size, self.limits.temporary_bytes, "temporary bytes")?;
+        let (content_id, _) = self.contents_of(id)?;
         self.authenticate(content_id)?;
         let mut reader = self.read(id)?;
         let session = area.session()?;
@@ -1555,7 +1524,6 @@ mod tests {
                 store,
                 facts,
                 cached: false,
-                limits: crate::job::ExtractionLimits::default(),
                 password: None,
                 tree: OnceLock::new(),
                 before: OnceLock::new(),

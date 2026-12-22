@@ -60,8 +60,7 @@ pub(super) fn build(
     {
         detected = Format::ReadOnly;
     }
-    let mut builder =
-        Builder::for_archive((detected != Format::Tar(Filter::None)).then(|| source.len()));
+    let mut builder = Builder::default();
     let mut packed = None;
     let (format, facts) = match detected {
         Format::Tar(Filter::None) if looks_like_zip(&**source)? => {
@@ -72,14 +71,6 @@ pub(super) fn build(
                 Filter::Zstd => SeekTable::read(&**source)?.map(Arc::new),
                 _ => None,
             };
-            if let (Some(frames), Some(limits)) = (&frames, crate::limits::active()) {
-                crate::limits::check(
-                    frames.decoded_len(),
-                    limits.decoded_bytes,
-                    "decoded stream bytes",
-                )?;
-                crate::limits::ratio(frames.decoded_len(), source.len(), limits.expansion_ratio)?;
-            }
             let dialect = scan_tar(source, filter, frames.as_ref(), &mut builder, progress)?;
             let facts = Facts {
                 // A compressed tar is one stream: reaching any member

@@ -1443,15 +1443,6 @@ impl Read for Payload<'_> {
 }
 
 impl EntryContent for Payload<'_> {
-    fn write_file_limited(&mut self, file: &mut File, maximum: u64) -> io::Result<u64> {
-        let logical = self
-            .sparse
-            .as_ref()
-            .map_or_else(|| self.raw.limit(), |sparse| sparse.logical);
-        crate::limits::check(logical, maximum, "member bytes").map_err(io::Error::other)?;
-        self.write_file(file)
-    }
-
     fn write_file(&mut self, file: &mut File) -> io::Result<u64> {
         let Some(layout) = &self.sparse else {
             return crate::copy(&mut self.raw, file);

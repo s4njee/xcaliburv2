@@ -26,25 +26,12 @@ fn open(source: &Arc<dyn Source>, headers: &Headers) -> Result<(Archive, Cursor,
     };
 
     let mut input = Cursor::whole(Arc::clone(source));
-    let limits = crate::limits::active().unwrap_or_default();
     let archive = sevenz_rust2::with_limits(
-        limits.decoder_memory_bytes.min(64 << 20) as usize,
-        (limits.decoder_memory_bytes / 1024) as usize,
+        64 << 20,
+        (crate::limits::DECODER_MEMORY / 1024) as usize,
         || Archive::read(&mut input, &password),
     )
     .map_err(|error| decode_error(error, headers.encrypted_headers && !password.is_empty()))?;
-    crate::limits::check(
-        archive.files.len() as u64,
-        limits.entries,
-        "archive entries",
-    )?;
-    for block in &archive.blocks {
-        crate::limits::check(
-            block.get_unpack_size(),
-            limits.decoded_bytes,
-            "decoded 7z block bytes",
-        )?;
-    }
     crate::check_interrupt()?;
     Ok((archive, input, password))
 }
@@ -169,10 +156,9 @@ pub(super) fn read(
         return Ok(());
     };
     let mut found = false;
-    let limits = crate::limits::active().unwrap_or_default();
     sevenz_rust2::with_limits(
-        limits.decoder_memory_bytes.min(64 << 20) as usize,
-        (limits.decoder_memory_bytes / 1024) as usize,
+        64 << 20,
+        (crate::limits::DECODER_MEMORY / 1024) as usize,
         || {
             BlockDecoder::new(1, block, &archive, &password, &mut input).for_each_entries(
                 &mut |file: &ArchiveEntry, input: &mut dyn Read| {

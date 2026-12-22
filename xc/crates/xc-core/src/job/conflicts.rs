@@ -29,13 +29,7 @@ impl<'a> Replay<'a> {
         if self.staged.is_none() {
             let mut file =
                 tempfile::tempfile().context("staging an archive member for comparison")?;
-            let bytes = if let Some(limits) = crate::limits::active() {
-                crate::limits::check(size, limits.temporary_bytes, "temporary bytes")?;
-                self.original.write_file_limited(&mut file, size)?
-            } else {
-                self.original.write_file(&mut file)?
-            };
-            if bytes != size {
+            if self.original.write_file(&mut file)? != size {
                 return Err(Error::corrupt(
                     "incorrect member size while comparing files",
                 ));
@@ -120,16 +114,6 @@ impl EntryContent for Replay<'_> {
     #[cfg(all(target_os = "macos", feature = "libarchive"))]
     fn take_macos_metadata(&mut self) -> Option<Vec<u8>> {
         self.original.take_macos_metadata()
-    }
-
-    fn write_file_limited(&mut self, output: &mut File, maximum: u64) -> io::Result<u64> {
-        if let Some(staged) = &self.staged {
-            crate::limits::check(staged.metadata()?.len(), maximum, "member bytes")
-                .map_err(io::Error::other)?;
-            self.write_file(output)
-        } else {
-            self.original.write_file_limited(output, maximum)
-        }
     }
 
     fn write_file(&mut self, output: &mut File) -> io::Result<u64> {

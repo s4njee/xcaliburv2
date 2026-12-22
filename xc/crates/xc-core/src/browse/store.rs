@@ -126,7 +126,6 @@ pub(crate) struct Store {
 pub(crate) struct Builder {
     pub store: Store,
     owners: HashMap<Vec<u8>, u32>,
-    budget: Option<crate::limits::Budget>,
 }
 
 impl Store {
@@ -155,19 +154,8 @@ impl Store {
 }
 
 impl Builder {
-    pub fn for_archive(archive_bytes: Option<u64>) -> Self {
-        Self {
-            budget: crate::limits::Budget::for_archive(archive_bytes),
-            ..Self::default()
-        }
-    }
-
     /// A record for an entry named `name`, not yet added.
     pub fn record(&mut self, name: &[u8], kind: u8) -> Result<Record> {
-        if let Some(budget) = &self.budget {
-            use std::os::unix::ffi::OsStrExt;
-            budget.next_path(std::path::Path::new(std::ffi::OsStr::from_bytes(name)))?;
-        }
         let (name, name_len) = self.store.span(name)?;
         Ok(Record {
             name,
@@ -181,13 +169,6 @@ impl Builder {
     }
 
     pub fn link(&mut self, record: &mut Record, target: &[u8]) -> Result<()> {
-        if let Some(limits) = crate::limits::active() {
-            use std::os::unix::ffi::OsStrExt;
-            crate::limits::path(
-                std::path::Path::new(std::ffi::OsStr::from_bytes(target)),
-                &limits,
-            )?;
-        }
         self.store.set_link(record, target)
     }
 
@@ -214,11 +195,6 @@ impl Builder {
     }
 
     pub fn push(&mut self, record: Record) -> Result<()> {
-        if let Some(budget) = &mut self.budget {
-            use std::os::unix::ffi::OsStrExt;
-            let name = std::ffi::OsStr::from_bytes(self.store.name(&record));
-            budget.add(std::path::Path::new(name), record.size)?;
-        }
         if self.store.records.len() >= NONE as usize {
             return Err(Error::new(
                 ErrorKind::LimitExceeded {

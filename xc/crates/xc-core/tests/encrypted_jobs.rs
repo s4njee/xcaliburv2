@@ -319,24 +319,6 @@ fn zip_authentication_failure_leaves_no_output() {
 }
 
 #[test]
-fn protected_seven_zip_obeys_the_decoder_memory_limit() {
-    let dir = tempfile::tempdir().unwrap();
-    let archive = dir.path().join("locked.7z");
-    fs::write(&archive, include_bytes!("fixtures/locked-headers.7z")).unwrap();
-    let output = dir.path().join("out");
-    let mut limits = xc_core::job::ExtractionLimits::default();
-    limits.decoder_memory_bytes = 8;
-    let result = Engine::new()
-        .with_extraction_limits(limits)
-        .run_with_password(extract(&archive, &output), Secret::new(PASSWORD));
-    assert!(matches!(
-        result.error.unwrap().kind,
-        ErrorKind::LimitExceeded { .. }
-    ));
-    assert!(!output.exists());
-}
-
-#[test]
 fn encrypted_rar5_reports_the_backend_gap() {
     let dir = tempfile::tempdir().unwrap();
     let archive = dir.path().join("locked.rar");

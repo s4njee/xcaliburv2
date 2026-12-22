@@ -30,11 +30,8 @@ mod native {
     use std::os::fd::AsRawFd;
     use std::path::{Path, PathBuf};
 
-    pub(crate) fn maximum_bytes() -> u64 {
-        // Match the ZIP backend’s AppleDouble read limit.
-        let default = 10 << 20;
-        crate::limits::active().map_or(default, |limits| default.min(limits.temporary_bytes))
-    }
+    /// The ZIP backend's own AppleDouble read limit.
+    pub(crate) const MAXIMUM_BYTES: u64 = 10 << 20;
 
     /// The ZIP member name used by macOS Archive Utility for this metadata.
     pub(crate) fn sidecar_name(member: &Path) -> Option<PathBuf> {
@@ -65,7 +62,7 @@ mod native {
         copy(source, output, flags | libc::COPYFILE_PACK)?;
         crate::check_interrupt()?;
         let len = output.metadata()?.len();
-        crate::limits::check(len, maximum_bytes(), "AppleDouble metadata bytes")?;
+        crate::limits::check(len, MAXIMUM_BYTES, "AppleDouble metadata bytes")?;
         output.rewind()?;
         Ok(len)
     }
@@ -74,7 +71,7 @@ mod native {
     pub(crate) fn unpack(data: &[u8], destination: &File) -> Result<()> {
         crate::limits::check(
             data.len() as u64,
-            maximum_bytes(),
+            MAXIMUM_BYTES,
             "AppleDouble metadata bytes",
         )?;
         if !data.starts_with(&[0, 5, 0x16, 7]) {

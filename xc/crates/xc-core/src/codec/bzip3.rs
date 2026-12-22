@@ -157,11 +157,6 @@ impl<R: Read> Reader<R> {
             return Err(invalid("invalid bzip3 magic"));
         }
         let block_size = u32::from_le_bytes(header[5..].try_into().unwrap()) as usize;
-        if crate::limits::active().is_some() {
-            let maximum = crate::limits::decoder_memory(MAX_BLOCK as u64);
-            crate::limits::check(block_size as u64, maximum, "decoder memory")
-                .map_err(io::Error::other)?;
-        }
         if block_size > MAX_BLOCK {
             return Err(invalid("bzip3 block size exceeds the 32 MiB decoder limit"));
         }

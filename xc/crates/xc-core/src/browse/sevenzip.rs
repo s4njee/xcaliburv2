@@ -347,25 +347,31 @@ fn lzma2_dictionary(property: u8) -> Option<u32> {
     }
 }
 
-fn check_decoder_memory(streams: &Streams) -> crate::Result<()> {
-    let limits = crate::limits::active().unwrap_or_default();
+/// Refuse a password that would take too many hash rounds to derive a key from.
+fn check_password_rounds(streams: &Streams) -> crate::Result<()> {
+    for coder in streams.folders.iter().flat_map(|folder| &folder.coders) {
+        if let (AES, [first, ..]) = (coder.id.as_slice(), coder.properties.as_slice()) {
+            let power = first & 0x3f;
+            if power != 0x3f {
+                crate::limits::check(u64::from(power), 24, "7z password rounds exponent")?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Refuse compressed headers whose dictionary is larger than any real one.
+fn check_header_memory(streams: &Streams) -> crate::Result<()> {
     for coder in streams.folders.iter().flat_map(|folder| &folder.coders) {
         let bytes = match (coder.id.as_slice(), coder.properties.as_slice()) {
             (LZMA, [_, a, b, c, d]) => Some(u32::from_le_bytes([*a, *b, *c, *d])),
             (LZMA2, [property]) => lzma2_dictionary(*property),
-            (AES, [first, ..]) => {
-                let power = first & 0x3f;
-                if power != 0x3f {
-                    crate::limits::check(u64::from(power), 24, "7z password rounds exponent")?;
-                }
-                None
-            }
             _ => None,
         };
         if let Some(bytes) = bytes {
             crate::limits::check(
                 u64::from(bytes),
-                limits.decoder_memory_bytes,
+                crate::limits::DECODER_MEMORY,
                 "decoder memory",
             )?;
         }
@@ -399,21 +405,17 @@ pub(crate) fn seven_zip(source: &dyn Source) -> crate::Result<Headers> {
             let Some(packed) = streams(&mut bytes) else {
                 return Ok(headers);
             };
-            check_decoder_memory(&packed)?;
+            check_password_rounds(&packed)?;
+            check_header_memory(&packed)?;
             headers.encrypted_headers = packed
                 .folders
                 .iter()
                 .flat_map(|folder| &folder.coders)
                 .any(|coder| coder.id == AES);
             if headers.encrypted_headers {
-                let limits = crate::limits::active().unwrap_or_default();
                 for folder in &packed.folders {
                     for size in &folder.sizes {
-                        crate::limits::check(
-                            *size,
-                            MAX_HEADER.min(limits.decoder_memory_bytes),
-                            "7z header bytes",
-                        )?;
+                        crate::limits::check(*size, MAX_HEADER, "7z header bytes")?;
                     }
                 }
             }
@@ -432,7 +434,7 @@ pub(crate) fn seven_zip(source: &dyn Source) -> crate::Result<Headers> {
         _ => return Ok(headers),
     }
     if let Some(streams) = main_streams(&mut bytes) {
-        check_decoder_memory(&streams)?;
+        check_password_rounds(&streams)?;
         headers.solid = Some(
             streams
                 .unpack_streams

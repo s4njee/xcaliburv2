@@ -397,7 +397,7 @@ fn read_mac_metadata(entry: NonNull<ArchiveEntry>) -> Result<Option<Vec<u8>>> {
     }
     crate::limits::check(
         size as u64,
-        crate::macos_metadata::maximum_bytes(),
+        crate::macos_metadata::MAXIMUM_BYTES,
         "AppleDouble metadata bytes",
     )?;
     // SAFETY: libarchive provides a readable buffer of this length until the
@@ -726,7 +726,7 @@ pub(crate) fn read_entry(
 pub fn visit(
     file: File,
     format: Format,
-    mut include: impl FnMut(&Entry) -> Result<bool>,
+    mut include: impl FnMut(&Entry) -> bool,
     mut visit: impl FnMut(&Entry, &mut dyn crate::entry::EntryContent) -> Result<()>,
 ) -> Result<()> {
     let _locale = Utf8Locale::select()?;
@@ -830,7 +830,7 @@ pub fn visit(
                 archive_entry_is_encrypted(raw) != 0,
             )
         };
-        if !include(&entry)? {
+        if !include(&entry) {
             // Reading the next header skips payload for this member.
             continue;
         }

@@ -31,7 +31,6 @@ pub struct ExtractPlan {
     preview: ExtractPreview,
     observed: Observed,
     rejected_selection: Option<ErrorReport>,
-    limits: super::ExtractionLimits,
     appledouble: bool,
     password: Option<Arc<crate::archive_secret::Secret>>,
 }
@@ -303,8 +302,6 @@ impl ExtractPlan {
             .fold((0u64, 0u64), |(count, bytes), entry| {
                 (count + 1, bytes.saturating_add(entry.bytes))
             });
-        let limits = crate::limits::active().unwrap_or_default();
-        crate::limits::check(staging_bytes, limits.temporary_bytes, "temporary bytes")?;
         let preview = ExtractPreview {
             destination: destination.clone(),
             choice,
@@ -332,7 +329,6 @@ impl ExtractPlan {
             preview,
             observed,
             rejected_selection,
-            limits,
             appledouble: crate::macos_metadata::enabled(),
             password: crate::archive_secret::current(),
         })
@@ -345,10 +341,6 @@ impl ExtractPlan {
 
     pub(super) fn request(&self) -> &Request {
         &self.request
-    }
-
-    pub(super) fn limits(&self) -> super::ExtractionLimits {
-        self.limits
     }
 
     pub(super) fn password(&self) -> Option<Arc<crate::archive_secret::Secret>> {

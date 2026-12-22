@@ -167,7 +167,6 @@ pub(crate) struct FramedReader {
     decoded: Vec<u8>,
     compressed: Vec<u8>,
     decoder: zstd::bulk::Decompressor<'static>,
-    memory: Option<u64>,
 }
 
 impl FramedReader {
@@ -180,7 +179,6 @@ impl FramedReader {
             decoded: Vec::new(),
             compressed: Vec::new(),
             decoder: zstd::bulk::Decompressor::new()?,
-            memory: crate::limits::active().map(|limits| limits.decoder_memory_bytes),
         })
     }
 
@@ -196,14 +194,6 @@ impl FramedReader {
         let start = table.compressed[at];
         let packed = (table.compressed[at + 1] - start) as usize;
         let size = (table.decoded[at + 1] - table.decoded[at]) as usize;
-        if let Some(memory) = self.memory {
-            crate::limits::check(
-                (size as u64).saturating_add(packed as u64),
-                memory,
-                "decoder memory",
-            )
-            .map_err(io::Error::other)?;
-        }
         self.compressed.resize(packed, 0);
         if read_at_most(&*self.source, &mut self.compressed, start)? < packed {
             return Err(io::Error::new(

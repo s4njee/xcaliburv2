@@ -129,7 +129,10 @@ fn locate<R: Read + Seek>(input: &mut R, length: u64) -> Result<Directory> {
                 .find(|&at| le32(&tail, at) == END)
         })
         .ok_or_else(|| {
-            Error::truncated("truncated ZIP archive: no end of central directory record")
+            Error::new(
+                ErrorKind::NotAnArchive,
+                "no ZIP end of central directory record",
+            )
         })?;
     let end_at = tail_start + at as u64;
     let comment_len = (le16(&tail, at + 20) as usize).min(tail_len - at - END_LEN);
@@ -363,8 +366,7 @@ pub(crate) fn scan<R: Read + Seek>(
         ));
     }
     input.seek(SeekFrom::Start(directory.offset))?;
-    let mut central =
-        std::io::BufReader::with_capacity(256 * 1024, (&mut *input).take(directory.size));
+    let mut central = std::io::BufReader::with_capacity(256 * 1024, input.take(directory.size));
     let mut fixed = [0u8; 46];
     let mut variable = Vec::new();
     let mut read = 0u64;
@@ -447,9 +449,6 @@ pub(crate) fn scan<R: Read + Seek>(
         record.method = real_method;
         record.size = extra.size.unwrap_or(size);
         record.packed = extra.packed.unwrap_or(packed);
-        if let Some(limits) = crate::limits::active() {
-            crate::limits::ratio(record.size, record.packed, limits.expansion_ratio)?;
-        }
         record.flags |= flag::PACKED | flag::SIZE;
         // AES-2 leaves the CRC out; it authenticates instead.
         if !(method == AES && crc == 0) {
@@ -508,36 +507,7 @@ pub(crate) fn scan<R: Read + Seek>(
             )));
         }
     }
-    if crate::limits::active().is_some() && !facts.encrypted_directory {
-        drop(central);
-        validate_local_ranges(input, directory.offset, &builder.store.records)?;
-    }
     Ok(facts)
-}
-
-fn validate_local_ranges(
-    input: &mut (impl Read + Seek),
-    central: u64,
-    records: &[Record],
-) -> Result<()> {
-    let mut ordered: Vec<_> = records.iter().collect();
-    ordered.sort_unstable_by_key(|record| record.header);
-    let mut end = 0;
-    for record in ordered {
-        crate::check_interrupt()?;
-        if record.header < end || record.header >= central {
-            return Err(crate::limits::exceeded("overlapping ZIP member ranges", 0));
-        }
-        input.seek(SeekFrom::Start(record.header))?;
-        let header_len = skip_local_header(input)?;
-        end = record
-            .header
-            .checked_add(header_len)
-            .and_then(|start| start.checked_add(record.packed))
-            .filter(|end| *end <= central)
-            .ok_or_else(|| crate::limits::exceeded("overlapping ZIP member ranges", 0))?;
-    }
-    Ok(())
 }
 
 /// Read past the local header that `input` starts at, so that it is at
@@ -604,15 +574,8 @@ pub(crate) fn decoder<'a>(
         STORED => Box::new(raw),
         DEFLATE => Box::new(flate2::read::DeflateDecoder::new(raw)),
         BZIP2 => Box::new(bzip2::read::BzDecoder::new(raw)),
-        ZSTD => Box::new(crate::limits::zstd_decoder(raw)?),
-        XZ => {
-            let memory = crate::limits::decoder_memory(256 << 20);
-            let stream = xz2::stream::Stream::new_stream_decoder(memory.max(1), 0)?;
-            Box::new(crate::limits::DecoderMemory(
-                xz2::read::XzDecoder::new_stream(raw, stream),
-                memory,
-            ))
-        }
+        ZSTD => Box::new(zstd::stream::read::Decoder::new(raw)?),
+        XZ => Box::new(xz2::read::XzDecoder::new(raw)),
         LZMA => {
             // ZIP's LZMA header: version (2), properties length (2),
             // properties. liblzma's "alone" format wants the properties and
@@ -629,12 +592,11 @@ pub(crate) fn decoder<'a>(
             raw.read_exact(&mut alone[..5])
                 .map_err(|_| Error::truncated("ZIP LZMA header is cut short"))?;
             alone[5..].copy_from_slice(&record.size.to_le_bytes());
-            let memory = crate::limits::decoder_memory(256 << 20);
-            let stream = xz2::stream::Stream::new_lzma_decoder(memory.max(1))
+            let stream = xz2::stream::Stream::new_lzma_decoder(u64::MAX)
                 .map_err(|error| Error::corrupt(format!("LZMA: {error}")))?;
-            Box::new(crate::limits::DecoderMemory(
-                xz2::read::XzDecoder::new_stream(std::io::Cursor::new(alone).chain(raw), stream),
-                memory,
+            Box::new(xz2::read::XzDecoder::new_stream(
+                std::io::Cursor::new(alone).chain(raw),
+                stream,
             ))
         }
         _ => return Ok(None),
@@ -725,31 +687,5 @@ impl<R: Read> Read for Checked<R> {
             }
         }
         Ok(n)
-    }
-}
-
-#[cfg(test)]
-mod range_tests {
-    use super::*;
-
-    #[test]
-    fn local_ranges_must_be_distinct() {
-        let mut headers = [0u8; 60];
-        headers[..4].copy_from_slice(&LOCAL.to_le_bytes());
-        headers[30..34].copy_from_slice(&LOCAL.to_le_bytes());
-        let mut input = std::io::Cursor::new(headers);
-        let first = Record::default();
-        let second = Record {
-            header: 30,
-            ..Record::default()
-        };
-        validate_local_ranges(&mut input, 60, &[first, second]).unwrap();
-        let error = validate_local_ranges(&mut input, 60, &[first, first]).unwrap_err();
-        assert_eq!(
-            error.kind(),
-            &ErrorKind::LimitExceeded {
-                limit: "overlapping ZIP member ranges".into()
-            }
-        );
     }
 }
