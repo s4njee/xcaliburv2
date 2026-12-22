@@ -102,11 +102,12 @@ fn revision(metadata: &fs::Metadata) -> Revision {
 
 fn target(sources: &[PathBuf], path: &Path) -> io::Result<Option<Revision>> {
     let expected = target_revision(path)?;
-    if sources.iter().any(|source| source == path
-        || expected.as_ref().is_some_and(|r| {
-            fs::metadata(source).is_ok_and(|meta| revision(&meta).0[..2] == r.0[..2])
-        }))
-    {
+    if sources.iter().any(|source| {
+        source == path
+            || expected.as_ref().is_some_and(|r| {
+                fs::metadata(source).is_ok_and(|meta| revision(&meta).0[..2] == r.0[..2])
+            })
+    }) {
         return Err(io::Error::other("Choose a different path for the copy"));
     }
     Ok(expected)

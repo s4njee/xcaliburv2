@@ -157,6 +157,10 @@ jobs:
           ln -s 7zz "$RUNNER_TEMP/7zip/7z"
           echo "$RUNNER_TEMP/7zip" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/7zip/7z" i > 7z-info.txt && sed -n 2p 7z-info.txt
+      # Ubuntu 24.04 lets AppArmor refuse unprivileged user namespaces, which xs's receiver sandbox needs.
+      - name: Allow user namespaces
+        if: matrix.project == 'xs'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Toolchain
         # rust-toolchain.toml pins the version and its components; rustup installs them.
         run: rustup toolchain install && rustc --version

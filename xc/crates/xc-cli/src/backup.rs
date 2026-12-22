@@ -1006,6 +1006,7 @@ fn run_create(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn write_tar_manifest(
     output: &mut dyn Write,
     path: &Path,
