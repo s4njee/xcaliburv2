@@ -43,16 +43,22 @@ use dir::{
     Finals, ParsedDir,
 };
 
-/// One small file (a WHOLE record) for a worker to write and publish.
+/// Where a queued file's contents are.
+enum Contents {
+    /// In a DATA frame, whose records the jobs it holds share.
+    Records(Arc<ReceivedData>, std::ops::Range<usize>),
+    /// In a file on this machine (a LOCAL record), of this size when it was listed.
+    Local(PathBuf, u64),
+}
+
+/// One small file (a WHOLE record), or a local source, for a worker to write and publish.
 struct WholeJob {
     dir: Arc<DestDir>,
     before: Option<Stat>,
     name: Vec<u8>,
     final_path: PathBuf,
     attrs: Attrs,
-    /// The DATA frame's records, shared by the jobs it holds.
-    records: Arc<ReceivedData>,
-    bytes: std::ops::Range<usize>,
+    contents: Contents,
     /// Reported once the file is in place.
     event: OutputEvent,
     event_path: Vec<u8>,
@@ -64,7 +70,10 @@ struct WholeJob {
 impl WholeJob {
     /// What a queued job is charged: its bytes, and a page for the syscalls a file costs.
     fn charge(&self) -> usize {
-        self.bytes.len() + 4096
+        match &self.contents {
+            Contents::Records(_, bytes) => bytes.len() + 4096,
+            Contents::Local(..) => 4096,
+        }
     }
 
     fn same_dir(&self, other: &WholeJob) -> bool {

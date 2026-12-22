@@ -14986,6 +14986,7 @@ dependencies = [
 name = "xs"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "mimalloc",
  "tempfile",
  "xs-engine",
