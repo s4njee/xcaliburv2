@@ -93,7 +93,7 @@ pub(super) fn header(
 }
 
 /// [`header`] without the Downloads button.
-fn fit(width: f32, sidebar_button: bool, split_button: bool, crumbs: &[f32]) -> Header {
+pub(super) fn fit(width: f32, sidebar_button: bool, split_button: bool, crumbs: &[f32]) -> Header {
     let all = row_width(crumbs);
     let current = crumbs.last().copied().unwrap_or_default();
     let wanted = DRAG + all.min(ELLIPSIS + SEPARATOR + current.min(CURRENT_WANTED));

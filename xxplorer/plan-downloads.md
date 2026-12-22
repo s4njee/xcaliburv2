@@ -187,11 +187,22 @@ Aim: the panel in the mockup, working with the keyboard and the mouse.
 macOS against a local server: progress, pause, a 404, and continuing after `kill -9`. Adding typed
 links is covered by a window test. Not tried on Linux.
 
-- Open in DL-03.1: Settings can't hide the button yet (with DL-03.8). In the narrowest windows it is
-  only in the ••• menu.
+- DL-03.1: in the narrowest windows the button is only in the ••• menu.
 - Open in DL-03.3: links can't be dropped from a browser, because GPUI passes on only file paths.
 - The Mac key is ⇧⌘Y, not ⌥⌘L: the Finder key map already has ⌥⌘L for Go ▸ Downloads.
 - Quitting asks while downloads run, and pauses them.
+
+**DL-03.8 and 03.9 done 2026-12-22**, tested on macOS only.
+
+- Settings ▸ Downloads writes `[downloads]` in `config.toml`; a hand edit applies at once. There is no
+  speed limit until DL-01.7. Tried in the app: the section, hiding the button, a hand edit.
+- "Clear on quit" takes the finished rows off at the next start, so quitting stays quick. The list
+  now keeps when each download finished; a row from before that counts as old.
+- A notice is sent only while xxplorer is behind other apps. With a window in front, the button's
+  dot and the new file's glow (the folder watcher already gave it, UI-25) say it. Downloads that end
+  together share one notice.
+- Downloads count as jobs for the Dock's progress and keep the Mac awake. Covered by tests; the
+  notice and the Dock tile have not been looked at on screen, nor anything on Linux.
 
 ## DL-04 — Links elsewhere in the app
 

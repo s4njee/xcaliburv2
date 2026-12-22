@@ -919,3 +919,27 @@ fn a_full_disk_says_so_and_can_continue_elsewhere() {
     assert!(!named, "half a file got the real name");
     assert_eq!(left, 0, "the partial file still fills the disk");
 }
+
+#[test]
+fn finished_ones_can_leave_the_list_by_age() {
+    let server = Server::new(
+        1000,
+        |path, _| {
+            if path == "bad" { status(404) } else { good() }
+        },
+    );
+    let setup = setup(options());
+    let links = ["good", "bad"].map(|path| server.link(path, &setup.folder));
+    let ids = setup.queue.add(links.into()).unwrap();
+    setup.done(ids[0]);
+    setup.failed(ids[1]);
+    setup
+        .queue
+        .clear_finished(Duration::from_secs(3600))
+        .unwrap();
+    assert_eq!(setup.queue.rows().len(), 2);
+    setup.queue.clear_finished(Duration::ZERO).unwrap();
+    let left: Vec<_> = setup.queue.rows().iter().map(|row| row.id).collect();
+    assert_eq!(left, [ids[1]], "what failed is still to be dealt with");
+    assert_eq!(setup.names(), ["good"], "the file stays");
+}

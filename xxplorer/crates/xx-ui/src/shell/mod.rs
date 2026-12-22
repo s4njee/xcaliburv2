@@ -4093,12 +4093,22 @@ impl Shell {
         } else {
             0.
         };
-        let fit = header_fit::header(
+        let lay_out = if crate::settings::downloads(cx).toolbar_button {
+            header_fit::header
+        } else {
+            header_fit::fit
+        };
+        let fit = lay_out(
             width - (left - 12.) + controls,
             sidebar_hidden,
             split_open.is_some(),
             &widths,
         );
+        if !fit.downloads
+            && let Some(downloads) = crate::downloads::view(cx)
+        {
+            (downloads.read(cx)).no_button(window.window_handle().window_id());
+        }
         // A nav button's own width: in Dark it has a 2 px margin on each side.
         let nav = |width: f32| px(width - if p.panels { 4. } else { 0. });
         // The field is in every frame (hidden while collapsed), so after the first one its
