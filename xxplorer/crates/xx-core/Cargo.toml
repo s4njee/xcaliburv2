@@ -25,6 +25,9 @@ libc.workspace = true
 plist = "1.10"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# SQLite 3.44, which rusqlite needs, is newer than macOS 15's, so the Mac app has its own. Features
+# are shared, so this covers every xxplorer crate that depends on this one.
+rusqlite = { workspace = true, features = ["bundled"] }
 objc2.workspace = true
 objc2-foundation = { workspace = true, features = ["std", "NSArray", "NSBundle", "NSByteCountFormatter", "NSData", "NSDate", "NSDateFormatter", "NSDictionary", "NSError", "NSFileVersion", "NSFormatter", "NSLocale", "NSPropertyList", "NSString", "NSURL", "NSValue"] }
 
