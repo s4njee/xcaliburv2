@@ -3923,7 +3923,6 @@ fn xc_cli_detects_content_and_explains_stream_requirements() {
 #[test]
 fn xc_detects_fragmented_signatures_on_named_pipes() {
     use std::ffi::CString;
-    use std::os::fd::AsRawFd;
     use std::time::{Duration, Instant};
 
     let tmp = tempdir().unwrap();
@@ -3960,13 +3959,10 @@ fn xc_detects_fragmented_signatures_on_named_pipes() {
         writer.write_all(&archive[..1]).unwrap();
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
-            let mut pending = 0;
-            // SAFETY: FIONREAD writes a C int into the supplied storage.
-            let status = unsafe { libc::ioctl(writer.as_raw_fd(), libc::FIONREAD, &mut pending) };
-            if status == 0 && pending == 0 {
+            if !has_unread_bytes(&writer) {
                 break;
             }
-            if status != 0 || Instant::now() > deadline {
+            if Instant::now() > deadline {
                 let _ = child.kill();
                 let _ = child.wait();
                 panic!("archive reader did not consume its first byte ({format})");
@@ -4215,17 +4211,28 @@ fn fifo_output(mut child: std::process::Child) -> Output {
     child.wait_with_output().unwrap()
 }
 
-fn wait_for_fifo_consumption(pipe: &fs::File, child: &mut std::process::Child) {
+/// Whether a FIFO open for reading and writing holds data that nobody has read. FIONREAD can't
+/// tell: on macOS it always gives 0 for such a handle.
+fn has_unread_bytes(pipe: &fs::File) -> bool {
     use std::os::fd::AsRawFd;
+
+    let mut poll = libc::pollfd {
+        fd: pipe.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: poll is one live pollfd, and the descriptor stays open during the call.
+    let ready = unsafe { libc::poll(&mut poll, 1, 0) };
+    assert!(ready >= 0, "{}", std::io::Error::last_os_error());
+    poll.revents & libc::POLLIN != 0
+}
+
+fn wait_for_fifo_consumption(pipe: &fs::File, child: &mut std::process::Child) {
     use std::time::{Duration, Instant};
 
     let timeout = Instant::now() + Duration::from_secs(5);
     loop {
-        let mut pending: libc::c_int = 0;
-        // SAFETY: FIONREAD writes one C int to this live pointer.
-        let status = unsafe { libc::ioctl(pipe.as_raw_fd(), libc::FIONREAD, &mut pending) };
-        assert_eq!(status, 0);
-        if pending == 0 {
+        if !has_unread_bytes(pipe) {
             return;
         }
         if Instant::now() >= timeout {
