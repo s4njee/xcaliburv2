@@ -14858,6 +14858,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "xs-download"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "libc",
+ "rustls",
+ "sha2 0.10.9",
+ "tempfile",
+ "ureq",
+ "url",
+ "xxhash-rust",
+]
+
+[[package]]
 name = "xs-engine"
 version = "0.1.0"
 dependencies = [
@@ -14876,8 +14890,10 @@ dependencies = [
  "x-term",
  "xc-core",
  "xs-browse",
+ "xs-download",
  "xs-wire",
  "xx-image",
+ "xxhash-rust",
  "zeroize",
 ]
 

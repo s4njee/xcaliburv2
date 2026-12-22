@@ -1,28 +1,17 @@
-use super::Checksum;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use ureq::http::{HeaderName, HeaderValue};
 use url::Url;
+use xs_download::{is_url, parse_url, Checksum, Request, Settings};
 
 use crate::job_display::Mode;
 
-pub const DEFAULT_CONNECTIONS: usize = 4;
+/// The command line's choices: the downloads' settings and how the program runs them.
 pub struct Options {
-    pub connections: usize,
-    pub host_connections: Option<usize>,
+    pub settings: Settings,
     pub concurrent: usize,
-    pub min_split: u64,
-    pub tries: usize,
-    pub retry_wait: Duration,
-    pub timeout: Duration,
-    pub connect_timeout: Duration,
-    pub user_agent: String,
-    pub headers: Vec<(HeaderName, HeaderValue)>,
-    pub checksum: Option<Checksum>,
-    pub resume: bool,
-    pub overwrite: bool,
     pub dry_run: bool,
     pub quiet: bool,
     pub progress: Mode,
@@ -30,48 +19,8 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Self {
-            connections: DEFAULT_CONNECTIONS,
-            host_connections: None,
-            concurrent: 4,
-            min_split: 1,
-            tries: 3,
-            retry_wait: Duration::from_secs(1),
-            timeout: Duration::from_secs(30),
-            connect_timeout: Duration::from_secs(15),
-            user_agent: format!("xs-rs/{}", env!("CARGO_PKG_VERSION")),
-            headers: Vec::new(),
-            checksum: None,
-            resume: true,
-            overwrite: false,
-            dry_run: false,
-            quiet: false,
-            progress: Mode::Auto,
-        }
+        Self { settings: Settings::default(), concurrent: 4, dry_run: false, quiet: false, progress: Mode::Auto }
     }
-}
-
-pub struct Job {
-    pub url: Url,
-    pub path: PathBuf,
-}
-
-pub(super) fn is_url(arg: &OsStr) -> bool {
-    let b = arg.as_bytes();
-    b.get(..7).is_some_and(|p| p.eq_ignore_ascii_case(b"http://"))
-        || b.get(..8).is_some_and(|p| p.eq_ignore_ascii_case(b"https://"))
-}
-
-pub(super) fn parse_url(text: &str) -> Result<Url, String> {
-    let mut url = Url::parse(text).map_err(|e| format!("invalid download URL ({e})"))?;
-    if !matches!(url.scheme(), "http" | "https") || !url.has_host() {
-        return Err("expected an HTTP(S) URL".into());
-    }
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err("credentials in a URL are unsupported; use --header with Authorization".into());
-    }
-    url.set_fragment(None);
-    Ok(url)
 }
 
 fn safe_name(bytes: &[u8]) -> bool {
@@ -143,7 +92,7 @@ fn header(name: &str, value: &str) -> Result<(HeaderName, HeaderValue), String> 
     Ok((name, value))
 }
 
-pub(super) fn parse(args: Vec<OsString>) -> Result<(Options, Vec<Job>), String> {
+pub(super) fn parse(args: Vec<OsString>) -> Result<(Options, Vec<Request>), String> {
     let mut iter = args.into_iter();
     let mut opts = Options::default();
     let mut paths = Vec::new();
@@ -173,33 +122,33 @@ pub(super) fn parse(args: Vec<OsString>) -> Result<(Options, Vec<Job>), String> 
         let mut string = || value()?.into_string().map_err(|_| format!("{name} needs UTF-8"));
         match name {
             "--download" if inline.is_none() => {}
-            "-j" | "--jobs" | "-s" | "--split" => opts.connections = number(&string()?, name, 64)? as usize,
-            "-x" | "--max-connection-per-server" => opts.host_connections = Some(number(&string()?, name, 64)? as usize),
+            "-j" | "--jobs" | "-s" | "--split" => opts.settings.connections = number(&string()?, name, 64)? as usize,
+            "-x" | "--max-connection-per-server" => opts.settings.host_connections = Some(number(&string()?, name, 64)? as usize),
             "--max-concurrent-downloads" => opts.concurrent = number(&string()?, name, 32)? as usize,
-            "-k" | "--min-split-size" => opts.min_split = bytes(&string()?)?,
-            "--max-tries" => opts.tries = number(&string()?, name, 100)? as usize,
+            "-k" | "--min-split-size" => opts.settings.min_split = bytes(&string()?)?,
+            "--max-tries" => opts.settings.tries = number(&string()?, name, 100)? as usize,
             "--retry-wait" => {
-                opts.retry_wait = Duration::from_secs(
+                opts.settings.retry_wait = Duration::from_secs(
                     string()?.parse::<u64>().ok().filter(|&n| n <= 3600).ok_or("--retry-wait needs seconds from 0 to 3600")?,
                 )
             }
-            "--timeout" => opts.timeout = Duration::from_secs(number(&string()?, name, 3600)?),
-            "--connect-timeout" => opts.connect_timeout = Duration::from_secs(number(&string()?, name, 3600)?),
+            "--timeout" => opts.settings.timeout = Duration::from_secs(number(&string()?, name, 3600)?),
+            "--connect-timeout" => opts.settings.connect_timeout = Duration::from_secs(number(&string()?, name, 3600)?),
             "--user-agent" => {
                 let user_agent = string()?;
                 HeaderValue::from_str(&user_agent).map_err(|_| "invalid HTTP user agent")?;
-                opts.user_agent = user_agent;
+                opts.settings.user_agent = user_agent;
             }
-            "--referer" => opts.headers.push(header("referer", &string()?)?),
+            "--referer" => opts.settings.headers.push(header("referer", &string()?)?),
             "--header" => {
                 let text = string()?;
                 let (key, value) = text.split_once(':').ok_or("--header needs 'Name: value'")?;
-                opts.headers.push(header(key, value)?);
+                opts.settings.headers.push(header(key, value)?);
             }
-            "--checksum" => opts.checksum = Some(Checksum::parse(&string()?)?),
-            "-c" | "--continue" => opts.resume = boolean(inline, name)?,
-            "--no-continue" if inline.is_none() => opts.resume = false,
-            "--allow-overwrite" => opts.overwrite = boolean(inline, name)?,
+            "--checksum" => opts.settings.checksum = Some(Checksum::parse(&string()?)?),
+            "-c" | "--continue" => opts.settings.resume = boolean(inline, name)?,
+            "--no-continue" if inline.is_none() => opts.settings.resume = false,
+            "--allow-overwrite" => opts.settings.overwrite = boolean(inline, name)?,
             "-d" | "--dir" => dir = Some(PathBuf::from(value()?)),
             "-o" | "--out" => out = Some(value()?),
             "-i" | "--input-file" => lists.push(value()?),
@@ -240,7 +189,7 @@ pub(super) fn parse(args: Vec<OsString>) -> Result<(Options, Vec<Job>), String> 
             return Err("--out takes a filename; use --dir for the folder".into());
         }
     }
-    if urls.len() > 1 && (out.is_some() || opts.checksum.is_some()) {
+    if urls.len() > 1 && (out.is_some() || opts.settings.checksum.is_some()) {
         return Err("--out and --checksum require a single URL".into());
     }
     if dir.is_some() && positional_dest.is_some() {
@@ -265,7 +214,7 @@ pub(super) fn parse(args: Vec<OsString>) -> Result<(Options, Vec<Job>), String> 
             if !seen.insert(path.clone()) {
                 return Err(format!("multiple URLs would write {}", path.display()));
             }
-            Ok(Job { url, path })
+            Ok(Request { url, path })
         })
         .collect::<Result<_, String>>()?;
     Ok((opts, jobs))

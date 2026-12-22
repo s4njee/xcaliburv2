@@ -11,6 +11,7 @@ build = "build.rs"
 [dependencies]
 xs-wire = { path = "../xs-wire" }
 xs-browse = { path = "../xs-browse" }
+xs-download = { path = "../xs-download" }
 x-hosts.workspace = true
 x-term.workspace = true
 xc-core.workspace = true
@@ -31,3 +32,5 @@ zeroize.workspace = true
 
 [dev-dependencies]
 x-docs.workspace = true
+# Checks that xs-download's Rust stage hash matches the C library's.
+xxhash-rust = { workspace = true, features = ["xxh3"] }
