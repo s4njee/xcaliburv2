@@ -74,11 +74,13 @@ fn print_preserves_rotated_text_and_applies_range_and_scale() {
     assert!(matches!(source.open(None), Reply::Pages(_)));
     let mut bounds = Vec::new();
     for scale in [50, 100] {
+        // One range holding one page, not a list of pages.
+        #[allow(clippy::single_range_in_vec_init)]
         let plan = PrintPlan {
             paper: [600., 800.],
             margins: [20.; 4],
             scale,
-            ranges: Vec::from([1..=1]),
+            ranges: vec![1..=1],
             odd: None,
         };
         let (reply, bytes) = source.request(Request::Print(plan));
