@@ -64,7 +64,11 @@ pub fn run_pdf(path: &Path, library: &Path, parent: u32) -> Result<()> {
                 .as_ref()
                 .ok_or_else(|| "PDF is closed".into())
                 .and_then(|doc| annotate::copy(&pdfium, doc, &edits)),
-            Request::Organize { imports, order, edits } => document
+            Request::Organize {
+                imports,
+                order,
+                edits,
+            } => document
                 .as_ref()
                 .ok_or_else(|| "PDF is closed".into())
                 .and_then(|doc| organize::assemble(&pdfium, doc, &imports, &order, &edits)),

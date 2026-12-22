@@ -80,6 +80,7 @@ zip\t''
 rar\t''"
 complete -c xc -n "__fish_xc_using_subcommand create" -l level -d 'Override the format\'s default compression level. See xc help levels' -r
 complete -c xc -n "__fish_xc_using_subcommand create" -l sign -d 'Sign the manifest with a managed key name or key file prefix. Implies --manifest' -r -F
+complete -c xc -n "__fish_xc_using_subcommand create" -l sign-also -d 'Also sign with the selected algorithm' -r -f -a "slh-dsa\t''"
 complete -c xc -n "__fish_xc_using_subcommand create" -l hash -d 'Select manifest hashes. Repeat this option or separate values with commas' -r -f -a "blake3\t''
 sha256\t''
 sha3-256\t''
@@ -89,10 +90,14 @@ mac\t''
 portable\t''"
 complete -c xc -n "__fish_xc_using_subcommand create" -l prefix -d 'Prepend this relative path to member names' -r -F
 complete -c xc -n "__fish_xc_using_subcommand create" -l split-size -d 'Write independent tar shards of at most this size (for example 1G)' -r
-complete -c xc -n "__fish_xc_using_subcommand create" -l encrypt -d 'Encrypt a ZIP with AES or the legacy ZipCrypto method' -r -f -a "aes\t''
-zipcrypto\t''"
+complete -c xc -n "__fish_xc_using_subcommand create" -l encrypt -d 'Encrypt a ZIP with AES or the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does' -r -f -a "aes\t''
+zipcrypto\t''
+age\t'The whole archive inside an age file, as a name ending in .age chooses'"
 complete -c xc -n "__fish_xc_using_subcommand create" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
 complete -c xc -n "__fish_xc_using_subcommand create" -l password-fd -d 'Read the password from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand create" -s r -l recipient -d 'Encrypt to RECIPIENT: age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. Used with a name ending in .age, or --encrypt age' -r
+complete -c xc -n "__fish_xc_using_subcommand create" -s R -l recipients-file -d 'Encrypt to every recipient in FILE, one a line, as age -R reads it' -r -F
+complete -c xc -n "__fish_xc_using_subcommand create" -l work-factor -d 'For a passphrase, scrypt\'s work factor: log2 of N, 10 to 30. By default age picks one that takes about a second on this machine' -r
 complete -c xc -n "__fish_xc_using_subcommand create" -s T -l threads -d 'Use at most N compression and hashing workers (default: one per processor)' -r
 complete -c xc -n "__fish_xc_using_subcommand create" -l memory-limit -d 'Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)' -r
 complete -c xc -n "__fish_xc_using_subcommand create" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
@@ -131,6 +136,7 @@ zip\t''
 rar\t''"
 complete -c xc -n "__fish_xc_using_subcommand c" -l level -d 'Override the format\'s default compression level. See xc help levels' -r
 complete -c xc -n "__fish_xc_using_subcommand c" -l sign -d 'Sign the manifest with a managed key name or key file prefix. Implies --manifest' -r -F
+complete -c xc -n "__fish_xc_using_subcommand c" -l sign-also -d 'Also sign with the selected algorithm' -r -f -a "slh-dsa\t''"
 complete -c xc -n "__fish_xc_using_subcommand c" -l hash -d 'Select manifest hashes. Repeat this option or separate values with commas' -r -f -a "blake3\t''
 sha256\t''
 sha3-256\t''
@@ -140,10 +146,14 @@ mac\t''
 portable\t''"
 complete -c xc -n "__fish_xc_using_subcommand c" -l prefix -d 'Prepend this relative path to member names' -r -F
 complete -c xc -n "__fish_xc_using_subcommand c" -l split-size -d 'Write independent tar shards of at most this size (for example 1G)' -r
-complete -c xc -n "__fish_xc_using_subcommand c" -l encrypt -d 'Encrypt a ZIP with AES or the legacy ZipCrypto method' -r -f -a "aes\t''
-zipcrypto\t''"
+complete -c xc -n "__fish_xc_using_subcommand c" -l encrypt -d 'Encrypt a ZIP with AES or the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does' -r -f -a "aes\t''
+zipcrypto\t''
+age\t'The whole archive inside an age file, as a name ending in .age chooses'"
 complete -c xc -n "__fish_xc_using_subcommand c" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
 complete -c xc -n "__fish_xc_using_subcommand c" -l password-fd -d 'Read the password from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand c" -s r -l recipient -d 'Encrypt to RECIPIENT: age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. Used with a name ending in .age, or --encrypt age' -r
+complete -c xc -n "__fish_xc_using_subcommand c" -s R -l recipients-file -d 'Encrypt to every recipient in FILE, one a line, as age -R reads it' -r -F
+complete -c xc -n "__fish_xc_using_subcommand c" -l work-factor -d 'For a passphrase, scrypt\'s work factor: log2 of N, 10 to 30. By default age picks one that takes about a second on this machine' -r
 complete -c xc -n "__fish_xc_using_subcommand c" -s T -l threads -d 'Use at most N compression and hashing workers (default: one per processor)' -r
 complete -c xc -n "__fish_xc_using_subcommand c" -l memory-limit -d 'Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)' -r
 complete -c xc -n "__fish_xc_using_subcommand c" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
@@ -172,7 +182,7 @@ complete -c xc -n "__fish_xc_using_subcommand c" -l strict -d 'Fail if the opera
 complete -c xc -n "__fish_xc_using_subcommand c" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
 complete -c xc -n "__fish_xc_using_subcommand c" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c xc -n "__fish_xc_using_subcommand verify" -l tree -d 'Compare a restored directory with the supplied manifest' -r -F
-complete -c xc -n "__fish_xc_using_subcommand verify" -l key -d 'Require both signatures using a trusted key name, public key file, or key prefix' -r -F
+complete -c xc -n "__fish_xc_using_subcommand verify" -l key -d 'Require the manifest signatures using a trusted key name, public key file, or key prefix' -r -F
 complete -c xc -n "__fish_xc_using_subcommand verify" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
 always\t'Also log progress when stderr is redirected'
 plain\t'Print periodic, screen-reader-friendly sentences without redraws'
@@ -191,6 +201,7 @@ complete -c xc -n "__fish_xc_using_subcommand verify" -l strict -d 'Fail if the 
 complete -c xc -n "__fish_xc_using_subcommand verify" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
 complete -c xc -n "__fish_xc_using_subcommand verify" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c xc -n "__fish_xc_using_subcommand sign" -l key -d 'Managed signing key name or prefix of the signing key files' -r -F
+complete -c xc -n "__fish_xc_using_subcommand sign" -l sign-also -d 'Also sign with the selected algorithm' -r -f -a "slh-dsa\t''"
 complete -c xc -n "__fish_xc_using_subcommand sign" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
 complete -c xc -n "__fish_xc_using_subcommand sign" -l password-fd -d 'Read the password from an already-open descriptor' -r
 complete -c xc -n "__fish_xc_using_subcommand sign" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
@@ -223,6 +234,7 @@ complete -c xc -n "__fish_xc_using_subcommand key; and not __fish_seen_subcomman
 complete -c xc -n "__fish_xc_using_subcommand key; and not __fish_seen_subcommand_from new list show trust protect export import" -f -a "protect" -d 'Encrypt a private key or save its passphrase in the system wallet'
 complete -c xc -n "__fish_xc_using_subcommand key; and not __fish_seen_subcommand_from new list show trust protect export import" -f -a "export" -d 'Print a private key for offline recovery'
 complete -c xc -n "__fish_xc_using_subcommand key; and not __fish_seen_subcommand_from new list show trust protect export import" -f -a "import" -d 'Recover a private key from a printable backup'
+complete -c xc -n "__fish_xc_using_subcommand key; and __fish_seen_subcommand_from new" -l sign-also -d 'Also generate an SLH-DSA key for optional hash-based signatures' -r -f -a "slh-dsa\t''"
 complete -c xc -n "__fish_xc_using_subcommand key; and __fish_seen_subcommand_from new" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
 complete -c xc -n "__fish_xc_using_subcommand key; and __fish_seen_subcommand_from new" -l password-fd -d 'Read the password from an already-open descriptor' -r
 complete -c xc -n "__fish_xc_using_subcommand key; and __fish_seen_subcommand_from new" -l warnings-file -d 'Write every warning to a new file' -r -F
@@ -329,6 +341,7 @@ complete -c xc -n "__fish_xc_using_subcommand manifest" -l warnings-file -d 'Wri
 complete -c xc -n "__fish_xc_using_subcommand manifest" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
 always\t''
 never\t''"
+complete -c xc -n "__fish_xc_using_subcommand manifest" -l dupes -d 'List members with the same contents and the space they waste. Reads the archive\'s manifest when it has one (a .manifest file, a sidecar or the embedded copy)'
 complete -c xc -n "__fish_xc_using_subcommand manifest" -l outboard -d 'Record BLAKE3 range proofs for members larger than 64 MiB'
 complete -c xc -n "__fish_xc_using_subcommand manifest" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
 complete -c xc -n "__fish_xc_using_subcommand manifest" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
@@ -491,6 +504,9 @@ complete -c xc -n "__fish_xc_using_subcommand grep" -s h -l help -d 'Print help 
 complete -c xc -n "__fish_xc_using_subcommand list" -l sort -d 'Sort by name, size, or modification date' -r -f -a "name\t''
 size\t''
 date\t''"
+complete -c xc -n "__fish_xc_using_subcommand list" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
+complete -c xc -n "__fish_xc_using_subcommand list" -l password-fd -d 'Read the password from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand list" -l identity -d 'Open an age-encrypted archive with the identities in FILE: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files' -r -F
 complete -c xc -n "__fish_xc_using_subcommand list" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
 always\t'Also log progress when stderr is redirected'
 plain\t'Print periodic, screen-reader-friendly sentences without redraws'
@@ -515,6 +531,9 @@ complete -c xc -n "__fish_xc_using_subcommand list" -l no-config -d 'Ignore the 
 complete -c xc -n "__fish_xc_using_subcommand l" -l sort -d 'Sort by name, size, or modification date' -r -f -a "name\t''
 size\t''
 date\t''"
+complete -c xc -n "__fish_xc_using_subcommand l" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
+complete -c xc -n "__fish_xc_using_subcommand l" -l password-fd -d 'Read the password from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand l" -l identity -d 'Open an age-encrypted archive with the identities in FILE: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files' -r -F
 complete -c xc -n "__fish_xc_using_subcommand l" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
 always\t'Also log progress when stderr is redirected'
 plain\t'Print periodic, screen-reader-friendly sentences without redraws'
@@ -539,6 +558,9 @@ complete -c xc -n "__fish_xc_using_subcommand l" -l no-config -d 'Ignore the con
 complete -c xc -n "__fish_xc_using_subcommand ls" -l sort -d 'Sort by name, size, or modification date' -r -f -a "name\t''
 size\t''
 date\t''"
+complete -c xc -n "__fish_xc_using_subcommand ls" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
+complete -c xc -n "__fish_xc_using_subcommand ls" -l password-fd -d 'Read the password from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand ls" -l identity -d 'Open an age-encrypted archive with the identities in FILE: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files' -r -F
 complete -c xc -n "__fish_xc_using_subcommand ls" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
 always\t'Also log progress when stderr is redirected'
 plain\t'Print periodic, screen-reader-friendly sentences without redraws'
@@ -560,6 +582,9 @@ complete -c xc -n "__fish_xc_using_subcommand ls" -s q -l quiet -d 'Hide progres
 complete -c xc -n "__fish_xc_using_subcommand ls" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
 complete -c xc -n "__fish_xc_using_subcommand ls" -l strict -d 'Fail if the operation encounters any warnings'
 complete -c xc -n "__fish_xc_using_subcommand ls" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand info" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
+complete -c xc -n "__fish_xc_using_subcommand info" -l password-fd -d 'Read the password from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand info" -l identity -d 'Open an age-encrypted archive with the identities in FILE: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files' -r -F
 complete -c xc -n "__fish_xc_using_subcommand info" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
 always\t'Also log progress when stderr is redirected'
 plain\t'Print periodic, screen-reader-friendly sentences without redraws'
@@ -576,6 +601,9 @@ complete -c xc -n "__fish_xc_using_subcommand info" -s v -l verbose -d 'Print pr
 complete -c xc -n "__fish_xc_using_subcommand info" -l strict -d 'Fail if the operation encounters any warnings'
 complete -c xc -n "__fish_xc_using_subcommand info" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
 complete -c xc -n "__fish_xc_using_subcommand info" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xc -n "__fish_xc_using_subcommand i" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
+complete -c xc -n "__fish_xc_using_subcommand i" -l password-fd -d 'Read the password from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand i" -l identity -d 'Open an age-encrypted archive with the identities in FILE: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files' -r -F
 complete -c xc -n "__fish_xc_using_subcommand i" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
 always\t'Also log progress when stderr is redirected'
 plain\t'Print periodic, screen-reader-friendly sentences without redraws'
@@ -596,6 +624,7 @@ complete -c xc -n "__fish_xc_using_subcommand cat" -l tail -d 'Write the last N 
 complete -c xc -n "__fish_xc_using_subcommand cat" -l range -d 'Write an inclusive zero-based byte range A-B for each member' -r
 complete -c xc -n "__fish_xc_using_subcommand cat" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
 complete -c xc -n "__fish_xc_using_subcommand cat" -l password-fd -d 'Read the password from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand cat" -l identity -d 'Open an age-encrypted archive with the identities in FILE: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files' -r -F
 complete -c xc -n "__fish_xc_using_subcommand cat" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
 always\t'Also log progress when stderr is redirected'
 plain\t'Print periodic, screen-reader-friendly sentences without redraws'
@@ -615,6 +644,7 @@ complete -c xc -n "__fish_xc_using_subcommand cat" -l no-config -d 'Ignore the c
 complete -c xc -n "__fish_xc_using_subcommand cat" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c xc -n "__fish_xc_using_subcommand view" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
 complete -c xc -n "__fish_xc_using_subcommand view" -l password-fd -d 'Read the password from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand view" -l identity -d 'Open an age-encrypted archive with the identities in FILE: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files' -r -F
 complete -c xc -n "__fish_xc_using_subcommand view" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
 always\t'Also log progress when stderr is redirected'
 plain\t'Print periodic, screen-reader-friendly sentences without redraws'
@@ -655,8 +685,13 @@ backup\t''"
 complete -c xc -n "__fish_xc_using_subcommand extract" -l size-hint -d 'Expected number of archive bytes when reading a pipe' -r
 complete -c xc -n "__fish_xc_using_subcommand extract" -l strip-components -d 'Drop this many leading path components from each member name' -r
 complete -c xc -n "__fish_xc_using_subcommand extract" -l glob -d 'Match a glob against archive paths. May be repeated' -r
+complete -c xc -n "__fish_xc_using_subcommand extract" -l max-ratio -d 'Stop if the files would be more than N times the archive\'s size, once past 1 GiB (default 1000; 0 turns it off)' -r
+complete -c xc -n "__fish_xc_using_subcommand extract" -l max-entries -d 'Stop past N members (default 1000000; 0 turns it off)' -r
+complete -c xc -n "__fish_xc_using_subcommand extract" -l max-size -d 'Stop if the files would pass SIZE, such as 500G (default: the destination\'s free space; 0 turns it off)' -r
+complete -c xc -n "__fish_xc_using_subcommand extract" -l max-depth -d 'Stop at a member more than N levels deep (default 256; 0 turns it off)' -r
 complete -c xc -n "__fish_xc_using_subcommand extract" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
 complete -c xc -n "__fish_xc_using_subcommand extract" -l password-fd -d 'Read the password from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand extract" -l identity -d 'Open an age-encrypted archive with the identities in FILE: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files' -r -F
 complete -c xc -n "__fish_xc_using_subcommand extract" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
 always\t'Also log progress when stderr is redirected'
 plain\t'Print periodic, screen-reader-friendly sentences without redraws'
@@ -677,6 +712,7 @@ complete -c xc -n "__fish_xc_using_subcommand extract" -l no-verify -d 'Skip dig
 complete -c xc -n "__fish_xc_using_subcommand extract" -l keep-mac-metadata -d 'Keep AppleDouble and Finder metadata when unpacking ZIPs'
 complete -c xc -n "__fish_xc_using_subcommand extract" -l no-input -d 'Never prompt for a conflict, even on a terminal'
 complete -c xc -n "__fish_xc_using_subcommand extract" -l re-root -d 'Drop the parent of each selected member or subtree'
+complete -c xc -n "__fish_xc_using_subcommand extract" -l no-limits -d 'Turn off every limit against archive bombs. Only for archives you trust'
 complete -c xc -n "__fish_xc_using_subcommand extract" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
 complete -c xc -n "__fish_xc_using_subcommand extract" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
 complete -c xc -n "__fish_xc_using_subcommand extract" -l strict -d 'Fail if the operation encounters any warnings'
@@ -692,8 +728,13 @@ backup\t''"
 complete -c xc -n "__fish_xc_using_subcommand x" -l size-hint -d 'Expected number of archive bytes when reading a pipe' -r
 complete -c xc -n "__fish_xc_using_subcommand x" -l strip-components -d 'Drop this many leading path components from each member name' -r
 complete -c xc -n "__fish_xc_using_subcommand x" -l glob -d 'Match a glob against archive paths. May be repeated' -r
+complete -c xc -n "__fish_xc_using_subcommand x" -l max-ratio -d 'Stop if the files would be more than N times the archive\'s size, once past 1 GiB (default 1000; 0 turns it off)' -r
+complete -c xc -n "__fish_xc_using_subcommand x" -l max-entries -d 'Stop past N members (default 1000000; 0 turns it off)' -r
+complete -c xc -n "__fish_xc_using_subcommand x" -l max-size -d 'Stop if the files would pass SIZE, such as 500G (default: the destination\'s free space; 0 turns it off)' -r
+complete -c xc -n "__fish_xc_using_subcommand x" -l max-depth -d 'Stop at a member more than N levels deep (default 256; 0 turns it off)' -r
 complete -c xc -n "__fish_xc_using_subcommand x" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
 complete -c xc -n "__fish_xc_using_subcommand x" -l password-fd -d 'Read the password from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand x" -l identity -d 'Open an age-encrypted archive with the identities in FILE: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files' -r -F
 complete -c xc -n "__fish_xc_using_subcommand x" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
 always\t'Also log progress when stderr is redirected'
 plain\t'Print periodic, screen-reader-friendly sentences without redraws'
@@ -714,6 +755,7 @@ complete -c xc -n "__fish_xc_using_subcommand x" -l no-verify -d 'Skip digest ch
 complete -c xc -n "__fish_xc_using_subcommand x" -l keep-mac-metadata -d 'Keep AppleDouble and Finder metadata when unpacking ZIPs'
 complete -c xc -n "__fish_xc_using_subcommand x" -l no-input -d 'Never prompt for a conflict, even on a terminal'
 complete -c xc -n "__fish_xc_using_subcommand x" -l re-root -d 'Drop the parent of each selected member or subtree'
+complete -c xc -n "__fish_xc_using_subcommand x" -l no-limits -d 'Turn off every limit against archive bombs. Only for archives you trust'
 complete -c xc -n "__fish_xc_using_subcommand x" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
 complete -c xc -n "__fish_xc_using_subcommand x" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
 complete -c xc -n "__fish_xc_using_subcommand x" -l strict -d 'Fail if the operation encounters any warnings'
@@ -767,6 +809,7 @@ complete -c xc -n "__fish_xc_using_subcommand decompress" -l no-config -d 'Ignor
 complete -c xc -n "__fish_xc_using_subcommand decompress" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c xc -n "__fish_xc_using_subcommand test" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
 complete -c xc -n "__fish_xc_using_subcommand test" -l password-fd -d 'Read the password from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand test" -l identity -d 'Open an age-encrypted archive with the identities in FILE: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files' -r -F
 complete -c xc -n "__fish_xc_using_subcommand test" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
 always\t'Also log progress when stderr is redirected'
 plain\t'Print periodic, screen-reader-friendly sentences without redraws'
@@ -783,6 +826,7 @@ complete -c xc -n "__fish_xc_using_subcommand test" -l no-config -d 'Ignore the 
 complete -c xc -n "__fish_xc_using_subcommand test" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c xc -n "__fish_xc_using_subcommand t" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
 complete -c xc -n "__fish_xc_using_subcommand t" -l password-fd -d 'Read the password from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand t" -l identity -d 'Open an age-encrypted archive with the identities in FILE: AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1… lines, as age-keygen writes them. Repeat for more files' -r -F
 complete -c xc -n "__fish_xc_using_subcommand t" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
 always\t'Also log progress when stderr is redirected'
 plain\t'Print periodic, screen-reader-friendly sentences without redraws'

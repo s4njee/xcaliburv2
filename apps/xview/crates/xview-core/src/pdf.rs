@@ -4,7 +4,11 @@ use std::io::{self, Read, Write};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use zeroize::Zeroizing;
 
-use crate::{image_edit::ImageEdit, organize::{ImportedPdf, OrganizedPage}, print::PrintPlan};
+use crate::{
+    image_edit::ImageEdit,
+    organize::{ImportedPdf, OrganizedPage},
+    print::PrintPlan,
+};
 
 pub const MAX_PDF_BYTES: u64 = 512 << 20;
 pub const MAX_PAGES: usize = 100_000;
@@ -80,13 +84,24 @@ pub enum AnnotationKind {
 // An open command may contain a password. Keep requests out of logs and use only the pipe.
 #[derive(Deserialize, Serialize)]
 pub enum Request {
-    Open { password: Option<String> },
+    Open {
+        password: Option<String>,
+    },
     Render(Region),
-    Text { page: u32 },
+    Text {
+        page: u32,
+    },
     Print(PrintPlan),
-    PrintImage { plan: PrintPlan, edit: ImageEdit },
+    PrintImage {
+        plan: PrintPlan,
+        edit: ImageEdit,
+    },
     Annotate(Vec<Annotation>),
-    Organize { imports: Vec<ImportedPdf>, order: Vec<OrganizedPage>, edits: Vec<Annotation> },
+    Organize {
+        imports: Vec<ImportedPdf>,
+        order: Vec<OrganizedPage>,
+        edits: Vec<Annotation>,
+    },
 }
 
 #[derive(Debug, Deserialize, Serialize)]

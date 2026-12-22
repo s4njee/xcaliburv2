@@ -1989,6 +1989,13 @@ def xsh_step(step, peer):
             assert next(args) == "{SSH}"
         elif arg == "--rsync-path={BIN}":
             continue
+        elif arg.startswith(("--files-from=:", "--files-from=fakehost:")):
+            # Over xsh a remote list is :PATH, and a relative one starts at the peer's home
+            # rather than in the fixture.
+            _, _, path = arg.partition(":")
+            if not path.startswith("{ROOT}"):
+                path = "{ROOT}/" + path
+            result.append("--files-from=:" + path)
         elif fixture_remote(arg):
             _, _, path = arg.partition(":")
             result.append(f"xsh:{peer}:{path}")
@@ -2156,7 +2163,9 @@ def main():
     selected = [c for c in CASES
                 if not args.filter or any(f in c.name for f in args.filter)]
     if args.xsh_peer:
-        selected = [c for c in selected if any(fixture_remote(arg) for step in c.steps for arg in step)]
+        # xsh has no remote shell command, so the cases where that command fails are ssh's alone.
+        selected = [c for c in selected if any(fixture_remote(arg) for step in c.steps for arg in step)
+                    and not any(arg == "--rsync-path=/bin/false" for step in c.steps for arg in step)]
     if args.list:
         for c in selected:
             print(c.name)

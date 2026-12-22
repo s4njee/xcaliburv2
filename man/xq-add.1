@@ -8,7 +8,7 @@ xq\-add \- Queue a command
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxq add\fR [\fB\-g\fR|\fB\-\-group\fR] [\fB\-n\fR|\fB\-\-name\fR] [\fB\-l\fR|\fB\-\-label\fR] [\fB\-p\fR|\fB\-\-priority\fR] [\fB\-\-after\fR] [\fB\-\-after\-any\fR] [\fB\-\-at\fR] [\fB\-\-now\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-on\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-\-timeout\fR] [\fB\-\-retry\fR] [\fB\-\-retry\-delay\fR] [\fB\-\-backoff\fR] [\fB\-\-retry\-on\fR] [\fB\-\-retry\-interrupted\fR] [\fB\-\-on\-success\fR] [\fB\-\-on\-failure\fR] [\fB\-\-on\-finish\fR] [\fB\-\-notify\fR] [\fB\-w\fR|\fB\-\-wait\fR] [\fB\-f\fR|\fB\-\-follow\fR] [\fB\-e\fR|\fB\-\-env\fR] [\fB\-s\fR|\fB\-\-shell\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fICOMMAND\fR> 
+\fBxq add\fR [\fB\-g\fR|\fB\-\-group\fR] [\fB\-\-queue\-host\fR] [\fB\-n\fR|\fB\-\-name\fR] [\fB\-l\fR|\fB\-\-label\fR] [\fB\-p\fR|\fB\-\-priority\fR] [\fB\-\-after\fR] [\fB\-\-after\-any\fR] [\fB\-\-at\fR] [\fB\-\-now\fR] [\fB\-\-on\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-timeout\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-\-retry\fR] [\fB\-\-retry\-delay\fR] [\fB\-\-backoff\fR] [\fB\-\-retry\-on\fR] [\fB\-\-retry\-interrupted\fR] [\fB\-\-on\-success\fR] [\fB\-\-on\-failure\fR] [\fB\-\-on\-finish\fR] [\fB\-\-notify\fR] [\fB\-w\fR|\fB\-\-wait\fR] [\fB\-f\fR|\fB\-\-follow\fR] [\fB\-e\fR|\fB\-\-env\fR] [\fB\-s\fR|\fB\-\-shell\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fICOMMAND\fR> 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -19,6 +19,9 @@ Queue a command
 .TP
 \fB\-g\fR, \fB\-\-group\fR \fI<GROUP>\fR [default: default]
 The job\*(Aqs group; each group has its own number of slots
+.TP
+\fB\-\-queue\-host\fR \fI<PEER>\fR
+Address the queue on a paired xsh peer
 .TP
 \fB\-n\fR, \fB\-\-name\fR \fI<NAME>\fR
 A name to refer to it by, unique among jobs that have not finished
@@ -41,20 +44,20 @@ Not before TIME: 02:00, tomorrow 9:00, in 2h, 2026\-12\-24 18:00
 \fB\-\-now\fR
 Start at once, past its group\*(Aqs slots and pause
 .TP
+\fB\-\-on\fR \fI<HOST>\fR
+Run on a host from hosts.toml, or `any` for the least loaded one
+.TP
 \fB\-q\fR, \fB\-\-quiet\fR
 Print less: errors only
 .TP
-\fB\-\-on\fR \fI<HOST>\fR
-Run on a host from hosts.toml, or `any` for the least loaded one
+\fB\-\-timeout\fR \fI<DURATION>\fR
+Stop it after this long: SIGTERM, then SIGKILL 10s later (timed_out)
 .TP
 \fB\-v\fR, \fB\-\-verbose\fR
 Print more
 .TP
 \fB\-\-color\fR \fI<WHEN>\fR [default: auto]
 Colour: auto, always or never
-.TP
-\fB\-\-timeout\fR \fI<DURATION>\fR
-Stop it after this long: SIGTERM, then SIGKILL 10s later (timed_out)
 .TP
 \fB\-\-retry\fR \fI<N>\fR [default: 0]
 Try again up to N times when it fails or times out

@@ -235,7 +235,8 @@ if [ "$1" = down ]; then
   exit 255
 fi
 echo "$$" >> "$FLEET/pids"
-exec /bin/sh -c "$2"
+# The command is one "/bin/sh -c ...". Without exec, dash stays as its parent.
+exec /bin/sh -c "exec $2"
 "#,
         );
         write(
