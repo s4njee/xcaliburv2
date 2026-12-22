@@ -436,7 +436,21 @@ impl FilterList {
             rule.cvs = true;
             rule.merged = Some(Box::new(self.cvs_list(&rule)));
         } else if merge {
+            // `merge FILE`: its rules, read now, stand in its place (`-` is stdin). A
+            // missing file is rsync's "error in file IO".
             if ch == b'.' {
+                let name = String::from_utf8_lossy(pat).into_owned();
+                let content = if pat == b"-" {
+                    let mut input = Vec::new();
+                    std::io::Read::read_to_end(&mut std::io::stdin().lock(), &mut input).map(|_| input)
+                } else {
+                    fs::read(&name)
+                };
+                let content = content.map_err(|error| {
+                    format!("{}exclude file {name}: {}", crate::cli::OPEN_FAILED, crate::errors::describe(&error))
+                })?;
+                let no_prefix = rule.modifiers.iter().any(|m| matches!(m, b'+' | b'-' | b'C'));
+                self.load_merge(&content, &rule, no_prefix);
                 return Ok(());
             }
             rule.merge = true;
@@ -639,7 +653,10 @@ impl FilterList {
             if !rule.merge || (rule.sides != 0 && rule.sides & if receiver { 2 } else { 1 } == 0) {
                 continue;
             }
-            let file = physical.join(String::from_utf8_lossy(&rule.text).as_ref());
+            // `dir-merge /.rsync-filter` (what -F adds) names the file in each directory, as rsync
+            // reads it: joined whole, a leading slash would make it the root's.
+            let name = String::from_utf8_lossy(&rule.text);
+            let file = physical.join(name.trim_start_matches('/'));
             let mut local = FilterList { rules: Vec::new(), from0: self.from0 };
             if let Ok(content) = fs::read(file) {
                 let no_prefix = rule.modifiers.iter().any(|m| matches!(m, b'+' | b'-' | b'C'));
@@ -727,6 +744,23 @@ impl FilterList {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_merge_file_is_read_in_place() {
+        let dir = std::env::temp_dir().join(format!("xs-merge-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("rules");
+        fs::write(&file, b"# a comment\n+ keep.log\n- *.log\n").unwrap();
+        let mut filters = FilterList::default();
+        filters.add_filter(b"- first").unwrap();
+        filters.add_filter(format!("merge {}", file.display()).as_bytes()).unwrap();
+        filters.add_filter(format!(".- {}", file.display()).as_bytes()).unwrap();
+        let rules: Vec<String> = filters.to_strings().iter().map(|rule| String::from_utf8_lossy(rule).into_owned()).collect();
+        assert_eq!(rules, ["- first", "+ keep.log", "- *.log", "- + keep.log", "- - *.log"]);
+        let error = filters.add_filter(format!("merge {}", dir.join("none").display()).as_bytes()).unwrap_err();
+        assert!(error.starts_with("failed to open exclude file "), "{error}");
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     fn list(rules: &[&str]) -> FilterList {
         let mut list = FilterList::default();

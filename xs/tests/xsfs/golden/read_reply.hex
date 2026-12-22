@@ -1,0 +1,12 @@
+# READ reply, id 10: 5 bytes "hello", eof
+# Written by make.py from docs/xsfs-protocol.md.
+25 00 00 00                                      # length
+06 00                                            # opcode
+01 00                                            # flags
+0a 00 00 00 00 00 00 00                          # id
+00 00 00 00                                      # status
+00 00 00 00                                      # reserved
+05 00 00 00                                      # count
+01                                               # eof
+00 00 00                                         # reserved
+68 65 6c 6c 6f                                   # data

@@ -19,7 +19,7 @@ fn fakessh() -> PathBuf {
 
 fn scratch(tag: &str) -> PathBuf {
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    let root = std::env::temp_dir().join(format!("xs-rs-attributes-{tag}-{}-{nanos}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("xs-attributes-{tag}-{}-{nanos}", std::process::id()));
     fs::create_dir_all(&root).unwrap();
     root
 }
@@ -70,7 +70,7 @@ fn sync(root: &Path, args: &[&str], direction: &Direction) -> Output {
     output
 }
 
-/// xs-rs at the other end, and the C++ xs when XS_BIN is set.
+/// xs at the other end, and the C++ xs when XS_BIN is set.
 fn servers() -> Vec<PathBuf> {
     let mut servers = vec![xs_rs()];
     servers.extend(std::env::var_os("XS_BIN").map(PathBuf::from));

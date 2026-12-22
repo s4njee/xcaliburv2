@@ -28,6 +28,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import platform
 import shlex
 import shutil
@@ -45,6 +46,9 @@ ARCHES = {'x86_64': 'amd64', 'aarch64': 'arm64', 'arm64': 'arm64'}
 
 
 ENGINES = ('xs', 'xs-rs')
+# MONO-7 moved the C++ engine out of xs/ after this commit: the last C++ release, which a plan's
+# C++ arm (tool "xs") names as its rev.
+LAST_CPP = '7a8a0ff6'
 XS_RS_TREE = 'xs/rs'  # xs-rs's version stamp is the newest commit that touched this folder
 
 
@@ -140,7 +144,7 @@ def xs_rs_version_problem(version, stamp):
         return 'does not run'
     if '-dirty' in version:
         return f'was built from a dirty tree ("{version}")'
-    if not version.startswith('xs-rs ') or not version.endswith(f'git {stamp})'):
+    if not version.startswith(('xs ', 'xs-rs ')) or not version.endswith(f'git {stamp})'):
         return f'reports "{version}", expected git {stamp}'
     return None
 
@@ -157,9 +161,11 @@ mkdir src
 tar -x -C src -f source.tar
 rm -f ./source.tar
 cd src
-XS_RS_GIT_HASH="$1" CARGO_TARGET_DIR="$HOME/.cache/xsbench-build/target" cargo build --release --locked -p xs-rs --bin xs-rs
+# The package and binary are `xs` since MONO-7, `xs-rs` in older commits.
+bin=$(sed -n -e 's/^name = "\\(xs\\)"$/\\1/p' -e 's/^name = "\\(xs-rs\\)"$/\\1/p' xs/rs/xs-rs/Cargo.toml | head -n 1)
+XS_RS_GIT_HASH="$1" CARGO_TARGET_DIR="$HOME/.cache/xsbench-build/target" cargo build --release --locked -p "$bin" --bin "$bin"
 cd ..
-cp target/release/xs-rs xs-rs.built
+cp "target/release/$bin" xs-rs.built
 rm -rf ./src
 ./xs-rs.built --version
 """
@@ -219,6 +225,12 @@ def build_xs_rs(revision, rebuild=False, builders=()):
     return record
 
 
+def package_name(source):
+    """The Rust engine's package and binary in an exported commit: `xs` since MONO-7, `xs-rs` before."""
+    manifest = (pathlib.Path(source) / 'xs' / 'rs' / 'xs-rs' / 'Cargo.toml').read_text()
+    return re.search(r'^name = "(xs|xs-rs)"$', manifest, re.M).group(1)
+
+
 def build_here(output, tarball, stamp, log, binary):
     """Build xs-rs on this machine, on disk beside the build (the tree is too large for a RAM /tmp)."""
     source = output / 'src'
@@ -226,16 +238,17 @@ def build_here(output, tarball, stamp, log, binary):
     source.mkdir()
     try:
         run('tar', '-x', '-C', source, '-f', tarball)
+        name = package_name(source)
         environment = {**os.environ, 'XS_RS_GIT_HASH': stamp, 'CARGO_TARGET_DIR': str(BUILDS / 'xs-rs-target'),
                        'CARGO_BUILD_JOBS': os.environ.get('CARGO_BUILD_JOBS', '8')}
         with open(log, 'w') as stream:
-            done = subprocess.run(['cargo', 'build', '--release', '--locked', '-p', 'xs-rs', '--bin', 'xs-rs'],
+            done = subprocess.run(['cargo', 'build', '--release', '--locked', '-p', name, '--bin', name],
                                   cwd=source, env=environment, stdout=stream, stderr=subprocess.STDOUT)
     finally:
         shutil.rmtree(source, ignore_errors=True)
     if done.returncode:
         raise SystemExit(f'cargo build failed; see {log}')
-    shutil.copy2(BUILDS / 'xs-rs-target' / 'release' / 'xs-rs', binary)
+    shutil.copy2(BUILDS / 'xs-rs-target' / 'release' / name, binary)
     binary.chmod(0o755)
     return (run(binary, '--version', capture_output=True, text=True).stdout.splitlines() or [''])[0]
 
@@ -255,7 +268,7 @@ def build_there(name, host, tarball, stamp, log, binary):
     run('scp', '-q', '-oBatchMode=yes', *preflight.jump_for(host['ssh']),
         f'{host["ssh"]}:{REMOTE_FOLDER}/xs-rs.built', binary)
     binary.chmod(0o755)
-    lines = [line for line in log.read_text().splitlines() if line.startswith('xs-rs ')]
+    lines = [line for line in log.read_text().splitlines() if line.startswith(('xs ', 'xs-rs '))]
     return lines[-1] if lines else ''
 
 
@@ -278,6 +291,9 @@ def build(revision, rebuild=False):
         run('tar', '-x', '-C', source, stdin=archive.stdout)
         if archive.wait():
             raise SystemExit('git archive failed')
+        if not (pathlib.Path(source) / 'CMakeLists.txt').exists():
+            raise SystemExit(f'{short} has no C++ engine (MONO-7 retired it): build the C++ arm at {LAST_CPP}, '
+                             'the last C++ release, or pass --engine xs-rs')
         if native and native not in artifacts:
             # This machine's own binary, from the same exported commit, for when it is an endpoint.
             print(f'building {native} from {short}', flush=True)
@@ -458,7 +474,8 @@ def main(argv=None):
                           ('check', 'verify what the hosts have staged')):
         p = commands.add_parser(command, help=text)
         p.add_argument('--rev', default='HEAD', help='commit to build or stage (default HEAD)')
-        p.add_argument('--engine', choices=ENGINES, default='xs', help='the C++ xs (default) or xs-rs')
+        p.add_argument('--engine', choices=ENGINES, default='xs-rs',
+                       help=f'xs-rs, the Rust engine (default), or xs, the C++ one (last release {LAST_CPP})')
         p.add_argument('--hosts', type=pathlib.Path, default=HERE / 'hosts.toml')
         if command == 'build':
             p.add_argument('--rebuild', action='store_true', help='replace an existing build of this commit')

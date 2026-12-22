@@ -1,5 +1,5 @@
 [package]
-name = "xs-rs"
+name = "xs"
 version = "0.1.0"
 description = "A Rust xs that copies trees to and from the C++ xs on the wire: the CLI over xs-engine."
 edition = "2021"
@@ -10,8 +10,12 @@ publish = false
 [dependencies]
 xs-engine = { path = "../xs-engine" }
 
+# The musl releases' allocator; other targets keep the system one.
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = { version = "0.1.52", default-features = false }
+
 [[bin]]
-name = "xs-rs"
+name = "xs"
 path = "src/main.rs"
 
 [dev-dependencies]

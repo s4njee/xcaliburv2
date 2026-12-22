@@ -137,8 +137,8 @@ def start_copy(stack, binaries, client, left, paths, paced, log):
     if paced:
         options.append("--bwlimit=160m")
     process = stack.enter_context(subprocess.Popen(
-        [*ns(left), binaries / "xs-rs", *options, *paths], cwd=client,
-        env=environment(binaries / "xs-rs", client), stdout=subprocess.DEVNULL,
+        [*ns(left), binaries / "xs", *options, *paths], cwd=client,
+        env=environment(binaries / "xs", client), stdout=subprocess.DEVNULL,
         stderr=log, start_new_session=True,
     ))
 

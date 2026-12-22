@@ -15,7 +15,7 @@ fn xs_bin() -> Option<PathBuf> {
 }
 
 fn xs_rs() -> &'static str {
-    env!("CARGO_BIN_EXE_xs-rs")
+    env!("CARGO_BIN_EXE_xs")
 }
 
 fn fakessh() -> PathBuf {
@@ -25,7 +25,7 @@ fn fakessh() -> PathBuf {
 fn temp_root(tag: &str) -> PathBuf {
     let mut path = std::env::temp_dir();
     let unique =
-        format!("xs-rs-own-{tag}-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos());
+        format!("xs-own-{tag}-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos());
     path.push(unique);
     fs::create_dir_all(&path).unwrap();
     path
@@ -131,7 +131,7 @@ fn start_server(features: u64, role: Role, helper: &[&str]) -> Server {
 }
 
 fn next(server: &mut Server) -> xs_wire::Frame {
-    read_frame(&mut server.output).unwrap().expect("a frame from xs-rs")
+    read_frame(&mut server.output).unwrap().expect("a frame from xs")
 }
 
 fn fatal(frame: &xs_wire::Frame) -> (u8, u64) {
@@ -221,7 +221,7 @@ fn idmap_records_survive_an_unrelated_name_and_are_bounded() {
     let map = xs_wire::idmap::encode(&[xs_wire::idmap::Entry {
         kind: xs_wire::idmap::USER,
         id: 1,
-        name: b"no-such-user-xs-rs".to_vec(),
+        name: b"no-such-user-xs".to_vec(),
     }]);
     write_frame(&mut server.input, map.kind, &map.payload).unwrap();
     write_frame(&mut server.input, frame_type::KEEPALIVE, &[]).unwrap();

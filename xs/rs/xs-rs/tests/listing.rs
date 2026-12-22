@@ -1,5 +1,5 @@
 //! `--list-only` and the one-path form: the same lines whether the sources are here or on
-//! a server (xs-rs, or the C++ xs when XS_BIN is set), and nothing is ever written.
+//! a server (xs, or the C++ xs when XS_BIN is set), and nothing is ever written.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -19,7 +19,7 @@ fn fakessh() -> PathBuf {
 
 fn fixture() -> PathBuf {
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    let root = std::env::temp_dir().join(format!("xs-rs-listing-{}-{nanos}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("xs-listing-{}-{nanos}", std::process::id()));
     fs::create_dir_all(root.join("src/sub")).unwrap();
     fs::write(root.join("src/file"), b"hello").unwrap();
     fs::write(root.join("src/sub/deep"), vec![b'x'; 1_234_567]).unwrap();

@@ -4,7 +4,7 @@
 //!
 //! Without that, `write` returns once the data is in the page cache. The progress bar
 //! then runs ahead of a slow stick, and a write error the kernel meets later (a stick that
-//! resets, or is pulled) never reaches xs-rs, which reports success.
+//! resets, or is pulled) never reaches xs, which reports success.
 
 use std::fs::File;
 use std::io;

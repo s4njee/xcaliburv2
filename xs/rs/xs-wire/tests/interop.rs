@@ -1,5 +1,5 @@
 //! The codec against the C++ xs itself: run with XS_BIN naming an `xs` binary, as
-//! `XS_BIN=build/xs cargo test --manifest-path rs/Cargo.toml`. Skipped without it.
+//! `XS_BIN=<a C++ xs built from legacy/xs-cpp> cargo test -p xs-wire`. Skipped without it.
 
 use std::io::Write;
 use std::path::PathBuf;

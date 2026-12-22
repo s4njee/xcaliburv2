@@ -2,12 +2,12 @@
 //!
 //! iroh dials peers by public key: it finds a path through NATs by UDP hole punching, falls back to a
 //! relay when it cannot, and runs QUIC (TLS 1.3) over whichever it gets. To xs this is just another
-//! remote shell, so xs-rs and the C++ xs work with it unchanged:
+//! remote shell, so xs and the C++ xs work with it unchanged:
 //!
 //!     xs-helper id                                 print this machine's ID (its public key)
 //!     xs-helper listen --allow ID [--allow ID ...] [--program PATH]
 //!                                                  accept transfers from those IDs, running
-//!                                                  `PROGRAM --server` (default `xs-rs`) for each
+//!                                                  `PROGRAM --server` (default `xs`) for each
 //!     xs -a -e 'xs-helper connect' SRC/ ID:DST/    push to the machine whose ID that is
 //!     xs -a -e 'xs-helper connect' ID:SRC/ DST/    pull from it
 //!
@@ -15,10 +15,10 @@
 //! The listener never runs what the client names: it runs its own `--program`, and only with the
 //! arguments in ALLOWED_ARGUMENTS. The key lives in $XS_HELPER_KEY or ~/.config/xs-helper/secret.key.
 //!
-//! Data streams: an xs-rs client run with XS_DATA_STREAMS=N hands the helper N pipes it writes DATA
+//! Data streams: an xs client run with XS_DATA_STREAMS=N hands the helper N pipes it writes DATA
 //! to (XS_HELPER_SEND_FDS) and N it reads DATA from (XS_HELPER_RECV_FDS). The helper carries each on a
 //! QUIC stream of its own, and gives the server on the far side the same through XS_DATA_OUT_FDS and
-//! XS_DATA_IN_FDS. xs-rs then sends each worker's file data on its own stream (`DATA_STREAMS`), so the
+//! XS_DATA_IN_FDS. xs then sends each worker's file data on its own stream (`DATA_STREAMS`), so the
 //! streams' reading, encryption and writing run in parallel over one connection.
 //!
 //! On the wire: the client opens one bidirectional stream and writes a u32 count of
@@ -132,7 +132,7 @@ fn secret_key() -> Result<SecretKey> {
 }
 
 /// Whether a connection must agree on a post-quantum key exchange: `listen --require-pq`, or
-/// XS_HELPER_REQUIRE_PQ=1 for `connect` (which xs-rs sets for its --require-pq).
+/// XS_HELPER_REQUIRE_PQ=1 for `connect` (which xs sets for its --require-pq).
 static REQUIRE_PQ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The close code for a connection refused for its key exchange.
 const CLASSICAL_REFUSED: u32 = 3;
@@ -175,13 +175,13 @@ fn key_exchange(conn: &Connection) -> Option<NamedGroup> {
     conn.handshake_data()?.downcast::<noq::crypto::rustls::HandshakeData>().ok()?.negotiated_key_exchange_group
 }
 
-/// Record the local QUIC handshake for xs-rs before the remote process can send its HELLO.
+/// Record the local QUIC handshake for xs before the remote process can send its HELLO.
 fn report_key_exchange(conn: &Connection) {
     let Some(fd) = std::env::var("XS_HELPER_TRANSPORT_FD").ok().and_then(|fd| fd.parse::<RawFd>().ok()).filter(|&fd| fd > 2)
     else {
         return;
     };
-    // SAFETY: xs-rs passes the write socket to this helper alone.
+    // SAFETY: xs passes the write socket to this helper alone.
     let socket = unsafe { UnixDatagram::from_raw_fd(fd) };
     if let Some(group) = key_exchange(conn) {
         let report = format!("{group:?} {}", post_quantum(group));
@@ -422,7 +422,7 @@ async fn send_data(conn: Connection, index: u32, fd: OwnedFd) -> Result<()> {
 }
 
 /// Route the peer's unidirectional streams: DATA to the local pipe of its index, the SIDE stream to
-/// `side` (the client only). A data stream's pipe closes at the stream's end, which xs-rs reads as
+/// `side` (the client only). A data stream's pipe closes at the stream's end, which xs reads as
 /// that stream ending.
 async fn accept_streams(conn: Connection, sinks: Sinks, side: Option<tokio::sync::oneshot::Sender<RecvStream>>) {
     let mut side = side;
@@ -457,7 +457,7 @@ fn inherited_fds(name: &str) -> Vec<OwnedFd> {
             value
                 .split(',')
                 .filter_map(|fd| fd.trim().parse::<RawFd>().ok())
-                // SAFETY: the xs-rs that started this helper opened these for it alone.
+                // SAFETY: the xs that started this helper opened these for it alone.
                 .map(|fd| unsafe { OwnedFd::from_raw_fd(fd) })
                 .collect()
         })
@@ -848,7 +848,7 @@ async fn main() -> Result<()> {
         Some("id") => println!("{}", secret_key()?.public()),
         Some("listen") => {
             let (mut allowed, mut any, mut program, mut port, mut tcp_port) =
-                (HashSet::new(), false, PathBuf::from("xs-rs"), None, None);
+                (HashSet::new(), false, PathBuf::from("xs"), None, None);
             let mut rest = args[1..].iter();
             while let Some(arg) = rest.next() {
                 match arg.as_str() {

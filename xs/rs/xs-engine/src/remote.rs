@@ -1,6 +1,6 @@
-//! Reaching a remote host: the remote shell command, the lookup that finds a remote xs-rs
+//! Reaching a remote host: the remote shell command, the lookup that finds a remote xs
 //! (or the C++ `xs`, which speaks the same protocol), and `--install`, which puts a release
-//! binary at `~/.local/bin/xs-rs`. The C++ `run_client` lookup and `install_remote`
+//! binary at `~/.local/bin/xs`. The C++ `run_client` lookup and `install_remote`
 //! (`src/remote.cpp`, `src/install.cpp`) are the models.
 
 use std::ffi::{OsStr, OsString};
@@ -77,7 +77,7 @@ fn shell(cli: &Cli, host: &[u8], transfer: bool) -> io::Result<(Command, Option<
         let config = crate::transport::ssh_config(&words, host);
         let cipher = crate::ciphers::choose(&words, host, config.as_deref());
         if cli.verbose >= 2 && !cipher.is_empty() {
-            eprintln!("xs-rs: both ends have AES instructions; asking ssh for aes128-gcm first");
+            eprintln!("xs: both ends have AES instructions; asking ssh for aes128-gcm first");
         }
         command.args(cipher);
         watch = crate::transport::watch(&mut command, &words, config.as_deref());
@@ -124,9 +124,9 @@ fn require_pq(command: &mut Command, program: &OsStr) -> io::Result<()> {
 }
 
 /// The remote command that starts the server when no `--rsync-path` names one: `xs-rs` on
-/// the remote PATH, then `~/.local/bin/xs-rs` (where `--install` puts it), then the program
-/// `$XSYNC_REMOTE_PATH` names (the local environment's, else the remote's), then the C++
-/// `xs` the same two ways. Nothing found exits 127, which the client reports or falls back
+/// the remote PATH, then `~/.local/bin/xs-rs` (the name before MONO-7; `--install` now
+/// links it to `xs`), then the program `$XSYNC_REMOTE_PATH` names (the local environment's,
+/// else the remote's), then `xs` the same two ways, which may also be the retired C++ one. Nothing found exits 127, which the client reports or falls back
 /// on. It runs under `sh -c`, so the remote login shell's syntax does not matter.
 pub fn lookup_command(override_path: Option<&OsStr>) -> Vec<u8> {
     let mut script = Vec::new();
@@ -150,7 +150,7 @@ pub fn lookup_command(override_path: Option<&OsStr>) -> Vec<u8> {
     );
     let mut command = b"sh -c ".to_vec();
     command.extend_from_slice(&shell_quote(&script));
-    command.extend_from_slice(b" xs-rs");
+    command.extend_from_slice(b" xs");
     command
 }
 
@@ -174,9 +174,10 @@ fn own_asset() -> Option<&'static str> {
     asset_for(system, std::env::consts::ARCH)
 }
 
-/// `xs-rs 1.2.3 (…)` → `[1, 2, 3]`.
+/// `xs 1.2.3 (…)`, or `xs-rs 1.2.3 (…)` from a build before MONO-7, → `[1, 2, 3]`. The
+/// C++ engine's `xs  version 1.2.3` is not one.
 fn parse_version(text: &str) -> Option<[u64; 3]> {
-    let rest = text.strip_prefix("xs-rs ")?;
+    let rest = text.strip_prefix("xs ").or_else(|| text.strip_prefix("xs-rs "))?;
     version_components(rest.split(' ').next()?)
 }
 
@@ -281,7 +282,7 @@ fn find_binary(asset: &str, mirror: Option<Mirror>, verbose: bool) -> io::Result
     match Mirror::default(version).download(asset, version, verbose) {
         Ok((path, url)) => Ok(Source::Download(path, url)),
         Err(error) if error.kind() != io::ErrorKind::InvalidData && same_platform && running.is_some() => {
-            eprintln!("xs-rs: {error}; installing this binary instead");
+            eprintln!("xs: {error}; installing this binary instead");
             Ok(Source::Running(running.unwrap()))
         }
         Err(error) => Err(error),
@@ -289,12 +290,17 @@ fn find_binary(asset: &str, mirror: Option<Mirror>, verbose: bool) -> io::Result
 }
 
 fn fail(code: i32, message: String) -> io::Result<i32> {
-    eprintln!("xs-rs: {message}");
+    eprintln!("xs: {message}");
     Ok(code)
 }
 
+/// The retired C++ engine's `--version` line: `--install` replaces it (MONO-7).
+fn is_cpp_engine(installed: &str) -> bool {
+    installed.starts_with("xs  version ")
+}
+
 fn replacing_is_allowed(installed: &str, candidate: &str, force: bool) -> bool {
-    force || installed.is_empty() || match (parse_version(installed), version_components(candidate)) {
+    force || installed.is_empty() || is_cpp_engine(installed) || match (parse_version(installed), version_components(candidate)) {
         (Some(current), Some(next)) => current <= next,
         _ => false,
     }
@@ -322,7 +328,7 @@ fn staged_version(path: &Path) -> io::Result<Output> {
 
 fn replace_executable(path: &Path, original: &Metadata, mut candidate: File, version: &str) -> io::Result<()> {
     let directory = path.parent().ok_or_else(|| io::Error::other("the running binary has no parent directory"))?;
-    let mut staged = tempfile::Builder::new().prefix(".xs-rs-upgrade.").tempfile_in(directory)?;
+    let mut staged = tempfile::Builder::new().prefix(".xs-upgrade.").tempfile_in(directory)?;
     io::copy(&mut candidate, staged.as_file_mut())?;
     staged.as_file().set_permissions(fs::Permissions::from_mode(original.mode() & 0o777))?;
     staged.as_file().sync_all()?;
@@ -332,7 +338,7 @@ fn replace_executable(path: &Path, original: &Metadata, mut candidate: File, ver
     let reported = staged_version(&staged)?;
     let observed = std::str::from_utf8(&reported.stdout).ok().and_then(|text| text.lines().next()).and_then(parse_version);
     if expected.is_none() || !reported.status.success() || observed != expected {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("the verified asset does not run as xs-rs {version}")));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("the verified asset does not run as xs {version}")));
     }
 
     // Serialize concurrent upgrades through the final check and atomic rename.
@@ -358,21 +364,21 @@ pub fn upgrade(cli: &Cli) -> io::Result<i32> {
     let release = mirror.signed_release(cli.verbose > 0)?;
     let current = env!("CARGO_PKG_VERSION");
     let version = release.version();
-    if !replacing_is_allowed(&format!("xs-rs {current}"), version, cli.options.force) {
-        return fail(UNSUPPORTED, format!("refusing to downgrade xs-rs {current} to {version}; use --force"));
+    if !replacing_is_allowed(&format!("xs {current}"), version, cli.options.force) {
+        return fail(UNSUPPORTED, format!("refusing to downgrade xs {current} to {version}; use --force"));
     }
     if version_components(current) == version_components(version) && !cli.options.force {
-        println!("xs-rs {current} is already current");
+        println!("xs {current} is already current");
         return Ok(0);
     }
     let (file, _) = release.asset(asset)?;
     replace_executable(&executable, &metadata, file, version)?;
-    println!("Upgraded {} to xs-rs {version}", executable.display());
+    println!("Upgraded {} to xs {version}", executable.display());
     Ok(0)
 }
 
-/// `xs-rs --install HOST`: probe the host, choose the release for it and install it at
-/// `~/.local/bin/xs-rs` atomically, refusing to replace a newer or unrecognised version
+/// `xs --install HOST`: probe the host, choose the release for it and install it at
+/// `~/.local/bin/xs` atomically, refusing to replace a newer or unrecognised version
 /// without `--force`. A failed or interrupted upload leaves the old binary in place.
 pub fn install(cli: &Cli, host: &OsStr, force: bool) -> io::Result<i32> {
     let host_bytes = host.as_bytes();
@@ -383,8 +389,10 @@ pub fn install(cli: &Cli, host: &OsStr, force: bool) -> io::Result<i32> {
         Ok(mirror) => mirror,
         Err(error) => return fail(FILE_IO, error.to_string()),
     };
-    let probe = b"set -e; uname -s; uname -m; target=\"$HOME/.local/bin/xs-rs\"; \
-        if [ -e \"$target\" ] && [ ! -f \"$target\" ]; then echo 'xs-rs: install target is not a regular file' >&2; exit 4; fi; \
+    // The version installed: `xs`, else `xs-rs` from before MONO-7.
+    let probe = b"set -e; uname -s; uname -m; target=\"$HOME/.local/bin/xs\"; \
+        if [ -e \"$target\" ] && [ ! -f \"$target\" ]; then echo 'xs: install target is not a regular file' >&2; exit 4; fi; \
+        [ -e \"$target\" ] || target=\"$HOME/.local/bin/xs-rs\"; \
         v=''; if [ -x \"$target\" ]; then v=$(\"$target\" --version 2>/dev/null | head -n 1) || true; fi; printf '%s\\n' \"$v\"";
     let (code, output) = remote(cli, host_bytes, probe, None)?;
     if code != 0 {
@@ -409,7 +417,7 @@ pub fn install(cli: &Cli, host: &OsStr, force: bool) -> io::Result<i32> {
             return fail(UNSUPPORTED, format!("refusing to replace the remote's '{installed}' with {version}; use --force"));
         }
         if parse_version(installed) == version_components(version) && !force {
-            println!("xs-rs {version} is already current on {}", host.to_string_lossy());
+            println!("xs {version} is already current on {}", host.to_string_lossy());
             return Ok(0);
         }
         let (file, url) = release.asset(asset)?;
@@ -430,23 +438,27 @@ pub fn install(cli: &Cli, host: &OsStr, force: bool) -> io::Result<i32> {
     let file = source.open()?;
     // The remote checks the upload runs as this version and the target is still the one probed.
     let mut script = format!(
-        "set -eu; umask 077; mkdir -p \"$HOME/.local/bin\"; target=\"$HOME/.local/bin/xs-rs\"; \
-         tmp=$(mktemp \"$HOME/.local/bin/.xs-rs-install.XXXXXXXX\"); \
+        "set -eu; umask 077; mkdir -p \"$HOME/.local/bin\"; target=\"$HOME/.local/bin/xs\"; \
+         tmp=$(mktemp \"$HOME/.local/bin/.xs-install.XXXXXXXX\"); \
          trap 'rm -f \"$tmp\"' EXIT; trap 'exit 20' HUP INT TERM; \
          cat >\"$tmp\"; chmod 755 \"$tmp\"; \
-         if ! new=$(\"$tmp\" --version 2>&1); then echo \"xs-rs: the uploaded binary does not run on this host: $new\" >&2; exit 4; fi; \
+         if ! new=$(\"$tmp\" --version 2>&1); then echo \"xs: the uploaded binary does not run on this host: $new\" >&2; exit 4; fi; \
          new=$(printf '%s\\n' \"$new\" | head -n 1); \
-         case \"$new\" in 'xs-rs {version} '*) ;; *) echo \"xs-rs: the uploaded binary does not run on this host: $new\" >&2; exit 4;; esac; "
+         case \"$new\" in 'xs {version} '*|'xs-rs {version} '*) ;; *) echo \"xs: the uploaded binary does not run on this host: $new\" >&2; exit 4;; esac; "
     )
     .into_bytes();
-    script.extend_from_slice(b"current=''; if [ -x \"$target\" ]; then current=$(\"$target\" --version 2>/dev/null | head -n 1); fi; if [ \"$current\" != ");
-    script.extend_from_slice(&shell_quote(installed.as_bytes()));
-    script.extend_from_slice(b" ]; then echo 'xs-rs: the remote version changed during install; retry' >&2; exit 4; fi; ");
     script.extend_from_slice(
-        b"if [ -e \"$target\" ] && [ ! -f \"$target\" ]; then echo 'xs-rs: install target is not a regular file' >&2; exit 4; fi; \
-          mv -f \"$tmp\" \"$target\"; trap - EXIT; printf '%s\\n' \"$new\"; \
+        b"was=\"$target\"; [ -e \"$was\" ] || was=\"$HOME/.local/bin/xs-rs\"; \
+          current=''; if [ -x \"$was\" ]; then current=$(\"$was\" --version 2>/dev/null | head -n 1); fi; if [ \"$current\" != ",
+    );
+    script.extend_from_slice(&shell_quote(installed.as_bytes()));
+    script.extend_from_slice(b" ]; then echo 'xs: the remote version changed during install; retry' >&2; exit 4; fi; ");
+    script.extend_from_slice(
+        b"if [ -e \"$target\" ] && [ ! -f \"$target\" ]; then echo 'xs: install target is not a regular file' >&2; exit 4; fi; \
+          mv -f \"$tmp\" \"$target\"; trap - EXIT; \
+          ln -sfn xs \"$HOME/.local/bin/xs-rs\"; printf '%s\\n' \"$new\"; \
           found=$(command -v xs-rs 2>/dev/null || true); \
-          if [ -n \"$found\" ] && [ \"$found\" != \"$target\" ]; then printf 'shadowed by %s\\n' \"$found\"; fi",
+          if [ -n \"$found\" ] && [ \"$found\" != \"$HOME/.local/bin/xs-rs\" ]; then printf 'shadowed by %s\\n' \"$found\"; fi",
     );
     let (code, output) = remote(cli, host_bytes, &script, Some(file))?;
     if code != 0 {
@@ -454,10 +466,10 @@ pub fn install(cli: &Cli, host: &OsStr, force: bool) -> io::Result<i32> {
     }
     let mut lines = output.lines();
     let new = lines.next().unwrap_or_default();
-    println!("Installed {asset} ({source_description}) on {} at ~/.local/bin/xs-rs: {new}", host.to_string_lossy());
+    println!("Installed {asset} ({source_description}) on {} at ~/.local/bin/xs: {new}", host.to_string_lossy());
     if let Some(other) = lines.next().and_then(|line| line.strip_prefix("shadowed by ")) {
         println!(
-            "Note: {other} comes first on the remote PATH, so transfers run that one; remove it, or pass --rsync-path='~/.local/bin/xs-rs'."
+            "Note: {other} comes first on the remote PATH, so transfers run that one; remove it, or pass --rsync-path='~/.local/bin/xs'."
         );
     }
     Ok(0)
@@ -469,10 +481,10 @@ mod tests {
 
     #[test]
     fn versions_and_platforms() {
-        assert_eq!(parse_version("xs-rs 0.1.0 (protocol 4, git abc)"), Some([0, 1, 0]));
-        assert_eq!(parse_version("xs-rs 10.2.33"), Some([10, 2, 33]));
+        assert_eq!(parse_version("xs 0.1.0 (protocol 4, git abc)"), Some([0, 1, 0]));
+        assert_eq!(parse_version("xs 10.2.33"), Some([10, 2, 33]));
         assert_eq!(parse_version("xs version 1.0.0"), None);
-        assert_eq!(parse_version("xs-rs 1.2"), None);
+        assert_eq!(parse_version("xs 1.2"), None);
         assert_eq!(asset_for("Linux", "aarch64"), Some("xs-rs-linux-arm64"));
         assert_eq!(asset_for("Linux", "armv7l"), None);
         assert_eq!(asset_for("Darwin", "arm64"), Some("xs-rs-darwin-universal"));
@@ -480,10 +492,13 @@ mod tests {
 
     #[test]
     fn upgrades_compare_numeric_versions_and_require_force_for_downgrades() {
-        assert!(replacing_is_allowed("xs-rs 1.9.0 (protocol 4)", "1.10.0", false));
-        assert!(!replacing_is_allowed("xs-rs 1.10.0", "1.9.0", false));
-        assert!(replacing_is_allowed("xs-rs 1.10.0", "1.9.0", true));
+        assert!(replacing_is_allowed("xs 1.9.0 (protocol 4)", "1.10.0", false));
+        assert!(!replacing_is_allowed("xs 1.10.0", "1.9.0", false));
+        assert!(replacing_is_allowed("xs 1.10.0", "1.9.0", true));
         assert!(!replacing_is_allowed("unrecognised binary", "1.9.0", false));
+        assert_eq!(parse_version("xs-rs 0.1.0 (protocol 4, git abc)"), Some([0, 1, 0]));
+        assert_eq!(parse_version("xs  version 0.1.0  protocol version 4"), None);
+        assert!(replacing_is_allowed("xs  version 0.1.0  protocol version 4  git 2a7f19a07dc7", "0.1.0", false));
     }
 
     #[test]
@@ -491,7 +506,7 @@ mod tests {
         let sandbox = tempfile::tempdir().unwrap();
         let target = sandbox.path().join("xs-rs");
         let asset = sandbox.path().join("asset");
-        let bundle = |version| format!("#!/bin/sh\nprintf 'xs-rs {version} (protocol 4)\\n'\n");
+        let bundle = |version| format!("#!/bin/sh\nprintf 'xs {version} (protocol 4)\\n'\n");
         let write_executable = |path: &Path, version| {
             fs::write(path, bundle(version)).unwrap();
             fs::set_permissions(path, fs::Permissions::from_mode(0o751)).unwrap();
@@ -513,7 +528,7 @@ mod tests {
     fn version_check_waits_for_a_staged_executable_to_be_released() {
         let sandbox = tempfile::tempdir().unwrap();
         let asset = sandbox.path().join("staged");
-        fs::write(&asset, "#!/bin/sh\nprintf 'xs-rs 0.2.0 (protocol 4)\\n'\n").unwrap();
+        fs::write(&asset, "#!/bin/sh\nprintf 'xs 0.2.0 (protocol 4)\\n'\n").unwrap();
         fs::set_permissions(&asset, fs::Permissions::from_mode(0o700)).unwrap();
         let writer = fs::OpenOptions::new().write(true).open(&asset).unwrap();
         assert_eq!(Command::new(&asset).output().unwrap_err().kind(), io::ErrorKind::ExecutableFileBusy);
@@ -524,7 +539,7 @@ mod tests {
         let output = staged_version(&asset).unwrap();
         release.join().unwrap();
         assert!(output.status.success());
-        assert_eq!(output.stdout, b"xs-rs 0.2.0 (protocol 4)\n");
+        assert_eq!(output.stdout, b"xs 0.2.0 (protocol 4)\n");
     }
 
     #[test]

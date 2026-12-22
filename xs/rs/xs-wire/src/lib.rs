@@ -24,5 +24,5 @@ pub use compress::{Suffixes, DEFAULT_SKIP_COMPRESS};
 pub use codec::{DecodeError, Decoder, Encoder};
 pub use consts::*;
 pub use frame::{read_frame, write_frame, Frame, FrameError};
-pub use hello::{ClientHello, Message, Options, Role, ServerHello};
+pub use hello::{ClientHello, ErrorRecord, Message, Options, Role, ServerHello};
 pub use output::{OutputEvent, ProgressAck};

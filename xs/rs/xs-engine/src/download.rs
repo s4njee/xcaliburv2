@@ -498,7 +498,7 @@ pub(super) fn run(args: Vec<OsString>) -> i32 {
     let (opts, jobs) = match options::parse(args) {
         Ok(value) => value,
         Err(e) => {
-            eprintln!("xs-rs download: {}", job_display::printable(&e));
+            eprintln!("xs download: {}", job_display::printable(&e));
             return 2;
         }
     };

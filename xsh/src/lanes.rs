@@ -69,7 +69,7 @@ impl ClientPipes {
                 "xs lane descriptor is not open"
             );
         }
-        // SAFETY: the connector owns these distinct descriptors inherited from xs-rs.
+        // SAFETY: the connector owns these distinct descriptors inherited from xs.
         let owned = |fd| unsafe { OwnedFd::from_raw_fd(fd) };
         let send: Vec<_> = send.into_iter().map(owned).collect();
         let recv: Vec<_> = recv.into_iter().map(owned).collect();

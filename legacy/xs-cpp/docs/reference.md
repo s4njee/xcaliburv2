@@ -194,7 +194,7 @@ preserves skipped/keep-both subtrees, and reports partial completion on changes.
 Mirror requires one directory contents selection and does not support retained
 partials. Preview itself never writes or authorizes deletion; execution remains
 a sequence of guarded operations with no atomic snapshot or rollback promise.
-Engine/reference-client P0 and P1 acceptance is tracked in [the GUI backlog](../backlog.md).
+Engine/reference-client P0 and P1 acceptance is tracked in [the GUI backlog](../../../xs/backlog.md).
 
 For scalar options and on/off flags, precedence is **command-line flags, then
 environment, then config**. Within one layer, the last value wins. Repeatable
@@ -522,8 +522,8 @@ results are pending.
 The available data-only Congress snapshot contains 914,106 files, 417,408
 directories and 10,528,134,423 logical bytes (10.53 GB), rather than the
 historical 14 GB estimate. A separate update fixture changes 9,141 files.
-See [benchmark instructions](../benchmarks/README.md) and the
-[complete result table and JSON evidence](../benchmarks/results/20261010T144748Z-715fa0-summary.md).
+See [benchmark instructions](../../../xs/benchmarks/README.md) and the
+[complete result table and JSON evidence](../../../xs/benchmarks/results/20261010T144748Z-715fa0-summary.md).
 `bench/bench.py --target host:absolute-root` runs the SSH harness.
 
 APFS `-rt` and `-rlt` use file and eligible directory clones, then
@@ -531,14 +531,14 @@ correct omitted permissions and selected ownership. On a busy M1 Max, five
 samples per tool showed a 1 GiB read-only file dropping from about 0.30 s to
 0.008–0.009 s, and a 1,000-file tree from about 0.29 s to 0.04 s. Every sample
 matched rsync data and metadata. These results come from a 98%-full volume;
-see [the measured comparison and caveats](../benchmarks/results/20261010-f11-clone-modes-summary.md).
+see [the measured comparison and caveats](../../../xs/benchmarks/results/20261010-f11-clone-modes-summary.md).
 
 Missing compatible APFS subtrees can now clone in one transaction, limited to
 4,096 descendant entries and 32 levels. Oversized or incompatible trees fall
 back to ordinary walking, which can clone eligible smaller children. In the
 six-sample leaf-only comparison, bounded cloning uses less CPU in all cases;
 `-rlt` wall medians improve by 3–12%, while `-a` remains 6–15% slower.
-See [the full comparison and host limits](../benchmarks/results/20261010-f10-parallel-summary.md).
+See [the full comparison and host limits](../../../xs/benchmarks/results/20261010-f10-parallel-summary.md).
 
 
 ### Historical local baseline

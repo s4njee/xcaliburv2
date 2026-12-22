@@ -9,7 +9,7 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn xs_rs() -> &'static Path {
-    Path::new(env!("CARGO_BIN_EXE_xs-rs"))
+    Path::new(env!("CARGO_BIN_EXE_xs"))
 }
 
 fn fakessh() -> PathBuf {
@@ -19,7 +19,7 @@ fn fakessh() -> PathBuf {
 fn temp_root(tag: &str) -> PathBuf {
     let mut path = std::env::temp_dir();
     let unique =
-        format!("xs-rs-modes-{tag}-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos());
+        format!("xs-modes-{tag}-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos());
     path.push(unique);
     fs::create_dir_all(&path).unwrap();
     path
@@ -33,7 +33,7 @@ fn chmod(path: &Path, mode: u32) {
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
 }
 
-/// Run xs-rs under umask 027, so that the mask visibly applies.
+/// Run xs under umask 027, so that the mask visibly applies.
 fn run(args: &[String]) {
     let quoted: Vec<String> = args.iter().map(|arg| format!("'{arg}'")).collect();
     let script = format!("umask 027 && exec '{}' {}", xs_rs().display(), quoted.join(" "));

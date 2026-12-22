@@ -143,12 +143,12 @@ Freya's self-connection was refused at user authentication in the initial refres
 
 Freya used OpenSSH 10.6p2 and an isolated Apollo sshd 10.6p1 to push and pull a tree containing a 4 MiB file, 40 small files and a symlink. The block repeated both directions with Ed25519 and with ML-DSA-44 + Ed25519 host and user keys. All eight invocations used the same xs-rs binary, `mlkem768x25519-sha256` key exchange and ChaCha20-Poly1305. Each trace confirmed the expected host and user signatures. The transferred files matched SHA-256, permissions and modification times, and the symlink target matched.
 
-The standing Freya and Apollo servers both offered their existing hybrid host keys. The dedicated Freya user key is `~/.ssh/id_mldsa44_ed25519_xs_lab`, with the public key enrolled on both hosts using OpenSSH's `restrict` option. The lab host keys are pinned in `~/.ssh/known_hosts_xs_lab` as `freya-xs-lab` and `apollo-xs-lab`. Fresh logins verified both hybrid signatures. A 1 MiB push and pull to each host used `--require-pq`, negotiated ML-KEM hybrid key exchange and matched the original file. [SSH identity fixture](../benchmarks/lab/ssh_identity.py) · [Container SSH rig](../tests/ssh-rig.sh)
+The standing Freya and Apollo servers both offered their existing hybrid host keys. The dedicated Freya user key is `~/.ssh/id_mldsa44_ed25519_xs_lab`, with the public key enrolled on both hosts using OpenSSH's `restrict` option. The lab host keys are pinned in `~/.ssh/known_hosts_xs_lab` as `freya-xs-lab` and `apollo-xs-lab`. Fresh logins verified both hybrid signatures. A 1 MiB push and pull to each host used `--require-pq`, negotiated ML-KEM hybrid key exchange and matched the original file. [SSH identity fixture](../benchmarks/lab/ssh_identity.py) · [Container SSH rig](../../legacy/xs-cpp/tests/ssh-rig.sh)
 
 Run the container authentication and interruption cases with hybrid SSH identities using the opt-in rig mode.
 
 ```sh
-XSYNC_RIG_HYBRID_SSH=1 xs/tests/ssh-rig.sh ssh_reach_test.py ssh_test.py
+XSYNC_RIG_HYBRID_SSH=1 legacy/xs-cpp/tests/ssh-rig.sh ssh_reach_test.py ssh_test.py
 ```
 
 The hybrid image uses OpenSSH 10.6p2 from Debian trixie backports. Its seven C++ tests passed. The Rust binary passed the multiplexing and transfer/rerun tests with hybrid and Ed25519 identities on the same image. Four terminal or shell-diagnostic assertions and the two draining-push shutdown subcases failed with both identity types.

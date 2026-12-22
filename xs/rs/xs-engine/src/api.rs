@@ -1,4 +1,4 @@
-//! The engine as a library (plan.md XS-LIB): one [`Transfer`] is what one `xs-rs` command line
+//! The engine as a library (plan.md XS-LIB): one [`Transfer`] is what one `xs` command line
 //! does, run in the caller's process. xdis pushes and pulls this way.
 //!
 //! ```no_run
@@ -7,7 +7,7 @@
 //! let report = Transfer::new("staging/", "worker:/scratch/in/")
 //!     .archive()
 //!     .rsh("ssh -F /home/me/.cache/xdis/ssh/worker.conf")
-//!     .rsync_path("~/.local/bin/xs-rs")
+//!     .rsync_path("~/.local/bin/xs")
 //!     .files(["7/tasks/3/page-001.png"])
 //!     .run(&Cancel::new(), |message| eprintln!("{}", message.text));
 //! assert!(report.success(), "{}", report.describe());
@@ -15,12 +15,12 @@
 //!
 //! A run has a context of its own (`context`): its counters, exit code, messages and remote
 //! shell are its own, so a caller can run several at once on its own threads. The far end is
-//! still a remote shell and the `xs-rs --server` installed there, over the same version 4
-//! protocol as the `xs-rs` program uses.
+//! still a remote shell and the `xs --server` installed there, over the same version 4
+//! protocol as the `xs` program uses.
 //!
 //! What a run does not do, being a library: draw progress, ask on a terminal, fall back to
 //! rsync, install itself, watch, or serve. A local copy (no `host:` on either side) runs the
-//! `xs-rs` program as its peer, named with [`Transfer::program`].
+//! `xs` program as its peer, named with [`Transfer::program`].
 
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
@@ -44,7 +44,7 @@ pub enum Stream {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Message {
     pub stream: Stream,
-    /// The line, without its newline: `xs-rs: file has vanished: "a/b"`.
+    /// The line, without its newline: `xs: file has vanished: "a/b"`.
     pub text: String,
     /// rsync's exit code this failure leads to, when the line reports one (23: partial).
     pub code: Option<i32>,
@@ -124,7 +124,7 @@ impl Cancel {
 /// How a run ended.
 #[derive(Clone, Debug, Default)]
 pub struct Report {
-    /// What `xs-rs` would have exited with: 0, or rsync's codes (23 partial, 24 vanished, 12
+    /// What `xs` would have exited with: 0, or rsync's codes (23 partial, 24 vanished, 12
     /// protocol stream, ...).
     pub exit_code: i32,
     /// [`Cancel::cancel`] stopped it.
@@ -148,18 +148,18 @@ impl Report {
         self.exit_code == 0 && !self.cancelled
     }
 
-    /// One line for a log: `xs-rs exited 23: file has vanished: "a"`.
+    /// One line for a log: `xs exited 23: file has vanished: "a"`.
     pub fn describe(&self) -> String {
-        let mut text = if self.cancelled { "cancelled".to_string() } else { format!("xs-rs exited {}", self.exit_code) };
+        let mut text = if self.cancelled { "cancelled".to_string() } else { format!("xs exited {}", self.exit_code) };
         if let Some(last) = self.errors.iter().rev().find(|m| m.code.is_some()).or(self.errors.last()) {
             text.push_str(": ");
-            text.push_str(last.text.strip_prefix("xs-rs: ").unwrap_or(&last.text));
+            text.push_str(last.text.strip_prefix("xs: ").unwrap_or(&last.text));
         }
         text
     }
 }
 
-/// One transfer: `xs-rs [options] SRC... DEST`.
+/// One transfer: `xs [options] SRC... DEST`.
 #[derive(Clone, Debug, Default)]
 pub struct Transfer {
     args: Vec<OsString>,
@@ -175,7 +175,7 @@ impl Transfer {
         Transfer { paths: vec![src.into(), dest.into()], ..Transfer::default() }
     }
 
-    /// Any `xs-rs` option, as on its command line: `--delete`, `-j8`, `--bwlimit=10M`.
+    /// Any `xs` option, as on its command line: `--delete`, `-j8`, `--bwlimit=10M`.
     pub fn arg(mut self, arg: impl Into<OsString>) -> Transfer {
         self.args.push(arg.into());
         self
@@ -193,7 +193,7 @@ impl Transfer {
         self.arg(arg)
     }
 
-    /// `--rsync-path`: the far end's `xs-rs` (a remote shell expands a leading `~/`).
+    /// `--rsync-path`: the far end's `xs` (a remote shell expands a leading `~/`).
     pub fn rsync_path(self, program: impl Into<OsString>) -> Transfer {
         let mut arg = OsString::from("--rsync-path=");
         arg.push(program.into());
@@ -220,7 +220,7 @@ impl Transfer {
         self
     }
 
-    /// The `xs-rs` program a local copy runs as its peer (`xs-rs --server --local-peer`).
+    /// The `xs` program a local copy runs as its peer (`xs --server --local-peer`).
     pub fn program(mut self, program: impl Into<PathBuf>) -> Transfer {
         self.program = Some(program.into());
         self
@@ -290,7 +290,7 @@ impl Transfer {
         }
     }
 
-    /// The run, in its context: `xs-rs`'s `main` for a client, less what a library leaves out.
+    /// The run, in its context: `xs`'s `main` for a client, less what a library leaves out.
     fn run_here(&self) -> i32 {
         let mut args = self.args.clone();
         if self.files.is_some() {
@@ -302,12 +302,12 @@ impl Transfer {
         let mut cli = match crate::cli::parse(args) {
             Ok(cli) => cli,
             Err(message) => {
-                eprintln!("xs-rs: {message}");
+                eprintln!("xs: {message}");
                 return 1;
             }
         };
         if cli.server || cli.help || cli.version || cli.install.is_some() || cli.watch {
-            eprintln!("xs-rs: --server, --help, --version, --install and --watch are for the xs-rs program");
+            eprintln!("xs: --server, --help, --version, --install and --watch are for the xs program");
             return 1;
         }
         if let Some(content) = &self.files {
@@ -319,7 +319,7 @@ impl Transfer {
         match crate::run_client(&mut cli) {
             Ok(code) => code,
             Err(error) => {
-                eprintln!("xs-rs: {error}");
+                eprintln!("xs: {error}");
                 if error.kind() == std::io::ErrorKind::InvalidData { 2 } else { 12 }
             }
         }

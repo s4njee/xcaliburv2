@@ -129,7 +129,7 @@ struct ReadTask {
 struct WorkState {
     /// Directories to walk, newest first so the walk goes deep before wide, and how many
     /// are queued or being walked.
-    walks: Vec<WalkTask>,
+    walks: Vec<QueuedWalk>,
     walking: usize,
     tasks: VecDeque<ReadTask>,
     /// Entries in the listings sent and not yet finished (`WALK_WINDOW`).
@@ -150,6 +150,31 @@ struct WorkState {
 }
 
 impl WorkState {
+    /// The next directory to walk, if the walk may send another listing.
+    fn next_walk(&mut self) -> Option<Walk> {
+        if !self.walk_open() {
+            return None;
+        }
+        match self.walks.pop()? {
+            QueuedWalk::Task(task) => Some(Walk::Task(task)),
+            QueuedWalk::Rest(rest) => Some(Walk::Rest(rest)),
+            QueuedWalk::Children(mut children) => {
+                let index = children.left.pop()?;
+                let walk = Walk::Child {
+                    parent: Arc::clone(&children.parent),
+                    parent_id: children.parent_id,
+                    index,
+                    walking: children.walking,
+                    filters: Arc::clone(&children.filters),
+                };
+                if !children.left.is_empty() {
+                    self.walks.push(QueuedWalk::Children(children));
+                }
+                Some(walk)
+            }
+        }
+    }
+
     /// Whether the walk may send another listing.
     fn walk_open(&self) -> bool {
         self.prune_empty || self.listed < WALK_WINDOW
@@ -182,6 +207,8 @@ struct Sending<'a> {
     delta: bool,
     streams: SharedStreams,
     dirs: Mutex<Vec<Option<Arc<SentDir>>>>,
+    /// `--remove-source-files`: listings kept past their NEED, for the receiver's REMOVEs.
+    removable: Mutex<HashMap<u32, Arc<SentDir>>>,
     prune_budget: Option<Arc<DirectoryBudget>>,
     work: Mutex<WorkState>,
     work_changed: Condvar,
@@ -231,10 +258,117 @@ struct WalkTask {
     walking: bool,
     /// The root's entries, listed already; any other directory is listed by its walker.
     entries: Option<Vec<SourceEntry>>,
+    /// The root's names, read already when it is a single source directory: its walker
+    /// lists it from them, with `filters` as they are.
+    runs: Option<scan::DirRuns>,
     /// The root's own filters, or a child's parent's.
     filters: Arc<crate::filter::FilterList>,
 }
 
+
+/// The subdirectories of one sent listing still to be walked. A child's task is made from
+/// the listing when a walker takes it, so a directory with 100k subdirectories queues this,
+/// not 100k tasks with their own paths and attributes (M9). It keeps the listing until its
+/// last subdirectory is taken.
+struct ChildWalks {
+    parent: Arc<SentDir>,
+    parent_id: u32,
+    /// Indices of the subdirectories left, the next one last.
+    left: Vec<u32>,
+    walking: bool,
+    filters: Arc<crate::filter::FilterList>,
+}
+
+/// Entries in each DIR frame of a directory listed in parts (`feature::DIR_PARTS`). A
+/// larger directory is read and sent a part at a time, each part a listing with its own
+/// NEED, so `WALK_WINDOW` bounds it as it bounds any other and both ends free each part
+/// once its files are sent (OPT-M10). Without parts, one listing goes out whatever its size.
+const PART_ENTRIES: usize = 8 << 10;
+
+/// `PART_ENTRIES`, or `XS_RS_LISTING_PART`, so tests can list in parts without a large tree.
+fn part_entries() -> usize {
+    static PART: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *PART.get_or_init(|| {
+        let set = std::env::var("XS_RS_LISTING_PART").ok().and_then(|value| value.parse().ok());
+        set.filter(|&count| count > 0).unwrap_or(PART_ENTRIES)
+    })
+}
+
+/// What each part of one directory's listing repeats: where it is, its own attributes,
+/// and how its entries are filtered.
+struct DirHead {
+    rel: Vec<u8>,
+    path: PathBuf,
+    attrs: Attrs,
+    flags: u8,
+    walking: bool,
+    filters: Arc<crate::filter::FilterList>,
+}
+
+/// A directory whose listing goes on in parts: the names not sent yet, and the id of the
+/// part before, which the next one names as its parent.
+struct DirRest {
+    head: DirHead,
+    runs: scan::DirRuns,
+    last_id: u32,
+}
+
+enum QueuedWalk {
+    Task(WalkTask),
+    Children(ChildWalks),
+    Rest(DirRest),
+}
+
+/// A directory a walker has taken: a whole task, a subdirectory of a sent listing, or the
+/// next part of a listing.
+enum Walk {
+    Task(WalkTask),
+    Child { parent: Arc<SentDir>, parent_id: u32, index: u32, walking: bool, filters: Arc<crate::filter::FilterList> },
+    Rest(DirRest),
+}
+
+impl Walk {
+    fn run(self, s: &Sending) -> io::Result<()> {
+        match self {
+            Walk::Task(task) => walk_dir(s, task),
+            Walk::Rest(rest) => walk_rest(s, rest),
+            Walk::Child { parent, parent_id, index, walking, filters } => {
+                let task = Walk::child_task(s.selection, &parent, parent_id, index, walking, filters);
+                // Not kept while the child is walked: the parent's last child lets it go.
+                drop(parent);
+                walk_dir(s, task)
+            }
+        }
+    }
+
+    fn child_task(
+        selection: Option<&scan::Selection>,
+        parent: &SentDir,
+        parent_id: u32,
+        index: u32,
+        walking: bool,
+        filters: Arc<crate::filter::FilterList>,
+    ) -> WalkTask {
+        let entry = &parent.dest_entries[index as usize];
+        let rel = scan::join_rel(&parent.rel, &entry.meta.name);
+        // A new tree inside a journal's selection starts walking here, with the filters
+        // of the directory it is in.
+        let starts = if walking { None } else { selection.and_then(|selection| selection.walk.get(&rel)) };
+        WalkTask {
+            parent_plus1: parent_id + 1,
+            pidx: index,
+            path: entry.path.clone(),
+            also: entry.also.clone(),
+            attrs: entry.meta.attrs.clone(),
+            flags: protocol::DF_ATTRS,
+            walking: walking || starts.is_some(),
+            entries: None,
+            filters: starts.cloned().unwrap_or(filters),
+            rel,
+            runs: None,
+        }
+    }
+}
 
 impl Sending<'_> {
     /// Change the work state, then wake one worker per task it added, or every worker
@@ -265,17 +399,18 @@ impl Sending<'_> {
         self.replies.lock().unwrap().clear();
     }
 
-    fn push_walks(&self, mut tasks: Vec<WalkTask>) {
-        let count = tasks.len();
+    fn push_walks(&self, walk: QueuedWalk) {
+        let count = match &walk {
+            QueuedWalk::Task(_) | QueuedWalk::Rest(_) => 1,
+            QueuedWalk::Children(children) => children.left.len(),
+        };
         if count == 0 {
             return;
         }
-        // The first child is walked first.
-        tasks.reverse();
         {
             let mut state = self.work.lock().unwrap();
             state.walking += count;
-            state.walks.extend(tasks);
+            state.walks.push(walk);
         }
         for _ in 0..count.min(crate::parallel::MAX_WORKERS) {
             self.work_changed.notify_one();
@@ -311,7 +446,7 @@ impl Sending<'_> {
             let mut failed = self.failed.lock().unwrap();
             if !*failed {
                 *failed = true;
-                eprintln!("xs-rs: {error}");
+                eprintln!("xs: {error}");
                 let message = xs_wire::Message { kind: msg_kind::FATAL, code: 2, text: error.to_string() };
                 let _ = self.tx.send(frame_type::MSG, message.encode());
             }
@@ -341,18 +476,22 @@ impl Sending<'_> {
     }
 
     /// The connection ended with no word from the receiver: say what stopped this side.
-    fn report_held(&self) {
-        if let Some(text) = self.held.lock().unwrap().take() {
-            eprintln!("xs-rs: {text}");
+    /// Say the held failure, if there is one: whether there was.
+    fn report_held(&self) -> bool {
+        let held = self.held.lock().unwrap().take();
+        if let Some(text) = &held {
+            eprintln!("xs: {text}");
         }
+        held.is_some()
     }
 }
 
 /// `Sender::walk` for one directory: list it, send its DIR, and queue its children, which
-/// can only go out after it.
+/// can only go out after it. A directory too large for one part sends its first part here
+/// and queues the rest of its names (`DirRest`).
 fn walk_dir(s: &Sending, task: WalkTask) -> io::Result<()> {
-    let (opts, features, selection) = (s.opts, s.features, s.selection);
-    let WalkTask { parent_plus1, pidx, rel, path, also, attrs, mut flags, walking, entries, filters } = task;
+    let (opts, selection) = (s.opts, s.selection);
+    let WalkTask { parent_plus1, pidx, rel, path, also, attrs, mut flags, walking, entries, filters, runs: read } = task;
     // A directory only partly listed (an implied parent of a selection, or one that could
     // not be read) must not have its other contents deleted.
     if let Some(selection) = selection.filter(|_| !walking) {
@@ -360,12 +499,32 @@ fn walk_dir(s: &Sending, task: WalkTask) -> io::Result<()> {
             flags |= protocol::DF_NODELETE;
         }
     }
+    let mut runs = None;
     let (entries, filters) = match (entries, selection.filter(|_| !walking)) {
         (Some(entries), _) => (entries, filters),
         (None, Some(selection)) => (
             selection.dirs.get(&rel).map(|dir| dir.entries.clone()).unwrap_or_default(),
             Arc::new(crate::filter::FilterList::default()),
         ),
+        (None, None) if also.is_empty() => {
+            let (own, opened) = match read {
+                Some(read) => (filters, Ok(read)),
+                None => (Arc::new(filters.in_directory(&path, false)), scan::DirRuns::open(&path, &rel, opts)),
+            };
+            match opened {
+                Ok(mut dir) => {
+                    let part = if splits_listings(s) { part_entries() } else { usize::MAX };
+                    let first = dir.take(part, &rel, opts, &own);
+                    runs = (!dir.is_empty()).then_some(dir);
+                    (first, own)
+                }
+                Err(error) => {
+                    crate::errors::opendir_failed(&path, Some(&rel), &error);
+                    flags |= protocol::DF_NODELETE;
+                    (Vec::new(), own)
+                }
+            }
+        }
         (None, None) => {
             let own = Arc::new(filters.in_directory(&path, false));
             let mut entries = Vec::new();
@@ -373,25 +532,79 @@ fn walk_dir(s: &Sending, task: WalkTask) -> io::Result<()> {
                 match scan::scan_dir_filtered(dir, opts, &own, &rel) {
                     Ok(listed) => entries.extend(listed),
                     Err(error) => {
-                        crate::errors::opendir_failed(dir, &error);
+                        crate::errors::opendir_failed(dir, Some(&rel), &error);
                         flags |= protocol::DF_NODELETE;
                     }
                 }
             }
-            let entries = if also.is_empty() { entries } else { scan::merge_sources(entries) };
-            (entries, own)
+            (scan::merge_sources(entries), own)
         }
     };
-    let rel = &rel[..];
-    let path = path.as_path();
     let mut attrs = attrs;
     // --chmod, once per entry: a subdirectory's attrs come from its parent's listing.
     if parent_plus1 == 0 {
         attrs.mode = crate::perms::apply(&opts.chmod_rules, attrs.mode, T_DIR);
     }
-    attrs.xattrs = xattr::source_xattrs(path, T_DIR, &filters, opts);
-    attrs.acls = acls::source_acls(path, T_DIR, opts);
-    let attrs = &attrs;
+    attrs.xattrs = xattr::source_xattrs(&path, T_DIR, &filters, opts).into();
+    attrs.acls = acls::source_acls(&path, T_DIR, opts).into();
+    let head = DirHead { rel, path, attrs, flags, walking, filters };
+    if parent_plus1 == 0 && flags & protocol::DF_ATTRS != 0 {
+        crate::progress::seen(T_DIR, 0);
+    }
+    let flags = if runs.is_some() { flags | protocol::DF_MORE } else { flags };
+    let (id, children) = send_part(s, &head, parent_plus1, pidx, flags, entries)?;
+    // The rest of the listing under this part's subdirectories, so they are walked first
+    // and this part's listing can go once they are taken.
+    if let Some(runs) = runs {
+        s.push_walks(QueuedWalk::Rest(DirRest { head, runs, last_id: id }));
+    }
+    if let Some(children) = children {
+        s.push_walks(QueuedWalk::Children(children));
+    }
+    Ok(())
+}
+
+/// The next part of a directory listed in parts.
+fn walk_rest(s: &Sending, mut rest: DirRest) -> io::Result<()> {
+    let (opts, head) = (s.opts, &rest.head);
+    let entries = rest.runs.take(part_entries(), &head.rel, opts, &head.filters);
+    let more = !rest.runs.is_empty();
+    // The directory's own attributes are the first part's to apply.
+    let mut flags = (head.flags & !protocol::DF_ATTRS) | protocol::DF_PART;
+    if more {
+        flags |= protocol::DF_MORE;
+    }
+    let (id, children) = send_part(s, head, rest.last_id + 1, 0, flags, entries)?;
+    if more {
+        rest.last_id = id;
+        s.push_walks(QueuedWalk::Rest(rest));
+    }
+    if let Some(children) = children {
+        s.push_walks(QueuedWalk::Children(children));
+    }
+    Ok(())
+}
+
+/// Whether a directory larger than one part is listed in parts: only when both ends have
+/// them, and not under `-m`, whose receiver prunes the whole tree's listings at once.
+fn splits_listings(s: &Sending) -> bool {
+    let wanted = feature::DIR_PARTS | feature::DIR_CHILDREN;
+    s.features & wanted == wanted && s.features & feature::PRUNE_EMPTY == 0
+}
+
+/// Send one DIR frame of `head`'s listing, with `entries` (all of it, or one part), and
+/// keep it until its NEED is done. Its subdirectories, to be walked, come back.
+fn send_part(
+    s: &Sending,
+    head: &DirHead,
+    parent_plus1: u32,
+    pidx: u32,
+    flags: u8,
+    entries: Vec<SourceEntry>,
+) -> io::Result<(u32, Option<ChildWalks>)> {
+    let (opts, features, selection) = (s.opts, s.features, s.selection);
+    let DirHead { rel, path, attrs, walking, filters, .. } = head;
+    let (rel, path, walking) = (&rel[..], path.as_path(), *walking);
     let mut entries: Vec<SourceEntry> = if !walking {
         entries
     } else {
@@ -401,8 +614,8 @@ fn walk_dir(s: &Sending, task: WalkTask) -> io::Result<()> {
             .collect()
     };
     for entry in &mut entries {
-        entry.meta.attrs.xattrs = xattr::source_xattrs(&entry.path, entry.meta.kind, &filters, opts);
-        entry.meta.attrs.acls = acls::source_acls(&entry.path, entry.meta.kind, opts);
+        entry.meta.attrs.xattrs = xattr::source_xattrs(&entry.path, entry.meta.kind, filters, opts).into();
+        entry.meta.attrs.acls = acls::source_acls(&entry.path, entry.meta.kind, opts).into();
     }
     // -x: a directory on another device is a mount point, sent (marked, and not descended
     // into) once, and left out twice. The root of a list of named sources has no device.
@@ -436,11 +649,13 @@ fn walk_dir(s: &Sending, task: WalkTask) -> io::Result<()> {
             entry.meta.attrs.mode = crate::perms::apply(&opts.chmod_rules, entry.meta.attrs.mode, entry.meta.kind);
         }
     }
-    let child_specs: Vec<(usize, PathBuf, Vec<PathBuf>, Attrs)> = entries
+    // The first child is walked first.
+    let child_indices: Vec<u32> = entries
         .iter()
         .enumerate()
+        .rev()
         .filter(|(_, e)| e.meta.kind == T_DIR && e.meta.rdev != 1)
-        .map(|(index, e)| (index, e.path.clone(), e.also.clone(), e.meta.attrs.clone()))
+        .map(|(index, _)| index as u32)
         .collect();
     let mut body = Encoder::new();
     body.str(rel);
@@ -468,13 +683,10 @@ fn walk_dir(s: &Sending, task: WalkTask) -> io::Result<()> {
         acls::put_acls(&mut body, &attrs.acls, opts.numeric_ids);
     }
     if features & feature::DIR_CHILDREN != 0 {
-        let count = if opts.recursive || selection.is_some() { child_specs.len() as u64 } else { 0 };
+        let count = if opts.recursive || selection.is_some() { child_indices.len() as u64 } else { 0 };
         body.var(count);
     }
     body.var(entries.len() as u64);
-    if parent_plus1 == 0 && flags & protocol::DF_ATTRS != 0 {
-        crate::progress::seen(T_DIR, 0);
-    }
     for entry in &entries {
         crate::progress::seen_entry(&entry.meta);
         protocol::put_entry(&mut body, &entry.meta, entry.path.as_os_str().as_bytes(), opts, features);
@@ -502,6 +714,7 @@ fn walk_dir(s: &Sending, task: WalkTask) -> io::Result<()> {
             s.link.count(level, body.bytes.len() as u64);
         }
     }
+    drop(body);
     // Known before it is sent: its NEED may come back at once.
     let listing_charge = s.prune_budget.as_ref().map(|budget| {
         let heap = entries.iter().map(|entry| {
@@ -522,31 +735,14 @@ fn walk_dir(s: &Sending, task: WalkTask) -> io::Result<()> {
         dirs[id as usize] = Some(sent.clone());
     }
     s.tx.send_bounded(frame_type::DIR, frame.bytes)?;
-    if opts.recursive || selection.is_some() {
-        let children = child_specs
-            .into_iter()
-            .map(|(index, child_path, child_also, child_attrs)| {
-                let rel = scan::join_rel(rel, &sent.dest_entries[index].meta.name);
-                // A new tree inside a journal's selection starts walking here, with the
-                // filters of the directory it is in.
-                let starts = if walking { None } else { selection.and_then(|selection| selection.walk.get(&rel)) };
-                WalkTask {
-                    parent_plus1: id + 1,
-                    pidx: index as u32,
-                    rel,
-                    path: child_path,
-                    also: child_also,
-                    attrs: child_attrs,
-                    flags: protocol::DF_ATTRS,
-                    walking: walking || starts.is_some(),
-                    entries: None,
-                    filters: starts.cloned().unwrap_or_else(|| filters.clone()),
-                }
-            })
-            .collect();
-        s.push_walks(children);
-    }
-    Ok(())
+    let children = (opts.recursive || selection.is_some()).then(|| ChildWalks {
+        parent: sent,
+        parent_id: id,
+        left: child_indices,
+        walking,
+        filters: filters.clone(),
+    });
+    Ok((id, children))
 }
 
 /// A DATA payload's flags byte and XXH3-64, reserved at the front of each block so an
@@ -744,6 +940,8 @@ fn send_large(
     id: u32,
     idx: u32,
     entry: &SourceEntry,
+    // Its name in the transfer, for error events.
+    rel: &[u8],
     compress: bool,
     block: &mut Vec<u8>,
     ranges: bool,
@@ -756,7 +954,9 @@ fn send_large(
         let digest = ChecksumSuite::from_features(s.features).resume_prefix;
         offered
             .filter(|p| p.size <= planned as i64)
-            .and_then(|p| crate::resume::source_prefix(&entry.path, p, digest))
+            // --append takes the receiver's prefix as it is; --append-verify and --partial
+            // check it, and a prefix that differs is sent again.
+            .and_then(|p| if opts.append == 1 { Some(*p) } else { crate::resume::source_prefix(&entry.path, p, digest) })
             .unwrap_or_default()
     } else {
         ResumePrefix::default()
@@ -764,12 +964,12 @@ fn send_large(
     if s.delta && eligible && prefix.is_empty() && planned > DELTA_THRESHOLD as u64 {
         flush_data(s, block, compress)?;
         if let Some(signature) = request_signature(s, id, idx)? {
-            return send_delta(s, id, idx, entry, compress, block, &signature, planned);
+            return send_delta(s, id, idx, entry, rel, compress, block, &signature, planned);
         }
     }
     if ranges && prefix.is_empty() && planned >= crate::parallel::RANGE_MIN {
         if let Err(error) = crate::scan::open_source(&entry.path) {
-            crate::errors::open_failed(&entry.path, &error);
+            crate::errors::open_failed(&entry.path, Some(rel), &error);
             record(fail_record(id, idx), block);
             return flush_data(s, block, compress);
         }
@@ -813,7 +1013,7 @@ fn send_large(
         Ok(file) => file,
         Err(error) => {
             // The receiver is told, so it does not wait for the file.
-            crate::errors::open_failed(&entry.path, &error);
+            crate::errors::open_failed(&entry.path, Some(rel), &error);
             record(fail_record(id, idx), block);
             return flush_data(s, block, compress);
         }
@@ -846,7 +1046,7 @@ fn send_large(
         })?;
         let body = block.len();
         if let Err(error) = read_append(&mut file, block, want) {
-            crate::errors::read_failed(&entry.path, &error);
+            crate::errors::read_failed(&entry.path, Some(rel), &error);
             failed = true;
         }
         let got = block.len() - body;
@@ -892,6 +1092,7 @@ fn send_delta(
     id: u32,
     idx: u32,
     entry: &SourceEntry,
+    rel: &[u8],
     compress: bool,
     block: &mut Vec<u8>,
     signature: &DeltaSignature,
@@ -926,7 +1127,7 @@ fn send_delta(
         Ok(result) if result.ok => (result.processed, 0u8, result.sum),
         Ok(result) => (result.processed, 2u8, result.sum),
         Err(error) => {
-            crate::errors::open_failed(&entry.path, &error);
+            crate::errors::open_failed(&entry.path, Some(rel), &error);
             (0, 2u8, [0u64; 2])
         }
     };
@@ -980,17 +1181,19 @@ fn send_task(s: &Sending, task: &ReadTask, block: &mut Vec<u8>, contents: &mut V
                     }
                 }
                 Err(error) => {
-                    crate::errors::open_failed(&entry.path, &error);
+                    crate::errors::open_failed(&entry.path, Some(&scan::join_rel(&task.dir.rel, &entry.meta.name)), &error);
                     record(fail_record(id, idx), block)
                 }
             }
         } else {
-            let _row = crate::progress::sending(&scan::join_rel(&task.dir.rel, &entry.meta.name), entry.meta.size);
+            let rel = scan::join_rel(&task.dir.rel, &entry.meta.name);
+            let _row = crate::progress::sending(&rel, entry.meta.size);
             send_large(
                 s,
                 id,
                 idx,
                 entry,
+                &rel,
                 s.compress && !skip,
                 block,
                 task.ranges,
@@ -1010,7 +1213,7 @@ fn send_task(s: &Sending, task: &ReadTask, block: &mut Vec<u8>, contents: &mut V
 }
 
 enum SendJob {
-    Walk(WalkTask),
+    Walk(Walk),
     Read(ReadTask),
 }
 
@@ -1031,7 +1234,7 @@ fn send_worker(s: &Sending, prefers_walk: bool, worker: usize) {
                     return;
                 }
                 let walk_first = prefers_walk && state.tasks.len() < 64;
-                let walk = |state: &mut WorkState| if state.walk_open() { state.walks.pop() } else { None };
+                let walk = |state: &mut WorkState| state.next_walk();
                 let job = if walk_first {
                     walk(&mut state).map(SendJob::Walk).or_else(|| state.tasks.pop_front().map(SendJob::Read))
                 } else {
@@ -1085,7 +1288,7 @@ fn send_worker(s: &Sending, prefers_walk: bool, worker: usize) {
             return;
         };
         let result = match job {
-            SendJob::Walk(task) => walk_dir(s, task).and_then(|()| s.walked()),
+            SendJob::Walk(walk) => walk.run(s).and_then(|()| s.walked()),
             SendJob::Read(task) => {
                 let result = send_task(s, &task, &mut block, &mut contents);
                 // The listing's last task finishes it, and dropping the task frees it.
@@ -1171,6 +1374,9 @@ fn queue_need(s: &Sending, payload: &[u8]) -> io::Result<()> {
     if !d.is_empty() {
         return bad("protocol error: trailing NEED payload");
     }
+    if s.features & feature::REMOVE_SOURCE != 0 {
+        s.removable.lock().unwrap().insert(id, dir.clone());
+    }
     // `parallel_file_ranges`: split only when an explicit -jN asked for it and
     // the NEED does not already offer several large files as parallel work.
     let large = indices
@@ -1228,6 +1434,7 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
     let link = Arc::new(CompressionLink::new());
     let output = FrameOut::new(output, Some(link.clone()), control.clone());
     output.route_diagnostics();
+    output.route_records(opts);
     // Data streams have independent writer activity and one shared rate limit.
     // Keep-alives belong to the control stream.
     let queue_bytes = if data_out.limit.is_some() {
@@ -1285,15 +1492,15 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
     } else {
         None
     };
-    let root = if opts.relative || opts.files_from_set {
+    let (root, root_runs) = if opts.relative || opts.files_from_set {
         let names = if opts.files_from_set { Some(opts.file_names.as_slice()) } else { None };
-        scan::build_selection(sources, names, opts, &opts.filters)?
+        (scan::build_selection(sources, names, opts, &opts.filters)?, None)
     } else if let Some(changes) = journal.as_ref().and_then(|run| run.changes()).filter(|_| !opts.prune_empty) {
-        scan::build_partial(std::path::Path::new(&sources[0]), &changes.complete, &changes.walk, opts, &opts.filters)?
+        (scan::build_partial(std::path::Path::new(&sources[0]), &changes.complete, &changes.walk, opts, &opts.filters)?, None)
     } else if let Some(batch) = opts.watch_changes.as_ref().filter(|_| local_output.is_some() && !opts.prune_empty) {
-        scan::build_partial(std::path::Path::new(&sources[0]), &batch.complete, &batch.walk, opts, &opts.filters)?
+        (scan::build_partial(std::path::Path::new(&sources[0]), &batch.complete, &batch.walk, opts, &opts.filters)?, None)
     } else {
-        scan::build_root(sources, opts)?
+        scan::build_root_for_walk(sources, opts)?
     };
     if let Some(begin) = journal.as_ref().and_then(|run| run.begin()) {
         output.tx().send(frame_type::JOURNAL_BEGIN, begin.to_vec())?;
@@ -1317,7 +1524,7 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
         compress: opts.compress || (opts.auto_compress && features & feature::ZSTD != 0),
         link: &link,
         suffixes: crate::compression::suffixes(&opts.skip_compress),
-        resume: opts.partial && features & feature::RESUME != 0,
+        resume: (opts.partial || opts.append != 0) && features & feature::RESUME != 0,
         delta: features & feature::DELTA != 0,
         streams: SharedStreams(Mutex::new(xattr::Streams::new())),
         dirs: Mutex::new(Vec::new()),
@@ -1334,11 +1541,12 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
         data: data_outs.iter().map(FrameOut::tx).collect(),
         data_limit: data_out.limit,
         data_outs: Mutex::new(data_outs),
+        removable: Mutex::new(HashMap::new()),
     };
     let jobs = crate::parallel::sender_jobs(opts.jobs);
     s.work.lock().unwrap().workers = jobs;
     link.set_workers(jobs);
-    s.push_walks(vec![WalkTask {
+    s.push_walks(QueuedWalk::Task(WalkTask {
         parent_plus1: 0,
         pidx: 0,
         rel: Vec::new(),
@@ -1347,9 +1555,10 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
         attrs,
         flags,
         walking: root.selection.is_none(),
-        entries: Some(root.entries),
+        entries: root_runs.is_none().then_some(root.entries),
+        runs: root_runs,
         filters: Arc::new(root_filters),
-    }]);
+    }));
     let code = std::thread::scope(|scope| {
         let s = &s;
         for worker in 0..jobs {
@@ -1378,6 +1587,50 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
     code
 }
 
+/// `--remove-source-files`: remove the sources of entries the receiver has in place. Only
+/// entries of this side's own listings, never a directory, and, as rsync's, not a file that
+/// changed since it was listed.
+fn remove_sources(s: &Sending, payload: &[u8]) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let mut d = Decoder::new(payload);
+    let count = d.var().map_err(decode_err)?;
+    let listings = s.removable.lock().unwrap();
+    for _ in 0..count {
+        let (id, index) = (d.var().map_err(decode_err)?, d.var().map_err(decode_err)?);
+        let entry = u32::try_from(id)
+            .ok()
+            .and_then(|id| listings.get(&id))
+            .and_then(|dir| dir.dest_entries.get(usize::try_from(index).ok()?))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "protocol error: bad REMOVE entry"))?;
+        let meta = &entry.meta;
+        if meta.kind == T_DIR {
+            return bad("protocol error: REMOVE names a directory");
+        }
+        let Ok(now) = std::fs::symlink_metadata(&entry.path) else { continue };
+        let unchanged = crate::scan::kind_of(&now) == meta.kind
+            && (meta.kind != T_REG
+                || (now.len() == u64::try_from(meta.size).unwrap_or(u64::MAX)
+                    && now.mtime() == meta.attrs.mtime
+                    && now.mtime_nsec() == i64::from(meta.attrs.mtime_ns)));
+        if !unchanged {
+            crate::progress::eprint(&format!("xs: Skipping sender remove for changed file: {}", entry.path.display()));
+            continue;
+        }
+        if let Err(error) = std::fs::remove_file(&entry.path) {
+            if error.kind() != io::ErrorKind::NotFound {
+                crate::errors::report(
+                    crate::errors::PARTIAL,
+                    &format!("sender failed to remove {}: {}", entry.path.display(), crate::errors::describe(&error)),
+                );
+            }
+        }
+    }
+    if !d.is_empty() {
+        return bad("protocol error: trailing REMOVE payload");
+    }
+    Ok(())
+}
+
 /// The sender's reading side: NEEDs become read tasks, delta signatures go to the worker
 /// waiting for them, and the receiver's DONE (or failure) ends the transfer.
 fn read_replies<R: Read>(s: &Sending, input: &mut R, keepalive: bool, mut local_output: Option<&mut Output>) -> io::Result<i32> {
@@ -1387,11 +1640,20 @@ fn read_replies<R: Read>(s: &Sending, input: &mut R, keepalive: bool, mut local_
             Ok(Some(frame)) => frame,
             Ok(None) if s.has_failed() => return Ok(2),
             Ok(None) => {
-                s.report_held();
-                return Ok(12);
+                // A pushing client says why it stopped; a server has no one to tell.
+                if !s.report_held() && !s.opts.am_server {
+                    return Ok(super::connection_closed("sender"));
+                }
+                return Ok(super::CONNECTION_CLOSED);
             }
             // A worker's failure has been sent already; this read only stopped for it.
             Err(_) if s.has_failed() => return Ok(2),
+            Err(error) if !s.opts.am_server && super::lost_connection(&error) => {
+                if !s.report_held() {
+                    return Ok(super::connection_closed("sender"));
+                }
+                return Ok(super::CONNECTION_CLOSED);
+            }
             Err(error) => return Err(error),
         };
         let action: io::Result<Option<i32>> = match frame.kind {
@@ -1399,7 +1661,8 @@ fn read_replies<R: Read>(s: &Sending, input: &mut R, keepalive: bool, mut local_
                 if features & feature::OUTPUT == 0 {
                     bad("file output without negotiated support")
                 } else {
-                    OutputEvent::decode(&frame.payload, features).map_err(decode_err).map(|event| {
+                    let digests = s.opts.extended & xs_wire::consts::extended::FILE_DIGESTS != 0;
+                    OutputEvent::decode_with(&frame.payload, features, digests).map_err(decode_err).map(|event| {
                         if let Some(local) = local_output.as_deref_mut() {
                             local.push(event);
                         }
@@ -1444,6 +1707,7 @@ fn read_replies<R: Read>(s: &Sending, input: &mut R, keepalive: bool, mut local_
             }
             frame_type::MSG => msg_code(&frame),
             frame_type::IDMAP => Ok(None),
+            frame_type::REMOVE if features & feature::REMOVE_SOURCE != 0 => remove_sources(s, &frame.payload).map(|()| None),
             other => bad(format!("protocol error: unexpected frame {other} from receiver")),
         };
         match action {

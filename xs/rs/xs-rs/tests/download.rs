@@ -162,7 +162,7 @@ fn fixture(n: usize) -> Vec<u8> {
 }
 
 fn xs(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_xs-rs"))
+    Command::new(env!("CARGO_BIN_EXE_xs"))
         .current_dir(dir)
         .env("NO_PROXY", "*")
         .env("no_proxy", "*")
@@ -243,7 +243,7 @@ fn ctrl_c_saves_a_prefix_smaller_than_the_periodic_checkpoint() {
     let server = Server::new(bytes.clone());
     server.state.slow.store(true, SeqCst);
     let url = server.at("/interrupted.img");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_xs-rs"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_xs"))
         .current_dir(root.path())
         .env("NO_PROXY", "*")
         .env("no_proxy", "*")

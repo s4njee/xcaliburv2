@@ -13,7 +13,7 @@ fn xs_bin() -> Option<PathBuf> {
 }
 
 fn xs_rs() -> &'static Path {
-    Path::new(env!("CARGO_BIN_EXE_xs-rs"))
+    Path::new(env!("CARGO_BIN_EXE_xs"))
 }
 
 fn fakessh() -> PathBuf {
@@ -27,7 +27,7 @@ fn is_root() -> bool {
 fn temp_root(tag: &str) -> PathBuf {
     let mut path = std::env::temp_dir();
     let unique =
-        format!("xs-rs-srcerr-{tag}-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos());
+        format!("xs-srcerr-{tag}-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos());
     path.push(unique);
     fs::create_dir_all(&path).unwrap();
     path
@@ -105,12 +105,12 @@ fn unreadable_sources_end_with_code_23_in_every_direction() {
         chmod(&dest.join("locked"), 0o755);
     }
     if let Some(cpp) = xs_bin() {
-        // A C++ client pulling from an xs-rs server gets the code through DATA_END and DONE.
+        // A C++ client pulling from an xs server gets the code through DATA_END and DONE.
         let dest = root.join("cpp-pull");
         let output = transfer(&cpp, Some((xs_rs(), true)), &source, &dest, &[]);
         assert_eq!(output.status.code(), Some(23), "{}", String::from_utf8_lossy(&output.stderr));
         chmod(&dest.join("locked"), 0o755);
-        // A C++ sender pushing to an xs-rs receiver: the same directory must still be made.
+        // A C++ sender pushing to an xs receiver: the same directory must still be made.
         let dest = root.join("cpp-push");
         let output = transfer(&cpp, Some((xs_rs(), false)), &source, &dest, &[]);
         assert_eq!(output.status.code(), Some(23), "{}", String::from_utf8_lossy(&output.stderr));

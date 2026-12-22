@@ -66,6 +66,7 @@ pub(super) fn taken_event(code: &[u8], path: &[u8], source: &[u8], kind: u8, siz
         bytes,
         time: 0,
         hardlink_target: false,
+        digest: None,
     }
 }
 

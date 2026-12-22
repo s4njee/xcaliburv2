@@ -23,7 +23,7 @@ def qdisc(pid, *args):
 def transfer(binaries, clients, network, name, paths, source, dest, jobs=None):
     client, server = clients
     left, right = network
-    xs = binaries / "xs-rs"
+    xs = binaries / "xs"
     xsh = binaries / "xsh"
     direction = "bytes_out" if paths[0].startswith("xsh:") else "bytes_in"
     before = daemon_status(xsh, server)[direction]

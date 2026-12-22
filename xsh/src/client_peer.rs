@@ -145,7 +145,7 @@ impl<'a> ClientPeer<'a> {
                             }
                             Err(error) => {
                                 // Draining an unanswered QUIC handshake can outlast
-                                // xs-rs's entire auto selection budget. The failed
+                                // xs's entire auto selection budget. The failed
                                 // direct-only endpoint has no requests or relay state.
                                 tokio::spawn(async move { link.close().await });
                                 error

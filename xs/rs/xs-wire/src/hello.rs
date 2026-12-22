@@ -193,10 +193,70 @@ impl Message {
     }
 }
 
+/// A failure as a server reports it to a client that asked (`extended::ERROR_RECORDS`): an
+/// `F_MSG` of kind `RECORD`. After the kind and code: the side (0 the sender, 1 the
+/// receiver), a byte saying whether a path follows, the path (relative to the transfer's
+/// root), errno plus one (0 for none) and, filling the rest, the message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ErrorRecord {
+    pub code: u64,
+    pub receiver: bool,
+    pub path: Option<Vec<u8>>,
+    pub errno: Option<i32>,
+    pub text: String,
+}
+
+impl ErrorRecord {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut e = Encoder::new();
+        e.byte(crate::consts::msg_kind::RECORD).var(self.code).byte(self.receiver as u8);
+        match &self.path {
+            Some(path) => e.byte(1).str(path),
+            None => e.byte(0),
+        };
+        e.var(self.errno.map_or(0, |errno| u64::from(errno.unsigned_abs()) + 1)).raw(self.text.as_bytes());
+        e.into_bytes()
+    }
+
+    /// The record in an `F_MSG` payload; `None` for another kind of message.
+    pub fn decode(payload: &[u8]) -> Result<Option<Self>, DecodeError> {
+        let mut d = Decoder::new(payload);
+        if d.byte()? != crate::consts::msg_kind::RECORD {
+            return Ok(None);
+        }
+        let code = d.var()?;
+        let receiver = match d.byte()? {
+            side @ (0 | 1) => side == 1,
+            _ => return Err(DecodeError::Invalid("malformed error record".into())),
+        };
+        let path = match d.byte()? {
+            0 => None,
+            1 => Some(d.str()?.to_vec()),
+            _ => return Err(DecodeError::Invalid("malformed error record".into())),
+        };
+        let errno = match d.var()? {
+            0 => None,
+            plus_one => Some(i32::try_from(plus_one - 1).map_err(|_| DecodeError::Invalid("malformed error record".into()))?),
+        };
+        Ok(Some(Self { code, receiver, path, errno, text: String::from_utf8_lossy(d.rest()).into_owned() }))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::consts::feature;
+
+    #[test]
+    fn an_error_record_round_trips() {
+        let record =
+            ErrorRecord { code: 23, receiver: false, path: Some(b"sub/\xffname".to_vec()), errno: Some(13), text: "no".into() };
+        assert_eq!(ErrorRecord::decode(&record.encode()).unwrap(), Some(record));
+        let bare = ErrorRecord { code: 11, receiver: true, path: None, errno: None, text: String::new() };
+        assert_eq!(ErrorRecord::decode(&bare.encode()).unwrap(), Some(bare));
+        let message = Message { kind: crate::consts::msg_kind::ERROR, code: 1, text: "x".into() };
+        assert_eq!(ErrorRecord::decode(&message.encode()).unwrap(), None);
+    }
 
     #[test]
     fn a_client_hello_has_the_layout_run_client_writes() {

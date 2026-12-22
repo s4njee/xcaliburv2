@@ -44,7 +44,7 @@ fn git(args: &[&str]) -> Option<String> {
 /// the C++ `XSYNC_GIT_HASH` does. A source tree without git can pass `XS_RS_GIT_HASH`.
 ///
 /// In the xcalibur monorepo, HEAD moves with every project's commits. The stamp is the newest
-/// commit that touched xs-rs's own tree (`xs/rs/`), so a commit to another project does not
+/// commit that touched xs's own tree (`xs/rs/`), so a commit to another project does not
 /// change it and xdis's cross-host version check compares like with like (plan.md, MONO-10).
 fn git_revision() -> String {
     println!("cargo:rerun-if-env-changed=XS_RS_GIT_HASH");

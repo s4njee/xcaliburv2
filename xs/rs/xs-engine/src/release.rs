@@ -51,7 +51,7 @@ impl Keys<'_> {
                 .verify(manifest, signature)
                 .map_err(|_| invalid(format!("invalid {name} signature on the release SHA256SUMS")))?;
             if let Some(started) = started {
-                eprintln!("xs-rs: verified release {name} signature in {:.3} ms", started.elapsed().as_secs_f64() * 1000.0);
+                eprintln!("xs: verified release {name} signature in {:.3} ms", started.elapsed().as_secs_f64() * 1000.0);
             }
         }
         Ok(())
@@ -154,7 +154,7 @@ impl Mirror {
     }
 
     fn signed_with(&self, keys: Keys<'_>, verbose: bool) -> io::Result<SignedRelease<'_>> {
-        let directory = tempfile::Builder::new().prefix("xs-rs-install-").permissions(std::fs::Permissions::from_mode(0o700)).tempdir()?;
+        let directory = tempfile::Builder::new().prefix("xs-install-").permissions(std::fs::Permissions::from_mode(0o700)).tempdir()?;
         let path = directory.path();
         let manifest = self.read_metadata(path, MANIFEST, MANIFEST_LIMIT)?;
         let ed = self.read_metadata(path, ED_SIGNATURE, ED_SIGNATURE_SIZE).map_err(|error| invalid(error.to_string()))?;
@@ -162,7 +162,7 @@ impl Mirror {
         keys.verify(&manifest, &ed, &ml, verbose)?;
         let manifest = String::from_utf8(manifest).map_err(|_| invalid("release SHA256SUMS is not UTF-8"))?;
         let version = manifest.lines().next().and_then(|line| line.strip_prefix("# xs-rs release "))
-            .filter(|version| version_components(version).is_some()).ok_or_else(|| invalid("release SHA256SUMS has no valid xs-rs version"))?
+            .filter(|version| version_components(version).is_some()).ok_or_else(|| invalid("release SHA256SUMS has no valid xs version"))?
             .to_owned();
         Ok(SignedRelease { mirror: self, directory, manifest, version })
     }
@@ -175,7 +175,7 @@ impl SignedRelease<'_> {
 
     fn versioned_asset(&self, version: &str, asset: &str) -> io::Result<(File, String)> {
         if version != self.version {
-            return Err(invalid(format!("release SHA256SUMS does not identify xs-rs {version}")));
+            return Err(invalid(format!("release SHA256SUMS does not identify xs {version}")));
         }
         self.asset(asset)
     }

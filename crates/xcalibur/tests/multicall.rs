@@ -49,7 +49,8 @@ fn every_tool_runs_by_its_link_and_by_name() {
     for (tool, args, expect) in [
         ("xc", &["--version"][..], "xc "),
         ("xct", &["--version"][..], "xct "),
-        ("xs-rs", &["--version"][..], "xs-rs "),
+        ("xs", &["--version"][..], "xs "),
+        ("xs-rs", &["--version"][..], "xs "),
         ("xsend", &["--version"][..], "xsend "),
         ("xrecv", &["--version"][..], "xrecv "),
         ("xdis", &["--version"][..], "xdis "),
@@ -74,13 +75,13 @@ fn every_tool_runs_by_its_link_and_by_name() {
 }
 
 #[test]
-fn xs_rs_copies_locally_through_the_one_binary() {
-    // A local copy runs this executable again as its --server peer: XCALIBUR_TOOL keeps it xs-rs.
+fn xs_copies_locally_through_the_one_binary() {
+    // A local copy runs this executable again as its --server peer: XCALIBUR_TOOL keeps it xs.
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("src/sub")).unwrap();
     std::fs::write(dir.path().join("src/a"), vec![7u8; 100_000]).unwrap();
     std::fs::write(dir.path().join("src/sub/b"), b"hi\n").unwrap();
-    let output = run(Path::new(EXE), &["xs-rs", "-a", "src/", "dst/"], dir.path());
+    let output = run(Path::new(EXE), &["xs", "-a", "src/", "dst/"], dir.path());
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
         std::fs::read(dir.path().join("dst/a")).unwrap(),

@@ -981,14 +981,14 @@ def check_programs(fixture):
             assert contents(root / "back-sftp").keys() and expected == {
                 name.removeprefix("source/"): data for name, data in contents(root / "back-sftp").items()}
             checked.append("sftp")
-    xs = fixture.binaries / "xs-rs"
+    xs = fixture.binaries / "xs"
     (fixture.server / "bin").mkdir(exist_ok=True)
     tool(xs, "-a", "-e", fixture.xsh, "--rsync-path", xs, "source/", "apollo:by-xs/")
     assert contents(fixture.server / "by-xs") == expected
     tool(fixture.xsh, "cp", "source/", "apollo:by-cp/")
     tool(fixture.xsh, "cp", f"apollo:{fixture.server}/by-cp/", "back-cp/")
     assert contents(fixture.server / "by-cp") == contents(root / "back-cp") == expected
-    checked += ["xs-rs", "xsh cp"]
+    checked += ["xs", "xsh cp"]
     if fixture.cpp_xs:
         tool(fixture.cpp_xs, "-a", "-e", fixture.xsh, "--rsync-path", fixture.cpp_xs, "source/", "apollo:by-cpp-xs/")
         assert contents(fixture.server / "by-cpp-xs") == expected
@@ -1067,7 +1067,7 @@ XDG_STATE_HOME="{root}/west/.state" exec sh -c "$last"
 
 def check_audit(fixture):
     # A client may hang up as soon as it is done, and that is no failure. Being killed is one.
-    xs = fixture.binaries / "xs-rs"
+    xs = fixture.binaries / "xs"
     payload = fixture.root / "audited"
     payload.write_bytes(os.urandom(8 << 20))
     copies = lambda event: [r for r in fixture.records(event) if r.get("service", "").startswith("xs.") and "probe" not in r["service"]]

@@ -1,5 +1,5 @@
 #!/bin/bash
-# xs-rs over ssh against xs-rs over xs-helper (QUIC on one connection with 1 to 8 data streams, 8
+# xs over ssh against xs over xs-helper (QUIC on one connection with 1 to 8 data streams, 8
 # streams over 1 to 8 connections, and 8 parallel TCP streams plain or sealed), and rsync -a as a
 # reference, between this host and a
 # Linux peer. This host is always the client: push sends a tree here to the peer, pull fetches the
@@ -13,17 +13,17 @@
 #   linux-bench.sh PEER_SSH PEER_ID REPS TREE...
 #
 # Each TREE is a folder here, with the same folder at the same path on the peer (for pulls).
-# Environment: BIN (xs-rs and xs-helper here and on the peer), XS_HELPER_KEY, XS_HELPER_PEER_ADDR and
+# Environment: BIN (xs and xs-helper here and on the peer), XS_HELPER_KEY, XS_HELPER_PEER_ADDR and
 # XS_HELPER_TCP_ADDR (the peer's `listen --port` and `--tcp-port`), WORK (scratch folder, both ends),
 # ARMS, DIRECTIONS (default: push pull), OUT (JSON lines, default ~/xsc/results/quic.jsonl), EXTRA (a JSON object merged
 # into every record, e.g. the netem delay and loss a wrapper set). Two pull-only arms send a tar stream instead of xs:
 # tar-ssh (tar over ssh) and tar-blast (the same stream over xs-blast, rate-based UDP; XS_BLAST_KEY shared).
-# The peer runs: xs-helper listen --allow THIS_ID --program $BIN/xs-rs --port P --tcp-port P+1
+# The peer runs: xs-helper listen --allow THIS_ID --program $BIN/xs --port P --tcp-port P+1
 set -u
 PEER=$1 ID=$2 REPS=$3
 shift 3
 TREES=("$@")
-BIN=${BIN:?folder holding xs-rs and xs-helper on both ends}
+BIN=${BIN:?folder holding xs and xs-helper on both ends}
 WORK=${WORK:?scratch folder on both ends}
 OUT=${OUT:-$HOME/xsc/results/quic.jsonl}
 ARMS=${ARMS:-ssh quic-s1 quic-s2 quic-s4 quic-s8 quic-c2 quic-c4 quic-c8 tcp-plain tcp-aes}
@@ -80,10 +80,10 @@ run() {  # tree direction arm rep
   elif [ "$arm" = rsync ]; then
     rsync -a "$PEER:$tree/" "$WORK/dst/" > /dev/null 2> /tmp/linux-bench.err && sync || rc=$?
   elif [ "$direction" = push ]; then
-    env XS_DATA_STREAMS=$streams XS_HELPER_CONNECTIONS=$conns ${tcp:+XS_HELPER_TCP=$tcp} "$BIN/xs-rs" -a -e "${rsh[*]}" --rsync-path="$BIN/xs-rs" \
+    env XS_DATA_STREAMS=$streams XS_HELPER_CONNECTIONS=$conns ${tcp:+XS_HELPER_TCP=$tcp} "$BIN/xs" -a -e "${rsh[*]}" --rsync-path="$BIN/xs" \
       "$tree/" "$host:$WORK/dst/" > /dev/null 2> /tmp/linux-bench.err && remote sync || rc=$?
   else
-    env XS_DATA_STREAMS=$streams XS_HELPER_CONNECTIONS=$conns ${tcp:+XS_HELPER_TCP=$tcp} "$BIN/xs-rs" -a -e "${rsh[*]}" --rsync-path="$BIN/xs-rs" \
+    env XS_DATA_STREAMS=$streams XS_HELPER_CONNECTIONS=$conns ${tcp:+XS_HELPER_TCP=$tcp} "$BIN/xs" -a -e "${rsh[*]}" --rsync-path="$BIN/xs" \
       "$host:$tree/" "$WORK/dst/" > /dev/null 2> /tmp/linux-bench.err && sync || rc=$?
   fi
   end=$(date +%s.%N)

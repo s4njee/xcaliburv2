@@ -370,7 +370,7 @@ impl Watchdog {
                 if shared.expired() && !shared.timed_out.swap(true, Ordering::Relaxed) {
                     let seconds = shared.timeout_seconds.load(Ordering::Relaxed);
                     eprintln!(
-                        "xs-rs: I/O timeout after {seconds} second{}",
+                        "xs: I/O timeout after {seconds} second{}",
                         if seconds == 1 { "" } else { "s" }
                     );
                     std::process::exit(30);

@@ -1,8 +1,8 @@
-#compdef xs-rs
+#compdef xs
 
 autoload -U is-at-least
 
-_xs-rs() {
+_xs() {
     typeset -A opt_args
     typeset -a _arguments_options
     local ret=1
@@ -19,10 +19,11 @@ _xs-rs() {
 '*--jobs=[worker threads or connections per download (default 4)]:N:_default' \
 '*-e+[remote shell (or \$XSYNC_RSH, \$RSYNC_RSH)]:COMMAND:_default' \
 '*--rsh=[remote shell (or \$XSYNC_RSH, \$RSYNC_RSH)]:COMMAND:_default' \
-'*--rsync-path=[remote program (default\: xs-rs, ~/.local/bin/xs-rs, \$XSYNC_REMOTE_PATH, then the C++ xs)]:P:_default' \
+'*--rsync-path=[remote program (default\: xs-rs, then \$XSYNC_REMOTE_PATH, then xs, each on the PATH or in ~/.local/bin)]:P:_default' \
 '*--progress=[the live display; =json writes the suite'\''s NDJSON events to stderr (docs/events.md); =never turns it off]::WHEN:_default' \
-'*--install=[install or upgrade HOST\:~/.local/bin/xs-rs]:HOST:_default' \
+'*--install=[install or upgrade HOST\:~/.local/bin/xs]:HOST:_default' \
 '*--receiver-sandbox=[confine a Linux filesystem --server receiver to ROOT]:ROOT:_default' \
+'*--require-version=[refuse a remote not built from git COMMIT (7+ hex digits)]:COMMIT:_default' \
 '*--lanes=[fix the xsh data lane count from 0 to 16 (default adaptive)]:N:_default' \
 '*-s+[connections per HTTP(S) download (default 4)]:N:_default' \
 '*--split=[connections per HTTP(S) download (default 4)]:N:_default' \
@@ -58,7 +59,8 @@ _xs-rs() {
 '--upgrade[install the latest signed release over this executable]' \
 '--force[with --install or --upgrade, permit a downgrade]' \
 '--insecure-mirror[with --install or --upgrade, allow a signed HTTP or file mirror]' \
-'--no-fallback[fail, rather than run rsync, when the remote has no xs-rs]' \
+'--no-fallback[fail, rather than run rsync, when the remote has no xs]' \
+'--require-same-version[refuse a remote that is not this build, before writing (exit 15)]' \
 '--require-pq[refuse a connection without a post-quantum key exchange (or \$XSYNC_REQUIRE_PQ=1)]' \
 '--write-devices[stream a raw or compressed image to a block device (Linux)]' \
 '--force-device[allow a mounted, busy or non-removable target (Linux)]' \
@@ -73,14 +75,14 @@ _xs-rs() {
 && ret=0
 }
 
-(( $+functions[_xs-rs_commands] )) ||
-_xs-rs_commands() {
+(( $+functions[_xs_commands] )) ||
+_xs_commands() {
     local commands; commands=()
-    _describe -t commands 'xs-rs commands' commands "$@"
+    _describe -t commands 'xs commands' commands "$@"
 }
 
-if [ "$funcstack[1]" = "_xs-rs" ]; then
-    _xs-rs "$@"
+if [ "$funcstack[1]" = "_xs" ]; then
+    _xs "$@"
 else
-    compdef _xs-rs xs-rs
+    compdef _xs xs
 fi

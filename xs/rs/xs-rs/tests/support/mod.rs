@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 
 pub fn xs_rs() -> &'static Path {
     static PATH: OnceLock<PathBuf> = OnceLock::new();
-    PATH.get_or_init(|| fixture_binary("xs-rs", PathBuf::from(env!("CARGO_BIN_EXE_xs-rs"))))
+    PATH.get_or_init(|| fixture_binary("xs", PathBuf::from(env!("CARGO_BIN_EXE_xs"))))
 }
 
 pub fn fakessh() -> &'static Path {

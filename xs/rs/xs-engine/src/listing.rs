@@ -149,7 +149,7 @@ pub fn walk(sources: &[OsString], opts: &Options, emit: &mut dyn FnMut(Event) ->
                 for dir in std::iter::once(&entry.path).chain(&entry.also) {
                     match scan::scan_dir_filtered(dir, opts, &own, &rel) {
                         Ok(found) => listed.extend(found),
-                        Err(error) => crate::errors::opendir_failed(dir, &error),
+                        Err(error) => crate::errors::opendir_failed(dir, Some(&rel), &error),
                     }
                 }
                 let listed = if entry.also.is_empty() { listed } else { scan::merge_sources(listed) };
@@ -316,6 +316,7 @@ pub fn serve<W: Write + Send + 'static>(
 ) -> io::Result<i32> {
     let output = FrameOut::new(writer, None, control);
     output.route_diagnostics();
+    output.route_records(opts);
     let tx = output.tx();
     let mut count = 0u64;
     let code = walk(sources, opts, &mut |event| {
@@ -392,17 +393,18 @@ pub fn receive<R: Read>(input: &mut R, opts: &Options, features: u64, printer: &
             return Ok(12);
         };
         match frame.kind {
+            frame_type::MSG if crate::errors::say_record(&frame.payload)? => {}
             frame_type::MSG => {
                 let message = xs_wire::Message::decode(&frame.payload).map_err(protocol::decode_err)?;
                 match message.kind {
                     msg_kind::FATAL => {
                         if !message.text.is_empty() {
-                            crate::progress::eprint(&format!("xs-rs: {}", message.text));
+                            crate::progress::eprint(&format!("xs: {}", message.text));
                         }
                         return Ok(message.code as i32);
                     }
                     msg_kind::OUT => printer.note(&message.text),
-                    _ if !message.text.is_empty() => crate::progress::eprint(&format!("xs-rs: {}", message.text)),
+                    _ if !message.text.is_empty() => crate::progress::eprint(&format!("xs: {}", message.text)),
                     _ => {}
                 }
             }
@@ -423,7 +425,7 @@ pub fn receive<R: Read>(input: &mut R, opts: &Options, features: u64, printer: &
                         continue;
                     };
                     let name = String::from_utf8_lossy(&item.path);
-                    crate::progress::eprint(&format!("xs-rs: rejecting {reason} file-list name: {name}"));
+                    crate::progress::eprint(&format!("xs: rejecting {reason} file-list name: {name}"));
                     return Ok(4);
                 }
                 print_pending(&pending, opts, printer);

@@ -8,7 +8,7 @@
 //! ones recorded, and one `stat` of the directory stands for reading it and every entry.
 //!
 //! What a directory's change time does not see is a file changed under its own name: its
-//! contents written in place, or its mode, owner or times set. xs-rs never does that
+//! contents written in place, or its mode, owner or times set. xs never does that
 //! between runs (it replaces a file by renaming a new one over it), and when it sets
 //! attributes, the directory is listed again at the end. Anything else that writes into the
 //! destination must not do so, or the next run trusts a stale entry; docs/features.md and
@@ -60,6 +60,9 @@ struct Visit {
     path: PathBuf,
     /// Its identity when it was listed, and its listing if nothing in it changed since.
     unchanged: Option<(DirKey, Listing)>,
+    /// This run opened it up to work in and put its mode back: its change time moved, by
+    /// this run's doing, and its names did not.
+    reopened: bool,
 }
 
 pub(super) struct DestIndex {
@@ -95,8 +98,8 @@ impl DestIndex {
 
     /// After a directory's pass: `unchanged` when this run wrote nothing in it, with the
     /// identity and listing it had, which then still hold.
-    pub(super) fn visited(&self, rel: Vec<u8>, path: PathBuf, unchanged: Option<(DirKey, Listing)>) {
-        self.visits.lock().unwrap().push(Visit { rel, path, unchanged });
+    pub(super) fn visited(&self, rel: Vec<u8>, path: PathBuf, unchanged: Option<(DirKey, Listing)>, reopened: bool) {
+        self.visits.lock().unwrap().push(Visit { rel, path, unchanged, reopened });
     }
 
     /// After a run that ended with code 0, once everything is in place: the index of the
@@ -114,7 +117,7 @@ impl DestIndex {
             };
             let key = DirKey::of(&metadata);
             let entries = match visit.unchanged {
-                Some((before, entries)) if before == key => entries,
+                Some((before, entries)) if before == key || visit.reopened => entries,
                 // Something here was made, replaced, removed or given new attributes.
                 _ => destination_listing(&visit.path),
             };
@@ -237,7 +240,7 @@ mod tests {
 
     #[test]
     fn an_index_round_trips_and_a_damaged_one_is_refused() {
-        let dir = std::env::temp_dir().join(format!("xs-rs-index-unit-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("xs-index-unit-{}", std::process::id()));
         fs::create_dir_all(dir.join("sub")).unwrap();
         fs::write(dir.join("file"), b"x").unwrap();
         let metadata = fs::symlink_metadata(&dir).unwrap();
@@ -263,7 +266,7 @@ mod tests {
 
     #[test]
     fn a_directory_whose_names_changed_is_read_again() {
-        let dir = std::env::temp_dir().join(format!("xs-rs-index-unit2-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("xs-index-unit2-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("a"), b"x").unwrap();
         let metadata = fs::symlink_metadata(&dir).unwrap();

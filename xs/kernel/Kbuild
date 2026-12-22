@@ -1,0 +1,2 @@
+obj-m := xsfs.o
+xsfs-y := super.o session.o inode.o

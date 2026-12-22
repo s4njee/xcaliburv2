@@ -9,13 +9,15 @@ use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// The tools in the binary, by the names they are run as. GUI apps are never in it.
+/// The tools in the binary, by the names they are run as. GUI apps are never in it. `xs-rs` is
+/// `xs` under its name before MONO-7, which older clients and xdis still run on a remote host.
 pub const TOOLS: &[&str] = &[
-    "xc", "xct", "xd", "xdis", "xdu", "xon", "xq", "xrecv", "xs-rs", "xsend", "xsum", "xt", "xtop",
+    "xc", "xct", "xd", "xdis", "xdu", "xon", "xq", "xrecv", "xs", "xs-rs", "xsend", "xsum", "xt",
+    "xtop",
 ];
 
 /// Set to the tool being run, and inherited by what it starts: a program that runs this binary
-/// again under its own name (`xs-rs`'s local peer, `xdis`'s local worker) gets the same tool.
+/// again under its own name (`xs`'s local peer, `xdis`'s local worker) gets the same tool.
 pub const TOOL_VAR: &str = "XCALIBUR_TOOL";
 
 /// What a command line asks for.
@@ -150,7 +152,7 @@ pub fn help() -> String {
     format!(
         "xcalibur {}: the xcalibur suite's command-line tools in one binary (docs/portable.md)
 
-Usage: TOOL [ARGS...]               run as a link named after the tool (xc, xs-rs...)
+Usage: TOOL [ARGS...]               run as a link named after the tool (xc, xs...)
        xcalibur TOOL [ARGS...]      run a tool without a link
        xcalibur --install-links DIR [--force]
                                     make DIR/TOOL links to this binary for every tool
@@ -180,6 +182,10 @@ mod tests {
                 None
             ),
             Plan::Tool("xc")
+        );
+        assert_eq!(
+            plan(OsStr::new("xs"), &os(&["--server"]), None),
+            Plan::Tool("xs")
         );
         assert_eq!(
             plan(OsStr::new("xs-rs"), &os(&["--server"]), None),
@@ -236,14 +242,14 @@ mod tests {
 
     #[test]
     fn a_tool_running_this_binary_again_gets_itself() {
-        // xs-rs's local peer: `current_exe --server …`, where current_exe is xcalibur.
+        // xs's local peer: `current_exe --server …`, where current_exe is xcalibur.
         assert_eq!(
             plan(
                 OsStr::new("/opt/xcalibur"),
                 &os(&["--server", "--local-peer"]),
-                Some("xs-rs")
+                Some("xs")
             ),
-            Plan::Tool("xs-rs")
+            Plan::Tool("xs")
         );
         // A tool name first still wins.
         assert_eq!(
@@ -268,6 +274,7 @@ mod tests {
         let bin = dir.path().join("bin");
         let made = install_links(&bin, &exe, false).unwrap();
         assert!(made.iter().all(|(_, link)| *link == Link::Made), "{made:?}");
+        assert_eq!(std::fs::read_link(bin.join("xs")).unwrap(), exe);
         assert_eq!(std::fs::read_link(bin.join("xs-rs")).unwrap(), exe);
 
         std::fs::remove_file(bin.join("xc")).unwrap();

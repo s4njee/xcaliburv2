@@ -137,7 +137,7 @@ fn header(name: &str, value: &str) -> Result<(HeaderName, HeaderValue), String> 
             | "connection"
             | "proxy-authorization"
     ) {
-        return Err(format!("{name} is managed by xs-rs"));
+        return Err(format!("{name} is managed by xs"));
     }
     let value = HeaderValue::from_str(value.trim()).map_err(|_| "invalid HTTP header value")?;
     Ok((name, value))

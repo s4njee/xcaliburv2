@@ -1,13 +1,13 @@
-//! One run's state (plan.md XS-LIB). The xs-rs program runs one transfer per process, and kept
+//! One run's state (plan.md XS-LIB). The xs program runs one transfer per process, and kept
 //! its exit code, counters, progress display, output settings, log file, data streams and ssh
 //! log as process-wide statics. A library caller such as xdis runs several transfers at once in
 //! one process, so each run has a [`Context`] of its own instead.
 //!
 //! A thread finds its run's context in a thread-local, set by [`enter`]. A thread the engine
 //! starts takes its parent's ([`wrap`]). A thread with none set uses the process's own context:
-//! the xs-rs program, which never sets one, behaves as it always has.
+//! the xs program, which never sets one, behaves as it always has.
 //!
-//! What stays process-wide is what really is: the signal handling of the xs-rs program, the
+//! What stays process-wide is what really is: the signal handling of the xs program, the
 //! buffer pool, the open-file budget and the temporary files to remove on a signal.
 
 use std::cell::RefCell;
@@ -47,6 +47,8 @@ pub(crate) struct Context {
     pub sink: Option<Sink>,
     /// A server running over a single authenticated stream sends diagnostics as xs frames.
     pub peer_diagnostics: Option<Mutex<Option<Sink>>>,
+    /// A server whose client asked for error records sends them here (`errors`, XDO-02).
+    pub records: crate::errors::RecordSlot,
     pub connection_sink: Option<ConnectionSink>,
     /// A library run: its remote shells get a process group of their own, so that a terminal's
     /// Ctrl-C reaches the caller, which decides, and not the transfer's ssh.
@@ -54,7 +56,7 @@ pub(crate) struct Context {
     /// The processes this run started (its remote shell, its local peer): [`cancel`] stops them.
     pub children: Mutex<Vec<u32>>,
     pub cancelled: AtomicBool,
-    /// A library run's `xs-rs` program, for a local copy's peer (`api::Transfer::program`).
+    /// A library run's `xs` program, for a local copy's peer (`api::Transfer::program`).
     pub program: Option<std::path::PathBuf>,
 }
 
@@ -74,6 +76,7 @@ impl Context {
             progress: crate::progress::State::new(),
             sink,
             peer_diagnostics: None,
+            records: Default::default(),
             connection_sink: None,
             library,
             children: Mutex::new(Vec::new()),

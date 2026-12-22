@@ -2,7 +2,7 @@
 
 `xs --app` selects the GUI subprocess contract before CLI defaults are
 loaded. The versioning, deterministic execution and browsing contracts have
-acceptance coverage for G-01–G-03 and headless SSH G-06 in [backlog-gui.md](../../docs/legacy/xs/backlog-gui.md).
+acceptance coverage for G-01–G-03 and headless SSH G-06 in [backlog-gui.md](../../../docs/legacy/xs/backlog-gui.md).
 Live progress and completion (G-04) and job isolation (G-08) also have acceptance
 coverage. Typed outcomes/retries (G-05) and interactive conflicts (G-07) are
 implemented in the engine and reference client. Independent filesystem actions

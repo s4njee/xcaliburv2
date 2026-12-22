@@ -1,0 +1,15 @@
+# HELLO reply, id 1: version 1, 32 credits, max frame 266240, max I/O 262144, epoch 0x0123456789abcdef
+# Written by make.py from docs/xsfs-protocol.md.
+38 00 00 00                                      # length
+01 00                                            # opcode
+01 00                                            # flags
+01 00 00 00 00 00 00 00                          # id
+00 00 00 00                                      # status
+00 00 00 00                                      # reserved
+01 00                                            # version
+20 00                                            # credits
+00 10 04 00                                      # max_frame
+00 00 04 00                                      # max_io
+00 00 00 00                                      # reserved
+00 00 00 00 00 00 00 00                          # caps
+ef cd ab 89 67 45 23 01                          # epoch

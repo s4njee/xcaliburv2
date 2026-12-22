@@ -1,4 +1,4 @@
-//! F11: a copy between two hosts, `xs-rs hostA:src/ hostB:dst/`, which rsync refuses.
+//! F11: a copy between two hosts, `xs hostA:src/ hostB:dst/`, which rsync refuses.
 //!
 //! The client starts a sender on A and a receiver on B, each as it would for a pull and a
 //! push, and passes the frames between them. Neither server can tell: each talks to what it
@@ -42,11 +42,11 @@ const NOT_RELAYED: u64 = feature::JOURNAL | feature::DATA_STREAMS;
 pub(crate) fn run(cli: &mut cli::Cli, specs: &[cli::RemoteSpec], files_content: &[u8], progress_on: bool) -> io::Result<i32> {
     let (dest, sources) = specs.split_last().expect("a source and a destination");
     if sources.iter().any(|spec| !spec.remote) {
-        eprintln!("xs-rs: a copy to another host takes its sources from one host, or from this machine: not both");
+        eprintln!("xs: a copy to another host takes its sources from one host, or from this machine: not both");
         return Ok(1);
     }
     if sources.iter().any(|spec| spec.host != sources[0].host || spec.iroh != sources[0].iroh) {
-        eprintln!("xs-rs: the sources of a copy between two hosts must all be on one host");
+        eprintln!("xs: the sources of a copy between two hosts must all be on one host");
         return Ok(1);
     }
     let source = &sources[0];
@@ -108,7 +108,7 @@ pub(crate) fn run(cli: &mut cli::Cli, specs: &[cli::RemoteSpec], files_content: 
         };
         destination_transport = crate::transport::snapshot();
         if sender.features & !ONE_SIDED != receiver.features & !ONE_SIDED {
-            eprintln!("xs-rs: protocol error: the two hosts' xs-rs could not agree on the protocol's features");
+            eprintln!("xs: protocol error: the two hosts' xs could not agree on the protocol's features");
             receiver.stop();
             sender.stop();
             return Ok(2);
@@ -118,6 +118,10 @@ pub(crate) fn run(cli: &mut cli::Cli, specs: &[cli::RemoteSpec], files_content: 
         receiver.stop();
         sender.stop();
     })?;
+    if cli.files_from_remote.is_some() {
+        eprintln!("xs: --files-from=HOST:PATH needs a local source or destination");
+        return Ok(1);
+    }
     let configured = match crate::configure_peer(&mut receiver, cli, b'R', files_content)? {
         Ok(()) => crate::configure_peer(&mut sender, cli, b'S', files_content)?,
         refused => refused,
@@ -134,7 +138,7 @@ pub(crate) fn run(cli: &mut cli::Cli, specs: &[cli::RemoteSpec], files_content: 
             return Ok(code);
         }
     } else if cli.verbose > 1 {
-        eprintln!("xs-rs: file data passes through this machine");
+        eprintln!("xs: file data passes through this machine");
     }
     sender.input.get_mut().finish_setup();
     receiver.input.get_mut().finish_setup();
@@ -168,7 +172,10 @@ pub(crate) fn run(cli: &mut cli::Cli, specs: &[cli::RemoteSpec], files_content: 
         input: mut receiver_input,
         output: receiver_output,
         features: receiving,
+        extended: receiver_extended,
+        ..
     } = receiver;
+    let digests = receiver_extended & xs_wire::consts::extended::FILE_DIGESTS != 0;
     let code = std::thread::scope(|scope| {
         let from_sender = &mut sender_input;
         let control = &receiver_control;
@@ -179,7 +186,7 @@ pub(crate) fn run(cli: &mut cli::Cli, specs: &[cli::RemoteSpec], files_content: 
         });
         let mut ending = Ending::default();
         relay(&mut receiver_input, sender_output, &sender_control, &mut ending, |frame, ending| {
-            keep_from_receiver(frame, ending, &mut events, receiving)
+            keep_from_receiver(frame, ending, &mut events, receiving, digests)
         });
         let from_sender = forward.join().unwrap_or_default();
         ending.fatal.or(from_sender.fatal).or(ending.done)
@@ -245,7 +252,7 @@ fn connect_direct(cli: &cli::Cli, sender: &mut Peer, receiver: &mut Peer) -> io:
             _ => return protocol::bad("protocol error: malformed direct result"),
         }
     } else {
-        Err("the receiving host's xs-rs cannot connect for it".to_string())
+        Err("the receiving host's xs cannot connect for it".to_string())
     };
     if offering {
         xs_wire::write_frame(&mut sender.output, frame_type::DIRECT_DONE, &[u8::from(result.is_ok())])?;
@@ -254,16 +261,16 @@ fn connect_direct(cli: &cli::Cli, sender: &mut Peer, receiver: &mut Peer) -> io:
     let result = if offering {
         result
     } else {
-        Err("the sending host cannot offer it (it needs xs-rs with --direct support, reached over ssh)".to_string())
+        Err("the sending host cannot offer it (it needs xs with --direct support, reached over ssh)".to_string())
     };
     match result {
         Ok(()) if cli.verbose > 1 => {
             let to = address.map_or_else(String::new, |address| address.to_string());
             let suite = direct::Suite::from_features(sender.features);
-            eprintln!("xs-rs: --direct: file data on {streams} TCP connections from the receiving host to {to} ({})", suite.name());
+            eprintln!("xs: --direct: file data on {streams} TCP connections from the receiving host to {to} ({})", suite.name());
         }
         Ok(()) => {}
-        Err(text) if cli.verbose >= 0 => eprintln!("xs-rs: --direct: {text}; file data passes through this machine"),
+        Err(text) if cli.verbose >= 0 => eprintln!("xs: --direct: {text}; file data passes through this machine"),
         Err(_) => {}
     }
     Ok(Ok(()))
@@ -297,7 +304,7 @@ fn print_message(message: &xs_wire::Message) -> Option<i32> {
     } else if message.kind == msg_kind::OUT {
         output::info(&message.text);
     } else {
-        progress::eprint(&format!("xs-rs: {}", message.text));
+        progress::eprint(&format!("xs: {}", message.text));
     }
     (message.kind == msg_kind::FATAL).then_some(message.code as i32)
 }
@@ -312,10 +319,16 @@ struct Ending {
 
 /// The receiver's frames the client acts on: its events and progress stay here, and its
 /// DONE is read here on its way to the sender. True passes the frame on.
-fn keep_from_receiver(frame: &Frame, ending: &mut Ending, events: &mut output::Output, features: u64) -> io::Result<bool> {
+fn keep_from_receiver(
+    frame: &Frame,
+    ending: &mut Ending,
+    events: &mut output::Output,
+    features: u64,
+    digests: bool,
+) -> io::Result<bool> {
     match frame.kind {
         frame_type::OUTPUT => {
-            events.push(OutputEvent::decode(&frame.payload, features).map_err(protocol::decode_err)?);
+            events.push(OutputEvent::decode_with(&frame.payload, features, digests).map_err(protocol::decode_err)?);
             Ok(false)
         }
         frame_type::TOTALS => {
@@ -381,7 +394,7 @@ fn relay<R, W>(
             Ok(None) => break,
             Err(error) => {
                 if ending.fatal.is_none() && open {
-                    progress::eprint(&format!("xs-rs: {error}"));
+                    progress::eprint(&format!("xs: {error}"));
                     ending.fatal = Some(12);
                 }
                 break;
@@ -390,22 +403,26 @@ fn relay<R, W>(
         // A fatal message's payload, without its text.
         let mut quiet: Option<Vec<u8>> = None;
         let pass = if frame.kind == frame_type::MSG {
-            match xs_wire::Message::decode(&frame.payload) {
-                Ok(message) => match print_message(&message) {
-                    Some(code) => {
-                        ending.fatal.get_or_insert(code);
-                        quiet = Some(xs_wire::Message { text: String::new(), ..message }.encode());
-                        true
-                    }
-                    None => false,
+            match crate::errors::say_record(&frame.payload) {
+                // Either end's record is the client's to say, and not the other end's business.
+                Ok(true) => false,
+                _ => match xs_wire::Message::decode(&frame.payload) {
+                    Ok(message) => match print_message(&message) {
+                        Some(code) => {
+                            ending.fatal.get_or_insert(code);
+                            quiet = Some(xs_wire::Message { text: String::new(), ..message }.encode());
+                            true
+                        }
+                        None => false,
+                    },
+                    Err(_) => true,
                 },
-                Err(_) => true,
             }
         } else {
             match keep(&frame, ending) {
                 Ok(pass) => pass,
                 Err(error) => {
-                    progress::eprint(&format!("xs-rs: {}", errors::describe(&error)));
+                    progress::eprint(&format!("xs: {}", errors::describe(&error)));
                     ending.fatal.get_or_insert(2);
                     true
                 }

@@ -57,8 +57,8 @@ Acceptance criteria are proposed targets, not measured results.
 
 The contract prototype is implemented as `xs --app` for local/SSH copying and
 browsing with headless authentication; see
-[schema 1](../../../xs/docs/app-protocol.md), [the reference client](../../../xs/tools/app_client.py),
-and [local](../../../xs/tests/app_test.py) / [SSH acceptance coverage](../../../xs/tests/app_ssh_test.py).
+[schema 1](../../../legacy/xs-cpp/docs/app-protocol.md), [the reference client](../../../legacy/xs-cpp/tools/app_client.py),
+and [local](../../../legacy/xs-cpp/tests/app_test.py) / [SSH acceptance coverage](../../../legacy/xs-cpp/tests/app_ssh_test.py).
 G-01–G-08 are done for the engine/reference-client contract, backed by the
 macOS/Linux and real-SSH acceptance cases below. Visual pane, prompt and queue
 integration remains app-owned. G-09 actions and G-10 safe moves are also done;

@@ -9,7 +9,7 @@ use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn xs_rs() -> &'static Path {
-    Path::new(env!("CARGO_BIN_EXE_xs-rs"))
+    Path::new(env!("CARGO_BIN_EXE_xs"))
 }
 
 fn fakessh() -> PathBuf {
@@ -30,14 +30,14 @@ impl Host {
     fn new(tag: &str, tools: &[&str]) -> Host {
         let mut root = std::env::temp_dir();
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        root.push(format!("xs-rs-reach-{tag}-{}-{nanos}", std::process::id()));
+        root.push(format!("xs-reach-{tag}-{}-{nanos}", std::process::id()));
         for dir in ["home", "bin", "src/sub"] {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
         fs::write(root.join("src/a"), b"a").unwrap();
         fs::write(root.join("src/sub/b"), b"b").unwrap();
         let host = Host { root };
-        for tool in ["sh", "cat", "head", "mkdir", "mktemp", "chmod", "mv", "rm", "uname", "env"].iter().chain(tools) {
+        for tool in ["sh", "cat", "head", "mkdir", "mktemp", "chmod", "mv", "rm", "ln", "uname", "env"].iter().chain(tools) {
             if let Some(path) = which(tool) {
                 host.add_tool(tool, &path);
             }
@@ -140,18 +140,27 @@ fn the_remote_program_is_found_in_lookup_order() {
     // Nothing installed, and no fallback: 127 and how to install.
     let output = host.push("none", &["--no-fallback"], &[]);
     assert_eq!(output.status.code(), Some(127), "{}", stderr(&output));
-    assert!(stderr(&output).contains("xs-rs is not installed on fake (install it with: xs-rs --install fake)"));
-    // ~/.local/bin/xs-rs, where --install puts it.
+    assert!(stderr(&output).contains("xs is not installed on fake (install it with: xs --install fake)"));
+    // ~/.local/bin/xs, where --install puts it, and ~/.local/bin/xs-rs, the name before MONO-7.
     fs::create_dir_all(host.path("home/.local/bin")).unwrap();
-    symlink(xs_rs(), host.path("home/.local/bin/xs-rs")).unwrap();
-    let output = host.push("local-bin", &["--no-fallback"], &[]);
-    assert!(output.status.success() && host.copied("local-bin"), "{}", stderr(&output));
-    fs::remove_file(host.path("home/.local/bin/xs-rs")).unwrap();
+    for name in ["xs", "xs-rs"] {
+        symlink(xs_rs(), host.path("home/.local/bin").join(name)).unwrap();
+        let output = host.push(&format!("local-bin-{name}"), &["--no-fallback"], &[]);
+        assert!(output.status.success() && host.copied(&format!("local-bin-{name}")), "{}", stderr(&output));
+        fs::remove_file(host.path("home/.local/bin").join(name)).unwrap();
+    }
     // $XSYNC_REMOTE_PATH, with ~/ expanded on the remote.
     fs::create_dir_all(host.path("home/opt")).unwrap();
     symlink(xs_rs(), host.path("home/opt/xsr")).unwrap();
     let output = host.push("override", &["--no-fallback"], &[("XSYNC_REMOTE_PATH", "~/opt/xsr".into())]);
     assert!(output.status.success() && host.copied("override"), "{}", stderr(&output));
+    // xs on the remote PATH comes after $XSYNC_REMOTE_PATH: it may be the retired C++ engine.
+    fs::write(host.path("bin/xs"), "#!/bin/sh\necho 'the PATH xs ran' >&2\nexit 9\n").unwrap();
+    Command::new("chmod").arg("755").arg(host.path("bin/xs")).status().unwrap();
+    let output = host.push("before-xs", &["--no-fallback"], &[("XSYNC_REMOTE_PATH", "~/opt/xsr".into())]);
+    assert!(output.status.success() && host.copied("before-xs"), "{}", stderr(&output));
+    let output = host.push("xs", &["--no-fallback"], &[]);
+    assert!(stderr(&output).contains("the PATH xs ran"), "{}", stderr(&output));
     // xs-rs on the remote PATH comes first: a broken one there proves it is chosen.
     fs::write(host.path("bin/xs-rs"), "#!/bin/sh\necho 'the PATH copy ran' >&2\nexit 9\n").unwrap();
     Command::new("chmod").arg("755").arg(host.path("bin/xs-rs")).status().unwrap();
@@ -176,14 +185,14 @@ fn without_a_remote_program_the_transfer_falls_back_to_rsync() {
     let host = Host::new("fallback", &["rsync"]);
     let output = host.push("dest", &["-j2", "--no-atomic"], &[]);
     assert!(output.status.success(), "{}", stderr(&output));
-    assert!(stderr(&output).contains("xs-rs: falling back to rsync: xs-rs is not installed on fake"));
+    assert!(stderr(&output).contains("xs: falling back to rsync: xs is not installed on fake"));
     assert!(host.copied("dest"));
     // XSYNC_FALLBACK=0, and an explicit --rsync-path, keep it strict.
     let output = host.push("strict", &[], &[("XSYNC_FALLBACK", "0".into())]);
     assert_eq!(output.status.code(), Some(127));
-    let output = host.push("named", &["--rsync-path=/no/such/xs-rs"], &[]);
+    let output = host.push("named", &["--rsync-path=/no/such/xs"], &[]);
     assert_eq!(output.status.code(), Some(127));
-    assert!(stderr(&output).contains("the remote program /no/such/xs-rs was not found on fake"));
+    assert!(stderr(&output).contains("the remote program /no/such/xs was not found on fake"));
     assert!(!host.path("strict").exists() && !host.path("named").exists());
 }
 
@@ -206,16 +215,31 @@ fn install_puts_a_local_release_at_local_bin_and_respects_newer_versions() {
     };
     let output = install(&[]);
     assert!(output.status.success(), "{}", stderr(&output));
-    let target = host.path("home/.local/bin/xs-rs");
+    let target = host.path("home/.local/bin/xs");
     let version = Command::new(&target).arg("--version").output().unwrap();
-    assert!(String::from_utf8_lossy(&version.stdout).starts_with(&format!("xs-rs {} ", env!("CARGO_PKG_VERSION"))));
+    assert!(String::from_utf8_lossy(&version.stdout).starts_with(&format!("xs {} ", env!("CARGO_PKG_VERSION"))));
     let output = host.push("after", &["--no-fallback"], &[]);
     assert!(output.status.success() && host.copied("after"), "{}", stderr(&output));
+    // xs-rs, the name before MONO-7 that older clients look for first, now leads to it.
+    let old_name = host.path("home/.local/bin/xs-rs");
+    assert_eq!(fs::read_link(&old_name).unwrap(), Path::new("xs"));
+
+    // The retired C++ engine there is replaced without --force, and so is an old xs-rs file.
+    let cpp = host.path("home/.local/bin/cpp");
+    fs::write(&cpp, "#!/bin/sh\necho 'xs  version 0.1.0  protocol version 4  git 2a7f19a07dc7'\n").unwrap();
+    Command::new("chmod").arg("755").arg(&cpp).status().unwrap();
+    fs::rename(&cpp, &target).unwrap();
+    fs::remove_file(&old_name).unwrap();
+    fs::write(&old_name, "#!/bin/sh\necho 'xs-rs 0.0.1 (protocol 4, git x)'\n").unwrap();
+    let output = install(&[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(!fs::read_to_string(&target).unwrap_or_default().contains("version 0.1.0"));
+    assert_eq!(fs::read_link(&old_name).unwrap(), Path::new("xs"));
 
     // A newer version stays without --force.
     // By rename: the server of the last transfer may still be running from the old file.
     let newer = host.path("home/.local/bin/newer");
-    fs::write(&newer, "#!/bin/sh\necho 'xs-rs 99.0.0 (protocol 4, git x)'\n").unwrap();
+    fs::write(&newer, "#!/bin/sh\necho 'xs 99.0.0 (protocol 4, git x)'\n").unwrap();
     Command::new("chmod").arg("755").arg(&newer).status().unwrap();
     fs::rename(&newer, &target).unwrap();
     let output = install(&[]);
@@ -235,15 +259,17 @@ fn install_puts_a_local_release_at_local_bin_and_respects_newer_versions() {
     // A version string is insufficient when the staged program fails.
     fs::write(
         releases.join(asset),
-        format!("#!/bin/sh\necho 'xs-rs {} (protocol 4, git x)'\nexit 1\n", env!("CARGO_PKG_VERSION")),
+        format!("#!/bin/sh\necho 'xs {} (protocol 4, git x)'\nexit 1\n", env!("CARGO_PKG_VERSION")),
     )
     .unwrap();
     let output = install(&["--force"]);
     assert_eq!(output.status.code(), Some(4), "{}", stderr(&output));
     assert!(stderr(&output).contains("does not run on this host"));
     assert_eq!(fs::read(&target).unwrap(), before);
-    let names: Vec<_> = fs::read_dir(host.path("home/.local/bin")).unwrap().flatten().map(|e| e.file_name()).collect();
-    assert_eq!(names, ["xs-rs"]);
+    // No temporary file is left: only xs and its old name.
+    let mut names: Vec<_> = fs::read_dir(host.path("home/.local/bin")).unwrap().flatten().map(|e| e.file_name()).collect();
+    names.sort();
+    assert_eq!(names, ["xs", "xs-rs"]);
 }
 
 #[test]
@@ -265,5 +291,5 @@ fn an_unsigned_file_mirror_fails_even_with_the_explicit_opt_in() {
     assert_eq!(output.status.code(), Some(11), "{}", stderr(&output));
     let error = stderr(&output);
     assert!(error.contains("no trusted release public keys") || error.contains("SHA256SUMS.ed25519.sig"), "{error}");
-    assert!(!host.path("home/.local/bin/xs-rs").exists());
+    assert!(!host.path("home/.local/bin/xs").exists());
 }

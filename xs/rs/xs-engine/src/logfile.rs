@@ -19,7 +19,7 @@ pub fn open(path: &OsStr) -> bool {
         }
         Err(error) => {
             crate::progress::eprint(&format!(
-                "xs-rs: failed to open log-file {}: {}",
+                "xs: failed to open log-file {}: {}",
                 path.to_string_lossy(),
                 crate::errors::describe(&error)
             ));
@@ -71,7 +71,7 @@ pub fn totals(printed: &str) {
     if !active() {
         return;
     }
-    // xs-rs's own dry-run line is not rsync's, so it stays out of the log.
+    // xs's own dry-run line is not rsync's, so it stays out of the log.
     let lines: Vec<&str> = printed.lines().filter(|line| !line.is_empty() && !line.starts_with("would transfer ")).collect();
     if lines.is_empty() {
         let (sent, received, total) = crate::progress::wire_totals();

@@ -30,12 +30,21 @@ pub struct OutputEvent {
     pub bytes: i64,
     pub time: i64,
     pub hardlink_target: bool,
+    /// The XXH3-128 of the bytes the receiver published, as `xxh128sum` prints it
+    /// (big-endian); on the wire only with `extended::FILE_DIGESTS` (XDO-05.1).
+    pub digest: Option<[u8; 16]>,
 }
 
 impl OutputEvent {
     /// The frame `send_output` writes. The receiver includes the hard-link byte only
     /// when the peer negotiated `PF_HLINK`.
     pub fn encode(&self, features: u64) -> Frame {
+        self.encode_with(features, false)
+    }
+
+    /// As `encode`, ending with a flag byte and the digest when `digests`
+    /// (`extended::FILE_DIGESTS` was agreed).
+    pub fn encode_with(&self, features: u64, digests: bool) -> Frame {
         let mut e = Encoder::new();
         e.str(&self.code)
             .str(&self.path)
@@ -48,11 +57,22 @@ impl OutputEvent {
         if features & feature::HLINK != 0 {
             e.byte(self.hardlink_target as u8);
         }
+        if digests {
+            match &self.digest {
+                Some(digest) => e.byte(1).raw(digest),
+                None => e.byte(0),
+            };
+        }
         Frame::new(frame_type::OUTPUT, e.into_bytes())
     }
 
     /// `handle_output`: refuse anything outside the frozen itemized-output grammar.
     pub fn decode(payload: &[u8], features: u64) -> Result<Self, DecodeError> {
+        Self::decode_with(payload, features, false)
+    }
+
+    /// As `decode`, for a frame that ends with a digest when `digests`.
+    pub fn decode_with(payload: &[u8], features: u64, digests: bool) -> Result<Self, DecodeError> {
         let mut d = Decoder::new(payload);
         let code = d.str()?.to_vec();
         let path = d.str()?.to_vec();
@@ -70,6 +90,15 @@ impl OutputEvent {
         } else {
             false
         };
+        let digest = if digests {
+            match d.byte()? {
+                0 => None,
+                1 => Some(<[u8; 16]>::try_from(d.raw(16)?).map_err(|_| bad("malformed file output"))?),
+                _ => return Err(bad("protocol error: invalid digest flag")),
+            }
+        } else {
+            None
+        };
         let expected = if features & feature::FILEFLAGS != 0 { 12 } else { 11 };
         if !d.is_empty()
             || kind > file_type::BLK
@@ -80,7 +109,7 @@ impl OutputEvent {
         {
             return Err(bad("protocol error: malformed file output"));
         }
-        Ok(Self { code, path, source, target, kind, size, bytes, time, hardlink_target })
+        Ok(Self { code, path, source, target, kind, size, bytes, time, hardlink_target, digest })
     }
 }
 
@@ -154,6 +183,7 @@ mod tests {
             bytes: 5,
             time: 1_700_000_000,
             hardlink_target: false,
+            digest: None,
         };
         let expected = Frame::new(
             11,
@@ -186,6 +216,36 @@ mod tests {
             feature::CORE | feature::HLINK | feature::FILEFLAGS
         )
         .is_err());
+    }
+
+    #[test]
+    fn the_digest_is_sent_only_when_agreed() {
+        let digest = [0x99, 0xaa, 0x06, 0xd3, 0x01, 0x47, 0x98, 0xd8, 0x60, 0x01, 0xc3, 0x24, 0x46, 0x8d, 0x49, 0x7f];
+        let event = OutputEvent {
+            code: b">f+++++++++".to_vec(),
+            path: b"empty".to_vec(),
+            kind: file_type::REG,
+            digest: Some(digest),
+            ..OutputEvent::default()
+        };
+        // Not agreed: the frame is the old one, and the digest is not in it.
+        let plain = event.encode(feature::CORE);
+        assert_eq!(plain.payload, OutputEvent { digest: None, ..event.clone() }.encode(feature::CORE).payload);
+        assert_eq!(OutputEvent::decode(&plain.payload, feature::CORE).unwrap().digest, None);
+        // Agreed: a flag byte and the 16 bytes at the end, or the flag alone for none.
+        let with = event.encode_with(feature::CORE, true);
+        assert_eq!(with.payload[..plain.payload.len()], plain.payload[..]);
+        assert_eq!(with.payload[plain.payload.len()..], [&[1u8][..], &digest].concat()[..]);
+        assert_eq!(OutputEvent::decode_with(&with.payload, feature::CORE, true).unwrap(), event);
+        let none = OutputEvent { digest: None, ..event.clone() }.encode_with(feature::CORE, true);
+        assert_eq!(none.payload.last(), Some(&0));
+        assert_eq!(OutputEvent::decode_with(&none.payload, feature::CORE, true).unwrap().digest, None);
+        // Either side reading the other way is a protocol error, not a wrong digest.
+        assert!(OutputEvent::decode(&with.payload, feature::CORE).is_err());
+        assert!(OutputEvent::decode_with(&plain.payload, feature::CORE, true).is_err());
+        let mut bad_flag = none.payload.clone();
+        *bad_flag.last_mut().unwrap() = 2;
+        assert!(OutputEvent::decode_with(&bad_flag, feature::CORE, true).is_err());
     }
 
     #[test]

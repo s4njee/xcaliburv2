@@ -5,7 +5,7 @@ or planned shown in the same places. Written 2026-12-08 against the source tree:
 unreleased work on `rs/p2`. The 0.1.0 release predates much of it.
 
 xs-rs (in `rs/`) is the maintained implementation. The C++ `xs` in `src/` is deprecated and kept as
-the wire-protocol reference and interop peer; its own features are in [reference.md](reference.md).
+the wire-protocol reference and interop peer; its own features are in [reference.md](../../legacy/xs-cpp/docs/reference.md).
 
 ## How this document is kept
 
@@ -102,9 +102,10 @@ the wire-protocol reference and interop peer; its own features are in [reference
 | Delete timings | `--delete-before`, `-during`, `-delay`, `-after` | Partial | All accepted, all delete at the end once every file is in place, as the C++ engine does |
 | Delete excluded files | `--delete-excluded` | Available | |
 | Cap deletions | `--max-delete=N` | Available | |
+| Deletion guard by share of the destination | `--max-delete=N%` | Available | Deletes nothing, exit 25, when more than N% of the destination would go; names an empty source as the likely cause. Not with `--journal`, `--watch` or `--files-from` (UX-U6) |
+| Mirror a directory | `xs mirror SRC/ DST/` | Available | `-aHAX --delete --max-delete=50%`; refuses, before writing, a non-empty destination with nothing the source has at its top level (exit 25); never falls back to rsync (UX-U5) |
 | Replace a non-empty directory | `--force` | Available | Without it, a non-empty directory that a file would replace is kept |
 | Remove sources after copying | `--remove-source-files` | Planned (P1-13) | Refused today |
-| Deletion guard by share of the destination | | Planned (F18) | Stops a run that would delete more than N% unless confirmed |
 
 ## 5. File metadata
 
@@ -212,7 +213,9 @@ More performance work is in [backlog.md](../backlog.md), under `OPT-`.
 |---|---|---|---|
 | Progress bars | on when stderr is a terminal; `--progress`, `--no-progress` | Available | Per file and for the whole transfer, in Evangelion NERV colours; `NO_COLOR` turns colour off |
 | Whole-transfer progress | `--info=progress2` | Available | |
-| Machine-readable progress | `--progress=json` | Available | |
+| Machine-readable progress | `--progress=json` | Available | The suite's events (`docs/events.md`). Each failed file is an `error` event with its path, side and errno, from either end; `done` always comes last with the real exit code, after a signal or a lost connection too (XDO-02) |
+| Digest of each written file | `-i --progress=json` | Available | `item` events carry `xxh3_128`, as `xxh128sum` prints it, computed from the file as written; on a push by the remote receiver (XDO-05.1) |
+| Pin the remote build | `--require-same-version`, `--require-version=COMMIT` | Available | Exit 15, before anything is written, for a remote of another build; `start` names both builds (XDO-05.2, 05.3) |
 | Itemized changes | `-i`, `--out-format=FORMAT` | Available | rsync's `%i` and its escapes |
 | Verbose and quiet | `-v`, `-q` | Available | `-v` ends with rsync's `sent … received …` line |
 | Statistics | `--stats`, `-h`, `-hh` | Available | |

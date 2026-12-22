@@ -1,6 +1,6 @@
 //! Everyday rsync behaviour: --delete and its family, the comparison modes (-u, -c,
 //! --size-only, --existing, --ignore-existing, --modify-window) and -x, in every direction:
-//! locally, xs-rs to xs-rs, and with the C++ xs as either peer (when XS_BIN is set).
+//! locally, xs to xs, and with the C++ xs as either peer (when XS_BIN is set).
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -74,7 +74,7 @@ fn transfer(client: &Path, server: &Path, way: Way, args: &[&str], src: &Path, d
 fn temp_root(tag: &str) -> PathBuf {
     let mut path = std::env::temp_dir();
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    path.push(format!("xs-rs-everyday-{tag}-{}-{nanos}", std::process::id()));
+    path.push(format!("xs-everyday-{tag}-{}-{nanos}", std::process::id()));
     fs::create_dir_all(&path).unwrap();
     path
 }
@@ -198,7 +198,7 @@ fn delete_timings_dry_runs_and_limits() {
         // A dry run names what it would delete and deletes nothing.
         let root = temp_root("dry");
         let (src, dst) = delete_fixture(&root);
-        // (A C++ receiver cannot confirm that it honours -n, so xs-rs refuses to push to one.)
+        // (A C++ receiver cannot confirm that it honours -n, so xs refuses to push to one.)
         if label != "rs-cpp push" {
             let output = transfer(&client, &server, way, &["-ani", "--delete"], &src, &dst);
             assert!(output.status.success(), "{label}: {}", stderr(&output));
@@ -216,6 +216,105 @@ fn delete_timings_dry_runs_and_limits() {
             .filter(|name| fs::symlink_metadata(dst.join(name)).is_ok())
             .count();
         assert_eq!(left, 5, "{label}: exactly one deletion");
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
+/// --max-delete=N% (UX-U6): over the share, nothing is deleted, with code 25; an empty
+/// source is named as the cause.
+#[test]
+fn max_delete_share_refuses_before_deleting_anything() {
+    for (label, client, server, way) in directions() {
+        // The C++ client has no shares; a C++ receiver cannot be told one.
+        if label.starts_with("cpp-rs") {
+            continue;
+        }
+        let root = temp_root("share");
+        let (src, dst) = delete_fixture(&root);
+        let present = |dst: &Path| {
+            ["extra.txt", "note.log", "extra_link", "gone/deep/x.txt", "guard/g.txt", "sub/stale.txt"]
+                .iter()
+                .filter(|name| fs::symlink_metadata(dst.join(name)).is_ok())
+                .count()
+        };
+        let output = transfer(&client, &server, way, &["-a", "--delete", "--max-delete=50%"], &src, &dst);
+        if label == "rs-cpp push" {
+            assert_eq!(output.status.code(), Some(4), "{label}: {}", stderr(&output));
+            assert!(stderr(&output).contains("peer does not support --max-delete with a share"), "{label}: {}", stderr(&output));
+            let _ = fs::remove_dir_all(&root);
+            continue;
+        }
+        // 9 of the destination's 11 entries would go.
+        assert_eq!(output.status.code(), Some(25), "{label}: {}", stderr(&output));
+        let refused = "refusing to delete 9 of 11 entries in the destination (81.8%), more than --max-delete=50%";
+        assert!(stderr(&output).contains(refused), "{label}: {}", stderr(&output));
+        assert!(!stderr(&output).contains("is it mounted"), "{label}: {}", stderr(&output));
+        assert_eq!(present(&dst), 6, "{label}: nothing deleted");
+        assert_eq!(read(&dst.join("sub/in.txt")).as_deref(), Some("in"), "{label}: the copy itself goes ahead");
+
+        // An empty source: the likely cause is named.
+        let empty = root.join("empty");
+        fs::create_dir_all(&empty).unwrap();
+        let output = transfer(&client, &server, way, &["-a", "--delete", "--max-delete=50%"], &empty, &dst);
+        assert_eq!(output.status.code(), Some(25), "{label}: {}", stderr(&output));
+        assert!(stderr(&output).contains("the source has no files (is it mounted?)"), "{label}: {}", stderr(&output));
+        assert_eq!(present(&dst), 6, "{label}: nothing deleted");
+
+        // Within the share, --delete goes ahead.
+        let output = transfer(&client, &server, way, &["-a", "--delete", "--max-delete=90%"], &src, &dst);
+        assert!(output.status.success(), "{label}: {}", stderr(&output));
+        assert_eq!(present(&dst), 0, "{label}: all extras deleted");
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
+/// `xs mirror` (UX-U5): archive mode with hard links and --delete; a destination unrelated
+/// to the source is refused before anything is written, and an empty source deletes nothing.
+#[test]
+fn mirror_copies_deletes_and_refuses_an_unrelated_destination() {
+    for (label, client, server, way) in directions() {
+        // The C++ client has no mirror command.
+        if label.starts_with("cpp-rs") {
+            continue;
+        }
+        let root = temp_root("mirror");
+        let (src, dst, other, empty) = (root.join("src"), root.join("dst"), root.join("other"), root.join("empty"));
+        write(&src.join("a.txt"), "a", T);
+        write(&src.join("sub/b.txt"), "b", T);
+        fs::hard_link(src.join("a.txt"), src.join("a-link.txt")).unwrap();
+        write(&other.join("unrelated.txt"), "keep me", T);
+        fs::create_dir_all(&empty).unwrap();
+
+        let output = transfer(&client, &server, way, &["mirror"], &src, &dst);
+        if label == "rs-cpp push" {
+            assert_eq!(output.status.code(), Some(4), "{label}: {}", stderr(&output));
+            assert!(stderr(&output).contains("peer does not support"), "{label}: {}", stderr(&output));
+            let _ = fs::remove_dir_all(&root);
+            continue;
+        }
+        assert!(output.status.success(), "{label}: {}", stderr(&output));
+        assert_eq!(read(&dst.join("sub/b.txt")).as_deref(), Some("b"), "{label}");
+        let inode = |path: PathBuf| std::os::unix::fs::MetadataExt::ino(&fs::metadata(path).unwrap());
+        assert_eq!(inode(dst.join("a.txt")), inode(dst.join("a-link.txt")), "{label}: hard link kept");
+
+        // What the source no longer has goes.
+        fs::remove_file(src.join("sub/b.txt")).unwrap();
+        let output = transfer(&client, &server, way, &["mirror"], &src, &dst);
+        assert!(output.status.success(), "{label}: {}", stderr(&output));
+        assert!(!dst.join("sub/b.txt").exists(), "{label}: deleted");
+
+        // A wrong path: nothing in common at the top. Nothing is written or deleted.
+        let output = transfer(&client, &server, way, &["mirror"], &src, &other);
+        assert_eq!(output.status.code(), Some(25), "{label}: {}", stderr(&output));
+        assert!(stderr(&output).contains("refusing to mirror into "), "{label}: {}", stderr(&output));
+        let names: Vec<_> = fs::read_dir(&other).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(names, ["unrelated.txt"], "{label}: untouched");
+
+        // An empty source (an unmounted disk) deletes nothing.
+        let output = transfer(&client, &server, way, &["mirror"], &empty, &dst);
+        assert_eq!(output.status.code(), Some(25), "{label}: {}", stderr(&output));
+        assert!(stderr(&output).contains("the source has no files (is it mounted?)"), "{label}: {}", stderr(&output));
+        assert_eq!(read(&dst.join("a.txt")).as_deref(), Some("a"), "{label}: nothing deleted");
         let _ = fs::remove_dir_all(&root);
     }
 }

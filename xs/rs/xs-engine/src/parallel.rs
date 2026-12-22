@@ -328,7 +328,7 @@ mod tests {
     use super::*;
 
     fn temp_file(tag: &str, len: usize) -> std::path::PathBuf {
-        let path = std::env::temp_dir().join(format!("xs-rs-ranges-{tag}-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("xs-ranges-{tag}-{}", std::process::id()));
         let bytes: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
         std::fs::write(&path, &bytes).unwrap();
         path

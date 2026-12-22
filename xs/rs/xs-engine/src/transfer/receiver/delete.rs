@@ -65,8 +65,14 @@ pub(super) fn run(r: &Receiving, sender_failed: bool) {
         return;
     }
     if sender_failed && !r.opts.ignore_errors {
-        crate::progress::eprint("xs-rs: IO error encountered -- skipping file deletion");
+        crate::progress::eprint("xs: IO error encountered -- skipping file deletion");
         return;
+    }
+    if let Some(share) = r.opts.max_delete_share {
+        if !within_share(r, &candidates, share) {
+            r.delete_limited.store(true, Ordering::Relaxed);
+            return;
+        }
     }
     // rsync processes a directory's extras from the end of its sorted list.
     candidates.sort_by(|(a, _), (b, _)| b.path.cmp(&a.path));
@@ -80,6 +86,60 @@ pub(super) fn run(r: &Receiving, sender_failed: bool) {
     crate::progress::stats().deleting.store(false, Ordering::Relaxed);
 }
 
+/// `--max-delete=N%` (UX-U6): whether what `--delete` would remove is at most that share of
+/// the destination; if not, says why, naming an empty source as the likely cause. The
+/// destination is every directory listed plus what is inside the directories to go.
+fn within_share<C>(r: &Receiving, candidates: &[(Candidate, C)], share: u32) -> bool {
+    let mut doomed = 0u64;
+    let mut total = r.listed_entries.load(Ordering::Relaxed);
+    for (candidate, _) in candidates {
+        let (removed, inside) = measure(r, &candidate.path, candidate.is_dir, &candidate.rel);
+        doomed += removed;
+        total += inside;
+    }
+    if total == 0 || u128::from(doomed) * 10_000 <= u128::from(share) * u128::from(total) {
+        return true;
+    }
+    let limit = crate::cli::share_text(share);
+    let actual = crate::cli::share_over(doomed, total, share);
+    let what = if r.opts.dry_run { "would refuse" } else { "refusing" };
+    let text = if r.source_has_files.load(Ordering::Relaxed) {
+        format!("xs: {what} to delete {doomed} of {total} entries in the destination ({actual}), more than --max-delete={limit}")
+    } else {
+        format!(
+            "xs: the source has no files (is it mounted?); {what} to delete {doomed} of {total} entries in the destination ({actual}), more than --max-delete={limit}"
+        )
+    };
+    crate::progress::eprint(&text);
+    false
+}
+
+/// What removing `path` would remove, by `remove_tree`'s rules, and how many entries are
+/// inside it (it not counted), for `within_share`.
+fn measure(r: &Receiving, path: &Path, is_dir: bool, rel: &[u8]) -> (u64, u64) {
+    if !is_dir {
+        return (1, 0);
+    }
+    let filters = r.opts.filters.in_directory(path, true);
+    let Ok(children) = list(path) else {
+        return (1, 0);
+    };
+    let (mut removed, mut inside, mut whole) = (0, 0, true);
+    for (name, child_is_dir) in children {
+        let child_rel = scan::join_rel(rel, &name);
+        let child = path.join(std::ffi::OsStr::from_bytes(&name));
+        let (child_removed, child_inside) = measure(r, &child, child_is_dir, &child_rel);
+        inside += 1 + child_inside;
+        if filters.protected(&child_rel, child_is_dir, r.opts.delete_excluded, true) {
+            whole = false;
+        } else {
+            removed += child_removed;
+            whole &= child_removed == 1 + child_inside;
+        }
+    }
+    (removed + u64::from(whole), inside)
+}
+
 /// Whether one more deletion is allowed under `--max-delete` (only `limited` ones count).
 fn permit(r: &Receiving, limited: bool) -> bool {
     let limit = r.opts.max_delete;
@@ -87,7 +147,7 @@ fn permit(r: &Receiving, limited: bool) -> bool {
         return true;
     }
     if !r.delete_limited.swap(true, Ordering::Relaxed) {
-        crate::progress::eprint(&format!("xs-rs: Deletions stopped due to --max-delete limit ({limit})"));
+        crate::progress::eprint(&format!("xs: Deletions stopped due to --max-delete limit ({limit})"));
     }
     false
 }
@@ -111,8 +171,7 @@ pub(super) fn remove_tree(r: &Receiving, path: &Path, is_dir: bool, rel: &[u8], 
         };
         if let Err(error) = &children {
             if !(opts.dry_run && error.kind() == io::ErrorKind::NotFound) {
-                crate::progress::eprint(&format!("xs-rs: delete_file: opendir \"{}\" failed: {}", path.display(), crate::errors::describe(error)));
-                r.partial_failure.store(true, Ordering::Relaxed);
+                r.file_failed(path, Some(error), &format!("delete_file: opendir \"{}\" failed: {}", path.display(), crate::errors::describe(error)));
                 return false;
             }
             children = Ok(Vec::new());
@@ -122,7 +181,7 @@ pub(super) fn remove_tree(r: &Receiving, path: &Path, is_dir: bool, rel: &[u8], 
             let child_rel = scan::join_rel(rel, &name);
             if filters.protected(&child_rel, child_is_dir, opts.delete_excluded, true) {
                 if ok {
-                    crate::progress::eprint(&format!("xs-rs: cannot delete non-empty directory: {}", String::from_utf8_lossy(rel)));
+                    crate::progress::eprint(&format!("xs: cannot delete non-empty directory: {}", String::from_utf8_lossy(rel)));
                 }
                 ok = false;
                 continue;
@@ -136,16 +195,19 @@ pub(super) fn remove_tree(r: &Receiving, path: &Path, is_dir: bool, rel: &[u8], 
         }
         if !opts.dry_run {
             if let Err(error) = fs::remove_dir(path) {
-                crate::progress::eprint(&format!("xs-rs: delete_file: rmdir \"{}\" failed: {}", path.display(), crate::errors::describe(&error)));
-                r.partial_failure.store(true, Ordering::Relaxed);
+                // -b without a directory leaves its backups in it: rsync says so, and goes on.
+                if opts.backup && error.raw_os_error() == Some(libc::ENOTEMPTY) {
+                    crate::progress::eprint(&format!("xs: cannot delete non-empty directory: {}", String::from_utf8_lossy(rel)));
+                    return false;
+                }
+                r.file_failed(path, Some(&error), &format!("delete_file: rmdir \"{}\" failed: {}", path.display(), crate::errors::describe(&error)));
                 return false;
             }
         }
     } else if !opts.dry_run {
-        if let Err(error) = fs::remove_file(path) {
+        if let Err(error) = crate::transfer::file::remove_or_keep(opts, path) {
             if error.kind() != io::ErrorKind::NotFound {
-                crate::progress::eprint(&format!("xs-rs: delete_file: unlink \"{}\" failed: {}", path.display(), crate::errors::describe(&error)));
-                r.partial_failure.store(true, Ordering::Relaxed);
+                r.file_failed(path, Some(&error), &format!("delete_file: unlink \"{}\" failed: {}", path.display(), crate::errors::describe(&error)));
                 return false;
             }
         }

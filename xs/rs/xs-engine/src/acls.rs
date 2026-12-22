@@ -71,6 +71,13 @@ impl Default for AclSet {
     }
 }
 
+impl crate::protocol::EmptySet for AclSet {
+    fn empty() -> &'static Self {
+        static EMPTY: AclSet = AclSet { complete: true, access: Vec::new(), defaults: Vec::new() };
+        &EMPTY
+    }
+}
+
 pub fn supported_type(kind: u8) -> bool {
     (T_REG..=T_BLK).contains(&kind) && kind != T_LNK
 }

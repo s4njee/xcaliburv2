@@ -1,17 +1,17 @@
 #!/bin/bash
-# xs-rs over ssh, and over QUIC (xs-helper) with 0 (one stream), 2, 4 and 8 data streams, from this
+# xs over ssh, and over QUIC (xs-helper) with 0 (one stream), 2, 4 and 8 data streams, from this
 # host to a peer and back, warm caches. Every run is driven from this host as the client: push sends
 # TREE here to the peer, pull fetches the peer's PEER_TREE here.
 #
 #   quic-bench.sh PEER_SSH PEER_ID TREE PEER_TREE [REPS]
 #
-# Needs on the peer: xs-rs at $PEER_XS and `xs-helper listen --allow <this host's ID> --program $PEER_XS`.
+# Needs on the peer: xs at $PEER_XS and `xs-helper listen --allow <this host's ID> --program $PEER_XS`.
 # Prints one line per run: direction, arm, seconds, MB/s of file data, exit code.
 set -u
 PEER=$1 ID=$2 TREE=$3 PEER_TREE=$4 REPS=${5:-3}
-XS=${XS:?path to xs-rs here}
+XS=${XS:?path to xs here}
 HELPER=${HELPER:?path to xs-helper here}
-PEER_XS=${PEER_XS:?path to xs-rs on the peer}
+PEER_XS=${PEER_XS:?path to xs on the peer}
 WORK=${WORK:?a scratch folder here}
 PEER_WORK=${PEER_WORK:?a scratch folder on the peer}
 ARMS=${ARMS:-ssh quic-0 quic-2 quic-4 quic-8}

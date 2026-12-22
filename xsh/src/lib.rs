@@ -113,10 +113,10 @@ enum ClientCommand {
         #[arg(long, required = true, value_name = "SELECTOR")]
         ssh: String,
     },
-    /// Copy files with xs-rs over xsh, as in `xsh cp -v src/ HOST:dst/`.
+    /// Copy files with xs over xsh, as in `xsh cp -v src/ HOST:dst/`.
     #[command(disable_help_flag = true)]
     Cp {
-        /// xs-rs options, sources and a target. At least one of the last two is HOST:PATH.
+        /// xs options, sources and a target. At least one of the last two is HOST:PATH.
         #[arg(
             trailing_var_arg = true,
             allow_hyphen_values = true,
@@ -163,7 +163,7 @@ enum ClientCommand {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<OsString>,
     },
-    /// Join the xs service using a private pipe from xs-rs.
+    /// Join the xs service using a private pipe from xs.
     #[command(name = "__xs_connect", hide = true)]
     XsConnect {
         #[arg(long)]
@@ -447,7 +447,7 @@ pub fn daemon_main() -> ExitCode {
     exit("xshd", result, false)
 }
 
-/// `xs-rs -a` with every HOST:PATH on the xs service, whatever hosts.toml prefers.
+/// `xs -a` with every HOST:PATH on the xs service, whatever hosts.toml prefers.
 fn copy(args: Vec<OsString>) -> Result<()> {
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
     use std::os::unix::process::CommandExt;
@@ -461,18 +461,19 @@ fn copy(args: Vec<OsString>) -> Result<()> {
             return arg;
         }
         let (host, path) = bytes.split_at(colon.unwrap_or_default());
-        // After a host, xs-rs takes /PATH from the home folder and :/PATH from the root.
+        // After a host, xs takes /PATH from the home folder and :/PATH from the root.
         let path = path[1..].strip_prefix(b"~/").unwrap_or(&path[1..]);
         let separator: &[u8] = if path.starts_with(b"/") { b":" } else { b"/" };
         OsString::from_vec([b"xsh:", host, separator, path].concat())
     });
     let args: Vec<_> = args.collect();
-    let beside = std::env::current_exe()?.with_file_name("xs-rs");
-    let program = if beside.is_file() {
-        beside
-    } else {
-        "xs-rs".into()
-    };
+    // `xs` beside this program, or `xs-rs` as it was called before MONO-7, else `xs` on the PATH.
+    let here = std::env::current_exe()?;
+    let program = ["xs", "xs-rs"]
+        .map(|name| here.with_file_name(name))
+        .into_iter()
+        .find(|beside| beside.is_file())
+        .unwrap_or_else(|| "xs".into());
     let mut command = std::process::Command::new(&program);
     if let (None, Ok(this)) = (std::env::var_os("XS_XSH_BIN"), std::env::current_exe()) {
         command.env("XS_XSH_BIN", this);
@@ -540,7 +541,7 @@ async fn connect_xs(
     let mut pipes = lanes::ClientPipes::inherited()?;
     let requested = pipes.count();
     if auto {
-        // There are no xs-wire bytes yet. Let xs-rs commit to this authenticated
+        // There are no xs-wire bytes yet. Let xs commit to this authenticated
         // connection before either side starts the transfer.
         output.write_all(b"\0").await?;
     }
@@ -784,7 +785,7 @@ fn report_transport(bytes: &str) {
     else {
         return;
     };
-    // SAFETY: send borrows the buffer for this call. xs-rs owns and supplies the connected socket.
+    // SAFETY: send borrows the buffer for this call. xs owns and supplies the connected socket.
     unsafe {
         libc::send(
             fd,

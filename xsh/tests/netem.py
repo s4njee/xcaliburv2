@@ -29,7 +29,7 @@ PROFILES = (
 
 def copy(binaries, client, server, left, profile, payload_bytes, lanes, expected_mode):
     started = time.monotonic()
-    output = run(binaries / "xs-rs", client, "-aW", "--no-auto-compress", f"--lanes={lanes}",
+    output = run(binaries / "xs", client, "-aW", "--no-auto-compress", f"--lanes={lanes}",
                  "--progress=json", "source/", "xsh:server/received/", prefix=ns(left), timeout=120)
     elapsed = time.monotonic() - started
     events = [json.loads(line) for line in output.stderr.splitlines()]

@@ -476,7 +476,7 @@ mod tests {
         assert_eq!(permission_string(0o2644), "rw-r-Sr--");
         assert_eq!(permission_string(0o1777), "rwxrwxrwt");
         assert_eq!(permission_string(0o1776), "rwxrwxrwT");
-        let path = std::env::temp_dir().join(format!("xs-rs-sum-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("xs-sum-{}", std::process::id()));
         std::fs::write(&path, b"hello").unwrap();
         // `printf hello | xxh128sum`
         let digest = xs_wire::algorithms::ChecksumSuite::LEGACY.whole_file;

@@ -1,22 +1,22 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
-.TH XS-RS 1  xcalibur "User Commands"
+.TH XS 1  xcalibur "User Commands"
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH NAME
-xs\-rs \- copy files like rsync, faster, over ssh
+xs \- copy files like rsync, faster, over ssh
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxs\-rs\fR [\fB\-a\fR|\fB\-\-archive\fR] [\fB\-n\fR|\fB\-\-dry\-run\fR] [\fB\-\-safe\-links\fR] [\fB\-\-inplace\fR] [\fB\-j\fR|\fB\-\-jobs\fR] [\fB\-z\fR|\fB\-\-compress\fR] [\fB\-\-no\-auto\-compress\fR] [\fB\-\-direct\fR] [\fB\-e\fR|\fB\-\-rsh\fR] [\fB\-\-rsync\-path\fR] [\fB\-\-progress\fR] [\fB\-\-install\fR] [\fB\-\-upgrade\fR] [\fB\-\-force\fR] [\fB\-\-insecure\-mirror\fR] [\fB\-\-receiver\-sandbox\fR] [\fB\-\-no\-fallback\fR] [\fB\-\-require\-pq\fR] [\fB\-\-lanes\fR] [\fB\-\-write\-devices\fR] [\fB\-\-force\-device\fR] [\fB\-\-no\-verify\fR] [\fB\-\-server\fR] [\fB\-\-browse\fR] [\fB\-\-download\fR] [\fB\-s\fR|\fB\-\-split\fR] [\fB\-x\fR|\fB\-\-max\-connection\-per\-server\fR] [\fB\-\-max\-concurrent\-downloads\fR] [\fB\-k\fR|\fB\-\-min\-split\-size\fR] [\fB\-c\fR|\fB\-\-continue\fR] [\fB\-\-allow\-overwrite\fR] [\fB\-d\fR|\fB\-\-dir\fR] [\fB\-o\fR|\fB\-\-out\fR] [\fB\-i\fR|\fB\-\-input\-file\fR] [\fB\-\-checksum\fR] [\fB\-\-max\-tries\fR] [\fB\-\-retry\-wait\fR] [\fB\-\-timeout\fR] [\fB\-\-connect\-timeout\fR] [\fB\-\-header\fR] [\fB\-\-user\-agent\fR] [\fB\-\-referer\fR] [\fISRC... DEST\fR] 
+\fBxs\fR [\fB\-a\fR|\fB\-\-archive\fR] [\fB\-n\fR|\fB\-\-dry\-run\fR] [\fB\-\-safe\-links\fR] [\fB\-\-inplace\fR] [\fB\-j\fR|\fB\-\-jobs\fR] [\fB\-z\fR|\fB\-\-compress\fR] [\fB\-\-no\-auto\-compress\fR] [\fB\-\-direct\fR] [\fB\-e\fR|\fB\-\-rsh\fR] [\fB\-\-rsync\-path\fR] [\fB\-\-progress\fR] [\fB\-\-install\fR] [\fB\-\-upgrade\fR] [\fB\-\-force\fR] [\fB\-\-insecure\-mirror\fR] [\fB\-\-receiver\-sandbox\fR] [\fB\-\-no\-fallback\fR] [\fB\-\-require\-same\-version\fR] [\fB\-\-require\-version\fR] [\fB\-\-require\-pq\fR] [\fB\-\-lanes\fR] [\fB\-\-write\-devices\fR] [\fB\-\-force\-device\fR] [\fB\-\-no\-verify\fR] [\fB\-\-server\fR] [\fB\-\-browse\fR] [\fB\-\-download\fR] [\fB\-s\fR|\fB\-\-split\fR] [\fB\-x\fR|\fB\-\-max\-connection\-per\-server\fR] [\fB\-\-max\-concurrent\-downloads\fR] [\fB\-k\fR|\fB\-\-min\-split\-size\fR] [\fB\-c\fR|\fB\-\-continue\fR] [\fB\-\-allow\-overwrite\fR] [\fB\-d\fR|\fB\-\-dir\fR] [\fB\-o\fR|\fB\-\-out\fR] [\fB\-i\fR|\fB\-\-input\-file\fR] [\fB\-\-checksum\fR] [\fB\-\-max\-tries\fR] [\fB\-\-retry\-wait\fR] [\fB\-\-timeout\fR] [\fB\-\-connect\-timeout\fR] [\fB\-\-header\fR] [\fB\-\-user\-agent\fR] [\fB\-\-referer\fR] [\fISRC... DEST\fR] 
 .SH DESCRIPTION
-.B xs-rs
+.B xs
 copies files and trees like
 .BR rsync (1),
 with rsync's command line: it takes rsync's options as well as the ones below, and refuses
 the few it does not support by name. Between two machines it speaks its own stream over ssh,
 with several streams at once, zstd compression and resumable transfers; when the remote has
-no xs-rs, it runs rsync instead unless
+no xs, it runs rsync instead unless
 .B \-\-no\-fallback
 is given.
 .PP
@@ -59,13 +59,13 @@ over ssh, send file data on sealed TCP connections of its own; hosts.toml can as
 remote shell (or $XSYNC_RSH, $RSYNC_RSH)
 .TP
 \fB\-\-rsync\-path\fR \fI<P>\fR
-remote program (default: xs\-rs, ~/.local/bin/xs\-rs, $XSYNC_REMOTE_PATH, then the C++ xs)
+remote program (default: xs\-rs, then $XSYNC_REMOTE_PATH, then xs, each on the PATH or in ~/.local/bin)
 .TP
 \fB\-\-progress\fR[=\fI<WHEN>\fR]
 the live display; =json writes the suite\*(Aqs NDJSON events to stderr (docs/events.md); =never turns it off
 .TP
 \fB\-\-install\fR \fI<HOST>\fR
-install or upgrade HOST:~/.local/bin/xs\-rs
+install or upgrade HOST:~/.local/bin/xs
 .TP
 \fB\-\-upgrade\fR
 install the latest signed release over this executable
@@ -80,7 +80,13 @@ with \-\-install or \-\-upgrade, allow a signed HTTP or file mirror
 confine a Linux filesystem \-\-server receiver to ROOT
 .TP
 \fB\-\-no\-fallback\fR
-fail, rather than run rsync, when the remote has no xs\-rs
+fail, rather than run rsync, when the remote has no xs
+.TP
+\fB\-\-require\-same\-version\fR
+refuse a remote that is not this build, before writing (exit 15)
+.TP
+\fB\-\-require\-version\fR \fI<COMMIT>\fR
+refuse a remote not built from git COMMIT (7+ hex digits)
 .TP
 \fB\-\-require\-pq\fR
 refuse a connection without a post\-quantum key exchange (or $XSYNC_REQUIRE_PQ=1)
@@ -174,6 +180,31 @@ Use \fB\-\-lanes=0\fR to carry the data on the QUIC control stream.
 \fB\-\-inplace\fR updates an existing regular file through its current inode.
 Hardlinks to that file see the writes, and an interrupted transfer can leave it
 partly updated. A destination symlink is replaced at its own name.
+.SH MIRROR
+.B xs mirror
+.I SRC/ DST/
+makes DST a copy of SRC: it is
+\fB\-aHAX \-\-delete \-\-max\-delete=50%\fR, and options given after
+.B mirror
+override those (\fB\-\-no\-acls\fR, \fB\-\-max\-delete=90%\fR). Before anything is written it
+refuses a destination that is not empty and has nothing the source has at its top level, which
+is how a wrong path or a swapped source and destination look; plain
+\fBxs \-aHAX \-\-delete\fR copies into it anyway. The source is one directory, written with
+its slash. Hard links, ACLs and xattrs are left out for an
+.B s3://
+address, which cannot keep them. A mirror never falls back to rsync, which has neither
+guard, and pushing one needs an xs receiver that has them. With \fB\-\-journal\fR,
+\fB\-\-watch\fR or \fB\-\-files\-from\fR, add \fB\-\-max\-delete=100%\fR: those runs see only
+part of the destination.
+.SH DELETION GUARD
+\fB\-\-max\-delete=N%\fR, with \fB\-\-delete\fR, checks what would be deleted before
+deleting anything: when that is more than N% of the destination (counting what is inside the
+directories to go), nothing is deleted and xs exits with 25 once the copy is done. When the
+source has no files, xs names that as the likely cause (a source that is not mounted).
+Shares run from 0% to 100% with up to two decimals. A plain number, as in rsync, caps the
+count instead, and both may be given. The share cannot be combined with \fB\-\-journal\fR,
+\fB\-\-watch\fR or \fB\-\-files\-from\fR, which list only part of the source; pushing it needs an xs receiver
+that supports it.
 .SH HTTP DOWNLOADS
 An HTTP or HTTPS source selects download mode. Specify a destination directory or, for a
 single URL, an output filename. With no destination, filenames come from the URL paths and
@@ -217,7 +248,12 @@ The remote program, as
 The progress display when no option chooses one.
 .SH EXIT STATUS
 rsync's: 0 on success, 1 for a usage error, 23 when some files could not be transferred,
-24 when some vanished, and rsync's other codes for the rest.
+24 when some vanished, and rsync's other codes for the rest. 25, rsync's code for
+\fB\-\-max\-delete\fR, also means a deletion guard refused. 15 is xs's own: a remote of another
+build, refused by \fB\-\-require\-same\-version\fR or \fB\-\-require\-version\fR.
+.PP
+With \fB\-\-progress=json\fR, the last event, \fBdone\fR, carries the same code, a signal's
+(20) included; each failed file is an \fBerror\fR event naming it.
 .PP
 HTTP downloads and disk imaging use 0 for success, 1 for a transfer error, 2 for invalid
 usage, 3 for an unsafe disk operation, and 20 for interruption.

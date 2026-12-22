@@ -13,7 +13,20 @@ use crate::protocol::Options;
 
 #[derive(Clone, Debug, Default)]
 pub struct Cli {
+    /// `--contimeout` or `--password-file`, which rsync refuses without a daemon address.
+    pub daemon_only: Option<String>,
+    /// `--suffix`, until it is known whether `--backup-dir` changes its default.
+    backup_suffix: Option<Vec<u8>>,
+    /// `-F`s seen: the first is `--filter='dir-merge /.rsync-filter'`, the next ones
+    /// `--filter='- .rsync-filter'`, as rsync's.
+    filter_files: u8,
     pub server: bool,
+    /// `xs mirror SRC/ DST/` (UX-U5): `-aHAX --delete --max-delete=50%`, refusing a
+    /// destination unrelated to the source, and never handed to rsync.
+    pub mirror: bool,
+    /// `--require-same-version` or `--require-version=COMMIT`: refuse a remote of another
+    /// build (XDO-05.3).
+    pub require_version: Option<RequiredVersion>,
     pub receiver_sandbox: Option<std::path::PathBuf>,
     pub force_device: bool,
     pub no_verify: bool,
@@ -25,6 +38,8 @@ pub struct Cli {
     pub files_from: Option<OsString>,
     /// A library run's `--files-from` list, given in memory (`api::Transfer::files`).
     pub files_from_content: Option<Vec<u8>>,
+    /// `--files-from=HOST:PATH` or `:PATH`: the list is on the remote host, which reads it.
+    pub files_from_remote: Option<(Vec<u8>, Vec<u8>)>,
     /// Filter input consumed while parsing. A fallback must get the same stdin.
     pub(crate) filter_stdin: Option<Vec<u8>>,
     pub paths: Vec<OsString>,
@@ -115,6 +130,10 @@ impl Cli {
             "links" => self.options.links = on,
             "copy-links" => self.options.copy_links = on,
             "safe-links" => self.options.safe_links = on,
+            "copy-unsafe-links" => self.options.copy_unsafe_links = on,
+            "copy-dirlinks" => self.options.copy_dirlinks = on,
+            "keep-dirlinks" => self.options.keep_dirlinks = on,
+            "munge-links" => self.options.munge_links = on,
             "perms" => self.options.perms = on,
             "times" => self.options.times = on,
             "omit-dir-times" => self.options.omit_dir_times = on,
@@ -152,6 +171,11 @@ impl Cli {
             "dry-run" => self.options.dry_run = on,
             "inplace" => self.options.inplace = on,
             "partial" => self.options.partial = on,
+            "delay-updates" => self.options.delay_updates = on,
+            "backup" => self.options.backup = on,
+            "remove-source-files" => self.options.remove_source = on,
+            "append" => self.options.append = u8::from(on),
+            "append-verify" => self.options.append = if on { 2 } else { 0 },
             "mkpath" => self.options.mkpath = on,
             "prune-empty-dirs" => self.options.prune_empty = on,
             "whole-file" | "W" => self.options.whole_file = on,
@@ -224,39 +248,23 @@ impl Cli {
     }
 }
 
+/// The start of an argument error that is rsync's "error in file IO" (11), not a syntax error.
+pub const OPEN_FAILED: &str = "failed to open ";
+
 /// Options `main.cpp` names explicitly as unsupported. They are refused rather
 /// than ignored, before a destination is touched.
 const UNSUPPORTED: &[&str] = &[
-    "backup",
-    "backup-dir",
-    "suffix",
-    "compare-dest",
-    "copy-dest",
     "usermap",
     "groupmap",
-    "append",
-    "append-verify",
-    "partial-dir",
-    "delay-updates",
     "fuzzy",
-    "remove-source-files",
-    "keep-dirlinks",
-    "copy-dirlinks",
-    "copy-unsafe-links",
-    "munge-links",
     "daemon",
-    "port",
-    "password-file",
     "write-batch",
     "read-batch",
     "only-write-batch",
     "super",
     "fake-super",
-    "temp-dir",
     "iconv",
     "checksum-seed",
-    "address",
-    "sockopts",
     "stop-after",
     "stop-at",
     "max-alloc",
@@ -266,7 +274,6 @@ const UNSUPPORTED: &[&str] = &[
     "copy-as",
     "early-input",
     "remote-option",
-    "contimeout",
     "block-size",
     "checksum-choice",
     "cc",
@@ -284,6 +291,195 @@ const UNSUPPORTED: &[&str] = &[
     "old-args",
 ];
 
+/// rsync's rules for `-b`: `--backup-dir` implies it and makes the suffix empty unless one
+/// is given; without a directory the suffix may be neither empty nor hold a slash, directory
+/// times are left alone, and `--delete` keeps earlier backups with a protect rule. A relative
+/// backup directory, which is inside the destination, is protected too: xs deletes after
+/// every file is in place, so the directory this run fills would otherwise go.
+fn backup_options(options: &mut Options, suffix: Option<Vec<u8>>) -> Result<(), String> {
+    if options.backup_dir.is_some() {
+        options.backup = true;
+    }
+    options.backup_suffix = suffix.unwrap_or_else(|| if options.backup_dir.is_some() { Vec::new() } else { b"~".to_vec() });
+    if !options.backup {
+        return Ok(());
+    }
+    if options.backup_suffix.contains(&b'/') {
+        return Err("--suffix cannot contain slashes".into());
+    }
+    // Backups beside the files change their directories as the run goes: rsync leaves
+    // directory times alone then, as -O does.
+    if options.backup_dir.is_none() {
+        options.omit_dir_times = true;
+    }
+    match &options.backup_dir {
+        None if options.backup_suffix.is_empty() => return Err("--suffix cannot be empty without --backup-dir".into()),
+        None if options.del && !options.delete_excluded => {
+            let mut rule = b"P *".to_vec();
+            rule.extend_from_slice(&options.backup_suffix);
+            options.filters.add_filter(&rule)?;
+        }
+        Some(dir) if options.del && dir.is_relative() && !dir.starts_with("..") => {
+            let mut rule = b"P /".to_vec();
+            rule.extend_from_slice(dir.as_os_str().as_bytes());
+            if !rule.ends_with(b"/") {
+                rule.push(b'/');
+            }
+            options.filters.add_filter(&rule)?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// `Options::alt_dest`'s options, from 1.
+pub const ALT_DESTS: [&str; 3] = ["link-dest", "compare-dest", "copy-dest"];
+
+/// rsync's rules for the destination layout options (P1-11): `--append` writes in place and
+/// needs the prefix `-W` turns off, so neither it nor `--inplace` goes with `--delay-updates`
+/// or `--partial-dir`; a partial
+/// directory implies `--partial`; and a relative one, or `--delay-updates`' `.~tmp~`, is left
+/// out of the transfer by a perishable rule after every other.
+fn layout_options(options: &mut Options) -> Result<(), String> {
+    let partial_dir = options.partial_dir.take().filter(|dir| !dir.is_empty() && dir.as_slice() != b".");
+    let writes_in_place = if options.append != 0 { Some("append") } else { options.inplace.then_some("inplace") };
+    if let Some(name) = writes_in_place {
+        if options.delay_updates {
+            return Err(format!("--{name} cannot be used with --delay-updates"));
+        }
+        if partial_dir.is_some() {
+            return Err(format!("--{name} cannot be used with --partial-dir"));
+        }
+    }
+    if options.append != 0 {
+        if options.whole_file {
+            return Err("--append cannot be used with --whole-file".into());
+        }
+        options.inplace = true;
+    }
+    let excluded = partial_dir.as_deref().or(options.delay_updates.then_some(&b".~tmp~"[..]));
+    if let Some(dir) = excluded.filter(|dir| !dir.starts_with(b"/")) {
+        let mut rule = b"-p ".to_vec();
+        rule.extend_from_slice(dir.strip_suffix(b"/").unwrap_or(dir));
+        rule.push(b'/');
+        options.filters.add_filter(&rule)?;
+    }
+    if partial_dir.is_some() {
+        options.partial = true;
+    }
+    options.partial_dir = partial_dir;
+    Ok(())
+}
+
+/// What the backlog plans for an option xs refuses, for its error message (UX-U44).
+fn planned(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "usermap" | "groupmap" | "super" | "fake-super" | "checksum-choice" | "block-size" | "ipv4" | "ipv6"
+        | "remote-option" | "iconv" | "fuzzy" => "planned",
+        _ => return None,
+    })
+}
+
+/// `--name is not supported by xs`, and whether it is planned.
+fn refused(name: &str, by: &str) -> String {
+    match planned(name) {
+        Some(plan) => format!("--{name} is not supported by {by} yet ({plan})"),
+        None => format!("--{name} is not supported by {by}"),
+    }
+}
+
+/// Whether this program runs under rsync's name (a link called `rsync`). xs's own additions to
+/// the output (UX-U1, U4, U33, U44) are left out then, so that scripts see what rsync prints.
+pub fn as_rsync() -> bool {
+    std::env::args_os()
+        .next()
+        .and_then(|arg0| std::path::Path::new(&arg0).file_name().map(|name| name == "rsync"))
+        .unwrap_or(false)
+}
+
+/// rsync's long options, for suggestions: each is offered only if the parser takes it.
+const RSYNC_LONG: &[&str] = &[
+    "verbose", "info", "debug", "stderr", "quiet", "no-motd", "checksum", "archive", "recursive", "relative",
+    "no-implied-dirs", "backup", "backup-dir", "suffix", "update", "inplace", "append", "append-verify", "dirs",
+    "old-dirs", "mkpath", "links", "copy-links", "copy-unsafe-links", "safe-links", "munge-links", "copy-dirlinks",
+    "keep-dirlinks", "hard-links", "perms", "executability", "chmod", "acls", "xattrs", "owner", "group", "devices",
+    "copy-devices", "write-devices", "specials", "times", "atimes", "open-noatime", "crtimes", "omit-dir-times",
+    "omit-link-times", "super", "fake-super", "sparse", "preallocate", "dry-run", "whole-file", "checksum-choice",
+    "one-file-system", "block-size", "rsh", "rsync-path", "existing", "ignore-existing", "remove-source-files", "del",
+    "delete", "delete-before", "delete-during", "delete-delay", "delete-after", "delete-excluded",
+    "ignore-missing-args", "delete-missing-args", "ignore-errors", "force", "max-delete", "max-size", "min-size",
+    "max-alloc", "partial", "partial-dir", "delay-updates", "prune-empty-dirs", "numeric-ids", "usermap", "groupmap",
+    "chown", "timeout", "contimeout", "ignore-times", "size-only", "modify-window", "temp-dir", "fuzzy",
+    "compare-dest", "copy-dest", "link-dest", "compress", "compress-choice", "compress-level", "skip-compress",
+    "cvs-exclude", "filter", "exclude", "exclude-from", "include", "include-from", "files-from", "from0",
+    "secluded-args", "protect-args", "copy-as", "address", "port", "sockopts", "blocking-io", "outbuf", "stats",
+    "8-bit-output", "human-readable", "progress", "itemize-changes", "remote-option", "out-format", "log-file",
+    "log-file-format", "password-file", "list-only", "bwlimit", "stop-after", "stop-at", "fsync", "write-batch",
+    "only-write-batch", "read-batch", "protocol", "iconv", "checksum-seed", "ipv4", "ipv6", "version", "help",
+];
+
+/// The edit distance between two names, a swap of neighbours counting as one edit.
+fn distance(a: &[u8], b: &[u8]) -> usize {
+    let mut rows = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for (i, row) in rows.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for (j, cell) in rows[0].iter_mut().enumerate() {
+        *cell = j;
+    }
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            let mut best = (rows[i - 1][j] + 1).min(rows[i][j - 1] + 1).min(rows[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                best = best.min(rows[i - 2][j - 2] + 1);
+            }
+            rows[i][j] = best;
+        }
+    }
+    rows[a.len()][b.len()]
+}
+
+/// The option meant by an unknown `--name` (UX-U44): the nearest one the parser takes, within
+/// two edits (one for short names), or the only one `name` begins. `extra` is more text to take
+/// `--names` from, such as `--help`'s.
+pub fn did_you_mean(name: &str, extra: &str) -> Option<String> {
+    let (negated, bare) = match name.strip_prefix("no-") {
+        Some(rest) => ("no-", rest),
+        None => ("", name),
+    };
+    let mut names: Vec<String> = RSYNC_LONG.iter().map(|name| name.to_string()).collect();
+    for word in extra.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')) {
+        if let Some(name) = word.strip_prefix("--").filter(|name| name.len() > 1) {
+            names.push(name.to_string());
+        }
+    }
+    names.sort();
+    names.dedup();
+    let known = |candidate: &str| {
+        let option = format!("--{negated}{candidate}");
+        match parse([option.as_str(), "src", "dst"].iter().map(OsString::from).collect()) {
+            Ok(_) => true,
+            Err(error) => !error.contains("unknown option") && !error.contains("not supported"),
+        }
+    };
+    let most = if bare.len() <= 4 { 1 } else { 2 };
+    let mut best: Option<(usize, &String)> = None;
+    for candidate in &names {
+        let edits = distance(bare.as_bytes(), candidate.as_bytes());
+        if edits <= most && best.is_none_or(|(least, _)| edits < least) && known(candidate) {
+            best = Some((edits, candidate));
+        }
+    }
+    if best.is_none() && bare.len() >= 3 {
+        let mut starts = names.iter().filter(|candidate| candidate.starts_with(bare) && known(candidate));
+        if let (Some(only), None) = (starts.next(), starts.next()) {
+            best = Some((0, only));
+        }
+    }
+    best.map(|(_, candidate)| format!("--{negated}{candidate}"))
+}
+
 fn unsupported(name: &str) -> bool {
     let bare = name.strip_prefix("no-").unwrap_or(name);
     UNSUPPORTED.contains(&name) || UNSUPPORTED.contains(&bare)
@@ -293,8 +489,129 @@ fn text(arg: &OsStr) -> String {
     arg.to_string_lossy().into_owned()
 }
 
+/// `--max-delete=N%`: the share, from `0%` to `100%` with up to two decimals, in hundredths
+/// of a percent (`2.5%` is 250).
+fn parse_share(value: &str) -> Result<u32, String> {
+    let bad = || format!("--max-delete={value}: a share runs from 0% to 100%, as in 10% or 2.5%");
+    let number = value.strip_suffix('%').ok_or_else(bad)?;
+    let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
+    let digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
+    if whole.is_empty() || whole.len() > 3 || fraction.len() > 2 || !digits(whole) || !digits(fraction) {
+        return Err(bad());
+    }
+    let hundredths = whole.parse::<u32>().map_err(|_| bad())? * 100 + format!("{fraction:0<2}").parse::<u32>().map_err(|_| bad())?;
+    if hundredths > 10_000 {
+        return Err(bad());
+    }
+    Ok(hundredths)
+}
+
+/// `part` of `total` as a share over `limit` (hundredths of a percent): to the nearest tenth
+/// of a percent, or hundredth when the tenth would not show it is over (`27.3%`, `10.01%`).
+pub fn share_over(part: u64, total: u64, limit: u32) -> String {
+    let exact = u128::from(part) * 10_000;
+    let total = u128::from(total.max(1));
+    let tenths = ((exact + total * 5) / (total * 10) * 10).min(10_000) as u32;
+    if tenths > limit {
+        return share_text(tenths);
+    }
+    share_text(exact.div_ceil(total).min(10_000) as u32)
+}
+
+/// A share in hundredths of a percent as the user would write it: `10%`, `2.5%`.
+pub fn share_text(hundredths: u32) -> String {
+    let text = format!("{}.{:02}", hundredths / 100, hundredths % 100);
+    format!("{}%", text.trim_end_matches('0').trim_end_matches('.'))
+}
+
+/// The remote build a transfer insists on (XDO-05.3), checked once the server's HELLO is read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RequiredVersion {
+    /// Exactly this build: the remote's `--version` line equals this one's.
+    Same,
+    /// A git commit: a prefix of at least 7 hex digits of a clean build's hash, or the
+    /// whole `git` field as `--version` shows it (`745b6211719b-dirty`).
+    Commit(String),
+}
+
+/// What a remote of another build exits with: a code rsync does not use.
+pub const DIFFERENT_BUILD: i32 = 15;
+
+impl RequiredVersion {
+    pub fn commit(value: &str) -> Result<Self, String> {
+        let hash = value.strip_suffix("-dirty").unwrap_or(value);
+        if hash.len() < 7 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(format!("--require-version needs a git commit of at least 7 hex digits, not {value:?}"));
+        }
+        Ok(Self::Commit(value.to_ascii_lowercase()))
+    }
+
+    /// Whether `remote`, a server's `--version` line (`None` from a server too old to send
+    /// one), is acceptable; the reason when it is not. `ours` is this build's line.
+    pub fn check(&self, remote: Option<&str>, ours: &str) -> Result<(), String> {
+        let Some(remote) = remote else {
+            return Err("the remote xs is too old to report its build".to_string());
+        };
+        let accepted = match self {
+            Self::Same => remote == ours,
+            Self::Commit(commit) => {
+                let field = git_field(remote).unwrap_or("");
+                field == commit || (!field.contains('-') && field.starts_with(commit.as_str()))
+            }
+        };
+        if accepted {
+            return Ok(());
+        }
+        Err(match self {
+            Self::Same => format!("the remote is a different build ({remote}) from this one ({ours})"),
+            Self::Commit(commit) => format!("the remote is a different build ({remote}), not git {commit}"),
+        })
+    }
+}
+
+/// The `git` field of a `--version` line: `xs 0.1.0 (protocol 4, git 745b6211719b)`.
+fn git_field(line: &str) -> Option<&str> {
+    let rest = &line[line.find("git ")? + 4..];
+    Some(rest.split(')').next().unwrap_or(rest).trim())
+}
+
+/// `xs mirror` takes one source directory, written `SRC/` so that its contents mirror DST,
+/// and a destination; and it is a copy, not a server or a listing.
+fn mirror_paths(cli: &Cli) -> Result<(), String> {
+    if cli.server || cli.install.is_some() || cli.upgrade || cli.options.list_only {
+        return Err("mirror copies one directory: xs mirror [options] SRC/ DST/".into());
+    }
+    match cli.paths.as_slice() {
+        [source, _] if source.as_bytes().ends_with(b"/") => Ok(()),
+        [source, _] => {
+            let source = source.to_string_lossy();
+            Err(format!(
+                "mirror: write the source as {source}/ so that its contents mirror the destination (without the slash they would go into a folder {source} inside it)"
+            ))
+        }
+        _ => Err("mirror takes one source and one destination: xs mirror [options] SRC/ DST/".into()),
+    }
+}
+
+/// What `xs mirror` puts before the user's own options, which may override them.
+pub const MIRROR_PRESET: [&str; 6] = ["-a", "-H", "-A", "-X", "--delete", "--max-delete=50%"];
+
+/// `mirror` as the first argument (after `--watch-child`, which a watch puts first) is the
+/// command: its preset takes its place.
+fn expand_mirror(mut args: Vec<OsString>) -> (Vec<OsString>, bool) {
+    let at = args.iter().position(|arg| !arg.as_bytes().starts_with(b"--watch-child")).unwrap_or(args.len());
+    if args.get(at).is_none_or(|arg| arg != "mirror") {
+        return (args, false);
+    }
+    args.splice(at..=at, MIRROR_PRESET.iter().map(OsString::from));
+    (args, true)
+}
+
 pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
     let mut cli = Cli::default();
+    let (args, mirror) = expand_mirror(args);
+    cli.mirror = mirror;
+    cli.options.refuse_unrelated = mirror;
     let mut iter = args.into_iter().peekable();
     let mut rest = false;
     let mut compression_none = false;
@@ -313,7 +630,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
             continue;
         }
         if s == "--browse" {
-            // `xs-rs --browse` alone is served before parsing (lib.rs `main`).
+            // `xs --browse` alone is served before parsing (lib.rs `main`).
             return Err("--browse takes no other options or paths".into());
         }
         if s == "--help" {
@@ -333,7 +650,18 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 None => (long, None),
             };
             if unsupported(name) {
-                return Err(format!("--{} is not supported by xs", name.strip_prefix("no-").unwrap_or(name)));
+                return Err(refused(name.strip_prefix("no-").unwrap_or(name), "xs"));
+            }
+            // For an rsync daemon, which xs leaves to rsync with the arguments as given. Over
+            // a remote shell rsync ignores them, and so does xs.
+            if matches!(name, "port" | "address" | "sockopts" | "contimeout" | "password-file") {
+                if inline.is_none() {
+                    iter.next().ok_or_else(|| format!("--{name} needs a value"))?;
+                }
+                if matches!(name, "contimeout" | "password-file") {
+                    cli.daemon_only = Some(name.to_string());
+                }
+                continue;
             }
             if inline.is_none() && matches!(name, "force-device" | "no-verify") {
                 if name == "force-device" {
@@ -397,6 +725,30 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 };
                 if !supported {
                     return Err(format!("Invalid or repeated --chown ({})", text(&value)));
+                }
+                continue;
+            }
+            if matches!(name, "backup-dir" | "suffix") {
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| format!("--{name} needs a value"))?,
+                };
+                if name == "suffix" {
+                    cli.backup_suffix = Some(value.into_vec());
+                } else {
+                    cli.options.backup_dir = Some(std::path::PathBuf::from(value));
+                }
+                continue;
+            }
+            if matches!(name, "temp-dir" | "partial-dir") {
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| format!("--{name} needs a value"))?,
+                };
+                if name == "temp-dir" {
+                    cli.options.temp_dir = Some(std::path::PathBuf::from(value));
+                } else {
+                    cli.options.partial_dir = Some(value.into_vec());
                 }
                 continue;
             }
@@ -498,7 +850,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                         "progress0" => cli.progress = Some(false),
                         "stats" | "stats1" | "stats2" | "stats3" => cli.stats = true,
                         "stats0" => cli.stats = false,
-                        _ => return Err(format!("--info={item}: xs-rs supports progress0-2 and stats0-3")),
+                        _ => return Err(format!("--info={item}: xs supports progress0-2 and stats0-3")),
                     }
                 }
                 continue;
@@ -524,7 +876,11 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                             cli.filter_stdin.get_or_insert(input);
                             continue;
                         } else {
-                            std::fs::read(&value).map_err(|error| format!("--{name}: {}: {error}", value.to_string_lossy()))?
+                            std::fs::read(&value).map_err(|error| {
+                                let kind = if name == "include-from" { "include" } else { "exclude" };
+                                let error = crate::errors::describe(&error);
+                                format!("{OPEN_FAILED}{kind} file {}: {error}", value.to_string_lossy())
+                            })?
                         };
                         cli.options.filters.read_patterns(&content, name == "include-from", cli.options.from0)
                     }
@@ -594,11 +950,27 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 cli.watch_batch = inline;
                 continue;
             }
+            if name == "require-same-version" && inline.is_none() {
+                cli.require_version = Some(RequiredVersion::Same);
+                continue;
+            }
+            if name == "require-version" {
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| "--require-version needs a commit".to_string())?,
+                };
+                cli.require_version = Some(RequiredVersion::commit(&text(&value))?);
+                continue;
+            }
             if name == "max-delete" || name == "modify-window" {
                 let value = match inline {
                     Some(value) => value,
                     None => iter.next().ok_or_else(|| format!("--{name} needs a value"))?,
                 };
+                if name == "max-delete" && text(&value).ends_with('%') {
+                    cli.options.max_delete_share = Some(parse_share(&text(&value))?);
+                    continue;
+                }
                 let number: i64 = text(&value).parse().map_err(|_| format!("--{name} requires an integer"))?;
                 if name == "max-delete" {
                     if number < 0 {
@@ -621,8 +993,23 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
             }
             // Options xs itself supports but this port does not implement yet are
             // refused rather than silently doing something else.
-            if name == "link-dest" {
-                return Err(format!("--{name} is not supported by xs-rs"));
+            if let Some(kind) = ALT_DESTS.iter().position(|alt| *alt == name) {
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| format!("--{name} needs a directory"))?,
+                };
+                let kind = kind as u8 + 1;
+                let options = &mut cli.options;
+                if options.alt_dest != 0 && options.alt_dest != kind {
+                    let first = ALT_DESTS[usize::from(options.alt_dest - 1)];
+                    return Err(format!("ERROR: the --{name} option conflicts with the --{first} option"));
+                }
+                if options.alt_dirs.len() == xs_wire::config::MAX_LINK_DEST as usize {
+                    return Err(format!("ERROR: at most {} --{name} args may be specified", xs_wire::config::MAX_LINK_DEST));
+                }
+                options.alt_dest = kind;
+                options.alt_dirs.push(std::path::PathBuf::from(value));
+                continue;
             }
             if name == "chmod" {
                 let value = match inline {
@@ -677,6 +1064,10 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 | "links"
                 | "copy-links"
                 | "safe-links"
+                | "copy-unsafe-links"
+                | "copy-dirlinks"
+                | "keep-dirlinks"
+                | "munge-links"
                 | "perms"
                 | "times"
                 | "omit-dir-times"
@@ -696,6 +1087,11 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 | "acls"
                 | "dry-run"
                 | "inplace"
+                | "delay-updates"
+                | "backup"
+                | "remove-source-files"
+                | "append"
+                | "append-verify"
                 | "mkpath"
                 | "prune-empty-dirs"
                 | "partial"
@@ -781,11 +1177,18 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                         cli.relative_explicit = true;
                     }
                     'L' => cli.options.copy_links = true,
+                    'k' => cli.options.copy_dirlinks = true,
+                    'K' => cli.options.keep_dirlinks = true,
                     'W' => cli.options.whole_file = true,
                     'I' => cli.options.ignore_times = true,
                     'C' => cli.options.cvs_exclude = true,
+                    'F' => {
+                        let rule: &[u8] = if cli.filter_files == 0 { b"dir-merge /.rsync-filter" } else { b"- .rsync-filter" };
+                        cli.filter_files = cli.filter_files.saturating_add(1);
+                        cli.options.filters.add_filter(rule)?;
+                    }
                     '0' => cli.options.from0 = true,
-                    // -s (protect-args) is what xs-rs always does.
+                    // -s (protect-args) is what xs always does.
                     's' => {}
                     // Not implemented yet, and each changes what a transfer does: refused like
                     // their long forms, never silently ignored.
@@ -849,13 +1252,22 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                         };
                         cli.options.filters.add_filter(value.as_bytes())?;
                     }
-                    '4' => return Err("--ipv4 is not supported by xs".into()),
-                    '6' => return Err("--ipv6 is not supported by xs".into()),
-                    'B' => return Err("--block-size is not supported by xs".into()),
-                    'T' => return Err("--temp-dir is not supported by xs".into()),
-                    'M' => return Err("--remote-option is not supported by xs".into()),
-                    'b' => return Err("--backup is not supported by xs".into()),
-                    'y' => return Err("--fuzzy is not supported by xs".into()),
+                    '4' => return Err(refused("ipv4", "xs")),
+                    '6' => return Err(refused("ipv6", "xs")),
+                    'B' => return Err(refused("block-size", "xs")),
+                    'T' => {
+                        let value = if index < bytes.len() {
+                            let value = OsString::from_vec(bytes[index..].to_vec());
+                            index = bytes.len();
+                            value
+                        } else {
+                            iter.next().ok_or_else(|| "-T needs a directory".to_string())?
+                        };
+                        cli.options.temp_dir = Some(std::path::PathBuf::from(value));
+                    }
+                    'M' => return Err(refused("remote-option", "xs")),
+                    'b' => cli.options.backup = true,
+                    'y' => return Err(refused("fuzzy", "xs")),
                     _ => return Err(format!("-{ch}: unknown option")),
                 }
             }
@@ -886,8 +1298,35 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
             cli.options.dir_requested = true;
         }
     }
+    backup_options(&mut cli.options, cli.backup_suffix.take())?;
+    layout_options(&mut cli.options)?;
     if cli.delete_modes & cli.delete_modes.wrapping_sub(1) != 0 {
         return Err("You may not combine multiple --delete-WHEN options.".into());
+    }
+    // A share is of the whole destination, which a run listing only some of the source
+    // (what changed, or a list of names) does not see. 100% checks nothing.
+    if cli.options.max_delete_share.is_some_and(|share| share < 10_000) && cli.options.del {
+        let partial = if cli.options.journal {
+            Some(("--journal", "it lists only what changed"))
+        } else if cli.watch || cli.watch_child {
+            Some(("--watch", "its runs list only what changed"))
+        } else if cli.files_from.is_some() {
+            Some(("--files-from", "it lists only the names given"))
+        } else {
+            None
+        };
+        if let Some((option, why)) = partial {
+            return Err(if cli.mirror {
+                format!(
+                    "mirror checks what share of the destination would be deleted, which {option} cannot see ({why}); add --max-delete=100% to mirror without that check"
+                )
+            } else {
+                format!("--max-delete=N% cannot be combined with {option} ({why}); use a count")
+            });
+        }
+    }
+    if cli.mirror {
+        mirror_paths(&cli)?;
     }
     if cli.install.is_some() && !cli.paths.is_empty() {
         return Err("--install takes a host and no paths".into());
@@ -968,6 +1407,24 @@ fn parse_key_address(rest: &[u8], xsh: bool) -> RemoteSpec {
 }
 
 /// `s3://BUCKET/PREFIX`: object storage (F12), which objstore.rs serves.
+/// `host::module/path` or `rsync://host/module/path`: an rsync daemon.
+pub fn daemon_address(arg: &OsStr) -> bool {
+    let bytes = arg.as_bytes();
+    if bytes.starts_with(b"rsync://") {
+        return true;
+    }
+    // Past USER@ and a bracketed IPv6 host, whose colons are not the separator.
+    let mut rest = match bytes.iter().position(|&b| matches!(b, b'@' | b':' | b'/')) {
+        Some(at) if bytes[at] == b'@' => &bytes[at + 1..],
+        _ => bytes,
+    };
+    if rest.starts_with(b"[") {
+        let Some(end) = rest.iter().position(|&b| b == b']') else { return false };
+        rest = &rest[end + 1..];
+    }
+    rest.iter().position(|&b| b == b':' || b == b'/').is_some_and(|i| rest[i..].starts_with(b"::"))
+}
+
 pub fn object_url(arg: &OsStr) -> bool {
     arg.as_bytes().starts_with(b"s3://")
 }
@@ -1084,6 +1541,84 @@ pub fn expand_home(path: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn required_versions_match_as_documented() {
+        let clean = "xs 0.1.0 (protocol 4, git 745b6211719b)";
+        let dirty = "xs 0.1.0 (protocol 4, git 745b6211719b-dirty)";
+        let commit = |value: &str| RequiredVersion::commit(value).unwrap();
+        assert!(commit("745b621").check(Some(clean), dirty).is_ok());
+        assert!(commit("745B6211719B").check(Some(clean), dirty).is_ok());
+        assert!(commit("745b622").check(Some(clean), dirty).is_err());
+        // A dirty build is not the commit, unless named as --version names it.
+        assert!(commit("745b6211719b").check(Some(dirty), clean).is_err());
+        assert!(commit("745b6211719b-dirty").check(Some(dirty), clean).is_ok());
+        assert!(RequiredVersion::Same.check(Some(clean), clean).is_ok());
+        assert!(RequiredVersion::Same.check(Some(dirty), clean).is_err());
+        // An older server's line still has its git field.
+        assert!(commit("745b621").check(Some("xs-rs 0.1.0 (protocol 4, git 745b6211719b)"), clean).is_ok());
+        // A remote too old to say is refused.
+        assert!(RequiredVersion::Same.check(None, clean).unwrap_err().contains("too old"));
+        assert!(RequiredVersion::commit("745b62").is_err());
+        assert!(RequiredVersion::commit("main").is_err());
+        let cli = parse(["--require-version=745b621", "src", "host:dst"].map(OsString::from).to_vec()).unwrap();
+        assert_eq!(cli.require_version, Some(RequiredVersion::Commit("745b621".into())));
+        let cli = parse(["--require-same-version", "src", "host:dst"].map(OsString::from).to_vec()).unwrap();
+        assert_eq!(cli.require_version, Some(RequiredVersion::Same));
+    }
+
+    #[test]
+    fn mirror_is_a_preset_with_its_own_checks() {
+        let parse_args = |list: &[&str]| parse(list.iter().map(OsString::from).collect());
+        let cli = parse_args(&["mirror", "src/", "dst/"]).unwrap();
+        let o = &cli.options;
+        assert!(cli.mirror && o.refuse_unrelated && o.del && o.recursive && o.hard_links && o.acls && o.xattrs == 1);
+        assert_eq!(o.max_delete_share, Some(5000));
+        // The user's options come after the preset's, and win.
+        let cli = parse_args(&["mirror", "--max-delete=90%", "--no-acls", "src/", "dst/"]).unwrap();
+        assert_eq!((cli.options.max_delete_share, cli.options.acls), (Some(9000), false));
+        // A watch's runs put --watch-child first.
+        let cli = parse_args(&["--watch-child", "mirror", "--max-delete=100%", "src/", "dst/"]).unwrap();
+        assert!(cli.mirror && cli.watch_child);
+        // A file named mirror is still a file, once it is not the first argument.
+        let cli = parse_args(&["./mirror", "dst/"]).unwrap();
+        assert!(!cli.mirror && !cli.options.del);
+        for (args, error) in [
+            (&["mirror", "src", "dst/"][..], "write the source as src/"),
+            (&["mirror", "src/"][..], "one source and one destination"),
+            (&["mirror", "a/", "b/", "dst/"][..], "one source and one destination"),
+            (&["mirror", "--journal", "src/", "dst/"][..], "add --max-delete=100%"),
+            (&["mirror", "--watch", "src/", "dst/"][..], "add --max-delete=100%"),
+        ] {
+            let got = parse_args(args).err().unwrap_or_default();
+            assert!(got.contains(error), "{args:?}: {got}");
+        }
+        assert!(parse_args(&["mirror", "--journal", "--max-delete=100%", "src/", "dst/"]).is_ok());
+    }
+
+    #[test]
+    fn max_delete_takes_a_count_or_a_share_of_the_destination() {
+        assert_eq!(parse_share("10%"), Ok(1000));
+        assert_eq!(parse_share("2.5%"), Ok(250));
+        assert_eq!(parse_share("0.05%"), Ok(5));
+        assert_eq!(parse_share("100%"), Ok(10_000));
+        assert_eq!(parse_share("0%"), Ok(0));
+        for bad in ["101%", "10", "%", "-1%", "1.234%", "1e2%", ".5%", "x%"] {
+            assert!(parse_share(bad).is_err(), "{bad}");
+        }
+        assert_eq!(share_text(1000), "10%");
+        assert_eq!(share_text(250), "2.5%");
+        assert_eq!(share_text(5), "0.05%");
+        assert_eq!(share_over(6, 22, 1000), "27.3%");
+        assert_eq!(share_over(3, 22, 1000), "13.6%");
+        assert_eq!(share_over(22, 22, 5000), "100%");
+        assert_eq!(share_over(1001, 10_000, 1000), "10.01%");
+        let cli = parse(["--delete", "--max-delete=10%", "--max-delete=50", "a/", "b/"].map(OsString::from).to_vec()).unwrap();
+        assert_eq!((cli.options.max_delete_share, cli.options.max_delete), (Some(1000), 50));
+        assert!(parse(["--max-delete=200%", "a/", "b/"].map(OsString::from).to_vec()).is_err());
+        assert!(parse(["--delete", "--max-delete=10%", "--journal", "a/", "b/"].map(OsString::from).to_vec()).is_err());
+        assert!(parse(["--delete", "--max-delete=10%", "--files-from=list", "a/", "b/"].map(OsString::from).to_vec()).is_err());
+    }
+
     use super::*;
 
     fn args(values: &[&str]) -> Vec<OsString> {
@@ -1154,10 +1689,103 @@ mod tests {
         for option in ["--bogus", "--bogus=1", "-Z"] {
             assert!(parse(args(&[option, "src", "dst"])).is_err(), "{option}");
         }
-        for option in ["--backup", "--block-size=4096", "--old-args", "--no-protect-args", "-B4096", "-T/tmp", "-4"] {
+        for option in ["--fuzzy", "--block-size=4096", "--old-args", "--no-protect-args", "-B4096", "-y", "-4"] {
             assert!(parse(args(&[option, "src", "dst"])).is_err(), "{option}");
         }
         assert!(parse(args(&["--jobs", "src", "dst"])).is_err());
+    }
+
+    #[test]
+    fn a_refused_option_says_whether_it_is_planned() {
+        let error = parse(args(&["--fuzzy", "src", "dst"])).unwrap_err();
+        assert_eq!(error, "--fuzzy is not supported by xs yet (planned)");
+        let error = parse(args(&["-y", "src", "dst"])).unwrap_err();
+        assert!(error.ends_with("(planned)"), "{error}");
+        assert_eq!(parse(args(&["--daemon", "src", "dst"])).unwrap_err(), "--daemon is not supported by xs");
+    }
+
+    #[test]
+    fn the_layout_options_follow_rsyncs_rules() {
+        let parsed = |args: &[&str]| parse(args.iter().chain(&["src", "dst"]).map(OsString::from).collect());
+        for (args, error) in [
+            (&["--append", "--delay-updates"][..], "--append cannot be used with --delay-updates"),
+            (&["--inplace", "--partial-dir=.p"], "--inplace cannot be used with --partial-dir"),
+            (&["--append-verify", "--partial-dir", ".p"], "--append cannot be used with --partial-dir"),
+            (&["-W", "--append"], "--append cannot be used with --whole-file"),
+        ] {
+            assert_eq!(parsed(args).err().as_deref(), Some(error), "{args:?}");
+        }
+        let cli = parsed(&["--append"]).unwrap();
+        assert!(cli.options.append == 1 && cli.options.inplace);
+        assert_eq!(parsed(&["--append-verify"]).unwrap().options.append, 2);
+        let cli = parsed(&["--partial-dir=.p/", "-Tscratch"]).unwrap();
+        assert!(cli.options.partial);
+        assert_eq!(cli.options.partial_dir.as_deref(), Some(&b".p/"[..]));
+        assert_eq!(cli.options.temp_dir.as_deref(), Some(std::path::Path::new("scratch")));
+        assert_eq!(cli.options.filters.to_strings(), [b"-p .p/".to_vec()]);
+        let cli = parsed(&["--delay-updates"]).unwrap();
+        assert!(cli.options.delay_updates && !cli.options.partial);
+        assert_eq!(cli.options.filters.to_strings(), [b"-p .~tmp~/".to_vec()]);
+        assert!(parsed(&["--partial-dir=/var/tmp/p"]).unwrap().options.filters.to_strings().is_empty());
+        assert_eq!(parsed(&["-T", "/tmp", "--partial-dir=."]).unwrap().options.partial_dir, None);
+    }
+
+    #[test]
+    fn a_daemon_address_is_told_apart() {
+        for (arg, daemon) in [
+            ("host::mod/dst", true),
+            ("user@host::mod", true),
+            ("rsync://host/mod", true),
+            ("[fe80::1]::mod", true),
+            ("[fe80::1]:dst", false),
+            ("user@[::1]:dst", false),
+            ("host:dst", false),
+            ("dir/a::b", false),
+            ("plain", false),
+        ] {
+            assert_eq!(daemon_address(OsStr::new(arg)), daemon, "{arg}");
+        }
+    }
+
+    #[test]
+    fn backups_and_earlier_snapshots_follow_rsyncs_rules() {
+        let parsed = |args: &[&str]| parse(args.iter().chain(&["src", "dst"]).map(OsString::from).collect());
+        for (args, error) in [
+            (
+                &["--link-dest=a", "--compare-dest=b"][..],
+                "ERROR: the --compare-dest option conflicts with the --link-dest option",
+            ),
+            (&["-b", "--suffix="], "--suffix cannot be empty without --backup-dir"),
+            (&["-b", "--suffix=a/b"], "--suffix cannot contain slashes"),
+        ] {
+            assert_eq!(parsed(args).err().as_deref(), Some(error), "{args:?}");
+        }
+        let many: Vec<String> = (0..21).map(|i| format!("--copy-dest=d{i}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        assert_eq!(parsed(&many).err().as_deref(), Some("ERROR: at most 20 --copy-dest args may be specified"));
+        let cli = parsed(&["--link-dest", "../a", "--link-dest=/b"]).unwrap();
+        assert_eq!((cli.options.alt_dest, cli.options.alt_dirs.len()), (1, 2));
+        let cli = parsed(&["-b", "--delete"]).unwrap();
+        assert!(cli.options.backup && cli.options.omit_dir_times && cli.options.backup_suffix == b"~");
+        assert_eq!(cli.options.filters.to_strings(), [b"P *~".to_vec()]);
+        let cli = parsed(&["--backup-dir=old", "--delete"]).unwrap();
+        assert!(cli.options.backup && !cli.options.omit_dir_times && cli.options.backup_suffix.is_empty());
+        assert_eq!(cli.options.filters.to_strings(), [b"P /old/".to_vec()]);
+        assert!(parsed(&["--backup-dir=/var/old", "--delete"]).unwrap().options.filters.to_strings().is_empty());
+        assert!(!parsed(&["--suffix=.x"]).unwrap().options.backup);
+    }
+
+    #[test]
+    fn a_typo_suggests_the_nearest_option() {
+        assert_eq!(did_you_mean("exlude", "").as_deref(), Some("--exclude"));
+        assert_eq!(did_you_mean("dleete", "").as_deref(), Some("--delete"));
+        assert_eq!(did_you_mean("no-prems", "").as_deref(), Some("--no-perms"));
+        assert_eq!(did_you_mean("progres", "").as_deref(), Some("--progress"));
+        assert_eq!(did_you_mean("ignore-exist", "").as_deref(), Some("--ignore-existing"));
+        assert_eq!(did_you_mean("lanez", "      --lanes=N   lanes").as_deref(), Some("--lanes"));
+        // Refused options are not suggested; nonsense gets nothing.
+        assert_eq!(did_you_mean("daemom", ""), None);
+        assert_eq!(did_you_mean("frobnicate", ""), None);
     }
 
     #[test]

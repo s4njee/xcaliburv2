@@ -33,7 +33,7 @@ def stop(transfer):
 
 
 def revoke(binaries, client, server, left, right, mode, lanes):
-    xs, xshd = binaries / "xs-rs", binaries / "xshd"
+    xs, xshd = binaries / "xs", binaries / "xshd"
     dest = server / f"revoked-{mode}"
     dest.mkdir()
     with subprocess.Popen(
@@ -176,10 +176,10 @@ def exercise(binaries, root, left, right):
             block_tcp(left, reject=True)
         with daemon(xshd, server, prefix=ns(right)):
             if mode == "tcp":
-                full_disk(binaries / "xs-rs", client, server, left)
-                dead_peer(binaries / "xs-rs", client, server, left)
+                full_disk(binaries / "xs", client, server, left)
+                dead_peer(binaries / "xs", client, server, left)
             if lanes:
-                bandwidth_limit(binaries / "xs-rs", client, server, left, mode)
+                bandwidth_limit(binaries / "xs", client, server, left, mode)
             revoke(binaries, client, server, left, right, mode, lanes)
 
 

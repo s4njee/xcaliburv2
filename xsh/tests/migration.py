@@ -62,7 +62,7 @@ table ip xsh_move {{
 
 def exercise(binaries, root, left, right, lanes, pull, adaptive, reset, full):
     client, server = root / "client", root / "server"
-    xs, xshd = binaries / "xs-rs", binaries / "xshd"
+    xs, xshd = binaries / "xs", binaries / "xshd"
     config(client, PORT, OLD)
     config(server, PORT, SERVER)
     command(left, "ip", "route", "replace", "default", "dev", "xsh0")

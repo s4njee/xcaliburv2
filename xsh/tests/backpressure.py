@@ -87,7 +87,7 @@ def exercise(binaries, root, left, right, size, slow_disk):
     # The source is sparse to avoid a preparation write. Whole-file transfer without
     # compression sends every byte. Require dense destination allocation after copy.
     with daemon(binaries / "xshd", server, prefix=ns(right)) as receiver, tempfile.TemporaryFile() as transcript:
-        elapsed, samples = measure(binaries / "xs-rs", client, receiver.pid, left, slow_disk, transcript)
+        elapsed, samples = measure(binaries / "xs", client, receiver.pid, left, slow_disk, transcript)
     sink = server / "received"
     for original in sorted(source.iterdir()):
         received = sink / original.name

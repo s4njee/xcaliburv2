@@ -24,7 +24,7 @@ fn fakessh() -> PathBuf {
 fn temp_root(tag: &str) -> PathBuf {
     let mut path = std::env::temp_dir();
     let unique =
-        format!("xs-rs-dry-{tag}-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos());
+        format!("xs-dry-{tag}-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos());
     path.push(unique);
     fs::create_dir_all(&path).unwrap();
     path
@@ -291,21 +291,21 @@ fn dry_runs_interoperate_with_the_cpp_engine() {
     assert!(expected.status.success(), "{}", text(&expected.stderr));
     assert_eq!(snapshot(&dest), before);
 
-    // A C++ client pushing to an xs-rs server, and pulling from one.
+    // A C++ client pushing to an xs server, and pulling from one.
     for pull in [false, true] {
         let output = remote(&cpp, xs_rs(), &source, &dest, pull, &["-n", "-i"]);
         assert!(output.status.success(), "pull={pull}: {}", text(&output.stderr));
         assert_eq!(snapshot(&dest), before, "pull={pull}");
         assert_eq!(summary(&output), summary(&expected), "pull={pull}");
     }
-    // xs-rs pulling from a C++ server decides the dry run itself.
+    // xs pulling from a C++ server decides the dry run itself.
     let output = remote(xs_rs(), &cpp, &source, &dest, true, &["-n", "-i"]);
     assert!(output.status.success(), "{}", text(&output.stderr));
     assert_eq!(snapshot(&dest), before);
     assert_eq!(summary(&output), summary(&expected));
 
-    // A C++ server honours -n but has no way to say so, and xs-rs 0.1.0 ignored it:
-    // xs-rs refuses to push to a receiver that does not confirm.
+    // A C++ server honours -n but has no way to say so, and xs 0.1.0 ignored it:
+    // xs refuses to push to a receiver that does not confirm.
     let output = remote(xs_rs(), &cpp, &source, &dest, false, &["-n"]);
     assert_eq!(output.status.code(), Some(4), "{}", text(&output.stderr));
     assert!(text(&output.stderr).contains("does not confirm dry-run support"), "{}", text(&output.stderr));

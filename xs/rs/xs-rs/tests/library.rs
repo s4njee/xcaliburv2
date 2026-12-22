@@ -1,5 +1,5 @@
 //! xs-engine as a library (plan.md XS-LIB): transfers run in this process, to and from an
-//! `xs-rs --server` reached through fakessh.sh, several at once.
+//! `xs --server` reached through fakessh.sh, several at once.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,7 +13,7 @@ fn fakessh() -> PathBuf {
 }
 
 fn server() -> &'static str {
-    env!("CARGO_BIN_EXE_xs-rs")
+    env!("CARGO_BIN_EXE_xs")
 }
 
 /// A transfer through fakessh: `push` copies `src/` to `fake:dst/`, else `fake:src/` to `dst/`.
@@ -163,5 +163,5 @@ fn a_local_copy_needs_the_program_for_its_peer() {
 fn program_only_options_are_refused() {
     let report = Transfer::new("a/", "b/").arg("--server").run(&Cancel::new(), |_| {});
     assert_eq!(report.exit_code, 1, "{report:?}");
-    assert!(report.describe().contains("for the xs-rs program"), "{}", report.describe());
+    assert!(report.describe().contains("for the xs program"), "{}", report.describe());
 }

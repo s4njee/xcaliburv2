@@ -12,7 +12,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 fn xs_rs() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_xs-rs"))
+    PathBuf::from(env!("CARGO_BIN_EXE_xs"))
 }
 
 fn fakessh() -> PathBuf {
@@ -83,7 +83,7 @@ fn wait_until(mut done: impl FnMut() -> bool) -> bool {
 impl Lab {
     fn new(tag: &str) -> Lab {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let root = std::env::temp_dir().join(format!("xs-rs-watch-{tag}-{}-{nanos}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("xs-watch-{tag}-{}-{nanos}", std::process::id()));
         let lab = Lab { src: root.join("src"), dst: root.join("dst"), root };
         fs::create_dir_all(&lab.src).unwrap();
         for (path, text) in [("a/one", "one"), ("b/c/three", "three"), ("keep/x", "x"), ("top", "top")] {
@@ -109,7 +109,7 @@ impl Lab {
         command
     }
 
-    /// `xs-rs ARGS --watch --watch-delay=0.2 SRC/ DST/`, or to `fake:DST/` through `rsh`.
+    /// `xs ARGS --watch --watch-delay=0.2 SRC/ DST/`, or to `fake:DST/` through `rsh`.
     fn watch(&self, args: &[&str], rsh: Option<&Path>) -> Watch {
         let log = self.root.join(format!("log-{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
         let file = fs::File::create(&log).unwrap();

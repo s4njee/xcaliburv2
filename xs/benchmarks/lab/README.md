@@ -56,7 +56,7 @@ binaries go to `.bench/lab/builds/<rev12>/` and their hashes to
 build is kept unless `--rebuild` is given, since a rebuild need not be
 bit-identical.
 
-xs-rs is built the same way, from `git archive` of a commit, with `--engine xs-rs`:
+The Rust xs is built the same way, from `git archive` of a commit, with `--engine xs-rs` (the default since MONO-7; the C++ engine, `--engine xs`, builds only at its last release, `7a8a0ff6`, or earlier):
 
 ```sh
 python3 benchmarks/lab/stage.py build --engine xs-rs --rev REV --on mac

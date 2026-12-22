@@ -171,7 +171,7 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as mdns:
             with daemon(xshd, server, prefix=server_prefix):
                 ping = run(binaries / "xsh", client, "--lan-only", "ping", "server", prefix=client_prefix).stdout
                 assert b"direct via 192.0.2.2:" in ping and keys[1]["fingerprint"].encode() in ping, ping
-                result = run(binaries / "xs-rs", client, "-a", "--lanes=0", "--progress=json",
+                result = run(binaries / "xs", client, "-a", "--lanes=0", "--progress=json",
                              "source/byte", "xsh:server/discovered", prefix=client_prefix)
                 start = next(event for event in map(json.loads, result.stderr.splitlines()) if event["type"] == "start")
                 assert start["transport"]["path"] == "direct" and start["transport"]["key"] == keys[1]["key"], start
@@ -223,7 +223,7 @@ table inet xsh_private_port {{
         assert f"LAN/direct: ok (direct via 192.0.2.2:{public_port},".encode() in trace, trace
         assert f"TCP lane: ok (192.0.2.2:{public_port},".encode() in trace, trace
         for route, basename in (("xsh:server/", "forward-explicit"), ("server:", "forward-auto")):
-            transfer = run(binaries / "xs-rs", client, "-a", "--lanes=2", "--progress=json", "source/byte", route + basename,
+            transfer = run(binaries / "xs", client, "-a", "--lanes=2", "--progress=json", "source/byte", route + basename,
                            prefix=client_prefix)
             start = next(event for event in map(json.loads, transfer.stderr.splitlines()) if event["type"] == "start")
             transport = start["transport"]
@@ -261,7 +261,7 @@ def integration_scratch(root, server_ns, client_uid, server_uid):
 
 
 def run_integration(tests, binaries, client, client_prefix, scratch):
-    env = environment(binaries / "xs-rs", client) | {
+    env = environment(binaries / "xs", client) | {
         "XCAL_XSH_CONFIG": str(client / ".config/xcalibur/xsh.toml"),
         "XS_TEST_XSH_PEER": "server",
         "XS_TEST_BIN_DIR": str(binaries),
@@ -269,7 +269,7 @@ def run_integration(tests, binaries, client, client_prefix, scratch):
     }
     for test in tests:
         subprocess.run([*client_prefix, test], cwd=client, env=env, check=True, timeout=240)
-    print(f"Verified {len(tests)} xs-rs integration binaries across separate UIDs and network namespaces", flush=True)
+    print(f"Verified {len(tests)} xs integration binaries across separate UIDs and network namespaces", flush=True)
 
 
 def exercise(binaries, root, left, right, separate_users, full, tests):
@@ -280,7 +280,7 @@ def exercise(binaries, root, left, right, separate_users, full, tests):
     # destinations are still interpreted from that home.
     server_prefix = as_user(right, uids[1], mount=bool(tests), cwd=server if tests else None)
     xshd = binaries / "xshd"
-    xs = binaries / "xs-rs"
+    xs = binaries / "xs"
     port = 47820
     config(client, port, "192.0.2.1")
     config(server, port, "192.0.2.2")
@@ -337,7 +337,7 @@ def main():
     parser.add_argument("--separate-users", action="store_true", help="run the peers with distinct Linux UIDs (requires root)")
     parser.add_argument("--full", action="store_true", help="use 100,000 small files and a 20 GiB sparse file")
     parser.add_argument("--integration-test", action="append", default=[], type=lambda value: Path(value).resolve(),
-                        metavar="PATH", help="run an xs-rs integration binary across both users")
+                        metavar="PATH", help="run an xs integration binary across both users")
     args = parser.parse_args()
     if args.full and args.scratch is None:
         parser.error("--full requires --scratch on a disk filesystem")
@@ -353,7 +353,7 @@ def main():
             root.chmod(0o755)
             binaries = root / "bin"
             binaries.mkdir()
-            for name in ("xsh", "xshd", "xs-rs", "xsum"):
+            for name in ("xsh", "xshd", "xs", "xsum"):
                 shutil.copy2(args.binaries / name, binaries / name)
             if args.integration_test:
                 script = Path(__file__).resolve().parents[2] / "xs/tests/fakessh.sh"

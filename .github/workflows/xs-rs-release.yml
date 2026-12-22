@@ -1,4 +1,4 @@
-name: xs-rs release candidates
+name: xs release candidates
 
 # The release owner signs the candidate manifest with the offline keys.
 on:
@@ -112,7 +112,7 @@ jobs:
           binary="$RUNNER_TEMP/xs-release-artifacts/$ASSET"
           "$binary" --version
           mkdir "$RUNNER_TEMP/xs-release-source"
-          printf 'xs-rs release smoke\n' > "$RUNNER_TEMP/xs-release-source/file"
+          printf 'xs release smoke\n' > "$RUNNER_TEMP/xs-release-source/file"
           "$binary" --no-fallback -a "$RUNNER_TEMP/xs-release-source/" "$RUNNER_TEMP/xs-release-copy/"
           cmp "$RUNNER_TEMP/xs-release-source/file" "$RUNNER_TEMP/xs-release-copy/file"
       - name: Attest the candidate and checked build inputs

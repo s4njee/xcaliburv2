@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the standalone xs-rs connector and in-process daemon on a private LAN."""
+"""Exercise the standalone xs connector and in-process daemon on a private LAN."""
 
 import argparse
 import contextlib
@@ -224,7 +224,7 @@ def listeners(inherited):
 
 def plain_hosts(binaries, owner, server, guest, payload):
     repo = Path(__file__).resolve().parents[2]
-    xs, xshd = binaries / "xs-rs", binaries / "xshd"
+    xs, xshd = binaries / "xs", binaries / "xshd"
     ssh_home = owner / "ssh-home"
     ssh_home.mkdir()
     ssh = ssh_home / "ssh"
@@ -232,7 +232,7 @@ def plain_hosts(binaries, owner, server, guest, payload):
 if [ "$1" = -G ]; then printf 'loglevel QUIET\\n'; exit; fi
 cd "$XS_TEST_SSH_HOME" || exit
 if [ "${XS_TEST_RSYNC_ONLY:-}" = 1 ]; then
-    case "$*" in *' xs-rs --server') exit 127;; esac
+    case "$*" in *' xs --server') exit 127;; esac
 fi
 PATH="$XS_TEST_BIN_DIR:/usr/bin:/bin"
 export PATH
@@ -325,7 +325,7 @@ exec "$XS_TEST_FAKESSH" "$@"
 
 def exercise(binaries, temp, integration_tests, difftest, lane_mode, port, sockets):
     xshd = binaries / "xshd"
-    xs = binaries / "xs-rs"
+    xs = binaries / "xs"
     server, owner, guest, stranger = (temp / name for name in ("server", "owner", "guest", "stranger"))
     for home in (server, owner, guest, stranger):
         config(home, port)

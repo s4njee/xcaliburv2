@@ -8,7 +8,7 @@ and Linux first, with a matching C++ `xs` helper on the remote host. “SFTP-sty
 the wire protocol. A host that only exposes the SFTP subsystem needs an explicit adapter. If those hosts are a
 launch requirement, move SF-13 into the launch scope before promising compatibility.
 
-Keep [`xs --app`](docs/app-protocol.md) as the first app-facing interface. Use one supervised subprocess per
+Keep [`xs --app`](../../../legacy/xs-cpp/docs/app-protocol.md) as the first app-facing interface. Use one supervised subprocess per
 operation and reuse authenticated SSH connections where possible. Keep native bytes on the private transfer
 channel, not in app events. Do not require a new daemon, rewrite the core in Rust, or treat the published Rust
 CLI as an implementation of this interface.
@@ -22,7 +22,7 @@ CLI as an implementation of this interface.
 
 ## Starting point and release cuts
 
-The [app protocol](docs/app-protocol.md) is the contract. The [GUI backlog](../docs/legacy/xs/backlog-gui.md) holds the existing
+The [app protocol](../../../legacy/xs-cpp/docs/app-protocol.md) is the contract. The [GUI backlog](backlog-gui.md) holds the existing
 G-series work and platform acceptance evidence. This plan is a product cut across that work. “Reuse” below means
 the operation is implemented in the current C++ checkout, not that it has passed the new product release gate.
 
@@ -54,13 +54,13 @@ or stand in for the macOS and Linux arm64 release gates.
 
 | Work | Evidence and next gate |
 | --- | --- |
-| SF-01.1 and SF-01.5 reference-client hardening | [Contract tests](tests/app_client_contract_test.py) cover malformed and foreign events, bounded pipe traffic and cancellation, a local probe that leaves the session open, terminal result/exit agreement, and cancellation during a blocked credential callback. The Linux x86_64 local regression suite ran 338 tests with six platform-dependent skips. |
-| SF-02–04 and the SF-11.2 preview journey | All 115 tests in the [real SSH acceptance suite](tests/app_ssh_test.py) passed on the Linux rig. The headless reference client journey covers first-use trust, probe, home resolution, a raw byte name, upload, cancellation at an overwrite prompt, and download of the preserved file. The broader launch journey still needs shipping-build sign-off, including pause/restart, further actions, and refresh. |
+| SF-01.1 and SF-01.5 reference-client hardening | [Contract tests](../../../legacy/xs-cpp/tests/app_client_contract_test.py) cover malformed and foreign events, bounded pipe traffic and cancellation, a local probe that leaves the session open, terminal result/exit agreement, and cancellation during a blocked credential callback. The Linux x86_64 local regression suite ran 338 tests with six platform-dependent skips. |
+| SF-02–04 and the SF-11.2 preview journey | All 115 tests in the [real SSH acceptance suite](../../../legacy/xs-cpp/tests/app_ssh_test.py) passed on the Linux rig. The headless reference client journey covers first-use trust, probe, home resolution, a raw byte name, upload, cancellation at an overwrite prompt, and download of the preserved file. The broader launch journey still needs shipping-build sign-off, including pause/restart, further actions, and refresh. |
 | SF-05.2–05.4 same-profile moves | Linux SSH fixtures verify no-client-data rename by inode preservation, cross-filesystem copy/verification/cleanup, conflict controls, stale revisions, refusal of different profiles and incompatible helpers, and unknown receipts plus refresh after a completed move loses its receipts. The reference CLI supports `move --direction remote`. Cross-profile mutations and server-side copy remain out of scope for this increment. |
-| SF-06.1 and SF-06.4 pause/resume and queue integration | Reuse the [documented copy-only journal](docs/app-protocol.md#persistent-copy-queue-foundation--g-12-in-progress). Local and SSH cases cover confirmed pause, verified resume, restart, fencing, bounded reconnect, and fresh verification before resume. Journaled copies do not grant authority to replay moves or deletes. |
-| SF-03.3, SF-08.1–08.2, and SF-11.4 browsing | The [browse benchmark](tests/app_browse_bench.py) checks 1,000 and 100,000 entries on fresh and reused SSH connections, including browsing during throttled uploads and downloads. Keep bounded streaming for now. Measure WAN and controller/helper memory before deciding on paging or an app-managed master. |
+| SF-06.1 and SF-06.4 pause/resume and queue integration | Reuse the [documented copy-only journal](../../../legacy/xs-cpp/docs/app-protocol.md#persistent-copy-queue-foundation--g-12-in-progress). Local and SSH cases cover confirmed pause, verified resume, restart, fencing, bounded reconnect, and fresh verification before resume. Journaled copies do not grant authority to replay moves or deletes. |
+| SF-03.3, SF-08.1–08.2, and SF-11.4 browsing | The [browse benchmark](../../../legacy/xs-cpp/tests/app_browse_bench.py) checks 1,000 and 100,000 entries on fresh and reused SSH connections, including browsing during throttled uploads and downloads. Keep bounded streaming for now. Measure WAN and controller/helper memory before deciding on paging or an app-managed master. |
 | SF-08.3 and SF-11.1 packaged smoke | The static Linux amd64 checkout artifact ran in a scratch image and passed ordinary CLI copy, local app-contract checks, and real-SSH browse/copy/move smoke tests. The [native platform run](https://github.com/s4njee/xsyncv4/actions/runs/47639606650) built and smoke-tested static Linux ARM64 and verified a self-contained macOS universal binary with arm64 and x86_64 slices. The macOS installer suite ran natively on Apple Silicon. No release artifact was published. |
-| SF-08.4 managed helper lifecycle | The [app protocol](docs/app-protocol.md#managed-ssh-helper-install-and-upgrade) now supports read-only inspection and explicit, digest-pinned install or upgrade to the SSH account's `~/.local/bin/xs`. The [installer suite](tests/app_install_test.py) passed all four tests on local Linux x86_64, native Linux ARM64, and macOS. It covers fresh install, legacy replacement, cancellation, stale observations, mismatched artifacts, downgrade refusal, and a fresh probe. |
+| SF-08.4 managed helper lifecycle | The [app protocol](../../../legacy/xs-cpp/docs/app-protocol.md#managed-ssh-helper-install-and-upgrade) now supports read-only inspection and explicit, digest-pinned install or upgrade to the SSH account's `~/.local/bin/xs`. The [installer suite](../../../legacy/xs-cpp/tests/app_install_test.py) passed all four tests on local Linux x86_64, native Linux ARM64, and macOS. It covers fresh install, legacy replacement, cancellation, stale observations, mismatched artifacts, downgrade refusal, and a fresh probe. |
 
 The first benchmark used an isolated two-container Linux network and tmpfs directories. Five runs per
 case are a smoke baseline, not release thresholds. End-to-end times include client launch and parsing.
@@ -200,7 +200,7 @@ suite expects the rig's own build and matching preload library.
       destination.
 - [x] **SF-06.4 — Give the app a safe queue contract, not a new scheduler.** Document journal checkpoints, retry
       classifications, bounded reconnect/backoff, immutable request bindings, and attempt fencing. Reuse the
-      [reference queue](tools/app_queue.py) as a test oracle. Test restarting the app with active copy work. Do
+      [reference queue](../../../legacy/xs-cpp/tools/app_queue.py) as a test oracle. Test restarting the app with active copy work. Do
       not assume the copy journal can replay moves or deletes.
 
 ## SF-07 — Isolation and filesystem/security requirements (V0/V1, ongoing)
@@ -237,7 +237,7 @@ suite expects the rig's own build and matching preload library.
       distinct from whatever `xs` the user's shell finds. Check engine/helper features against the support
       matrix. Desktop launch works with a minimal environment and a normal OpenSSH setup.
 - [x] **SF-08.4 — Make remote install/update an explicit operation.** Reuse the existing
-      [installer](src/install.cpp) primitives, but expose structured probe, confirmation, progress, and failure
+      [installer](../../../legacy/xs-cpp/src/install.cpp) primitives, but expose structured probe, confirmation, progress, and failure
       results. Verify the selected artifact, publish atomically at an allowed path, avoid unexpected elevation,
       and handle a running older helper safely. Re-probe after any update. Offer manual instructions when
       automating installation is not allowed.
@@ -274,9 +274,9 @@ suite expects the rig's own build and matching preload library.
 
 ## SF-11 — Acceptance, observability, and release gates (V0/V1, G-18/G-22)
 
-- [ ] **SF-11.1 — Extend the existing reference harness.** Use [the client](tools/app_client.py), [the SSH fixture](tests/rig/app_host.py), and existing [app](tests/app_test.py), [SSH](tests/app_ssh_test.py),
-      [actions](tests/app_actions_test.py), [move](tests/app_move_test.py),
-      [refresh](tests/app_refresh_test.py), and [queue](tests/app_queue_test.py) tests. Test shipped local and
+- [ ] **SF-11.1 — Extend the existing reference harness.** Use [the client](../../../legacy/xs-cpp/tools/app_client.py), [the SSH fixture](../../../legacy/xs-cpp/tests/rig/app_host.py), and existing [app](../../../legacy/xs-cpp/tests/app_test.py), [SSH](../../../legacy/xs-cpp/tests/app_ssh_test.py),
+      [actions](../../../legacy/xs-cpp/tests/app_actions_test.py), [move](../../../legacy/xs-cpp/tests/app_move_test.py),
+      [refresh](../../../legacy/xs-cpp/tests/app_refresh_test.py), and [queue](../../../legacy/xs-cpp/tests/app_queue_test.py) tests. Test shipped local and
       helper builds with no TTY on Linux amd64/arm64 and macOS, including older-peer refusal and ordinary CLI
       regressions.
 - [ ] **SF-11.2 — Automate the launch journey.** Probe → authenticate → resolve home → list → upload/download →

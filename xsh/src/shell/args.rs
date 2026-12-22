@@ -71,7 +71,7 @@ usage: xsh [options] [user@]host [command [argument ...]]
        xsh host --session NAME [command]     create a named session, or attach to it
        xsh host --attach [NAME] [--view]     attach to a session that is running
        xsh host --sessions [--json]          list sessions
-       xsh cp [xs-rs options] source ... target
+       xsh cp [xs options] source ... target
 
   -t, -T        ask for a terminal, or for none        -l USER  log in as USER
   -n, -f        no input; go to the background          -N       no command, forwards only

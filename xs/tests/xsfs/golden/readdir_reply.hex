@@ -1,0 +1,22 @@
+# READDIR reply, id 9: verifier 0xdeadbeefcafef00d, eof; entries (next 1, ino 11, directory, "sub") and (next 2, ino 12, regular, "a b.txt")
+# Written by make.py from docs/xsfs-protocol.md.
+5a 00 00 00                                      # length
+05 00                                            # opcode
+01 00                                            # flags
+09 00 00 00 00 00 00 00                          # id
+00 00 00 00                                      # status
+00 00 00 00                                      # reserved
+0d f0 fe ca ef be ad de                          # verifier
+02 00 00 00                                      # count
+01                                               # eof
+00 00 00                                         # reserved
+01 00 00 00 00 00 00 00                          # next
+0b 00 00 00 00 00 00 00                          # ino
+02                                               # type
+00                                               # reserved
+03 00 73 75 62                                   # name
+02 00 00 00 00 00 00 00                          # next
+0c 00 00 00 00 00 00 00                          # ino
+01                                               # type
+00                                               # reserved
+07 00 61 20 62 2e 74 78 74                       # name

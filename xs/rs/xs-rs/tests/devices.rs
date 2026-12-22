@@ -10,7 +10,7 @@ use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn xs_rs() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_xs-rs"))
+    PathBuf::from(env!("CARGO_BIN_EXE_xs"))
 }
 
 fn fakessh() -> PathBuf {
@@ -24,7 +24,7 @@ fn mkfifo(path: &Path) {
 /// A file, a symlink, a FIFO and a socket, and a FIFO a level down.
 fn fixture(tag: &str) -> PathBuf {
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    let root = std::env::temp_dir().join(format!("xs-rs-dev-{tag}-{}-{nanos}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("xs-dev-{tag}-{}-{nanos}", std::process::id()));
     fs::create_dir_all(root.join("src/sub")).unwrap();
     fs::write(root.join("src/file"), b"hi\n").unwrap();
     std::os::unix::fs::symlink("file", root.join("src/link")).unwrap();
@@ -119,7 +119,7 @@ fn each_type_is_made_only_when_its_option_says_so() {
             let output = sync(&root, &way, args);
             assert!(output.status.success(), "{way:?} {args:?}: {}", String::from_utf8_lossy(&output.stderr));
             assert_eq!(tree(&root), made, "{way:?} {args:?}");
-            // A C++ receiver skips quietly; every xs-rs receiver says so, in order.
+            // A C++ receiver skips quietly; every xs receiver says so, in order.
             if !(is_cpp(&way) && matches!(way, Way::Push(_))) {
                 let expected: Vec<String> = skips.iter().map(|name| format!("skipping non-regular file \"{name}\"")).collect();
                 assert_eq!(skipped(&output), expected, "{way:?} {args:?}");
@@ -132,7 +132,7 @@ fn each_type_is_made_only_when_its_option_says_so() {
 
 #[test]
 fn a_skipped_name_keeps_delete_from_its_destination() {
-    // Pushing to C++ xs, which cannot be told from xs-rs 0.1.0 (a receiver that would make
+    // Pushing to C++ xs, which cannot be told from xs 0.1.0 (a receiver that would make
     // every type it is sent), the sender still leaves skipped names out.
     for way in ways().into_iter().filter(|way| !(is_cpp(way) && matches!(way, Way::Push(_)))) {
         let root = fixture("delete");

@@ -1,0 +1,8 @@
+# GETATTR reply, id 3: STALE (70), empty body
+# Written by make.py from docs/xsfs-protocol.md.
+18 00 00 00                                      # length
+03 00                                            # opcode
+01 00                                            # flags
+03 00 00 00 00 00 00 00                          # id
+46 00 00 00                                      # status
+00 00 00 00                                      # reserved

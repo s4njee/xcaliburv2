@@ -140,7 +140,7 @@ def transfer(binaries, client, left, spine, source, dest, paths, via_relay, full
     direct_before = bytes_on(spine, "direct")
     relay_before = bytes_on(spine, "relay")
     options = ("-aHAXSz", "--numeric-ids") if full else ("-aW", "--no-auto-compress", "--bwlimit=4m")
-    copy = run(binaries / "xs-rs", client, *options, "--progress=json", *paths, prefix=ns(left),
+    copy = run(binaries / "xs", client, *options, "--progress=json", *paths, prefix=ns(left),
                timeout=300 if full else 35)
     events = list(map(json.loads, copy.stderr.splitlines()))
     reports = [event["transport"] for event in events if event["type"] in ("start", "done")]

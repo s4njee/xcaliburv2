@@ -1,0 +1,12 @@
+[package]
+name = "xsfs"
+version = "0.1.0"
+description = "The xsfs protocol (docs/xsfs-protocol.md), its gate-1 server, and a kernel TLS handshake agent for xsfs.ko."
+edition = "2021"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+libc = { workspace = true }
+rustls = { workspace = true, features = ["ring", "std"] }

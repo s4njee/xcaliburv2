@@ -1,7 +1,7 @@
 //! xs's browse session: one long-lived connection that lists, stats and reads a remote machine's
 //! files, for a file manager (xxplorer's remote view). It is read-only.
 //!
-//! The remote side is `xs-rs --browse`, started like a transfer's `xs-rs --server`: through ssh,
+//! The remote side is `xs --browse`, started like a transfer's `xs --server`: through ssh,
 //! on the remote shell's stdin and stdout. Frames are xs-wire's (a little-endian `u32` length, a
 //! type byte, the payload; integers LEB128), with their own types, so a browse session can never
 //! be mistaken for a transfer.
@@ -35,7 +35,7 @@ pub use client::{Client, Target};
 /// below [`VERSION`].
 pub const VERSION: u64 = 1;
 
-/// The option that starts the server: `xs-rs --browse`.
+/// The option that starts the server: `xs --browse`.
 pub const OPTION: &str = "--browse";
 
 // Frame types, apart from xs-wire's transfer frames (which stay below 0x80).

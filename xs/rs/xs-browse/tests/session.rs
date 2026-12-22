@@ -174,12 +174,12 @@ fn starting_says_what_is_missing_on_the_other_end() {
     let mut none = Command::new("sh");
     none.args(["-c", "exit 127"]);
     let error = Client::spawn(none, "mars").err().unwrap();
-    assert_eq!(error.to_string(), "xs-rs isn't installed on mars");
+    assert_eq!(error.to_string(), "xs isn't installed on mars");
 
     let mut old = Command::new("sh");
-    old.args(["-c", "echo 'xs-rs: --browse: unknown option' >&2; exit 1"]);
+    old.args(["-c", "echo 'xs: --browse: unknown option' >&2; exit 1"]);
     let error = Client::spawn(old, "mars").err().unwrap();
-    assert_eq!(error.to_string(), "the xs-rs on mars is too old to browse; update it there");
+    assert_eq!(error.to_string(), "the xs on mars is too old to browse; update it there");
 
     let mut other = Command::new("sh");
     other.args(["-c", "echo 'ssh: connect to host mars port 22: No route to host' >&2; exit 255"]);
@@ -189,9 +189,9 @@ fn starting_says_what_is_missing_on_the_other_end() {
 
 #[test]
 fn the_remote_lookup_tries_the_named_program_first() {
-    let script = xs_browse::client::lookup_script(Some(OsStr::new("~/bin/xs-rs it's")));
+    let script = xs_browse::client::lookup_script(Some(OsStr::new("~/bin/xs it's")));
     let text = script.to_string_lossy();
-    assert!(text.starts_with("set -- --browse; p='~/bin/xs-rs it'\\''s';"), "{text}");
+    assert!(text.starts_with("set -- --browse; p='~/bin/xs it'\\''s';"), "{text}");
     assert!(text.ends_with("exit 127"));
     // Run it locally with nothing installed: it must end in 127, not run anything else.
     let status = Command::new("/bin/sh")
@@ -206,7 +206,7 @@ fn the_remote_lookup_tries_the_named_program_first() {
 }
 
 /// The real program, on the command line `XS_BROWSE_COMMAND` gives (for example
-/// `target/debug/xs-rs --browse`, or `ssh mac ~/xs-rs --browse`). A manual check.
+/// `target/debug/xs --browse`, or `ssh mac ~/xs --browse`). A manual check.
 #[test]
 #[ignore]
 fn a_real_server() {

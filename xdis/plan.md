@@ -55,7 +55,7 @@ worker must build and run on macOS (`flock`, `statvfs` and process groups all ex
   reference. Do not build it as part of the workspace.
 - **xs-rs** is the Rust rsync work-alike in `../xs/rs/`: the maintained implementation, with the integration
   line on `main`. Every byte that crosses the network goes through it: since XS-LIB (the suite's plan.md) xdis runs
-  its engine, `xs-engine`, in-process, with what was the rsync-style CLI's `--files-from` and `--no-fallback`. The deprecated C++ `xs` in `../xs/src/` and its
+  its engine, `xs-engine`, in-process, with what was the rsync-style CLI's `--files-from` and `--no-fallback`. The retired C++ `xs` (now in `../legacy/xs-cpp/`) and its
   `--app` protocol are **not** used. `~/Projects/xsyncv4-rs*` are stale copies; ignore them. The changes xdis needs
   from xs-rs are planned in `../xs/plan-xdo.md` (stories `XDO-nn`).
 

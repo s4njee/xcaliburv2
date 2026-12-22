@@ -61,15 +61,19 @@ jobs:
           case "$SET" in
             # libarchive itself is built below; these are what it and the tests need.
             archive) pkgs="$pkgs $LIBARCHIVE_DEPS tar gzip bzip2 xz-utils zstd ncompress lzip lzop 7zip python3 groff-base" ;;
-            # xs-rs links the system xxhash and zstd.
+            # xs links the system xxhash and zstd.
             xs) pkgs="$pkgs libxxhash-dev libzstd-dev" ;;
-            # The multicall binary holds xc and xs-rs, so it needs both sets.
+            # The multicall binary holds xc and xs, so it needs both sets.
             multicall) pkgs="$pkgs $LIBARCHIVE_DEPS libxxhash-dev libzstd-dev" ;;
             # xx-sys uses GIO (glib) for the desktop integration.
             gui) pkgs="$pkgs libglib2.0-dev $LIBARCHIVE_DEPS libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev" ;;
           esac
           if [ "$PROJECT" = xsh ]; then
             pkgs="$pkgs acl ethtool git iproute2 ncurses-term nftables openssh-client openssh-sftp-server openssl python3 rsync"
+          fi
+          if [ "$PROJECT" = xs ]; then
+            # The rsync comparison below.
+            pkgs="$pkgs acl python3 rsync"
           fi
           if [ "$PROJECT" = xc ]; then
             pkgs="$pkgs b3sum dbus gnome-keyring minisign mtree-netbsd"
@@ -210,17 +214,22 @@ jobs:
       - name: Smoke test
         if: matrix.run
         run: cargo run --locked ${{ matrix.run }} -- --version
+      - name: rsync comparison
+        if: matrix.project == 'xs'
+        # Every case in xs/tests/difftest.py, local and through a stand-in ssh, against Ubuntu's
+        # rsync (3.2.8; the cases are scored against 3.5.2 too). A case that breaks fails the job.
+        run: python3 xs/tests/difftest.py --xsync "${CARGO_TARGET_DIR:-$PWD/target}/debug/xs" --rsync /usr/bin/rsync
       - name: xsh transfer without SSH
         if: matrix.project == 'xsh'
         run: |
-          cargo build --locked -p xsh -p xs-rs -p xsum -p xq --bins
+          cargo build --locked -p xsh -p xs -p xsum -p xq --bins
           cargo build --locked -p xdis-cli --bin xdis2
           test_suites=(attributes dry_run everyday layout listing type_change)
           test_flags=()
           for suite in "${test_suites[@]}"; do
             test_flags+=(--test "$suite")
           done
-          test_paths=$(cargo test --locked -p xs-rs "${test_flags[@]}" --no-run --message-format=json | python3 -c '
+          test_paths=$(cargo test --locked -p xs "${test_flags[@]}" --no-run --message-format=json | python3 -c '
           import json, sys
           for line in sys.stdin:
               message = json.loads(line)

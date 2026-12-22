@@ -1,15 +1,17 @@
-# xs-rs
+# xs, the Rust engine
 
-A Rust implementation of xs that is compatible with the C++ xs on the wire, so a C++ client can push
-to or pull from a Rust server and the other way round. Developed by the VPS lab's engineer
-(backlog-vps-lab.md, P5) against the lab's measurements and the mars lab's results.
+The `xs` program and the `xs-engine` library. It began as `xs-rs`, a port of the C++ xs that is
+compatible with it on the wire, so a C++ client can push to or pull from a Rust server and the other
+way round. MONO-7 retired the C++ engine on 2026-12-20 and made this the only `xs`; the release
+assets keep their `xs-rs-` names, and `xs --install` links `~/.local/bin/xs-rs` to `xs` for older
+clients. See the [xs README](../README.md) for an overview.
 
 ## Download files over HTTP(S)
 
 ```sh
-xs-rs https://example.org/large.iso ~/Downloads/
-xs-rs -j8 -x6 -k1M --checksum=sha256:HEX https://example.org/large.iso ~/Downloads/large.iso
-xs-rs --download --input-file=urls.txt --dir "$HOME/Downloads" --max-concurrent-downloads=4
+xs https://example.org/large.iso ~/Downloads/
+xs -j8 -x6 -k1M --checksum=sha256:HEX https://example.org/large.iso ~/Downloads/large.iso
+xs --download --input-file=urls.txt --dir "$HOME/Downloads" --max-concurrent-downloads=4
 ```
 
 XS-GET defaults to four simultaneous byte-range connections per file and four files per batch.
@@ -30,9 +32,9 @@ is given. Use `--progress=json` for NDJSON instead of the live display.
 ## Flash or back up a Linux disk
 
 ```sh
-xs-rs --write-devices --dry-run image.iso.xz /dev/sdX
-xs-rs --write-devices image.iso.xz /dev/sdX
-xs-rs /dev/sdX backup.img.zst
+xs --write-devices --dry-run image.iso.xz /dev/sdX
+xs --write-devices image.iso.xz /dev/sdX
+xs /dev/sdX backup.img.zst
 ```
 
 XS-DD shows the target's model, capacity and partitions. It refuses a partition as a flash
@@ -66,7 +68,7 @@ python3 xs/rs/scripts/sign-release.py RELEASE_DIR --version 0.1.0 \
 
 The signer verifies its output against the build's two public keys. Publish the
 three binaries together with `SHA256SUMS`, `SHA256SUMS.ed25519.sig`, and
-`SHA256SUMS.ml-dsa-65.sig`. For downloaded installs, xs-rs verifies both signatures
+`SHA256SUMS.ml-dsa-65.sig`. For downloaded installs, xs verifies both signatures
 and the SHA-256 of the requested asset before sending it to the peer.
 
 ### Rebuild and verify a release candidate
@@ -98,19 +100,20 @@ cmp "$freya_binary" "$ci_binary"
 
 ## Source and development
 
-The C++ protocol lives in `src/remote.cpp` and `src/common.h`; there is no separate written
-specification, so the C++ source and its wire tests (`tests/*wire_test.py`) are the reference.
+The protocol is defined by `xs-wire` and the engine. It began as the C++ engine's, whose source
+(`legacy/xs-cpp/src/remote.cpp` and `common.h`) and wire tests (`legacy/xs-cpp/tests/*wire_test.py`)
+were the reference for the port.
 
 | Crate | What it holds |
 |---|---|
 | `xs-wire` | Frames, LEB128 and zigzag integers, strings, frame types, feature bits, HELLO and `F_MSG` |
-| `xs-engine` | The engine: the `xs-rs` client and `--server` (DIR/NEED/DATA transfer, source walk, destination write), and the library API below |
-| `xs-rs` | The `xs-rs` program: `xs_engine::main()` |
+| `xs-engine` | The engine: the `xs` client and `--server` (DIR/NEED/DATA transfer, source walk, destination write), and the library API below |
+| `xs` | The `xs` program: `xs_engine::main()` |
 
 ### xs-engine as a library
 
-xdis pushes and pulls with xs-engine in its own process instead of running `xs-rs` (plan.md
-XS-LIB). A [`Transfer`](xs-engine/src/api.rs) is one `xs-rs` command line:
+xdis pushes and pulls with xs-engine in its own process instead of running `xs` (plan.md
+XS-LIB). A [`Transfer`](xs-engine/src/api.rs) is one `xs` command line:
 
 ```rust
 use xs_engine::{Cancel, Transfer};
@@ -119,35 +122,37 @@ let cancel = Cancel::new(); // cancel.cancel() from another thread stops the run
 let report = Transfer::new("staging/", "worker:/scratch/in/")
     .archive()
     .rsh("ssh -F /home/me/.cache/xdis/ssh/worker.conf")
-    .rsync_path("~/.local/bin/xs-rs")
+    .rsync_path("~/.local/bin/xs")
     .files(["7/tasks/3/page-001.png"]) // --files-from, in memory
     .jobs(8)
     .run(&cancel, |message| eprintln!("{}", message.text));
 if !report.success() {
-    eprintln!("{}", report.describe()); // xs-rs exited 23: file has vanished: "..."
+    eprintln!("{}", report.describe()); // xs exited 23: file has vanished: "..."
 }
 ```
 
 - **Several at once.** Each run keeps its own counters, exit code, messages and remote shell
   (`xs-engine/src/context.rs`), so a caller can run several on its own threads. xdis runs up to
   two per worker.
-- **What it reports.** The exit code `xs-rs` would have exited with, files and bytes moved,
+- **What it reports.** The exit code `xs` would have exited with, files and bytes moved,
   bytes on the wire, and the diagnostics it printed. Each message also goes to the callback as it
   happens.
-- **Cancel.** The run's ssh gets SIGTERM, so its reads and writes fail. The far end's `xs-rs`
+- **Cancel.** The run's ssh gets SIGTERM, so its reads and writes fail. The far end's `xs`
   removes its temporary files, and the run returns, reporting itself cancelled.
-- **The far end.** It is the `xs-rs --server` installed on the other host, over the same
-  version 4 protocol, so an engine build talks to an installed `xs-rs` of any recent version.
+- **The far end.** It is the `xs --server` installed on the other host, over the same
+  version 4 protocol, so an engine build talks to an installed `xs` of any recent version.
 - **What a library run leaves out.** It draws no progress, does not ask on a terminal, does not
   fall back to rsync, and does not install, watch or serve. Its ssh gets a process group of its
   own, so a Ctrl-C in the caller's terminal is the caller's to handle. A local copy needs the
-  `xs-rs` program as its peer (`Transfer::program`).
+  `xs` program as its peer (`Transfer::program`).
 
 ```sh
-cargo test --manifest-path rs/Cargo.toml                         # unit tests
-XS_BIN=build/xs cargo test --manifest-path rs/Cargo.toml        # also against a C++ xs --server
-cargo build --manifest-path rs/Cargo.toml                       # rs/target/debug/xs-rs
+cargo test -p xs-engine -p xs -p xs-wire -p xs-browse         # from the repository root
+XS_BIN=path/to/c++/xs cargo test -p xs-engine -p xs           # also against a C++ xs --server
+cargo build -p xs                                             # target/debug/xs
 ```
+
+The C++ engine for `XS_BIN` builds from `legacy/xs-cpp` (see the [xs README](../README.md#development)).
 
 The order of the port (`benchmarks/lab/engineer.py`, `PORT_STEPS`), each step proven against the C++
 binary before the next:

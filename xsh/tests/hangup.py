@@ -32,7 +32,7 @@ def exercise(binaries, root):
     # The clients hang up long before such a daemon gets to write its records.
     with daemon(xshd, server, prefix=("chrt", "--idle", "0", "taskset", "--cpu-list", "0,1")):
         with ThreadPoolExecutor(24) as pool:
-            list(pool.map(lambda number: run(binaries / "xs-rs", client, "-aW", "file", f"xsh:server/copy-{number}",
+            list(pool.map(lambda number: run(binaries / "xs", client, "-aW", "file", f"xsh:server/copy-{number}",
                                              timeout=120), range(COPIES)))
         deadline = time.monotonic() + 30
         while sum(records().values()) < COPIES and time.monotonic() < deadline:
