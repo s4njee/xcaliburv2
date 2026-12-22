@@ -78,7 +78,7 @@ fn print_preserves_rotated_text_and_applies_range_and_scale() {
             paper: [600., 800.],
             margins: [20.; 4],
             scale,
-            ranges: vec![1..=1],
+            ranges: Vec::from([1..=1]),
             odd: None,
         };
         let (reply, bytes) = source.request(Request::Print(plan));

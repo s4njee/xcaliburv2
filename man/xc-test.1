@@ -8,7 +8,7 @@ xc\-test \- Read every archive member and check its integrity without extracting
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc test\fR [\fB\-\-password\-file\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-password\-fd\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-progress\fR] [\fB\-\-strict\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-no\-config\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> 
+\fBxc test\fR [\fB\-\-password\-file\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-password\-fd\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-identity\fR] [\fB\-\-strict\fR] [\fB\-\-progress\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-no\-config\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -29,6 +29,12 @@ Read the password from an already\-open descriptor
 \fB\-v\fR, \fB\-\-verbose\fR
 Print processed entries to stderr. Repeat to explain decisions
 .TP
+\fB\-\-identity\fR \fI<FILE>\fR
+Open an age\-encrypted archive with the identities in FILE: AGE\-SECRET\-KEY\-PQ\-1\[u2026] or AGE\-SECRET\-KEY\-1\[u2026] lines, as age\-keygen writes them. Repeat for more files
+.TP
+\fB\-\-strict\fR
+Fail if the operation encounters any warnings
+.TP
 \fB\-\-progress\fR \fI<MODE>\fR
 Control progress on stderr (default: auto)
 .br
@@ -47,9 +53,6 @@ never: Do not show progress
 .IP \(bu 2
 json: Write the suite\*(Aqs NDJSON events to stderr instead (docs/events.md)
 .RE
-.TP
-\fB\-\-strict\fR
-Fail if the operation encounters any warnings
 .TP
 \fB\-\-warnings\-file\fR \fI<FILE>\fR
 Write every warning to a new file
