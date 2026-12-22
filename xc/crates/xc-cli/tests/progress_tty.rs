@@ -29,7 +29,7 @@ fn pty_size(columns: u16, rows: u16) -> (File, File) {
             &mut master,
             &mut slave,
             std::ptr::null_mut(),
-            std::ptr::null(),
+            std::ptr::null_mut(),
             &size,
         )
     };
@@ -54,7 +54,7 @@ fn attach_terminal(child: &mut Command, master: &File, slave: &File) {
     // remains open in the parent while spawn runs its pre_exec hook.
     unsafe {
         child.pre_exec(move || {
-            if libc::setsid() == -1 || libc::ioctl(fd, libc::TIOCSCTTY, 0) == -1 {
+            if libc::setsid() == -1 || libc::ioctl(fd, libc::TIOCSCTTY as _, 0) == -1 {
                 return Err(io::Error::last_os_error());
             }
             Ok(())
