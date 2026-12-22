@@ -8,7 +8,7 @@ xc\-list \- List entries in an archive, detecting the format from its contents
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc list\fR [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-l\fR|\fB\-\-long\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-human\-readable\fR] [\fB\-\-strict\fR] [\fB\-\-bytes\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-tree\fR] [\fB\-\-no\-config\fR] [\fB\-\-sort\fR] [\fB\-r\fR|\fB\-\-reverse\fR] [\fB\-\-no\-pager\fR] [\fB\-\-help\fR] [\fB\-\-progress\fR] <\fIARCHIVE\fR> 
+\fBxc list\fR [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-l\fR|\fB\-\-long\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-human\-readable\fR] [\fB\-\-strict\fR] [\fB\-\-bytes\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-tree\fR] [\fB\-\-no\-config\fR] [\fB\-\-sort\fR] [\fB\-r\fR|\fB\-\-reverse\fR] [\fB\-\-no\-pager\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-identity\fR] [\fB\-\-help\fR] [\fB\-\-progress\fR] <\fIARCHIVE\fR> 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -84,6 +84,15 @@ Reverse the listing order
 .TP
 \fB\-\-no\-pager\fR
 Do not page long terminal output
+.TP
+\fB\-\-password\-file\fR \fI<FILE>\fR
+Read one password from a file. A final newline is optional
+.TP
+\fB\-\-password\-fd\fR \fI<FD>\fR
+Read the password from an already\-open descriptor
+.TP
+\fB\-\-identity\fR \fI<FILE>\fR
+Open an age\-encrypted archive with the identities in FILE: AGE\-SECRET\-KEY\-PQ\-1\[u2026] or AGE\-SECRET\-KEY\-1\[u2026] lines, as age\-keygen writes them. Repeat for more files
 .TP
 \fB\-\-help\fR
 Print help

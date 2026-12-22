@@ -41,4 +41,9 @@ if [ $# -lt 1 ]; then
     exit 255
 fi
 
+# The tests kill this process to cut the connection, so the shell must become the command it
+# runs. bash does that for a single command; Debian's dash stays as its parent.
+if [ -x /bin/bash ]; then
+    exec /bin/bash -c "$*"
+fi
 exec /bin/sh -c "$*"

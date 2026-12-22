@@ -8,7 +8,7 @@ xq\-priority \- Set a job\*(Aqs priority: N, or +N / \-N to change it
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxq priority\fR [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIJOB\fR> <\fIN\fR> 
+\fBxq priority\fR [\fB\-\-queue\-host\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIJOB\fR> <\fIN\fR> 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -16,6 +16,9 @@ Set a job\*(Aqs priority: N, or +N / \-N to change it
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH OPTIONS
+.TP
+\fB\-\-queue\-host\fR \fI<PEER>\fR
+Address the queue on a paired xsh peer
 .TP
 \fB\-q\fR, \fB\-\-quiet\fR
 Print less: errors only

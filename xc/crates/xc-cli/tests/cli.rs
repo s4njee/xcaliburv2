@@ -391,7 +391,7 @@ fn manifest_reads_a_foreign_read_only_container() {
     )
     .into_bytes();
     fixture.extend_from_slice(payload);
-    if payload.len() % 2 != 0 {
+    if !payload.len().is_multiple_of(2) {
         fixture.push(b'\n');
     }
     fs::write(root.join("no-extension"), &fixture).unwrap();
