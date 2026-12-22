@@ -26,7 +26,13 @@ pub struct Descriptor {
 
 impl Descriptor {
     pub fn socket_inode(&self) -> Option<u32> {
-        number(self.target.as_os_str().as_encoded_bytes().strip_prefix(b"socket:[")?.strip_suffix(b"]")?)
+        number(
+            self.target
+                .as_os_str()
+                .as_encoded_bytes()
+                .strip_prefix(b"socket:[")?
+                .strip_suffix(b"]")?,
+        )
     }
 }
 
@@ -63,12 +69,18 @@ pub struct SocketOwners {
 /// Read ownership without visiting maps, cwd or root. Suitable for periodic socket sampling.
 pub fn socket_owners(proc_root: &Path) -> io::Result<SocketOwners> {
     let (entries, unreadable_processes) = scan(proc_root, |path, process, partial| {
-        let mut inodes: Vec<_> = descriptors(path, partial).iter().filter_map(Descriptor::socket_inode).collect();
+        let mut inodes: Vec<_> = descriptors(path, partial)
+            .iter()
+            .filter_map(Descriptor::socket_inode)
+            .collect();
         inodes.sort_unstable();
         inodes.dedup();
         (process, inodes)
     })?;
-    let mut owners = SocketOwners { unreadable_processes, ..SocketOwners::default() };
+    let mut owners = SocketOwners {
+        unreadable_processes,
+        ..SocketOwners::default()
+    };
     for (process, inodes) in entries {
         for inode in inodes {
             owners.by_inode.entry(inode).or_default().push(process.id);
@@ -86,12 +98,24 @@ pub fn process_files(proc_root: &Path) -> io::Result<ProcessSnapshot> {
     let (processes, unreadable_processes) = scan(proc_root, |path, process, partial| {
         let descriptors = descriptors(path, partial);
         let maps = record(fs::read(path.join("maps")), partial).unwrap_or_default();
-        let mappings = maps.split(|byte| *byte == b'\n').filter_map(parse_mapping).collect();
+        let mappings = maps
+            .split(|byte| *byte == b'\n')
+            .filter_map(parse_mapping)
+            .collect();
         let cwd = record(fs::read_link(path.join("cwd")), partial);
         let root = record(fs::read_link(path.join("root")), partial);
-        ProcessFiles { process, descriptors, mappings, cwd, root }
+        ProcessFiles {
+            process,
+            descriptors,
+            mappings,
+            cwd,
+            root,
+        }
     })?;
-    Ok(ProcessSnapshot { processes, unreadable_processes })
+    Ok(ProcessSnapshot {
+        processes,
+        unreadable_processes,
+    })
 }
 
 fn scan<T>(
@@ -102,7 +126,9 @@ fn scan<T>(
     let mut unreadable = 0;
     for entry in fs::read_dir(root)? {
         let entry = entry?;
-        let Some(pid) = number(entry.file_name().as_encoded_bytes()) else { continue };
+        let Some(pid) = number(entry.file_name().as_encoded_bytes()) else {
+            continue;
+        };
         let path = entry.path();
         let mut partial = false;
         let Some(process) = record(process_stat(&path, pid), &mut partial) else {
@@ -126,22 +152,28 @@ fn scan<T>(
 }
 
 fn record<T>(result: io::Result<T>, partial: &mut bool) -> Option<T> {
-    result.map_err(|error| *partial |= error.kind() != io::ErrorKind::NotFound).ok()
+    result
+        .map_err(|error| *partial |= error.kind() != io::ErrorKind::NotFound)
+        .ok()
 }
 
 fn descriptors(path: &Path, partial: &mut bool) -> Vec<Descriptor> {
-    let Some(dir) = record(fs::read_dir(path.join("fd")), partial) else { return Vec::new() };
+    let Some(dir) = record(fs::read_dir(path.join("fd")), partial) else {
+        return Vec::new();
+    };
     dir.filter_map(|entry| {
         let entry = record(entry, partial)?;
         let fd = number(entry.file_name().as_encoded_bytes())?;
         let target = record(fs::read_link(entry.path()), partial)?;
         Some(Descriptor { fd, target })
-    }).collect()
+    })
+    .collect()
 }
 
 fn process_stat(path: &Path, pid: u32) -> io::Result<Process> {
     let stat = fs::read(path.join("stat"))?;
-    parse_stat(&stat, pid).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid process stat"))
+    parse_stat(&stat, pid)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid process stat"))
 }
 
 fn parse_stat(stat: &[u8], pid: u32) -> Option<Process> {
@@ -149,9 +181,14 @@ fn parse_stat(stat: &[u8], pid: u32) -> Option<Process> {
     let open = stat.iter().position(|byte| *byte == b'(')?;
     let close = stat.iter().rposition(|byte| *byte == b')')?;
     let name = OsString::from_vec(stat.get(open + 1..close)?.to_vec());
-    let mut fields = stat[close + 1..].split(u8::is_ascii_whitespace).filter(|field| !field.is_empty());
+    let mut fields = stat[close + 1..]
+        .split(u8::is_ascii_whitespace)
+        .filter(|field| !field.is_empty());
     let start_time = number(fields.nth(19)?)?;
-    Some(Process { id: ProcessId { pid, start_time }, name })
+    Some(Process {
+        id: ProcessId { pid, start_time },
+        name,
+    })
 }
 
 fn parse_mapping(line: &[u8]) -> Option<Mapping> {
@@ -180,19 +217,30 @@ mod tests {
         let proc = fixture.path();
         let pid = proc.join("42");
         fs::create_dir_all(pid.join("fd")).unwrap();
-        fs::write(pid.join("stat"), format!("42 (weird )\n name) S {}31337 0\n", "0 ".repeat(18))).unwrap();
+        fs::write(
+            pid.join("stat"),
+            format!("42 (weird )\n name) S {}31337 0\n", "0 ".repeat(18)),
+        )
+        .unwrap();
         symlink("socket:[123]", pid.join("fd/1")).unwrap();
         symlink("socket:[123]", pid.join("fd/2")).unwrap();
         symlink("/dir with spaces/open", pid.join("fd/3")).unwrap();
         symlink("/dir with spaces", pid.join("cwd")).unwrap();
         symlink("/", pid.join("root")).unwrap();
-        fs::write(pid.join("maps"), "4000-5000 r-xp 00000000 08:02 456    /dir with spaces/mapped\n").unwrap();
+        fs::write(
+            pid.join("maps"),
+            "4000-5000 r-xp 00000000 08:02 456    /dir with spaces/mapped\n",
+        )
+        .unwrap();
         fs::create_dir(proc.join("43")).unwrap(); // PID disappeared before its stat was read.
         fs::create_dir(proc.join("44")).unwrap();
         fs::write(proc.join("44/stat"), "unreadable identity").unwrap();
 
         let owners = socket_owners(proc).unwrap();
-        let id = ProcessId { pid: 42, start_time: 31337 };
+        let id = ProcessId {
+            pid: 42,
+            start_time: 31337,
+        };
         assert_eq!(owners.by_inode[&123], [id]);
         assert_eq!(owners.processes[&id].name, "weird )\n name");
         assert_eq!(owners.unreadable_processes, 1);

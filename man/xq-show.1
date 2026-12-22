@@ -8,7 +8,7 @@ xq\-show \- Everything about one job
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxq show\fR [\fB\-\-env\fR] [\fB\-\-env\-diff\fR] [\fB\-\-reveal\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIJOB\fR> 
+\fBxq show\fR [\fB\-\-env\fR] [\fB\-\-queue\-host\fR] [\fB\-\-env\-diff\fR] [\fB\-\-reveal\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIJOB\fR> 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -19,6 +19,9 @@ Everything about one job
 .TP
 \fB\-\-env\fR
 Its saved environment (values of secret\-looking names masked)
+.TP
+\fB\-\-queue\-host\fR \fI<PEER>\fR
+Address the queue on a paired xsh peer
 .TP
 \fB\-\-env\-diff\fR
 Only what differs from this shell\*(Aqs environment

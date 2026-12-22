@@ -8,7 +8,7 @@ xq\-list \- Show the queue (what `xq` alone does)
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxq list\fR [\fB\-\-json\fR] [\fB\-a\fR|\fB\-\-all\fR] [\fB\-\-state\fR] [\fB\-\-since\fR] [\fB\-\-format\fR] [\fB\-W\fR|\fB\-\-watch\fR] [\fB\-g\fR|\fB\-\-group\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+\fBxq list\fR [\fB\-\-json\fR] [\fB\-\-queue\-host\fR] [\fB\-a\fR|\fB\-\-all\fR] [\fB\-\-state\fR] [\fB\-\-since\fR] [\fB\-\-format\fR] [\fB\-W\fR|\fB\-\-watch\fR] [\fB\-g\fR|\fB\-\-group\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -19,6 +19,9 @@ Show the queue (what `xq` alone does)
 .TP
 \fB\-\-json\fR
 Print the queue as JSON
+.TP
+\fB\-\-queue\-host\fR \fI<PEER>\fR
+Address the queue on a paired xsh peer
 .TP
 \fB\-a\fR, \fB\-\-all\fR
 Every job, however long ago it ended
