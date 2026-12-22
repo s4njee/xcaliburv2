@@ -318,6 +318,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: xs-macos
+      - name: Libraries
+        # xs links the system xxhash and zstd; its build script finds them with pkg-config.
+        run: brew install xxhash zstd pkgconf
       - name: Test
         # The download tests need the fix in #5 to pass on a Mac; add them once it is in.
         run: |
