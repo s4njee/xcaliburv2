@@ -30,6 +30,9 @@ mod errors;
 mod fallback;
 mod ffi;
 mod filter;
+/// What the fuzz targets call (`xs/rs/fuzz`); only `cargo fuzz` and `fuzz.sh` build it.
+#[cfg(fuzzing)]
+pub mod fuzz;
 mod idmap;
 mod journal;
 mod listing;
