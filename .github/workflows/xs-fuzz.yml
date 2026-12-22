@@ -5,7 +5,7 @@ name: xs fuzzing
 
 on:
   push:
-    branches: [main]
+    branches: [main, claude/project-thread-o20mu2]
     paths: ['xs/rs/**', '.github/workflows/xs-fuzz.yml', 'rust-toolchain.toml']
   pull_request:
     paths: ['xs/rs/**', '.github/workflows/xs-fuzz.yml', 'rust-toolchain.toml']
