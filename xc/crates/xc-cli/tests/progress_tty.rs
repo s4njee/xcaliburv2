@@ -210,7 +210,7 @@ fn xc_requires_both_terminals_or_fails_without_prompting() {
             thread::sleep(Duration::from_millis(10));
         }
         let output = child.wait_with_output().unwrap();
-        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(output.status.code(), Some(6));
         let stderr = if error_tty {
             read_terminal(master, Vec::new())
         } else {
@@ -241,7 +241,7 @@ fn xc_terminal_errors_show_the_code_and_then_the_hint() {
         "× ./loose.txt is UTF-8 text, not an archive\r\n\r\n",
         "hint: Give xc a tar, ZIP, 7z, or RAR archive. For a raw compressed stream, use xc decompress INPUT.\r\n",
     ).as_bytes());
-    assert_eq!(child.wait().unwrap().code(), Some(1));
+    assert_eq!(child.wait().unwrap().code(), Some(4));
 }
 
 #[test]

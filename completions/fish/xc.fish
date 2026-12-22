@@ -88,6 +88,8 @@ sha512\t''"
 complete -c xc -n "__fish_xc_using_subcommand create" -l for -d 'Use desktop-compatible ZIP names and metadata' -r -f -a "windows\t''
 mac\t''
 portable\t''"
+complete -c xc -n "__fish_xc_using_subcommand create" -s C -l directory -d 'Resolve the inputs from this directory. The archive\'s own path is not affected' -r -F
+complete -c xc -n "__fish_xc_using_subcommand create" -l as -d 'Add SRC under the name DST. Repeat for more inputs. The last = separates the two' -r
 complete -c xc -n "__fish_xc_using_subcommand create" -l prefix -d 'Prepend this relative path to member names' -r -F
 complete -c xc -n "__fish_xc_using_subcommand create" -l split-size -d 'Write independent tar shards of at most this size (for example 1G)' -r
 complete -c xc -n "__fish_xc_using_subcommand create" -l encrypt -d 'Encrypt a ZIP with AES or the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does' -r -f -a "aes\t''
@@ -119,6 +121,7 @@ complete -c xc -n "__fish_xc_using_subcommand create" -l outboard -d 'Record BLA
 complete -c xc -n "__fish_xc_using_subcommand create" -l keep-mac-metadata -d 'Include .DS_Store when creating a ZIP'
 complete -c xc -n "__fish_xc_using_subcommand create" -l print-size-hint -d 'Print the exact encoded byte count for the receiver of a pipe'
 complete -c xc -n "__fish_xc_using_subcommand create" -l reproducible -d 'Normalize release metadata using SOURCE_DATE_EPOCH. With --sign, also write SHA256SUMS'
+complete -c xc -n "__fish_xc_using_subcommand create" -l absolute-names -d 'Store absolute inputs under their whole path, without the leading /'
 complete -c xc -n "__fish_xc_using_subcommand create" -l git -d 'Archive tracked working-tree files, ignoring untracked files'
 complete -c xc -n "__fish_xc_using_subcommand create" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
 complete -c xc -n "__fish_xc_using_subcommand create" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
@@ -144,6 +147,8 @@ sha512\t''"
 complete -c xc -n "__fish_xc_using_subcommand c" -l for -d 'Use desktop-compatible ZIP names and metadata' -r -f -a "windows\t''
 mac\t''
 portable\t''"
+complete -c xc -n "__fish_xc_using_subcommand c" -s C -l directory -d 'Resolve the inputs from this directory. The archive\'s own path is not affected' -r -F
+complete -c xc -n "__fish_xc_using_subcommand c" -l as -d 'Add SRC under the name DST. Repeat for more inputs. The last = separates the two' -r
 complete -c xc -n "__fish_xc_using_subcommand c" -l prefix -d 'Prepend this relative path to member names' -r -F
 complete -c xc -n "__fish_xc_using_subcommand c" -l split-size -d 'Write independent tar shards of at most this size (for example 1G)' -r
 complete -c xc -n "__fish_xc_using_subcommand c" -l encrypt -d 'Encrypt a ZIP with AES or the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does' -r -f -a "aes\t''
@@ -175,6 +180,7 @@ complete -c xc -n "__fish_xc_using_subcommand c" -l outboard -d 'Record BLAKE3 r
 complete -c xc -n "__fish_xc_using_subcommand c" -l keep-mac-metadata -d 'Include .DS_Store when creating a ZIP'
 complete -c xc -n "__fish_xc_using_subcommand c" -l print-size-hint -d 'Print the exact encoded byte count for the receiver of a pipe'
 complete -c xc -n "__fish_xc_using_subcommand c" -l reproducible -d 'Normalize release metadata using SOURCE_DATE_EPOCH. With --sign, also write SHA256SUMS'
+complete -c xc -n "__fish_xc_using_subcommand c" -l absolute-names -d 'Store absolute inputs under their whole path, without the leading /'
 complete -c xc -n "__fish_xc_using_subcommand c" -l git -d 'Archive tracked working-tree files, ignoring untracked files'
 complete -c xc -n "__fish_xc_using_subcommand c" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
 complete -c xc -n "__fish_xc_using_subcommand c" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'

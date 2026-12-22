@@ -1627,6 +1627,7 @@ fn compress_stream(
     crate::write_output(
         sink(stdout, &request.output)?,
         request.overwrite,
+        original.as_ref(),
         |writer| {
             filter.encode(
                 progress.writer(writer),
@@ -1673,9 +1674,8 @@ fn decompress_stream(
         None if request.input != Path::new("-") => fs::metadata(&request.input).ok(),
         None => None,
     };
-    let total = metadata
-        .filter(fs::Metadata::is_file)
-        .map(|meta| meta.len());
+    let metadata = metadata.filter(fs::Metadata::is_file);
+    let total = metadata.as_ref().map(fs::Metadata::len);
     progress.begin(total, Phase::Decompressing);
     progress.file(
         if request.input == Path::new("-") {
@@ -1702,6 +1702,7 @@ fn decompress_stream(
     crate::write_output(
         sink(stdout, &request.output)?,
         request.overwrite,
+        metadata.as_ref(),
         |writer| {
             let mut writer = limits::Capped::new(progress.writer(writer), allowance, ask);
             crate::copy(&mut reader, &mut writer)?;

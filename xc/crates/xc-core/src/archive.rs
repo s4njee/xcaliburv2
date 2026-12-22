@@ -338,7 +338,7 @@ impl Format {
             "no archive inputs"
         );
         progress.start(self.payload_total(&sources)?);
-        crate::write_output(destination, overwrite, |output| {
+        crate::write_output(destination, overwrite, None, |output| {
             self.encode(&mut progress.writer(output), level, &sources, progress)
         })?;
         progress.finish();

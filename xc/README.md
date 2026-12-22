@@ -274,6 +274,14 @@ to force all of them to be inputs when a pair might look like the old `INPUT OUT
 Use `xc c`, `xc x`, `xc l` or `xc ls`, and `xc i` as short forms. `xc test` (or `xc t`)
 checks an archive without extracting it. For traditional tar flag bundles such as `-xzf`, use `xct`.
 
+`xc create` stores a relative input under its own path, and an absolute one under its last
+component, so `/srv/data/p` becomes `p/`. `--absolute-names` keeps the whole path, `-C DIR` finds the
+inputs in another directory, and `--as SRC=DST` stores one under a name you choose:
+
+```sh
+xc create app.tar.zst -C build --as out=app-1.2 LICENSE
+```
+
 See [Backing up with xc](docs/backups.md) for dated archives, verification, scheduling, and restore drills.
 See [Reproducible release archives](docs/release-archives.md) for tracked files and release prefixes,
 and [Send and inspect archives across hosts](docs/remote-archives-xc.md) for SSH streams and HTTPS ranges.
@@ -310,7 +318,8 @@ commands such as `xc list` and `xc cat` wait until after the data before showing
 and `-vv` to explain decisions such as skips and renames, independently of the progress mode.
 `--warnings-file FILE` writes every warning to a new file. With `--strict`, warnings fail the
 command. For create, the existing named archive is preserved when a warning prevents publication.
-An interrupt exits with status 130 and reports what was left in place when known. A second interrupt
+[Exit statuses](docs/errors.md#exit-status) tell a missing file, a damaged archive and a conflict
+apart. An interrupt exits with status 130 and reports what was left in place when known. A second interrupt
 exits immediately without waiting for cleanup. Already written stdout bytes cannot be recalled.
 
 `--color=always` and `--color=never` override the environment. In `auto`, `CLICOLOR_FORCE` forces

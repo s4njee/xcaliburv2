@@ -133,7 +133,7 @@ fn later_byte_differences_are_restored_and_an_identical_only_run_is_a_noop() {
         root,
         &["extract", "backup.tar", "-C", "out", "--skip-identical"],
     );
-    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.status.code(), Some(6));
     assert!(!String::from_utf8_lossy(&out.stderr).contains("[o]verwrite"));
     success(run(
         root,

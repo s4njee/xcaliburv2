@@ -66,6 +66,9 @@ rar\:""))' \
 '--sign-also=[Also sign with the selected algorithm]:ALGORITHM:(slh-dsa)' \
 '*--hash=[Select manifest hashes. Repeat this option or separate values with commas]:ALGORITHM:(blake3 sha256 sha3-256 sha512)' \
 '--for=[Use desktop-compatible ZIP names and metadata]:PLATFORM:(windows mac portable)' \
+'-C+[Resolve the inputs from this directory. The archive'\''s own path is not affected]:DIR:_files' \
+'--directory=[Resolve the inputs from this directory. The archive'\''s own path is not affected]:DIR:_files' \
+'(--git)*--as=[Add SRC under the name DST. Repeat for more inputs. The last = separates the two]:SRC=DST:_default' \
 '--prefix=[Prepend this relative path to member names]:PATH:_files' \
 '--split-size=[Write independent tar shards of at most this size (for example 1G)]:SIZE:_default' \
 '--encrypt=[Encrypt a ZIP with AES or the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does]:ENCRYPT:((aes\:""
@@ -98,6 +101,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--keep-mac-metadata[Include .DS_Store when creating a ZIP]' \
 '--print-size-hint[Print the exact encoded byte count for the receiver of a pipe]' \
 '--reproducible[Normalize release metadata using SOURCE_DATE_EPOCH. With --sign, also write SHA256SUMS]' \
+'--absolute-names[Store absolute inputs under their whole path, without the leading /]' \
 '--git[Archive tracked working-tree files, ignoring untracked files]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
@@ -136,6 +140,9 @@ rar\:""))' \
 '--sign-also=[Also sign with the selected algorithm]:ALGORITHM:(slh-dsa)' \
 '*--hash=[Select manifest hashes. Repeat this option or separate values with commas]:ALGORITHM:(blake3 sha256 sha3-256 sha512)' \
 '--for=[Use desktop-compatible ZIP names and metadata]:PLATFORM:(windows mac portable)' \
+'-C+[Resolve the inputs from this directory. The archive'\''s own path is not affected]:DIR:_files' \
+'--directory=[Resolve the inputs from this directory. The archive'\''s own path is not affected]:DIR:_files' \
+'(--git)*--as=[Add SRC under the name DST. Repeat for more inputs. The last = separates the two]:SRC=DST:_default' \
 '--prefix=[Prepend this relative path to member names]:PATH:_files' \
 '--split-size=[Write independent tar shards of at most this size (for example 1G)]:SIZE:_default' \
 '--encrypt=[Encrypt a ZIP with AES or the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does]:ENCRYPT:((aes\:""
@@ -168,6 +175,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--keep-mac-metadata[Include .DS_Store when creating a ZIP]' \
 '--print-size-hint[Print the exact encoded byte count for the receiver of a pipe]' \
 '--reproducible[Normalize release metadata using SOURCE_DATE_EPOCH. With --sign, also write SHA256SUMS]' \
+'--absolute-names[Store absolute inputs under their whole path, without the leading /]' \
 '--git[Archive tracked working-tree files, ignoring untracked files]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \

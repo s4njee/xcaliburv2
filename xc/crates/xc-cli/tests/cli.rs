@@ -391,7 +391,7 @@ fn manifest_reads_a_foreign_read_only_container() {
     )
     .into_bytes();
     fixture.extend_from_slice(payload);
-    if payload.len() % 2 != 0 {
+    if !payload.len().is_multiple_of(2) {
         fixture.push(b'\n');
     }
     fs::write(root.join("no-extension"), &fixture).unwrap();
@@ -617,14 +617,14 @@ fn native_decoders_reject_truncated_frames_without_publishing() {
             &["decompress", "-", "existing", "--overwrite"],
             Some(cut),
         );
-        assert_eq!(rejected.status.code(), Some(1), "{codec}");
+        assert_eq!(rejected.status.code(), Some(5), "{codec}");
         assert_eq!(
             fs::read(&existing).unwrap(),
             b"previous contents",
             "{codec}"
         );
         let rejected = cmd(root, XC, &["decompress", "-", "new-file"], Some(cut));
-        assert_eq!(rejected.status.code(), Some(1), "{codec}");
+        assert_eq!(rejected.status.code(), Some(5), "{codec}");
         assert!(!root.join("new-file").exists(), "{codec}");
 
         let format = format!("tar.{codec}");
@@ -647,7 +647,7 @@ fn native_decoders_reject_truncated_frames_without_publishing() {
         let cut = &archive[..archive.len() - 1];
         assert_eq!(
             cmd(root, XC, &["list", "-"], Some(cut)).status.code(),
-            Some(1),
+            Some(5),
             "{codec}"
         );
         assert_eq!(
@@ -668,7 +668,7 @@ fn native_decoders_reject_truncated_frames_without_publishing() {
     let checksum = frame.last_mut().unwrap();
     *checksum ^= 1;
     let rejected = cmd(root, XC, &["decompress", "-", "new-file"], Some(&frame));
-    assert_eq!(rejected.status.code(), Some(1));
+    assert_eq!(rejected.status.code(), Some(5));
     assert!(
         String::from_utf8_lossy(&rejected.stderr)
             .to_ascii_lowercase()
@@ -687,12 +687,12 @@ fn native_decoder_limits_reject_large_windows_and_metadata_before_payloads() {
     // Zstandard window descriptor 0x90 requests 256 MiB, above the 128
     // MiB budget, even though the actual final raw block is empty.
     let zst = b"\x28\xb5\x2f\xfd\0\x90\x01\0\0";
-    for (header, flag, message) in [
-        (xz.as_slice(), "-J", "memory limit"),
-        (zst.as_slice(), "--zstd", "too much memory"),
+    for (header, flag, message, status) in [
+        (xz.as_slice(), "-J", "memory limit", 6),
+        (zst.as_slice(), "--zstd", "too much memory", 5),
     ] {
         let rejected = cmd(root, XC, &["decompress", "-", "output"], Some(header));
-        assert_eq!(rejected.status.code(), Some(1), "{flag}");
+        assert_eq!(rejected.status.code(), Some(status), "{flag}");
         assert!(
             String::from_utf8_lossy(&rejected.stderr).contains(message),
             "{flag}"
@@ -766,7 +766,7 @@ fn bzip3_reports_that_the_default_build_has_it_disabled() {
         (["decompress", "-", "out"], stream.as_slice()),
     ] {
         let result = cmd(root, XC, &args, Some(input));
-        assert_eq!(result.status.code(), Some(1));
+        assert_eq!(result.status.code(), Some(4));
         assert!(String::from_utf8_lossy(&result.stderr).contains("--features experimental-bzip3"));
         assert!(!root.join(args[2]).exists());
     }
@@ -857,7 +857,7 @@ fn bzip3_tar_supports_suffixes_pipes_and_content_detection() {
     let mut truncated = stream;
     truncated.push(1); // A partial block header after a complete tar must still fail.
     let result = cmd(root, XC, &["list", "-"], Some(&truncated));
-    assert_eq!(result.status.code(), Some(1));
+    assert_eq!(result.status.code(), Some(5));
     assert!(String::from_utf8_lossy(&result.stderr).contains("truncated bzip3 block header"));
 }
 
@@ -894,7 +894,7 @@ fn bzip3_rejects_bad_blocks_without_publishing_output() {
             &["decompress", "-", "out", "--overwrite"],
             Some(damaged),
         );
-        assert_eq!(result.status.code(), Some(1));
+        assert_eq!(result.status.code(), Some(5));
         let stderr = String::from_utf8_lossy(&result.stderr);
         assert!(stderr.contains(message), "{stderr}");
         assert_eq!(fs::read(root.join("out")).unwrap(), b"previous output");
@@ -906,7 +906,7 @@ fn bzip3_rejects_bad_blocks_without_publishing_output() {
             &["compress", "-", "bad.bz3", level],
             Some(b"data"),
         );
-        assert_eq!(result.status.code(), Some(1));
+        assert_eq!(result.status.code(), Some(2));
         assert!(String::from_utf8_lossy(&result.stderr).contains("invalid compression level"));
         assert!(!root.join("bad.bz3").exists());
     }
@@ -3872,7 +3872,7 @@ fn xc_ends_quietly_by_sigpipe_when_stdout_closes() {
     }
     // Other failures still explain themselves.
     let missing = cmd(root, XC, &["list", "missing.tar"], None);
-    assert_eq!(missing.status.code(), Some(1));
+    assert_eq!(missing.status.code(), Some(3));
     assert!(String::from_utf8_lossy(&missing.stderr).contains("missing.tar"));
 }
 
@@ -3902,7 +3902,7 @@ fn xc_cli_detects_content_and_explains_stream_requirements() {
     );
     let archive = fs::read(root.join("no-extension")).unwrap();
     let error = cmd(root, XC, &["list", "-"], Some(&archive));
-    assert_eq!(error.status.code(), Some(1));
+    assert_eq!(error.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&error.stderr).contains("needs an archive file"));
     ok(
         root,
@@ -3916,7 +3916,7 @@ fn xc_cli_detects_content_and_explains_stream_requirements() {
             .starts_with(&[0x1f, 0x8b])
     );
     let error = cmd(root, XC, &["create", "unknown", "file"], None);
-    assert_eq!(error.status.code(), Some(1));
+    assert_eq!(error.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&error.stderr).contains("xc: hint: Use --format"));
 }
 
@@ -4384,7 +4384,7 @@ fn gnu_tar_continues_after_unreadable_files_and_subdirectories() {
         ],
         None,
     );
-    assert_eq!(strict.status.code(), Some(1));
+    assert_eq!(strict.status.code(), Some(7));
     assert_eq!(
         fs::read(root.join("keep.tar")).unwrap(),
         b"previous destination"
@@ -9439,7 +9439,7 @@ else:
     ] {
         ok(root, "python3", &["-c", check, archive, python_error], None);
         let output = cmd(root, XC, &["extract", archive, "-C", "failed"], None);
-        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(output.status.code(), Some(5));
         let stderr = String::from_utf8_lossy(&output.stderr).to_lowercase();
         assert!(stderr.contains(xc_error), "{archive}: {stderr}");
         assert!(!root.join("failed/victim").exists());

@@ -44,8 +44,8 @@ fn usability_evidence_stderr() {
     // The rows assigned to other items pin their current stderr without
     // implementing those features as part of UX-1.
     let cases: &[(&str, &Path, &[&str], i32)] = &[
-        ("existing member", root, &["extract", "p.tar.gz"], 1),
-        ("plain text", root, &["info", "loose.txt"], 1),
+        ("existing member", root, &["extract", "p.tar.gz"], 6),
+        ("plain text", root, &["info", "loose.txt"], 4),
         ("extract raw zstd", root, &["extract", "s.txt.zst"], 0),
         ("list raw zstd", root, &["list", "s.txt.zst"], 0),
         (
@@ -78,14 +78,14 @@ fn usability_evidence_stderr() {
             &["extract", "p.tar.gz", "-C", "e", "p/a.txt"],
             0,
         ),
-        ("cat by basename", root, &["cat", "p.tar.gz", "a.txt"], 1),
+        ("cat by basename", root, &["cat", "p.tar.gz", "a.txt"], 3),
         ("long listing", root, &["list", "-l", "p.tar.gz"], 0),
         ("JSON listing", root, &["list", "--json", "p.tar.gz"], 0),
         (
             "ZIP level",
             root,
             &["create", "p.zip", "p", "--level", "30"],
-            1,
+            if cfg!(feature = "libarchive") { 2 } else { 4 },
         ),
         (
             "extract progress",
@@ -104,19 +104,19 @@ fn usability_evidence_stderr() {
             "unknown archive suffix",
             root,
             &["create", "./p.unknown", "p"],
-            1,
+            2,
         ),
         (
             "unknown compression suffix",
             root,
             &["compress", "loose.txt", "./s.unknown"],
-            1,
+            2,
         ),
         (
             "tar level",
             root,
             &["create", "p.tar.zst", "p", "--level", "30"],
-            1,
+            2,
         ),
     ];
     let mut actual = String::new();
@@ -192,7 +192,7 @@ fn detection_distinguishes_a_raw_stream_from_a_damaged_archive() {
             &["cat", "./raw.tar.zst", "anything"],
         ] {
             let output = run(root, args);
-            assert_eq!(output.status.code(), Some(1));
+            assert_eq!(output.status.code(), Some(4));
             assert_eq!(
                 String::from_utf8(output.stderr).unwrap(),
                 concat!(
@@ -206,7 +206,7 @@ fn detection_distinguishes_a_raw_stream_from_a_damaged_archive() {
             .stdin(Stdio::from(File::open(root.join("raw.tar.zst")).unwrap()))
             .output()
             .unwrap();
-        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(output.status.code(), Some(4));
         assert!(
             String::from_utf8_lossy(&output.stderr)
                 .starts_with("xc: standard input is a zstd stream with no tar inside\n")
@@ -216,7 +216,7 @@ fn detection_distinguishes_a_raw_stream_from_a_damaged_archive() {
     let bytes = fs::read(root.join("good.tar.gz")).unwrap();
     fs::write(root.join("damaged.tar.gz"), &bytes[..bytes.len() / 2]).unwrap();
     let output = run(root, &["list", "./damaged.tar.gz"]);
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(5));
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(
         stderr.starts_with("xc: ./damaged.tar.gz:") && stderr.contains("The archive is damaged."),
@@ -239,7 +239,7 @@ fn member_suggestions_are_ranked_and_use_listed_spelling() {
         ("p/doks/", "p/docs/"),
     ] {
         let output = run(root, &["cat", "./p.tar.gz", member]);
-        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(output.status.code(), Some(3));
         let stderr = String::from_utf8(output.stderr).unwrap();
         assert!(
             stderr.starts_with("xc: ./p.tar.gz: no member named "),
@@ -251,7 +251,7 @@ fn member_suggestions_are_ranked_and_use_listed_spelling() {
         );
     }
     let output = run(root, &["cat", "p.tar.gz", "unrelated-long-name"]);
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(3));
     assert!(
         String::from_utf8_lossy(&output.stderr)
             .ends_with("xc: hint: Use xc list to see the archive's member names.\n")

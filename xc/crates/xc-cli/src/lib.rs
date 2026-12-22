@@ -17,6 +17,7 @@ mod diagnostics;
 mod dupes;
 mod edit;
 mod events;
+mod exit;
 mod extract;
 mod help;
 mod info;
@@ -195,7 +196,7 @@ enum Action {
         /// Archive to write. Use - for stdout.
         archive: PathBuf,
         /// Files or directories to add to the archive.
-        #[arg(required_unless_present = "git")]
+        #[arg(required_unless_present_any = ["git", "stored_as"])]
         paths: Vec<PathBuf>,
         /// Choose a format instead of inferring it from the archive suffix.
         #[arg(
@@ -778,7 +779,6 @@ pub fn main() {
     if wants_events(&cli) {
         events::start(subcommand().as_deref());
     }
-    let checking_archive = matches!(&cli.command, Action::Verify { .. });
     let job = CancelToken::new();
     let result = stdout::install_interrupt_handler(&job)
         .map_err(diagnostics::Diagnostic::from)
@@ -797,10 +797,10 @@ pub fn main() {
             } else {
                 error.report_interruption();
             }
-            exit(128 + libc::SIGINT);
+            exit(exit::INTERRUPTED);
         }
         if error.error.is::<logs::NoMatches>() {
-            exit(1);
+            exit(exit::FAILURE);
         }
         if stdout::is_stdout_closed(&error.error) {
             // The reader of stdout went away (`xc list archive | head`).
@@ -814,11 +814,7 @@ pub fn main() {
             exit(128 + libc::SIGPIPE);
         }
         error.report();
-        exit(if checking_archive {
-            verify::exit_status(&error.error)
-        } else {
-            1
-        });
+        exit(exit::status(&error.error));
     }
     exit(0);
 }
@@ -1641,9 +1637,9 @@ mod error_kinds {
             ),
             case(
                 "create: input with a parent component",
-                &["create", &p("out.tar"), &format!("{src}/../src")],
+                &["create", &p("out.tar"), "../src"],
                 "invalid_request",
-                "with a parent component",
+                "under a name with ..",
             ),
             case(
                 "create: tar.gz level out of range",
