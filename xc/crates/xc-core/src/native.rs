@@ -591,6 +591,8 @@ pub(crate) fn scan(
     let mut reader = open_source(source, format, false)?;
     let a = reader.reader.0;
     let mut format_name = None;
+    #[cfg(target_os = "macos")]
+    let mut exact = crate::browse::exact_names::ExactNames::default();
     loop {
         crate::check_interrupt()?;
         let mut raw = ptr::null_mut();
@@ -609,6 +611,12 @@ pub(crate) fn scan(
             let name = bytes(archive_entry_pathname_utf8(raw))
                 .or_else(|| bytes(archive_entry_pathname(raw)))
                 .ok_or_else(|| Error::corrupt("missing archive member name"))?;
+            #[cfg(target_os = "macos")]
+            let stored = (format == Format::SevenZip)
+                .then(|| exact.stored(name, || crate::browse::exact_names::seven_zip_names(source)))
+                .flatten();
+            #[cfg(target_os = "macos")]
+            let name = stored.as_deref().map_or(name, str::as_bytes);
             let kind = if let Some(target) =
                 path(archive_entry_hardlink_utf8(raw)).or_else(|| path(archive_entry_hardlink(raw)))
             {
@@ -746,6 +754,8 @@ pub fn visit(
             None => path(utf8).or_else(|| path(raw)),
         }
     };
+    #[cfg(target_os = "macos")]
+    let mut exact = crate::browse::exact_names::ExactNames::default();
     // SAFETY: The handle is checked for null, then uniquely owned by the wrapper.
     let mut reader =
         Reader(NonNull::new(unsafe { archive_read_new() }).context("allocating archive reader")?);
@@ -794,6 +804,18 @@ pub fn visit(
                 archive_entry_pathname(raw),
             )
             .ok_or_else(|| Error::corrupt("missing archive member name"))?;
+            #[cfg(target_os = "macos")]
+            let name = {
+                use crate::browse::exact_names::{seven_zip_file_names, zip_names};
+                let read = || match format {
+                    Format::Zip => zip_names(&file),
+                    Format::SevenZip => seven_zip_file_names(&file),
+                    _ => None,
+                };
+                exact
+                    .stored(name.as_os_str().as_bytes(), read)
+                    .map_or(name, PathBuf::from)
+            };
             if name.as_os_str().is_empty() {
                 return Err(Error::corrupt("empty archive member name"));
             }
@@ -1100,7 +1122,10 @@ fn write_archive(
         let name = CString::new(member.as_os_str().as_bytes())?;
         // SAFETY: Setters copy strings, and e is not retained after writing the header.
         unsafe {
-            if name.to_str().is_ok() {
+            // macOS's libarchive decomposes names given as UTF-8. The locale is UTF-8, so it
+            // takes the same bytes unchanged as a native name.
+            let utf8 = !cfg!(target_os = "macos");
+            if utf8 && name.to_str().is_ok() {
                 archive_entry_set_pathname_utf8(e, name.as_ptr());
             } else {
                 archive_entry_set_pathname(e, name.as_ptr());
@@ -1110,7 +1135,7 @@ fn write_archive(
                 Kind::Directory => libc::S_IFDIR,
                 Kind::Symlink(target) => {
                     let target = CString::new(target.as_os_str().as_bytes())?;
-                    if target.to_str().is_ok() {
+                    if utf8 && target.to_str().is_ok() {
                         archive_entry_set_symlink_utf8(e, target.as_ptr());
                     } else {
                         archive_entry_set_symlink(e, target.as_ptr());

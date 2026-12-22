@@ -63,7 +63,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/xc-libarchive
-          key: xc-libarchive-3.8.11-${{ matrix.runner }}-${{ runner.arch }}
+          key: xc-libarchive-3.8.11-2-${{ matrix.runner }}-${{ runner.arch }}
       - name: Build libarchive
         if: steps.libarchive.outputs.cache-hit != 'true'
         working-directory: ${{ runner.temp }}
@@ -73,9 +73,19 @@ jobs:
           tar -xf libarchive.tar.xz
           cd libarchive-3.8.11
           export PKG_CONFIG_PATH="$(brew --prefix openssl@3)/lib/pkgconfig:$(brew --prefix xz)/lib/pkgconfig:$(brew --prefix zstd)/lib/pkgconfig:$(brew --prefix lz4)/lib/pkgconfig"
+          # configure looks for these headers itself, not through pkg-config.
+          for package in xz zstd lz4; do
+            CPPFLAGS="${CPPFLAGS:-} -I$(brew --prefix "$package")/include"
+            LDFLAGS="${LDFLAGS:-} -L$(brew --prefix "$package")/lib"
+          done
+          export CPPFLAGS LDFLAGS
           ./configure --prefix="$RUNNER_TEMP/xc-libarchive" --disable-static
           make -j"$(sysctl -n hw.ncpu)"
           make install
+          version=$("$RUNNER_TEMP/xc-libarchive/bin/bsdtar" --version)
+          for library in liblzma libzstd liblz4; do
+            [[ "$version" == *"$library"* ]] || { echo "libarchive lacks $library: $version"; exit 1; }
+          done
       - name: Select libarchive
         run: |
           archive="$RUNNER_TEMP/xc-libarchive"

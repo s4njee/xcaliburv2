@@ -22,6 +22,8 @@
 
 mod cache;
 mod encoding;
+#[cfg(all(feature = "libarchive", target_os = "macos"))]
+pub(crate) mod exact_names;
 mod framed;
 mod nested;
 mod probe;
@@ -894,7 +896,8 @@ impl ArchiveIndex {
                     .format_name
                     .as_deref()
                     .unwrap_or("read-only archive");
-                if description.to_ascii_lowercase().contains("ar ")
+                // "ar", or "ar (BSD)" and "ar (GNU/SVR4)" when the archive shows which it is.
+                if description.split(' ').next() == Some("ar")
                     && self
                         .store
                         .records

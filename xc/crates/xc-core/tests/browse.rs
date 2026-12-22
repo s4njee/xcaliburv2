@@ -1681,7 +1681,9 @@ fn probing_tells_archives_compressed_files_and_disk_images_apart() {
     let json = serde_json::to_value(&tgz).unwrap();
     assert_eq!(json["kind"], "archive");
 
-    // 10,000 files, a mix of all of the above, in under a second.
+    // 10,000 files, a mix of all of the above, in under a second. macOS takes longer to open
+    // each file, most of all on the virtual machines that CI uses.
+    let limit = std::time::Duration::from_secs(if cfg!(target_os = "macos") { 5 } else { 1 });
     let many = root.join("many");
     fs::create_dir(&many).unwrap();
     let files: Vec<_> = cases
@@ -1699,10 +1701,7 @@ fn probing_tells_archives_compressed_files_and_disk_images_apart() {
     let found = paths.iter().filter_map(probe).count();
     let elapsed = started.elapsed();
     assert!(found > 7_000, "{found}");
-    assert!(
-        elapsed < std::time::Duration::from_secs(1),
-        "probing 10,000 files took {elapsed:?}"
-    );
+    assert!(elapsed < limit, "probing 10,000 files took {elapsed:?}");
 }
 
 /// Every file left in `root`, a temp area, other than session locks.
