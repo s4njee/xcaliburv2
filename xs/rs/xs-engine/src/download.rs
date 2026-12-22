@@ -60,7 +60,8 @@ pub(super) fn run(args: Vec<OsString>) -> i32 {
             }
             match rx.recv_timeout(Duration::from_millis(150)) {
                 Ok((id, result)) => {
-                    let name = downloads[id].request().path.to_string_lossy();
+                    let path = downloads[id].path();
+                    let name = path.to_string_lossy();
                     match result {
                         Ok(n) => {
                             saved += n;

@@ -53,7 +53,7 @@ impl Server {
     }
 
     fn request(&self, name: &str, dir: &Path) -> Request {
-        Request { url: format!("{}/{name}", self.url).parse().unwrap(), path: dir.join(name) }
+        Request { url: format!("{}/{name}", self.url).parse().unwrap(), path: dir.join(name), rename: false }
     }
 
     fn starts(&self, name: &str) -> Vec<usize> {
@@ -221,8 +221,11 @@ fn a_server_without_ranges_shows_one_stream() {
     let root = tempfile::tempdir().unwrap();
     let server = Server::new(b"abc".to_vec());
     let client = client();
-    let download =
-        Download::new(Request { url: format!("{}/whole", server.url).parse().unwrap(), path: root.path().join("whole") });
+    let download = Download::new(Request {
+        url: format!("{}/whole", server.url).parse().unwrap(),
+        path: root.path().join("whole"),
+        rename: false,
+    });
     assert_eq!(download.run(&client).unwrap(), 3);
     let snapshot = download.progress().snapshot();
     assert_eq!(snapshot.total, Some(3));

@@ -5,19 +5,24 @@
 //! resumes and cancels it from any thread, and its [`Progress`] reports per stream. One [`Client`]
 //! holds the settings and the connection pool, and serves any number of downloads at once.
 mod control;
+mod name;
 mod progress;
 mod stage;
 
 use sha2::{Digest, Sha256, Sha512};
+use std::collections::HashMap;
 use std::io::{self, Read};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 use ureq::http::{HeaderMap, HeaderName, HeaderValue};
 use ureq::Body;
 use url::Url;
 
 pub use control::Control;
+pub use name::{disposition_name, remote_name, safe_name};
 use progress::Stream;
 pub use progress::{Progress, ServerAnswer, Snapshot, StreamSnapshot, StreamState, ValidatorKind};
 use stage::{check_destination, checkpoint, parent, resume_prefix, Stage};
@@ -200,7 +205,6 @@ impl Checksum {
 
 /// Whether an argument looks like a download: `http://` or `https://`, in any case.
 pub fn is_url(arg: &std::ffi::OsStr) -> bool {
-    use std::os::unix::ffi::OsStrExt;
     let b = arg.as_bytes();
     b.get(..7).is_some_and(|p| p.eq_ignore_ascii_case(b"http://"))
         || b.get(..8).is_some_and(|p| p.eq_ignore_ascii_case(b"https://"))
@@ -223,6 +227,9 @@ pub fn parse_url(text: &str) -> std::result::Result<Url, String> {
 pub struct Client {
     agent: ureq::Agent,
     settings: Settings,
+    /// With [`Settings::overwrite`], which URL each file being written or already written came
+    /// from: two URLs that a server gives one name must not replace each other's file.
+    claims: Mutex<HashMap<PathBuf, Url>>,
 }
 
 impl Client {
@@ -240,11 +247,24 @@ impl Client {
             .timeout_per_write(Some(settings.timeout))
             .user_agent(settings.user_agent.as_str())
             .build();
-        Self { agent: config.into(), settings }
+        Self { agent: config.into(), settings, claims: Mutex::default() }
     }
 
     pub fn settings(&self) -> &Settings {
         &self.settings
+    }
+
+    fn claim(&self, path: &Path, url: &Url) -> Result<()> {
+        let mut claims = self.claims.lock().unwrap_or_else(|e| e.into_inner());
+        if claims.get(path).is_some_and(|other| other != url) {
+            return Err(Failure::Invalid("another URL already gave a file this name; specify an output filename".into()));
+        }
+        claims.insert(path.into(), url.clone());
+        Ok(())
+    }
+
+    fn release(&self, path: &Path) {
+        self.claims.lock().unwrap_or_else(|e| e.into_inner()).remove(path);
     }
 
     fn get(
@@ -404,27 +424,48 @@ struct Representation<'a> {
     checkpoint_safe: bool,
 }
 
-/// One file to fetch: a URL and the name it gets.
+/// The first answer, to a request for byte 0 alone.
+enum Probe {
+    /// The server sent the whole file: it is read from this response.
+    Whole(Response),
+    /// The server serves ranges of a file of `total` bytes.
+    Ranges { effective_url: Url, total: u64, validator: Option<Validator> },
+    /// Something else: fetch the file again in one piece.
+    Again,
+}
+
+/// One file to fetch: a URL and where it goes.
 #[derive(Clone, Debug)]
 pub struct Request {
     pub url: Url,
     pub path: PathBuf,
+    /// The server's name (`Content-Disposition`) replaces `path`'s file name, in the same
+    /// folder. For a name taken from the URL; off for a name the user chose.
+    pub rename: bool,
 }
 
 /// One download, run with [`run`](Self::run) on a thread of the caller's choosing.
 pub struct Download {
     request: Request,
+    path: Mutex<PathBuf>,
     control: Control,
     progress: Progress,
 }
 
 impl Download {
     pub fn new(request: Request) -> Self {
-        Self { request, control: Control::new(), progress: Progress::default() }
+        let path = Mutex::new(request.path.clone());
+        Self { request, path, control: Control::new(), progress: Progress::default() }
     }
 
     pub fn request(&self) -> &Request {
         &self.request
+    }
+
+    /// Where the file goes: the request's path until the server has answered, then the name it
+    /// gave, when the request lets it rename.
+    pub fn path(&self) -> PathBuf {
+        self.path.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Pauses, resumes and cancels this download, from any thread.
@@ -439,7 +480,7 @@ impl Download {
 
     /// Fetches the file, checks it and gives it its name. Returns its size.
     pub fn run(&self, client: &Client) -> std::result::Result<u64, Error> {
-        let job = Job { client, request: &self.request, control: &self.control, progress: &self.progress };
+        let job = Job { client, request: &self.request, path: &self.path, control: &self.control, progress: &self.progress };
         let result = job.fetch();
         if result.is_err() {
             self.progress.stop();
@@ -452,6 +493,7 @@ impl Download {
 struct Job<'a> {
     client: &'a Client,
     request: &'a Request,
+    path: &'a Mutex<PathBuf>,
     control: &'a Control,
     progress: &'a Progress,
 }
@@ -566,18 +608,20 @@ impl Job<'_> {
         Ok(size)
     }
 
-    fn ranges(&self, stage: &Stage) -> Result<u64> {
-        let (client, control, progress) = (self.client, self.control, self.progress);
+    /// Asks for byte 0, and reads the file's name from the answer.
+    fn probe(&self) -> Result<(Probe, Option<Vec<u8>>)> {
+        let (client, control) = (self.client, self.control);
         let url = &self.request.url;
         let (effective_url, probe) = client.retry(control, None, || client.get(control, url, Some((0, 0)), None))?;
+        let name = probe.headers().get("content-disposition").and_then(|value| disposition_name(value.as_bytes()));
         if probe.status().as_u16() == 200 {
-            return self.single(stage, Some(probe));
+            return Ok((Probe::Whole(probe), name));
         }
         let Some((0, 0, total)) = content_range(probe.headers()) else {
-            return self.single(stage, None);
+            return Ok((Probe::Again, name));
         };
         if probe.status().as_u16() != 206 {
-            return self.single(stage, None);
+            return Ok((Probe::Again, name));
         }
         let validator = Validator::from(probe.headers());
         // Drain the one-byte probe so its connection can go back into the pool.
@@ -586,9 +630,22 @@ impl Job<'_> {
         if network_read(control, &mut body, &mut probe_bytes[..1])? != 1
             || network_read(control, &mut body, &mut probe_bytes[..1])? != 0
         {
-            return self.single(stage, None);
+            return Ok((Probe::Again, name));
         }
-        drop(body);
+        Ok((Probe::Ranges { effective_url, total, validator }, name))
+    }
+
+    fn transfer(&self, stage: &Stage, probe: Probe) -> Result<u64> {
+        match probe {
+            Probe::Whole(response) => self.single(stage, Some(response)),
+            Probe::Again => self.single(stage, None),
+            Probe::Ranges { effective_url, total, validator } => self.ranges(stage, effective_url, total, validator),
+        }
+    }
+
+    fn ranges(&self, stage: &Stage, effective_url: Url, total: u64, validator: Option<Validator>) -> Result<u64> {
+        let (client, progress) = (self.client, self.progress);
+        let url = &self.request.url;
         progress.set_server(ServerAnswer { ranges: Some(true), validator: validator.as_ref().map(Validator::kind) });
 
         let opts = &client.settings;
@@ -654,12 +711,32 @@ impl Job<'_> {
     fn fetch(&self) -> Result<u64> {
         let (opts, control) = (&self.client.settings, self.control);
         control.wait()?;
-        let path = &self.request.path;
+        let (probe, name) = self.probe()?;
+        let path = match name.filter(|_| self.request.rename) {
+            Some(name) => self.request.path.with_file_name(std::ffi::OsStr::from_bytes(&name)),
+            None => self.request.path.clone(),
+        };
+        self.path.lock().unwrap_or_else(|e| e.into_inner()).clone_from(&path);
+        if !opts.overwrite {
+            // An existing file is refused, so no download can replace another's.
+            return self.save(&path, probe);
+        }
+        self.client.claim(&path, &self.request.url)?;
+        let result = self.save(&path, probe);
+        if result.is_err() {
+            self.client.release(&path);
+        }
+        result
+    }
+
+    /// Stages, checks and publishes the file at `path`.
+    fn save(&self, path: &Path, probe: Probe) -> Result<u64> {
+        let (opts, control) = (&self.client.settings, self.control);
         check_destination(path, opts.overwrite)?;
         std::fs::create_dir_all(parent(path))?;
         let stage = Stage::open(path)?;
         let result = (|| {
-            let size = self.ranges(&stage)?;
+            let size = self.transfer(&stage, probe)?;
             if let Some(checksum) = &opts.checksum {
                 self.progress.verifying();
                 if let Err(e) = checksum.verify(&stage.payload, control) {

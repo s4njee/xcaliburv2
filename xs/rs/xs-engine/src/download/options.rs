@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use ureq::http::{HeaderName, HeaderValue};
 use url::Url;
-use xs_download::{is_url, parse_url, Checksum, Request, Settings};
+use xs_download::{is_url, parse_url, remote_name, safe_name, Checksum, Request, Settings};
 
 use crate::job_display::Mode;
 
@@ -23,14 +23,6 @@ impl Default for Options {
     }
 }
 
-fn safe_name(bytes: &[u8]) -> bool {
-    !bytes.is_empty()
-        && !matches!(bytes, b"." | b"..")
-        && !bytes.contains(&b'/')
-        && !bytes.contains(&b'\\')
-        && !bytes.contains(&0)
-}
-
 fn file_name(url: &Url) -> Result<OsString, String> {
     let part = url.path().rsplit('/').next().unwrap_or_default();
     if part.is_empty() {
@@ -38,7 +30,7 @@ fn file_name(url: &Url) -> Result<OsString, String> {
     }
     // RFC 3986 path segments: a decoded slash must never become a path separator.
     let bytes: Vec<u8> = percent_encoding::percent_decode_str(part).collect();
-    if !safe_name(&bytes) {
+    if !remote_name(&bytes) {
         return Err("unsafe URL filename; specify an output filename".into());
     }
     Ok(OsString::from_vec(bytes))
@@ -204,17 +196,18 @@ pub(super) fn parse(args: Vec<OsString>) -> Result<(Options, Vec<Request>), Stri
     let jobs = urls
         .into_iter()
         .map(|url| {
-            let path = if let Some(p) = exact {
-                p.to_path_buf()
+            let (path, rename) = if let Some(p) = exact {
+                (p.to_path_buf(), false)
             } else if let Some(out) = &out {
-                folder.join(out)
+                (folder.join(out), false)
             } else {
-                folder.join(file_name(&url)?)
+                // The server's name, if it gives one, replaces the URL's.
+                (folder.join(file_name(&url)?), true)
             };
             if !seen.insert(path.clone()) {
                 return Err(format!("multiple URLs would write {}", path.display()));
             }
-            Ok(Request { url, path })
+            Ok(Request { url, path, rename })
         })
         .collect::<Result<_, String>>()?;
     Ok((opts, jobs))

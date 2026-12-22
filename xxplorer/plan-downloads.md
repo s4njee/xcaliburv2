@@ -73,7 +73,7 @@ process. The `xs-rs` command still behaves the same.
 | DL-01.7 | Limit the speed. | A global limit (off by default) holds the average within 5% over 10 s. | P3 | S |
 | DL-01.8 | Drop the C hash. | The stage hash uses the `xxhash-rust` crate, with the same digests, so the crate builds on the Mac with no `LIBRARY_PATH`. Old stage files still resume. | P2 | S |
 
-**Done 2026-12-21, not committed: DL-01.1, .2, .3 and .8.**
+**Done 2026-12-21: DL-01.1, .2, .3 and .8.**
 
 - `xs/rs/xs-download` holds the engine: `Client` (the settings and the connection pool, shared
   by any number of downloads), `Download::run` (on the caller's thread), `Control` and
@@ -94,6 +94,22 @@ process. The `xs-rs` command still behaves the same.
   the C library's.
 - Tests: `tests/download.rs` unchanged (6); `xs-download` unit tests (6) and
   `tests/control.rs` (3: two downloads in one process, pausing, resuming and cancelling one).
+
+**Done 2026-12-21: DL-01.4.**
+
+- The name comes from the answer to the first request, before anything is staged. `filename*`
+  (UTF-8 or ISO-8859-1) wins, then `filename`, then the URL. `Request::rename` turns this on; xs
+  sets it only when the user named no file. `Download::path()` gives the name in use.
+- A server's name is refused, not repaired, when it has a slash, a backslash or a control
+  character, is `.` or `..`, starts with `-`, or is over 255 bytes. The next candidate is used.
+  Names taken from a URL now follow the same rules, so xs refuses a URL ending in `/-x` unless
+  given an output name.
+- Existing files are kept, as before. With `--allow-overwrite`, two URLs that a server gives one
+  name don't replace each other: the second fails. (DL-02's queue adds ` (1)` instead.)
+- `--dry-run` doesn't ask the server, so it lists the URLs' names.
+- A partial download staged under its URL's name before this change starts again if the server
+  gives another name, and leaves its old hidden `.xs-download-….part` folder behind.
+- Tests: `name.rs` (5), `tests/naming.rs` (5) and one more in xs's `tests/download.rs`.
 
 ## DL-02 — The download queue (xx-ops)
 

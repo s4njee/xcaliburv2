@@ -58,8 +58,11 @@ count instead, and both may be given. The share cannot be combined with \fB\-\-j
 that supports it.
 .SH HTTP DOWNLOADS
 An HTTP or HTTPS source selects download mode. Specify a destination directory or, for a
-single URL, an output filename. With no destination, filenames come from the URL paths and
-files are written in the current directory. Use \fB\-\-download \-\-input\-file=LIST\fR to read
+single URL, an output filename. With no destination, files are written in the current
+directory. A file you don't name takes the name the server gives (Content\-Disposition), or
+else the last part of the URL. A server's name that holds a slash or a control character, or
+starts with a dash, is not used. \fB\-\-dry\-run\fR doesn't ask the server, so it lists the
+URLs' names. Use \fB\-\-download \-\-input\-file=LIST\fR to read
 one URL per line from a file or stdin. The HTTP mode does not change rsync:// handling.
 .PP
 By default, four ranges per file and four independent files can run concurrently. If a server

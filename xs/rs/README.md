@@ -21,6 +21,10 @@ gets one stream. The command supports redirects, timeouts, retries, custom HTTP 
 `--user-agent` and `--referer`. An input list contains one URL per line, with `#` comments.
 Only HTTP(S) download mode uses these options. `rsync://` is unchanged.
 
+A file you don't name takes the server's name (`Content-Disposition`, `filename*` first), or
+else the last part of the URL. A server's name with a slash or a control character, or a leading
+dash, is not used. `--dry-run` doesn't ask the server, so it lists the URLs' names.
+
 Interrupted range downloads resume automatically when the server supplies a strong ETag or
 you supply a full-file checksum. Each saved range prefix is hashed and checked before reuse.
 Without a reliable identity, or if the server stops honoring ranges, the download starts again.

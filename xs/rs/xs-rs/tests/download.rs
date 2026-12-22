@@ -111,6 +111,12 @@ fn serve(mut connection: TcpStream, state: &State, bytes: &[u8]) {
     }
     let mutate = state.change.load(SeqCst);
     let tag = if mutate { "second" } else { "first" };
+    // As servers name a file whose URL doesn't.
+    let named = if request.path.starts_with("/named") {
+        "Content-Disposition: attachment; filename=\"report.pdf\"; filename*=UTF-8''r%C3%A9sum%C3%A9.pdf\r\n"
+    } else {
+        ""
+    };
     let whole =
         request.path.starts_with("/no-range") || request.path.starts_with("/ignore-segments") && request.range != Some((0, 0));
     if let Some((first, last)) = request.range.filter(|_| !whole) {
@@ -125,7 +131,7 @@ fn serve(mut connection: TcpStream, state: &State, bytes: &[u8]) {
             std::thread::sleep(Duration::from_millis(170));
         }
         let len = last - first + 1;
-        let response = write!(connection, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {first}-{last}/{}\r\nETag: \"{tag}\"\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n", bytes.len());
+        let response = write!(connection, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {first}-{last}/{}\r\nETag: \"{tag}\"\r\n{named}Content-Length: {len}\r\nConnection: close\r\n\r\n", bytes.len());
         if response.is_ok() {
             if state.slow.load(SeqCst) && !is_probe {
                 let middle = first + len / 3;
@@ -307,4 +313,25 @@ fn the_batch_runs_files_concurrently_and_redirects_do_not_forward_custom_headers
     assert!(server.requests().iter().any(|r| r.path.starts_with("/redirect") && r.auth));
     assert!(other.requests().iter().all(|r| !r.auth));
     assert_eq!(fs::read(root.path().join("redirected")).unwrap(), b"abc");
+}
+
+#[test]
+fn the_servers_name_is_used_unless_one_was_given() {
+    let root = tempfile::tempdir().unwrap();
+    let bytes = fixture(1 << 20);
+    let server = Server::new(bytes.clone());
+    let url = server.at("/named?id=7");
+    let out = xs(root.path(), &["--progress=json", &url]);
+    ok(&out);
+    assert_eq!(fs::read(root.path().join("résumé.pdf")).unwrap(), bytes);
+    assert!(!root.path().join("named").exists());
+    assert!(String::from_utf8(out.stderr).unwrap().contains("résumé.pdf"), "the final name is reported");
+    assert!(!xs(root.path(), &[&url]).status.success(), "will not clobber the server's name either");
+
+    ok(&xs(root.path(), &["--dir=into", &url]));
+    assert_eq!(fs::read(root.path().join("into/résumé.pdf")).unwrap(), bytes);
+    ok(&xs(root.path(), &["--out=mine.pdf", &url]));
+    assert_eq!(fs::read(root.path().join("mine.pdf")).unwrap(), bytes);
+    ok(&xs(root.path(), &[&url, "exact.pdf"]));
+    assert_eq!(fs::read(root.path().join("exact.pdf")).unwrap(), bytes);
 }
