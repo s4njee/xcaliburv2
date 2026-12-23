@@ -22,7 +22,7 @@ use anyhow::{Context, Result, bail, ensure};
 use rustix::fs::{Access, access};
 use url::Url;
 pub use xs_download::{Checksum, StreamSnapshot, StreamState, is_url, parse_url};
-use xs_download::{Client, Download, Error, Offer, Place, Request, Settings};
+use xs_download::{Client, Download, Error, Offer, Place, Request, Settings, SpeedLimit};
 use xx_core::names::Rules;
 
 use store::{Record, Saved, Store};
@@ -56,6 +56,8 @@ pub struct DownloadOptions {
     pub at_once: usize,
     /// Connections to one server, over all downloads.
     pub per_server: usize,
+    /// The most bytes per second over all downloads. A change applies to running ones too.
+    pub speed_limit: Option<u64>,
     /// Attempts per request, and the wait between them.
     pub tries: usize,
     pub retry_wait: Duration,
@@ -73,6 +75,7 @@ impl Default for DownloadOptions {
             streams: 4,
             at_once: 4,
             per_server: 8,
+            speed_limit: None,
             tries: 5,
             retry_wait: Duration::from_secs(2),
             timeout: Duration::from_secs(30),
@@ -258,6 +261,8 @@ struct Inner {
     rows: Vec<Row>,
     options: DownloadOptions,
     client: Arc<Client>,
+    /// One for every client this queue makes.
+    speed: Arc<SpeedLimit>,
     closing: bool,
     /// A thread is watching for space.
     watching: bool,
@@ -293,10 +298,11 @@ struct Shared {
 #[derive(Clone)]
 pub struct DownloadQueue(Arc<Shared>);
 
-fn client(options: &DownloadOptions) -> Arc<Client> {
+fn client(options: &DownloadOptions, speed: &Arc<SpeedLimit>) -> Arc<Client> {
     Arc::new(Client::new(Settings {
         connections: options.streams.clamp(1, MAX_STREAMS),
         server_connections: Some(options.per_server.max(1)),
+        speed: Some(speed.clone()),
         min_split: 1 << 20,
         tries: options.tries.max(1),
         retry_wait: options.retry_wait,
@@ -336,9 +342,11 @@ impl DownloadQueue {
             .filter(|row| row.removed())
             .map(|row| row.record.id)
             .collect();
+        let speed = Arc::new(SpeedLimit::new(options.speed_limit));
         let queue = Self(Arc::new(Shared {
             inner: Mutex::new(Inner {
-                client: client(&options),
+                client: client(&options, &speed),
+                speed,
                 store,
                 rows,
                 options,
@@ -549,7 +557,8 @@ impl DownloadQueue {
     /// Changes the limits. Running downloads keep the connections they have.
     pub fn set_options(&self, options: DownloadOptions) {
         let mut inner = self.0.lock();
-        inner.client = client(&options);
+        inner.speed.set(options.speed_limit);
+        inner.client = client(&options, &inner.speed);
         inner.options = options;
         self.0.start(&mut inner);
     }

@@ -73,6 +73,11 @@ process. The `xs-rs` command still behaves the same.
 | DL-01.7 | Limit the speed. | A global limit (off by default) holds the average within 5% over 10 s. | P3 | S |
 | DL-01.8 | Drop the C hash. | The stage hash uses the `xxhash-rust` crate, with the same digests, so the crate builds on the Mac with no `LIBRARY_PATH`. Old stage files still resume. | P2 | S |
 
+**DL-01.7 done 2026-12-23** (`xs_download::SpeedLimit`): one limit over every stream of every
+download in the list, in KB of 1000 bytes. A stream waits for its turn before it reads, so a pause
+loses nothing, and unused time is not made up for in a burst. A change applies to running downloads.
+The 5% is a test over ten seconds of a simulated clock. The `xs` command has no option for it.
+
 **Done 2026-12-21: DL-01.1, .2, .3 and .8.**
 
 - `xs/rs/xs-download` holds the engine: `Client` (the settings and the connection pool, shared
@@ -194,8 +199,8 @@ links is covered by a window test. Not tried on Linux.
 
 **DL-03.8 and 03.9 done 2026-12-22**, tested on macOS only.
 
-- Settings ▸ Downloads writes `[downloads]` in `config.toml`; a hand edit applies at once. There is no
-  speed limit until DL-01.7. Tried in the app: the section, hiding the button, a hand edit.
+- Settings ▸ Downloads writes `[downloads]` in `config.toml`; a hand edit applies at once. The speed
+  limit came with DL-01.7. Tried in the app: the section, hiding the button, a hand edit.
 - "Clear on quit" takes the finished rows off at the next start, so quitting stays quick. The list
   now keeps when each download finished; a row from before that counts as old.
 - A notice is sent only while xxplorer is behind other apps. With a window in front, the button's

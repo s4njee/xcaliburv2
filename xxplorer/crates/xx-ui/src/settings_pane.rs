@@ -1526,6 +1526,7 @@ struct DownloadControls {
     streams: Entity<Select>,
     at_once: Entity<Select>,
     per_server: Entity<Select>,
+    speed: Entity<Select>,
     clear: Entity<Select>,
     button: Entity<Switch>,
 }
@@ -1542,6 +1543,29 @@ fn counts(usual: &[u32], now: u32) -> Vec<OptionItem> {
         .collect()
 }
 
+/// The speeds the limit's select offers, in KB per second.
+const SPEEDS: [u32; 8] = [0, 500, 1000, 2000, 5000, 10_000, 25_000, 50_000];
+
+fn speeds(now: u32) -> Vec<OptionItem> {
+    let mut all = SPEEDS.to_vec();
+    if !all.contains(&now) {
+        all.push(now);
+        all.sort_unstable();
+    }
+    all.into_iter()
+        .map(|kb| OptionItem::new(kb.to_string(), speed_text(kb)))
+        .collect()
+}
+
+fn speed_text(kb: u32) -> String {
+    match kb {
+        0 => "No limit".into(),
+        kb if kb % 1000 == 0 => format!("{} MB/s", kb / 1000),
+        kb if kb > 1000 => format!("{} MB/s", f64::from(kb) / 1000.),
+        kb => format!("{kb} KB/s"),
+    }
+}
+
 impl DownloadControls {
     fn new(prefs: &DownloadPrefs, cx: &mut Context<SettingsPane>) -> Self {
         let count =
@@ -1553,6 +1577,13 @@ impl DownloadControls {
             streams: count("Streams", &[1, 2, 4, 8, 16], prefs.streams, cx),
             at_once: count("At once", &[1, 2, 3, 4, 6, 8, 16], prefs.at_once, cx),
             per_server: count("Per server", &[2, 4, 8, 16, 32], prefs.per_server, cx),
+            speed: cx.new(|_| {
+                Select::new(
+                    "Speed limit",
+                    speeds(prefs.speed_limit),
+                    Some(prefs.speed_limit.to_string()),
+                )
+            }),
             clear: cx.new(|_| {
                 Select::new(
                     "Finished downloads",
@@ -1589,6 +1620,9 @@ impl DownloadControls {
             select(&self.per_server, cx, |p, v| {
                 p.per_server = v.parse().unwrap_or(p.per_server)
             }),
+            select(&self.speed, cx, |p, v| {
+                p.speed_limit = v.parse().unwrap_or(p.speed_limit)
+            }),
             select(&self.clear, cx, |p, v| {
                 p.clear_finished = ClearFinished::from_token(v).unwrap_or(p.clear_finished)
             }),
@@ -1612,6 +1646,7 @@ impl DownloadControls {
             (&self.streams, prefs.streams.to_string()),
             (&self.at_once, prefs.at_once.to_string()),
             (&self.per_server, prefs.per_server.to_string()),
+            (&self.speed, prefs.speed_limit.to_string()),
             (&self.clear, prefs.clear_finished.token().to_owned()),
         ] {
             select.update(cx, |select, cx| {
@@ -2063,6 +2098,7 @@ const KEYWORDS: &[(&str, &str)] = &[
         "downloads parallel simultaneous queue concurrent",
     ),
     ("Per server", "downloads connections host limit site"),
+    ("Speed limit", "downloads bandwidth throttle slow rate cap"),
     ("Save to", "download folder destination location links"),
     ("Finished downloads", "clear list remove history day quit"),
     ("Toolbar", "downloads button hide show"),
@@ -2919,6 +2955,13 @@ impl SettingsPane {
                     ),
                 )
                 .description("The most connections to one server, over all files."),
+            )
+            .row(
+                Row::new(
+                    "Speed limit",
+                    row("settings-dl-speed", c.speed.clone().into_any_element()),
+                )
+                .description("For all downloads together. A change applies at once."),
             )
             .row(
                 Row::new(

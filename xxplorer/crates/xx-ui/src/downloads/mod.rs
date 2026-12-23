@@ -124,6 +124,7 @@ fn options(prefs: &DownloadPrefs) -> DownloadOptions {
         streams: prefs.streams as usize,
         at_once: prefs.at_once as usize,
         per_server: prefs.per_server as usize,
+        speed_limit: (prefs.speed_limit > 0).then(|| u64::from(prefs.speed_limit) * 1000),
         ..DownloadOptions::default()
     }
 }

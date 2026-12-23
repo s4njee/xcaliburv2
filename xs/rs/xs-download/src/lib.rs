@@ -10,6 +10,7 @@ mod name;
 mod pieces;
 mod progress;
 mod save;
+mod speed;
 mod stage;
 
 use sha2::{Digest, Sha256, Sha512};
@@ -31,6 +32,7 @@ use pieces::{even, Next, Piece, Pieces};
 use progress::Stream;
 pub use progress::{Progress, ServerAnswer, Snapshot, StreamSnapshot, StreamState, ValidatorKind};
 use save::Saver;
+pub use speed::SpeedLimit;
 use stage::{check_destination, looks_complete, parent, resume_prefix, Stage};
 pub use stage::{discard, saved};
 
@@ -49,6 +51,8 @@ pub struct Settings {
     /// At most this many connections open to one server over all of the client's downloads, when
     /// set. A stream over the limit waits for its turn.
     pub server_connections: Option<usize>,
+    /// The most bytes per second, shared by everything that has the same one.
+    pub speed: Option<std::sync::Arc<SpeedLimit>>,
     /// No file is split into pieces smaller than this, in bytes. A stream that takes over part of
     /// another's piece leaves and takes at least this much, and never less than 1 MiB.
     pub min_split: u64,
@@ -75,6 +79,7 @@ impl Default for Settings {
             connections: DEFAULT_CONNECTIONS,
             host_connections: None,
             server_connections: None,
+            speed: None,
             min_split: 1,
             tries: 3,
             retry_wait: Duration::from_secs(1),
@@ -315,6 +320,15 @@ impl Client {
         }
         claims.insert(path.into(), url.clone());
         Ok(())
+    }
+
+    /// Reads some of a file, within the speed limit.
+    fn file_read(&self, control: &Control, body: &mut impl Read, buf: &mut [u8]) -> Result<usize> {
+        let Some(speed) = &self.settings.speed else { return network_read(control, body, buf) };
+        let most = speed.turn(control, buf.len())?;
+        let n = network_read(control, body, &mut buf[..most])?;
+        speed.charge(n);
+        Ok(n)
     }
 
     /// Reads a small file into memory: at most `limit` bytes of it.
@@ -720,7 +734,7 @@ impl Job<'_> {
             let result = (|| {
                 while pos < asked {
                     let want = (asked - pos).min(buf.len() as u64) as usize;
-                    let n = network_read(control, &mut reader, &mut buf[..want])?;
+                    let n = self.client.file_read(control, &mut reader, &mut buf[..want])?;
                     if n == 0 {
                         return Err(Failure::Retry("short HTTP range".into(), None));
                     }
@@ -805,7 +819,7 @@ impl Job<'_> {
             let mut reader = res.into_body().into_reader();
             let mut pos = 0;
             loop {
-                let n = network_read(control, &mut reader, &mut buf)?;
+                let n = self.client.file_read(control, &mut reader, &mut buf)?;
                 if n == 0 {
                     break;
                 }

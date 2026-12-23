@@ -140,6 +140,7 @@
 //! streams = 4                  # connections per download, 1–16
 //! at_once = 4                  # downloads running together, 1–16
 //! per_server = 8               # connections to one server over all downloads, 1–64
+//! speed_limit = 0              # KB per second over all downloads; 0 is no limit
 //! folder = "~/Downloads"       # where links go when the folder in view can't take files
 //! clear_finished = "never"     # never, quit (gone at the next start) or day (a day later)
 //! toolbar_button = true        # the button; the panel stays in the menus and on its key
@@ -677,6 +678,7 @@ pub const SECTION_KEYS: &[(&str, &[(&str, &str)])] = &[
             ("downloads", "streams"),
             ("downloads", "at_once"),
             ("downloads", "per_server"),
+            ("downloads", "speed_limit"),
             ("downloads", "folder"),
             ("downloads", "clear_finished"),
             ("downloads", "toolbar_button"),
@@ -1787,6 +1789,8 @@ pub struct DownloadPrefs {
     pub at_once: u32,
     /// Connections to one server over all downloads, 1–64.
     pub per_server: u32,
+    /// KB (1000 bytes) per second over all downloads; 0 is no limit.
+    pub speed_limit: u32,
     /// Where links go when the folder in view can't take files; `None` is the system's
     /// Downloads folder.
     pub folder: Option<std::path::PathBuf>,
@@ -1800,6 +1804,7 @@ impl Default for DownloadPrefs {
             streams: 4,
             at_once: 4,
             per_server: 8,
+            speed_limit: 0,
             folder: None,
             clear_finished: ClearFinished::Never,
             toolbar_button: true,
@@ -2253,6 +2258,7 @@ impl Config {
             ("streams", old.streams, new.streams),
             ("at_once", old.at_once, new.at_once),
             ("per_server", old.per_server, new.per_server),
+            ("speed_limit", old.speed_limit, new.speed_limit),
         ] {
             if old != new {
                 save_value(file, "downloads", key, i64::from(new).into())?;
@@ -2587,15 +2593,16 @@ fn parse_downloads(doc: &DocumentMut, prefs: &mut DownloadPrefs) -> Option<Probl
             "config.toml: downloads.{key} must be {what}"
         )));
     };
-    for (key, most, slot) in [
-        ("streams", 16, &mut prefs.streams),
-        ("at_once", 16, &mut prefs.at_once),
-        ("per_server", 64, &mut prefs.per_server),
+    for (key, least, most, slot) in [
+        ("streams", 1, 16, &mut prefs.streams),
+        ("at_once", 1, 16, &mut prefs.at_once),
+        ("per_server", 1, 64, &mut prefs.per_server),
+        ("speed_limit", 0, 10_000_000, &mut prefs.speed_limit),
     ] {
         if let Some(value) = get(key) {
-            match value.as_integer().filter(|n| (1..=most).contains(n)) {
+            match value.as_integer().filter(|n| (least..=most).contains(n)) {
                 Some(n) => *slot = n as u32,
-                None => bad(key, format!("a number from 1 to {most}")),
+                None => bad(key, format!("a number from {least} to {most}")),
             }
         }
     }
@@ -3261,6 +3268,7 @@ mod tests {
         std::fs::write(&file, "[downloads]\nstreams = 4 # keep\n").unwrap();
         let new = DownloadPrefs {
             per_server: 16,
+            speed_limit: 2500,
             folder: Some("/data/in".into()),
             clear_finished: ClearFinished::Quit,
             ..DownloadPrefs::default()
