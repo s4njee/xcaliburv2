@@ -359,6 +359,13 @@ impl FormatView {
         if typed.as_deref() != Some(word.as_str()) {
             return;
         }
+        // An image is being written to it (IMG-I3).
+        let device = choice.target.whole.device.clone();
+        if crate::operations::running_on(&[device], cx) > 0 {
+            self.error = Some("Another job is writing to this drive".into());
+            cx.notify();
+            return;
+        }
         let what = format!(
             "Formatting {} as {}…",
             choice_label(&choice).trim(),

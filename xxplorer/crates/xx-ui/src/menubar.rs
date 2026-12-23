@@ -305,6 +305,7 @@ pub fn menus(state: &State) -> Vec<Menu> {
             MenuItem::separator(),
             item("Select All", SelectAll, browsing.is_some()),
             item("Invert Selection", InvertSelection, browsing.is_some()),
+            item("Select Matching…", SelectMatching, browsing.is_some()),
             item("Deselect All", ClearSelection, some),
             MenuItem::separator(),
             item("Filter This Folder", FocusSearch, files.is_some()),

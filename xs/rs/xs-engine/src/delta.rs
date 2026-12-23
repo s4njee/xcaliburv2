@@ -123,7 +123,7 @@ fn read_exact_at(file: &File, mut buffer: &mut [u8], mut offset: i64) -> io::Res
 /// basis, with the C++ block size and block checksums. A path that changed while
 /// it was read is refused. With `snapshot`, later writes to the destination must
 /// not change the bytes that COPY records can reference.
-pub fn destination_basis(path: &Path, checksums: DeltaChecksums, seed: u64, snapshot: bool) -> io::Result<Option<DeltaBasis>> {
+pub fn destination_basis(path: &Path, checksums: DeltaChecksums, seed: u64, snapshot: bool, block: u32) -> io::Result<Option<DeltaBasis>> {
     let file = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path) {
         Ok(file) => file,
         Err(_) => return Ok(None),
@@ -136,7 +136,11 @@ pub fn destination_basis(path: &Path, checksums: DeltaChecksums, seed: u64, snap
         Ok(size) => size,
         Err(_) => return Ok(None),
     };
-    let block_size = (2.0 * (size as f64).sqrt()).clamp(1024.0, f64::from(DELTA_MAX_BLOCK)) as u32 & !7;
+    let mut block_size = (2.0 * (size as f64).sqrt()).clamp(1024.0, f64::from(DELTA_MAX_BLOCK)) as u32 & !7;
+    let given = block.clamp(1024, DELTA_MAX_BLOCK) & !7;
+    if block != 0 && size / i64::from(given) < i64::from(DELTA_MAX_BLOCKS) {
+        block_size = given;
+    }
     let count = (u64::try_from((size - 1) / i64::from(block_size) + 1)).unwrap_or(0);
     if count == 0 || count > u64::from(DELTA_MAX_BLOCKS) {
         return Ok(None);
@@ -572,8 +576,8 @@ mod tests {
         std::fs::write(basis_file.path(), &bytes).unwrap();
         let seed = 8941;
         let checksums = ChecksumSuite::from_features(xs_wire::feature::DELTA | xs_wire::feature::DELTA_SEED).delta;
-        let basis = destination_basis(basis_file.path(), checksums, seed, false).unwrap().unwrap();
-        let legacy = destination_basis(basis_file.path(), ChecksumSuite::LEGACY.delta, 0, false).unwrap().unwrap();
+        let basis = destination_basis(basis_file.path(), checksums, seed, false, 0).unwrap().unwrap();
+        let legacy = destination_basis(basis_file.path(), ChecksumSuite::LEGACY.delta, 0, false, 0).unwrap().unwrap();
         assert_ne!(basis.signature.blocks[0].strong, legacy.signature.blocks[0].strong);
         assert_eq!(basis.signature.blocks[0].weak, legacy.signature.blocks[0].weak);
         let mut scratch = Vec::new();

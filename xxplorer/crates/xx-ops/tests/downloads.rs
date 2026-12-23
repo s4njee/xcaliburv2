@@ -58,6 +58,10 @@ struct State {
     bytes: Vec<u8>,
     plan: Plan,
     requests: Mutex<Vec<String>>,
+    /// Each request's path and `Authorization` header.
+    tokens: Mutex<Vec<(String, Option<String>)>>,
+    /// First and last byte of every range asked for.
+    ranges: Mutex<Vec<(usize, usize)>>,
     sent: AtomicU64,
     open: Mutex<Vec<Arc<TcpStream>>>,
     most_open: AtomicUsize,
@@ -79,6 +83,8 @@ impl Server {
             bytes: (0..size).map(|i| ((i * 7 + i / 251) % 251) as u8).collect(),
             plan: Box::new(plan),
             requests: Mutex::default(),
+            tokens: Mutex::default(),
+            ranges: Mutex::default(),
             sent: AtomicU64::new(0),
             open: Mutex::default(),
             most_open: AtomicUsize::new(0),
@@ -178,13 +184,16 @@ fn serve(mut connection: &TcpStream, state: &State) -> std::io::Result<()> {
         .unwrap_or("/")
         .trim_start_matches('/')
         .to_owned();
-    let mut range = None;
+    let (mut range, mut token) = (None, None);
     loop {
         line.clear();
         if reader.read_line(&mut line)? == 0 || line == "\r\n" {
             break;
         }
         let lower = line.trim().to_ascii_lowercase();
+        if lower.starts_with("authorization: ") {
+            token = Some(line.trim()[15..].to_owned());
+        }
         if let Some((first, last)) = lower
             .strip_prefix("range: bytes=")
             .and_then(|r| r.split_once('-'))
@@ -195,6 +204,7 @@ fn serve(mut connection: &TcpStream, state: &State) -> std::io::Result<()> {
             ));
         }
     }
+    state.tokens.lock().unwrap().push((path.clone(), token));
     let before = {
         let mut requests = state.requests.lock().unwrap();
         let before = requests.iter().filter(|p| **p == path).count();
@@ -217,6 +227,7 @@ fn serve(mut connection: &TcpStream, state: &State) -> std::io::Result<()> {
     let size = reply.claim.unwrap_or(state.bytes.len() as u64);
     let body = match range.filter(|_| reply.ranges) {
         Some((first, last)) => {
+            state.ranges.lock().unwrap().push((first, last));
             write!(
                 connection,
                 "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {first}-{last}/{size}\r\nContent-Length: {}\r\n{head}\r\n",
@@ -937,13 +948,18 @@ fn a_killed_download_continues() {
     // What was saved is still there.
     assert!(row.done >= 16 * MIB as u64, "{row:?}");
     std::thread::sleep(Duration::from_millis(200));
-    let before = server.sent();
+    let before = server.state.ranges.lock().unwrap().len();
     setup.queue.resume(id).unwrap();
     server.assert_whole(&setup.done(id).path());
-    let again = server.sent() - before;
-    // It didn't start over. Not to the byte: a stream that another takes work from is cut off with
-    // some of what the server sent still on its way.
-    assert!(again <= SIZE as u64 - row.done / 2, "{again} for {row:?}");
+    // It asked only for what was missing. What the server sent would say less: a stream that another
+    // takes work from is cut off with some of it still on its way. The probe asks for one byte.
+    let ranges = server.state.ranges.lock().unwrap()[before..].to_vec();
+    let mut asked = vec![false; SIZE];
+    for &(first, last) in ranges.iter().filter(|range| **range != (0, 0)) {
+        asked[first..=last].fill(true);
+    }
+    let asked = asked.iter().filter(|asked| **asked).count() as u64;
+    assert_eq!(asked, SIZE as u64 - row.done, "{ranges:?} for {row:?}");
     assert_eq!(setup.names(), ["big.iso"]);
 }
 
@@ -1068,4 +1084,87 @@ fn finished_ones_can_leave_the_list_by_age() {
     let left: Vec<_> = setup.queue.rows().iter().map(|row| row.id).collect();
     assert_eq!(left, [ids[1]], "what failed is still to be dealt with");
     assert_eq!(setup.names(), ["good"], "the file stays");
+}
+
+/// Headers for sites from a function.
+fn signed_in(
+    lookup: impl Fn(&str) -> Result<Vec<(String, String)>, String> + Send + Sync + 'static,
+) -> DownloadOptions {
+    DownloadOptions {
+        sign_in: Some(SignIn(Arc::new(lookup))),
+        ..options()
+    }
+}
+
+#[test]
+fn a_saved_header_goes_to_its_own_site_only() {
+    let away = Server::new(2 * MIB, |_, _| good());
+    let location = format!("Location: {}/elsewhere\r\n", away.url);
+    let home = Server::new(5 * MIB, move |path, _| match path {
+        "away" => Reply {
+            headers: location.clone(),
+            ..status(302)
+        },
+        _ => good(),
+    });
+    let site = home.url.trim_start_matches("http://").to_owned();
+    let s = setup(signed_in(move |asked| {
+        assert_eq!(asked, site);
+        Ok(vec![("Authorization".into(), "Bearer one".into())])
+    }));
+    let links = vec![home.link("file", &s.folder), home.link("away", &s.folder)];
+    for id in s.queue.add(links).unwrap() {
+        s.done(id);
+    }
+    let tokens = home.state.tokens.lock().unwrap();
+    assert!(tokens.len() > 3, "{tokens:?}");
+    for (path, token) in tokens.iter() {
+        assert_eq!(token.as_deref(), Some("Bearer one"), "{path}");
+    }
+    let tokens = away.state.tokens.lock().unwrap();
+    assert!(!tokens.is_empty() && tokens.iter().all(|(_, token)| token.is_none()));
+}
+
+#[test]
+fn a_new_token_does_not_start_a_paused_download_over() {
+    let server = Server::new(4 * MIB, |_, _| slow(MIB));
+    let token = Arc::new(Mutex::new("one"));
+    let s = setup(signed_in({
+        let token = token.clone();
+        move |_| {
+            Ok(vec![(
+                "Authorization".into(),
+                (*token.lock().unwrap()).into(),
+            )])
+        }
+    }));
+    let id = s.queue.add(vec![server.link("file", &s.folder)]).unwrap()[0];
+    s.until(id, |row| row.done > MIB as u64);
+    s.queue.pause(id).unwrap();
+    s.until(id, |row| row.state == DownloadState::Paused);
+    *token.lock().unwrap() = "two";
+    s.queue.resume(id).unwrap();
+    server.assert_whole(&s.done(id).path());
+    // What was in flight at the pause may come twice.
+    assert!(server.sent() < 6 * MIB as u64, "{}", server.sent());
+    let tokens = server.state.tokens.lock().unwrap();
+    assert_eq!(tokens.first().unwrap().1.as_deref(), Some("one"));
+    assert_eq!(tokens.last().unwrap().1.as_deref(), Some("two"));
+}
+
+#[test]
+fn a_header_that_cannot_be_read_or_sent_fails_the_download_without_a_request() {
+    let server = Server::new(MIB, |_, _| good());
+    let s = setup(signed_in(|_| Err("the keyring is locked".into())));
+    let id = s.queue.add(vec![server.link("file", &s.folder)]).unwrap()[0];
+    let message = s.failed(id);
+    assert!(message.contains("the keyring is locked"), "{message}");
+    let s = setup(signed_in(|_| {
+        Ok(vec![("Authorization".into(), "hunter2\r\nX: y".into())])
+    }));
+    let id = s.queue.add(vec![server.link("file", &s.folder)]).unwrap()[0];
+    let message = s.failed(id);
+    assert!(!message.contains("hunter2"), "{message}");
+    assert_eq!(server.requests("file"), 0);
+    assert!(s.names().is_empty());
 }

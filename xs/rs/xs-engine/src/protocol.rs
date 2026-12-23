@@ -460,11 +460,20 @@ pub struct Ownership {
     pub group: Vec<u8>,
     pub user_set: bool,
     pub group_set: bool,
+    /// `--usermap` and `--groupmap` as given; `init` reads them into the rules.
+    pub user_map: Vec<u8>,
+    pub group_map: Vec<u8>,
+    pub user_rules: Vec<crate::idmap::Rule>,
+    pub group_rules: Vec<crate::idmap::Rule>,
     pub uid: Option<u32>,
     pub gid: Option<u32>,
 }
 
 impl Ownership {
+    pub fn maps(&self) -> bool {
+        !self.user_map.is_empty() || !self.group_map.is_empty()
+    }
+
     pub fn requested(&self) -> bool {
         self.user_set || self.group_set
     }
@@ -474,6 +483,8 @@ impl Ownership {
     pub fn init(&mut self) -> Result<(), String> {
         self.uid = None;
         self.gid = None;
+        self.user_rules = crate::idmap::rules(&self.user_map, "usermap", crate::ffi::user_id)?;
+        self.group_rules = crate::idmap::rules(&self.group_map, "groupmap", crate::ffi::group_id)?;
         if self.user_set {
             self.uid = resolve(&self.user, crate::ffi::user_id)?;
             if self.uid.is_none() {
@@ -498,7 +509,7 @@ impl Ownership {
     }
 }
 
-fn resolve(name: &[u8], lookup: fn(&[u8]) -> Option<u32>) -> Result<Option<u32>, String> {
+pub(crate) fn resolve(name: &[u8], lookup: fn(&[u8]) -> Option<u32>) -> Result<Option<u32>, String> {
     if !name.is_empty() && name.iter().all(u8::is_ascii_digit) {
         let mut value = 0u64;
         for &byte in name {
@@ -687,6 +698,17 @@ pub struct Options {
     /// `--newer-than` and `--older-than`: files changed from the first moment on and before the
     /// second.
     pub age: Option<(i64, i64)>,
+    /// `--block-size`: the bytes in a block of a delta, 0 to go by the file's size.
+    pub block_size: u32,
+    /// `--fuzzy`: compare a file that is new here with one of a similar name.
+    pub fuzzy: bool,
+    /// `--detect-renames`: compare a file that is new here with one of the same size and time
+    /// elsewhere in the destination.
+    pub detect_renames: bool,
+    /// `--super` or `--no-super`: whether to do what only root may, whoever this is.
+    pub super_user: Option<bool>,
+    /// `--fake-super`: this end keeps what only root may set in an attribute (fake_super.rs).
+    pub fake_super: bool,
     /// Keep the start of a large file whose copy stops (UX-U30): what a client asks for when
     /// its options say nothing of such files. `keeps_large` is whether both ends do.
     pub keep_large: bool,
@@ -839,6 +861,11 @@ impl Default for Options {
             no_clone: false,
             direct_new: false,
             age: None,
+            block_size: 0,
+            fuzzy: false,
+            detect_renames: false,
+            super_user: None,
+            fake_super: false,
             keep_large: false,
             device_numbers: false,
             make_parents: false,
@@ -872,6 +899,25 @@ impl Options {
     /// Whether the destination gets owners: `-o` alone says only that they are sent.
     pub fn sets_owner(&self) -> bool {
         self.owner && self.plain_disk.is_none()
+    }
+
+    /// Whether an entry's owner is set here, or kept for it. A symlink has no attribute to keep
+    /// it in.
+    pub fn gives_owner(&self, kind: u8) -> bool {
+        self.sets_owner() && (self.as_root() || (self.fake_super && kind != T_LNK))
+    }
+
+    pub fn can_set_gid(&self, gid: u32) -> bool {
+        match self.super_user {
+            Some(true) => true,
+            Some(false) => crate::ffi::in_group(gid),
+            None => crate::ffi::can_set_gid(gid),
+        }
+    }
+
+    /// Whether to do what only root may.
+    pub fn as_root(&self) -> bool {
+        self.super_user.unwrap_or_else(crate::ffi::is_root)
     }
 
     pub fn sets_group(&self) -> bool {

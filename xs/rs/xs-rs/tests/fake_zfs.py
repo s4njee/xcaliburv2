@@ -100,6 +100,13 @@ def main(argv):
     if command in state.get("deny", []):
         target = args[-1] if args else ""
         fail(f"cannot {command} '{target}': permission denied")
+    if command == "list" and args[-1][:1] in "/.":
+        path = os.path.realpath(args[-1])
+        found = [d for d in state["datasets"] if (path + "/").startswith(os.path.realpath(d["mountpoint"]) + "/")]
+        if not found:
+            fail(f"cannot open '{args[-1]}': not a ZFS filesystem")
+        print(max(found, key=lambda d: len(d["mountpoint"]))["name"])
+        return
     if command == "list" and "filesystem" in args:
         for dataset in state["datasets"]:
             print(f"{dataset['name']}\t{dataset['mountpoint']}\tyes")

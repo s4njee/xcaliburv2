@@ -48,6 +48,7 @@ const FILES: &[(&str, &[u8])] = icons!(
     "folder-tree",
     "folder-line",
     "folder-line-thin",
+    "folder-plus",
     "gallery-view",
     "globe",
     "grid",

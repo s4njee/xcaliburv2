@@ -225,13 +225,15 @@ fn stat_entry_in(path: &Path, parent_dev: Option<u64>) -> Option<Entry> {
     Some(e)
 }
 
+/// Whether the system itself hides this item, whatever its name: on a Mac, by the flag that
+/// `~/Library` has, and the system folders of `/`.
 #[cfg(target_os = "linux")]
-fn platform_hidden(_: &Path, _: &std::fs::Metadata) -> bool {
+pub fn platform_hidden(_: &Path, _: &std::fs::Metadata) -> bool {
     false
 }
 
 #[cfg(target_os = "macos")]
-fn platform_hidden(path: &Path, meta: &std::fs::Metadata) -> bool {
+pub fn platform_hidden(path: &Path, meta: &std::fs::Metadata) -> bool {
     use std::os::macos::fs::MetadataExt;
     meta.st_flags() & libc::UF_HIDDEN != 0
         || (path.parent() == Some(Path::new("/"))

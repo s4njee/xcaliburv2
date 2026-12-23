@@ -4,6 +4,7 @@
 //! The queue does its work on its own threads. This reads it a few times a second while anything
 //! runs, and not at all otherwise.
 
+pub(crate) mod headers;
 mod notice;
 mod panel;
 mod text;
@@ -16,9 +17,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext, Bounds, Context, Entity, Global, Hsla, InteractiveElement, IntoElement,
-    ParentElement, PathBuilder, Pixels, Role, StatefulInteractiveElement, Styled, Window, WindowId,
-    canvas, div, point,
+    App, AppContext, Bounds, Context, Entity, Global, Hsla, InteractiveElement, ParentElement,
+    PathBuilder, Pixels, Role, StatefulInteractiveElement, Styled, Window, WindowId, canvas, div,
+    point,
 };
 use xx_core::config::{ClearFinished, DownloadPrefs};
 use xx_ops::downloads::{
@@ -124,6 +125,8 @@ fn options(prefs: &DownloadPrefs) -> DownloadOptions {
         streams: prefs.streams as usize,
         at_once: prefs.at_once as usize,
         per_server: prefs.per_server as usize,
+        speed_limit: (prefs.speed_limit > 0).then(|| u64::from(prefs.speed_limit) * 1000),
+        sign_in: Some(headers::sign_in()),
         ..DownloadOptions::default()
     }
 }
@@ -417,7 +420,7 @@ pub(crate) fn button(
     p: Palette,
     window: &Window,
     cx: &App,
-) -> Option<impl IntoElement> {
+) -> Option<mkit::tooltip::Tooltip> {
     let downloads = view(cx)?;
     let downloads = downloads.read(cx);
     let badge = downloads.badge();

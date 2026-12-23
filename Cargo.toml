@@ -370,6 +370,7 @@ xx-archive = { path = "xxplorer/crates/xx-archive" }
 xx-convert = { path = "xxplorer/crates/xx-convert" }
 xx-core = { path = "xxplorer/crates/xx-core" }
 xx-desktop = { path = "xxplorer/crates/xx-desktop" }
+xx-image = { path = "xxplorer/crates/xx-image" }
 xx-du = { path = "xxplorer/crates/xx-du" }
 xx-gallery = { path = "xxplorer/crates/xx-gallery" }
 xx-meta = { path = "xxplorer/crates/xx-meta" }

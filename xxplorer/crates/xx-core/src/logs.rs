@@ -29,6 +29,27 @@ pub fn folder() -> PathBuf {
     }
 }
 
+/// What the log and the old ones beside it say, oldest first.
+pub fn read_all(folder: &Path) -> String {
+    let names = (1..=OLD_LOGS).rev().map(|n| format!("{LOG}.{n}"));
+    (names.chain([LOG.to_owned()]))
+        .filter_map(|name| fs::read(folder.join(name)).ok())
+        .map(|text| String::from_utf8_lossy(&text).into_owned())
+        .collect()
+}
+
+/// Save `text` as `path`, readable by nobody else.
+pub fn write_private(path: &Path, text: &str) -> io::Result<()> {
+    let mut file = private().write(true).truncate(true).open(path)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()
+}
+
+/// How many crash reports are kept in `folder`.
+pub fn crash_reports(folder: &Path) -> usize {
+    reports(folder).len()
+}
+
 pub fn make_folder(folder: &Path) -> io::Result<()> {
     DirBuilder::new().recursive(true).mode(0o700).create(folder)
 }
@@ -153,9 +174,8 @@ fn write_report(folder: &Path, about: &str, panic: &PanicHookInfo<'_>) -> io::Re
     Ok(path)
 }
 
-/// Keep the newest [`MAX_REPORTS`]. Their names sort by time.
-fn drop_old_reports(folder: &Path) {
-    let mut reports: Vec<PathBuf> = fs::read_dir(folder)
+fn reports(folder: &Path) -> Vec<PathBuf> {
+    fs::read_dir(folder)
         .into_iter()
         .flatten()
         .flatten()
@@ -165,7 +185,12 @@ fn drop_old_reports(folder: &Path) {
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| name.starts_with("crash-") && name.ends_with(".txt"))
         })
-        .collect();
+        .collect()
+}
+
+/// Keep the newest [`MAX_REPORTS`]. Their names sort by time.
+fn drop_old_reports(folder: &Path) {
+    let mut reports = reports(folder);
     reports.sort();
     let extra = reports.len().saturating_sub(MAX_REPORTS);
     for path in &reports[..extra] {
@@ -210,6 +235,8 @@ mod tests {
         log = LogFile::with_limit(folder.clone(), 20);
         log.write_all(b"again\n").unwrap();
         assert_eq!(read("xxplorer.log"), "line 008\nagain\n");
+        let all = read_all(&folder);
+        assert!(all.starts_with("line 004\n") && all.ends_with("again\n"));
         let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&folder), 0o700);
         assert_eq!(mode(&folder.join("xxplorer.log")), 0o600);

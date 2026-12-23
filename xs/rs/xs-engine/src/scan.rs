@@ -99,6 +99,15 @@ pub fn attrs_from(m: &fs::Metadata) -> Attrs {
     }
 }
 
+/// A folder's attributes, with what `--fake-super` kept for it.
+fn attrs_at(path: &Path, m: &fs::Metadata, opts: &Options) -> Attrs {
+    let mut attrs = attrs_from(m);
+    if let Some(kept) = crate::fake_super::read(opts, path, true) {
+        (attrs.mode, attrs.uid, attrs.gid) = (kept.mode & 0o7777, kept.uid, kept.gid);
+    }
+    attrs
+}
+
 pub(crate) fn kind_of(m: &fs::Metadata) -> u8 {
     let ft = m.file_type();
     if ft.is_file() {
@@ -192,6 +201,7 @@ fn entry_from(path: &Path, name: Vec<u8>, m: &fs::Metadata, opts: &Options) -> i
         sum: [0; 2],
     };
     let mut entry = SourceEntry { meta, path: path.to_path_buf(), also: Vec::new() };
+    crate::fake_super::see(opts, path, &mut entry.meta);
     if opts.copy_devices && !opts.list_only && (kind == T_CHR || kind == T_BLK) {
         device_as_file(&mut entry.meta, path);
     }
@@ -246,7 +256,9 @@ fn scan_bulk(path: &Path, rel: &[u8], opts: &Options) -> Option<Vec<SourceEntry>
                     selected: false,
                     sum: [0; 2],
                 };
-                SourceEntry { meta, path: child, also: Vec::new() }
+                let mut entry = SourceEntry { meta, path: child, also: Vec::new() };
+                crate::fake_super::see(opts, &entry.path, &mut entry.meta);
+                entry
             }
             _ => match entry_for(&child, item.name.clone(), opts) {
                 Ok(entry) => entry,
@@ -441,7 +453,7 @@ pub fn build_root(sources: &[OsString], opts: &Options) -> io::Result<SourceRoot
                 }
             }
             if attrs.is_none() {
-                attrs = Some(attrs_from(&m));
+                attrs = Some(attrs_at(&path, &m, opts));
                 base = path.clone();
             }
         } else {
@@ -478,7 +490,7 @@ pub fn build_root_for_walk(sources: &[OsString], opts: &Options) -> io::Result<(
             if let Ok(m) = stat_for(&path, opts) {
                 if kind_of(&m) == T_DIR && !guarded_directory(&path, m.dev(), m.ino(), opts) {
                     if let Ok(runs) = DirRuns::open(&path, b"", opts) {
-                        let attrs = Some(attrs_from(&m));
+                        let attrs = Some(attrs_at(&path, &m, opts));
                         let root = SourceRoot { attrs, entries: Vec::new(), base: path, single: false, selection: None };
                         return Ok((root, Some(runs)));
                     }
@@ -762,7 +774,7 @@ pub fn build_selection(sources: &[OsString], names: Option<&[Vec<u8>]>, opts: &O
                 meta: EntryMeta {
                     name: name.clone(),
                     kind: T_DIR,
-                    attrs: attrs_from(&implied_meta),
+                    attrs: attrs_at(&physical, &implied_meta, opts),
                     size: implied_meta.len() as i64,
                     link: Vec::new(),
                     rdev: 0,
@@ -777,13 +789,13 @@ pub fn build_selection(sources: &[OsString], names: Option<&[Vec<u8>]>, opts: &O
             logical = join_rel(&logical, &name);
             let slot = selection.dirs.entry(logical.clone()).or_default();
             if slot.attrs.is_none() {
-                slot.attrs = Some(attrs_from(&implied_meta));
+                slot.attrs = Some(attrs_at(&physical, &implied_meta, opts));
             }
             start = end + 1;
         }
         let name = path.logical[start..].to_vec();
         if name.is_empty() {
-            let attrs = attrs_from(&metadata);
+            let attrs = attrs_at(&path.physical, &metadata, opts);
             selection.root_attrs = Some(attrs.clone());
             selection.root_base = PathBuf::from(OsString::from_vec(join_rel(path.physical.as_os_str().as_bytes(), b".")));
             any_contents = true;
@@ -857,7 +869,7 @@ pub fn build_partial(
     filters: &FilterList,
 ) -> io::Result<SourceRoot> {
     let root_meta = stat_for(base, opts)?;
-    let root_attrs = attrs_from(&root_meta);
+    let root_attrs = attrs_at(base, &root_meta, opts);
     let mut selection = Selection { root_attrs: Some(root_attrs.clone()), root_base: base.to_path_buf(), ..Selection::default() };
     selection.dirs.insert(Vec::new(), SelectedDir { attrs: Some(root_attrs.clone()), ..SelectedDir::default() });
     // Each directory's filter context, folded down from the root as the walk would.

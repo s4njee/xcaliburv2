@@ -287,6 +287,11 @@ mod tests {
         assert!(notes.note.is_some());
         // Its lock goes with its descriptors, and nothing is cleaned up.
         notes.note = None;
+        // Here they may last a moment longer than in a killed run: in the thread that writes the
+        // note out, or in a program that another test is just starting.
+        let note = File::open(note_path(dir, &temp)).unwrap();
+        let free = (0..500).any(|_| lock(&note) || { std::thread::sleep(std::time::Duration::from_millis(10)); false });
+        assert!(free, "the note is still locked");
         temp
     }
 

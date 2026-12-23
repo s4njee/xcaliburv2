@@ -9,7 +9,7 @@ use std::ops::Deref;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
 
 use xs_wire::io_control::IoControl;
@@ -36,6 +36,7 @@ pub(super) mod data;
 mod delete;
 pub(super) mod dir;
 pub(super) mod index;
+mod similar;
 
 use data::{
     apply_write, cleanup_partial, data_charge, data_job, drain_writes, finish_ready, process_delta_request, settle,
@@ -258,6 +259,8 @@ pub(super) struct Receiving<'a> {
     deleted: AtomicU64,
     /// --delete's extras, removed once every file is in place.
     deletions: Mutex<Vec<(delete::Candidate, DirectoryCharge)>>,
+    /// `--detect-renames`: what the destination held when the first new file came.
+    moved: OnceLock<similar::Index>,
     /// Deletions counted against --max-delete, and whether it stopped them.
     delete_count: AtomicU64,
     delete_limited: AtomicBool,
@@ -818,7 +821,7 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
     // Before anything is written: this run changes the destination, so whatever was
     // recorded about it no longer holds (registry.rs). A journal run gets the mark to
     // compare, and an indexed one its index.
-    let want_index = !opts.list_only && ((opts.dest_index && !opts.am_server) || features & feature::DEST_INDEX != 0);
+    let want_index = !opts.list_only && !opts.fake_super && ((opts.dest_index && !opts.am_server) || features & feature::DEST_INDEX != 0);
     let begin = crate::registry::begin(&dest_path, opts, want_index);
     if features & feature::JOURNAL != 0 {
         output.send(frame_type::JOURNAL, &begin.mark.clone().unwrap_or_default())?;
@@ -850,6 +853,7 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
         created_links: AtomicU64::new(0),
         deleted: AtomicU64::new(0),
         deletions: Mutex::new(Vec::new()),
+        moved: OnceLock::new(),
         delete_count: AtomicU64::new(0),
         digests: !opts.dry_run
             && if opts.am_server {

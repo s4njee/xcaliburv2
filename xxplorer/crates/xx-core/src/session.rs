@@ -21,6 +21,8 @@ pub struct TabState {
     pub right_view: PaneView,
     /// Pinned (UI-13): narrow, among the first tabs, and kept by Close other tabs.
     pub pinned: bool,
+    /// A Disk Usage tab of `left`.
+    pub disk_usage: bool,
 }
 
 impl TabState {
@@ -33,6 +35,7 @@ impl TabState {
             left_view: PaneView::default(),
             right_view: PaneView::default(),
             pinned: false,
+            disk_usage: false,
         }
     }
 }
@@ -113,6 +116,10 @@ impl SessionStore {
             "CREATE TABLE IF NOT EXISTS session_pinned (
                  window_position INTEGER NOT NULL, tab_position INTEGER NOT NULL,
                  PRIMARY KEY (window_position, tab_position)
+             );
+             CREATE TABLE IF NOT EXISTS session_disk_usage (
+                 window_position INTEGER NOT NULL, tab_position INTEGER NOT NULL,
+                 PRIMARY KEY (window_position, tab_position)
              );",
         )?;
         Ok(Self(conn))
@@ -132,6 +139,9 @@ impl SessionStore {
         let mut pinned = self
             .0
             .prepare("SELECT tab_position FROM session_pinned WHERE window_position = ?")?;
+        let mut disk_usage = self
+            .0
+            .prepare("SELECT tab_position FROM session_disk_usage WHERE window_position = ?")?;
         let mut panes = self.0.prepare(
             "SELECT side, scroll, selection FROM session_pane
              WHERE window_position = ? AND tab_position = ?",
@@ -184,6 +194,7 @@ impl SessionStore {
                             left_view: PaneView::default(),
                             right_view: PaneView::default(),
                             pinned: false,
+                            disk_usage: false,
                         },
                     ))
                 })?
@@ -191,7 +202,11 @@ impl SessionStore {
             let pinned_rows = pinned
                 .query_map([position], |row| row.get::<_, i64>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
+            let disk_usage_rows = disk_usage
+                .query_map([position], |row| row.get::<_, i64>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
             for (tab_position, tab) in &mut tabs {
+                tab.disk_usage = disk_usage_rows.contains(tab_position);
                 tab.pinned = pinned_rows.contains(tab_position);
             }
             for (tab_position, tab) in &mut tabs {
@@ -233,6 +248,7 @@ impl SessionStore {
              DELETE FROM session_native;",
         )?;
         tx.execute("DELETE FROM session_pinned", [])?;
+        tx.execute("DELETE FROM session_disk_usage", [])?;
         {
             let mut window_stmt = tx.prepare(
                 "INSERT INTO session_window
@@ -289,6 +305,13 @@ impl SessionStore {
                     if tab.pinned {
                         tx.execute(
                             "INSERT INTO session_pinned (window_position, tab_position)
+                             VALUES (?, ?)",
+                            params![position as i64, index as i64],
+                        )?;
+                    }
+                    if tab.disk_usage {
+                        tx.execute(
+                            "INSERT INTO session_disk_usage (window_position, tab_position)
                              VALUES (?, ?)",
                             params![position as i64, index as i64],
                         )?;
@@ -358,6 +381,7 @@ mod tests {
                 scroll: 0.,
             },
             pinned: false,
+            disk_usage: true,
         });
         first.tabs[0].pinned = true;
         first.active_tab = 1;
