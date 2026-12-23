@@ -30,6 +30,9 @@ mod errors;
 mod fallback;
 mod ffi;
 mod filter;
+/// What the fuzz targets call (`xs/rs/fuzz`); only `cargo fuzz` and `fuzz.sh` build it.
+#[cfg(fuzzing)]
+pub mod fuzz;
 mod idmap;
 mod journal;
 mod listing;
@@ -1893,6 +1896,9 @@ fn open_peer(
         let _ = child.kill();
         let _ = child.wait();
         return Ok(Err(4));
+    }
+    if cfg!(target_os = "macos") && !list_only && cli.options.acls && cli.verbose >= 0 {
+        crate::progress::eprint("xs: warning: macOS ACLs are not copied yet (-A carries POSIX ACLs only)");
     }
     Ok(Ok(Peer { extended, remote_version, local, child, control, watchdog: _watchdog, input, output, features }))
 }

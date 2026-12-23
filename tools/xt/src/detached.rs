@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use x_time::jiff::Timestamp;
 
@@ -56,6 +56,14 @@ pub fn valid_id(id: &str) -> bool {
     })
 }
 
+/// Service managers know a timer by its ID alone, whatever state folder it came from. `tempfile`
+/// seeds its names from the clock, so two timers set at the same instant could get the same one.
+fn new_id() -> Result<String> {
+    let mut bytes = [0; 8];
+    getrandom::fill(&mut bytes).map_err(|error| anyhow!("create a timer ID: {error}"))?;
+    Ok(format!("xt-{:016x}", u64::from_ne_bytes(bytes)))
+}
+
 fn root() -> Result<PathBuf> {
     Ok(x_config::Dirs::new()
         .context("find xt state directory")?
@@ -81,8 +89,8 @@ pub fn install(target: Timestamp, runtime: &mut Runtime<'_>, multicall: bool) ->
     let root = root()?;
     let _lock = management_lock(&root)?;
     let slot = tempfile::Builder::new()
-        .prefix("xt-")
-        .rand_bytes(16)
+        .prefix(&new_id()?)
+        .rand_bytes(0)
         .tempdir_in(&root)?;
     let directory = slot.path();
     let id = directory
@@ -305,4 +313,23 @@ fn checked(mut command: Command, what: &str) -> Result<()> {
         String::from_utf8_lossy(&output.stderr).trim()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_id_is_valid_and_names_the_folder() {
+        let id = new_id().unwrap();
+        assert!(valid_id(&id), "{id}");
+        assert_ne!(id, new_id().unwrap());
+        let root = tempfile::tempdir().unwrap();
+        let slot = tempfile::Builder::new()
+            .prefix(&id)
+            .rand_bytes(0)
+            .tempdir_in(root.path())
+            .unwrap();
+        assert_eq!(slot.path().file_name(), Some(OsStr::new(&id)));
+    }
 }

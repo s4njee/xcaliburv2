@@ -1462,7 +1462,8 @@ fn an_interrupted_move_to_the_system_trash_is_found_again() {
             let file = f.src.join("file.txt");
             // Take the name, so that macOS picks one the journal didn't expect.
             fs::write(&file, "other").unwrap();
-            trash.put(&file).unwrap();
+            let put = trash.put(&file);
+            put.unwrap_or_else(|e| panic!("{format} {contents:?}: {e:#}"));
             fs::write(&file, contents).unwrap();
             let history = UndoHistory::new(&f.jobs);
             let snapshot = crate::TrashSnapshot::file(&file).unwrap();
@@ -1481,6 +1482,25 @@ fn an_interrupted_move_to_the_system_trash_is_found_again() {
             assert_eq!(trash.entries().unwrap().len(), 1);
         }
     }
+}
+
+#[test]
+fn a_refused_move_to_the_system_trash_says_what_changed() {
+    let _turn = TRASH.lock().unwrap_or_else(|err| err.into_inner());
+    let (f, _volume, trash) = on_volume("APFS");
+    let file = f.src.join("file");
+    fs::write(&file, "x").unwrap();
+    let source = crate::tree::PinnedDir::resolve(&f.src).unwrap();
+    let name = OsStr::new("file");
+    let stamp = source.open().unwrap().stamp(name).unwrap().unwrap();
+    let refused = trash.put_checked(&source, name, stamp, |_, _, _| {
+        fs::write(&file, "longer")?;
+        Ok(())
+    });
+    let error = format!("{:#}", refused.err().unwrap());
+    assert!(error.contains("Trash: different size"), "{error}");
+    assert_eq!(fs::read(&file).unwrap(), b"longer");
+    assert!(trash.entries().unwrap().is_empty());
 }
 
 #[test]
