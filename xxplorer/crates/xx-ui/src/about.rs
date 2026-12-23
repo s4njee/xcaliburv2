@@ -115,6 +115,46 @@ const ACTIONS: &[(&str, Option<(Section, &str)>)] = &[
     ("DiskUsageReveal", Some((DiskUsage, "Show in its folder"))),
     ("DiskUsageUndo", Some((DiskUsage, "Undo"))),
     ("DiskUsageMenu", Some((DiskUsage, "Item menu"))),
+    ("DiskUsageSortSize", Some((DiskUsage, "Sort by size"))),
+    ("DiskUsageSortName", Some((DiskUsage, "Sort by name"))),
+    ("DiskUsageSortItems", Some((DiskUsage, "Sort by items"))),
+    (
+        "DiskUsageSortModified",
+        Some((DiskUsage, "Sort by date modified")),
+    ),
+    (
+        "DiskUsageRescanItem",
+        Some((DiskUsage, "Rescan the selected folder")),
+    ),
+    (
+        "DiskUsageToggleHidden",
+        Some((DiskUsage, "Hidden items in the list")),
+    ),
+    ("DiskUsageDetails", Some((DiskUsage, "Properties"))),
+    (
+        "DiskUsageCycleShare",
+        Some((DiskUsage, "Bar, percentage or both")),
+    ),
+    ("DiskUsageTileLeft", Some((DiskUsage, "Move on the map"))),
+    ("DiskUsageTileRight", Some((DiskUsage, "Move on the map"))),
+    ("DiskUsageTileUp", Some((DiskUsage, "Move on the map"))),
+    ("DiskUsageTileDown", Some((DiskUsage, "Move on the map"))),
+    (
+        "DiskUsageTypeNext",
+        Some((DiskUsage, "Move between file types")),
+    ),
+    (
+        "DiskUsageTypePrevious",
+        Some((DiskUsage, "Move between file types")),
+    ),
+    (
+        "DiskUsageTypeOnly",
+        Some((DiskUsage, "Show only this file type")),
+    ),
+    (
+        "DiskUsageTypeExpand",
+        Some((DiskUsage, "List the type’s extensions")),
+    ),
     ("SelectNext", Some((Selection, "Move between items"))),
     ("SelectPrevious", Some((Selection, "Move between items"))),
     ("SelectLeft", Some((Selection, "Move between items"))),

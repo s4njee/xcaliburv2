@@ -791,7 +791,7 @@ trait, mount rules, classes, ncdu JSON) and a headless `xxdu` in `crates/xxplore
   - **Animation:** the 120 ms cross-fade on scan updates (GPUI's image painting has no
     opacity), and a zoom-out animation; the zoom-in animation is only exercised by the e2e
     (no crash, correct result), not inspected frame by frame.
-  - **Accessibility:** no keyboard access to the legend yet.
+  - **Accessibility:** the legend had no keyboard access. Done 2026-12-23 (DU-KEYS).
 
 - File-type colours and the age scheme.
 - Cushion rendering (headless renderer plus the image path) and header strips.

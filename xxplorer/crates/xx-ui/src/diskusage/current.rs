@@ -211,6 +211,50 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_map_and_the_legend_have_keys(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("a.mkv"), vec![1; 50_000]).unwrap();
+        std::fs::write(root.join("b.txt"), vec![1; 50_000]).unwrap();
+        let (view, cx) = view(&root, cx);
+        cx.update(|_, cx| cx.bind_keys(super::super::key_bindings()));
+        cx.run_until_parked();
+        let selected = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |v, _| {
+                v.selected
+                    .clone()
+                    .map(|p| p.file_name().unwrap().to_owned())
+            })
+        };
+        view.update_in(cx, |v, window, cx| window.focus(&v.map_focus, cx));
+        cx.simulate_keystrokes("right");
+        assert_eq!(selected(cx).unwrap(), "a.mkv", "the first one");
+        cx.simulate_keystrokes("right down");
+        assert_eq!(selected(cx).unwrap(), "b.txt");
+        // The list's keys work here too.
+        cx.simulate_keystrokes("n n");
+        let sort = view.read_with(cx, |v, _| v.request.lock().unwrap().sort);
+        assert!(sort.descending && sort.by == super::super::model::SortBy::Name);
+
+        view.update_in(cx, |v, window, cx| window.focus(&v.legend_focus, cx));
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        let lit = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |v, _| {
+                let r = v.request.lock().unwrap();
+                (r.highlight, r.filter, r.legend_open)
+            })
+        };
+        let class = lit(cx).0.expect("lit as under the pointer");
+        cx.simulate_keystrokes("enter right");
+        assert_eq!(lit(cx), (Some(class), Some(class), Some(class)));
+        view.update_in(cx, |v, window, cx| window.focus(&v.map_focus, cx));
+        cx.run_until_parked();
+        assert_eq!(lit(cx).0, None, "the keyboard left");
+        assert_eq!(lit(cx).1, Some(class));
+    }
+
+    #[gpui::test]
     fn a_delete_from_the_map_is_a_job(cx: &mut TestAppContext) {
         // As below.
         let dir = tempfile::tempdir_in("/tmp").unwrap();

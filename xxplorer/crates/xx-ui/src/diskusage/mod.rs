@@ -5,6 +5,7 @@
 
 mod actions;
 mod current;
+mod keys;
 pub mod model;
 pub mod standalone;
 
@@ -26,10 +27,10 @@ use gpui::{
 };
 use mkit::button::{Button, Size as ButtonSize, Variant};
 use xx_core::{format_count, format_count_short, format_size};
-use xx_du::{Progress, ScanOptions, SizeMode, Tree};
+use xx_du::{Class, Progress, ScanOptions, SizeMode, Tree};
 
 use crate::theme::palette;
-use model::{ListTab, Request, Scheme, Snapshot, Update};
+use model::{ListTab, Request, Scheme, Snapshot, SortBy, Update};
 use xx_du::treemap::MapPalette;
 
 /// The map's palette and shading for the theme the file views paint with: dark-chrome's map
@@ -119,7 +120,7 @@ pub const KEY_CONTEXT: &str = "DiskUsage";
 /// ncdu's keys (§6.1), in the view's own key context.
 pub fn key_bindings() -> Vec<KeyBinding> {
     let c = Some(KEY_CONTEXT);
-    vec![
+    let mut keys = vec![
         KeyBinding::new("down", DiskUsageNext, c),
         KeyBinding::new("j", DiskUsageNext, c),
         KeyBinding::new("up", DiskUsagePrevious, c),
@@ -140,7 +141,9 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-alt-r", DiskUsageReveal, c),
         KeyBinding::new("shift-f10", DiskUsageMenu, c),
         KeyBinding::new("menu", DiskUsageMenu, c),
-    ]
+    ];
+    keys.extend(keys::bindings());
+    keys
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -268,6 +271,11 @@ pub struct DiskUsageView {
     /// From the last session: it doesn't scan until asked to.
     ask_first: bool,
     focus: FocusHandle,
+    map_focus: FocusHandle,
+    legend_focus: FocusHandle,
+    /// The legend row the keyboard is on.
+    legend_at: Option<Class>,
+    share_shown: keys::Share,
     list_scroll: UniformListScrollHandle,
     _updates: Task<()>,
 }
@@ -369,6 +377,10 @@ impl DiskUsageView {
             share: None,
             ask_first,
             focus: cx.focus_handle(),
+            map_focus: cx.focus_handle().tab_stop(true),
+            legend_focus: cx.focus_handle().tab_stop(true),
+            legend_at: None,
+            share_shown: keys::Share::default(),
             list_scroll: UniformListScrollHandle::new(),
             _updates: Task::ready(()),
         };
@@ -1148,8 +1160,8 @@ impl DiskUsageView {
                 })
                 .collect()
         };
-        div()
-            .id("du-map")
+        let map_box = self.map_keys(div().id("du-map"), cx);
+        map_box
             .role(Role::Image)
             .aria_label(accessible)
             .relative()
@@ -1180,7 +1192,7 @@ impl DiskUsageView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|v, e: &MouseDownEvent, window, cx| {
-                    window.focus(&v.focus, cx);
+                    window.focus(&v.map_focus, cx);
                     let Some((i, path, is_dir)) = v.tile_at(e.position) else {
                         return;
                     };
@@ -1233,6 +1245,11 @@ impl DiskUsageView {
             }))
             .child(map)
             .children(headers)
+            // Over the picture, which would hide a shadow.
+            .when(
+                self.map_focus.is_focused(window) && window.last_input_was_keyboard(),
+                |d| d.child(div().absolute().inset_0().border_2().border_color(p.focus)),
+            )
             .children(tooltip)
             .when(self.snapshot.is_none(), |d| {
                 d.child(
@@ -1319,10 +1336,11 @@ impl DiskUsageView {
         let Some(s) = &self.snapshot else {
             return "Treemap, scanning".into();
         };
-        let top: Vec<String> = s
-            .rows
-            .iter()
-            .filter(|r| r.depth == 0)
+        // The largest, whatever the list is sorted by.
+        let mut top: Vec<_> = s.rows.iter().filter(|r| r.depth == 0).collect();
+        top.sort_by_key(|r| std::cmp::Reverse(r.size));
+        let top: Vec<String> = top
+            .into_iter()
             .take(3)
             .map(|r| format!("{} {}", r.name.to_string_lossy(), format_size(r.size)))
             .collect();
@@ -1334,7 +1352,17 @@ impl DiskUsageView {
         let count = self.snapshot.as_ref().map_or(0, |s| s.rows.len());
         let selected = self.selected.clone();
         let map_palette = self.request.lock().unwrap().palette;
-        let tab = self.request.lock().unwrap().list;
+        let (tab, sort) = {
+            let r = self.request.lock().unwrap();
+            (r.list, r.sort)
+        };
+        // Sorted by what the list doesn't show otherwise: shown in place of the share.
+        let extra = match sort.by {
+            SortBy::Items if tab == ListTab::Folders => Some(("Items", SortBy::Items)),
+            SortBy::Modified if tab == ListTab::Folders => Some(("Modified", SortBy::Modified)),
+            _ => None,
+        };
+        let share = self.share_shown;
         let clean_total: u64 = self
             .snapshot
             .as_ref()
@@ -1351,7 +1379,23 @@ impl DiskUsageView {
             .text_color(p.text_muted)
             .border_b_1()
             .border_color(p.border)
-            .when(tab != ListTab::Clean, |d| {
+            .when(tab == ListTab::Folders, |d| {
+                d.child(self.heading("Name", SortBy::Name, sort, cx).flex_1())
+                    .child(
+                        self.heading("Size", SortBy::Size, sort, cx)
+                            .w(px(72.))
+                            .text_right(),
+                    )
+                    .map(|d| match extra {
+                        Some((label, by)) => {
+                            d.child(self.heading(label, by, sort, cx).w(px(96.)).text_right())
+                        }
+                        None => d
+                            .child(div().w(px(48.)))
+                            .child(div().w(px(40.)).text_right().child("%")),
+                    })
+            })
+            .when(tab == ListTab::Largest, |d| {
                 d.child(div().flex_1().child("Name"))
                     .child(div().w(px(72.)).text_right().child("Size"))
                     .child(div().w(px(48.)))
@@ -1464,27 +1508,46 @@ impl DiskUsageView {
                                     ),
                                 )
                             })
-                            .when(r.cleanup.is_none(), |d| {
+                            .when_some(extra.filter(|_| r.cleanup.is_none()), |d, (_, by)| {
+                                d.child(
+                                    div()
+                                        .w(px(96.))
+                                        .whitespace_nowrap()
+                                        .text_right()
+                                        .text_color(p.text_muted)
+                                        .child(match by {
+                                            SortBy::Modified => {
+                                                r.modified.map(ago).unwrap_or_default()
+                                            }
+                                            _ if r.is_dir => format_count(r.items),
+                                            _ => String::new(),
+                                        }),
+                                )
+                            })
+                            .when(r.cleanup.is_none() && extra.is_none(), |d| {
                                 d.child(
                                     div()
                                         .w(px(48.))
                                         .h(px(6.))
                                         .rounded(p.corner(3.))
-                                        .bg(p.muted)
-                                        .child(
+                                        .when(share != keys::Share::Percent, |d| d.bg(p.muted))
+                                        .children((share != keys::Share::Percent).then(|| {
                                             div()
                                                 .h_full()
                                                 .rounded(p.corner(3.))
                                                 .bg(colour)
-                                                .w(px(48. * r.of_parent.clamp(0., 1.))),
-                                        ),
+                                                .w(px(48. * r.of_parent.clamp(0., 1.)))
+                                        })),
                                 )
                                 .child(
                                     div()
                                         .w(px(40.))
                                         .text_right()
                                         .text_color(p.text_muted)
-                                        .child(format!("{:.0} %", r.of_parent * 100.)),
+                                        .children(
+                                            (share != keys::Share::Bar)
+                                                .then(|| format!("{:.0} %", r.of_parent * 100.)),
+                                        ),
                                 )
                             })
                             .on_mouse_down(
@@ -1573,7 +1636,12 @@ impl DiskUsageView {
 
     /// The legend (§6.2): a class per row with its share; hover highlights it on the map, a
     /// click keeps only it lit (click again to clear), ▸ lists its top extensions.
-    fn render_legend(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_legend(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        self.leave_legend(window, cx);
         let p = palette(cx);
         let (map_palette, filter, open) = {
             let r = self.request.lock().unwrap();
@@ -1629,10 +1697,14 @@ impl DiskUsageView {
                         .child(format!("Newest {new}")),
                 )
         });
-        let mut list = div()
-            .id("du-legend")
+        let at = self.legend_at;
+        let spoken = at.map_or("File types".to_owned(), |class| {
+            format!("File types, {}", class.label())
+        });
+        let mut list = self
+            .legend_keys(div().id("du-legend"), p, cx)
             .role(Role::ListBox)
-            .aria_label("File types")
+            .aria_label(spoken)
             .flex_none()
             .max_h(px(260.))
             .overflow_y_scroll()
@@ -1659,23 +1731,13 @@ impl DiskUsageView {
                     .cursor_pointer()
                     .rounded(px(p.row_radius))
                     .when(on, |d| d.bg(p.muted).shadow(p.bar()))
+                    .when(!on && at == Some(class), |d| d.bg(p.row_hover))
                     .when(!on, |d| d.hover(|s| s.bg(p.row_hover)))
                     .on_hover(cx.listener(move |v, hovered: &bool, _, cx| {
                         let h = hovered.then_some(class);
                         v.want(|r| r.highlight = h, cx);
                     }))
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        v.want(
-                            |r| {
-                                r.filter = if r.filter == Some(class) {
-                                    None
-                                } else {
-                                    Some(class)
-                                }
-                            },
-                            cx,
-                        );
-                    }))
+                    .on_click(cx.listener(move |v, _, _, cx| v.filter_type(class, cx)))
                     .child(
                         div()
                             .id(("du-legend-open", i))
@@ -1684,16 +1746,7 @@ impl DiskUsageView {
                             .child(if expanded { "▾" } else { "▸" })
                             .on_click(cx.listener(move |v, _, _, cx| {
                                 cx.stop_propagation();
-                                v.want(
-                                    |r| {
-                                        r.legend_open = if r.legend_open == Some(class) {
-                                            None
-                                        } else {
-                                            Some(class)
-                                        }
-                                    },
-                                    cx,
-                                );
+                                v.expand_type(class, cx);
                             })),
                     )
                     .child(
@@ -1707,6 +1760,8 @@ impl DiskUsageView {
                             .flex_1()
                             .min_w_0()
                             .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
                             .child(class.label()),
                     )
                     .child(div().w(px(72.)).text_right().child(format_size(row.size)))
@@ -2028,8 +2083,7 @@ fn display_name(path: &Path) -> String {
 impl Render for DiskUsageView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
-        div()
-            .id("disk-usage")
+        self.list_keys(div().id("disk-usage"), cx)
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(|v, _: &DiskUsageNext, _, cx| v.step(1, cx)))
@@ -2094,7 +2148,7 @@ impl Render for DiskUsageView {
                                 .border_l_1()
                                 .border_color(palette(cx).border)
                                 .child(self.render_list(cx))
-                                .child(self.render_legend(cx)),
+                                .child(self.render_legend(window, cx)),
                         ),
                 )
             })
