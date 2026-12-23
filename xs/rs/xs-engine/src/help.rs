@@ -39,6 +39,13 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "Compare",
+        &[
+            ("xs diff photos /backup/photos", "say how two folders differ, by size and time"),
+            ("xs diff -c photos nas:/tank/photos", "the same, comparing what is in every file"),
+        ],
+    ),
+    (
         "Move, and copy to a stick",
         &[
             ("xs mv videos /big/", "move a folder, removing each file once its copy is there"),
@@ -244,7 +251,7 @@ mod tests {
     fn the_examples_are_commands_that_parse() {
         for (command, _) in EXAMPLES.iter().flat_map(|(_, commands)| commands.iter()) {
             let mut args: Vec<OsString> = command.split(' ').skip(1).map(|word| word.replace('\'', "").into()).collect();
-            args.retain(|arg| arg != "mv" && arg != "--confirm");
+            args.retain(|arg| arg != "mv" && arg != "diff" && arg != "--confirm");
             assert!(crate::cli::parse(args).is_ok(), "{command}");
         }
     }

@@ -48,6 +48,7 @@ mod output;
 mod parallel;
 mod confirm;
 mod defaults;
+mod diff;
 mod eject;
 mod hints;
 mod plan;
@@ -2783,6 +2784,7 @@ pub fn main() {
         Some("trash") => Some(trash::run),
         Some("undo") => Some(trash::undo),
         Some("help") => Some(help::run),
+        Some("diff") => Some(diff::run),
         _ => None,
     };
     if let Some(run) = run {
@@ -3005,6 +3007,7 @@ usage: xs [options] SRC... DEST
        xs mv [options] SRC... DST (xs mv --help)
        xs trash list|restore|empty DST (xs trash --help)
        xs undo DST (xs undo --help)
+       xs diff [options] A B (xs diff --help)
        xs help examples | xs help OPTION
        xs [download options] HTTP_URL... [DEST]
        xs --download --input-file=LIST [DEST]
@@ -3270,7 +3273,7 @@ mod docs_tests {
         let cmd = x_docs::command(
             "xs",
             "copy files like rsync, faster, over ssh",
-            "xs [options] SRC... DEST\n       xs mirror [options] SRC/ DST/\n       xs backup [options] SRC... DST\n       xs mv [options] SRC... DST\n       xs trash list|restore|empty DST\n       xs undo DST\n       xs help examples|OPTION\n       xs [download options] HTTP_URL... [DEST]\n       xs --download --input-file=LIST [DEST]\n       xs --write-devices IMAGE /dev/DISK\n       xs /dev/DISK BACKUP.img.zst\n       xs --server",
+            "xs [options] SRC... DEST\n       xs mirror [options] SRC/ DST/\n       xs backup [options] SRC... DST\n       xs mv [options] SRC... DST\n       xs trash list|restore|empty DST\n       xs undo DST\n       xs diff [options] A B\n       xs help examples|OPTION\n       xs [download options] HTTP_URL... [DEST]\n       xs --download --input-file=LIST [DEST]\n       xs --write-devices IMAGE /dev/DISK\n       xs /dev/DISK BACKUP.img.zst\n       xs --server",
             &all,
             Some("SRC... DEST"),
         );

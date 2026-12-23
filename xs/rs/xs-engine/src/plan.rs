@@ -78,18 +78,18 @@ struct Outcome {
     there: BTreeSet<String>,
 }
 
-fn code(change: &str) -> &str {
+pub(crate) fn code(change: &str) -> &str {
     change.get(..11).unwrap_or(change)
 }
 
 /// The name in a change, still escaped.
-fn name(change: &str) -> &str {
+pub(crate) fn name(change: &str) -> &str {
     let named = change.rsplit_once("//").map_or(change, |(before, _)| before);
     // After the code, which may hold spaces: size, time, mode and owner.
     named.get(12..).unwrap_or_default().splitn(5, ' ').nth(4).unwrap_or_default()
 }
 
-fn deletes(change: &str) -> bool {
+pub(crate) fn deletes(change: &str) -> bool {
     change.starts_with("*deleting")
 }
 
@@ -178,12 +178,17 @@ pub fn command(args: &[OsString], cli: &Cli, more: &[OsString]) -> Vec<OsString>
 
 /// Run this program with `args` and return its exit code and what it prints.
 pub(crate) fn capture(args: &[OsString]) -> Result<(i32, String), Failure> {
+    capture_with(args, Stdio::inherit())
+}
+
+/// The same, with its messages sent to `messages`.
+fn capture_with(args: &[OsString], messages: Stdio) -> Result<(i32, String), Failure> {
     let failed = |error: std::io::Error| (12, format!("cannot start a run: {}", crate::errors::describe(&error)));
     let mut command = Command::new(std::env::current_exe().map_err(failed)?);
     if let Some(name) = std::env::args_os().next() {
         std::os::unix::process::CommandExt::arg0(&mut command, name);
     }
-    let mut child = command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).spawn().map_err(failed)?;
+    let mut child = command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(messages).spawn().map_err(failed)?;
     crate::signals::watch_child(Some(child.id()));
     let mut text = Vec::new();
     let read = child.stdout.take().expect("piped above").read_to_end(&mut text);
@@ -249,14 +254,53 @@ fn look(cli: &Cli, names: &[Vec<u8>], lone: bool) -> Result<BTreeSet<String>, Fa
     }
 }
 
+/// Which of `names` are at `cli`'s destination, a folder.
+pub(crate) fn present(cli: &Cli, names: &[Vec<u8>]) -> Result<Vec<Vec<u8>>, Failure> {
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let failed = |error: std::io::Error| (11, format!("cannot write a list of files: {}", crate::errors::describe(&error)));
+    let mut list = tempfile::NamedTempFile::new().map_err(failed)?;
+    list.write_all(&names.join(&0)).and_then(|()| list.flush()).map_err(failed)?;
+    let mut from = OsString::from("--files-from=");
+    from.push(list.path());
+    let mut args = connection(cli);
+    args.extend(["--list-only".into(), "-l".into(), "--from0".into(), from, "--".into()]);
+    args.push(cli.paths.last().expect("a destination").clone());
+    // It would say which are missing, and end with 23 for them.
+    let (code, text) = capture_with(&args, Stdio::null())?;
+    if !matches!(code, 0 | 23) {
+        return Err((code, "cannot look at the destination".into()));
+    }
+    Ok(text.lines().filter_map(listed).collect())
+}
+
+/// The name in a line of a listing: mode, size, date, time and name.
+fn listed(line: &str) -> Option<Vec<u8>> {
+    let (mode, rest) = line.split_once(' ')?;
+    let name = rest.trim_start().splitn(4, ' ').nth(3)?;
+    let name = if mode.starts_with('l') { name.split_once(" -> ").map_or(name, |(name, _)| name) } else { name };
+    Some(unescape(name))
+}
+
+/// A dry run of `args`, with `cli`'s paths: its exit code and output.
+pub(crate) fn dry_run(args: &[OsString], cli: &Cli) -> Result<(i32, String), Failure> {
+    let more = [crate::defaults::OFF, "--dry-run", "--no-fallback", "--no-progress", FORMAT].map(OsString::from);
+    capture(&command(args, cli, &more))
+}
+
+/// The changes in a dry run's output.
+pub(crate) fn changes(text: &str) -> Vec<&str> {
+    text.lines().filter_map(|line| line.strip_prefix(MARKER)).collect()
+}
+
 /// Work out what `args` would do now.
 fn work_out(args: &[OsString], cli: &Cli) -> Result<Outcome, Failure> {
-    let more = [crate::defaults::OFF, "--dry-run", "--no-fallback", "--no-progress", FORMAT].map(OsString::from);
-    let (code, text) = capture(&command(args, cli, &more))?;
+    let (code, text) = dry_run(args, cli)?;
     if !matches!(code, 0 | 24) {
         return Err((code, "the dry run did not finish, so there is no plan".into()));
     }
-    let changes = text.lines().filter_map(|line| line.strip_prefix(MARKER)).map(String::from).collect();
+    let changes = changes(&text).into_iter().map(String::from).collect();
     let mut outcome = Outcome { changes, there: BTreeSet::new() };
     let names = outcome.at_stake();
     outcome.there = look(cli, &names, outcome.changes.len() == 1)?;

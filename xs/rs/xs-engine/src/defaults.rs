@@ -76,7 +76,7 @@ fn applies(args: &[OsString]) -> bool {
     let device = |arg: &OsString| arg.as_bytes().starts_with(b"/dev/");
     !args.is_empty()
         && !cli::as_rsync()
-        && !["backup", "mv", "trash", "undo", crate::backup::KEEPER, crate::trash::KEEPER].iter().any(|command| args[0] == *command)
+        && !["backup", "diff", "help", "mv", "trash", "undo", crate::backup::KEEPER, crate::trash::KEEPER].iter().any(|command| args[0] == *command)
         && !args.iter().take_while(|arg| *arg != "--").any(stop)
         && !crate::download::has_url(args)
         && !args.iter().any(device)
