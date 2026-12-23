@@ -1,6 +1,7 @@
 //! Window-independent operation progress and recovery. Worker threads own file I/O.
 
 mod cloud_fetch;
+mod compare;
 mod conversion_notice;
 mod conversion_queue;
 mod conversion_sleep;
@@ -1009,6 +1010,25 @@ impl Operations {
         self.spawn(id, work, control, cx);
     }
 
+    /// V14: every conflict of a job in one list.
+    fn show_compare(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Card {
+            state: State::Recoverable { errors, .. },
+            ..
+        }) = self.jobs.get(&id)
+        else {
+            return;
+        };
+        let operations = cx.weak_entity();
+        let compare = cx.new(|cx| compare::Compare::new(operations, id, errors, cx));
+        let dialog = cx.new(|cx| {
+            let mut dialog = Dialog::with_content("Compare conflicts", move || compare.clone());
+            dialog.set_open(true, cx);
+            dialog
+        });
+        self.open_question(dialog, window, cx);
+    }
+
     fn show_conflict(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Card {
             state: State::Recoverable { errors, .. },
@@ -1099,9 +1119,11 @@ impl Operations {
             )
         });
         let close = cx.weak_entity();
+        let compares = indexes.len() >= compare::FROM;
         let dialog = cx.new(move |cx| {
             let mut dialog = Dialog::with_content("File conflict", move || {
                 let close = close.clone();
+                let compare = close.clone();
                 let keep_both = keep_both.clone();
                 let skip = skip.clone();
                 div()
@@ -1149,6 +1171,20 @@ impl Operations {
                             .flex_wrap()
                             .justify_end()
                             .gap(px(8.))
+                            .when(compares, |d| {
+                                d.child(
+                                    Button::new("Compare…")
+                                        .id(6)
+                                        .size(Size::Small)
+                                        .variant(Variant::Outline)
+                                        .on_activate(move |window, cx| {
+                                            let _ = compare.update(cx, |this, cx| {
+                                                this.close_conflict(window, cx);
+                                                this.show_compare(id, window, cx);
+                                            });
+                                        }),
+                                )
+                            })
                             .child(
                                 Button::new("Cancel")
                                     .id(0)
@@ -2523,7 +2559,9 @@ fn run(
                 job.keep_both(index)?;
             }
         }
-        Resolution::Conflicts(choices) => {
+        Resolution::Conflicts(mut choices) => {
+            // Merging takes a folder out of this job, so nothing after it may fail and lose it.
+            choices.sort_by_key(|choice| matches!(choice, ConflictChoice::Merge(_)));
             for choice in choices {
                 match choice {
                     ConflictChoice::KeepBoth(index) => {
