@@ -78,6 +78,9 @@ pub enum Code {
     /// Not a file, for OPEN, or not a folder, for LIST.
     WrongKind = 6,
     BadRequest = 7,
+    /// After a lost connection the path is another file, or has other content. A client says so,
+    /// never a server.
+    Changed = 8,
     /// The file or folder could not be read.
     Failed = 64,
     /// The connection is gone, or was never made.
@@ -88,7 +91,7 @@ impl Code {
     fn from_byte(byte: u8) -> Code {
         use Code::*;
         // A code from a newer server keeps its class.
-        let known = [NotFound, Denied, Outside, NoRoot, NoHandle, WrongKind, BadRequest, Failed, Lost];
+        let known = [NotFound, Denied, Outside, NoRoot, NoHandle, WrongKind, BadRequest, Changed, Failed, Lost];
         known.into_iter().find(|code| *code as u8 == byte).unwrap_or(if byte < 64 { BadRequest } else { Failed })
     }
 }

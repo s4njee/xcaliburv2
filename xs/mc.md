@@ -310,7 +310,7 @@ checkboxes. S ≤ 1 day, M ≤ 3 days, L ≤ 1 week.
 - [x] Errors carry refusal vs failure codes.
 
 **MC2 — Client library (L).**
-- [ ] `xs-access` crate with the API in §3.8, cancel-safe, retrying failures for up to 60 s and returning refusals at once.
+- [x] `xs-access` crate with the API in §3.8, cancel-safe, retrying failures for up to 60 s and returning refusals at once.
 - [ ] C API (`xs_access_*`) and a header; builds for Android and iOS.
 - [ ] Integration test: server and client in one process; a fault-injection test drops the connection mid-read and changes the client's address.
 

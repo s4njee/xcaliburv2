@@ -34,14 +34,19 @@ impl Lab {
         fs::write(dir.path().join("tv/note"), "hello").unwrap();
         fs::write(dir.path().join("secret/key"), "secret").unwrap();
         let (server, client) = (endpoint(ALPN).await, endpoint(b"client").await);
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let lab = Lab { dir, server, client, said };
+        lab.serve(&lab.server);
+        lab
+    }
+
+    fn serve(&self, server: &Endpoint) {
         let config = format!(
             "[roots]\ntv = {{ path = \"{0}/tv\", kind = \"shows\" }}\nsecret = {{ path = \"{0}/secret\" }}\n[clients]\n{1} = {{ name = \"tablet\", roots = [\"tv\"] }}\n",
-            dir.path().display(), client.id()
+            self.dir.path().display(), self.client.id()
         );
-        let said = Arc::new(Mutex::new(Vec::new()));
-        let (serving, config, say) = (server.clone(), Arc::new(Config::parse(&config).unwrap()), said.clone());
+        let (serving, config, say) = (server.clone(), Arc::new(Config::parse(&config).unwrap()), self.said.clone());
         tokio::spawn(async move { serve(&serving, config, move |text| say.lock().unwrap().push(text)).await });
-        Lab { dir, server, client, said }
     }
 
     fn tv(&self, path: &str) -> PathBuf {
@@ -84,7 +89,6 @@ async fn files_are_listed_and_read() {
     assert_eq!(file.read_at(0, 4).await.unwrap(), whole[..4]);
     assert_ne!(client.stat("tv", path).await.unwrap().identity, entry.identity);
     file.close().await.unwrap();
-    drop(client);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -206,4 +210,58 @@ async fn strangers_and_old_servers_are_told_apart() {
     let error = Client::connect(&lab.client, address).await.unwrap_err();
     assert!(started.elapsed() < Duration::from_secs(5));
     assert!(error.is_refusal() && error.text.contains("offers no folders"), "{error:?}");
+}
+
+/// The server stops and comes back at the same address, as after an update.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_player_rides_out_a_server_that_restarts() {
+    let mut lab = Lab::new().await;
+    let client = lab.connect().await;
+    let (same, other) = (client.open("tv", "show/season 1/e1.mkv").await.unwrap(), client.open("tv", "note").await.unwrap());
+    let (key, port) = (lab.server.secret_key().clone(), lab.server.bound_sockets()[0]);
+    let old = std::mem::replace(&mut lab.server, endpoint(b"none").await);
+    old.close().await;
+    drop(old);
+    fs::write(lab.tv("note"), "other").unwrap();
+    let reading = tokio::spawn(async move {
+        // Several at once, which open it only once.
+        let (a, b) = tokio::join!(same.read_at(5, 10), same.read_at(1_000_000, 10));
+        (a.unwrap(), b.unwrap())
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // The old one's socket may take a moment to go.
+    let mut again = None;
+    for _ in 0..50 {
+        let builder = xs_helper::endpoint_builder(key.clone(), vec![ALPN.to_vec()], true);
+        again = builder.bind_addr(port).unwrap().bind().await.ok();
+        if again.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let again = again.expect("the address is free again");
+    lab.serve(&again);
+    lab.server = again;
+    let whole = content(3_000_000);
+    let (a, b) = tokio::time::timeout(Duration::from_secs(20), reading).await.expect("it did not come back").unwrap();
+    assert!(a == whole[5..15] && b == whole[1_000_000..1_000_010]);
+    assert_eq!(other.read_at(0, 5).await.unwrap_err().code, Code::Changed);
+    assert_eq!(client.roots().await.unwrap().len(), 1);
+
+    // One that stays away is given up, and says why.
+    lab.server.close().await;
+    let error = client.with_patience(Duration::from_secs(1)).stat("tv", "note").await.unwrap_err();
+    assert!(error.code == Code::Lost && !error.is_refusal(), "{error:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_the_server_closed_is_opened_again() {
+    let lab = Lab::new().await;
+    let client = lab.connect().await;
+    let first = client.open("tv", "note").await.unwrap();
+    let mut more = Vec::new();
+    for _ in 0..70 {
+        more.push(client.open("tv", "note").await.unwrap());
+    }
+    assert_eq!(first.read_at(0, 5).await.unwrap(), b"hello");
 }

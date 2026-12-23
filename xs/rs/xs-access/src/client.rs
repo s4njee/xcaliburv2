@@ -2,8 +2,14 @@
 //!
 //! Dropping any of these futures stops its request on the server too.
 
-use iroh::endpoint::{ConnectOptions, Connection, RecvStream};
+use std::future::Future;
+use std::sync::Arc;
+use std::time::Duration;
+
+use iroh::endpoint::{ConnectOptions, Connection, QuicTransportConfig, RecvStream, VarInt};
 use iroh::{Endpoint, EndpointAddr};
+use tokio::sync::Mutex;
+use tokio::time::Instant;
 use xs_wire::Decoder;
 
 use crate::{read_frame, Code, Entry, Error, Request, Result, Root, ALPN, DATA, END, ENTRIES, ERROR, MAX_ANSWER, MAX_READ, NOT_ALLOWED, OPENED, ROOT, UNREADABLE};
@@ -13,10 +19,25 @@ use crate::{read_frame, Code, Entry, Error, Request, Result, Root, ALPN, DATA, E
 /// reach the client, which then waits for its timeout.
 const HELPER_ALPNS: [&[u8]; 3] = [b"xs-helper/5/aes", b"xs-helper/5", b"xs-helper/4"];
 
-/// A connection to a server.
+/// How long a request goes on trying while the server cannot be reached.
+const PATIENCE: Duration = Duration::from_secs(60);
+/// The first wait before trying again, doubled each time up to the last.
+const WAITS: (Duration, Duration) = (Duration::from_millis(100), Duration::from_secs(4));
+
+/// A server, and the connection to it, which is made again when it is lost.
+///
+/// Requests that fail go on trying for a minute; those that are refused return at once.
 #[derive(Clone, Debug)]
 pub struct Client {
-    connection: Connection,
+    link: Arc<Link>,
+    patience: Duration,
+}
+
+#[derive(Debug)]
+struct Link {
+    endpoint: Endpoint,
+    server: EndpointAddr,
+    now: Mutex<Option<Connection>>,
 }
 
 fn lost(error: impl std::fmt::Display) -> Error {
@@ -24,7 +45,7 @@ fn lost(error: impl std::fmt::Display) -> Error {
 }
 
 fn unexpected(kind: u8) -> Error {
-    Error::new(Code::Failed, format!("the server's answer is not understood (frame {kind:#x})"))
+    Error::new(Code::BadRequest, format!("the server's answer is not understood (frame {kind:#x})"))
 }
 
 /// The answer to one request, as it arrives.
@@ -71,64 +92,167 @@ fn refused(connection: &Connection) -> Option<Error> {
     }
 }
 
-impl Client {
-    pub async fn connect(endpoint: &Endpoint, server: impl Into<EndpointAddr>) -> Result<Client> {
-        let failed = |error: &dyn std::fmt::Display| Error::new(Code::Lost, format!("cannot connect to the server: {error}"));
-        let names = HELPER_ALPNS.iter().map(|name| name.to_vec()).collect();
-        let options = ConnectOptions::new().with_additional_alpns(names);
-        let connecting = endpoint.connect_with_opts(server, ALPN, options).await.map_err(|error| failed(&error))?;
-        let connection = connecting.await.map_err(|error| failed(&error))?;
-        if connection.alpn() != ALPN {
-            connection.close(0u32.into(), b"looking for xs-access");
-            return Err(Error::new(Code::BadRequest, "the server offers no folders: xs-helper serve is not what runs there, or is too old"));
+/// QUIC's settings: windows that let one 4K film through a slow Wi-Fi's round trips, and a lost
+/// connection found within 15 seconds, but not for a Wi-Fi that is gone for five.
+fn transport() -> QuicTransportConfig {
+    QuicTransportConfig::builder()
+        .stream_receive_window(VarInt::from_u32(4 << 20))
+        .receive_window(VarInt::from_u32(32 << 20))
+        .keep_alive_interval(Duration::from_secs(4))
+        .max_idle_timeout(Some(VarInt::from_u32(15_000).into()))
+        .build()
+}
+
+async fn dial(endpoint: &Endpoint, server: &EndpointAddr) -> Result<Connection> {
+    let failed = |error: &dyn std::fmt::Display| Error::new(Code::Lost, format!("cannot connect to the server: {error}"));
+    let names = HELPER_ALPNS.iter().map(|name| name.to_vec()).collect();
+    let options = ConnectOptions::new().with_additional_alpns(names).with_transport_config(transport());
+    let connecting = endpoint.connect_with_opts(server.clone(), ALPN, options).await.map_err(|error| failed(&error))?;
+    let connection = connecting.await.map_err(|error| failed(&error))?;
+    if connection.alpn() != ALPN {
+        connection.close(0u32.into(), b"looking for xs-access");
+        return Err(Error::new(Code::BadRequest, "the server offers no folders: xs-helper serve is not what runs there, or is too old"));
+    }
+    Ok(connection)
+}
+
+impl Link {
+    async fn connection(&self) -> Result<Connection> {
+        let mut now = self.now.lock().await;
+        if let Some(connection) = now.as_ref().filter(|connection| connection.close_reason().is_none()) {
+            return Ok(connection.clone());
         }
-        Ok(Client { connection })
+        let connection = dial(&self.endpoint, &self.server).await?;
+        *now = Some(connection.clone());
+        Ok(connection)
+    }
+}
+
+async fn ask(connection: &Connection, request: Request) -> Result<Answer> {
+    let gone = |error: &dyn std::fmt::Display| refused(connection).unwrap_or_else(|| lost(error));
+    let (mut to, from) = connection.open_bi().await.map_err(|error| gone(&error))?;
+    to.write_all(&request.frame().to_bytes()).await.map_err(|error| gone(&error))?;
+    let _ = to.finish();
+    Ok(Answer { from, connection: connection.clone() })
+}
+
+/// Doing something again until it works, is refused, or patience ends.
+struct Tries {
+    end: Instant,
+    wait: Duration,
+    last: Error,
+}
+
+impl Tries {
+    /// Try `once`. The result, or none if it is worth another try, after a wait.
+    async fn result<T>(&mut self, once: impl Future<Output = Result<T>>) -> Option<Result<T>> {
+        match tokio::time::timeout_at(self.end, once).await {
+            Ok(Err(error)) if !error.is_refusal() => self.last = error,
+            Ok(done) => return Some(done),
+            Err(_) => return Some(Err(self.last.clone())),
+        }
+        if Instant::now() + self.wait >= self.end {
+            return Some(Err(self.last.clone()));
+        }
+        tokio::time::sleep(self.wait).await;
+        self.wait = (self.wait * 2).min(WAITS.1);
+        None
+    }
+}
+
+impl Client {
+    /// Connect to a server. This tries once: whether it can be reached at all is soon known.
+    pub async fn connect(endpoint: &Endpoint, server: impl Into<EndpointAddr>) -> Result<Client> {
+        let link = Link { endpoint: endpoint.clone(), server: server.into(), now: Mutex::default() };
+        link.connection().await?;
+        Ok(Client { link: Arc::new(link), patience: PATIENCE })
     }
 
-    pub fn connection(&self) -> &Connection {
-        &self.connection
+    /// Go on trying for `patience` instead of a minute.
+    pub fn with_patience(self, patience: Duration) -> Client {
+        Client { patience, ..self }
     }
 
-    async fn ask(&self, request: Request) -> Result<Answer> {
-        let gone = |error: &dyn std::fmt::Display| refused(&self.connection).unwrap_or_else(|| lost(error));
-        let (mut to, from) = self.connection.open_bi().await.map_err(|error| gone(&error))?;
-        to.write_all(&request.frame().to_bytes()).await.map_err(|error| gone(&error))?;
-        let _ = to.finish();
-        Ok(Answer { from, connection: self.connection.clone() })
+    fn tries(&self) -> Tries {
+        let last = Error::new(Code::Lost, "the server does not answer");
+        Tries { end: Instant::now() + self.patience, wait: WAITS.0, last }
     }
 
     /// What the server offers this device.
     pub async fn roots(&self) -> Result<Vec<Root>> {
-        let mut answer = self.ask(Request::Roots).await?;
-        let mut roots = Vec::new();
-        while let Some((kind, payload)) = answer.next().await? {
-            // A kind of frame that a later server adds is passed over.
-            if kind == ROOT {
-                let mut d = Decoder::new(&payload);
-                roots.push(Root { name: d.text()?, kind: d.text()? });
+        let mut tries = self.tries();
+        loop {
+            let once = async {
+                let connection = self.link.connection().await?;
+                let mut answer = ask(&connection, Request::Roots).await?;
+                let mut roots = Vec::new();
+                while let Some((kind, payload)) = answer.next().await? {
+                    // A kind of frame that a later server adds is passed over.
+                    if kind == ROOT {
+                        let mut d = Decoder::new(&payload);
+                        roots.push(Root { name: d.text()?, kind: d.text()? });
+                    }
+                }
+                Ok(roots)
+            };
+            if let Some(done) = tries.result(once).await {
+                return done;
             }
         }
-        Ok(roots)
     }
 
     pub async fn stat(&self, root: &str, path: impl AsRef<[u8]>) -> Result<Entry> {
         let request = Request::Stat { root: root.into(), path: path.as_ref().into() };
-        let payload = self.ask(request).await?.one(ENTRIES).await?;
-        Ok(Entry::get(&mut Decoder::new(&payload))?)
+        let mut tries = self.tries();
+        loop {
+            let once = async {
+                let connection = self.link.connection().await?;
+                let payload = ask(&connection, request.clone()).await?.one(ENTRIES).await?;
+                Ok(Entry::get(&mut Decoder::new(&payload))?)
+            };
+            if let Some(done) = tries.result(once).await {
+                return done;
+            }
+        }
     }
 
-    /// What is in a folder; with `recursive`, in every folder below it too.
+    /// What is in a folder; with `recursive`, in every folder below it too. A listing that breaks
+    /// off half way is an error: what came may have changed by the time of another.
     pub async fn list(&self, root: &str, path: impl AsRef<[u8]>, recursive: bool) -> Result<Listing> {
         let request = Request::List { root: root.into(), path: path.as_ref().into(), recursive };
-        Ok(Listing { answer: self.ask(request).await?, unreadable: Vec::new() })
+        let mut tries = self.tries();
+        loop {
+            let once = async { ask(&self.link.connection().await?, request.clone()).await };
+            if let Some(answer) = tries.result(once).await {
+                return Ok(Listing { answer: answer?, unreadable: Vec::new() });
+            }
+        }
     }
 
     pub async fn open(&self, root: &str, path: impl AsRef<[u8]>) -> Result<File> {
         let request = Request::Open { root: root.into(), path: path.as_ref().into() };
-        let payload = self.ask(request).await?.one(OPENED).await?;
-        let mut d = Decoder::new(&payload);
-        Ok(File { client: self.clone(), handle: d.var()?, entry: Entry::get(&mut d)? })
+        let mut tries = self.tries();
+        loop {
+            let once = async { opened(&self.link.connection().await?, &request).await };
+            if let Some(done) = tries.result(once).await {
+                let (open, entry) = done?;
+                return Ok(File { client: self.clone(), request, entry, open: Mutex::new(open) });
+            }
+        }
     }
+}
+
+/// A file's handle, and the connection that knows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Open {
+    connection: usize,
+    handle: u64,
+}
+
+async fn opened(connection: &Connection, request: &Request) -> Result<(Open, Entry)> {
+    let payload = ask(connection, request.clone()).await?.one(OPENED).await?;
+    let mut d = Decoder::new(&payload);
+    Ok((Open { connection: connection.stable_id(), handle: d.var()? }, Entry::get(&mut d)?))
 }
 
 /// A listing, as it arrives.
@@ -167,12 +291,14 @@ impl Listing {
     }
 }
 
-/// An open file. It stays the same file if another takes its name.
+/// An open file. It stays the same file if another takes its name, for as long as the connection
+/// lasts. After that it is opened again, and if it is another one then, reading is refused.
 #[derive(Debug)]
 pub struct File {
     client: Client,
-    handle: u64,
+    request: Request,
     entry: Entry,
+    open: Mutex<Open>,
 }
 
 impl File {
@@ -180,21 +306,63 @@ impl File {
         &self.entry
     }
 
+    /// The handle on `connection`, which is not `stale`: opened again if need be.
+    async fn handle(&self, connection: &Connection, stale: Option<Open>) -> Result<Open> {
+        // Held meanwhile, so that several reads open it only once.
+        let mut open = self.open.lock().await;
+        if open.connection != connection.stable_id() || stale == Some(*open) {
+            let (again, entry) = opened(connection, &self.request).await?;
+            if (entry.identity, entry.size) != (self.entry.identity, self.entry.size) {
+                let _ = ask(connection, Request::Close { handle: again.handle }).await;
+                return Err(Error::new(Code::Changed, "the file has changed since it was opened"));
+            }
+            *open = again;
+        }
+        Ok(*open)
+    }
+
     /// `length` bytes from `offset`, at most [`MAX_READ`]; fewer only at the file's end.
     pub async fn read_at(&self, offset: u64, length: u64) -> Result<Vec<u8>> {
         let length = length.min(MAX_READ);
-        let mut answer = self.client.ask(Request::Read { handle: self.handle, offset, length }).await?;
-        let mut data = Vec::with_capacity(length as usize);
-        while let Some((kind, payload)) = answer.next().await? {
-            if kind != DATA || data.len() + payload.len() > length as usize {
-                return Err(unexpected(kind));
+        let mut tries = self.client.tries();
+        loop {
+            let once = async {
+                let connection = self.client.link.connection().await?;
+                let open = self.handle(&connection, None).await?;
+                match read(&connection, open.handle, offset, length).await {
+                    // The server closes the files not read for longest.
+                    Err(error) if error.code == Code::NoHandle => {
+                        let open = self.handle(&connection, Some(open)).await?;
+                        read(&connection, open.handle, offset, length).await
+                    }
+                    done => done,
+                }
+            };
+            if let Some(done) = tries.result(once).await {
+                return done;
             }
-            data.extend_from_slice(&payload);
         }
-        Ok(data)
     }
 
+    /// Close it on the server, which otherwise does so when the connection ends.
     pub async fn close(self) -> Result<()> {
-        self.client.ask(Request::Close { handle: self.handle }).await?.end().await
+        let open = *self.open.lock().await;
+        let connection = self.client.link.now.lock().await.clone();
+        match connection.filter(|connection| connection.stable_id() == open.connection && connection.close_reason().is_none()) {
+            Some(connection) => ask(&connection, Request::Close { handle: open.handle }).await?.end().await,
+            None => Ok(()),
+        }
     }
+}
+
+async fn read(connection: &Connection, handle: u64, offset: u64, length: u64) -> Result<Vec<u8>> {
+    let mut answer = ask(connection, Request::Read { handle, offset, length }).await?;
+    let mut data = Vec::with_capacity(length as usize);
+    while let Some((kind, payload)) = answer.next().await? {
+        if kind != DATA || data.len() + payload.len() > length as usize {
+            return Err(unexpected(kind));
+        }
+        data.extend_from_slice(&payload);
+    }
+    Ok(data)
 }
