@@ -87,7 +87,11 @@ impl Share {
             }
         }
         self.now = (cores, Some(cpus.clone()));
-        let shown = if cfg!(target_os = "linux") { cpus } else { Vec::new() };
+        let shown = if cfg!(target_os = "linux") {
+            cpus
+        } else {
+            Vec::new()
+        };
         Some((cores as u32, shown, slots))
     }
 }
@@ -158,15 +162,24 @@ mod tests {
     fn a_worker_keeps_off_the_cores_that_others_reserved() {
         let all = machine();
         assert_eq!(share(&all, 4, &[]).unwrap(), (4, (0..8).collect()));
-        assert_eq!(share(&all, 4, &[job(1, &[0, 4])]).unwrap(), (3, vec![1, 2, 3, 5, 6, 7]));
+        assert_eq!(
+            share(&all, 4, &[job(1, &[0, 4])]).unwrap(),
+            (3, vec![1, 2, 3, 5, 6, 7])
+        );
         // Counted, not pinned.
         assert_eq!(share(&all, 4, &[job(3, &[])]).unwrap().0, 1);
         // It wanted no more than what is left.
-        assert_eq!(share(&all, 2, &[job(2, &[0, 4, 1, 5])]).unwrap(), (2, vec![2, 3, 6, 7]));
+        assert_eq!(
+            share(&all, 2, &[job(2, &[0, 4, 1, 5])]).unwrap(),
+            (2, vec![2, 3, 6, 7])
+        );
         // All taken: one is shared, so that the run goes on.
         assert_eq!(share(&all, 4, &[job(4, &[0, 1, 2, 3, 4, 5, 6, 7])]).unwrap().0, 1);
         // Another worker does not count: neither would get anywhere.
-        let worker = Lease { elastic: true, ..job(4, &[]) };
+        let worker = Lease {
+            elastic: true,
+            ..job(4, &[])
+        };
         assert_eq!(share(&all, 4, &[worker]).unwrap().0, 4);
     }
 }

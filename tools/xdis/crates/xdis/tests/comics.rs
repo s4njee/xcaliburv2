@@ -546,6 +546,7 @@ fn a_killed_run_resumes_where_it_stopped() {
         .current_dir(env.path())
         .env("XDIS_CONFIG", env.path().join("xdis.toml"))
         .env("XDIS_DB", env.path().join("state/xdis.db"))
+        .env("XCAL_LEASES", env.path().join("leases.db"))
         .env("XDIS_TOOL_AVIFENC", env.path().join("avifenc"))
         .env("XDIS_TOOL_AVIFDEC", env.path().join("avifdec"))
         .env("XDIS_TOOL_MAGICK", "/nonexistent/magick")
