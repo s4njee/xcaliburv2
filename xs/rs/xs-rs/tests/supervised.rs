@@ -275,10 +275,10 @@ fn a_pull_takes_a_local_nul_separated_list() {
     fs::create_dir_all(src.join("dir")).unwrap();
     fs::create_dir_all(&dst).unwrap();
     let mut names: Vec<&[u8]> = vec![b"a b", b"new\nline", b"\xff\xfe not utf-8", b"dir/x y", b"unlisted"];
-    // A file system that takes only UTF-8 names (ZFS with utf8only) refuses the third.
+    // A file system that takes only UTF-8 names (ZFS with utf8only, APFS) refuses the third.
     names.retain(|name| match fs::write(src.join(OsStr::from_bytes(name)), [b"content of ", *name].concat()) {
         Ok(()) => true,
-        Err(error) if error.raw_os_error() == Some(84) => false,
+        Err(error) if error.raw_os_error() == Some(if cfg!(target_os = "macos") { 92 } else { 84 }) => false,
         Err(error) => panic!("{error}"),
     });
     let listed = names.len() - 1;

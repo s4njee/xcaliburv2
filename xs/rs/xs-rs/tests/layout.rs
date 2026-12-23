@@ -17,13 +17,18 @@ fn fakessh() -> PathBuf {
     support::fakessh().to_path_buf()
 }
 
-/// A 4 MiB file with data only at each end, a small file that is mostly zeros, and a
+/// APFS keeps a hole only in a file of more than about 16 MB.
+const BIG: usize = if cfg!(target_os = "macos") { 32 << 20 } else { 4 << 20 };
+/// All of it but the blocks that differ.
+const MATCHED: &str = if cfg!(target_os = "macos") { "Matched data: 33," } else { "Matched data: 4," };
+
+/// A big file with data only at each end, a small file that is mostly zeros, and a
 /// file that is one hole.
 fn fixture(tag: &str) -> PathBuf {
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
     let root = std::env::temp_dir().join(format!("xs-layout-{tag}-{}-{nanos}", std::process::id()));
     fs::create_dir_all(root.join("src")).unwrap();
-    let mut big = vec![0u8; 4 << 20];
+    let mut big = vec![0u8; BIG];
     for (index, byte) in big[..65536].iter_mut().enumerate() {
         *byte = (index % 251) as u8 + 1;
     }
@@ -107,7 +112,7 @@ fn sparse_leaves_zeros_as_holes_in_every_direction() {
         same_contents(&root);
         let label = format!("{way:?}");
         assert!(allocated(&root.join("dst/big")) <= 1 << 20, "{label}: {}", allocated(&root.join("dst/big")));
-        assert!(allocated(&root.join("dst/small")) <= 64 << 10, "{label}: {}", allocated(&root.join("dst/small")));
+        assert!(cfg!(target_os = "macos") || allocated(&root.join("dst/small")) <= 64 << 10, "{label}: {}", allocated(&root.join("dst/small")));
         assert_eq!(allocated(&root.join("dst/hole")), 0, "{label}");
         assert_eq!(fs::metadata(root.join("dst/hole")).unwrap().len(), 3 << 20, "{label}");
 
@@ -121,7 +126,7 @@ fn sparse_leaves_zeros_as_holes_in_every_direction() {
             fs::File::options().write(true).open(root.join("src/big")).unwrap().set_modified(earlier).unwrap();
             let output = sync(&root, &["-aS", "--no-W", "--stats"], &way);
             assert!(output.status.success(), "{label}: {}", String::from_utf8_lossy(&output.stderr));
-            assert!(String::from_utf8_lossy(&output.stdout).contains("Matched data: 4,"), "{label}: {}", String::from_utf8_lossy(&output.stdout));
+            assert!(String::from_utf8_lossy(&output.stdout).contains(MATCHED), "{label}: {}", String::from_utf8_lossy(&output.stdout));
             same_contents(&root);
             assert!(allocated(&root.join("dst/big")) <= 1 << 20, "{label}: {}", allocated(&root.join("dst/big")));
         }
@@ -152,7 +157,7 @@ fn sparse_inplace_preserves_aliases_and_reuses_an_immutable_delta_basis() {
         // Use delta for the relocated blocks and a small WHOLE record for the shorter file.
         let output = sync(&root, &["-aS", "--inplace", "--no-whole-file", "--stats", "-j3"], &way);
         assert!(output.status.success(), "{way:?}: {}", String::from_utf8_lossy(&output.stderr));
-        assert!(String::from_utf8_lossy(&output.stdout).contains("Matched data: 4,"), "{way:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains(MATCHED), "{way:?}");
         same_contents(&root);
         for name in ["big", "small", "hole"] {
             let inode = fs::metadata(root.join(name)).unwrap().ino();
