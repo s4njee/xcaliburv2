@@ -28,7 +28,7 @@ pub const ROOT_EXAMPLES: &str = examples!(
     "xc help formats",
 );
 pub const CREATE_EXAMPLES: &str = examples!(
-    "xc create daily.tar.zst project/ --manifest",
+    "xc create daily.tar.zst project/ --manifest --exclude '*.tmp'",
     "xc create release.tar.zst project/ --reproducible --sign release",
     "xc create app.tar.zst -C build --as out=app-1.2 LICENSE",
     "xc create - --format tar.gz project/ | xc list -",

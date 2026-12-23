@@ -70,6 +70,8 @@ rar\:""))' \
 '--directory=[Resolve the inputs from this directory. The archive'\''s own path is not affected]:DIR:_files' \
 '(--git)*--as=[Add SRC under the name DST. Repeat for more inputs. The last = separates the two]:SRC=DST:_default' \
 '--prefix=[Prepend this relative path to member names]:PATH:_files' \
+'*--exclude=[Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated]:PATTERN:_default' \
+'*--exclude-from=[Read exclusions from a file, one on each line]:FILE:_files' \
 '--split-size=[Write independent tar shards of at most this size (for example 1G)]:SIZE:_default' \
 '--encrypt=[Encrypt a ZIP with AES or the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does]:ENCRYPT:((aes\:""
 zipcrypto\:""
@@ -102,6 +104,9 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--print-size-hint[Print the exact encoded byte count for the receiver of a pipe]' \
 '--reproducible[Normalize release metadata using SOURCE_DATE_EPOCH. With --sign, also write SHA256SUMS]' \
 '--absolute-names[Store absolute inputs under their whole path, without the leading /]' \
+'--exclude-vcs[Leave out the files and folders of version control systems, such as .git]' \
+'(--git)--gitignore[Leave out what the .gitignore files in and above the inputs say]' \
+'--no-xcignore[Do not read .xcignore files]' \
 '--git[Archive tracked working-tree files, ignoring untracked files]' \
 '--weak-ok[Accept a new passphrase or password that is easy to guess]' \
 '--armor[Write the age file as text, for mail and paste. For archives up to 16 MiB]' \
@@ -147,6 +152,8 @@ rar\:""))' \
 '--directory=[Resolve the inputs from this directory. The archive'\''s own path is not affected]:DIR:_files' \
 '(--git)*--as=[Add SRC under the name DST. Repeat for more inputs. The last = separates the two]:SRC=DST:_default' \
 '--prefix=[Prepend this relative path to member names]:PATH:_files' \
+'*--exclude=[Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated]:PATTERN:_default' \
+'*--exclude-from=[Read exclusions from a file, one on each line]:FILE:_files' \
 '--split-size=[Write independent tar shards of at most this size (for example 1G)]:SIZE:_default' \
 '--encrypt=[Encrypt a ZIP with AES or the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does]:ENCRYPT:((aes\:""
 zipcrypto\:""
@@ -179,6 +186,9 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--print-size-hint[Print the exact encoded byte count for the receiver of a pipe]' \
 '--reproducible[Normalize release metadata using SOURCE_DATE_EPOCH. With --sign, also write SHA256SUMS]' \
 '--absolute-names[Store absolute inputs under their whole path, without the leading /]' \
+'--exclude-vcs[Leave out the files and folders of version control systems, such as .git]' \
+'(--git)--gitignore[Leave out what the .gitignore files in and above the inputs say]' \
+'--no-xcignore[Do not read .xcignore files]' \
 '--git[Archive tracked working-tree files, ignoring untracked files]' \
 '--weak-ok[Accept a new passphrase or password that is easy to guess]' \
 '--armor[Write the age file as text, for mail and paste. For archives up to 16 MiB]' \
@@ -582,8 +592,8 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 ;;
 (add)
 _arguments "${_arguments_options[@]}" : \
-'*--exclude=[Exclude members matching this glob (repeatable)]:GLOB:_default' \
-'*--exclude-from=[Read excludes from a newline-delimited file]:FILE:_files' \
+'*--exclude=[Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated]:PATTERN:_default' \
+'*--exclude-from=[Read exclusions from a file, one on each line]:FILE:_files' \
 '-T+[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
 '--threads=[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
 '--memory-limit=[Keep compression memory under SIZE, such as 512M (default\: half the memory limit, at most 2G)]:SIZE:_default' \
@@ -611,8 +621,8 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 ;;
 (rm)
 _arguments "${_arguments_options[@]}" : \
-'*--exclude=[Exclude members matching this glob (repeatable)]:GLOB:_default' \
-'*--exclude-from=[Read excludes from a newline-delimited file]:FILE:_files' \
+'*--exclude=[Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated]:PATTERN:_default' \
+'*--exclude-from=[Read exclusions from a file, one on each line]:FILE:_files' \
 '-T+[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
 '--threads=[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
 '--memory-limit=[Keep compression memory under SIZE, such as 512M (default\: half the memory limit, at most 2G)]:SIZE:_default' \
@@ -640,8 +650,8 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 ;;
 (mv)
 _arguments "${_arguments_options[@]}" : \
-'*--exclude=[Exclude members matching this glob (repeatable)]:GLOB:_default' \
-'*--exclude-from=[Read excludes from a newline-delimited file]:FILE:_files' \
+'*--exclude=[Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated]:PATTERN:_default' \
+'*--exclude-from=[Read exclusions from a file, one on each line]:FILE:_files' \
 '-T+[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
 '--threads=[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
 '--memory-limit=[Keep compression memory under SIZE, such as 512M (default\: half the memory limit, at most 2G)]:SIZE:_default' \
@@ -704,7 +714,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 (list)
 _arguments "${_arguments_options[@]}" : \
 '*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \
-'*--exclude=[Leave out members that match this name or glob, and everything below them. May be repeated]:PATTERN:_default' \
+'*--exclude=[Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated]:PATTERN:_default' \
 '*--exclude-from=[Read exclusions from a file, one on each line]:FILE:_files' \
 '--sort=[Sort by name, size, or modification date]:SORT:(name size date)' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
@@ -745,7 +755,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 (l)
 _arguments "${_arguments_options[@]}" : \
 '*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \
-'*--exclude=[Leave out members that match this name or glob, and everything below them. May be repeated]:PATTERN:_default' \
+'*--exclude=[Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated]:PATTERN:_default' \
 '*--exclude-from=[Read exclusions from a file, one on each line]:FILE:_files' \
 '--sort=[Sort by name, size, or modification date]:SORT:(name size date)' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
@@ -786,7 +796,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 (ls)
 _arguments "${_arguments_options[@]}" : \
 '*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \
-'*--exclude=[Leave out members that match this name or glob, and everything below them. May be repeated]:PATTERN:_default' \
+'*--exclude=[Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated]:PATTERN:_default' \
 '*--exclude-from=[Read exclusions from a file, one on each line]:FILE:_files' \
 '--sort=[Sort by name, size, or modification date]:SORT:(name size date)' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
@@ -967,7 +977,7 @@ backup\:""))' \
 '--size-hint=[Expected number of archive bytes when reading a pipe]:BYTES:_default' \
 '--strip-components=[Drop this many leading path components from each member name]:STRIP_COMPONENTS:_default' \
 '*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \
-'*--exclude=[Leave out members that match this name or glob, and everything below them. May be repeated]:PATTERN:_default' \
+'*--exclude=[Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated]:PATTERN:_default' \
 '*--exclude-from=[Read exclusions from a file, one on each line]:FILE:_files' \
 '--max-ratio=[Stop if the files would be more than N times the archive'\''s size, once past 1 GiB (default 1000; 0 turns it off)]:N:_default' \
 '--max-entries=[Stop past N members (default 1000000; 0 turns it off)]:N:_default' \
@@ -1024,7 +1034,7 @@ backup\:""))' \
 '--size-hint=[Expected number of archive bytes when reading a pipe]:BYTES:_default' \
 '--strip-components=[Drop this many leading path components from each member name]:STRIP_COMPONENTS:_default' \
 '*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \
-'*--exclude=[Leave out members that match this name or glob, and everything below them. May be repeated]:PATTERN:_default' \
+'*--exclude=[Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated]:PATTERN:_default' \
 '*--exclude-from=[Read exclusions from a file, one on each line]:FILE:_files' \
 '--max-ratio=[Stop if the files would be more than N times the archive'\''s size, once past 1 GiB (default 1000; 0 turns it off)]:N:_default' \
 '--max-entries=[Stop past N members (default 1000000; 0 turns it off)]:N:_default' \
@@ -1141,7 +1151,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 (test)
 _arguments "${_arguments_options[@]}" : \
 '*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \
-'*--exclude=[Leave out members that match this name or glob, and everything below them. May be repeated]:PATTERN:_default' \
+'*--exclude=[Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated]:PATTERN:_default' \
 '*--exclude-from=[Read exclusions from a file, one on each line]:FILE:_files' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
@@ -1172,7 +1182,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 (t)
 _arguments "${_arguments_options[@]}" : \
 '*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \
-'*--exclude=[Leave out members that match this name or glob, and everything below them. May be repeated]:PATTERN:_default' \
+'*--exclude=[Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated]:PATTERN:_default' \
 '*--exclude-from=[Read exclusions from a file, one on each line]:FILE:_files' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \

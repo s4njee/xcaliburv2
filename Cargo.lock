@@ -14501,6 +14501,7 @@ dependencies = [
  "futures-lite",
  "globset",
  "hex",
+ "ignore",
  "jsonschema",
  "keyring",
  "libc",

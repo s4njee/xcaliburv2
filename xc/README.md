@@ -250,6 +250,7 @@ would pass.
 
 Pass archive member names after the archive to extract, list or test files or subtrees. Repeat
 `--glob` to combine path patterns, leave members out with `--exclude`, and use `-i` to ignore case.
+An exclusion without a `/` matches at any depth, and one that starts with `/` only at the top.
 `xc extract --re-root` drops the parent of each named selection. Selections from stdin are buffered
 so the extractor can resolve names and hard-link targets.
 
@@ -258,6 +259,22 @@ Press `a` to overwrite all later conflicts of the same kind, `n` to skip them, o
 bounded text diff. In scripts, conflicts fail unless you choose a policy with `--overwrite`,
 `--skip-existing`, `--keep-newer`, `--rename`, or `--backup`. `--no-input` disables prompting even
 on a terminal. `--skip-identical` works with any policy and leaves matching files untouched.
+
+### Leaving files out
+
+`xc create` archives everything it is given unless you say otherwise:
+
+```bash
+xc create src.tar.zst project/ --exclude target --exclude '*.tmp'
+xc create src.tar.zst project/ --gitignore --exclude-vcs
+```
+
+`--gitignore` reads the `.gitignore` files in the inputs, and those above them up to the top of the
+repository. It does not read `.git/info/exclude` or your personal git settings; `--git` archives
+exactly the files that git tracks. A `.xcignore` file has the same form and counts without an
+option, unless you pass `--no-xcignore`. It has the last word over `.gitignore`. An input that you
+name goes in whatever these files say, and a file of rules that cannot be read stops the command.
+xc says how many files and folders it left out, and `-vv` names them.
 
 ### Raw streams
 

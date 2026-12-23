@@ -157,6 +157,11 @@ Options:
       --as <SRC=DST>            Add SRC under the name DST. Repeat for more inputs. The last = separates the two
       --absolute-names          Store absolute inputs under their whole path, without the leading /
       --prefix <PATH>           Prepend this relative path to member names
+      --exclude <PATTERN>       Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
+      --exclude-from <FILE>     Read exclusions from a file, one on each line
+      --exclude-vcs             Leave out the files and folders of version control systems, such as .git
+      --gitignore               Leave out what the .gitignore files in and above the inputs say
+      --no-xcignore             Do not read .xcignore files
       --git                     Archive tracked working-tree files, ignoring untracked files
       --split-size <SIZE>       Write independent tar shards of at most this size (for example 1G)
       --encrypt <ENCRYPT>       Encrypt a ZIP with AES or the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does [possible values: aes, zipcrypto, age]
@@ -298,6 +303,21 @@ Options:
       --prefix <PATH>
           Prepend this relative path to member names
 
+      --exclude <PATTERN>
+          Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
+
+      --exclude-from <FILE>
+          Read exclusions from a file, one on each line
+
+      --exclude-vcs
+          Leave out the files and folders of version control systems, such as .git
+
+      --gitignore
+          Leave out what the .gitignore files in and above the inputs say
+
+      --no-xcignore
+          Do not read .xcignore files
+
       --git
           Archive tracked working-tree files, ignoring untracked files
 
@@ -356,7 +376,7 @@ Options:
           Print help (see a summary with '-h')
 
 Examples:
-  xc create daily.tar.zst project/ --manifest
+  xc create daily.tar.zst project/ --manifest --exclude '*.tmp'
   xc create release.tar.zst project/ --reproducible --sign release
   xc create app.tar.zst -C build --as out=app-1.2 LICENSE
   xc create - --format tar.gz project/ | xc list -
@@ -1019,9 +1039,9 @@ Options:
   -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
   -i, --ignore-case           Ignore case when matching member names
   -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-      --exclude <GLOB>        Exclude members matching this glob (repeatable)
+      --exclude <PATTERN>     Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
       --strict                Fail if the operation encounters any warnings
-      --exclude-from <FILE>   Read excludes from a newline-delimited file
+      --exclude-from <FILE>   Read exclusions from a file, one on each line
       --warnings-file <FILE>  Write every warning to a new file
       --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
   -T, --threads <N>           Use at most N compression and hashing workers (default: one per processor)
@@ -1057,14 +1077,14 @@ Options:
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions
 
-      --exclude <GLOB>
-          Exclude members matching this glob (repeatable)
+      --exclude <PATTERN>
+          Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
 
       --strict
           Fail if the operation encounters any warnings
 
       --exclude-from <FILE>
-          Read excludes from a newline-delimited file
+          Read exclusions from a file, one on each line
 
       --warnings-file <FILE>
           Write every warning to a new file
@@ -1116,9 +1136,9 @@ Options:
   -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
   -i, --ignore-case           Ignore case when matching member names
   -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-      --exclude <GLOB>        Exclude members matching this glob (repeatable)
+      --exclude <PATTERN>     Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
       --strict                Fail if the operation encounters any warnings
-      --exclude-from <FILE>   Read excludes from a newline-delimited file
+      --exclude-from <FILE>   Read exclusions from a file, one on each line
       --warnings-file <FILE>  Write every warning to a new file
       --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
   -T, --threads <N>           Use at most N compression and hashing workers (default: one per processor)
@@ -1154,14 +1174,14 @@ Options:
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions
 
-      --exclude <GLOB>
-          Exclude members matching this glob (repeatable)
+      --exclude <PATTERN>
+          Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
 
       --strict
           Fail if the operation encounters any warnings
 
       --exclude-from <FILE>
-          Read excludes from a newline-delimited file
+          Read exclusions from a file, one on each line
 
       --warnings-file <FILE>
           Write every warning to a new file
@@ -1214,9 +1234,9 @@ Options:
   -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
   -i, --ignore-case           Ignore case when matching member names
   -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-      --exclude <GLOB>        Exclude members matching this glob (repeatable)
+      --exclude <PATTERN>     Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
       --strict                Fail if the operation encounters any warnings
-      --exclude-from <FILE>   Read excludes from a newline-delimited file
+      --exclude-from <FILE>   Read exclusions from a file, one on each line
       --warnings-file <FILE>  Write every warning to a new file
       --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
   -T, --threads <N>           Use at most N compression and hashing workers (default: one per processor)
@@ -1255,14 +1275,14 @@ Options:
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions
 
-      --exclude <GLOB>
-          Exclude members matching this glob (repeatable)
+      --exclude <PATTERN>
+          Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
 
       --strict
           Fail if the operation encounters any warnings
 
       --exclude-from <FILE>
-          Read excludes from a newline-delimited file
+          Read exclusions from a file, one on each line
 
       --warnings-file <FILE>
           Write every warning to a new file
@@ -1423,7 +1443,7 @@ Options:
           Hide progress and routine messages. Errors and warning summaries still print
 
       --exclude <PATTERN>
-          Leave out members that match this name or glob, and everything below them. May be repeated
+          Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
 
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions
@@ -1934,7 +1954,7 @@ Options:
       --glob <PATTERN>
           Match a glob against archive paths. May be repeated
       --exclude <PATTERN>
-          Leave out members that match this name or glob, and everything below them. May be repeated
+          Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
       --exclude-from <FILE>
           Read exclusions from a file, one on each line
   -i, --ignore-case
@@ -2059,7 +2079,7 @@ Options:
           Match a glob against archive paths. May be repeated
 
       --exclude <PATTERN>
-          Leave out members that match this name or glob, and everything below them. May be repeated
+          Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
 
       --exclude-from <FILE>
           Read exclusions from a file, one on each line
@@ -2347,7 +2367,7 @@ Arguments:
 Options:
       --glob <PATTERN>        Match a glob against archive paths. May be repeated
   -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
-      --exclude <PATTERN>     Leave out members that match this name or glob, and everything below them. May be repeated
+      --exclude <PATTERN>     Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
   -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
       --exclude-from <FILE>   Read exclusions from a file, one on each line
       --strict                Fail if the operation encounters any warnings
@@ -2385,7 +2405,7 @@ Options:
           Hide progress and routine messages. Errors and warning summaries still print
 
       --exclude <PATTERN>
-          Leave out members that match this name or glob, and everything below them. May be repeated
+          Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
 
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions

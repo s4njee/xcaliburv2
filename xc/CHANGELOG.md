@@ -21,6 +21,8 @@ These change what existing commands do.
   system check them before they open.
 - **`xc key` without `--sign`** now means an encryption key; it used to be an error. `xc key list`
   shows every kind of key, and `--sign` only signing keys, as before.
+- **`--exclude` in `add`, `rm` and `mv`.** A pattern without a `/` now matches at any depth:
+  `--exclude target` leaves out every `target`. Start it with `/` to match only at the top.
 - **`xc list A B`** without `--json` lists the member `B` of the archive `A`; it used to be an error.
 - A terminal now asks for a new ZIP password twice.
 
@@ -54,6 +56,10 @@ New options for `xc create`:
 
 - `-C DIR` finds the inputs in DIR.
 - `--as SRC=DST` adds SRC under the name DST.
+- `--exclude` and `--exclude-from` leave out names and globs, `--exclude-vcs` leaves out `.git` and
+  the like, and `--gitignore` leaves out what `.gitignore` files say. A `.xcignore` file, in the
+  same form, counts without an option; `--no-xcignore` turns that off. A note says how much was
+  left out and why, and `-vv` names each one.
 
 New elsewhere:
 

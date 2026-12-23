@@ -22,6 +22,7 @@ mod extract;
 mod help;
 mod info;
 mod keys;
+mod leave_out;
 mod limits_args;
 mod listing;
 mod logs;

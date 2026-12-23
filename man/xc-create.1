@@ -8,7 +8,7 @@ xc\-create \- Create an archive from one or more files or directories
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc create\fR [\fB\-f\fR|\fB\-\-format\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-level\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-overwrite\fR] [\fB\-\-strict\fR] [\fB\-\-verify\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-no\-verify\fR] [\fB\-\-checksum\fR] [\fB\-\-no\-config\fR] [\fB\-\-manifest\fR] [\fB\-\-no\-manifest\fR] [\fB\-\-sign\fR] [\fB\-\-sign\-also\fR] [\fB\-\-hash\fR] [\fB\-\-outboard\fR] [\fB\-\-for\fR] [\fB\-\-keep\-mac\-metadata\fR] [\fB\-\-print\-size\-hint\fR] [\fB\-\-reproducible\fR] [\fB\-C\fR|\fB\-\-directory\fR] [\fB\-\-as\fR] [\fB\-\-absolute\-names\fR] [\fB\-\-prefix\fR] [\fB\-\-git\fR] [\fB\-\-split\-size\fR] [\fB\-\-encrypt\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-weak\-ok\fR] [\fB\-r\fR|\fB\-\-recipient\fR] [\fB\-R\fR|\fB\-\-recipients\-file\fR] [\fB\-\-work\-factor\fR] [\fB\-\-armor\fR] [\fB\-\-classic\-ok\fR] [\fB\-T\fR|\fB\-\-threads\fR] [\fB\-\-memory\-limit\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> [\fIPATHS\fR] 
+\fBxc create\fR [\fB\-f\fR|\fB\-\-format\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-level\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-overwrite\fR] [\fB\-\-strict\fR] [\fB\-\-verify\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-no\-verify\fR] [\fB\-\-checksum\fR] [\fB\-\-no\-config\fR] [\fB\-\-manifest\fR] [\fB\-\-no\-manifest\fR] [\fB\-\-sign\fR] [\fB\-\-sign\-also\fR] [\fB\-\-hash\fR] [\fB\-\-outboard\fR] [\fB\-\-for\fR] [\fB\-\-keep\-mac\-metadata\fR] [\fB\-\-print\-size\-hint\fR] [\fB\-\-reproducible\fR] [\fB\-C\fR|\fB\-\-directory\fR] [\fB\-\-as\fR] [\fB\-\-absolute\-names\fR] [\fB\-\-prefix\fR] [\fB\-\-exclude\fR] [\fB\-\-exclude\-from\fR] [\fB\-\-exclude\-vcs\fR] [\fB\-\-gitignore\fR] [\fB\-\-no\-xcignore\fR] [\fB\-\-git\fR] [\fB\-\-split\-size\fR] [\fB\-\-encrypt\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-weak\-ok\fR] [\fB\-r\fR|\fB\-\-recipient\fR] [\fB\-R\fR|\fB\-\-recipients\-file\fR] [\fB\-\-work\-factor\fR] [\fB\-\-armor\fR] [\fB\-\-classic\-ok\fR] [\fB\-T\fR|\fB\-\-threads\fR] [\fB\-\-memory\-limit\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> [\fIPATHS\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -177,6 +177,21 @@ Store absolute inputs under their whole path, without the leading /
 .TP
 \fB\-\-prefix\fR \fI<PATH>\fR
 Prepend this relative path to member names
+.TP
+\fB\-\-exclude\fR \fI<PATTERN>\fR
+Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
+.TP
+\fB\-\-exclude\-from\fR \fI<FILE>\fR
+Read exclusions from a file, one on each line
+.TP
+\fB\-\-exclude\-vcs\fR
+Leave out the files and folders of version control systems, such as .git
+.TP
+\fB\-\-gitignore\fR
+Leave out what the .gitignore files in and above the inputs say
+.TP
+\fB\-\-no\-xcignore\fR
+Do not read .xcignore files
 .TP
 \fB\-\-git\fR
 Archive tracked working\-tree files, ignoring untracked files

@@ -53,6 +53,8 @@ pub(crate) struct Options {
     pub reproducible: bool,
     #[command(flatten)]
     pub names: crate::release::Names,
+    #[command(flatten)]
+    pub leave_out: crate::leave_out::LeaveOut,
     /// Archive tracked working-tree files, ignoring untracked files.
     #[arg(long)]
     pub git: bool,
@@ -704,7 +706,8 @@ fn run_create(
         .chain(extra_paths)
         .collect();
     use std::os::fd::AsFd;
-    let mut sources = collect(
+    let mut leave_out = options.leave_out.filter()?;
+    let sources = collect(
         roots,
         &avoid,
         WalkSettings {
@@ -727,26 +730,29 @@ fn run_create(
             let finder_metadata = format == Format::Zip
                 && !options.keep_mac_metadata
                 && member.path.file_name() == Some(OsStr::new(".DS_Store"));
-            if own_shard || finder_metadata {
-                display.decision(|| {
-                    format!(
-                        "{}: excluded as {}",
-                        crate::listing::safe(&member.path.to_string_lossy()),
-                        if own_shard {
-                            "an output shard"
-                        } else {
-                            "Finder metadata"
-                        }
-                    )
-                });
-            }
-            Ok(if own_shard || finder_metadata {
-                WalkDecision::Skip
+            let why = if own_shard {
+                Some("excluded as an output shard".to_owned())
+            } else if finder_metadata {
+                Some("excluded as Finder metadata".to_owned())
             } else {
-                WalkDecision::Include
-            })
+                leave_out
+                    .reason(&member)?
+                    .map(|reason| format!("left out by {reason}"))
+            };
+            let Some(why) = why else {
+                return Ok(WalkDecision::Include);
+            };
+            display.decision(|| {
+                format!(
+                    "{}: {why}",
+                    crate::listing::safe(&member.path.to_string_lossy())
+                )
+            });
+            Ok(WalkDecision::Skip)
         },
-    )?;
+    );
+    leave_out.report();
+    let mut sources = sources?;
     crate::warnings::check()?;
     crate::release::check_collisions(&sources)?;
     if let Some(epoch) = epoch {

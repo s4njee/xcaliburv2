@@ -98,7 +98,7 @@ pub use preflight::{
     PlannedAction, PlannedEntry,
 };
 #[doc(hidden)]
-pub use selection::Selected;
+pub use selection::{Exclusions, Selected};
 pub use selection::{ExtractSelected, Matching, MemberSelector};
 
 /// Synchronous frontend for the same conflict questions used by a worker.

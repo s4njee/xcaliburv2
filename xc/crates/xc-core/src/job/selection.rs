@@ -42,8 +42,9 @@ pub struct ExtractSelected {
 /// How a selection compares names, and what it leaves out.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Matching {
-    /// Names and globs to leave out, each with everything below it. One that matches nothing is
-    /// not an error. With these and no selector, everything else is selected.
+    /// Names and globs to leave out, each with everything below it. One without a `/` matches at
+    /// any depth, and others from the top, as does one that starts with `/`. One that matches
+    /// nothing is not an error. With these and no selector, everything else is selected.
     #[serde(default)]
     pub exclude: Vec<String>,
     /// Compare names and globs without regard to case.
@@ -81,7 +82,7 @@ impl ExtractSelected {
 /// The members that a request selects.
 pub(crate) struct Selectors {
     include: Vec<Selector>,
-    exclude: Vec<Selector>,
+    exclude: Exclusions,
     ignore_case: bool,
     /// An unmatched selector is no error.
     allow_empty: bool,
@@ -91,7 +92,10 @@ impl Selectors {
     /// Every member, without looking at names.
     pub(super) const ALL: Self = Self {
         include: Vec::new(),
-        exclude: Vec::new(),
+        exclude: Exclusions {
+            rules: Vec::new(),
+            ignore_case: false,
+        },
         ignore_case: false,
         allow_empty: true,
     };
@@ -108,14 +112,6 @@ impl Selectors {
             ));
         }
         let ignore_case = matching.ignore_case;
-        let glob = |pattern: &str| {
-            GlobBuilder::new(pattern)
-                .literal_separator(true)
-                .case_insensitive(ignore_case)
-                .build()
-                .map(|glob| Selector::Glob(glob.compile_matcher()))
-                .map_err(|error| Error::invalid_request(error.to_string()))
-        };
         let literal = |path: &Path, subtree| literal(path, subtree, ignore_case);
         let mut include = paths
             .iter()
@@ -123,31 +119,18 @@ impl Selectors {
             .chain(selection.iter().map(|selector| match selector {
                 MemberSelector::Path(path) => literal(path, false),
                 MemberSelector::Tree(path) => literal(path, true),
-                MemberSelector::Glob(pattern) => glob(pattern),
+                MemberSelector::Glob(pattern) => {
+                    self::glob(pattern, ignore_case).map(Selector::Glob)
+                }
                 MemberSelector::Id(id) => Ok(Selector::Id(*id)),
             }))
             .collect::<Result<Vec<_>>>()?;
         if everything {
             include.push(literal(Path::new(""), true)?);
         }
-        let exclude = matching
-            .exclude
-            .iter()
-            .map(|pattern| {
-                if pattern.bytes().any(|byte| b"*?[]{}\\".contains(&byte)) {
-                    return glob(pattern.trim_start_matches("./").trim_end_matches('/'));
-                }
-                match literal(Path::new(pattern), true)? {
-                    Selector::Literal { path, .. } if path.as_os_str().is_empty() => Err(
-                        Error::invalid_request("an exclusion that names the whole archive"),
-                    ),
-                    selector => Ok(selector),
-                }
-            })
-            .collect::<Result<_>>()?;
         Ok(Self {
             include,
-            exclude,
+            exclude: Exclusions::new(&matching.exclude, ignore_case)?,
             ignore_case,
             allow_empty: everything || matching.allow_empty,
         })
@@ -180,15 +163,7 @@ impl Selectors {
                 include = true;
             }
         }
-        include && !self.excludes(name)
-    }
-
-    /// Whether `name`, already folded, or a folder it is in is left out.
-    fn excludes(&self, name: &Path) -> bool {
-        self.exclude.iter().any(|selector| match selector {
-            Selector::Glob(glob) => name.ancestors().any(|path| glob.is_match(path)),
-            selector => selector.matches(EntryId(0), name),
-        })
+        include && !self.exclude.has_folded(name)
     }
 
     /// Refuse a selection of which a part matched nothing.
@@ -204,6 +179,87 @@ impl Selectors {
             Selector::Glob(glob) => format!("no member matches {}", glob.glob()),
             Selector::Id(id) => format!("there is no entry {}", id.0),
         }))
+    }
+}
+
+fn glob(pattern: &str, ignore_case: bool) -> Result<GlobMatcher> {
+    GlobBuilder::new(pattern)
+        .literal_separator(true)
+        .case_insensitive(ignore_case)
+        .build()
+        .map(|glob| glob.compile_matcher())
+        .map_err(|error| Error::invalid_request(error.to_string()))
+}
+
+/// Names and globs that leave files out: of what is read from an archive, and of what goes in.
+/// [`Matching::exclude`] has the rules.
+#[doc(hidden)]
+pub struct Exclusions {
+    rules: Vec<Exclusion>,
+    ignore_case: bool,
+}
+
+struct Exclusion {
+    pattern: Pattern,
+    /// Compare with the name at every level instead of the path from the top.
+    any_level: bool,
+}
+
+enum Pattern {
+    Name(PathBuf),
+    Glob(GlobMatcher),
+}
+
+impl Exclusions {
+    pub fn new<T: AsRef<str>>(patterns: &[T], ignore_case: bool) -> Result<Self> {
+        let rules = patterns
+            .iter()
+            .map(|text| {
+                let text = text.as_ref();
+                let end = text.trim_end_matches('/');
+                let trimmed = end.trim_start_matches("./").trim_start_matches('/');
+                if trimmed.is_empty() || trimmed == "." {
+                    return Err(Error::invalid_request(format!(
+                        "the exclusion {text:?} would leave everything out"
+                    )));
+                }
+                let pattern = if trimmed.bytes().any(|byte| b"*?[]{}\\".contains(&byte)) {
+                    Pattern::Glob(glob(trimmed, ignore_case)?)
+                } else {
+                    let name = entry::stripped(Path::new(trimmed), 0)?.unwrap_or_default();
+                    Pattern::Name(folded(&name, ignore_case).into_owned())
+                };
+                Ok(Exclusion {
+                    pattern,
+                    any_level: !end.contains('/'),
+                })
+            })
+            .collect::<Result<_>>()?;
+        Ok(Self { rules, ignore_case })
+    }
+
+    /// Whether `path`, or a folder it is in, is left out.
+    pub fn has(&self, path: &Path) -> bool {
+        !self.rules.is_empty() && self.has_folded(&folded(path, self.ignore_case))
+    }
+
+    fn has_folded(&self, path: &Path) -> bool {
+        self.rules.iter().any(|rule| {
+            if rule.any_level {
+                path.components().any(|name| rule.pattern.is(name.as_ref()))
+            } else {
+                path.ancestors().any(|path| rule.pattern.is(path))
+            }
+        })
+    }
+}
+
+impl Pattern {
+    fn is(&self, path: &Path) -> bool {
+        match self {
+            Self::Name(name) => path == name,
+            Self::Glob(glob) => glob.is_match(path),
+        }
     }
 }
 
@@ -432,7 +488,7 @@ impl Selected {
                 .unwrap_or(&member.path);
             let folded = folded(name, selectors.ignore_case);
             if let Some(selector) = lookup.find(info.id, &folded, &mut matched)
-                && !selectors.excludes(&folded)
+                && !selectors.exclude.has_folded(&folded)
             {
                 let selector = &selectors.include[selector];
                 let normalized = match normalized {

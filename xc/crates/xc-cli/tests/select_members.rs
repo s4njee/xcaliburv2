@@ -44,7 +44,7 @@ fn sources(root: &Path) -> Vec<&'static str> {
         fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
         fs::write(root.join(file), file).unwrap();
     }
-    fs::write(root.join("skip.txt"), "target\n\n**/old\n").unwrap();
+    fs::write(root.join("skip.txt"), "/target\n\nold\n").unwrap();
     let mut archives = vec!["a.tar", "a.tar.gz", "a.tar.zst"];
     if cfg!(feature = "libarchive") {
         archives.extend(["a.zip", "a.7z"]);
@@ -56,7 +56,7 @@ fn sources(root: &Path) -> Vec<&'static str> {
 }
 
 /// Selecting arguments, and the positions in `FILES` that they choose.
-const CASES: [(&[&str], &[usize]); 9] = [
+const CASES: [(&[&str], &[usize]); 11] = [
     (&["p/docs"], &[1, 2]),
     (&["./p/docs/", "p/README.md"], &[0, 1, 2]),
     (&["--glob", "**/*.md"], &[0, 1, 2]),
@@ -76,6 +76,12 @@ const CASES: [(&[&str], &[usize]); 9] = [
         &[0, 3],
     ),
     (&["p/src", "nothing", "--allow-empty"], &[3]),
+    // Without a slash, at any depth; with one in front, only at the top.
+    (&["--exclude", "docs", "--exclude", "*.bin"], &[0, 3]),
+    (
+        &["--exclude", "/docs", "--exclude", "/*/target"],
+        &[0, 1, 2, 3],
+    ),
 ];
 
 #[test]
