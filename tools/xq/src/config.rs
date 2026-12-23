@@ -32,6 +32,7 @@ use serde::Deserialize;
 
 use crate::ledger::{Hooks, Job};
 use crate::spec::{self, Limits};
+use crate::when::{self, Window};
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -42,6 +43,14 @@ pub struct Config {
     pub groups: BTreeMap<String, GroupConfig>,
     pub machine: MachineConfig,
     pub log: LogConfig,
+    pub queue: QueueConfig,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct QueueConfig {
+    /// Jobs at once in all groups together; 0 for no limit.
+    pub max_total: Option<u32>,
 }
 
 /// A group's slots, and what its jobs get unless they say otherwise.
@@ -53,6 +62,14 @@ pub struct GroupConfig {
     pub priority: Option<i64>,
     /// For jobs without a `--timeout`.
     pub timeout: Option<String>,
+    /// Its share when groups compete for `[queue] max_total`: 1 unless given.
+    pub weight: Option<f64>,
+    /// The hours its jobs start in: `01:00-07:00`.
+    pub window: Option<String>,
+    /// Pause its running jobs outside the window.
+    pub window_stop: bool,
+    /// What must hold before its jobs start: `power,load<4`.
+    pub when: Option<String>,
     #[serde(flatten)]
     pub limits: Limits,
     /// What nothing above took: spelling mistakes.
@@ -63,6 +80,11 @@ pub struct GroupConfig {
 impl GroupConfig {
     pub fn timeout_ms(&self) -> Option<i64> {
         duration_ms(self.timeout.as_deref()?)
+    }
+
+    pub fn conditions(&self) -> Vec<String> {
+        let text = self.when.as_deref().unwrap_or_default();
+        when::conditions(text, std::path::Path::new("/")).unwrap_or_default()
     }
 }
 
@@ -122,6 +144,16 @@ impl Config {
             group.limits.check().map_err(at)?;
             if group.slots == Some(0) {
                 return Err(at("slots 0: give at least 1".into()));
+            }
+            if group.weight.is_some_and(|w| !w.is_finite() || w <= 0.0) {
+                return Err(at("weight: give a number above 0".into()));
+            }
+            if let Some(window) = &group.window {
+                Window::parse(window).map_err(at)?;
+            }
+            if let Some(text) = &group.when {
+                // Relative to nothing: a group has no folder.
+                when::conditions(text, std::path::Path::new("")).map_err(at)?;
             }
             if let Some(text) = &group.timeout
                 && group.timeout_ms().is_none_or(|t| t <= 0)

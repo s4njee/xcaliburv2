@@ -257,8 +257,8 @@ pub(crate) fn boot(paths: &Queue) {
     if crate::service::installed(local).is_none() {
         return;
     }
-    if let Ok(services) = services(paths) {
-        let wanted = services.iter().any(|s| !s.job.state.finished());
+    if let (Ok(services), Ok(timers)) = (services(paths), crate::timers::all(paths)) {
+        let wanted = !timers.is_empty() || services.iter().any(|s| !s.job.state.finished());
         if let Err((e, _)) = crate::service::at_boot(local, wanted) {
             eprintln!("xq: services will not start by themselves after a reboot: {e}");
         }

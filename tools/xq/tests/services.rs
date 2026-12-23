@@ -213,10 +213,13 @@ fn a_reload_stops_at_an_instance_that_does_not_come_up() {
         "2",
         "-s",
         "--",
-        "[ ! -e ../broken ] || exit 1; exec sleep 60",
+        "[ ! -e ../broken ] || exit 1; echo up > ../up$XQ_INSTANCE; exec sleep 60",
     ]);
     until_status(&q, "web-0", "online");
     until_status(&q, "web-1", "online");
+    // Past the look at `broken`, which a busy machine can delay.
+    q.until_file("up0", "up");
+    q.until_file("up1", "up");
     let other = pid(&q, "web-1");
     std::fs::write(q.path("broken"), "").unwrap();
     let out = q.run(&["reload", "web"]);

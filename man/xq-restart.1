@@ -8,7 +8,7 @@ xq\-restart \- Queue finished jobs again, as they were added; restart services
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxq restart\fR [\fB\-\-queue\-host\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIJOBS\fR> 
+\fBxq restart\fR [\fB\-\-failed\fR] [\fB\-\-queue\-host\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIJOBS\fR> 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -16,6 +16,9 @@ Queue finished jobs again, as they were added; restart services
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH OPTIONS
+.TP
+\fB\-\-failed\fR
+Only those that did not succeed: xq restart %3 \-\-failed
 .TP
 \fB\-\-queue\-host\fR \fI<PEER>\fR
 Address the queue on a paired xsh peer

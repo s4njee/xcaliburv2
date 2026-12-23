@@ -677,6 +677,42 @@ fn show_tells_everything_and_masks_secrets() {
     assert_eq!(json["env"]["GITHUB_TOKEN"], "****");
 }
 
+/// A job is over once its output is in its log, whatever it leaves running.
+#[test]
+fn a_finished_job_has_all_its_output_in_its_log() {
+    let q = Queue::new();
+    q.ok(&["-j", "8"]);
+    let jobs: Vec<i64> = (0..24)
+        .map(|n| {
+            q.add(&[
+                "-s",
+                &format!("echo {n}; head -c 50000 /dev/zero | tr '\\0' x"),
+            ])
+        })
+        .collect();
+    for (n, job) in jobs.iter().enumerate() {
+        assert_eq!(q.run(&["wait", &job.to_string()]).status.code(), Some(0));
+        assert_eq!(q.log(*job).len(), n.to_string().len() + 1 + 50_000);
+    }
+    // What stays behind holds the pipe, but not the job; its output still arrives.
+    let gate = q.path("gate");
+    let left = format!(
+        "(while [ ! -e {} ]; do sleep 0.05; done; echo later) & echo now",
+        gate.display()
+    );
+    let started = Instant::now();
+    let job = q.add(&["-s", &left]);
+    assert_eq!(q.run(&["wait", &job.to_string()]).status.code(), Some(0));
+    assert_eq!(q.log(job), "now\n");
+    assert!(started.elapsed() < Duration::from_secs(8));
+    std::fs::write(&gate, "").unwrap();
+    q.until("the late output", || q.log(job) == "now\nlater\n");
+    // One that never stops writing does not hold the job up either.
+    let job = q.add(&["-s", "(while [ ! -e over ]; do echo y; done) & echo now"]);
+    assert_eq!(q.run(&["wait", &job.to_string()]).status.code(), Some(0));
+    std::fs::write(q.path("work/over"), "").unwrap();
+}
+
 #[test]
 fn wait_and_follow_exit_as_the_job_did_and_now_skips_the_line() {
     let q = Queue::new();

@@ -8,7 +8,7 @@ xq \- A job queue: long commands run one after another in the background
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxq\fR [\fB\-\-queue\-host\fR] [\fB\-j\fR|\fB\-\-parallel\fR] [\fB\-\-json\fR] [\fB\-a\fR|\fB\-\-all\fR] [\fB\-\-state\fR] [\fB\-\-since\fR] [\fB\-\-format\fR] [\fB\-W\fR|\fB\-\-watch\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIsubcommands\fR]
+\fBxq\fR [\fB\-\-queue\-host\fR] [\fB\-j\fR|\fB\-\-parallel\fR] [\fB\-\-max\-total\fR] [\fB\-\-json\fR] [\fB\-a\fR|\fB\-\-all\fR] [\fB\-\-state\fR] [\fB\-\-since\fR] [\fB\-\-format\fR] [\fB\-W\fR|\fB\-\-watch\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIsubcommands\fR]
 .SH DESCRIPTION
 .B xq
 queues commands and runs them in the background, one after another or a few at once, kept by a
@@ -40,6 +40,9 @@ Address the queue on a paired xsh peer
 .TP
 \fB\-j\fR, \fB\-\-parallel\fR \fI<[GROUP=]N>\fR
 Jobs at once: N for the default group, GROUP=N for another
+.TP
+\fB\-\-max\-total\fR \fI<N>\fR
+Jobs at once in all groups together (0: no limit); groups share them by weight
 .TP
 \fB\-\-json\fR
 Print the queue as JSON
@@ -82,6 +85,15 @@ Queue a command
 .TP
 xq\-list(1)
 Show the queue (what `xq` alone does)
+.TP
+xq\-run(1)
+Queue the jobs that a workflow file declares, as one batch
+.TP
+xq\-graph(1)
+Draw what waits for what
+.TP
+xq\-timers(1)
+List the recurring jobs (\-\-every, \-\-cron) and when each is next due
 .TP
 xq\-show(1)
 Everything about one job
@@ -216,6 +228,29 @@ the machine is free, and reserve it. On Linux each job has a cgroup of its own, 
 systemd. Without one, and on macOS, \fB\-\-cpu\fR, \fB\-\-io\-weight\fR and \fB\-\-pids\-max\fR do
 nothing, which the job's log says, and \fB\-\-mem\fR is checked four times a second.
 \fBxq stats\fR sums what jobs cost.
+.SH "TIMERS, WINDOWS AND CONDITIONS"
+.B \-\-every
+and
+.B \-\-cron
+make a timer, which queues a new job each time it is due;
+.B xq timers
+lists them. Cron expressions have five fields: minute, hour, day of the month, month, day of the
+week.
+.PP
+A job with
+.B \-\-window
+starts only in those hours, and one with
+.B \-\-when
+once all of its conditions hold: power, idle:TIME, load<N, free:FOLDER>SIZE, exists:PATH, host:NAME,
+cool or cool:DEGREES.
+.SH BATCHES
+.BR "xq run" ,
+.B \-\-each
+and
+.B \-\-each\-line
+queue many jobs as one batch, which is one line in the list. %3 is a batch's jobs, %NAME the newest
+batch of that name, and %3/TASK one of its jobs. In commands, {} is the path, {.} the path without
+its extension, {/} the file name, {//} the folder and {/.} the file name without its extension.
 .SH SERVICES
 \fBxq start NAME \-\- COMMAND\fR keeps a command running: it is started again when it ends, after a
 delay that doubles with each quick end, until it has ended more than \fB\-\-max\-restarts\fR times

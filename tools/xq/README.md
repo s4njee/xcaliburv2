@@ -185,8 +185,10 @@ xq --at 'in 30m' ./retry.sh     # or after a delay
 ```
 
 Times are read as the rest of the suite reads them (x-time): `02:00` is the next 2 am, `tomorrow
-9:00`, `fri 17:00`, `2026-12-24 18:00`, `in 2h`. A repeat (`every 1h`) is xt's job:
-`xt every 1h -x xq CMD`.
+9:00`, `fri 17:00`, `2026-12-24 18:00`, `in 2h`.
+
+`--after 12:exit=2` starts a job only if job 12 ended with 2, and `--after @encode` waits for that
+group's jobs that have not finished. `xq graph` draws what waits for what.
 
 When a dependency fails, is killed, or is itself blocked, the jobs after it become `blocked`, and
 the jobs after those too. Restart the failed job and then the blocked ones once it has succeeded.
@@ -268,6 +270,74 @@ RUNS  WALL     CPU       PEAK MEM  READ     WRITTEN  GROUP
 
 `--by command` and `--by day` sum them that way, and `--json` is for scripts. macOS does not give
 the bytes read and written, and a removed job's cost goes with it.
+
+### Run it again and again
+
+```sh
+xq --every 1h ./sync.sh                         # now, and each hour after
+xq --cron '0 2 * * mon-fri' -n nightly ./backup.sh    # at 2:00 on weekdays
+xq timers                                       # when each is next due, and its last job
+xq timers pause nightly                         # or: resume, run (now, too), remove
+```
+
+Each time a new job is queued, with its own log. If the last one has not finished, the run is
+skipped; `--overlap queue` queues it after that one, `--overlap parallel` beside it. A run missed
+while the machine was off is passed over, or with `--catch-up` made once, late. Cron takes its five
+fields with ranges, lists, steps and names, or `@daily` and the like. When clocks change, a time
+that is skipped comes as much later, and one that comes twice runs once (unless the hour is `*`).
+
+### Wait for the right moment
+
+```sh
+xq --window 01:00-07:00 ./reindex.sh            # starts only in those hours
+xq --window 22:00-06:00 --window-stop ./encode.sh    # and is paused outside them
+xq --when power,idle:10m ./train.sh             # on mains power, and nobody at the desk
+xq --when 'free:/data>50G,host:apollo' ./copy.sh
+```
+
+Conditions: `power`, `idle:TIME` (the desktop has not been used for that long), `load<N`,
+`free:FOLDER>SIZE`, `exists:PATH`, `host:NAME` (it answers over ssh), and `cool` or `cool:80` (the
+CPU's temperature in °C, on Linux). They are looked at every few seconds until the job starts, not
+after. `xq show` says which one a job waits for. A group can have them too (`window`,
+`window_stop` and `when` in its xq.toml table); `--now` goes past the group's, not the job's own.
+
+### Many jobs at once
+
+```sh
+xq --each '*.mkv' ffmpeg -i {} {.}.mp4          # a job for each file
+fd -e log | xq --each-line gzip                 # a job for each line; {} is added at the end
+xq run release.toml                             # the jobs a file declares, in order
+xq list %3; xq wait %3; xq kill %3              # the batch's jobs
+xq restart %3 --failed                          # only those that did not succeed
+```
+
+Quote the pattern, so that xq and not the shell expands it. The placeholders are fd's: `{}` the
+path, `{.}` without its extension, `{/}` the file name, `{//}` the folder, `{/.}` the file name
+without its extension. With `-s` they are quoted for the shell.
+
+A workflow file has the jobs of a [project file](#a-projects-services-in-one-file), with `after` for
+the order:
+
+```toml
+[jobs.build]
+command = "make"
+
+[jobs.publish]
+command = "./publish.sh"
+after = ["build"]
+when = "host:web"
+```
+
+It is all queued or, when something in it is wrong, not at all; `--dry-run` prints the order.
+A batch is one line in `xq`: `%3  release  1/2 done, 1 running`. `%release` means the newest one of
+that name, and `%3/publish` one of its jobs.
+
+### Share the machine between groups
+
+`xq --max-total 6` lets six jobs run at once in all groups together (`max_total` under `[queue]` in
+xq.toml does the same; 0 is no limit). Groups then take turns by `weight`: one with `weight = 3`
+gets three slots for each one that a group with 1 gets. Priorities still come first. Services and
+`--now` jobs take none of them.
 
 ### Keep a service running
 

@@ -2,7 +2,11 @@
 //! queue in the background, keeps each job's output, and survives the terminal that added it.
 //! README.md explains the design; tools/xq/plan.md what comes next.
 
+// `xq --json` has a long list of keys.
+#![recursion_limit = "256"]
+
 mod apps;
+mod batches;
 mod cgroup;
 pub mod config;
 pub mod daemon;
@@ -20,6 +24,8 @@ pub mod remote;
 mod service;
 mod services;
 pub mod spec;
+pub mod timers;
+mod when;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -68,6 +74,9 @@ pub struct Cli {
     /// Jobs at once: N for the default group, GROUP=N for another
     #[arg(short = 'j', long = "parallel", value_name = "[GROUP=]N")]
     parallel: Option<String>,
+    /// Jobs at once in all groups together (0: no limit); groups share them by weight
+    #[arg(long, value_name = "N")]
+    max_total: Option<u32>,
     #[command(flatten)]
     view: ViewArgs,
     /// Print less: errors only
@@ -124,6 +133,23 @@ enum Cmd {
         /// Only these groups
         #[arg(short, long, value_name = "GROUP", value_delimiter = ',')]
         group: Vec<String>,
+        /// Only these: a batch (%3) and its jobs, a range, …
+        jobs: Vec<String>,
+    },
+    /// Queue the jobs that a workflow file declares, as one batch
+    Run(batches::FlowArgs),
+    /// Draw what waits for what
+    Graph {
+        /// Only the jobs joined to these
+        jobs: Vec<String>,
+    },
+    /// List the recurring jobs (--every, --cron) and when each is next due
+    Timers {
+        /// Print them as JSON
+        #[arg(long)]
+        json: bool,
+        #[command(subcommand)]
+        action: Option<TimerCommand>,
     },
     /// Everything about one job
     Show {
@@ -237,6 +263,9 @@ enum Cmd {
     Restart {
         #[arg(required = true)]
         jobs: Vec<String>,
+        /// Only those that did not succeed: xq restart %3 --failed
+        #[arg(long)]
+        failed: bool,
     },
     /// What jobs cost: runs, wall and CPU time, peak memory, bytes read and written
     Stats {
@@ -330,6 +359,29 @@ enum ServiceAction {
     },
     /// Disable them and remove their files
     Uninstall,
+}
+
+#[derive(Subcommand, Debug)]
+enum TimerCommand {
+    /// Queue no more jobs for these timers; the jobs there are stay
+    Remove {
+        #[arg(required = true)]
+        names: Vec<String>,
+    },
+    /// Queue none until resumed
+    Pause {
+        #[arg(required = true)]
+        names: Vec<String>,
+    },
+    Resume {
+        #[arg(required = true)]
+        names: Vec<String>,
+    },
+    /// Queue a run now, too
+    Run {
+        #[arg(required = true)]
+        names: Vec<String>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -427,7 +479,7 @@ struct AddArgs {
         default_value_t = 0
     )]
     priority: i64,
-    /// Start after these jobs have succeeded; blocked if one does not
+    /// Start after these jobs have succeeded (3:exit=2: ended with 2); blocked if one does not
     #[arg(
         long,
         value_name = "JOBS",
@@ -441,6 +493,33 @@ struct AddArgs {
     /// Not before TIME: 02:00, tomorrow 9:00, in 2h, 2026-12-24 18:00
     #[arg(long, value_name = "TIME")]
     at: Option<String>,
+    /// Queue it again every so often, starting now or at --at: 1h, 30m
+    #[arg(long, value_name = "DURATION", conflicts_with = "cron")]
+    every: Option<String>,
+    /// Queue it at these times: '0 2 * * *' (minute, hour, day, month, weekday), @daily
+    #[arg(long, value_name = "EXPRESSION")]
+    cron: Option<String>,
+    /// If a run is due before the last one finished: skip it, queue it after, or parallel
+    #[arg(long, value_name = "WHAT", default_value = "skip", value_parser = ["skip", "queue", "parallel"])]
+    overlap: String,
+    /// Run once, late, when the machine was off at the time
+    #[arg(long)]
+    catch_up: bool,
+    /// Only start between these times: 01:00-07:00
+    #[arg(long, value_name = "FROM-TO")]
+    window: Option<String>,
+    /// Pause it outside the window too
+    #[arg(long, requires = "window")]
+    window_stop: bool,
+    /// Start when these hold: power, idle:10m, load<4, free:/data>50G, exists:PATH, host:NAME, cool
+    #[arg(long, value_name = "CONDITIONS")]
+    when: Vec<String>,
+    /// A job for each file: --each '*.mkv' ffmpeg -i {} {.}.mp4 ({/} name, {//} folder, {/.} stem)
+    #[arg(long, value_name = "GLOB")]
+    each: Vec<String>,
+    /// A job for each line of stdin
+    #[arg(long)]
+    each_line: bool,
     /// Start at once, past its group's slots and pause
     #[arg(long, conflicts_with = "at")]
     now: bool,
@@ -657,11 +736,30 @@ fn run(mut cli: Cli) -> i32 {
             exit::USAGE,
         )),
         (None, Some(spec)) => parallel(&paths, &out, &spec),
-        (None, None) => list(&paths, &out, &cli.view, &[]),
-        (Some(Cmd::List { view, group }), None) => {
+        (None, None) => match cli.max_total {
+            Some(max) => ask(&paths, &Request::MaxTotal { max }).and_then(|r| done(&out, r)),
+            None => list(&paths, &out, &cli.view, &[], &[]),
+        },
+        (Some(Cmd::List { view, group, jobs }), None) => {
             let mut view = view;
             view.json |= cli.view.json;
-            list(&paths, &out, &view, &group)
+            list(&paths, &out, &view, &group, &jobs)
+        }
+        (Some(Cmd::Run(args)), None) => batches::run(&paths, &out, args),
+        (Some(Cmd::Graph { jobs }), None) => batches::graph(&paths, &out, &jobs),
+        (Some(Cmd::Timers { json, action }), None) => {
+            use proto::TimerAction as Do;
+            match action {
+                None => timers::list(&paths, &out, json),
+                Some(TimerCommand::Remove { names }) => {
+                    timers::act(&paths, &out, names, Do::Remove)
+                }
+                Some(TimerCommand::Pause { names }) => timers::act(&paths, &out, names, Do::Pause),
+                Some(TimerCommand::Resume { names }) => {
+                    timers::act(&paths, &out, names, Do::Resume)
+                }
+                Some(TimerCommand::Run { names }) => timers::act(&paths, &out, names, Do::Run),
+            }
         }
         (Some(Cmd::Daemon), None) => match paths {
             Queue::Local(paths) => daemon::run(paths)
@@ -846,11 +944,50 @@ fn resolve(paths: &Queue, refs: &[String]) -> Result<Vec<i64>, (String, i32)> {
         paths,
         &Request::Resolve {
             refs: refs.to_vec(),
+            unfinished: false,
         },
     )? {
         Response::Ids { ids } => Ok(ids),
         r => Err(unexpected(r)),
     }
+}
+
+/// Exit codes that some jobs must end with.
+type Codes = Vec<(i64, i32)>;
+
+/// `--after`: the jobs, and the exit codes that some of them must end with.
+fn after(paths: &Queue, refs: &[String]) -> Result<(Vec<i64>, Codes), (String, i32)> {
+    let mut ids = Vec::new();
+    let mut codes = Vec::new();
+    for text in refs {
+        let (name, code) = match text.rsplit_once(":exit=") {
+            Some((name, code)) => {
+                let code = code.parse::<i32>().map_err(|_| {
+                    let text = format!("--after {text}: give an exit code, as 3:exit=2");
+                    (text, exit::USAGE)
+                })?;
+                (name, Some(code))
+            }
+            None => (text.as_str(), None),
+        };
+        let request = Request::Resolve {
+            refs: vec![name.into()],
+            unfinished: true,
+        };
+        let found = match ask(paths, &request) {
+            Ok(Response::Ids { ids }) => ids,
+            Ok(r) => return Err(unexpected(r)),
+            Err((m, _)) => return Err((format!("--after: {m}"), exit::USAGE)),
+        };
+        codes.extend(
+            code.iter()
+                .flat_map(|code| found.iter().map(|id| (*id, *code))),
+        );
+        ids.extend(found);
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    Ok((ids, codes))
 }
 
 fn jobs_by_ids(paths: &Queue, ids: &[i64]) -> Result<Vec<Job>, (String, i32)> {
@@ -945,6 +1082,8 @@ fn words(shell: bool, command: Vec<OsString>) -> Vec<Vec<u8>> {
 fn add(paths: &Queue, out: &Out, args: AddArgs) -> Outcome {
     let cwd = folder()?;
     let env = environment(paths.local(), &args.env)?;
+    let batch = args.name.clone();
+    let batch = batch.unwrap_or_else(|| batches::name_of(&args.command));
     let argv = words(args.shell, args.command);
     let start_at_ms = match &args.at {
         None => None,
@@ -956,11 +1095,38 @@ fn add(paths: &Queue, out: &Out, args: AddArgs) -> Outcome {
     } else {
         &args.after
     };
-    let after = if after_refs.is_empty() {
-        Vec::new()
-    } else {
-        resolve(paths, after_refs).map_err(|(m, _)| (format!("--after: {m}"), exit::USAGE))?
+    let (after, after_exit) = after(paths, after_refs)?;
+    if after_any && !after_exit.is_empty() {
+        return Err((
+            "--after-any takes any end; :exit= goes with --after".into(),
+            exit::USAGE,
+        ));
+    }
+    let rule = match (&args.every, &args.cron) {
+        (None, None) => None,
+        (every, cron) => Some(timers::Rule {
+            every_ms: every
+                .as_ref()
+                .map(|text| duration_ms("--every", text))
+                .transpose()?,
+            cron: cron.clone(),
+            overlap: timers::Overlap::parse(&args.overlap).unwrap_or_default(),
+            catch_up: args.catch_up,
+        }),
     };
+    let each = !args.each.is_empty() || args.each_line;
+    if rule.is_some() && (each || !after.is_empty() || args.wait || args.follow) {
+        return Err((
+            "--every and --cron go without --each, --after, -w and -f".into(),
+            exit::USAGE,
+        ));
+    }
+    if rule.is_none() && args.catch_up {
+        return Err(("--catch-up goes with --every or --cron".into(), exit::USAGE));
+    }
+    if each && (args.follow || !args.run.watch.is_empty()) {
+        return Err(("--each goes without -f and --watch".into(), exit::USAGE));
+    }
     let timeout_ms = match &args.timeout {
         Some(text) => Some(duration_ms("--timeout", text)?),
         None => None,
@@ -990,6 +1156,22 @@ fn add(paths: &Queue, out: &Out, args: AddArgs) -> Outcome {
     let mut spec = args.limits.spec()?;
     args.run.apply(&mut spec, args.name.as_deref())?;
     let watched = spec.service.is_some();
+    if watched && rule.is_some() {
+        return Err((
+            "--watch goes without --every and --cron".into(),
+            exit::USAGE,
+        ));
+    }
+    spec.after_exit = after_exit;
+    spec.window = args.window;
+    spec.window_stop = args.window_stop;
+    let folder = PathBuf::from(OsString::from_vec(cwd.clone()));
+    for text in &args.when {
+        let conditions = when::conditions(text, &folder);
+        spec.when
+            .extend(conditions.map_err(|e| (format!("--{e}"), exit::USAGE))?);
+    }
+    spec.check().map_err(|e| (format!("--{e}"), exit::USAGE))?;
     let job = NewJob {
         group: args.group,
         name: args.name,
@@ -1015,6 +1197,16 @@ fn add(paths: &Queue, out: &Out, args: AddArgs) -> Outcome {
         notify: args.notify,
         spec,
     };
+    if let Some(rule) = rule {
+        return timers::add(paths, out, rule, job);
+    }
+    if each {
+        if !paths.local() {
+            return Err(("--each queues on this machine only".into(), exit::USAGE));
+        }
+        let jobs = batches::each(&job, batches::items(&args.each, args.each_line)?);
+        return batches::submit(paths, out, batch, jobs, args.wait);
+    }
     let job = Box::new(job);
     let request = if paths.local() {
         Request::Add { job }
@@ -1056,14 +1248,14 @@ fn add(paths: &Queue, out: &Out, args: AddArgs) -> Outcome {
     Ok(exit::OK)
 }
 
-/// `--at`: a time today or later, or a delay; repeats are xt's (`xt --every`).
+/// `--at`: a time today or later, or a delay.
 pub fn at(text: &str) -> Result<i64, (String, i32)> {
     let now = x_time::now();
     match x_time::parse(text, &now) {
         Ok(x_time::When::At(time)) => Ok(time.timestamp().as_millisecond()),
         Ok(x_time::When::After(d)) => Ok(x_time::after(&now, d).timestamp().as_millisecond()),
         Ok(x_time::When::Every(_)) => Err((
-            "--at takes one time; for a repeat, xt every 1h -x xq CMD".into(),
+            "--at takes one time; for a repeat, --every 1h or --cron".into(),
             exit::USAGE,
         )),
         Err(e) => Err((format!("--at {text}: {e}"), exit::USAGE)),
@@ -1133,7 +1325,7 @@ fn control(paths: &Queue, out: &Out, cmd: Cmd) -> Outcome {
         Cmd::Pause { jobs, group } => Request::Pause { refs: jobs, group },
         Cmd::Resume { jobs, group } => Request::Resume { refs: jobs, group },
         Cmd::Kill { jobs, all } => Request::Kill { refs: jobs, all },
-        Cmd::Restart { jobs } => Request::Restart { refs: jobs },
+        Cmd::Restart { jobs, failed } => Request::Restart { refs: jobs, failed },
         Cmd::Remove { jobs } => Request::Remove { refs: jobs },
         Cmd::Clean { all } => Request::Clean { all },
         Cmd::Reload { names } if names.is_empty() => Request::Reload,
@@ -1230,6 +1422,8 @@ fn state_text(job: &Job) -> String {
             }
             Some(Why::GroupPaused) => "queued (paused)".into(),
             Some(Why::HostsFull) => "queued (hosts full)".into(),
+            Some(Why::Window { ms }) => format!("queued (from {})", time_text(*ms)),
+            Some(Why::When { condition, .. }) => format!("queued ({condition})"),
             Some(Why::Resources { .. }) => "queued (needs room)".into(),
             Some(Why::Change) => "waiting for a change".into(),
             _ => "queued".into(),
@@ -1261,6 +1455,11 @@ fn why_text(why: &Why) -> String {
         }
         Why::Behind { ahead } => format!("behind {ahead} other job(s) in its group"),
         Why::HostsFull => "for room on a host".into(),
+        Why::Total { running, max } => {
+            format!("for a slot: {running} of {max} jobs run in all (xq --max-total)")
+        }
+        Why::Window { ms } => format!("until {}, when its window opens", time_text(*ms)),
+        Why::When { condition, detail } => format!("for {condition} ({detail})"),
         Why::Resources { lacks } => format!("for {lacks}"),
         Why::Change => "for a watched file to change".into(),
     }
@@ -1270,7 +1469,16 @@ const COLUMNS: [&str; 9] = [
     "id", "name", "state", "pri", "group", "host", "start", "time", "cmd",
 ];
 
-fn list(paths: &Queue, out: &Out, view: &ViewArgs, groups: &[String]) -> Outcome {
+/// How a job is called: its name, or its place in its batch.
+fn shown_name(job: &Job) -> Option<String> {
+    let batched = || {
+        let (batch, task) = (job.spec.batch?, job.spec.task.as_ref()?);
+        Some(format!("%{batch}/{task}"))
+    };
+    job.name.clone().or_else(batched)
+}
+
+fn list(paths: &Queue, out: &Out, view: &ViewArgs, groups: &[String], refs: &[String]) -> Outcome {
     for state in &view.state {
         if State::parse(state).is_none() {
             return Err((format!("--state {state}: not a state"), exit::USAGE));
@@ -1289,10 +1497,15 @@ fn list(paths: &Queue, out: &Out, view: &ViewArgs, groups: &[String]) -> Outcome
         None if view.all => None,
         None => Some(daemon::now_ms() - RECENT.as_millis() as i64),
     };
+    let ids = if refs.is_empty() {
+        None
+    } else {
+        Some(resolve(paths, refs)?)
+    };
     let request = Request::List {
         since_ms,
         all: view.all,
-        ids: None,
+        ids,
     };
     let Some(every) = view.watch else {
         let text = queue_text(paths, out, view, groups, &request)?;
@@ -1327,6 +1540,8 @@ fn queue_text(
         hosts,
         folded,
         services,
+        batches,
+        max_total,
         ..
     } = ask(paths, request)?
     else {
@@ -1348,13 +1563,24 @@ fn queue_text(
         let jobs: Vec<serde_json::Value> = jobs.iter().map(job_json).collect();
         let value = serde_json::json!({
             "jobs": jobs, "groups": groups, "hosts": hosts, "folded": folded,
-            "services": services,
+            "services": services, "batches": batches, "max_total": max_total,
         });
         return Ok(format!("{value}\n"));
     }
     let theme = &out.theme;
     let mut text = String::new();
     let paused = groups.iter().any(|g| g.paused);
+    // A batch is one line, unless its jobs were asked for.
+    let whole = matches!(request, Request::List { ids: None, .. }) && view.state.is_empty();
+    let batches: Vec<ledger::Batch> = batches
+        .into_iter()
+        .filter(|b| whole && jobs.iter().any(|j| j.spec.batch == Some(b.id)))
+        .collect();
+    jobs.retain(|j| !whole || !batches.iter().any(|b| j.spec.batch == Some(b.id)));
+    if max_total > 0 && !out.quiet {
+        text += &theme.paint(Role::Muted, &format!("in all: {max_total} at once"));
+        text.push('\n');
+    }
     if !out.quiet
         && (groups.len() > 1 || groups.iter().any(|g| g.slots != 1) || paused || out.verbose)
     {
@@ -1391,7 +1617,7 @@ fn queue_text(
         text += &theme.paint(Role::Muted, &folded_line(&folded, folded_total));
         text.push('\n');
     }
-    if jobs.is_empty() {
+    if jobs.is_empty() && batches.is_empty() {
         if !out.quiet {
             let empty = if view.state.is_empty() && group_filter.is_empty() {
                 "the queue is empty: xq COMMAND queues one"
@@ -1405,7 +1631,7 @@ fn queue_text(
     }
     let columns: Vec<&str> = if view.format.is_empty() {
         let mut c = vec!["id"];
-        if jobs.iter().any(|j| j.name.is_some()) {
+        if !batches.is_empty() || jobs.iter().any(|j| shown_name(j).is_some()) {
             c.push("name");
         }
         c.push("state");
@@ -1427,7 +1653,7 @@ fn queue_text(
     let cell = |job: &Job, column: &str| -> (Role, String) {
         match column {
             "id" => (Role::Strong, job.id.to_string()),
-            "name" => (Role::Strong, job.name.clone().unwrap_or_else(|| "-".into())),
+            "name" => (Role::Strong, shown_name(job).unwrap_or_else(|| "-".into())),
             "state" => (state_role(job.state), state_text(job)),
             "pri" => (Role::Muted, job.priority.to_string()),
             "group" => (Role::Muted, job.group.clone()),
@@ -1458,9 +1684,50 @@ fn queue_text(
             ),
         }
     };
-    let rows: Vec<Vec<(Role, String)>> = jobs
+    let batch_cell = |batch: &ledger::Batch, column: &str| -> (Role, String) {
+        let count = |state: State| batch.counts.get(state.name()).copied().unwrap_or(0);
+        let total: u64 = batch.counts.values().sum();
+        let live = count(State::Queued) + count(State::Running) + count(State::Paused) > 0;
+        let bad = State::ALL.iter().any(|s| s.bad() && count(*s) > 0);
+        match column {
+            "id" => (Role::Strong, format!("%{}", batch.id)),
+            "name" => (Role::Strong, batch.name.clone()),
+            "state" => (
+                match (bad, live) {
+                    (true, _) => Role::Error,
+                    (_, true) => Role::Accent,
+                    _ => Role::Done,
+                },
+                batches::progress(&batch.counts),
+            ),
+            "start" => (
+                Role::Time,
+                batch.started_ms.map_or_else(|| "-".into(), time_text),
+            ),
+            "time" => (
+                Role::Time,
+                batch.started_ms.map_or_else(
+                    || "-".into(),
+                    |s| {
+                        let end = batch.finished_ms.filter(|_| !live).unwrap_or(now);
+                        elapsed(end - s)
+                    },
+                ),
+            ),
+            "cmd" => (
+                Role::Strong,
+                format!("{total} jobs (xq list %{})", batch.id),
+            ),
+            _ => (Role::Muted, "-".into()),
+        }
+    };
+    let rows: Vec<Vec<(Role, String)>> = batches
         .iter()
-        .map(|job| columns.iter().map(|c| cell(job, c)).collect())
+        .map(|batch| columns.iter().map(|c| batch_cell(batch, c)).collect())
+        .chain(
+            jobs.iter()
+                .map(|job| columns.iter().map(|c| cell(job, c)).collect()),
+        )
         .collect();
     let header: Vec<String> = columns
         .iter()
@@ -1584,6 +1851,11 @@ fn job_json(job: &Job) -> serde_json::Value {
         "granted": job.granted,
         "usage": job.usage,
         "reason": job.reason,
+        "batch": job.spec.batch,
+        "task": job.spec.task,
+        "when": job.spec.when,
+        "window": job.spec.window,
+        "window_stop": job.spec.window_stop,
         "stop_signal": job.spec.stop_signal,
         "stop_timeout_ms": job.spec.stop_timeout_ms,
         "env_files": job.spec.env_files,
@@ -1723,6 +1995,21 @@ fn show(
     }
     if let Some(why) = &job.why {
         lines.push(format!("{}{}", key("waiting"), why_text(why)));
+    }
+    if let Some(batch) = job.spec.batch {
+        let task = job.spec.task.as_deref().unwrap_or("-");
+        lines.push(format!("{}%{batch}, as {task}", key("batch")));
+    }
+    if let Some(window) = &job.spec.window {
+        let stop = if job.spec.window_stop {
+            ", paused outside it"
+        } else {
+            ""
+        };
+        lines.push(format!("{}{window}{stop}", key("window")));
+    }
+    if !job.spec.when.is_empty() {
+        lines.push(format!("{}{}", key("when"), job.spec.when.join(", ")));
     }
     if let Some(service) = &job.spec.service {
         lines.push(format!("{}{}", key("service"), service.describe()));

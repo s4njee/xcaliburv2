@@ -8,7 +8,7 @@ xq\-add \- Queue a command
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxq add\fR [\fB\-g\fR|\fB\-\-group\fR] [\fB\-\-queue\-host\fR] [\fB\-n\fR|\fB\-\-name\fR] [\fB\-l\fR|\fB\-\-label\fR] [\fB\-p\fR|\fB\-\-priority\fR] [\fB\-\-after\fR] [\fB\-\-after\-any\fR] [\fB\-\-at\fR] [\fB\-\-now\fR] [\fB\-\-on\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-timeout\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-\-retry\fR] [\fB\-\-retry\-delay\fR] [\fB\-\-backoff\fR] [\fB\-\-retry\-on\fR] [\fB\-\-retry\-interrupted\fR] [\fB\-\-on\-success\fR] [\fB\-\-on\-failure\fR] [\fB\-\-on\-finish\fR] [\fB\-\-notify\fR] [\fB\-w\fR|\fB\-\-wait\fR] [\fB\-f\fR|\fB\-\-follow\fR] [\fB\-e\fR|\fB\-\-env\fR] [\fB\-s\fR|\fB\-\-shell\fR] [\fB\-\-env\-file\fR] [\fB\-\-env\-pass\fR] [\fB\-\-stop\-signal\fR] [\fB\-\-stop\-timeout\fR] [\fB\-\-watch\fR] [\fB\-\-ignore\fR] [\fB\-\-cpus\fR] [\fB\-\-cores\fR] [\fB\-\-nice\fR] [\fB\-\-ionice\fR] [\fB\-\-sched\fR] [\fB\-\-mem\fR] [\fB\-\-cpu\fR] [\fB\-\-io\-weight\fR] [\fB\-\-pids\-max\fR] [\fB\-\-needs\fR] [\fB\-\-gpus\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fICOMMAND\fR> 
+\fBxq add\fR [\fB\-g\fR|\fB\-\-group\fR] [\fB\-\-queue\-host\fR] [\fB\-n\fR|\fB\-\-name\fR] [\fB\-l\fR|\fB\-\-label\fR] [\fB\-p\fR|\fB\-\-priority\fR] [\fB\-\-after\fR] [\fB\-\-after\-any\fR] [\fB\-\-at\fR] [\fB\-\-every\fR] [\fB\-\-cron\fR] [\fB\-\-overlap\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-catch\-up\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-\-window\fR] [\fB\-\-window\-stop\fR] [\fB\-\-when\fR] [\fB\-\-each\fR] [\fB\-\-each\-line\fR] [\fB\-\-now\fR] [\fB\-\-on\fR] [\fB\-\-timeout\fR] [\fB\-\-retry\fR] [\fB\-\-retry\-delay\fR] [\fB\-\-backoff\fR] [\fB\-\-retry\-on\fR] [\fB\-\-retry\-interrupted\fR] [\fB\-\-on\-success\fR] [\fB\-\-on\-failure\fR] [\fB\-\-on\-finish\fR] [\fB\-\-notify\fR] [\fB\-w\fR|\fB\-\-wait\fR] [\fB\-f\fR|\fB\-\-follow\fR] [\fB\-e\fR|\fB\-\-env\fR] [\fB\-s\fR|\fB\-\-shell\fR] [\fB\-\-env\-file\fR] [\fB\-\-env\-pass\fR] [\fB\-\-stop\-signal\fR] [\fB\-\-stop\-timeout\fR] [\fB\-\-watch\fR] [\fB\-\-ignore\fR] [\fB\-\-cpus\fR] [\fB\-\-cores\fR] [\fB\-\-nice\fR] [\fB\-\-ionice\fR] [\fB\-\-sched\fR] [\fB\-\-mem\fR] [\fB\-\-cpu\fR] [\fB\-\-io\-weight\fR] [\fB\-\-pids\-max\fR] [\fB\-\-needs\fR] [\fB\-\-gpus\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fICOMMAND\fR> 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -33,7 +33,7 @@ A note to show in the queue
 Higher starts first (default 0); equal ones start in queue order
 .TP
 \fB\-\-after\fR \fI<JOBS>\fR
-Start after these jobs have succeeded; blocked if one does not
+Start after these jobs have succeeded (3:exit=2: ended with 2); blocked if one does not
 .TP
 \fB\-\-after\-any\fR \fI<JOBS>\fR
 Start after these jobs have finished, however they ended
@@ -41,23 +41,62 @@ Start after these jobs have finished, however they ended
 \fB\-\-at\fR \fI<TIME>\fR
 Not before TIME: 02:00, tomorrow 9:00, in 2h, 2026\-12\-24 18:00
 .TP
-\fB\-\-now\fR
-Start at once, past its group\*(Aqs slots and pause
+\fB\-\-every\fR \fI<DURATION>\fR
+Queue it again every so often, starting now or at \-\-at: 1h, 30m
 .TP
-\fB\-\-on\fR \fI<HOST>\fR
-Run on a host from hosts.toml, or `any` for the least loaded one
+\fB\-\-cron\fR \fI<EXPRESSION>\fR
+Queue it at these times: \*(Aq0 2 * * *\*(Aq (minute, hour, day, month, weekday), @daily
+.TP
+\fB\-\-overlap\fR \fI<WHAT>\fR [default: skip]
+If a run is due before the last one finished: skip it, queue it after, or parallel
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+skip
+.IP \(bu 2
+queue
+.IP \(bu 2
+parallel
+.RE
 .TP
 \fB\-q\fR, \fB\-\-quiet\fR
 Print less: errors only
 .TP
-\fB\-\-timeout\fR \fI<DURATION>\fR
-Stop it after this long: SIGTERM, then SIGKILL 10s later (timed_out)
+\fB\-\-catch\-up\fR
+Run once, late, when the machine was off at the time
 .TP
 \fB\-v\fR, \fB\-\-verbose\fR
 Print more
 .TP
 \fB\-\-color\fR \fI<WHEN>\fR [default: auto]
 Colour: auto, always or never
+.TP
+\fB\-\-window\fR \fI<FROM\-TO>\fR
+Only start between these times: 01:00\-07:00
+.TP
+\fB\-\-window\-stop\fR
+Pause it outside the window too
+.TP
+\fB\-\-when\fR \fI<CONDITIONS>\fR
+Start when these hold: power, idle:10m, load<4, free:/data>50G, exists:PATH, host:NAME, cool
+.TP
+\fB\-\-each\fR \fI<GLOB>\fR
+A job for each file: \-\-each \*(Aq*.mkv\*(Aq ffmpeg \-i {} {.}.mp4 ({/} name, {//} folder, {/.} stem)
+.TP
+\fB\-\-each\-line\fR
+A job for each line of stdin
+.TP
+\fB\-\-now\fR
+Start at once, past its group\*(Aqs slots and pause
+.TP
+\fB\-\-on\fR \fI<HOST>\fR
+Run on a host from hosts.toml, or `any` for the least loaded one
+.TP
+\fB\-\-timeout\fR \fI<DURATION>\fR
+Stop it after this long: SIGTERM, then SIGKILL 10s later (timed_out)
 .TP
 \fB\-\-retry\fR \fI<N>\fR [default: 0]
 Try again up to N times when it fails or times out

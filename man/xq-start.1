@@ -8,7 +8,7 @@ xq\-start \- Keep a command running as a service: xq start web \-\- npm run serv
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxq start\fR [\fB\-i\fR|\fB\-\-instances\fR] [\fB\-\-queue\-host\fR] [\fB\-\-port\-base\fR] [\fB\-\-restart\fR] [\fB\-\-restart\-delay\fR] [\fB\-\-max\-restarts\fR] [\fB\-\-within\fR] [\fB\-\-min\-uptime\fR] [\fB\-\-reload\-signal\fR] [\fB\-\-health\-cmd\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-health\-http\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-\-health\-tcp\fR] [\fB\-\-health\-interval\fR] [\fB\-\-health\-failures\fR] [\fB\-\-health\-start\fR] [\fB\-\-journal\fR] [\fB\-g\fR|\fB\-\-group\fR] [\fB\-l\fR|\fB\-\-label\fR] [\fB\-\-after\fR] [\fB\-e\fR|\fB\-\-env\fR] [\fB\-s\fR|\fB\-\-shell\fR] [\fB\-\-on\-failure\fR] [\fB\-\-notify\fR] [\fB\-\-env\-file\fR] [\fB\-\-env\-pass\fR] [\fB\-\-stop\-signal\fR] [\fB\-\-stop\-timeout\fR] [\fB\-\-watch\fR] [\fB\-\-ignore\fR] [\fB\-\-cpus\fR] [\fB\-\-cores\fR] [\fB\-\-nice\fR] [\fB\-\-ionice\fR] [\fB\-\-sched\fR] [\fB\-\-mem\fR] [\fB\-\-cpu\fR] [\fB\-\-io\-weight\fR] [\fB\-\-pids\-max\fR] [\fB\-\-needs\fR] [\fB\-\-gpus\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fINAME\fR> [\fICOMMAND\fR] 
+\fBxq start\fR [\fB\-i\fR|\fB\-\-instances\fR] [\fB\-\-queue\-host\fR] [\fB\-\-port\-base\fR] [\fB\-\-restart\fR] [\fB\-\-restart\-delay\fR] [\fB\-\-max\-restarts\fR] [\fB\-\-within\fR] [\fB\-\-min\-uptime\fR] [\fB\-\-reload\-signal\fR] [\fB\-\-health\-cmd\fR] [\fB\-\-health\-http\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-health\-tcp\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-\-health\-interval\fR] [\fB\-\-health\-failures\fR] [\fB\-\-health\-start\fR] [\fB\-\-journal\fR] [\fB\-g\fR|\fB\-\-group\fR] [\fB\-l\fR|\fB\-\-label\fR] [\fB\-\-after\fR] [\fB\-e\fR|\fB\-\-env\fR] [\fB\-s\fR|\fB\-\-shell\fR] [\fB\-\-on\-failure\fR] [\fB\-\-notify\fR] [\fB\-\-env\-file\fR] [\fB\-\-env\-pass\fR] [\fB\-\-stop\-signal\fR] [\fB\-\-stop\-timeout\fR] [\fB\-\-watch\fR] [\fB\-\-ignore\fR] [\fB\-\-cpus\fR] [\fB\-\-cores\fR] [\fB\-\-nice\fR] [\fB\-\-ionice\fR] [\fB\-\-sched\fR] [\fB\-\-mem\fR] [\fB\-\-cpu\fR] [\fB\-\-io\-weight\fR] [\fB\-\-pids\-max\fR] [\fB\-\-needs\fR] [\fB\-\-gpus\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fINAME\fR> [\fICOMMAND\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -47,20 +47,20 @@ What `xq reload` sends it instead of a restart: HUP
 \fB\-\-health\-cmd\fR \fI<CMD>\fR
 It works when this shell line exits 0
 .TP
+\fB\-\-health\-http\fR \fI<URL>\fR
+It works when this http:// address answers with 200 to 399
+.TP
 \fB\-q\fR, \fB\-\-quiet\fR
 Print less: errors only
 .TP
-\fB\-\-health\-http\fR \fI<URL>\fR
-It works when this http:// address answers with 200 to 399
+\fB\-\-health\-tcp\fR \fI<[HOST:]PORT>\fR
+It works when this port takes a connection
 .TP
 \fB\-v\fR, \fB\-\-verbose\fR
 Print more
 .TP
 \fB\-\-color\fR \fI<WHEN>\fR [default: auto]
 Colour: auto, always or never
-.TP
-\fB\-\-health\-tcp\fR \fI<[HOST:]PORT>\fR
-It works when this port takes a connection
 .TP
 \fB\-\-health\-interval\fR \fI<DURATION>\fR [default: 10s]
 Time between checks

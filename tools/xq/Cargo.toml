@@ -11,6 +11,7 @@ publish = false
 clap = { workspace = true, features = ["derive"] }
 getrandom.workspace = true
 # Watched files (QD-4): .gitignore's rules, and the changes themselves.
+globset.workspace = true
 ignore.workspace = true
 libc.workspace = true
 notify.workspace = true

@@ -44,12 +44,16 @@ recovery.
 **Done** (macOS, 2026-12-23): QI-4, and LLM-G8, the check of the socket path's length.
 
 **Done** (phase 2, 2026-12-23): QC-1 to QC-5, QB-11, QH-6, and groups, the machine and log limits in
-xq.toml (QA-9 but for windows, which come with QB-5). It ran on macOS; the
+xq.toml (QA-9). It ran on macOS; the
 Linux parts are tested in CI, with a real user systemd. QC-4 has not run on a machine with GPUs.
 
 **Done** (phase 3, 2026-12-23): QD-1 to QD-11, with the crash-loop notifications of QE-4 (the
 `errored` rule) and the `--env-pass` of QI-2. Services were tried on macOS and in CI on Linux; a
 start at boot and `--journal` have not been tried on a real Linux session.
+
+**Done** (phase 4, 2026-12-23): QB-4 to QB-10, and the windows of QA-9. A large batch is not handed
+to xdis yet (QB-9's last point, with QH-4): `--each` takes 10,000 items at most. The conditions
+`idle` and `cool` on Linux are tested with made-up readings only.
 
 **Left from phase 1:** completions of job names (QA-2).
 
@@ -178,7 +182,7 @@ is running.*
 - AC: `--retry-on 75,signal` limits which exits retry.
 - AC: each attempt's exit is kept, and the log marks where each attempt starts.
 
-**QB-4: Recurring jobs.** M.
+**QB-4: Recurring jobs.** M. Done (phase 4).
 *As a user, I want `xq --every 1h ./sync.sh` and `xq --cron '0 2 * * *' ./backup.sh`, with the same
 logs and notifications as any job.*
 - AC: a recurring job is a template that queues one job each time it comes due.
@@ -190,13 +194,13 @@ logs and notifications as any job.*
 - Needs: cron expressions in x-time (a suite story: XC-TIME gains `cron`). xt stays the foreground,
   one-shot timer; anything that must survive a reboot is xq's.
 
-**QB-5: Time windows.** S.
+**QB-5: Time windows.** S. Done (phase 4).
 *As a user, I want heavy encodes to run only at night.*
 - AC: a group or job with `--window 01:00-07:00` starts jobs only inside the window.
 - AC: `--window-stop` also pauses running jobs (SIGSTOP) when the window ends, and resumes them
   when it opens again.
 
-**QB-6: Conditions.** M.
+**QB-6: Conditions.** M. Done (phase 4).
 *As a user, I want jobs to wait for the right moment: on mains power, when I am away from the
 desk, when the load is low, when a disk has room.*
 - AC: `--when` takes conditions joined by commas: `power`, `idle:10m` (logind's IdleHint or
@@ -204,13 +208,13 @@ desk, when the load is low, when a disk has room.*
   (CPU temperature under a limit).
 - AC: a group can hold conditions. `xq show` says which condition a job waits for.
 
-**QB-7: Dependencies, more.** S.
+**QB-7: Dependencies, more.** S. Done (phase 4).
 *As a user, I want to wait for a whole group or a named job, and to see the graph.*
 - AC: `--after NAME`, `--after @encode` (every job in the group that has not finished when this
   one is added), `--after 3:exit=2`.
 - AC: `xq graph` draws the dependency graph in the terminal.
 
-**QB-8: Workflow files.** M.
+**QB-8: Workflow files.** M. Done (phase 4).
 *As a user, I want to submit a set of jobs with their dependencies at once, and run it again
 later.*
 - AC: `xq run flow.toml` queues the jobs it declares (name, command, folder, group, after,
@@ -218,14 +222,14 @@ later.*
 - AC: `xq` shows a batch as one line that expands; `xq kill BATCH` and `xq restart BATCH --failed`
   act on all of it.
 
-**QB-9: One job per file.** M.
+**QB-9: One job per file.** M. Done (phase 4), but for handing large batches to xdis (QH-4).
 *As a user, I want `xq --each '*.mkv' ffmpeg -i {} {.}.mp4`, so that a folder becomes a batch.*
 - AC: placeholders follow fd's (`{}`, `{.}`, `{/}`, `{//}`, `{/.}`), as xd's do.
 - AC: `--each-line` takes items from stdin.
 - AC: the batch shows progress as N of M done.
 - AC: past a size (or with `--xdis`), the batch is handed to xdis as one run instead (§5, QH-4).
 
-**QB-10: Fair share.** S.
+**QB-10: Fair share.** S. Done (phase 4).
 *As a user, I want groups to share the machine by weight when they compete.*
 - AC: an optional global cap (`--max-total N`) and per-group weights.
 - AC: when groups compete for the global cap, starts are shared by weight. A group without
@@ -584,7 +588,7 @@ xq jobs and xdis workers on apollo use the same cores, and neither knows about t
 | 1. Daily driver (done) | QA-2..5, QB-1..3, QE-1, QE-3, QE-4, QI-2, QI-3, QI-6 | A queue you can live in: names, priorities, timeouts, retries, notifications |
 | 2. The machine's resources (done) | QH-6, QC-1, QC-2, QC-3, QC-5, QB-11 | Affinity, limits and requests: jobs that share a machine politely |
 | 3. Services (done) | QD-1, QD-2, QD-5, QD-8, QD-10, QD-9, QD-3, QD-4, QD-7, QD-6, QD-11 | pm2's ground, on the same daemon |
-| 4. Time | QB-4, QB-5, QB-6, QB-7, QB-8, QB-9 | Recurring, windows, conditions, workflows, batches |
+| 4. Time (done) | QB-4, QB-5, QB-6, QB-7, QB-8, QB-9 | Recurring, windows, conditions, workflows, batches |
 | 5. Views | QF-1, QF-2, QE-2, QA-6..9 | `xq top`, status lines, progress |
 | 6. Machines and xdis | QH-1, QH-4, QH-3, QG-1..4, QH-5, QH-2, QG-5 | X3's second machine, done properly; xdis and xq sharing hosts |
 | 7. Reach | QI-1 (alongside every phase), QI-4, QI-5, QC-4, QC-6, QF-3 | macOS, GPUs, pressure, a desktop panel |

@@ -223,6 +223,24 @@ pub fn signal(host: &Host, pid: i64, signal: i32) {
         .status();
 }
 
+/// Whether `host` can be reached now.
+pub fn answers(host: &Host, config_dir: &Path) -> bool {
+    if host.transport == x_hosts::Transport::Xsh {
+        return crate::queue::Queue::Peer(host.name.clone())
+            .connect()
+            .is_ok();
+    }
+    let Ok(ssh) = Ssh::for_host(config_dir, host) else {
+        return false;
+    };
+    ssh.command("true")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

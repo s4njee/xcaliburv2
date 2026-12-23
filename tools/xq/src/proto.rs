@@ -3,7 +3,8 @@
 //! change until the client goes away.
 //!
 //! Jobs are named by references (QA-2), which the daemon resolves: an id (`12`), a name
-//! (`encode-a`), `last`, a range (`3-7`) or a group (`@encode`).
+//! (`encode-a`), `last`, a range (`3-7`), a group (`@encode`), a batch (`%3`) or a job in one
+//! (`%3/publish`).
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -11,7 +12,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::ledger::{Attempt, Cost, Group, Job, NewJob, State};
+use crate::ledger::{Attempt, Batch, Cost, Group, Job, NewJob, State, Variables};
+use crate::timers::Timer;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -61,6 +63,30 @@ pub enum Request {
     /// References to ids.
     Resolve {
         refs: Vec<String>,
+        /// For `--after`: a group means its jobs that have not finished.
+        #[serde(default)]
+        unfinished: bool,
+    },
+    /// Queues jobs as one batch, all or none. `spec.after` names earlier ones by `spec.task`, or
+    /// jobs in the queue.
+    AddBatch {
+        name: String,
+        /// The environment of the jobs that come without one.
+        #[serde(default)]
+        env: Variables,
+        jobs: Vec<NewJob>,
+    },
+    AddTimer {
+        timer: Box<Timer>,
+    },
+    Timers,
+    Timer {
+        names: Vec<String>,
+        action: TimerAction,
+    },
+    /// Jobs at once in all groups together; 0 for no limit.
+    MaxTotal {
+        max: u32,
     },
     /// No refs: stop starting jobs in `group`, or in every group. Refs: SIGSTOP those jobs.
     Pause {
@@ -77,6 +103,9 @@ pub enum Request {
     },
     Restart {
         refs: Vec<String>,
+        /// Only those that did not succeed.
+        #[serde(default)]
+        failed: bool,
     },
     Remove {
         refs: Vec<String>,
@@ -167,6 +196,16 @@ pub enum Request {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimerAction {
+    Remove,
+    Pause,
+    Resume,
+    /// A run now, beside its times.
+    Run,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DelegationAction {
@@ -203,6 +242,18 @@ pub enum Response {
         /// How many service instances there are of each status (`online`, `stopped`, …).
         #[serde(default)]
         services: BTreeMap<String, u64>,
+        #[serde(default)]
+        batches: Vec<Batch>,
+        /// Jobs at once in all groups together; 0 for no limit.
+        #[serde(default)]
+        max_total: u32,
+    },
+    Batch {
+        id: i64,
+        ids: Vec<i64>,
+    },
+    Timers {
+        timers: Vec<Timer>,
     },
     Services {
         services: Vec<ServiceView>,

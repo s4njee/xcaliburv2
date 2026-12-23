@@ -79,6 +79,9 @@ pub struct Entry {
     pub group: Option<String>,
     pub after: Vec<String>,
     pub after_any: bool,
+    pub when: Option<String>,
+    pub window: Option<String>,
+    pub window_stop: bool,
     pub priority: i64,
     pub timeout: Option<String>,
     pub on: Option<String>,
@@ -308,6 +311,13 @@ impl Entry {
                 .transpose()?,
             project: Some(source.file.display().to_string()),
             after: self.after.clone(),
+            when: match &self.when {
+                Some(text) => crate::when::conditions(text, &folder)?,
+                None => Vec::new(),
+            },
+            window: self.window.clone(),
+            window_stop: self.window_stop,
+            ..Spec::default()
         };
         spec.check()?;
         let job = NewJob {

@@ -9,6 +9,7 @@ use crate::ledger::{Delegation, Job, NewJob, State};
 use crate::logs::{self, LogWriter};
 use crate::proto::{self, DelegationAction, Request, Response};
 use crate::queue::{Connection, Queue};
+use crate::spec::Spec;
 
 pub(crate) enum Event {
     Control(DelegationAction),
@@ -51,7 +52,18 @@ pub(crate) fn job_for_peer(job: &Job) -> NewJob {
         priority: job.priority,
         immediate: job.immediate,
         timeout_ms: job.timeout_ms,
-        spec: job.spec.clone(),
+        // When it may start was settled here; and ids mean other jobs there.
+        spec: Spec {
+            after: Vec::new(),
+            after_exit: Vec::new(),
+            when: Vec::new(),
+            window: None,
+            window_stop: false,
+            timer: None,
+            batch: None,
+            task: None,
+            ..job.spec.clone()
+        },
         ..NewJob::default()
     }
 }

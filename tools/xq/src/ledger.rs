@@ -9,9 +9,10 @@ use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
 use crate::spec::{Grant, Spec, Usage};
+use crate::timers::Timer;
 
 /// Never edit a released migration: append one.
-const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6];
+const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7];
 
 const V1: &str = r#"
 CREATE TABLE groups (
@@ -110,6 +111,31 @@ ALTER TABLE attempts ADD COLUMN reason TEXT;
 const V6: &str = r#"
 ALTER TABLE jobs ADD COLUMN service TEXT;
 CREATE INDEX jobs_service ON jobs (service) WHERE service IS NOT NULL;
+"#;
+
+/// Phase 4: recurring jobs, batches, and settings that `xq` changes.
+const V7: &str = r#"
+CREATE TABLE timers (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    name     TEXT NOT NULL UNIQUE,
+    rule     TEXT NOT NULL,
+    job      TEXT NOT NULL,
+    next_ms  INTEGER,
+    paused   INTEGER NOT NULL DEFAULT 0,
+    last_ms  INTEGER,
+    last_job INTEGER
+) STRICT;
+CREATE TABLE batches (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    name     TEXT NOT NULL,
+    added_ms INTEGER NOT NULL
+) STRICT;
+CREATE TABLE settings (
+    name  TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+) STRICT;
+ALTER TABLE jobs ADD COLUMN batch INTEGER;
+CREATE INDEX jobs_batch ON jobs (batch) WHERE batch IS NOT NULL;
 "#;
 
 /// The attempts kept for a service, which may restart for years.
@@ -247,10 +273,10 @@ impl Retry {
     }
 }
 
-/// A job as `xq add` asks for it.
 /// Environment variables: names and values.
 pub type Variables = Vec<(Vec<u8>, Vec<u8>)>;
 
+/// A job as `xq add` asks for it.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NewJob {
     pub group: String,
@@ -310,6 +336,20 @@ pub enum Why {
     },
     /// Every host it may use is full.
     HostsFull,
+    /// As many jobs run as may in all (`xq --max-total`).
+    Total {
+        running: u32,
+        max: u32,
+    },
+    /// Its time window opens then.
+    Window {
+        ms: i64,
+    },
+    /// Something about the machine, and how that is now.
+    When {
+        condition: String,
+        detail: String,
+    },
     /// A watched file (`xq --watch`).
     Change,
     /// Cores, memory or GPUs that other jobs have: what it lacks, in words.
@@ -459,6 +499,17 @@ pub struct Group {
     pub paused: bool,
 }
 
+/// Jobs added together (`xq run`, `xq --each`), and how many are where.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Batch {
+    pub id: i64,
+    pub name: String,
+    pub added_ms: i64,
+    pub started_ms: Option<i64>,
+    pub finished_ms: Option<i64>,
+    pub counts: BTreeMap<String, u64>,
+}
+
 pub type Result<T> = std::result::Result<T, String>;
 
 fn sql(e: rusqlite::Error) -> String {
@@ -588,12 +639,12 @@ fn job_from(row: &Row<'_>) -> rusqlite::Result<Job> {
 pub fn valid_name(name: &str) -> std::result::Result<(), String> {
     let bad = name.is_empty()
         || name == "last"
-        || name.starts_with(['@', '-'])
+        || name.starts_with(['@', '-', '%'])
         || name.contains(|c: char| c.is_whitespace() || c == ',')
         || name.bytes().all(|b| b.is_ascii_digit() || b == b'-');
     if bad {
         Err(format!(
-            "{name:?} cannot name a job: not only digits, not `last`, no leading @ or -, no spaces or commas"
+            "{name:?} cannot name a job: not only digits, not `last`, no leading @, % or -, no spaces or commas"
         ))
     } else {
         Ok(())
@@ -703,9 +754,9 @@ impl Ledger {
         tx.execute(
             "INSERT INTO jobs (grp, label, shell, argv, cwd, env, state, added_ms, start_at_ms, \
              after, after_any, retry_interrupted, on_host, name, priority, position, immediate, \
-             timeout_ms, retries, retry_delay_ms, backoff, retry_on, hooks, notify, spec, service) \
+             timeout_ms, retries, retry_delay_ms, backoff, retry_on, hooks, notify, spec, service, batch) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'queued', ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, \
-             ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
+             ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
             params![
                 job.group,
                 job.label,
@@ -732,6 +783,7 @@ impl Ledger {
                 job.notify,
                 serde_json::to_string(&job.spec).unwrap_or_else(|_| "{}".into()),
                 job.spec.service.as_ref().map(|s| &s.app),
+                job.spec.batch,
             ],
         )
         .map_err(sql)?;
@@ -797,6 +849,205 @@ impl Ledger {
         )
         .map_err(sql)?;
         tx.commit().map_err(sql)
+    }
+
+    /// Adds jobs as one batch, all or none. Each comes with the places in the batch of those it
+    /// starts after.
+    pub fn add_batch(
+        &mut self,
+        name: &str,
+        jobs: Vec<(NewJob, Vec<usize>)>,
+        now_ms: i64,
+    ) -> Result<(i64, Vec<i64>)> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sql)?;
+        tx.execute(
+            "INSERT INTO batches (name, added_ms) VALUES (?1, ?2)",
+            params![name, now_ms],
+        )
+        .map_err(sql)?;
+        let batch = tx.last_insert_rowid();
+        let mut ids: Vec<i64> = Vec::new();
+        for (mut job, after) in jobs {
+            Self::ensure_group(&tx, &job.group, 1)?;
+            for at in after {
+                job.after.push(*ids.get(at).ok_or("a batch out of order")?);
+            }
+            job.spec.batch = Some(batch);
+            ids.push(Self::insert_job(&tx, &job, now_ms)?);
+        }
+        tx.commit().map_err(sql)?;
+        Ok((batch, ids))
+    }
+
+    /// The batch `%3` or `%name` (the newest of that name) means.
+    pub fn batch(&self, reference: &str) -> Result<Option<i64>> {
+        self.conn
+            .query_row(
+                "SELECT id FROM batches WHERE id = ?1 OR name = ?2 \
+                 ORDER BY id = ?1 DESC, id DESC LIMIT 1",
+                params![reference.parse::<i64>().unwrap_or(-1), reference],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sql)
+    }
+
+    pub fn batch_jobs(&self, batch: i64) -> Result<Vec<Job>> {
+        self.select("WHERE batch = ?1 ORDER BY id", [batch])
+    }
+
+    /// The batches with jobs that have not ended, or ended (or were added) since `since_ms`.
+    pub fn batches(&self, since_ms: i64) -> Result<Vec<Batch>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT b.id, b.name, b.added_ms, j.state, count(*), min(j.started_ms), \
+                 max(j.finished_ms) FROM batches b JOIN jobs j ON j.batch = b.id \
+                 WHERE b.id IN (SELECT batch FROM jobs WHERE batch IS NOT NULL AND ({LIVE} \
+                 OR finished_ms >= ?1 OR added_ms >= ?1)) \
+                 GROUP BY b.id, j.state ORDER BY b.id"
+            ))
+            .map_err(sql)?;
+        let mut rows = stmt.query([since_ms]).map_err(sql)?;
+        let mut out: Vec<Batch> = Vec::new();
+        while let Some(row) = rows.next().map_err(sql)? {
+            let id: i64 = row.get(0).map_err(sql)?;
+            if out.last().is_none_or(|b| b.id != id) {
+                out.push(Batch {
+                    id,
+                    name: row.get(1).map_err(sql)?,
+                    added_ms: row.get(2).map_err(sql)?,
+                    ..Batch::default()
+                });
+            }
+            let Some(batch) = out.last_mut() else {
+                continue;
+            };
+            let state: String = row.get(3).map_err(sql)?;
+            let n: i64 = row.get(4).map_err(sql)?;
+            batch.counts.insert(state, n.max(0) as u64);
+            let started: Option<i64> = row.get(5).map_err(sql)?;
+            batch.started_ms = match (batch.started_ms, started) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            let finished: Option<i64> = row.get(6).map_err(sql)?;
+            batch.finished_ms = batch.finished_ms.max(finished);
+        }
+        Ok(out)
+    }
+
+    /// Forgets batches whose jobs are all gone.
+    pub fn sweep_batches(&mut self) -> Result<()> {
+        self.conn
+            .execute(
+                "DELETE FROM batches WHERE NOT EXISTS (SELECT 1 FROM jobs WHERE batch = batches.id)",
+                [],
+            )
+            .map(drop)
+            .map_err(sql)
+    }
+
+    pub fn timers(&self) -> Result<Vec<Timer>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT id, name, rule, job, next_ms, paused, last_ms, last_job FROM timers \
+                 ORDER BY id",
+            )
+            .map_err(sql)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(Timer {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    rule: from_json(r.get(2)?).unwrap_or_default(),
+                    job: from_json(r.get(3)?).unwrap_or_default(),
+                    next_ms: r.get(4)?,
+                    paused: r.get(5)?,
+                    last_ms: r.get(6)?,
+                    last_job: r.get(7)?,
+                })
+            })
+            .map_err(sql)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(sql)
+    }
+
+    pub fn add_timer(&mut self, timer: &Timer) -> Result<Timer> {
+        self.conn
+            .execute(
+                "INSERT INTO timers (name, rule, job, next_ms) VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    timer.name,
+                    to_json(Some(&timer.rule)),
+                    to_json(Some(&timer.job)),
+                    timer.next_ms,
+                ],
+            )
+            .map_err(sql)?;
+        Ok(Timer {
+            id: self.conn.last_insert_rowid(),
+            ..timer.clone()
+        })
+    }
+
+    pub fn set_timer_next(&mut self, id: i64, next_ms: Option<i64>) -> Result<()> {
+        self.conn
+            .execute(
+                "UPDATE timers SET next_ms = ?2 WHERE id = ?1",
+                params![id, next_ms],
+            )
+            .map(drop)
+            .map_err(sql)
+    }
+
+    pub fn set_timer_last(&mut self, id: i64, ms: i64, job: i64) -> Result<()> {
+        self.conn
+            .execute(
+                "UPDATE timers SET last_ms = ?2, last_job = ?3 WHERE id = ?1",
+                [id, ms, job],
+            )
+            .map(drop)
+            .map_err(sql)
+    }
+
+    pub fn pause_timer(&mut self, id: i64, paused: bool) -> Result<()> {
+        self.conn
+            .execute(
+                "UPDATE timers SET paused = ?2 WHERE id = ?1",
+                params![id, paused],
+            )
+            .map(drop)
+            .map_err(sql)
+    }
+
+    pub fn remove_timer(&mut self, id: i64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM timers WHERE id = ?1", [id])
+            .map(drop)
+            .map_err(sql)
+    }
+
+    pub fn setting(&self, name: &str) -> Result<Option<String>> {
+        self.conn
+            .query_row("SELECT value FROM settings WHERE name = ?1", [name], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(sql)
+    }
+
+    pub fn set_setting(&mut self, name: &str, value: &str) -> Result<()> {
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO settings (name, value) VALUES (?1, ?2)",
+                [name, value],
+            )
+            .map(drop)
+            .map_err(sql)
     }
 
     pub fn set_env(&mut self, id: i64, env: &[(Vec<u8>, Vec<u8>)]) -> Result<()> {

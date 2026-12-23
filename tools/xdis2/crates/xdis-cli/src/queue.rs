@@ -60,6 +60,7 @@ impl Submission {
         } else {
             let Response::Ids { ids } = client.request(&Request::Resolve {
                 refs: args.after.clone(),
+                unfinished: false,
             })?
             else {
                 bail!("xq did not resolve the dependencies");
@@ -368,6 +369,7 @@ pub(crate) fn control_job(env: &Env, id: i64, action: JobControl) -> Result<i32>
         },
         JobControl::Retry => Request::Restart {
             refs: vec![reference],
+            failed: false,
         },
         JobControl::Move { before, after } => {
             let resolve = |id| -> Result<String> {

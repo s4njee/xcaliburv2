@@ -3,6 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::when::{Condition, Window};
+
 /// Everything about a job beyond what the first ledger had columns for, kept as JSON in one
 /// column: an option added later needs no migration.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -30,6 +32,25 @@ pub struct Spec {
     pub project: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub after: Vec<String>,
+    /// The exit code each of these jobs in `after` must end with (`--after 3:exit=2`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub after_exit: Vec<(i64, i32)>,
+    /// What must hold before it starts (QB-6): `power`, `load<4`, …
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub when: Vec<String>,
+    /// The hours it starts in (QB-5), and whether it is paused outside them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub window_stop: bool,
+    /// The timer that queued it (QB-4).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timer: Option<i64>,
+    /// The batch it belongs to, and what it is called there: a workflow's job, or a file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub batch: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
 }
 
 impl Spec {
@@ -51,6 +72,12 @@ impl Spec {
             if name.is_empty() || name.contains('=') {
                 return Err(format!("env-pass {name}: give a variable's name"));
             }
+        }
+        for condition in &self.when {
+            Condition::parse(condition)?;
+        }
+        if let Some(window) = &self.window {
+            Window::parse(window)?;
         }
         match &self.service {
             Some(service) => service.check(),
