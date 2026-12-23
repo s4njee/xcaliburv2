@@ -84,6 +84,8 @@ pub(crate) fn record_deleted(deleted: u64) {
 mod event;
 mod file;
 mod hardlink;
+mod local;
+pub(crate) use local::suits as suits_local_copy;
 pub mod objstore;
 pub(crate) mod outbox;
 mod receiver;
