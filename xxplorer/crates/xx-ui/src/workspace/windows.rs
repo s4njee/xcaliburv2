@@ -137,7 +137,12 @@ impl Workspace {
             Some(PageView::DiskUsage(du)) => Some(du.read(cx).root().to_path_buf()),
             _ => None,
         };
-        let mut copy = Self::make_tab(tab.save(cx), true, Vec::new(), window, cx);
+        // Its page is made below: a copy may scan, a restored tab doesn't by itself.
+        let state = TabState {
+            disk_usage: false,
+            ..tab.save(cx)
+        };
+        let mut copy = Self::make_tab(state, true, Vec::new(), window, cx);
         for (pane, history) in copy.panes().zip(histories) {
             pane.browser
                 .update(cx, |shell, _| shell.set_history(history));

@@ -212,8 +212,16 @@ impl Tab {
     }
 
     fn save(&self, cx: &App) -> TabState {
+        let disk_usage = match &self.page {
+            Some(Page {
+                view: PageView::DiskUsage(view),
+                ..
+            }) => Some(view.read(cx).root().to_path_buf()),
+            _ => None,
+        };
         TabState {
-            left: self.left.path(cx),
+            disk_usage: disk_usage.is_some(),
+            left: disk_usage.unwrap_or_else(|| self.left.path(cx)),
             right: self.split.as_ref().map(|split| split.right.path(cx)),
             right_active: self.right_active,
             split_ratio: self
@@ -805,6 +813,11 @@ impl Workspace {
                 scroll: 0.,
             };
         }
+        let page = state.disk_usage.then(|| {
+            let root = state.left.clone();
+            let view = cx.new(|cx| crate::diskusage::DiskUsageView::restored(root, cx));
+            Self::watch_page(PageView::DiskUsage(view), window, cx)
+        });
         let left = Self::make_pane(state.left, visible, left_view, window, cx);
         let split = state.right.map(|path| {
             let right = Self::make_pane(path, visible, right_view, window, cx);
@@ -815,7 +828,7 @@ impl Workspace {
             left,
             split,
             right_active,
-            page: None,
+            page,
             pinned: state.pinned,
             in_step: None,
         }
@@ -1158,7 +1171,6 @@ impl Workspace {
         }
         let was_active = ix == self.selected;
         let closed = self.tabs.remove(ix);
-        // A disk usage tab comes back as its folder.
         self.closed_tabs.push((ix, closed.save(cx)));
         if self.closed_tabs.len() > CLOSED_TABS {
             self.closed_tabs.remove(0);

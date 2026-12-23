@@ -256,8 +256,9 @@ impl DiskUsageView {
         if paths.is_empty() || self.checked(&paths, cx).is_none() {
             return;
         }
-        if cfg!(target_os = "linux") {
-            self.trash_checked(paths, false, cx);
+        let always = crate::settings::general(cx).confirm_trash;
+        if cfg!(target_os = "linux") && !always {
+            self.trash_checked(paths, false, window, cx);
             return;
         }
         let task = cx.background_spawn(async move {
@@ -276,8 +277,8 @@ impl DiskUsageView {
                     }
                     let ask = crate::settings::general(cx).confirm_cloud_trash;
                     let cloud = cloud.filter(|_| ask);
-                    if locked == 0 && cloud.is_none() {
-                        return v.trash_checked(paths, false, cx);
+                    if !always && locked == 0 && cloud.is_none() {
+                        return v.trash_checked(paths, false, window, cx);
                     }
                     v.confirm(
                         format!("Move {} to the Trash?", count(paths.len())),
@@ -287,7 +288,7 @@ impl DiskUsageView {
                         "Move to Trash".into(),
                         window,
                         cx,
-                        move |v, cx| v.trash_checked(paths.clone(), locked > 0, cx),
+                        move |v, window, cx| v.trash_checked(paths.clone(), locked > 0, window, cx),
                     );
                 });
             });
@@ -296,7 +297,13 @@ impl DiskUsageView {
     }
 
     /// `unlock`: the user was asked about the locked items and agreed.
-    fn trash_checked(&mut self, paths: Vec<PathBuf>, unlock: bool, cx: &mut Context<Self>) {
+    fn trash_checked(
+        &mut self,
+        paths: Vec<PathBuf>,
+        unlock: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.checked(&paths, cx).is_none() {
             return;
         }
@@ -313,9 +320,14 @@ impl DiskUsageView {
             }
         });
         self.notice("Moving to the Trash…".into(), cx);
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let (_, errors) = task.await;
-            let _ = this.update(cx, |v, cx| {
+            let _ = this.update_in(cx, |v, window, cx| {
+                // Linux says so only once it is tried; a Mac was asked before.
+                if errors.len() == paths.len() && errors.iter().all(|e| e.is::<xx_ops::NoTrash>()) {
+                    v.notice("This disk has no Trash".into(), cx);
+                    return v.confirm_delete(paths, window, cx);
+                }
                 let (gone, bytes) = v.remove_gone(&paths);
                 v.last_trashed = gone.clone();
                 let undo =
@@ -366,7 +378,7 @@ impl DiskUsageView {
             }
         );
         if cfg!(target_os = "linux") {
-            self.confirm(title, text, "Delete".into(), window, cx, move |v, cx| {
+            self.confirm(title, text, "Delete".into(), window, cx, move |v, _, cx| {
                 v.delete(paths.clone(), false, cx)
             });
             return;
@@ -387,7 +399,7 @@ impl DiskUsageView {
                 let _ = this.update(cx, |v, cx| {
                     let text =
                         text + &locked_note(locked) + &cloud_note(cloud.as_deref(), paths.len());
-                    v.confirm(title, text, "Delete".into(), window, cx, move |v, cx| {
+                    v.confirm(title, text, "Delete".into(), window, cx, move |v, _, cx| {
                         v.delete(paths.clone(), locked > 0, cx)
                     });
                 });
@@ -428,7 +440,7 @@ impl DiskUsageView {
             format!("Run {}", command.label),
             window,
             cx,
-            move |v, cx| v.run_command(paths.clone(), cx),
+            move |v, _, cx| v.run_command(paths.clone(), cx),
         );
     }
 
@@ -440,7 +452,7 @@ impl DiskUsageView {
         action: String,
         window: &mut Window,
         cx: &mut Context<Self>,
-        on_yes: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        on_yes: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let on_yes = std::rc::Rc::new(on_yes);
         let this = cx.weak_entity();
@@ -474,11 +486,11 @@ impl DiskUsageView {
                                 Button::new(action.clone())
                                     .id(1)
                                     .variant(Variant::Destructive)
-                                    .on_activate(move |_, cx| {
+                                    .on_activate(move |window, cx| {
                                         let on_yes = on_yes.clone();
                                         let _ = yes.update(cx, |v, cx| {
                                             v.confirm = None;
-                                            on_yes(v, cx);
+                                            on_yes(v, window, cx);
                                         });
                                     }),
                             ),
@@ -648,7 +660,7 @@ impl DiskUsageView {
 
     /// Skip `paths` in this session's scans (a path glob each), and take them out of the map
     /// now.
-    fn exclude(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+    pub(super) fn exclude(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let Some(tree) = self.tree.as_mut() else {
             return;
         };
@@ -702,6 +714,7 @@ impl DiskUsageView {
             self.progress.items = tree.items(xx_du::ROOT);
         }
         self.free = free_space(&self.root);
+        self.watch_shown(cx);
         self.rebuild(cx);
         self.publish(cx);
         cx.notify();
@@ -747,7 +760,7 @@ fn count(n: usize) -> String {
 }
 
 /// A path as a glob that matches only itself.
-fn glob_escape(p: &Path) -> String {
+pub(super) fn glob_escape(p: &Path) -> String {
     let mut out = String::new();
     for ch in p.to_string_lossy().chars() {
         if matches!(ch, '*' | '?' | '[' | ']') {
