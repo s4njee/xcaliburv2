@@ -442,6 +442,16 @@ impl Receiving<'_> {
         self.work.notify_one();
     }
 
+    /// The connection is gone: write what had arrived, so that `--partial` keeps all of it.
+    /// Listings are not compared any more, as there is no one to ask for files.
+    fn finish_data(&self) {
+        let mut lanes = self.lanes.lock().unwrap();
+        lanes.dirs.clear();
+        while !lanes.closed && !Self::idle(&lanes) {
+            lanes = self.wait_settled(lanes);
+        }
+    }
+
     /// Stop the workers; queued work is dropped.
     fn close(&self) {
         for budget in &self.data_budgets {
@@ -885,18 +895,27 @@ fn receive<R: Read, W: Write + Send + 'static>(
         let mut frame = match protocol::read_checked(input, keepalive, features) {
             Ok(Some(frame)) => frame,
             Ok(None) => {
+                // Read first: what fails from here on is not why the transfer stopped.
+                let failure = r.failure();
+                if failure.is_none() {
+                    r.finish_data();
+                }
                 r.close();
                 stop_readers();
                 abandon();
                 // A pulling client says why it stopped; a server has no one to tell.
-                let code = r.failure().unwrap_or_else(|| {
+                let code = failure.unwrap_or_else(|| {
                     if opts.am_server { super::CONNECTION_CLOSED } else { super::connection_closed("receiver") }
                 });
                 return Ok((code, false));
             }
             Err(error) => {
                 // A worker's failure has been sent already; this read only stopped for it.
-                let code = r.failure().unwrap_or_else(|| {
+                let failure = r.failure();
+                if failure.is_none() && super::lost_connection(&error) {
+                    r.finish_data();
+                }
+                let code = failure.unwrap_or_else(|| {
                     if !opts.am_server && super::lost_connection(&error) {
                         return super::connection_closed("receiver");
                     }
