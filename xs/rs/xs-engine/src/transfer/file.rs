@@ -173,6 +173,8 @@ pub(super) struct InFile {
     pub(super) direct: bool,
     /// With --partial: the verified prefix a signal may keep (`kept_prefix`).
     pub(super) kept: Option<Arc<AtomicI64>>,
+    /// What the next run needs if this one is killed.
+    pub(super) notes: super::restart::Notes,
     pub(super) file: File,
     pub(super) final_path: PathBuf,
     pub(super) ranges: Vec<(i64, i64)>,
@@ -203,7 +205,7 @@ pub(super) struct InFile {
 
 impl InFile {
     /// Drop a failed attempt's temporary output.
-    pub(super) fn discard(&self) {
+    pub(super) fn discard(&mut self) {
         // Under its final name, a later attempt's file may have taken its place.
         let ours = !self.direct
             || match (self.file.metadata(), fs::symlink_metadata(&self.temp)) {
@@ -213,6 +215,16 @@ impl InFile {
         if self.is_temporary() && ours {
             let _ = fs::remove_file(&self.temp);
         }
+        self.notes.end();
+    }
+
+    /// Keep the first `length` bytes where the next run finds them.
+    pub(super) fn keep(&mut self, length: i64, opts: &Options) -> bool {
+        let keep_at = partial_path(opts, &self.final_path);
+        let kept = self.file.set_len(length as u64).is_ok()
+            && keep_partial(&self.temp, keep_at.as_deref().unwrap_or(&self.final_path));
+        self.notes.end();
+        kept
     }
 
     pub(super) fn is_temporary(&self) -> bool {
@@ -228,10 +240,13 @@ impl InFile {
         }
     }
 
-    /// After a range is written: what a signal may keep under --partial.
-    pub(super) fn note_kept(&self) {
+    /// After a range is written: what a signal may keep under --partial, and the next run
+    /// after a crash.
+    pub(super) fn note_kept(&mut self) {
         if let Some(kept) = &self.kept {
-            kept.store(kept_prefix(&self.ranges, self.prefix, self.total.unwrap_or(0)), Ordering::Relaxed);
+            let length = kept_prefix(&self.ranges, self.prefix, self.total.unwrap_or(0));
+            kept.store(length, Ordering::Relaxed);
+            self.notes.update(length, &self.temp, &self.file, &self.final_path);
         }
     }
 }
@@ -324,6 +339,8 @@ struct OpenTemp {
     final_path: PathBuf,
     /// With --partial: the prefix worth keeping (less than 1: none).
     keep: Option<Arc<AtomicI64>>,
+    /// Its note for the next run (restart.rs), if it has one.
+    note: Option<PathBuf>,
 }
 
 static OPEN_TEMPS: Mutex<Vec<(u64, OpenTemp)>> = Mutex::new(Vec::new());
@@ -334,9 +351,13 @@ static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 pub(super) struct TempGuard(u64);
 
 impl TempGuard {
-    pub(super) fn new(temp: &Path, final_path: &Path, keep: Option<Arc<AtomicI64>>) -> Self {
+    pub(super) fn new(temp: &Path, final_path: &Path) -> Self {
+        Self::kept(temp, final_path, None, None)
+    }
+
+    pub(super) fn kept(temp: &Path, final_path: &Path, keep: Option<Arc<AtomicI64>>, note: Option<PathBuf>) -> Self {
         let id = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-        let entry = OpenTemp { temp: temp.to_path_buf(), final_path: final_path.to_path_buf(), keep };
+        let entry = OpenTemp { temp: temp.to_path_buf(), final_path: final_path.to_path_buf(), keep, note };
         OPEN_TEMPS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push((id, entry));
         Self(id)
     }
@@ -360,11 +381,15 @@ pub(crate) fn abandon_temps() {
         let keep = open.keep.as_ref().map_or(0, |keep| keep.load(Ordering::Relaxed));
         if keep > 0 {
             let trimmed = OpenOptions::new().write(true).open(&open.temp).and_then(|file| file.set_len(keep as u64));
-            if trimmed.is_ok() && keep_partial(&open.temp, &open.final_path) {
-                continue;
+            if !(trimmed.is_ok() && keep_partial(&open.temp, &open.final_path)) {
+                let _ = fs::remove_file(&open.temp);
             }
+        } else {
+            let _ = fs::remove_file(&open.temp);
         }
-        let _ = fs::remove_file(&open.temp);
+        if let Some(note) = &open.note {
+            let _ = fs::remove_file(note);
+        }
     }
     std::mem::forget(temps);
     // --delay-updates: what was waiting goes, and the destination keeps what it had.
@@ -408,6 +433,13 @@ fn temp_name(name: &[u8], attempt: u64) -> Vec<u8> {
         value /= 62;
     }
     tmp
+}
+
+/// Whether `temp` is a name `temp_name` gives a file `name`.
+pub(super) fn is_temp_of(temp: &[u8], name: &[u8]) -> bool {
+    let base = temp_name(name, 0);
+    let random = base.len() - 6;
+    temp.len() == base.len() && temp[..random] == base[..random] && temp[random..].iter().all(u8::is_ascii_alphanumeric)
 }
 
 /// Destination directories held open at once, and how many may be: half the open-file
@@ -578,6 +610,7 @@ pub(super) fn finish_infile(infile: &mut InFile, opts: &Options) -> io::Result<b
     }
     match publish(&infile.temp, &infile.final_path, &attrs, opts) {
         Ok(()) => {
+            infile.notes.end();
             drop_partial(opts, &infile.final_path);
             Ok(true)
         }
@@ -673,7 +706,7 @@ pub(super) fn copy_from(source: &Path, target: &Path, attrs: &Attrs, opts: &Opti
     let dir = target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let name = target.file_name().map_or(&b""[..], |name| name.as_bytes());
     let (temp, mut file) = create_temp(opts.temp_dir.as_deref().unwrap_or(dir), name)?;
-    let _guard = TempGuard::new(&temp, target, None);
+    let _guard = TempGuard::new(&temp, target);
     let result = File::open(source).and_then(|mut from| io::copy(&mut from, &mut file)).and_then(|_| {
         if opts.fsync {
             file.sync_all()?;
@@ -893,7 +926,7 @@ pub(super) fn write_whole(
         match ffi::create_at(fd, name, created) {
             Ok(file) => {
                 // A signal removes the half-written file, as it would a temporary one.
-                let _guard = TempGuard::new(final_path, final_path, None);
+                let _guard = TempGuard::new(final_path, final_path);
                 let result = fill(dir, name, file, created, attrs, bytes, opts);
                 if result.is_err() {
                     let _ = ffi::unlink_at(fd, name);
@@ -925,7 +958,7 @@ pub(super) fn write_whole(
     let Some((temp, file)) = made else {
         return Err(io::Error::new(io::ErrorKind::AlreadyExists, "cannot create a temporary file"));
     };
-    let _guard = TempGuard::new(&dir.path.join(OsString::from_vec(temp.clone())), &dir.path.join(OsStr::from_bytes(name)), None);
+    let _guard = TempGuard::new(&dir.path.join(OsString::from_vec(temp.clone())), &dir.path.join(OsStr::from_bytes(name)));
     let result = fill(dir, &temp, file, created, attrs, bytes, opts).and_then(|()| ffi::rename_at(fd, &temp, name));
     if result.is_err() {
         let _ = ffi::unlink_at(fd, &temp);
@@ -964,7 +997,7 @@ fn fill(dir: &DestDir, written: &[u8], file: File, created: u32, attrs: &Attrs, 
 
 fn write_whole_by_path(path_dir: &Path, name: &[u8], final_path: &Path, attrs: &Attrs, bytes: &[u8], opts: &Options) -> io::Result<()> {
     let (temp, file) = create_temp(opts.temp_dir.as_deref().unwrap_or(path_dir), name)?;
-    let _guard = TempGuard::new(&temp, final_path, None);
+    let _guard = TempGuard::new(&temp, final_path);
     let result = (|| {
         write_contents(&file, bytes, opts)?;
         idmap::chown_file(&file, opts, attrs);

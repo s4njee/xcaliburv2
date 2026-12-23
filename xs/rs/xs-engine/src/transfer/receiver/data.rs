@@ -26,11 +26,12 @@ use crate::xattr;
 use crate::parallel::{WriteDone, WritePool};
 
 use crate::transfer::file::{
-    add_range, contiguous, covered_from, create_direct, create_temp, direct_create, file_mode, is_device, finish_infile, keep_partial, partial_path, reserve_chunk, write_error, write_whole, DestDir, InFile,
+    add_range, contiguous, covered_from, create_direct, create_temp, direct_create, file_mode, is_device, finish_infile, partial_path, reserve_chunk, write_error, write_whole, DestDir, InFile,
     Stat, TempGuard,
 };
 use crate::transfer::hardlink::HardLinks;
 use crate::transfer::local;
+use crate::transfer::restart::{note_path, Notes};
 use crate::transfer::event::{taken_event, transferred_code};
 use crate::transfer::outbox::FrameTx;
 
@@ -193,7 +194,9 @@ pub(super) fn open_infile(
     }
     let temporary = !device && !inplace;
     let kept = (partial && prefix_ok && temporary).then(|| Arc::new(AtomicI64::new(prefix.size.max(0))));
-    let guard = temporary.then(|| TempGuard::new(&temp, kept_at.as_deref().unwrap_or(&final_path), kept.clone()));
+    let note = kept.is_some().then(|| note_path(&dir.dest, &temp));
+    let notes = note.clone().map_or_else(Notes::off, |note| Notes::new(note, prefix.size));
+    let guard = temporary.then(|| TempGuard::kept(&temp, kept_at.as_deref().unwrap_or(&final_path), kept.clone(), note));
     Ok(InFile {
         temp,
         _guard: guard,
@@ -201,6 +204,7 @@ pub(super) fn open_infile(
         inplace,
         direct,
         kept,
+        notes,
         file,
         final_path,
         ranges: Vec::new(),
@@ -623,15 +627,14 @@ pub(super) fn settle(infiles: &mut HashMap<(u32, u32, u32), InFile>, pool: &Writ
 /// The C++ cleanup path: with --partial, keep the contiguous prefix and rename
 /// it over the destination; otherwise remove the temporary file.
 pub(super) fn cleanup_partial(infiles: &mut HashMap<(u32, u32, u32), InFile>, opts: &Options) {
-    for (_, infile) in infiles.drain() {
+    for (_, mut infile) in infiles.drain() {
         if infile.finished {
             continue;
         }
         if opts.partial && infile.prefix_ok && infile.status != Some(1) && infile.is_temporary() {
             let total = infile.total.unwrap_or(0);
             let keep = contiguous(&infile.ranges, total);
-            let keep_at = partial_path(opts, &infile.final_path).unwrap_or_else(|| infile.final_path.clone());
-            if infile.file.set_len(keep as u64).is_ok() && keep_partial(&infile.temp, &keep_at) {
+            if infile.keep(keep, opts) {
                 continue;
             }
         }
@@ -676,7 +679,7 @@ pub(super) fn finish_ready(
     // A source that changed between attempts ends with status 1. The sender will
     // resend the same file; a delta retry waits for our acknowledgment first.
     if status == 1 {
-        let infile = infiles.remove(&key).unwrap();
+        let mut infile = infiles.remove(&key).unwrap();
         infile.discard();
         if delta {
             let mut ack = Encoder::new();
@@ -697,12 +700,11 @@ pub(super) fn finish_ready(
         true
     };
     if !prefix_ok || status != 0 || !ok || !verified {
-        let infile = infiles.remove(&key).unwrap();
+        let mut infile = infiles.remove(&key).unwrap();
         r.partial_failure.store(true, Ordering::Relaxed);
         let kept = opts.partial && prefix_ok && status == 2 && infile.is_temporary() && {
             let keep = contiguous(&infile.ranges, total);
-            let keep_at = partial_path(opts, &infile.final_path).unwrap_or_else(|| infile.final_path.clone());
-            infile.file.set_len(keep as u64).is_ok() && keep_partial(&infile.temp, &keep_at)
+            infile.keep(keep, opts)
         };
         if !kept {
             infile.discard();

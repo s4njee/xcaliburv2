@@ -89,6 +89,7 @@ pub(crate) use local::suits as suits_local_copy;
 pub mod objstore;
 pub(crate) mod outbox;
 mod receiver;
+mod restart;
 /// rsync's lexical test for a symlink leaving the transfer: the receiver's `--safe-links`, the
 /// sender's `--copy-unsafe-links`.
 pub(crate) use receiver::dir::{unsafe_link, MUNGE_PREFIX};

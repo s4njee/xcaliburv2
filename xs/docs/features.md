@@ -152,11 +152,11 @@ the wire-protocol reference and interop peer; its own features are in [reference
 
 | Feature | Use | Status | Notes |
 |---|---|---|---|
-| Resumable transfers | `--partial`, `-P` | Available | Verified-prefix resume: both sides hash the kept prefix with XXH3-128 and only the rest is sent |
+| Resumable transfers | `--partial`, `-P` | Available | Verified-prefix resume: both sides hash the kept prefix with XXH3-128 and only the rest is sent. After a crash or a kill, the next run goes on with a large file too |
 | Delta transfer | default above 1 MiB | Available | The receiver sends block signatures; the sender sends what doesn't match |
 | Write in place | `--inplace` | Planned (P1-11) | Refused today |
 | Append | `--append`, `--append-verify` | Planned (P1-11) | |
-| Partial directory, temp directory | `--partial-dir`, `-T` | Planned (P1-11) | |
+| Partial directory, temp directory | `--partial-dir`, `-T` | Available | |
 | Delayed updates | `--delay-updates` | Planned (P1-11) | |
 | Delta tuning | `-B`, `--checksum-choice` | Planned (P2-7) | |
 | Fuzzy basis | `-y` | Planned (P2-10) | |
@@ -285,7 +285,7 @@ stats the destination in full.
 | Named jobs, schedules, history | `xs-rs run`, `xs-rs schedule`, `xs-rs history` | Planned (F17) | Writes systemd timers or launchd plists |
 | Plan, review, apply | `--plan FILE`, `--apply FILE` | Planned (F18) | |
 | Look at a copy before it is made | `--plan=FILE`, `--apply=FILE` | Available | Saves what would change; applying does nothing if either side changed since |
-| Go on after a lost connection | `--reconnect[=N]` | Available | Connects again and resumes the cut off file; pausing a run is still planned (F19) |
+| Go on after a lost connection | `--reconnect[=N]` | Available | Connects again and resumes the cut off file, also when the receiving machine crashed; pausing a run is still planned (F19) |
 | Live dashboard and runtime controls | | Planned (F20) | |
 | Background mode | low CPU and IO priority | Planned (D2) | |
 

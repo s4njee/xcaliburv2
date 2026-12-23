@@ -67,12 +67,17 @@ impl Host {
 
     /// Cut connection `n` once some of the large file is written: only whole blocks are kept.
     fn cut(&self, n: usize) {
+        self.stop(n, "-TERM", 3 << 20);
+    }
+
+    /// Send `signal` to connection `n` once `size` bytes of the large file are written.
+    fn stop(&self, n: usize, signal: &str, size: u64) {
         let limit = Instant::now() + Duration::from_secs(20);
-        while self.connections().len() < n || written(&self.path("dest")) < 3 << 20 {
+        while self.connections().len() < n || written(&self.path("dest")) < size {
             assert!(Instant::now() < limit, "nothing arrived");
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(Command::new("kill").arg(&self.connections()[n - 1]).status().unwrap().success());
+        assert!(Command::new("kill").arg(signal).arg(&self.connections()[n - 1]).status().unwrap().success());
     }
 
     fn assert_copied(&self) {
@@ -119,6 +124,22 @@ fn a_copy_goes_on_where_its_connection_was_lost() {
         assert_eq!(host.connections().len(), 2, "pull {pull}");
         host.assert_copied();
     }
+}
+
+#[test]
+fn a_copy_goes_on_after_the_receiving_end_was_killed() {
+    // No chance to keep anything itself: the next connection finds what it left.
+    let host = Host::new("");
+    let child = host.command(&["--reconnect", "--bwlimit=6m", "--stats"], false).spawn().unwrap();
+    host.stop(1, "-KILL", 10 << 20);
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(host.connections().len(), 2);
+    host.assert_copied();
+    let text = String::from_utf8_lossy(&output.stdout);
+    let sent = text.lines().find(|line| line.starts_with("Total bytes sent")).unwrap();
+    let sent: usize = sent.chars().filter(char::is_ascii_digit).collect::<String>().parse().unwrap();
+    assert!(sent < 5 << 20, "{sent} bytes were sent again");
 }
 
 #[test]

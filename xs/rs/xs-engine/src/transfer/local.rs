@@ -14,6 +14,7 @@ use std::sync::Arc;
 use crate::protocol::{Attrs, Options};
 
 use super::file::{create_temp, drop_partial, keep_partial, partial_path, publish, set_temp_attrs, write_error, TempGuard};
+use super::restart::{note_path, Notes};
 
 /// How much is copied between looks at whether the transfer stopped.
 const STEP: u64 = 64 << 20;
@@ -65,7 +66,9 @@ pub(super) fn copy(
 
     // Made first, so that a signal finds the name whichever way it is filled.
     let (temp, mut file) = create_temp(dir, name).map_err(failed)?;
-    let _guard = TempGuard::new(&temp, keep_at, kept.clone());
+    let note = opts.partial.then(|| note_path(final_path.parent().unwrap_or(Path::new("")), &temp));
+    let mut notes = note.clone().map_or_else(Notes::off, |note| Notes::new(note, 0));
+    let _guard = TempGuard::kept(&temp, keep_at, kept.clone(), note);
     let discard = |temp: &Path| {
         let _ = fs::remove_file(temp);
     };
@@ -89,6 +92,7 @@ pub(super) fn copy(
             let result = copy_bytes(&from, &file, total, |bytes, at| {
                 if let Some(kept) = &kept {
                     kept.store(at as i64, Ordering::Relaxed);
+                    notes.update(at as i64, &temp, &file, final_path);
                 }
                 wrote(bytes)
             });
@@ -125,6 +129,7 @@ pub(super) fn copy(
         discard(&temp);
         return Err(failed(error));
     }
+    notes.end();
     drop_partial(opts, final_path);
     Ok(file)
 }
@@ -164,7 +169,7 @@ fn clone(from: &File, metadata: &fs::Metadata, temp: &Path, _file: &File) -> io:
     let beside = std::path::PathBuf::from(beside);
     let target = CString::new(beside.as_os_str().as_bytes())?;
     // Another run's leftover of this name would stop the clone, not be replaced by it.
-    let _guard = TempGuard::new(&beside, temp, None);
+    let _guard = TempGuard::new(&beside, temp);
     // SAFETY: the descriptor is open and the path NUL-terminated.
     if unsafe { libc::fclonefileat(from.as_raw_fd(), libc::AT_FDCWD, target.as_ptr(), CLONE_NOOWNERCOPY) } != 0 {
         return Ok(None);

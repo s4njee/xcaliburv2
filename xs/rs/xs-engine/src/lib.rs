@@ -2851,7 +2851,8 @@ usage: xs [options] SRC... DEST
                             temporary one until it is whole
       --append[-verify]     send only what a shorter destination file lacks (and check
                             what it has first)
-      --partial-dir=DIR     keep an interrupted file in DIR and resume from it
+      --partial-dir=DIR     keep an interrupted file in DIR and resume from it, also after
+                            a crash
       --delay-updates       put every updated file in place at the end
   -T, --temp-dir=DIR        write temporary files in DIR
       --link-dest=DIR       hard-link files that match those in DIR (an earlier

@@ -38,6 +38,8 @@ use crate::transfer::hardlink::{hardlink_member, HardLinks};
 use crate::transfer::event::{
     atime_differs, directory_event, link_code, metadata_code, taken_event, transferred_code, wanted_perms,
 };
+use crate::transfer::restart;
+
 use super::index::Listing;
 use super::Receiving;
 
@@ -1192,6 +1194,14 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
         (Some(index), false) if rename_to.is_none() => index.listing(&rel, &dir_path, metadata.as_ref()),
         _ => (destination_listing(&dir_path), None),
     };
+    // --partial: what a killed run left here is kept first, before --delete takes it.
+    if opts.partial && !opts.dry_run && !created && split.is_none() {
+        let notes = listing.range(restart::PREFIX.to_vec()..).map(|(name, _)| name).take_while(|name| name.starts_with(restart::PREFIX));
+        if restart::recover(opts, &dir_path, notes) {
+            listing = destination_listing(&dir_path);
+            dir_modified = true;
+        }
+    }
     // xs mirror: a destination with entries, none of them named as any of the source's at the
     // top, is a wrong path or a wrong direction. Refused before anything is written. (A top
     // level listed in parts is not checked: its first part has only some of the names.)
