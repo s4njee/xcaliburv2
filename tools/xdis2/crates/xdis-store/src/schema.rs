@@ -1,7 +1,7 @@
 //! `fleet.db`'s migrations. Append; never edit a released one.
 
 pub(crate) const MIGRATIONS: &[&str] = &[
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15,
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16,
 ];
 
 /// Version 1: every table of plan.md §4.3. Hosts and staged sources are used from phase 2.
@@ -264,5 +264,34 @@ CREATE TABLE concerns (
     key TEXT PRIMARY KEY,
     since_ms INTEGER NOT NULL,
     message TEXT NOT NULL
+) STRICT;
+"#;
+
+/// What `xdis2 report` needs and nothing else keeps (G24). Events are only the last 10000.
+const V16: &str = r#"
+CREATE TABLE usage (
+    job INTEGER NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
+    host TEXT NOT NULL,
+    what TEXT NOT NULL CHECK (what IN ('in', 'out', 'idle', 'work', 'power')),
+    ms INTEGER NOT NULL,
+    amount INTEGER NOT NULL,
+    PRIMARY KEY (job, host, what)
+) STRICT;
+CREATE TABLE failures (
+    id INTEGER PRIMARY KEY,
+    job INTEGER NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    host TEXT,
+    at_ms INTEGER NOT NULL,
+    class TEXT NOT NULL,
+    message TEXT NOT NULL
+) STRICT;
+CREATE INDEX failures_job ON failures (job);
+CREATE TABLE host_changes (
+    host TEXT NOT NULL,
+    what TEXT NOT NULL,
+    at_ms INTEGER NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (host, what, at_ms)
 ) STRICT;
 "#;

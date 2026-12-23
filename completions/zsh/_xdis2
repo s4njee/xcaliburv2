@@ -855,6 +855,21 @@ _arguments "${_arguments_options[@]}" : \
 '*::only -- Titles or job numbers \[default\: everything that was published\]:_default' \
 && ret=0
 ;;
+(report)
+_arguments "${_arguments_options[@]}" : \
+'--weeks=[How many weeks to look back with --speed]:N:_default' \
+'--price=[What a kilowatt hour costs, for the price of the energy]:PRICE:_default' \
+'--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
+'--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
+'--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
+'(--price --html)--speed[How fast each machine was week by week, and what changed on it]' \
+'(--html)--json[Write one JSON object]' \
+'--html[Write a page to open in a browser]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'::title -- The title, as `xdis2 queue` shows it:_default' \
+&& ret=0
+;;
 (ledger)
 _arguments "${_arguments_options[@]}" : \
 '--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
@@ -1245,6 +1260,10 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(report)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (ledger)
 _arguments "${_arguments_options[@]}" : \
 ":: :_xdis2__subcmd__help__subcmd__ledger_commands" \
@@ -1326,6 +1345,7 @@ _xdis2_commands() {
 'fleet:Inspect or adjust the live fleet' \
 'doctor:Check hosts, transfers and a two-second test encode' \
 'verify:Check that published files are still there and unchanged' \
+'report:What a title took\: sizes, hours, each machine'\''s share, retries and energy' \
 'ledger:Copies of the ledger, which knows every job and published file' \
 'service:Install systemd user units for socket activation' \
 'agent-worker:' \
@@ -1518,6 +1538,7 @@ _xdis2__subcmd__help_commands() {
 'fleet:Inspect or adjust the live fleet' \
 'doctor:Check hosts, transfers and a two-second test encode' \
 'verify:Check that published files are still there and unchanged' \
+'report:What a title took\: sizes, hours, each machine'\''s share, retries and energy' \
 'ledger:Copies of the ledger, which knows every job and published file' \
 'service:Install systemd user units for socket activation' \
 'agent-worker:' \
@@ -1784,6 +1805,11 @@ _xdis2__subcmd__help__subcmd__queue__subcmd__set_commands() {
 _xdis2__subcmd__help__subcmd__queue__subcmd__show_commands() {
     local commands; commands=()
     _describe -t commands 'xdis2 help queue show commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__help__subcmd__report_commands] )) ||
+_xdis2__subcmd__help__subcmd__report_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 help report commands' commands "$@"
 }
 (( $+functions[_xdis2__subcmd__help__subcmd__runtime_commands] )) ||
 _xdis2__subcmd__help__subcmd__runtime_commands() {
@@ -2155,6 +2181,11 @@ _xdis2__subcmd__queue__subcmd__set_commands() {
 _xdis2__subcmd__queue__subcmd__show_commands() {
     local commands; commands=()
     _describe -t commands 'xdis2 queue show commands' commands "$@"
+}
+(( $+functions[_xdis2__subcmd__report_commands] )) ||
+_xdis2__subcmd__report_commands() {
+    local commands; commands=()
+    _describe -t commands 'xdis2 report commands' commands "$@"
 }
 (( $+functions[_xdis2__subcmd__runtime_commands] )) ||
 _xdis2__subcmd__runtime_commands() {

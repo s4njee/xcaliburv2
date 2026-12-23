@@ -131,7 +131,8 @@ Readings in watts (`"unit":"W"`) are on the panel's `power` line, beside the pro
 where the agent may read it (on most systems only root can). A graphics card's draw is on its
 `gpu` line.
 
-The coordinator reads `[[sensor]]` entries when it starts. A monitor on the coordinator's own
+A sensor whose unit is `W` counts as the power of the whole machine in `xdis2 report`, so a meter at the
+wall gives the energy that a title took. The coordinator reads `[[sensor]]` entries when it starts. A monitor on the coordinator's own
 machine also runs that machine's sensors itself while the stream has none from it, so a new entry
 shows the next time the monitor is opened. It does the same for the card's power and the queue
 totals when the coordinator or agent is too old to send them.

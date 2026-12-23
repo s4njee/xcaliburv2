@@ -15,7 +15,9 @@ use x_term::exit;
 use xdis_core::{Config, FailureClass, JobState, Schedule, Spec, TaskKind, TaskState};
 use xdis_pipeline::{Layout, files};
 use xdis_sched::{self as sched, Action, JobStatus, SourceState};
-use xdis_store::{Artifact, CapabilityFailures, JobRow, SourceRow, Store, TaskRow, now_ms};
+use xdis_store::{
+    Artifact, CapabilityFailures, JobRow, SourceRow, Store, TaskRow, Usage, Used, now_ms,
+};
 use xdis_wire::{
     AgentReply, AgentRequest, FleetReply, FleetRequest, HostChange, HostView, JobView, Lease,
     LeaseReport, LeaseState, Manifest, MuxInput, Progress, VERSION,
@@ -35,6 +37,7 @@ use crate::{
 pub mod backup;
 mod collect;
 mod concerns;
+pub use concerns::alike;
 mod controls;
 mod indexes;
 mod machines;
@@ -43,6 +46,7 @@ mod notifications;
 mod peers;
 mod pieces;
 mod publishing;
+mod usage;
 
 pub(crate) use indexes::install as install_index;
 pub(crate) use publishing::Step as PublishStep;
@@ -151,6 +155,7 @@ struct Coordinator {
     idle: BTreeMap<String, String>,
     daily: backup::Daily,
     concerns: concerns::Concerns,
+    meter: usage::Meter,
 }
 
 /// Whether it is time to do again what was done `every` so often.
@@ -255,6 +260,7 @@ pub fn run(options: Options) -> Result<()> {
         idle: BTreeMap::new(),
         daily: backup::Daily::default(),
         concerns: concerns::Concerns::default(),
+        meter: usage::Meter::default(),
     };
     coordinator.note_file_settings()?;
     coordinator.recover_returned()?;
@@ -319,6 +325,7 @@ pub fn run(options: Options) -> Result<()> {
                 coordinator.tick_machines()?;
                 coordinator.tick_backup()?;
                 coordinator.tick_concerns()?;
+                coordinator.tick_usage()?;
                 for snapshot in queues.try_iter().take(4) {
                     coordinator.update_queues(snapshot)?;
                 }
@@ -1397,6 +1404,19 @@ impl Coordinator {
     ) -> Result<()> {
         self.store.event("transfer", Some(job), &json!({"host":self.hosts[host].target.defaults.name,"direction":direction,"bytes":bytes,"batch_files":batch_files,
             "bytes_per_second": bytes as f64 * 1000.0 / millis.max(1) as f64}))?;
+        // The files of a batch each report the time of the whole batch.
+        let ms = millis as u64 / batch_files.max(1) as u64;
+        self.store.add_usage(&[Usage {
+            job,
+            host: self.name(host).to_owned(),
+            what: if direction == "pull" {
+                Used::Out
+            } else {
+                Used::In
+            },
+            ms,
+            amount: bytes,
+        }])?;
         Ok(())
     }
 

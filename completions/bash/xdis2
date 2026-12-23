@@ -58,6 +58,9 @@ _xdis2() {
             xdis2,queue)
                 cmd="xdis2__subcmd__queue"
                 ;;
+            xdis2,report)
+                cmd="xdis2__subcmd__report"
+                ;;
             xdis2,runtime)
                 cmd="xdis2__subcmd__runtime"
                 ;;
@@ -174,6 +177,9 @@ _xdis2() {
                 ;;
             xdis2__subcmd__help,queue)
                 cmd="xdis2__subcmd__help__subcmd__queue"
+                ;;
+            xdis2__subcmd__help,report)
+                cmd="xdis2__subcmd__help__subcmd__report"
                 ;;
             xdis2__subcmd__help,runtime)
                 cmd="xdis2__subcmd__help__subcmd__runtime"
@@ -485,7 +491,7 @@ _xdis2() {
 
     case "${cmd}" in
         xdis2)
-            opts="-h -V --config --db --socket --help --version plan add migrate queue events monitor job runtime agent daemon fleet doctor verify ledger service agent-worker help"
+            opts="-h -V --config --db --socket --help --version plan add migrate queue events monitor job runtime agent daemon fleet doctor verify report ledger service agent-worker help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1309,7 +1315,7 @@ _xdis2() {
             return 0
             ;;
         xdis2__subcmd__help)
-            opts="plan add migrate queue events monitor job runtime agent daemon fleet doctor verify ledger service agent-worker help"
+            opts="plan add migrate queue events monitor job runtime agent daemon fleet doctor verify report ledger service agent-worker help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1941,6 +1947,20 @@ _xdis2() {
         xdis2__subcmd__help__subcmd__queue__subcmd__show)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xdis2__subcmd__help__subcmd__report)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
@@ -3273,6 +3293,40 @@ _xdis2() {
                 return 0
             fi
             case "${prev}" in
+                --config)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --db)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --socket)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xdis2__subcmd__report)
+            opts="-h --speed --weeks --price --json --html --config --db --socket --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --weeks)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --price)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 --config)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0

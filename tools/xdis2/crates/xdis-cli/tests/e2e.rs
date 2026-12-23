@@ -3262,6 +3262,94 @@ fn a_full_disk_only_delays_publishing() {
     );
 }
 
+/// G24: what the machines did for a title is still known after it, also the energy of the one
+/// that has a meter.
+#[test]
+fn a_report_says_who_did_what() {
+    let f = FleetFixture::new();
+    let root = f.fixture.root();
+    let config = root.join("xdis2.toml");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str(
+        r#"
+[[sensor]]
+host = "north"
+command = ["/usr/bin/printf", "%s", '{"label":"Wall","value":3600,"unit":"W"}']
+"#,
+    );
+    std::fs::write(config, text).unwrap();
+    let hold = root.join("release");
+    let _daemon = f.daemon_with(|daemon| {
+        daemon.env("XDIS2_FAKE_HOLD", &hold);
+    });
+    let mut client = f
+        .command(&["job", "run", "1"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    await_child(
+        &mut client,
+        || {
+            let log = f.fixture.log();
+            ["north: encode", "south: encode"]
+                .iter()
+                .all(|start| log.iter().any(|line| line.starts_with(start)))
+        },
+        || f.diagnostics(),
+    );
+    // Long enough for the meter to be read and counted.
+    std::thread::sleep(Duration::from_secs(4));
+    std::fs::write(&hold, "").unwrap();
+    assert!(client.wait().unwrap().success(), "{}", f.diagnostics());
+
+    let title = f.fixture.show()["title"].as_str().unwrap().to_owned();
+    let report = |more: &[&str]| {
+        let out = f
+            .command(&[&["report", &title], more].concat())
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{error}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let json: Value = serde_json::from_str(&report(&["--json", "--price", "0.5"])).unwrap();
+    assert_eq!(
+        (&json["published"], &json["total"]["chunks"]),
+        (&json!(1), &json!(3)),
+        "{json}"
+    );
+    let machines = json["machines"].as_array().unwrap();
+    let on = |host: &str| {
+        machines
+            .iter()
+            .find(|machine| machine["host"] == host)
+            .unwrap()
+    };
+    for host in ["north", "south"] {
+        assert!(on(host)["frames"].as_u64().unwrap() > 0, "{json}");
+        assert!(on(host)["copied_bytes"].as_u64().unwrap() > 0, "{json}");
+    }
+    // 3600 W for some seconds is as many thousandths of a kilowatt hour.
+    let kwh = on("north")["kwh"].as_f64().unwrap();
+    assert!((0.001..0.2).contains(&kwh), "{json}");
+    assert_eq!(on("north")["cost"].as_f64().unwrap(), kwh * 0.5);
+    let text = report(&[]);
+    assert!(
+        text.contains("1 of 1 episode published") && text.contains("Machines"),
+        "{text}"
+    );
+    assert!(report(&["--html"]).starts_with("<!DOCTYPE html>"));
+    let speed = f.command(&["report", "--speed"]).output().unwrap();
+    let speed = String::from_utf8(speed.stdout).unwrap();
+    assert!(
+        speed.contains("north") && speed.contains("south"),
+        "{speed}"
+    );
+    let here = on("here");
+    assert_eq!(here["idle_ms"], 0, "the queue may not use it: {json}");
+}
+
 /// G25.4: a limit in hosts.toml slows a source on its way to a worker, and lifting it counts for
 /// the copy that runs. At 64 KiB a second this one would need more than a minute.
 #[test]

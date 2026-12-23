@@ -170,6 +170,8 @@ xdis2 monitor
 | Send a machine whole sources, not pieces | `xdis2 fleet set workstation1 staging=whole` |
 | Go back to the settings in `hosts.toml` | `xdis2 fleet reset workstation1` |
 | Check that finished files are unchanged | `xdis2 verify` (`--decode` also plays them) |
+| See what a title took, on which machines | `xdis2 report TITLE` (`--price 0.32`, `--html`, `--json`) |
+| See whether a machine has become slower | `xdis2 report --speed` |
 | Copy the ledger, or go back to a copy | `xdis2 ledger backup`, `xdis2 ledger restore` |
 | Copy a new build of xdis2 to every worker | `xdis2 fleet upgrade` (`--rollback` goes back) |
 | Take a machine out of the fleet and delete what xdis2 made there | `xdis2 fleet remove workstation1` |

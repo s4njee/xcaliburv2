@@ -24,6 +24,8 @@ pub fn of(path: &Path) -> io::Result<Space> {
         match std::fs::metadata(there) {
             Ok(meta) => {
                 let stat = statvfs(there)?;
+                // The types of these differ between systems.
+                #[allow(clippy::useless_conversion)]
                 let free = u64::from(stat.blocks_available()) * stat.fragment_size() as u64;
                 return Ok(Space {
                     device: meta.dev(),

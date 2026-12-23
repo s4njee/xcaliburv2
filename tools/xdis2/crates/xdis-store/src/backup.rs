@@ -520,7 +520,7 @@ mod tests {
         let bad = dir.path().join("bad.db");
         fs::write(&bad, "no database").unwrap();
         assert!(backups.restore(&bad).is_err());
-        drop(Connection::open(&bad.with_extension("empty")).unwrap());
+        drop(Connection::open(bad.with_extension("empty")).unwrap());
         assert!(backups.restore(&bad.with_extension("empty")).is_err());
         assert_eq!(fs::read(&path).unwrap(), before);
     }

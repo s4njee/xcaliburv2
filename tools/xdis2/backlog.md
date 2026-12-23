@@ -599,17 +599,25 @@ would do before.
 
 **P2 · S.** The ledger has nearly all of it.
 
-**G24.1 After a season.** P1 · S
+**G24.1 After a season.** P1 · S · **done 2026-12-23**
 - AC: `xdis2 report TITLE`: size before and after, per episode and in all, hours, frames per second, each machine's
   share, retries and their reasons. `--json` and `--html`.
 - AC: where the time went: copying, indexing, encoding, joining, and slots that stood idle.
+- Done. The ledger adds up copies, idle slots and energy for each job and machine, since the events that had them are
+  only the last 10,000. Titles from before have no copies, idle time or retries. An idle slot counts only for running
+  jobs whose queue may use the machine. Test: `a_report_says_who_did_what`.
 
-**G24.2 What it cost.** P2 · S
+**G24.2 What it cost.** P2 · S · **done 2026-12-23**
 - AC: energy per episode and per machine from the power readings, and money if you give a price. Episodes without a
   reading say so.
+- Done: `--price PRICE`. A sensor of your own whose unit is `W` counts as the whole machine; without one it is the
+  processor's own reading and the graphics cards. Only time with an encode counts, and a machine's draw is divided by
+  its running chunks. Not tried with a real meter.
 
-**G24.3 Has it become slower?** P2 · S
+**G24.3 Has it become slower?** P2 · S · **done 2026-12-23**
 - AC: the speed of each machine over the weeks, with the changes of program, runtime and settings marked.
+- Done: `xdis2 report --speed [--weeks N]`, the middle chunk of each week and picture height, with changes of the
+  program, FFmpeg, runtime, slots, cores and encoder settings.
 
 ---
 

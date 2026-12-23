@@ -41,7 +41,7 @@ pub(super) struct Concerns {
 }
 
 /// The message without what differs between machines and tasks: numbers and paths.
-fn alike(message: &str) -> String {
+pub fn alike(message: &str) -> String {
     let words = message.split_whitespace().map(|word| {
         if word.contains('/') {
             "…".to_owned()

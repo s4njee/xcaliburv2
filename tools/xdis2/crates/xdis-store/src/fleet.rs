@@ -654,6 +654,7 @@ impl Store {
              ON CONFLICT(task, host) DO UPDATE SET error=excluded.error",
             params![id, error],
         )?;
+        Self::keep_failure(&tx, id, xdis_core::FailureClass::Capability, error)?;
         Self::release_task(&tx, id, epoch)?;
         tx.commit()?;
         Ok(())

@@ -18,6 +18,7 @@ mod departures;
 mod fleet;
 mod notifications;
 mod queues;
+mod report;
 mod schema;
 pub use backup::{Backups, Copy, Receipt, age, when};
 pub use departures::Departure;
@@ -26,6 +27,8 @@ pub use fleet::{
 };
 pub use notifications::HostSpeed;
 pub use queues::{EncodedJob, LegacyPublication, SubmissionBuilder};
+pub use report::{Encoded, FailedTask, HostChange, TaskTimes, Usage, Used};
+pub use xdis_ledger::format_utc_ms;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -762,6 +765,7 @@ impl Store {
             "UPDATE tasks SET state = ?2, attempts = ?3, failure_class = ?4, error = ?5, ended_ms = ?6 WHERE id = ?1",
             params![id, to.as_str(), attempts, class.as_str(), error, now_ms()],
         )?;
+        Self::keep_failure(&tx, id, class, error)?;
         tx.execute("DELETE FROM artifacts WHERE task = ?1", [id])?;
         tx.commit()?;
         Ok(to)

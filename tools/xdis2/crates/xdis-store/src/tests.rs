@@ -804,3 +804,40 @@ fn a_concern_is_told_once_and_once_when_it_is_over() {
     assert!(told(&mut s, None).is_none());
     assert_eq!(s.events(0, 10).unwrap().len(), 2);
 }
+
+#[test]
+fn a_report_has_what_was_added_up_and_what_failed() {
+    let (_dir, mut s) = store();
+    let t = s.add_title("T", "q", None).unwrap();
+    let job = s.add_job(t, &spec("/o/x.mkv"), "i", "v").unwrap().id();
+    s.ensure_tasks(job, &[encode(0)]).unwrap();
+    let copied = |job, ms, amount| Usage {
+        job,
+        host: "north".into(),
+        what: Used::In,
+        ms,
+        amount,
+    };
+    s.add_usage(&[copied(job, 5, 100), copied(job, 7, 200), copied(999, 1, 1)])
+        .unwrap();
+    assert_eq!(s.usage(job).unwrap(), [copied(job, 12, 300)]);
+    assert!(s.usage(999).unwrap().is_empty());
+
+    let task = s.tasks(job).unwrap()[0].id;
+    let epoch = s.lease(task, "north").unwrap();
+    s.started(task, epoch).unwrap();
+    s.failed(task, epoch, FailureClass::Transient, "went away")
+        .unwrap();
+    let failures = s.failures(job).unwrap();
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0].host.as_deref(), Some("north"));
+    assert_eq!(failures[0].message, "went away");
+
+    for value in ["8.0", "8.0", "8.1"] {
+        s.host_uses("north", "FFmpeg", value).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let changes = s.host_changes().unwrap();
+    assert_eq!(changes.len(), 2);
+    assert_eq!(changes[1].before.as_deref(), Some("8.0"));
+}
