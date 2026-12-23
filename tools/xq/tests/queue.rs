@@ -1262,7 +1262,10 @@ fn a_job_runs_under_its_limits_and_its_groups() {
     q.ok(&["wait"]);
     assert_eq!(q.log(own).trim(), "9");
     assert_eq!(q.log(group).trim(), "7");
-    assert_eq!(q.log(plain).trim(), "0");
+    // Whatever the tests themselves run at: CI's macOS machines start them at -10.
+    let mine = Command::new(nice[1]).args(&nice[2..]).output().unwrap();
+    let mine = String::from_utf8(mine.stdout).unwrap();
+    assert_eq!(q.log(plain).trim(), mine.trim());
     assert_eq!(q.job(group)["priority"], 4);
     assert!(q.ok(&["show", &own.to_string()]).contains("nice 9"));
     assert!(q.ok(&[]).contains("encode 3"));
