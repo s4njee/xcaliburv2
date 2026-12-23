@@ -76,7 +76,7 @@ impl Coordinator {
     ) -> Result<()> {
         self.index_copies.remove(&(host, key));
         match result {
-            Ok(bytes) => self.transfer_event(job, host, "index", bytes, millis, 1),
+            Ok(bytes) => self.transfer_event(job, host, "index", bytes, millis, 1, None),
             Err(error) => {
                 let name = |index: usize| &self.hosts[index].target.defaults.name;
                 let body = json!({"host":name(host),"from":name(from),"direction":"index",

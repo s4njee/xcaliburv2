@@ -716,9 +716,13 @@ would do before.
 - Built: a machine leaves the chunks alone when the others are done with all that is left before it would finish one,
   by a tenth and half a minute at least. `xdis2 fleet` then says why it is idle. Test: `the_last_chunks_do_not_go_to_a_slow_host`.
 
-**G25.3 Copy from worker to worker.** P3 · M
+**G25.3 Copy from worker to worker.** P3 · M · **done 2026-12-23**
 - AC: the second worker can take a source from the first, so that the coordinator's link is not used twice. Checked
   against the same hash.
+- Done, for machines whose hosts.toml entry has `peer`, because a worker needs its own ssh login for it. While one
+  worker gets a source, the others wait for it. If the copy fails, the coordinator sends the source, and that pair
+  is not tried again for ten minutes. Only whole sources: pieces go to one machine each. A new `bandwidth` counts from
+  the next such copy. Not measured on a real network. Test: `a_worker_copies_the_source_from_another_worker`.
 
 **G25.4 Limit the copies.** P1 · S · **done 2026-12-23**
 - AC: `xdis2 fleet set workstation1 bandwidth=50M` limits copies to and from it, live. The copy engine already has

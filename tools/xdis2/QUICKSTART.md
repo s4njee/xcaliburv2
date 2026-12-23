@@ -389,6 +389,19 @@ when a machine has no sensor for a limit. This works best with the control group
 `lp = 5` in a machine's `[host.xdis]` entry replaces the profile's `video.lp` there, from 1 to 6, for chunks that start
 from then on. The made file is the same with every number. `xdis2 fleet tune` can tell what it did for the speed.
 
+## Copy sources between workers
+
+Machines that get whole sources (`staging = "whole"`, or a film that cannot be cut into pieces) can take them from each
+other, so that this machine sends each one once. Name the ssh address of a worker as the others see it:
+
+```toml
+[host.xdis]
+peer = "me@192.168.1.5"
+```
+
+The other workers must be able to log in there without a question: try `ssh me@192.168.1.5 true` on each of them once.
+When that does not work, the source comes from this machine as before.
+
 ## Queue new files by themselves
 
 Name the folder in `xdis2.toml`, and where its files go:

@@ -14674,6 +14674,7 @@ dependencies = [
  "xdis-pipeline",
  "xdis-sched",
  "xdis-wire",
+ "xs-engine",
  "xxhash-rust",
 ]
 

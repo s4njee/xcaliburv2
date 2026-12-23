@@ -21,13 +21,15 @@ use xdis_pipeline::{files, probe};
 use xdis_sched::{Memory, RESERVATION_WINDOW};
 use xdis_wire::{
     AgentFacts, AgentReply, AgentRequest, AgentStats, Assignment, Lease, LeaseReport, LeaseState,
-    Limits, Manifest, MuxInput, Progress, Share, Signal, VERSION,
+    Limits, Manifest, MuxInput, PeerCopy, Progress, Share, Signal, VERSION,
 };
 
 use crate::{Agent, CancelToken, Task, TaskError, check_failed, mem_available_mib, system};
 use registry::{Process, Record, Registry, now_ms, read_json, write_json};
 
 pub mod sensors;
+
+use xs_engine::api::{Cancel, Transfer};
 
 const POLL: Duration = Duration::from_millis(500);
 
@@ -84,6 +86,23 @@ pub fn serve(
     let (verified, checks) = mpsc::channel();
     let mut checking = 0;
     let (collected, collections) = mpsc::channel();
+    // One copy from another worker at a time; they may take long.
+    let (fetch, fetches) = mpsc::channel::<(String, Manifest, PeerCopy)>();
+    let (fetched, arrivals) = mpsc::channel();
+    let layout = agent.layout.clone();
+    std::thread::spawn(move || {
+        for (key, manifest, peer) in fetches {
+            let error = fetch_source(&layout, &key, &manifest, &peer)
+                .err()
+                .map(|error| error.to_string());
+            if fetched
+                .send(AgentReply::SourceChecked { key, error })
+                .is_err()
+            {
+                return;
+            }
+        }
+    });
     let mut importing = BTreeSet::<Lease>::new();
     let mut last_stats = None;
     let mut sampler = HostSampler::new("/");
@@ -147,6 +166,13 @@ pub fn serve(
                     let _ = output.send(AgentReply::PieceChecked { key, chunk, error });
                 });
             }
+            Ok(Ok(Some(AgentRequest::FetchSource {
+                key,
+                manifest,
+                peer,
+            }))) => {
+                let _ = fetch.send((key, manifest, peer));
+            }
             Ok(Ok(Some(
                 request @ (AgentRequest::VerifySource { .. } | AgentRequest::ImportSource { .. }),
             ))) if checking < 2 => {
@@ -196,6 +222,9 @@ pub fn serve(
         next_poll = Instant::now() + POLL;
         while let Ok(result) = checks.try_recv() {
             checking -= 1;
+            xdis_wire::write(&mut output, &result)?;
+        }
+        while let Ok(result) = arrivals.try_recv() {
             xdis_wire::write(&mut output, &result)?;
         }
         while let Ok((lease, error)) = collections.try_recv() {
@@ -391,7 +420,9 @@ fn handle(
                 .map(|error| error.to_string());
             Ok(AgentReply::PieceDropped { key, chunk, error })
         }
-        AgentRequest::VerifySource { key, .. } | AgentRequest::ImportSource { key, .. } => {
+        AgentRequest::FetchSource { key, .. }
+        | AgentRequest::VerifySource { key, .. }
+        | AgentRequest::ImportSource { key, .. } => {
             Ok(AgentReply::SourceChecked {
                 key,
                 error: Some("two source checks are already running".into()),
@@ -571,6 +602,40 @@ fn collect(
         files::remove_durably(&upload)?;
     }
     Ok(())
+}
+
+fn fetch_source(
+    layout: &xdis_pipeline::Layout,
+    key: &str,
+    manifest: &Manifest,
+    peer: &PeerCopy,
+) -> io::Result<()> {
+    if manifest.path != source_path(layout, key)? {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid staged source path",
+        ));
+    }
+    let mut from = std::ffi::OsString::from(format!("{}:", peer.address));
+    from.push(&peer.path);
+    // Nobody can answer a question here, and a peer that is gone must not hold the source up.
+    let mut shell = x_hosts::ssh::sh_quote_os(x_hosts::ssh::program().as_os_str());
+    shell.push(" -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15");
+    let mut transfer = Transfer::new(from, &manifest.path)
+        .arg("--no-fallback")
+        .arg("--partial")
+        .arg("--checksum")
+        .arg("-t")
+        .rsh(shell)
+        .rsync_path(&peer.program);
+    if peer.limit > 0 {
+        transfer = transfer.arg(format!("--bwlimit={}b", peer.limit));
+    }
+    let report = transfer.run(&Cancel::new(), |_| {});
+    if !report.success() {
+        return Err(io::Error::other(report.describe()));
+    }
+    check_staged(layout, key, manifest, None)
 }
 
 fn check_staged(

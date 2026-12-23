@@ -6245,3 +6245,63 @@ fn the_coordinator_moves_to_another_machine_while_a_chunk_runs() {
     assert_eq!(encodes().len(), 3, "{:?}", f.fixture.log());
     assert!(ledger().job(1).unwrap().xq_id.is_some());
 }
+
+/// G25.3: the coordinator sends a source to north only, and south copies it from there. When
+/// south cannot reach north, it comes from the coordinator after all.
+#[test]
+fn a_worker_copies_the_source_from_another_worker() {
+    for (address, reached) in [("north", true), ("gone", false)] {
+        let f = FleetFixture::new();
+        let root = f.fixture.root();
+        let hosts = std::fs::read_to_string(&f.hosts).unwrap();
+        let north = "ssh = \"north\"\nroles = [\"xdis\"]\n[host.xdis]\n";
+        assert!(hosts.contains(north));
+        let named = format!("{north}peer = {address:?}\n");
+        std::fs::write(&f.hosts, hosts.replace(north, &named)).unwrap();
+        let down = root.join("down");
+        std::fs::create_dir(&down).unwrap();
+        std::fs::write(down.join("gone"), "").unwrap();
+        let hold = root.join("release");
+        let mut coordinator = f.daemon_with(|daemon| {
+            daemon
+                .env("XDIS2_FAKE_HOLD", &hold)
+                .env("XDIS2_FAKE_DOWN", &down);
+        });
+        let mut client = f
+            .command(&["job", "run", "1"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        release_when_both_encode(&f, &hold, &mut client);
+        let published = || f.fixture.output().is_file();
+        await_child(coordinator.0.as_mut().unwrap(), published, || {
+            f.diagnostics()
+        });
+        assert!(client.wait().unwrap().success());
+        let store = xdis_store::Store::open_read_only(&root.join("fleet.db")).unwrap();
+        let mut pushes: Vec<_> = store
+            .events(0, 1_000)
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.kind == "transfer" && event.body["direction"] == "push")
+            .map(|event| {
+                let text = |name: &str| event.body[name].as_str().map(str::to_owned);
+                (text("host").unwrap(), text("from"), text("error"))
+            })
+            .collect();
+        pushes.sort();
+        let push = |host: &str, from: Option<&str>| (host.to_owned(), from.map(Into::into), None);
+        if reached {
+            assert_eq!(pushes, [push("north", None), push("south", Some("north"))]);
+        } else {
+            assert_eq!(pushes.len(), 3, "{pushes:?}");
+            assert!(pushes.contains(&push("north", None)) && pushes.contains(&push("south", None)));
+            let failed = pushes.iter().find_map(|(host, _, error)| {
+                let error = error.as_ref()?;
+                (host == "south").then_some(error)
+            });
+            assert!(failed.unwrap().contains("from north"), "{pushes:?}");
+        }
+    }
+}

@@ -44,6 +44,7 @@ mod indexes;
 mod machines;
 mod monitor;
 mod notifications;
+mod neighbours;
 mod peers;
 mod pieces;
 mod publishing;
@@ -85,6 +86,8 @@ enum Staging {
 struct Stage {
     job: i64,
     progress: Staging,
+    /// Another worker that gives the source, and since when it does.
+    peer: Option<(neighbours::Peer, Instant)>,
 }
 
 struct Eviction {
@@ -133,6 +136,8 @@ struct Coordinator {
     staging: HashMap<usize, BTreeMap<String, Stage>>,
     next_stage_batch: u64,
     stage_retry: HashMap<(usize, String), Instant>,
+    /// Workers that could not copy from another one, by names, until then.
+    no_peer: HashMap<(String, String), Instant>,
     /// Indexes on their way to a host, and every host and source that had its attempt.
     index_copies: BTreeMap<(usize, String), Cancel>,
     copied_indexes: BTreeSet<(usize, String)>,
@@ -253,6 +258,7 @@ pub fn run(options: Options) -> Result<()> {
         staging: HashMap::new(),
         next_stage_batch: 0,
         stage_retry: HashMap::new(),
+        no_peer: HashMap::new(),
         index_copies: BTreeMap::new(),
         copied_indexes: BTreeSet::new(),
         evicting: HashMap::new(),
@@ -1171,6 +1177,7 @@ impl Coordinator {
         for (host, key) in abandoned {
             self.remove_stage(host, &key);
         }
+        let sources = self.peer_sources()?;
         for (&index, stages) in &mut self.staging {
             if stages
                 .values()
@@ -1187,8 +1194,19 @@ impl Coordinator {
             };
             let mut files = Vec::new();
             let mut paths = BTreeSet::new();
+            let mut from_peer = None;
             for (key, stage) in stages.iter() {
                 let from = self.store.job(stage.job)?.spec.source;
+                match sources.get(&(index, key.clone())) {
+                    // It comes once to the first of them, and from there to this one.
+                    Some(neighbours::Source::Soon) => continue,
+                    Some(neighbours::Source::Peer(peer)) if files.is_empty() => {
+                        from_peer = Some(peer.clone());
+                    }
+                    Some(neighbours::Source::Peer(_)) => continue,
+                    None if from_peer.is_some() => continue,
+                    None => {}
+                }
                 // Different revisions of one pathname cannot share a relative upload.
                 if !paths.insert(from.clone()) {
                     continue;
@@ -1199,6 +1217,9 @@ impl Coordinator {
                     from,
                     to: layout.source_dir(key).join("source.mkv"),
                 });
+            }
+            if files.is_empty() {
+                continue;
             }
             let uploads = (files.len() > 1).then(|| layout.source_uploads());
             let keys: Vec<_> = files.iter().map(|file| file.key.clone()).collect();
@@ -1214,11 +1235,14 @@ impl Coordinator {
                         .target
                         .remote()
                         .context("local sources should be read in place")?,
+                    peer: from_peer.is_some(),
                 },
                 self.transfer.clone(),
             );
             for key in keys {
-                stages.get_mut(&key).expect("staging entry").progress = Staging::Copying {
+                let stage = stages.get_mut(&key).expect("staging entry");
+                stage.peer = from_peer.clone().map(|peer| (peer, Instant::now()));
+                stage.progress = Staging::Copying {
                     batch,
                     cancel: cancel.clone(),
                 };
@@ -1234,16 +1258,27 @@ impl Coordinator {
         {
             return Ok(());
         }
+        let peer = self.stage_mut(index, key).and_then(|s| s.peer.clone());
         if let Some(error) = error {
+            let Some((peer, _)) = peer else {
+                return self.stage_failed(index, key, error);
+            };
+            self.no_peer.insert(
+                (self.name(index).to_owned(), peer.host.clone()),
+                Instant::now() + neighbours::AGAIN,
+            );
+            let error = format!("from {}: {error}", peer.host);
             return self.stage_failed(index, key, error);
         }
-        let Staging::Checking(manifest) = self
-            .remove_stage(index, key)
-            .expect("staging entry")
-            .progress
-        else {
+        let stage = self.remove_stage(index, key).expect("staging entry");
+        let Staging::Checking(manifest) = stage.progress else {
             unreachable!()
         };
+        if let Some((peer, since)) = peer {
+            let millis = since.elapsed().as_millis();
+            let from = Some(peer.host.as_str());
+            self.transfer_event(stage.job, index, "push", manifest.size, millis, 1, from)?;
+        }
         self.store
             .cache_source(&self.hosts[index].target.defaults.name, key, &manifest.path)?;
         Ok(())
@@ -1281,15 +1316,24 @@ impl Coordinator {
                     }
                     match result {
                         Ok((manifest, uploaded)) => {
-                            self.transfer_event(
-                                job,
-                                host,
-                                "push",
-                                manifest.size,
-                                millis,
-                                batch_files,
-                            )?;
+                            let peer = self.stage_mut(host, &key).and_then(|s| s.peer.clone());
+                            if peer.is_none() {
+                                self.transfer_event(
+                                    job,
+                                    host,
+                                    "push",
+                                    manifest.size,
+                                    millis,
+                                    batch_files,
+                                    None,
+                                )?;
+                            }
                             let request = match uploaded {
+                                _ if peer.is_some() => AgentRequest::FetchSource {
+                                    key: key.clone(),
+                                    manifest: manifest.clone(),
+                                    peer: peer.expect("just checked").0.copy,
+                                },
                                 Some(uploaded) => AgentRequest::ImportSource {
                                     key: key.clone(),
                                     manifest: manifest.clone(),
@@ -1349,7 +1393,7 @@ impl Coordinator {
                                 "relay",
                                 file.manifest.size,
                                 millis,
-                                batch_files,
+                                batch_files, None,
                             )?;
                         }
                         self.imports.insert(
@@ -1391,7 +1435,7 @@ impl Coordinator {
                                     "pull",
                                     file.manifest.size,
                                     millis,
-                                    batch_files,
+                                    batch_files, None,
                                 )?;
                             }
                             self.verify(task, Some(file.manifest))?;
@@ -1442,6 +1486,7 @@ impl Coordinator {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn transfer_event(
         &mut self,
         job: i64,
@@ -1450,9 +1495,14 @@ impl Coordinator {
         bytes: u64,
         millis: u128,
         batch_files: usize,
+        from: Option<&str>,
     ) -> Result<()> {
-        self.store.event("transfer", Some(job), &json!({"host":self.hosts[host].target.defaults.name,"direction":direction,"bytes":bytes,"batch_files":batch_files,
-            "bytes_per_second": bytes as f64 * 1000.0 / millis.max(1) as f64}))?;
+        let mut body = json!({"host":self.name(host),"direction":direction,"bytes":bytes,"batch_files":batch_files,
+            "bytes_per_second": bytes as f64 * 1000.0 / millis.max(1) as f64});
+        if let Some(from) = from {
+            body["from"] = from.into();
+        }
+        self.store.event("transfer", Some(job), &body)?;
         // The files of a batch each report the time of the whole batch.
         let ms = millis as u64 / batch_files.max(1) as u64;
         self.store.add_usage(&[Usage {
@@ -2315,6 +2365,7 @@ impl Coordinator {
                             Stage {
                                 job: job_id,
                                 progress: Staging::Preparing,
+                                peer: None,
                             },
                         );
                     } else {
