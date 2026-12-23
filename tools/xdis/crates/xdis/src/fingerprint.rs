@@ -190,10 +190,10 @@ pub fn table(diffs: &[Difference]) -> String {
 // ---------------------------------------------------------------------------------------------
 // Collecting a fingerprint (worker side)
 
-fn output(program: impl AsRef<OsStr>, args: &[&str]) -> Option<String> {
+fn output(program: impl AsRef<OsStr>, args: &[&str], cancel: &CancelToken) -> Option<String> {
     let mut cmd = Command::new(program);
     cmd.args(args);
-    let out = process::run_unchecked(&mut cmd, &CancelToken::new()).ok()?;
+    let out = process::run_unchecked(&mut cmd, cancel).ok()?;
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
@@ -214,22 +214,22 @@ fn resolve(tool: &OsStr) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-fn os_name() -> String {
+fn os_name(cancel: &CancelToken) -> String {
     if let Ok(text) = std::fs::read_to_string("/etc/os-release") {
         if let Some(name) = text.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=")) {
             return name.trim_matches('"').to_string();
         }
     }
     match (
-        output("sw_vers", &["-productName"]),
-        output("sw_vers", &["-productVersion"]),
+        output("sw_vers", &["-productName"], cancel),
+        output("sw_vers", &["-productVersion"], cancel),
     ) {
         (Some(n), Some(v)) => format!("{n} {v}"),
         _ => std::env::consts::OS.to_string(),
     }
 }
 
-fn cpu_model() -> String {
+fn cpu_model(cancel: &CancelToken) -> String {
     if let Ok(text) = std::fs::read_to_string("/proc/cpuinfo") {
         if let Some(model) = text
             .lines()
@@ -238,7 +238,8 @@ fn cpu_model() -> String {
             return model.1.trim().to_string();
         }
     }
-    output("sysctl", &["-n", "machdep.cpu.brand_string"]).unwrap_or_else(|| std::env::consts::ARCH.into())
+    output("sysctl", &["-n", "machdep.cpu.brand_string"], cancel)
+        .unwrap_or_else(|| std::env::consts::ARCH.into())
 }
 
 fn mtime(path: &Path) -> String {
@@ -252,11 +253,11 @@ fn mtime(path: &Path) -> String {
 /// The shared libraries `tool` loads, from `ldd` (`otool -L` on macOS); none if that fails. A
 /// library can change a tool's output with no change to the tool: a rebuilt libavif of the same
 /// version encodes some pages differently.
-fn libraries(tool: &Path) -> Vec<PathBuf> {
+fn libraries(tool: &Path, cancel: &CancelToken) -> Vec<PathBuf> {
     let text = if cfg!(target_os = "macos") {
-        output("otool", &["-L", &tool.to_string_lossy()])
+        output("otool", &["-L", &tool.to_string_lossy()], cancel)
     } else {
-        output("ldd", &[&tool.to_string_lossy()])
+        output("ldd", &[&tool.to_string_lossy()], cancel)
     };
     text.map(|t| {
         t.split("; ")
@@ -271,8 +272,8 @@ fn libraries(tool: &Path) -> Vec<PathBuf> {
 /// The fingerprint without calibration, plus the modification times of the tools, the libraries
 /// they load, and the profile: cheap to compute, and different whenever an upgrade could have
 /// changed the output (E8.5).
-pub fn cheap_state(profile: &Profile, xs_rs: Option<&Path>) -> String {
-    let fields = fields(profile, xs_rs);
+pub fn cheap_state(profile: &Profile, xs_rs: Option<&Path>, cancel: &CancelToken) -> String {
+    let fields = fields(profile, xs_rs, cancel);
     let mut state = serde_json::to_string(&fields).expect("a string map serializes");
     let tools: Vec<OsString> = match profile {
         Profile::Comics(tools) => vec![tools.avifenc.clone(), tools.avifdec.clone(), tools.magick.clone()],
@@ -281,7 +282,7 @@ pub fn cheap_state(profile: &Profile, xs_rs: Option<&Path>) -> String {
     for tool in &tools {
         if let Some(p) = resolve(tool) {
             state.push_str(&mtime(&p));
-            for lib in libraries(&p) {
+            for lib in libraries(&p, cancel) {
                 state.push_str(&format!(";{}={}", lib.display(), mtime(&lib)));
             }
         }
@@ -390,11 +391,11 @@ pub fn tool_probe_report(tools: &[String], output: &[u8]) -> std::io::Result<Fin
 
 /// The first line `<tool> --version` prints, or `<tool> -version` (ffmpeg's spelling), when it
 /// succeeds.
-fn version_line(path: &Path) -> String {
+fn version_line(path: &Path, cancel: &CancelToken) -> String {
     for flag in VERSION_FLAGS {
         let mut cmd = Command::new(path);
         cmd.arg(flag);
-        let Ok(out) = process::run_unchecked(&mut cmd, &CancelToken::new()) else {
+        let Ok(out) = process::run_unchecked(&mut cmd, cancel) else {
             continue;
         };
         if !out.status.success() {
@@ -412,28 +413,33 @@ fn version_line(path: &Path) -> String {
     "unknown".into()
 }
 
-fn fields(profile: &Profile, xs_rs: Option<&Path>) -> BTreeMap<String, String> {
+fn fields(profile: &Profile, xs_rs: Option<&Path>, cancel: &CancelToken) -> BTreeMap<String, String> {
     let mut f = BTreeMap::new();
     f.insert("proto".into(), PROTOCOL_VERSION.to_string());
     f.insert("xdis.version".into(), env!("CARGO_PKG_VERSION").into());
     f.insert("xdis.git".into(), env!("XDIS_GIT_REV").into());
-    f.insert("os".into(), os_name());
+    f.insert("os".into(), os_name(cancel));
     f.insert(
         "kernel".into(),
-        output("uname", &["-sr"]).unwrap_or_else(|| "unknown".into()),
+        output("uname", &["-sr"], cancel).unwrap_or_else(|| "unknown".into()),
     );
-    f.insert("cpu".into(), cpu_model());
+    f.insert("cpu".into(), cpu_model(cancel));
     let tools = match profile {
         Profile::Comics(tools) => tools,
         Profile::Exec { tools } => {
             for name in tools {
                 if let Some(path) = resolve(OsStr::new(name)) {
-                    record_tool(&mut f, name, &path.display().to_string(), &version_line(&path));
+                    record_tool(
+                        &mut f,
+                        name,
+                        &path.display().to_string(),
+                        &version_line(&path, cancel),
+                    );
                 } else {
                     record_tool(&mut f, name, "", "");
                 }
             }
-            xs_rs_field(&mut f, xs_rs);
+            xs_rs_field(&mut f, xs_rs, cancel);
             return f;
         }
     };
@@ -444,7 +450,7 @@ fn fields(profile: &Profile, xs_rs: Option<&Path>) -> BTreeMap<String, String> {
     ] {
         match resolve(tool) {
             Some(path) => {
-                let version = output(&path, &["--version"]).unwrap_or_else(|| "unknown".into());
+                let version = output(&path, &["--version"], cancel).unwrap_or_else(|| "unknown".into());
                 let version = if name == "magick" {
                     version.split("; ").next().unwrap_or("").to_string()
                 } else {
@@ -466,13 +472,13 @@ fn fields(profile: &Profile, xs_rs: Option<&Path>) -> BTreeMap<String, String> {
         Err(e) => e,
     };
     f.insert("profile".into(), profile);
-    xs_rs_field(&mut f, xs_rs);
+    xs_rs_field(&mut f, xs_rs, cancel);
     f
 }
 
-fn xs_rs_field(f: &mut BTreeMap<String, String>, xs_rs: Option<&Path>) {
+fn xs_rs_field(f: &mut BTreeMap<String, String>, xs_rs: Option<&Path>, cancel: &CancelToken) {
     if let Some(xs) = xs_rs {
-        let version = output(xs, &["--version"])
+        let version = output(xs, &["--version"], cancel)
             .map(|v| v.split("; ").next().unwrap_or("").to_string())
             .unwrap_or_else(|| MISSING.into());
         f.insert("xs-rs".into(), version);
@@ -480,10 +486,11 @@ fn xs_rs_field(f: &mut BTreeMap<String, String>, xs_rs: Option<&Path>) {
 }
 
 /// The full fingerprint, calibration included for comics; `work` is a scratch directory for it.
-pub fn collect(profile: &Profile, xs_rs: Option<&Path>, work: &Path) -> Fingerprint {
-    let mut f = fields(profile, xs_rs);
+/// `cancel` kills the tool that is running and skips the rest, so the result is then worthless.
+pub fn collect(profile: &Profile, xs_rs: Option<&Path>, work: &Path, cancel: &CancelToken) -> Fingerprint {
+    let mut f = fields(profile, xs_rs, cancel);
     if let Profile::Comics(tools) = profile {
-        for (name, hash) in calibrate(tools, work, &CancelToken::new()) {
+        for (name, hash) in calibrate(tools, work, cancel) {
             f.insert(format!("calibration.{name}"), hash);
         }
     }
@@ -497,7 +504,7 @@ mod tests {
     #[test]
     fn the_libraries_a_tool_loads_are_found() {
         let sh = resolve(OsStr::new("sh")).unwrap();
-        let libs = libraries(&sh);
+        let libs = libraries(&sh, &CancelToken::new());
         if cfg!(target_os = "linux") {
             assert!(
                 libs.iter().any(|l| l.to_string_lossy().contains("libc.so")),
@@ -584,15 +591,15 @@ mod tests {
             magick: "/nonexistent/magick".into(),
         };
         let comics = Profile::Comics(tools);
-        let f = collect(&comics, None, &dir.path().join("cal"));
+        let f = collect(&comics, None, &dir.path().join("cal"), &CancelToken::new());
         assert_eq!(f.fields["tool.avifenc"], MISSING);
         assert!(f.fields["calibration.color.jpg"].starts_with("error: "));
         assert_eq!(f.fields["xdis.git"], env!("XDIS_GIT_REV"));
-        assert!(!cheap_state(&comics, None).is_empty());
+        assert!(!cheap_state(&comics, None, &CancelToken::new()).is_empty());
 
         // An exec job's fingerprint covers its tools only, with no calibration.
         let exec = Profile::for_job("exec", &["sh".into(), "no-such-tool-xdis".into()]);
-        let f = collect(&exec, None, &dir.path().join("cal"));
+        let f = collect(&exec, None, &dir.path().join("cal"), &CancelToken::new());
         assert!(f.fields["tool.sh"].ends_with("/sh"), "{:?}", f.fields);
         assert_eq!(f.fields["tool.no-such-tool-xdis"], MISSING);
         assert!(!f
