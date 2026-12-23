@@ -22,6 +22,7 @@ pub mod info;
 pub mod keymap;
 pub mod listing;
 pub mod localized;
+pub mod logs;
 pub mod media;
 pub mod names;
 pub mod pairs;

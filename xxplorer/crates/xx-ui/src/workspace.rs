@@ -450,6 +450,7 @@ impl Workspace {
         &mut self,
         title: &str,
         content: fn(&App) -> gpui::AnyElement,
+        extra: Option<(&'static str, InfoButton)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -460,22 +461,27 @@ impl Workspace {
         let body = cx.new(|_| InfoBody(content));
         let dialog = cx.new(move |cx| {
             let mut dialog = mkit::dialog::Dialog::with_content(title.to_owned(), move || {
-                let close = close.clone();
+                let button = |id: usize, label: &'static str, run: InfoButton| {
+                    let workspace = close.clone();
+                    mkit::button::Button::new(label)
+                        .id(id)
+                        .variant(mkit::button::Variant::Outline)
+                        .on_activate(move |window, cx| {
+                            let _ = workspace.update(cx, |this, cx| run(this, window, cx));
+                        })
+                };
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(16.))
                     .child(body.clone())
                     .child(
-                        div().flex().justify_end().child(
-                            mkit::button::Button::new("Close")
-                                .id(0)
-                                .variant(mkit::button::Variant::Outline)
-                                .on_activate(move |window, cx| {
-                                    let _ =
-                                        close.update(cx, |this, cx| this.close_info(window, cx));
-                                }),
-                        ),
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(8.))
+                            .children(extra.map(|(label, run)| button(1, label, run)))
+                            .child(button(0, "Close", Self::close_info)),
                     )
             });
             dialog.set_open(true, cx);
@@ -586,6 +592,17 @@ impl Workspace {
         window.activate_window();
         cx.notify();
         false
+    }
+
+    /// The log file and crash reports, in a tab.
+    fn open_logs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_info(window, cx);
+        let folder = xx_core::logs::folder();
+        // Nothing may have been logged yet.
+        if let Err(error) = xx_core::logs::make_folder(&folder) {
+            tracing::warn!("making the logs folder: {error}");
+        }
+        self.add_tab(folder, Vec::new(), true, window, cx);
     }
 
     fn close_info(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2067,12 +2084,19 @@ impl Render for Workspace {
                 cx.listener(|this, _: &OpenPalette, window, cx| this.open_palette(window, cx)),
             )
             .on_action(cx.listener(|this, _: &ShowAbout, window, cx| {
-                this.open_info("About xxplorer", crate::about::about_content, window, cx)
+                this.open_info(
+                    "About xxplorer",
+                    crate::about::about_content,
+                    Some(("Open logs folder", Self::open_logs)),
+                    window,
+                    cx,
+                )
             }))
             .on_action(cx.listener(|this, _: &ShowShortcuts, window, cx| {
                 this.open_info(
                     "Keyboard shortcuts",
                     crate::about::shortcuts_content,
+                    None,
                     window,
                     cx,
                 )
@@ -2335,6 +2359,9 @@ impl Render for Workspace {
         )
     }
 }
+
+/// What a button of such a dialog does.
+type InfoButton = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
 
 /// The body of an About or Keyboard shortcuts dialog, rebuilt each frame so it follows the
 /// theme.

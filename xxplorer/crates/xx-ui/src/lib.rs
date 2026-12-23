@@ -3,6 +3,7 @@
 mod about;
 pub mod assets;
 mod convert;
+pub use about::{COMMIT, VERSION};
 pub use blackbird::csd;
 #[cfg(target_os = "macos")]
 mod cli_tools;

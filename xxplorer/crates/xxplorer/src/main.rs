@@ -81,13 +81,32 @@ fn parse_args() -> Args {
     a
 }
 
-fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_env("XXPLORER_LOG")
-                .unwrap_or_else(|_| "warn".into()),
-        )
+/// Warnings (or what `XXPLORER_LOG` asks for) go to stderr and the log file, and a panic leaves a
+/// crash report beside it.
+fn start_logging() {
+    use tracing_subscriber::Layer;
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+
+    let folder = xx_core::logs::folder();
+    let file = xx_core::logs::LogFile::new(folder.clone());
+    let level = tracing_subscriber::EnvFilter::try_from_env("XXPLORER_LOG")
+        .unwrap_or_else(|_| "warn".into());
+    let stderr = tracing_subscriber::fmt::layer().with_writer(std::io::stderr);
+    let file = tracing_subscriber::fmt::layer()
+        .with_ansi(false)
+        .with_writer(move || file.clone());
+    tracing_subscriber::registry()
+        .with(stderr.and_then(file).with_filter(level))
         .init();
+    xx_core::logs::report_panics(
+        folder,
+        format!("xxplorer {} ({})", xx_ui::VERSION, xx_ui::COMMIT),
+    );
+}
+
+fn main() {
+    start_logging();
     // Another computer asking, over ssh, what is copied here (LAB-12): say it and end.
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--copied")) {
         match xx_sys::copied::here() {
@@ -241,4 +260,62 @@ fn main() {
         .detach();
         cx.activate(true);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::{Command, Output};
+
+    fn alone(state: &std::path::Path, level: Option<&str>) -> Output {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", "tests::logs_and_panics", "--ignored"])
+            .arg("--nocapture")
+            .env("XDG_STATE_HOME", state)
+            .env_remove("XXPLORER_LOG");
+        if let Some(level) = level {
+            command.env("XXPLORER_LOG", level);
+        }
+        command.output().unwrap()
+    }
+
+    /// Run by the test below in a process of its own: logging is set up once for all threads.
+    #[test]
+    #[ignore = "run by warnings_and_panics_are_kept"]
+    fn logs_and_panics() {
+        super::start_logging();
+        tracing::warn!("a warning");
+        tracing::info!("a remark");
+        panic!("a fault");
+    }
+
+    #[test]
+    fn warnings_and_panics_are_kept() {
+        for level in [None, Some("info")] {
+            let state = std::env::temp_dir().join(format!(
+                "xxplorer-logs-{}-{}",
+                std::process::id(),
+                level.unwrap_or("default")
+            ));
+            let output = alone(&state, level);
+            assert!(!output.status.success());
+            let folder = state.join("xxplorer/logs");
+            let log = std::fs::read_to_string(folder.join("xxplorer.log")).unwrap();
+            assert!(log.contains("WARN") && log.contains("a warning"), "{log}");
+            assert_eq!(log.contains("a remark"), level.is_some(), "{log}");
+            assert!(!log.contains('\u{1b}'), "no colours in the file: {log}");
+            let shown = String::from_utf8_lossy(&output.stderr);
+            assert!(shown.contains("a warning"), "{shown}");
+            let report = std::fs::read_dir(&folder)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .find(|path| path.extension().is_some_and(|kind| kind == "txt"))
+                .unwrap();
+            let report = std::fs::read_to_string(report).unwrap();
+            let about = format!("xxplorer {} ({})", xx_ui::VERSION, xx_ui::COMMIT);
+            assert!(report.starts_with(&about), "{report}");
+            assert!(report.contains("a fault"), "{report}");
+            std::fs::remove_dir_all(&state).unwrap();
+        }
+    }
 }
