@@ -91,7 +91,7 @@ impl Policy {
         root: &Dir,
         path: &Path,
         archive: bool,
-        approve: impl Fn(&Path, bool) -> Result<()>,
+        mut approve: impl FnMut(&Path, bool) -> Result<()>,
     ) -> Result<Option<Saved>> {
         let metadata = match root.symlink_metadata(path) {
             Ok(metadata) => metadata,

@@ -26,15 +26,16 @@ use crate::xattr;
 use crate::parallel::{WriteDone, WritePool};
 
 use crate::transfer::file::{
-    add_range, contiguous, covered_from, create_temp, file_mode, is_device, finish_infile, keep_partial, partial_path, reserve_chunk, write_error, write_whole, DestDir, InFile,
+    add_range, contiguous, covered_from, create_direct, create_temp, direct_create, file_mode, is_device, finish_infile, keep_partial, partial_path, reserve_chunk, write_error, write_whole, DestDir, InFile,
     Stat, TempGuard,
 };
 use crate::transfer::hardlink::HardLinks;
+use crate::transfer::local;
 use crate::transfer::event::{taken_event, transferred_code};
 use crate::transfer::outbox::FrameTx;
 
 use super::dir::{release_finished, RecvDir};
-use super::{QueuedData, ReceivedData, Receiving, WholeJob};
+use super::{Contents, QueuedData, ReceivedData, Receiving, WholeJob};
 
 pub(super) struct DataState {
     pub(super) infiles: HashMap<(u32, u32, u32), InFile>,
@@ -104,13 +105,34 @@ pub(in crate::transfer) fn decode_data(payload: Vec<u8>, features: u64) -> io::R
 
 /// Write one small file and report it.
 pub(super) fn write_job(r: &Receiving, job: WholeJob) -> io::Result<()> {
-    let bytes = &job.records[job.bytes.clone()];
-    write_whole(&job.dir, &job.name, &job.final_path, &job.attrs, bytes, r.opts, job.before.as_ref())?;
+    let mut event = job.event;
+    match &job.contents {
+        Contents::Records(records, bytes) => {
+            write_whole(&job.dir, &job.name, &job.final_path, &job.attrs, &records[bytes.clone()], r.opts, job.before.as_ref())?;
+        }
+        Contents::Local(source, total) => {
+            let copied = local::copy(source, *total, &job.final_path, &job.attrs, r.opts, |bytes| {
+                r.progress_bytes.fetch_add(bytes, Ordering::Relaxed);
+                crate::progress::stats().done_bytes.fetch_add(bytes, Ordering::Relaxed);
+                !r.lanes.lock().unwrap().closed
+            });
+            match copied {
+                Ok(file) if r.digests => event.digest = delta::file_digest(&file, *total as i64).ok().flatten(),
+                Ok(_) => {}
+                Err(local::Failed::Write(error)) => return Err(error),
+                Err(local::Failed::Source(error)) => {
+                    let text = format!("read errors mapping \"{}\": {}", source.display(), crate::errors::describe(&error));
+                    r.file_failed(&job.final_path, Some(&error), &text);
+                    return Ok(());
+                }
+            }
+        }
+    }
     r.confirm(&[job.removal])?;
     r.created_files.fetch_add(1, Ordering::Relaxed);
     crate::progress::stats().done_files.fetch_add(1, Ordering::Relaxed);
     crate::progress::small_file_done();
-    r.emit_or_defer(job.link_key.as_ref(), &job.event_path, job.event)
+    r.emit_or_defer(job.link_key.as_ref(), &job.event_path, event)
 }
 
 pub(super) fn data_prefix(d: &mut Decoder<'_>) -> io::Result<ResumePrefix> {
@@ -129,6 +151,7 @@ pub(super) fn open_infile(
     prefix: ResumePrefix,
     resume_digest: FileDigest,
     delta: bool,
+    attempt: u32,
     opts: &Options,
 ) -> io::Result<InFile> {
     let partial = opts.partial;
@@ -137,6 +160,7 @@ pub(super) fn open_infile(
     let device = opts.write_devices && is_device(&final_path);
     let existing = before.as_ref().filter(|before| opts.inplace && before.is_file());
     let inplace = !device && existing.is_some();
+    let mut direct = false;
     let (temp, file) = if device {
         (final_path.clone(), crate::disk_image::open_sync_device(&final_path, total.max(0) as u64)?)
     } else if let Some(before) = existing {
@@ -150,7 +174,14 @@ pub(super) fn open_infile(
         crate::transfer::file::backup(opts, &final_path, true)?;
         (final_path.clone(), out.open_inplace(&name, &final_path, before, delta)?)
     } else {
-        create_temp(opts.temp_dir.as_deref().unwrap_or(&dir.dest), &name)?
+        // --no-atomic, where an interrupted file is sent again by its time (`direct_create`).
+        let new = opts.direct_new && before.is_none() && attempt == 0 && opts.temp_dir.is_none() && !partial && direct_create(opts);
+        let made = new.then(|| create_direct(&final_path)).transpose()?.flatten();
+        direct = made.is_some();
+        match made {
+            Some(file) => (final_path.clone(), file),
+            None => create_temp(opts.temp_dir.as_deref().unwrap_or(&dir.dest), &name)?,
+        }
     };
     // --partial-dir: what an earlier run kept there is the prefix NEED offered.
     let kept_at = partial_path(opts, &final_path);
@@ -168,6 +199,7 @@ pub(super) fn open_infile(
         _guard: guard,
         device,
         inplace,
+        direct,
         kept,
         file,
         final_path,
@@ -296,7 +328,21 @@ pub(super) fn process_data(
             None
         };
         match kind {
-            rec::WHOLE => {
+            rec::WHOLE | rec::LOCAL => {
+                // Only a local copy's own peer agreed to read a path the sender names.
+                let source = if kind == rec::LOCAL {
+                    if opts.extended & xs_wire::consts::extended::LOCAL_COPY == 0 {
+                        return bad("protocol error: unnegotiated local source");
+                    }
+                    let total = d.var().map_err(decode_err)?;
+                    let path = std::path::PathBuf::from(OsStr::from_bytes(d.str().map_err(decode_err)?));
+                    if !path.is_absolute() || i64::try_from(total).is_err() {
+                        return bad("protocol error: bad local source");
+                    }
+                    Some((path, total))
+                } else {
+                    None
+                };
                 let mut attrs = protocol::get_file_attrs(&mut d, features)?;
                 if features & feature::XATTRS != 0 {
                     attrs.xattrs = xattr::get_xattrs(&mut d, features, streams)?.into();
@@ -313,17 +359,24 @@ pub(super) fn process_data(
                 crate::perms::apply_attrs(&opts.chmod_rules, &mut attrs, T_REG);
                 ids.apply(&mut attrs, opts);
                 attrs.mode = file_mode(opts, attrs.mode, before.as_ref());
-                let bytes = d.str().map_err(decode_err)?;
-                let start = bytes.as_ptr() as usize - records.as_ptr() as usize;
+                let (contents, size) = match source {
+                    // Counted as they are written.
+                    Some((path, total)) => (Contents::Local(path, total), total as i64),
+                    None => {
+                        let bytes = d.str().map_err(decode_err)?;
+                        let start = bytes.as_ptr() as usize - records.as_ptr() as usize;
+                        added_bytes += bytes.len() as u64;
+                        (Contents::Records(records.clone(), start..start + bytes.len()), bytes.len() as i64)
+                    }
+                };
                 let name = dir.rename_to.clone().unwrap_or_else(|| entry.name.clone());
                 let final_path = dir.dest.join(OsStr::from_bytes(&name));
-                added_bytes += bytes.len() as u64;
                 let target = dir.out.clone().unwrap_or_else(|| Arc::new(DestDir::by_path(&dir.dest)));
                 dir.received(idx);
                 let code = transferred_code(opts, before.as_ref(), &entry);
-                let mut event = taken_event(&code, &event_path, &event_source, T_REG, bytes.len() as i64, bytes.len() as i64);
-                if r.digests {
-                    event.digest = delta::bytes_digest(bytes).ok();
+                let mut event = taken_event(&code, &event_path, &event_source, T_REG, size, size);
+                if let (true, Contents::Records(_, bytes)) = (r.digests, &contents) {
+                    event.digest = delta::bytes_digest(&records[bytes.clone()]).ok();
                 }
                 writes.push(WholeJob {
                     dir: target,
@@ -331,8 +384,7 @@ pub(super) fn process_data(
                     name,
                     final_path,
                     attrs,
-                    records: records.clone(),
-                    bytes: start..start + bytes.len(),
+                    contents,
                     event,
                     event_path,
                     link_key,
@@ -387,7 +439,7 @@ pub(super) fn process_data(
                             added_bytes += prefix.size as u64;
                         }
                         let restore = if prefix.size > 0 { offered.copied().unwrap_or_default() } else { ResumePrefix::default() };
-                        vacant.insert(open_infile(dir, &entry, total, before, link_key.clone(), restore, resume_digest, is_delta, opts)?)
+                        vacant.insert(open_infile(dir, &entry, total, before, link_key.clone(), restore, resume_digest, is_delta, attempt, opts)?)
                     }
                 };
                 if infile.total != Some(total) {
@@ -495,7 +547,7 @@ pub(super) fn process_data(
                             added_bytes += prefix.size as u64;
                         }
                         let restore = if prefix.size > 0 { offered.copied().unwrap_or_default() } else { ResumePrefix::default() };
-                        vacant.insert(open_infile(dir, &entry, total, before, link_key.clone(), restore, resume_digest, is_delta, opts)?)
+                        vacant.insert(open_infile(dir, &entry, total, before, link_key.clone(), restore, resume_digest, is_delta, attempt, opts)?)
                     }
                 };
                 if infile.prefix != prefix.size || infile.delta != is_delta {

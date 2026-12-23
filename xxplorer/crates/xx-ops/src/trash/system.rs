@@ -14,7 +14,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::ptr::NonNull;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, ensure};
@@ -105,8 +105,8 @@ const NOTES_DELAY: Duration = Duration::from_secs(3);
 /// The Trash folder last used, and when. Also makes callers take turns.
 static LAST: Mutex<Option<(PathBuf, Instant)>> = Mutex::new(None);
 
-/// Move `path` to `folder`, its Trash.
-fn trash_item(path: &Path, folder: &Path) -> anyhow::Result<PathBuf> {
+/// The turn to move something to `folder`, a Trash. Can take `NOTES_DELAY`, so check the item after.
+fn turn(folder: &Path) -> MutexGuard<'static, Option<(PathBuf, Instant)>> {
     let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some((other, when)) = &*last
         && other != folder
@@ -114,6 +114,11 @@ fn trash_item(path: &Path, folder: &Path) -> anyhow::Result<PathBuf> {
         std::thread::sleep(NOTES_DELAY.saturating_sub(when.elapsed()));
     }
     *last = Some((folder.to_owned(), Instant::now()));
+    last
+}
+
+/// Move `path` to its Trash.
+fn trash_item(path: &Path) -> anyhow::Result<PathBuf> {
     autoreleasepool(|_| {
         let mut stored = None;
         NSFileManager::defaultManager()
@@ -144,6 +149,10 @@ fn is_folder(folder: &Path) -> bool {
             && folder.parent().and_then(Path::file_name) == Some(OsStr::new(".Trashes"))
 }
 
+fn source_changed(then: Stamp, now: Option<Stamp>) -> anyhow::Error {
+    anyhow::anyhow!(then.difference(now)).context("Source changed while moving it to the Trash")
+}
+
 /// Move `name` in. `identity` is the item, already unlocked.
 pub(super) fn move_in(
     source: &PinnedDir,
@@ -165,21 +174,23 @@ pub(super) fn move_in(
         // Only a guess: macOS adds the time to the name if it is taken.
         prepare(&folder.join(name)).context("Recording the Trash move before publishing")?;
     }
+    let turn = turn(&folder);
     // macOS takes a path, so look once more at what it leads to.
-    ensure!(
-        source.open()?.stamp(name)? == Some(identity),
-        "Source changed while moving it to the Trash"
-    );
-    let stored = trash_item(&original, &folder)?;
+    let now = source.open()?.stamp(name)?;
+    if now != Some(identity) {
+        return Err(source_changed(identity, now));
+    }
+    let stored = trash_item(&original)?;
+    drop(turn);
     if crate::quirks::take(crate::quirks::CRASH_AFTER_TRASH) {
         return Err(crate::quirks::crashed().into());
     }
     let key = stored.file_name().context("Missing Trash filename")?;
     let files = Dir::open_search(stored.parent().context("Missing Trash folder")?)?;
-    let result = files
-        .stamp(key)?
+    let now = files.stamp(key)?;
+    let result = now
         .filter(|stamp| identity.matches_after_rename(*stamp))
-        .context("Source changed while moving it to the Trash")
+        .ok_or_else(|| source_changed(identity, now))
         .and_then(|stamp| verify(&files, key, stamp).map(|()| stamp));
     let identity = match result {
         Ok(stamp) => stamp,

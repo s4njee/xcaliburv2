@@ -277,27 +277,38 @@ fn extract_stops_within_budget() {
         let archive = scratch.path().join(format!("in.{}", suffix(format)));
         let (result, _) = create(format, &roots, &archive, None);
         result.unwrap();
-        // Spread the cancels over the time a whole extraction takes on this machine.
-        let whole = scratch.path().join(format!("whole-{}", suffix(format)));
-        let started = Instant::now();
-        extract(&archive, &whole).unwrap();
-        let whole_time = started.elapsed();
+        // Spread the cancels over the time a whole extraction takes on this machine. A first run
+        // can be much slower than the next ones, so measure again if they finish too soon.
         let mut cancelled = 0;
-        for percent in [0, 5, 10, 20, 35, 50, 75] {
-            let destination = scratch
+        for round in 0..5 {
+            let whole = scratch
                 .path()
-                .join(format!("out-{}-{percent}", suffix(format)));
-            let delay = whole_time * percent / 100;
-            let Some(latency) = extract_cancelled_after(&archive, &destination, delay) else {
-                continue;
-            };
-            cancelled += 1;
-            worst = worst.max(latency);
-            assert!(
-                latency <= BUDGET,
-                "{format:?} took {latency:?} to stop {percent}% into extraction"
-            );
-            fs::remove_dir_all(&destination).ok();
+                .join(format!("whole-{}-{round}", suffix(format)));
+            let started = Instant::now();
+            extract(&archive, &whole).unwrap();
+            let whole_time = started.elapsed();
+            fs::remove_dir_all(&whole).unwrap();
+            cancelled = 0;
+            for percent in [0, 5, 10, 20, 35, 50, 75] {
+                let destination = scratch
+                    .path()
+                    .join(format!("out-{}-{round}-{percent}", suffix(format)));
+                let delay = whole_time * percent / 100;
+                let latency = extract_cancelled_after(&archive, &destination, delay);
+                fs::remove_dir_all(&destination).ok();
+                let Some(latency) = latency else {
+                    continue;
+                };
+                cancelled += 1;
+                worst = worst.max(latency);
+                assert!(
+                    latency <= BUDGET,
+                    "{format:?} took {latency:?} to stop {percent}% into extraction"
+                );
+            }
+            if cancelled >= 2 {
+                break;
+            }
         }
         assert!(cancelled >= 2, "{format:?} finished before most cancels");
     }
