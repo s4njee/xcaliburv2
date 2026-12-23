@@ -2,26 +2,33 @@
 //!
 //! ```text
 //! xxplorer [--select] [--new-tab|--new-window] [--claim-file-manager1] [--service] [PATH|file:// URI|smb://…|nfs://…]...
+//! xxplorer --download URL... [--to DIR]
 //! ```
 //! - folders open; files (or anything with `--select`) open their parent with the item selected
 //! - `smb://`, `cifs://`, `nfs://`, `sftp://` and (on Linux) `xs://` addresses run Connect to
 //!   Server (share backlog N10; the `.desktop` file is the handler for all but `xs://`)
 //! - a second launch forwards to the running instance over D-Bus and exits
+//! - `--download` adds web links to the download list (DL-04.3), into `--to` or the usual folder
 //! - `--claim-file-manager1` (or `XXPLORER_FILEMANAGER1=1`) takes `org.freedesktop.FileManager1`
 //! - `--service` starts without a window (D-Bus activation)
 
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use gpui::App;
 use xx_sys::dbus::{self, OpenTarget, Request};
 use xx_ui::assets::Assets;
 
+/// The links of `--download`, and its `--to`.
+type DownloadArgs = (Vec<String>, Option<PathBuf>);
+
 struct Args {
     paths: Vec<PathBuf>,
     servers: Vec<String>,
     select: bool,
     target: OpenTarget,
+    download: Option<DownloadArgs>,
     #[cfg(target_os = "linux")]
     claim_fm1: bool,
     service: bool,
@@ -32,21 +39,69 @@ struct Args {
 #[used]
 static COPIED_MARKER: &[u8] = xx_core::copied::MARKER.as_bytes();
 
+/// The links and folder of `--download URL... [--to DIR]` (DL-04.3), or `None` without it.
+fn download_args(given: &[OsString], cwd: &Path) -> Result<Option<DownloadArgs>, String> {
+    if !given.iter().any(|arg| arg == "--download") {
+        return Ok(None);
+    }
+    let (mut links, mut folder) = (Vec::new(), None);
+    let mut rest = given.iter();
+    while let Some(arg) = rest.next() {
+        match arg.to_str() {
+            Some("--download") => {}
+            Some("--to") => {
+                let to = cwd.join(rest.next().ok_or("--to needs a folder")?);
+                let to = std::fs::canonicalize(&to)
+                    .ok()
+                    .filter(|to| to.is_dir())
+                    .ok_or_else(|| format!("{} is not a folder", to.display()))?;
+                folder = Some(to);
+            }
+            Some(link) if xx_ui::is_download_link(link) => links.push(link.to_owned()),
+            // Not repeated: a link that is refused can hold a password.
+            Some(link) if link.contains("://") => {
+                return Err(
+                    "--download takes http and https links, with no user name or password in them"
+                        .into(),
+                );
+            }
+            _ => return Err(format!("{} is not a web link", arg.to_string_lossy())),
+        }
+    }
+    if links.is_empty() {
+        return Err("--download needs at least one link".into());
+    }
+    Ok(Some((links, folder)))
+}
+
 fn parse_args() -> Args {
     let mut a = Args {
         paths: Vec::new(),
         servers: Vec::new(),
         select: false,
         target: OpenTarget::Current,
+        download: None,
         #[cfg(target_os = "linux")]
         claim_fm1: std::env::var_os("XXPLORER_FILEMANAGER1").is_some_and(|v| v == "1"),
         service: false,
     };
     let cwd = std::env::current_dir().unwrap_or_else(|_| "/".into());
-    for arg in std::env::args_os().skip(1) {
+    let given: Vec<OsString> = std::env::args_os().skip(1).collect();
+    match download_args(&given, &cwd) {
+        Ok(download) => a.download = download,
+        Err(why) => {
+            eprintln!("xxplorer: {why}");
+            std::process::exit(2);
+        }
+    }
+    if a.download.is_some() {
+        return a;
+    }
+    for arg in given {
         match arg.to_str() {
             Some("-h" | "--help") => {
                 println!("Usage: xxplorer [--select] [--new-tab|--new-window] [PATH|URL]...");
+                println!("       xxplorer --download URL... [--to DIR]");
                 std::process::exit(0);
             }
             Some("-V" | "--version") => {
@@ -131,11 +186,18 @@ fn main() {
     xx_core::cloud::pretend_from_env();
     let args = parse_args();
     let token = std::env::var("XDG_ACTIVATION_TOKEN").ok();
-    let request = Request::Open {
-        paths: args.paths.clone(),
-        select: args.select,
-        target: args.target,
-        activation_token: token.clone(),
+    let request = match args.download.clone() {
+        Some((links, folder)) => Request::Download {
+            links,
+            folder,
+            activation_token: token.clone(),
+        },
+        None => Request::Open {
+            paths: args.paths.clone(),
+            select: args.select,
+            target: args.target,
+            activation_token: token.clone(),
+        },
     };
     // Addresses alone open nothing else: the connection opens the share.
     let open_paths = !args.paths.is_empty() || args.servers.is_empty();
@@ -232,7 +294,10 @@ fn main() {
     }
 
     // The first-run card (UI-40) greets a plain launch: nothing named to open.
-    let plain = args.paths.is_empty() && args.servers.is_empty() && !args.service;
+    let plain = args.paths.is_empty()
+        && args.servers.is_empty()
+        && args.download.is_none()
+        && !args.service;
     app.run(move |cx: &mut App| {
         // Before `init`: the conversion queue opens the session database from there.
         xx_ui::welcome::check(plain, cx);
@@ -268,6 +333,36 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use std::process::{Command, Output};
+
+    #[test]
+    fn download_arguments_name_links_and_a_folder() {
+        let dir = std::env::temp_dir();
+        let read = |args: &[&str]| {
+            let args: Vec<_> = args.iter().map(Into::into).collect();
+            super::download_args(&args, &dir)
+        };
+        let folder = dir.canonicalize().unwrap();
+        let link = "https://example.org/a.iso";
+        assert_eq!(read(&["--select", "x"]), Ok(None));
+        assert_eq!(
+            read(&["--download", link, "--to", "."]),
+            Ok(Some((vec![link.into()], Some(folder))))
+        );
+        assert_eq!(
+            read(&["--download", link]),
+            Ok(Some((vec![link.into()], None)))
+        );
+        for bad in [
+            &["--download"][..],
+            &["--download", "a.iso"],
+            &["--download", link, "--to"],
+            &["--download", link, "--to", "xxplorer-no-such-folder"],
+        ] {
+            assert!(read(bad).is_err(), "{bad:?}");
+        }
+        let refused = read(&["--download", "https://me:secret@example.org/a"]).unwrap_err();
+        assert!(!refused.contains("secret"));
+    }
 
     fn alone(state: &std::path::Path, level: Option<&str>) -> Output {
         let mut command = Command::new(std::env::current_exe().unwrap());

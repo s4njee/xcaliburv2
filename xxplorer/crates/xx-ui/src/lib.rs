@@ -386,6 +386,7 @@ pub fn handle_request(req: Request, cx: &mut App) {
     let properties = matches!(req, Request::Properties { .. });
     let (mut paths, select, target) = match req {
         Request::Connect { address, .. } => return connect_request(address, cx),
+        Request::Download { links, folder, .. } => return download_request(links, folder, cx),
         Request::Open {
             paths,
             select,
@@ -505,14 +506,35 @@ pub fn handle_request(req: Request, cx: &mut App) {
 
 /// An `smb://` or `nfs://` link from another app, or `xxplorer smb://…` (share backlog N10):
 /// Connect to Server with that address in the most recent window, or a new one at Home.
+/// The front window, or a new one at home.
+fn some_workspace(cx: &mut App) -> Option<WindowHandle<Workspace>> {
+    frontmost_workspace(cx).or_else(|| {
+        open_window(xx_desktop::xdg::home(), cx)
+            .inspect_err(|e| tracing::warn!("opening a window: {e}"))
+            .ok()
+    })
+}
+
+/// Whether `text` is one link that can be downloaded.
+pub fn is_download_link(text: &str) -> bool {
+    downloads::only_links(text).is_some_and(|links| links == [text])
+}
+
+/// `xxplorer --download` (DL-04.3): the links join the list, in the front window's panel.
+fn download_request(links: Vec<String>, folder: Option<PathBuf>, cx: &mut App) {
+    let folder = folder.unwrap_or_else(|| downloads::downloads_folder(&settings::downloads(cx)));
+    let Some(window) = some_workspace(cx) else {
+        return;
+    };
+    let _ = window.update(cx, |workspace, window, cx| {
+        window.activate_window();
+        workspace.download_links(links, folder, window, cx);
+    });
+}
+
 fn connect_request(address: String, cx: &mut App) {
-    let existing = frontmost_workspace(cx);
-    let window = match existing {
-        Some(window) => window,
-        None => match open_window(xx_desktop::xdg::home(), cx) {
-            Ok(window) => window,
-            Err(e) => return tracing::warn!("opening a window: {e}"),
-        },
+    let Some(window) = some_workspace(cx) else {
+        return;
     };
     let _ = window.update(cx, |workspace, window, cx| {
         window.activate_window();

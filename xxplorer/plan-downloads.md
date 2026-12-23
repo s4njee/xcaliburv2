@@ -223,6 +223,20 @@ links is covered by a window test. Not tried on Linux.
   the reason and the folder it would go to.
 - Not done: a real drag from a browser, on KWin and on the Mac (DL-06.2).
 
+**DL-02.6, 03.7, 04.2 and 04.3 as built** (2026-12-23)
+- **Checksums.** Each download can have its own (`Download::expect`); the list keeps it, so a
+  restart still checks. `Check::Beside` reads `LINK.sha256`, without the link's query, before each
+  run. No such file, or none for this file's name, fails the download: what was asked to be checked
+  is never fetched unchecked. A file that doesn't match loses everything it had.
+- **One batch.** The field's menu sets streams (1, 2, 3, 4, 6, 8, 12 or 16), Start Paused, a name and
+  the check. A line under the field says what is set, and adding the links clears it. A name or a
+  typed checksum is for one link.
+- **Paste.** With only web links on the clipboard, Paste asks: Download Here, or Paste as a Text File,
+  which it did before (UI-30).
+- **Command line.** The links join the list in the front window's panel, over a new D-Bus method,
+  `Download`. A Mac has no such call between instances: a second copy started from Terminal says the
+  list is in use.
+
 ## DL-05 — Benchmark against aria2
 
 Aim: proof that the panel's downloads are as fast as `aria2c` with the same settings, or a list of

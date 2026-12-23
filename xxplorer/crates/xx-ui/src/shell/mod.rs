@@ -322,6 +322,8 @@ struct Menu {
     targets: Vec<PathBuf>,
     terminal_dir: Option<PathBuf>,
     drop_destination: Option<PathBuf>,
+    /// The links that were pasted, and the clipboard's text they came from (DL-04.2).
+    pasted: Option<(Vec<String>, xx_sys::clipboard::Contents)>,
     /// Set when the menu belongs to a sidebar entry (B12).
     sidebar: Option<sidebar::SidebarItem>,
     _subs: [Subscription; 3],
@@ -3331,6 +3333,7 @@ impl Shell {
             targets,
             terminal_dir: None,
             drop_destination: None,
+            pasted: None,
             sidebar: None,
             _subs: [picked, checked, closed],
         });
@@ -3765,6 +3768,8 @@ impl Shell {
             "copy-files" => self.clipboard_copy(targets, false, cx),
             "cut-files" => self.clipboard_copy(targets, true, cx),
             "paste-files" => self.clipboard_paste(window, cx),
+            "download-here" => self.paste_choice(true, window, cx),
+            "paste-as-text" => self.paste_choice(false, window, cx),
             "paste-from" => self.prompt_paste_from(window, cx),
             "duplicate-files" if !self.held_by_draft("Duplicate", cx) => {
                 crate::operations::duplicate(targets, self.location.clone(), cx)
@@ -6900,6 +6905,50 @@ mod tests {
             assert_eq!(dims("small.png"), Some((2, 2)));
             assert_eq!(dims("notes.txt"), None, "text files aren't read");
         });
+    }
+
+    /// DL-04.2: pasted links can be downloaded or kept as text; other text asks nothing.
+    #[gpui::test]
+    fn pasted_links_ask_whether_to_download(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        cx.update(|cx| {
+            crate::theme::apply(
+                crate::theme::ThemeChoice::Dark,
+                gpui::WindowAppearance::Dark,
+                cx,
+            );
+            cx.set_global(Views(xx_core::ViewStore::default()));
+        });
+        let start = path.clone();
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::new(start, cx));
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let heard = asked.clone();
+        let _events = cx.update(|_, cx| {
+            cx.subscribe(&shell, move |_, event: &PaneEvent, _| {
+                if let PaneEvent::DownloadLinks(links, folder) = event {
+                    heard.borrow_mut().push((links.clone(), folder.clone()));
+                }
+            })
+        });
+        let text = "https://example.org/a.iso\nhttps://example.org/b.iso\n";
+        cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                let contents = xx_sys::clipboard::Contents {
+                    bytes: text.into(),
+                    extension: "txt",
+                };
+                shell.paste_or_download(contents, window, cx);
+                assert!(shell.menu.is_some());
+                shell.activate_menu_item("download-here", window, cx);
+                assert!(shell.menu.is_none());
+            })
+        });
+        let links = text.split_whitespace().map(str::to_owned).collect();
+        assert_eq!(*asked.borrow(), [(links, path)]);
+        for other in ["see https://example.org/a.iso", "example.org/a.iso", ""] {
+            assert_eq!(crate::downloads::only_links(other), None, "{other}");
+        }
     }
 
     /// S11: a location bar that is always a field follows the folder, and typing is kept.

@@ -263,11 +263,11 @@ Aim: a Downloads button and transfer panel, with 4 streams per file on xs's HTTP
 | ID | Story | Done when | P | Size | Status | Detail |
 |---|---|---|---|---|---|---|
 | DL-01 | Make xs's downloader a library. | xxplorer can start, watch, pause and cancel one download; `xs-rs URL…` behaves the same. | P0 | M | in progress: DL-01.1–01.6 and 01.8 done (22 December); 01.7 open | [downloads DL-01](plan-downloads.md#dl-01--the-engine-as-a-library-xs) |
-| DL-02 | Queue downloads safely. | Concurrency, free space, name conflicts, restart, and every fault tested. | P0 | M | in progress: DL-02.1–02.5 done (22 December, tested on macOS); 02.6–02.7 open | [downloads DL-02](plan-downloads.md#dl-02--the-download-queue-xx-ops) |
-| DL-03 | Add the toolbar button and the transfer panel. | Links in, the active folder as destination, a bar per stream, pause, retry and Show in Folder. | P0 | M | in progress: DL-03.1–03.6 and 03.8–03.10 done (22 December, tested on macOS) except dropping links and the speed limit (DL-01.7); 03.7 open | [downloads DL-03](plan-downloads.md#dl-03--the-toolbar-button-and-the-panel-xx-ui) |
-| DL-04 | Take links from elsewhere in the app. | Drop or paste a link on a folder; `xxplorer --download`. | P1–P3 | S–L | 04.1 done 2026-12-23 (a real browser drag is still to be seen, DL-06.2); 04.2 on open | [downloads DL-04](plan-downloads.md#dl-04--links-elsewhere-in-the-app) |
+| DL-02 | Queue downloads safely. | Concurrency, free space, name conflicts, restart, and every fault tested. | P0 | M | in progress: DL-02.1–02.5 done (22 December, tested on macOS); 02.6 done 2026-12-23; 02.7 open | [downloads DL-02](plan-downloads.md#dl-02--the-download-queue-xx-ops) |
+| DL-03 | Add the toolbar button and the transfer panel. | Links in, the active folder as destination, a bar per stream, pause, retry and Show in Folder. | P0 | M | in progress: DL-03.1–03.6 and 03.8–03.10 done (22 December, tested on macOS) except dropping links and the speed limit (DL-01.7); 03.7 done 2026-12-23 | [downloads DL-03](plan-downloads.md#dl-03--the-toolbar-button-and-the-panel-xx-ui) |
+| DL-04 | Take links from elsewhere in the app. | Drop or paste a link on a folder; `xxplorer --download`. | P1–P3 | S–L | 04.1 done 2026-12-23 (a real browser drag is still to be seen, DL-06.2); 04.2 and 04.3 done 2026-12-23 (04.3 not run on Linux); 04.4 open | [downloads DL-04](plan-downloads.md#dl-04--links-elsewhere-in-the-app) |
 | DL-05 | Benchmark against aria2. | xs within 5% of aria2 with matched settings in every local case, or stories to fix it. | P0–P2 | M | open: aria2 not installed yet | [downloads DL-05](plan-downloads.md#dl-05--benchmark-against-aria2) |
-| DL-06 | Check and record it. | A headless check, a look on KWin and the Mac, and plan.md §11 rows. | P0–P1 | S | open | [downloads DL-06](plan-downloads.md#dl-06--checks-and-release) |
+| DL-06 | Check and record it. | A headless check, a look on KWin and the Mac, and plan.md §11 rows. | P0–P1 | S | 06.3 done 2026-12-23; 06.1 and 06.2 open | [downloads DL-06](plan-downloads.md#dl-06--checks-and-release) |
 
 ### Packaging and releases for Linux
 

@@ -281,7 +281,7 @@ impl Shell {
                 let contents = cx.background_spawn(async { clipboard::read_contents() });
                 if let Some(contents) = contents.await {
                     let _ = this.update_in(cx, |this, window, cx| {
-                        this.paste_contents(contents, window, cx)
+                        this.paste_or_download(contents, window, cx)
                     });
                     return;
                 }
@@ -299,6 +299,59 @@ impl Shell {
             });
         })
         .detach();
+    }
+
+    /// Only links were copied: ask whether to download them here (DL-04.2). Anything else is
+    /// pasted as a file.
+    pub(super) fn paste_or_download(
+        &mut self,
+        contents: clipboard::Contents,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let links = std::str::from_utf8(&contents.bytes)
+            .ok()
+            .filter(|_| contents.is_text())
+            .and_then(crate::downloads::only_links);
+        let Some(links) = links else {
+            return self.paste_contents(contents, window, cx);
+        };
+        window.focus(&self.list_focus, cx);
+        let choices = vec![
+            MenuItem::new("download-here", "Download Here"),
+            MenuItem::new("paste-as-text", "Paste as a Text File"),
+        ];
+        // At the pointer, unless it is elsewhere and the paste came from the keyboard.
+        let pointer = window.mouse_position();
+        let at = if self.view_bounds.contains(&pointer) {
+            pointer
+        } else {
+            self.view_bounds.center()
+        };
+        self.show_menu(choices, Vec::new(), at, window, cx);
+        if let Some(menu) = &mut self.menu {
+            menu.pasted = Some((links, contents));
+        }
+    }
+
+    /// Runs a choice of [`paste_or_download`](Self::paste_or_download)'s menu.
+    pub(super) fn paste_choice(
+        &mut self,
+        download: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((links, contents)) = self.menu.as_mut().and_then(|menu| menu.pasted.take()) else {
+            return;
+        };
+        if download {
+            cx.emit(super::PaneEvent::DownloadLinks(
+                links,
+                self.location.clone(),
+            ));
+        } else {
+            self.paste_contents(contents, window, cx);
+        }
     }
 
     /// What was copied, as a new file in this folder with a name for now, which you then

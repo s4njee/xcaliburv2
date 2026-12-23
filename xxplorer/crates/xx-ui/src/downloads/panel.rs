@@ -2,27 +2,32 @@
 //! It hangs under the toolbar's button and stays open while the panes behind it move, so its
 //! folder can follow them.
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AppContext, ClickEvent, ClipboardItem, Context, Entity, EventEmitter,
+    AnyElement, App, AppContext, Bounds, ClickEvent, ClipboardItem, Context, Entity, EventEmitter,
     ExternalPaths, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding,
     MouseButton, MouseDownEvent, ParentElement, PathPromptOptions, Pixels, Point, PromptLevel,
     Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, actions,
-    div, relative,
+    canvas, div, relative,
 };
 use mkit::button::{Button, Size, Variant};
 use mkit::context_menu::{ContextMenu, ItemSelected, MenuItem, OpenChanged};
 use mkit::text_field::{InputChanged, TextField};
-use xx_ops::downloads::{DownloadId, DownloadRow, DownloadState};
+use xx_ops::downloads::{Check, Checksum, DownloadId, DownloadRow, DownloadState};
 
-use super::{Downloads, text};
+use super::{Batch, Downloads, text};
 use crate::scale::px;
 use crate::shell::DragFiles;
 use crate::theme::{Palette, palette};
 
-actions!(xxplorer, [AddDownloads, CloseDownloads]);
+actions!(
+    xxplorer,
+    [AddDownloads, CloseDownloads, DownloadOptionsMenu]
+);
 
 const CONTEXT: &str = "DownloadPanel";
 pub(super) const WIDTH: f32 = 440.;
@@ -32,6 +37,7 @@ const ASK_ABOVE: u64 = 100_000_000;
 pub(crate) fn key_bindings() -> Vec<KeyBinding> {
     vec![
         KeyBinding::new("enter", AddDownloads, Some("DownloadLinks")),
+        KeyBinding::new("alt-down", DownloadOptionsMenu, Some("DownloadLinks")),
         KeyBinding::new("escape", CloseDownloads, Some(CONTEXT)),
     ]
 }
@@ -59,6 +65,15 @@ pub(crate) struct DownloadPanel {
     /// The folder the user picked here instead.
     chosen: Option<PathBuf>,
     destination: Destination,
+    /// What the field's menu set for the next links.
+    streams: Option<usize>,
+    paused: bool,
+    /// Check against the `.sha256` file next to each.
+    beside: bool,
+    checksum: Option<Entity<TextField>>,
+    name: Option<Entity<TextField>>,
+    /// Where the field was last drawn, for its menu.
+    field_at: Rc<Cell<Bounds<Pixels>>>,
     /// What went wrong with the last thing asked for.
     message: Option<String>,
     menu: Option<(Entity<ContextMenu>, [Subscription; 2])>,
@@ -112,6 +127,12 @@ impl DownloadPanel {
             },
             active,
             chosen: None,
+            streams: None,
+            paused: false,
+            beside: false,
+            checksum: None,
+            name: None,
+            field_at: Rc::default(),
             message: None,
             menu: None,
             _subscriptions: subscriptions,
@@ -163,18 +184,132 @@ impl DownloadPanel {
         self.message = text::skipped(&others);
         if !links.is_empty() {
             let folder = self.destination.folder.clone();
-            let added = self
-                .downloads
-                .update(cx, |downloads, cx| downloads.add(links, &folder, cx));
+            let added = self.batch(links.len(), cx).and_then(|batch| {
+                self.downloads
+                    .update(cx, |downloads, cx| downloads.add(links, &folder, batch, cx))
+            });
             match added {
-                // What wasn't a link stays, to be put right.
-                Ok(()) => self
-                    .field
-                    .update(cx, |field, cx| field.set_value(others.join(" "), cx)),
+                // What wasn't a link stays, to be put right. The options were for these links.
+                Ok(()) => {
+                    self.field
+                        .update(cx, |field, cx| field.set_value(others.join(" "), cx));
+                    (self.streams, self.paused, self.beside) = (None, false, false);
+                    (self.checksum, self.name) = (None, None);
+                }
                 Err(problem) => self.message = Some(problem),
             }
         }
         cx.notify();
+    }
+
+    /// The options for `count` links, or what is wrong with them.
+    fn batch(&self, count: usize, cx: &App) -> Result<Batch, String> {
+        let typed = |field: &Option<Entity<TextField>>| {
+            let text = field.as_ref()?.read(cx).text().trim().to_owned();
+            (!text.is_empty()).then_some(text)
+        };
+        let (name, digest) = (typed(&self.name), typed(&self.checksum));
+        if count > 1 && (name.is_some() || digest.is_some()) {
+            return Err(
+                "A name or a checksum is for one link. Add the links one at a time.".into(),
+            );
+        }
+        // Asked for and left empty, it must not mean unchecked.
+        if self.checksum.is_some() && digest.is_none() {
+            return Err("Type the checksum, or turn it off in the field's menu.".into());
+        }
+        let check = match digest {
+            Some(digest) => Some(Check::Digest(checksum(&digest)?)),
+            None => self.beside.then_some(Check::Beside),
+        };
+        Ok(Batch {
+            streams: self.streams,
+            paused: self.paused,
+            name: name.map(Into::into),
+            check,
+        })
+    }
+
+    /// The field's own menu (DL-03.7).
+    fn open_options(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let one = text::links(self.field.read(cx).text()).0.len() <= 1;
+        let streams = std::iter::once(None)
+            .chain([1, 2, 3, 4, 6, 8, 12, 16].map(Some))
+            .map(|count| {
+                let (id, label) = match count {
+                    Some(count) => (format!("streams:{count}"), count.to_string()),
+                    None => ("streams:".into(), "As in Settings".into()),
+                };
+                MenuItem::new(id, label).checked(self.streams == count)
+            })
+            .collect();
+        let items = vec![
+            MenuItem::new("streams", "Streams").submenu(streams),
+            MenuItem::new("paused", "Start Paused").checked(self.paused),
+            MenuItem::new("name", "Name the File")
+                .checked(self.name.is_some())
+                .disabled(!one && self.name.is_none()),
+            MenuItem::separator(),
+            MenuItem::new("checksum", "Check Against a Checksum")
+                .checked(self.checksum.is_some())
+                .disabled(!one && self.checksum.is_none()),
+            MenuItem::new("beside", "Check Against the Site\u{2019}s .sha256 File")
+                .checked(self.beside),
+        ];
+        self.show_menu(items, position, window, cx, |this, command, window, cx| {
+            this.set_option(command, window, cx)
+        });
+    }
+
+    fn set_option(&mut self, option: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let mut field = |label: &str, hint: &str, cx: &mut Context<Self>| {
+            let field = cx.new(|cx| TextField::new(cx).with_label(label).with_placeholder(hint));
+            window.focus(&field.focus_handle(cx), cx);
+            Some(field)
+        };
+        self.message = None;
+        match option {
+            "paused" => self.paused = !self.paused,
+            "name" if self.name.is_some() => self.name = None,
+            "name" => self.name = field("File name", "File name", cx),
+            "checksum" if self.checksum.is_some() => self.checksum = None,
+            "checksum" => {
+                self.beside = false;
+                self.checksum = field("Checksum", "SHA-256, or sha512:… or blake3:…", cx);
+            }
+            "beside" => {
+                self.beside = !self.beside;
+                self.checksum = None;
+            }
+            _ => {
+                if let Some(count) = option.strip_prefix("streams:") {
+                    self.streams = count.parse().ok();
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// The options set that have no field of their own to show them.
+    fn options_line(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        match self.streams {
+            Some(1) => parts.push("1 stream".to_owned()),
+            Some(count) => parts.push(format!("{count} streams")),
+            None => {}
+        }
+        if self.paused {
+            parts.push("starts paused".into());
+        }
+        if self.beside {
+            parts.push("checked against its .sha256 file".into());
+        }
+        (!parts.is_empty()).then(|| parts.join(" · "))
     }
 
     fn change_folder(&mut self, cx: &mut Context<Self>) {
@@ -213,9 +348,9 @@ impl DownloadPanel {
                 let (links, others) = text::links(&text);
                 this.message = text::skipped(&others);
                 if !links.is_empty() {
-                    let added = this
-                        .downloads
-                        .update(cx, |downloads, cx| downloads.add(links, &found.folder, cx));
+                    let added = this.downloads.update(cx, |downloads, cx| {
+                        downloads.add(links, &found.folder, Batch::default(), cx)
+                    });
                     if let Err(problem) = added {
                         this.message = Some(problem);
                     }
@@ -321,6 +456,23 @@ impl DownloadPanel {
             .map(|&(command, label, _)| MenuItem::new(command, label))
             .collect();
         items.insert(items.len() - 1, MenuItem::new("copy", "Copy Link"));
+        self.show_menu(
+            items,
+            position,
+            window,
+            cx,
+            move |this, command, window, cx| this.command(command, id, window, cx),
+        );
+    }
+
+    fn show_menu(
+        &mut self,
+        items: Vec<MenuItem>,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        run: impl Fn(&mut Self, &str, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         let focus = self.field.focus_handle(cx);
         let menu = cx.new(|_| {
             ContextMenu::controlled(items, true)
@@ -333,7 +485,7 @@ impl DownloadPanel {
             window,
             move |this, _, event: &ItemSelected, window, cx| {
                 this.close_menu(window, cx);
-                this.command(&event.0, id, window, cx);
+                run(this, &event.0, window, cx);
             },
         );
         let closed = cx.subscribe_in(&menu, window, |this, _, event: &OpenChanged, window, cx| {
@@ -362,6 +514,7 @@ impl DownloadPanel {
 
     fn render_add(&self, p: Palette, cx: &Context<Self>) -> impl IntoElement + use<> {
         let count = text::links(self.field.read(cx).text()).0.len();
+        let field_at = self.field_at.clone();
         let folder = &self.destination.folder;
         let name = folder.file_name().map_or_else(
             || folder.to_string_lossy().into_owned(),
@@ -387,8 +540,25 @@ impl DownloadPanel {
                     .child(
                         div()
                             .key_context("DownloadLinks")
+                            .relative()
                             .flex_1()
                             .min_w_0()
+                            .on_action(cx.listener(|this, _: &DownloadOptionsMenu, window, cx| {
+                                let at = this.field_at.get().bottom_left();
+                                this.open_options(at, window, cx)
+                            }))
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_options(event.position, window, cx)
+                                }),
+                            )
+                            .child(
+                                canvas(move |bounds, _, _| field_at.set(bounds), |_, _, _, _| {})
+                                    .absolute()
+                                    .size_full(),
+                            )
                             .child(self.field.clone()),
                     )
                     .child(
@@ -436,6 +606,18 @@ impl DownloadPanel {
                             .on_click(cx.listener(|this, _, _, cx| this.change_folder(cx))),
                     ),
             )
+            .children(
+                [&self.name, &self.checksum]
+                    .into_iter()
+                    .flatten()
+                    .map(|field| div().key_context("DownloadLinks").child(field.clone())),
+            )
+            .children(self.options_line().map(|line| {
+                div()
+                    .text_size(px(12.))
+                    .text_color(p.text_muted)
+                    .child(line)
+            }))
             .children(self.destination.note.clone().map(|note| {
                 div()
                     .text_size(px(12.))
@@ -658,6 +840,21 @@ fn bar(row: &DownloadRow, p: Palette) -> Option<impl IntoElement + use<>> {
     )
 }
 
+/// A typed checksum: `ALGORITHM:HEX`, or bare hexadecimal digits, whose length tells.
+fn checksum(typed: &str) -> Result<Checksum, String> {
+    let named = if typed.contains([':', '=']) {
+        typed.to_owned()
+    } else if typed.len() == 128 {
+        format!("sha512:{typed}")
+    } else {
+        format!("sha256:{typed}")
+    };
+    Checksum::parse(&named).map_err(|_| {
+        "That isn't a checksum. Use SHA-256 (64 digits), SHA-512 (128), or blake3: and 64 digits."
+            .into()
+    })
+}
+
 /// Where links go when `folder` was asked for: there, or to Downloads with the reason why.
 fn destination(folder: &Path, fallback: PathBuf) -> Destination {
     use rustix::fs::{Access, access};
@@ -826,6 +1023,79 @@ mod tests {
             assert_eq!(panel.field.read(cx).text(), "nonsense");
             assert!(panel.message.is_some());
         });
+    }
+
+    /// DL-03.7: the field's menu is for the links added next, and only those.
+    #[gpui::test]
+    fn options_are_for_one_batch(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let queue =
+            DownloadQueue::open(&dir.path().join("state.sqlite"), DownloadOptions::default())
+                .unwrap();
+        let downloads = cx.update(|cx| {
+            crate::theme::apply(
+                crate::theme::ThemeChoice::Dark,
+                gpui::WindowAppearance::Dark,
+                cx,
+            );
+            cx.bind_keys(key_bindings());
+            super::super::install(Ok(queue), cx)
+        });
+        let folder = dir.path().to_path_buf();
+        let shown = downloads.clone();
+        let (panel, cx) =
+            cx.add_window_view(|window, cx| DownloadPanel::new(shown, folder, window, cx));
+        cx.run_until_parked();
+        cx.simulate_input("http://127.0.0.1:9/a.iso http://127.0.0.1:9/b.iso");
+        cx.simulate_keystrokes("alt-down");
+        assert!(panel.read_with(cx, |panel, _| panel.menu.is_some()));
+        let set = |option: &str, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                panel.update(cx, |panel, cx| {
+                    panel.close_menu(window, cx);
+                    panel.set_option(option, window, cx)
+                })
+            });
+            cx.run_until_parked();
+        };
+        let rows = |cx: &mut gpui::VisualTestContext| {
+            downloads.read_with(cx, |downloads, _| {
+                let rows = downloads.rows.iter();
+                rows.map(|row| (row.name.clone(), row.state == DownloadState::Paused))
+                    .collect::<Vec<_>>()
+            })
+        };
+        // A name can't be for two links, and nothing is added without it.
+        set("paused", cx);
+        set("streams:8", cx);
+        set("name", cx);
+        cx.simulate_input("mine.iso");
+        cx.simulate_keystrokes("enter");
+        assert!(rows(cx).is_empty());
+        assert!(panel.read_with(cx, |panel, _| panel.message.is_some()));
+        // Nor is a file whose checksum was asked for and not given.
+        set("name", cx);
+        set("checksum", cx);
+        cx.simulate_keystrokes("enter");
+        assert!(rows(cx).is_empty());
+        set("checksum", cx);
+        panel.read_with(cx, |panel, _| {
+            assert_eq!(panel.options_line().unwrap(), "8 streams · starts paused");
+        });
+        panel.update(cx, |panel, cx| panel.add(cx));
+        assert_eq!(rows(cx), [("a.iso".into(), true), ("b.iso".into(), true)]);
+        assert_eq!(panel.read_with(cx, |panel, _| panel.options_line()), None);
+    }
+
+    #[test]
+    fn a_checksum_can_be_typed_without_its_kind() {
+        let (short, long) = ("a".repeat(64), "b".repeat(128));
+        let read = |typed: &str| checksum(typed).map(|sum| sum.to_string());
+        assert_eq!(read(&short).unwrap(), format!("sha256:{short}"));
+        assert_eq!(read(&long).unwrap(), format!("sha512:{long}"));
+        let blake = format!("blake3:{short}");
+        assert_eq!(read(&blake).unwrap(), blake);
+        assert!(read("abc").is_err() && read(&format!("md5:{short}")).is_err());
     }
 
     /// Links dropped on a folder go there at once; where that can't be, they wait.

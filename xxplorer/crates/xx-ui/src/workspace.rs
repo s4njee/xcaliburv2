@@ -1176,9 +1176,9 @@ impl Workspace {
         (others, right)
     }
 
-    /// Opens the Downloads panel, or closes it.
-    /// Links dropped on `folder`: the panel opens and takes them.
-    fn download_links(
+    /// Links for `folder`, dropped or pasted there or from the command line: the panel opens and
+    /// takes them.
+    pub(crate) fn download_links(
         &mut self,
         links: Vec<String>,
         folder: PathBuf,
@@ -1193,6 +1193,7 @@ impl Workspace {
         }
     }
 
+    /// Opens the Downloads panel, or closes it.
     fn show_downloads(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.close_downloads(window, cx) {
             return;
