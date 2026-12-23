@@ -293,6 +293,8 @@ struct Receiving<'a> {
     settle_waiters: AtomicUsize,
     /// The first worker failure, already sent to the sender as a fatal message.
     failed: Mutex<Option<i32>>,
+    /// `--delete` with merge files: each directory's rules (`Receiving::rules_in`).
+    rules: Mutex<HashMap<Vec<u8>, Arc<crate::filter::FilterList>>>,
     control: Arc<IoControl>,
     /// Decoding state the reader keeps and DATA records read: xattr values by stream id, and
     /// the sender's id map. (Locked after `data` and `table`.)
@@ -784,6 +786,7 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
         settled: Condvar::new(),
         settle_waiters: AtomicUsize::new(0),
         failed: Mutex::new(None),
+        rules: Mutex::default(),
         control,
         streams: Mutex::new(xattr::Incoming::new()),
         ids: Mutex::new(idmap::Receiver::default()),

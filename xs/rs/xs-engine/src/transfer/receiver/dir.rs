@@ -1186,6 +1186,9 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
     // Listed in parts, the first part's listing goes on to each later one, less the
     // names compared so far.
     let in_parts = more || split.is_some();
+    if opts.del && opts.filters.has_merges() {
+        r.rules_in(&dir_path, &rel);
+    }
     let (mut listing, listed_key) = match (&r.index, created) {
         _ if split.is_some() => (split.as_mut().map(|part| std::mem::take(&mut part.listing)).unwrap_or_default(), None),
         (_, true) => (Default::default(), None),
@@ -1583,7 +1586,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
     if opts.del && flags & protocol::DF_NODELETE == 0 && rename_to.is_none() && !more && !listing.is_empty() {
         let names: HashSet<&[u8]> = entries.iter().enumerate().filter(|(index, _)| !is_pruned(*index))
             .map(|(_, entry)| entry.name.as_slice()).collect();
-        let filters = if opts.filters.has_merges() { opts.filters.in_directory(&dir_path, true) } else { opts.filters.clone() };
+        let filters = r.rules_in(&dir_path, &rel);
         let listed = listing.iter().map(|(name, stat)| (name, stat.is_dir()));
         if super::delete::note_extras(r, &dir_path, &rel, &names, listed, &filters)? {
             dir_modified = true;
