@@ -270,7 +270,7 @@ graphics card and the power of each machine. Press `?` for the keys and `q` to l
 not stop the encodes. For the waiting, finished and failed encodes, use `xdis2 queue`.
 
 Finished episodes appear in the output folder one at a time. xdis2 never changes your source files
-and never replaces a file that is already in the output folder.
+and replaces a file that is already in the output folder only when you say `--replace` and it made that file itself.
 
 **Try one episode first.** Give `plan` and `add` a single file instead of a folder, then compare the
 result with the source before you start a whole season.

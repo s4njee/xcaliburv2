@@ -517,7 +517,7 @@ _xdis2() {
             return 0
             ;;
         xdis2__subcmd__add)
-            opts="-o -p -q -h --output --profile --name --queue --json --priority --after --at --config --db --socket --help"
+            opts="-o -p -q -h --output --profile --name --queue --json --replace --keep-old --priority --after --at --config --db --socket --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -548,6 +548,10 @@ _xdis2() {
                     return 0
                     ;;
                 -q)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --keep-old)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -2111,7 +2115,7 @@ _xdis2() {
             return 0
             ;;
         xdis2__subcmd__job__subcmd__add)
-            opts="-o -p -q -h --output --profile --name --queue --json --config --db --socket --help"
+            opts="-o -p -q -h --output --profile --name --queue --json --replace --keep-old --config --db --socket --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2142,6 +2146,10 @@ _xdis2() {
                     return 0
                     ;;
                 -q)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --keep-old)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;

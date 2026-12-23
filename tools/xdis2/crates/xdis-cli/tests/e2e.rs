@@ -3350,6 +3350,142 @@ command = ["/usr/bin/printf", "%s", '{"label":"Wall","value":3600,"unit":"W"}']
     assert_eq!(here["idle_ms"], 0, "the queue may not use it: {json}");
 }
 
+fn err(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// Publishes the fixture's episode, and adds a profile to encode it again with.
+fn published_with_another_profile() -> (FleetFixture, String) {
+    let f = FleetFixture::new();
+    let config = f.fixture.root().join("xdis2.toml");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str("\n[profile.better]\nvideo = { chunk_seconds = 5, crf = 18 }\nsubtitles = { mode = \"none\" }\n");
+    std::fs::write(config, text).unwrap();
+    assert_eq!(f.fixture.job_run(&[]).status.code(), Some(0));
+    let old = std::fs::read_to_string(f.fixture.output()).unwrap();
+    (f, old)
+}
+
+fn add_again(f: &FleetFixture, more: &[&str]) -> Output {
+    let root = f.fixture.root();
+    let (source, out) = (root.join("library"), root.join("out"));
+    let (source, out) = (source.to_str().unwrap(), out.to_str().unwrap());
+    let args = ["job", "add", source, "-o", out, "-p", "better", "-q", "tv"];
+    f.fixture.run(&[&args[..], more].concat(), &[])
+}
+
+/// G22.2: a better encode takes the name of the published file only when it is done, the old one
+/// is kept, and a file that is not xdis2's own any more stays.
+#[test]
+fn a_better_encode_takes_the_place_of_the_published_one() {
+    let (f, old) = published_with_another_profile();
+    let root = f.fixture.root();
+    let output = f.fixture.output();
+    let keep = root.join("replaced");
+    let replace = ["--replace", "--keep-old", keep.to_str().unwrap()];
+    assert_ne!(add_again(&f, &[]).status.code(), Some(0));
+    for _ in 0..2 {
+        let added = add_again(&f, &replace);
+        assert_eq!(added.status.code(), Some(0), "{}", err(&added));
+    }
+    let store = || xdis_store::Store::open(&root.join("fleet.db")).unwrap();
+    assert_eq!(store().jobs(None).unwrap().len(), 2);
+    assert_eq!(std::fs::read_to_string(&output).unwrap(), old);
+
+    let _daemon = f.daemon();
+    let run = |job: &str| f.command(&["job", "run", job]).output().unwrap();
+    let ran = run("2");
+    assert_eq!(
+        ran.status.code(),
+        Some(0),
+        "{}{}",
+        err(&ran),
+        f.diagnostics()
+    );
+    let new = std::fs::read_to_string(&output).unwrap();
+    assert_ne!(new, old);
+    let kept = keep.join(output.file_name().unwrap());
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), old);
+    let jobs = store().jobs(None).unwrap();
+    assert_eq!(
+        jobs.iter().map(|job| job.state).collect::<Vec<_>>(),
+        [
+            xdis_core::JobState::Withdrawn,
+            xdis_core::JobState::Published
+        ]
+    );
+    assert!(f.fixture.run(&["verify"], &[]).status.success());
+
+    // Back to the first settings, but the file is touched before the new one is there.
+    let root_text = |name: &str| root.join(name).display().to_string();
+    let (source, out) = (root_text("library"), root_text("out"));
+    let again = [
+        "job",
+        "add",
+        &source,
+        "-o",
+        &out,
+        "-p",
+        "test",
+        "-q",
+        "tv",
+        "--replace",
+    ];
+    let added = f.fixture.run(&again, &[]);
+    assert_eq!(added.status.code(), Some(0), "{}", err(&added));
+    std::fs::write(&output, "mine now").unwrap();
+    let ran = run("3");
+    assert_ne!(ran.status.code(), Some(0));
+    assert!(err(&ran).contains("it stays"), "{}", err(&ran));
+    assert_eq!(std::fs::read_to_string(&output).unwrap(), "mine now");
+}
+
+/// A crash at any point of a replacement leaves the old file or the new one, and the next start
+/// finishes it.
+#[test]
+fn an_interrupted_replacement_is_finished() {
+    use xdis_core::JobState;
+    use xdis_fleet::{publish, replace};
+    for moved in [false, true] {
+        let (f, old) = published_with_another_profile();
+        let root = f.fixture.root();
+        let output = f.fixture.output();
+        let keep = root.join("replaced");
+        let added = add_again(&f, &["--replace", "--keep-old", keep.to_str().unwrap()]);
+        assert_eq!(added.status.code(), Some(0), "{}", err(&added));
+        let mut store = xdis_store::Store::open(&root.join("fleet.db")).unwrap();
+        for state in [JobState::Open, JobState::Muxing] {
+            store.set_job_state(2, state, None).unwrap();
+        }
+        let mux = root.join("mux.mkv");
+        std::fs::write(&mux, "new").unwrap();
+        let spec = store.job(2).unwrap().spec;
+        let replaced = store.replaced(2).unwrap();
+        let ready = publish::prepare(2, &spec, &mux, replaced.as_ref(), &|| true);
+        let Ok(publish::Prepared {
+            intent,
+            old: Some(before),
+        }) = ready
+        else {
+            panic!("nothing to replace");
+        };
+        store.begin_publish(&intent).unwrap();
+        if moved {
+            replace::put_away(&output, &before).unwrap();
+            assert!(!output.exists());
+        }
+        assert_eq!(
+            publish::recover(&mut store, 2).unwrap(),
+            Some(output.clone())
+        );
+        assert_eq!(std::fs::read_to_string(&output).unwrap(), "new");
+        let kept = keep.join(output.file_name().unwrap());
+        assert_eq!(std::fs::read_to_string(kept).unwrap(), old);
+        assert_eq!(store.job(1).unwrap().state, JobState::Withdrawn);
+        assert_eq!(store.job(2).unwrap().state, JobState::Published);
+    }
+}
+
 /// G25.4: a limit in hosts.toml slows a source on its way to a worker, and lifting it counts for
 /// the copy that runs. At 64 KiB a second this one would need more than a minute.
 #[test]

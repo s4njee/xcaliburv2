@@ -26,7 +26,7 @@ pub use fleet::{
     CapabilityFailures, ForgottenHost, HostEdit, HostRow, HostSetting, PieceRow, SourceRow,
 };
 pub use notifications::HostSpeed;
-pub use queues::{EncodedJob, LegacyPublication, SubmissionBuilder};
+pub use queues::{EncodedJob, LegacyPublication, NewFile, SubmissionBuilder};
 pub use report::{Encoded, FailedTask, HostChange, TaskTimes, Usage, Used};
 pub use xdis_ledger::format_utc_ms;
 
@@ -129,6 +129,16 @@ pub struct Intent {
     pub target: PathBuf,
     pub size: u64,
     pub xxh3: String,
+}
+
+/// The published file that a job takes the place of (G22.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Replaced {
+    pub job: i64,
+    pub size: u64,
+    pub xxh3: String,
+    /// The folder that the old file goes to. `None`: the trash.
+    pub keep: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -285,6 +295,14 @@ fn finish_task(raw: RawTask) -> Result<TaskRow> {
     })
 }
 
+fn self_replaces(tx: &Transaction<'_>, job: i64) -> Result<bool> {
+    Ok(tx.query_row(
+        "SELECT replaces IS NOT NULL FROM jobs WHERE id = ?1",
+        [job],
+        |r| r.get(0),
+    )?)
+}
+
 impl Store {
     /// Opens (creating and migrating) the ledger at `path`, with its copies beside it.
     pub fn open(path: &Path) -> Result<Store> {
@@ -397,7 +415,7 @@ impl Store {
         video_key: &str,
     ) -> Result<Added> {
         let tx = self.write()?;
-        let added = Self::insert_job(&tx, title, spec, identity, video_key)?;
+        let added = Self::insert_job(&tx, title, spec, identity, video_key, None)?;
         tx.commit()?;
         Ok(added)
     }
@@ -408,6 +426,7 @@ impl Store {
         spec: &Spec,
         identity: &str,
         video_key: &str,
+        replace: Option<&Replaced>,
     ) -> Result<Added> {
         if let Some(id) = tx
             .query_row(
@@ -419,13 +438,17 @@ impl Store {
         {
             return Ok(Added::Existing(id));
         }
-        Self::reserve_output(tx, &spec.output)?;
+        match replace {
+            None => Self::reserve_output(tx, &spec.output)?,
+            Some(old) => Self::reserve_replacement(tx, old.job, &spec.output)?,
+        }
         let json = serde_json::to_string(spec).map_err(|e| Error::Corrupt(e.to_string()))?;
         tx.execute(
-            "INSERT INTO jobs (id, title, identity, video_key, spec, source, output, state, added_ms)
+            "INSERT INTO jobs (id, title, identity, video_key, spec, source, output, state, added_ms,
+                               replaces, old_to)
              VALUES (MAX(COALESCE((SELECT MAX(id) FROM jobs), 0),
                          COALESCE((SELECT last FROM job_numbers), 0)) + 1,
-                     ?1, ?2, ?3, ?4, ?5, ?6, 'added', ?7)",
+                     ?1, ?2, ?3, ?4, ?5, ?6, 'added', ?7, ?8, ?9)",
             params![
                 title,
                 identity,
@@ -433,10 +456,88 @@ impl Store {
                 json,
                 bytes(&spec.source),
                 bytes(&spec.output),
-                now_ms()
+                now_ms(),
+                replace.map(|old| old.job),
+                replace.and_then(|old| old.keep.as_deref()).map(bytes),
             ],
         )?;
         Ok(Added::New(tx.last_insert_rowid()))
+    }
+
+    /// The old job must still be the published one, and no other may be on its way to replace it.
+    fn reserve_replacement(tx: &Transaction<'_>, old: i64, output: &Path) -> Result<()> {
+        let (published, other): (bool, Option<i64>) = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM jobs WHERE id = ?1 AND output = ?2
+                            AND state = 'published' AND published_xxh3 IS NOT NULL),
+                (SELECT id FROM jobs WHERE replaces = ?1 AND state != 'withdrawn')",
+            params![old, bytes(output)],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        if let Some(other) = other {
+            return Err(Error::Conflict(format!(
+                "job {other} already replaces {}",
+                output.display()
+            )));
+        }
+        if !published {
+            return Err(Error::Conflict(format!(
+                "job {old} no longer has {}",
+                output.display()
+            )));
+        }
+        Ok(())
+    }
+
+    /// The unfinished job that is to replace the file of `job`.
+    pub fn replacement(&self, job: i64) -> Result<Option<i64>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id FROM jobs WHERE replaces = ?1 AND state != 'withdrawn'",
+                [job],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// The file that `job` is to take the place of.
+    pub fn replaced(&self, job: i64) -> Result<Option<Replaced>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT o.id, o.published_size, o.published_xxh3, j.old_to
+                 FROM jobs j JOIN jobs o ON o.id = j.replaces
+                 WHERE j.id = ?1 AND o.state = 'published'",
+                [job],
+                |r| {
+                    Ok(Replaced {
+                        job: r.get(0)?,
+                        size: r.get::<_, i64>(1)? as u64,
+                        xxh3: r.get(2)?,
+                        keep: r.get::<_, Option<Vec<u8>>>(3)?.map(path),
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// `job` has the name now, and the job that it replaced only its history.
+    fn settle_replacement(tx: &Transaction<'_>, job: i64, at_ms: i64) -> Result<()> {
+        let old: Option<i64> =
+            tx.query_row("SELECT replaces FROM jobs WHERE id = ?1", [job], |r| {
+                r.get(0)
+            })?;
+        let Some(old) = old else {
+            return Ok(());
+        };
+        tx.execute(
+            "UPDATE jobs SET state = 'withdrawn', error = ?2 WHERE id = ?1",
+            params![old, format!("replaced by job {job}")],
+        )?;
+        tx.execute("UPDATE jobs SET replaces = NULL WHERE id = ?1", [job])?;
+        let body = serde_json::json!({"state": "withdrawn", "replaced_by": job});
+        Self::write_events(tx, at_ms, [("job", Some(old), &body)])?;
+        Ok(())
     }
 
     fn reserve_output(tx: &Transaction<'_>, output: &Path) -> Result<()> {
@@ -479,6 +580,12 @@ impl Store {
             [id],
             |r| r.get::<_, bool>(0),
         )?;
+        if self_replaces(&tx, id)? {
+            return Err(Error::Conflict(format!(
+                "job {id} replaces {} and keeps its name",
+                job.spec.output.display()
+            )));
+        }
         if busy
             || matches!(
                 job.state,
@@ -873,6 +980,7 @@ impl Store {
             });
         }
         let at_ms = now_ms();
+        Self::settle_replacement(&tx, job, at_ms)?;
         tx.execute(
             "UPDATE jobs SET state = 'published', published_size = ?2, published_xxh3 = ?3, ended_ms = ?4, error = NULL WHERE id = ?1",
             params![job, size, xxh3, at_ms],

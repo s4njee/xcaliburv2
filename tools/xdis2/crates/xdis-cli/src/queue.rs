@@ -19,12 +19,14 @@ use xdis_store::{JobRow, Store};
 use xq::ledger::{Group, Job, NewJob, Retry, State, Why};
 use xq::proto::{Request, Response};
 
-use crate::cli::{Env, TitleArgs};
+use crate::cli::{Env, ReplaceArgs, TitleArgs};
 
 #[derive(Debug, Args)]
 pub(crate) struct AddArgs {
     #[command(flatten)]
     pub title: TitleArgs,
+    #[command(flatten)]
+    pub replace: ReplaceArgs,
     /// xq job priority within the group
     #[arg(long, allow_negative_numbers = true)]
     priority: Option<i64>,

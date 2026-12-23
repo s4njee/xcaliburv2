@@ -58,6 +58,7 @@ _arguments "${_arguments_options[@]}" : \
 '--name=[The title'\''s name \[default\: the recipe'\''s, or the first input'\''s name\]]:NAME:_default' \
 '-q+[The queue, whose profile applies when none is given]:QUEUE:_default' \
 '--queue=[The queue, whose profile applies when none is given]:QUEUE:_default' \
+'--keep-old=[The folder for the old files, instead of the trash]:DIR:_files' \
 '--priority=[xq job priority within the group]:PRIORITY:_default' \
 '*--after=[Wait for these xq job references to succeed]:JOB:_default' \
 '--at=[Wait until this time or delay (xq --at syntax)]:TIME:_default' \
@@ -65,6 +66,7 @@ _arguments "${_arguments_options[@]}" : \
 '--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
 '--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
 '--json[One JSON object per file]' \
+'--replace[Encode files that xdis2 published once more, with other settings. The new file takes the old one'\''s name when it is done and checked, and the old one goes to the trash]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '*::inputs -- Recipe files (.toml), or video files and folders:_files' \
@@ -271,10 +273,12 @@ _arguments "${_arguments_options[@]}" : \
 '--name=[The title'\''s name \[default\: the recipe'\''s, or the first input'\''s name\]]:NAME:_default' \
 '-q+[The queue, whose profile applies when none is given]:QUEUE:_default' \
 '--queue=[The queue, whose profile applies when none is given]:QUEUE:_default' \
+'--keep-old=[The folder for the old files, instead of the trash]:DIR:_files' \
 '--config=[The settings file \[default\: ~/.config/xcalibur/xdis2.toml, or \$XCAL_XDIS2_CONFIG\]]:FILE:_files' \
 '--db=[The fleet ledger \[default\: ~/.local/state/xcalibur/xdis2/fleet.db, or \$XCAL_XDIS2_DB\]]:FILE:_files' \
 '--socket=[Coordinator socket \[default\: \$XDG_RUNTIME_DIR/xcalibur/xdis2.sock\]]:PATH:_files' \
 '--json[One JSON object per file]' \
+'--replace[Encode files that xdis2 published once more, with other settings. The new file takes the old one'\''s name when it is done and checked, and the old one goes to the trash]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '*::inputs -- Recipe files (.toml), or video files and folders:_files' \

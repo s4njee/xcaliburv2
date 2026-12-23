@@ -545,11 +545,16 @@ would do before.
   of frames must be the job's. A machine that goes away hands its file to the others. Test:
   `verify_finds_changed_missing_and_damaged_files`. Not tried with real video or on real machines.
 
-**G22.2 Encode again with better settings.** P1 · M
+**G22.2 Encode again with better settings.** P1 · M · **done 2026-12-23**
 *As the owner, I want season 1 again at another quality, without moving files by hand.*
 - AC: `xdis2 add --replace` encodes beside the old file. Only when the new one has passed every check does it take
   the name, and the old one goes to a folder you choose, or the trash.
 - AC: it only replaces files that xdis2 published itself and that have not changed since.
+- Done: `--replace`, with `--keep-old DIR` instead of the trash. The old file is read and compared with its receipt when
+  the job is added and again before it moves. A crash in between is finished at the next start. Where a disk has no
+  trash, the old file stays beside the new one as `NAME.replaced.mkv`. The old job is withdrawn. Tests:
+  `a_better_encode_takes_the_place_of_the_published_one`, `an_interrupted_replacement_is_finished`. Moving to the
+  trash itself is xxplorer's code and was not tried from here.
 
 **G22.3 Watch a folder.** P2 · M
 - AC: new files in a folder are planned and queued with that folder's recipe, once they have stopped growing.

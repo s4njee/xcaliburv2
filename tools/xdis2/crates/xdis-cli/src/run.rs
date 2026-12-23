@@ -141,7 +141,7 @@ pub(crate) fn run(env: &Env, args: &RunArgs) -> Result<i32> {
         eprintln!("xdis2: job {}: {e}", job.id);
         return Ok(exit::PARTIAL);
     }
-    if spec.output.exists() {
+    if spec.output.exists() && store.replaced(job.id)?.is_none() {
         eprintln!(
             "xdis2: job {}: {} exists; xdis2 never replaces a file",
             job.id,

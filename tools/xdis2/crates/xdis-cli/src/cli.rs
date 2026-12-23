@@ -92,10 +92,29 @@ pub(crate) struct TitleArgs {
     pub json: bool,
 }
 
+#[derive(Debug, Args)]
+struct JobAddArgs {
+    #[command(flatten)]
+    title: TitleArgs,
+    #[command(flatten)]
+    replace: ReplaceArgs,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct ReplaceArgs {
+    /// Encode files that xdis2 published once more, with other settings. The new file takes the
+    /// old one's name when it is done and checked, and the old one goes to the trash
+    #[arg(long)]
+    pub replace: bool,
+    /// The folder for the old files, instead of the trash
+    #[arg(long, value_name = "DIR", requires = "replace")]
+    pub keep_old: Option<PathBuf>,
+}
+
 #[derive(Debug, Subcommand)]
 enum JobCommand {
     /// Add a title's files as jobs, in order. Files already added are found, not added again.
-    Add(TitleArgs),
+    Add(JobAddArgs),
     /// List jobs.
     List {
         #[arg(long)]
@@ -281,12 +300,14 @@ pub fn main() -> Result<i32> {
     };
     match cli.command {
         Command::Plan(args) => crate::title::plan(&env, &args),
-        Command::Add(args) => crate::title::add(&env, &args.title, Some(&args)),
+        Command::Add(args) => crate::title::add(&env, &args.title, &args.replace, Some(&args)),
         Command::Migrate(args) => crate::migrate::run(&args),
         Command::Queue(args) => crate::queue::run(&env, args),
         Command::Events(args) => crate::events::run(&env, args),
         Command::Monitor(args) => crate::monitor::run(&env, args),
-        Command::Job(JobCommand::Add(args)) => crate::title::add(&env, &args, None),
+        Command::Job(JobCommand::Add(args)) => {
+            crate::title::add(&env, &args.title, &args.replace, None)
+        }
         Command::Job(JobCommand::List { json }) => crate::show::list(&env, json),
         Command::Job(JobCommand::Show { job, json }) => crate::show::show(&env, job, json),
         Command::Job(JobCommand::Run(args)) if args.local => crate::run::run(&env, &args),

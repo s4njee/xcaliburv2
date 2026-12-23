@@ -19,6 +19,15 @@ pub struct EncodedJob {
     pub ended_ms: Option<i64>,
 }
 
+/// A file of a title that is added.
+pub struct NewFile<'a> {
+    pub spec: &'a Spec,
+    pub identity: &'a str,
+    pub video_key: &'a str,
+    pub publication: Option<&'a LegacyPublication>,
+    pub replace: Option<&'a Replaced>,
+}
+
 pub struct LegacyPublication {
     pub size: u64,
     pub xxh3: String,
@@ -34,7 +43,7 @@ impl Store {
         name: &str,
         queue: &str,
         recipe: Option<&str>,
-        files: impl IntoIterator<Item = (&'a Spec, &'a str, &'a str, Option<&'a LegacyPublication>)>,
+        files: impl IntoIterator<Item = NewFile<'a>>,
         submission: Option<(&str, SubmissionBuilder<'_>)>,
     ) -> Result<Vec<Added>> {
         let tx = self.write()?;
@@ -45,9 +54,16 @@ impl Store {
         let title = tx.last_insert_rowid();
         let mut added = Vec::new();
         let mut enroll = Vec::new();
-        for (index, (spec, identity, video_key, publication)) in files.into_iter().enumerate() {
-            let a = Self::insert_job(&tx, title, spec, identity, video_key)?;
-            if let Some(publication) = publication {
+        for (index, file) in files.into_iter().enumerate() {
+            let a = Self::insert_job(
+                &tx,
+                title,
+                file.spec,
+                file.identity,
+                file.video_key,
+                file.replace,
+            )?;
+            if let Some(publication) = file.publication {
                 Self::adopt_legacy_publication(&tx, a.id(), publication)?;
             }
             if submission.is_some()

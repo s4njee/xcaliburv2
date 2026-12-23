@@ -9,9 +9,9 @@ use xdis_core::naming::SceneName;
 use xdis_core::{AudioAction, Recipe, Settings, SubAction, Tools};
 use xdis_pipeline::plan::{TitlePlan, plan_file};
 use xdis_pipeline::{PlanError, Planned, ResolvedTools};
-use xdis_store::{LegacyPublication, Store};
+use xdis_store::{JobRow, LegacyPublication, Replaced, Store};
 
-use crate::cli::{Env, TitleArgs};
+use crate::cli::{Env, ReplaceArgs, TitleArgs};
 
 pub(crate) struct Title {
     pub name: String,
@@ -313,8 +313,14 @@ fn print_plan(args: &TitleArgs, title: &Title, results: &Plans) -> usize {
 pub(crate) fn add(
     env: &Env,
     args: &TitleArgs,
+    replace: &ReplaceArgs,
     submit: Option<&crate::queue::AddArgs>,
 ) -> Result<i32> {
+    let keep = replace
+        .keep_old
+        .as_deref()
+        .map(std::path::absolute)
+        .transpose()?;
     let mut titles = Vec::new();
     let mut problems = Vec::new();
     let mut outputs = BTreeSet::new();
@@ -351,14 +357,34 @@ pub(crate) fn add(
     let mut ready = Vec::new();
     // Verify output ownership and receipts before enrolling any jobs in xq.
     for (title, tools, planned) in titles {
-        let mut publications = Vec::with_capacity(planned.len());
+        let mut earlier = Vec::with_capacity(planned.len());
         for p in &planned {
+            let same = jobs.iter().find(|job| job.identity == p.identity);
+            if let Some(same) = same
+                && store.replaced(same.id)?.is_some()
+            {
+                // Added before, and the old file is still there.
+                earlier.push(Earlier::Nothing);
+                continue;
+            }
             let owner = jobs.iter().find(|job| {
                 job.spec.output == p.spec.output && job.state != xdis_core::JobState::Withdrawn
             });
-            if let Some(owner) = owner.filter(|job| job.identity != p.identity) {
+            let other = owner.filter(|job| job.identity != p.identity);
+            if let Some(other) = other.filter(|_| replace.replace) {
+                match old_file(&store, other, keep.as_deref())? {
+                    Ok(old) => earlier.push(Earlier::Replaced(old)),
+                    Err(why) => {
+                        eprintln!("xdis2: {why}; nothing was added");
+                        return Ok(exit::REFUSED);
+                    }
+                }
+                continue;
+            }
+            if let Some(owner) = other {
                 eprintln!(
-                    "xdis2: job {} already publishes to {}; nothing was added",
+                    "xdis2: job {} already publishes to {}; nothing was added. With --replace, a \
+                     published file is encoded again",
                     owner.id,
                     p.spec.output.display()
                 );
@@ -367,7 +393,7 @@ pub(crate) fn add(
             let meta = match std::fs::symlink_metadata(&p.spec.output) {
                 Ok(meta) => meta,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    publications.push(None);
+                    earlier.push(Earlier::Nothing);
                     continue;
                 }
                 Err(error) => return Err(error.into()),
@@ -380,14 +406,14 @@ pub(crate) fn add(
             if meta.is_file() {
                 if let Some(receipt) = receipt {
                     if receipt == xdis_pipeline::files::hash_file(&p.spec.output)? {
-                        publications.push(None);
+                        earlier.push(Earlier::Nothing);
                         continue;
                     }
                 } else if let Some(publication) = legacy
                     .get_or_insert_with(crate::legacy::Receipts::load)
                     .find(&p.spec, &tools)?
                 {
-                    publications.push(Some(publication));
+                    earlier.push(Earlier::Legacy(publication));
                     continue;
                 }
             }
@@ -397,31 +423,78 @@ pub(crate) fn add(
             );
             return Ok(exit::REFUSED);
         }
-        ready.push((title, planned, publications));
+        ready.push((title, planned, earlier));
     }
     store.ensure_queue(&args.queue, &env.config.queue(&args.queue))?;
     let files = ready
         .iter()
-        .flat_map(|(_, planned, publications)| planned.iter().zip(publications));
+        .flat_map(|(_, planned, earlier)| planned.iter().zip(earlier));
     let wanted: Vec<_> = files
-        .filter(|(p, publication)| publication.is_none() && !p.spec.output.exists())
+        .filter(|(p, earlier)| match earlier {
+            Earlier::Nothing => !p.spec.output.exists(),
+            Earlier::Legacy(_) => false,
+            Earlier::Replaced(_) => true,
+        })
         .map(|(p, _)| need(p))
         .collect();
     for warning in crate::space::warnings(env, &args.queue, &wanted) {
         eprintln!("xdis2: {warning}");
     }
-    for (title, planned, publications) in ready {
-        submit_title(
-            env,
-            args,
-            submit,
-            &mut store,
-            title,
-            &planned,
-            &publications,
-        )?;
+    for (title, planned, earlier) in ready {
+        submit_title(env, args, submit, &mut store, title, &planned, &earlier)?;
     }
     Ok(exit::OK)
+}
+
+/// What there is of a file before it is added.
+enum Earlier {
+    Nothing,
+    Legacy(LegacyPublication),
+    Replaced(Replaced),
+}
+
+impl Earlier {
+    fn publication(&self) -> Option<&LegacyPublication> {
+        match self {
+            Self::Legacy(publication) => Some(publication),
+            _ => None,
+        }
+    }
+
+    fn replaced(&self) -> Option<&Replaced> {
+        match self {
+            Self::Replaced(old) => Some(old),
+            _ => None,
+        }
+    }
+}
+
+/// The published file of `job`, or why it cannot be replaced.
+fn old_file(store: &Store, job: &JobRow, keep: Option<&Path>) -> Result<Result<Replaced, String>> {
+    let output = &job.spec.output;
+    if let Some(other) = store.replacement(job.id)? {
+        return Ok(Err(format!(
+            "job {other} already replaces {}",
+            output.display()
+        )));
+    }
+    let Some((size, xxh3)) = store.receipt(job.id)? else {
+        return Ok(Err(format!(
+            "job {} has not published {} yet",
+            job.id,
+            output.display()
+        )));
+    };
+    let old = Replaced {
+        job: job.id,
+        size,
+        xxh3,
+        keep: keep.map(Path::to_owned),
+    };
+    Ok(match xdis_fleet::replace::check(output, &old, &|| true) {
+        Ok(_) => Ok(old),
+        Err(error) => Err(format!("{}: {error:#}", output.display())),
+    })
 }
 
 fn submit_title(
@@ -431,7 +504,7 @@ fn submit_title(
     store: &mut Store,
     title: Title,
     planned: &[Planned],
-    publications: &[Option<LegacyPublication>],
+    earlier: &[Earlier],
 ) -> Result<()> {
     let batch = submit
         .map(|options| crate::queue::Submission::new(env, options, store))
@@ -450,14 +523,16 @@ fn submit_title(
         &title.name,
         &args.queue,
         title.recipe_text.as_deref(),
-        planned.iter().zip(publications).map(|(p, publication)| {
-            (
-                &p.spec,
-                p.identity.as_str(),
-                p.video_key.as_str(),
-                publication.as_ref(),
-            )
-        }),
+        planned
+            .iter()
+            .zip(earlier)
+            .map(|(p, earlier)| xdis_store::NewFile {
+                spec: &p.spec,
+                identity: &p.identity,
+                video_key: &p.video_key,
+                publication: earlier.publication(),
+                replace: earlier.replaced(),
+            }),
         batch.as_ref().map(|b| {
             (
                 b.key.as_str(),
@@ -470,11 +545,13 @@ fn submit_title(
     }
     let new = added
         .iter()
-        .zip(publications)
-        .filter(|(a, publication)| matches!(a, xdis_store::Added::New(_)) && publication.is_none())
+        .zip(earlier)
+        .filter(|(a, e)| matches!(a, xdis_store::Added::New(_)) && e.publication().is_none())
         .count();
-    for ((a, p), publication) in added.iter().zip(planned).zip(publications) {
-        let note = if publication.is_some() {
+    for ((a, p), earlier) in added.iter().zip(planned).zip(earlier) {
+        let note = if let Some(old) = earlier.replaced() {
+            &format!("  (replaces job {})", old.job)
+        } else if earlier.publication().is_some() {
             "  (imported legacy publication)"
         } else if matches!(a, xdis_store::Added::Existing(_)) {
             "  (already added)"
@@ -502,7 +579,7 @@ fn submit_title(
             println!("{:>5}  {}{note}", job.id, name_of(&p.spec.output));
         }
     }
-    let imported = publications.iter().flatten().count();
+    let imported = earlier.iter().filter(|e| e.publication().is_some()).count();
     if imported > 0 {
         eprintln!(
             "xdis2: {imported} legacy publication{} imported",

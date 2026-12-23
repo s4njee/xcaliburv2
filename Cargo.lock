@@ -14731,6 +14731,7 @@ dependencies = [
  "signal-hook 0.4.6",
  "tempfile",
  "toml_edit 0.25.21+spec-1.1.0",
+ "x-config",
  "x-hosts",
  "x-term",
  "x-time",
@@ -14742,6 +14743,7 @@ dependencies = [
  "xdis-wire",
  "xq",
  "xs-engine",
+ "xx-ops",
 ]
 
 [[package]]

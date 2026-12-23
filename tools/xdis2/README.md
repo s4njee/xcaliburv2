@@ -80,7 +80,7 @@ flowchart LR
    every piece aims for the same quality, so the joins do not show.
 5. **Check** the format, the frame rate and the exact number of frames of every piece.
 6. **Join** them with the audio, subtitles and chapters, check the result, and put it in your output folder. An existing
-   file is never replaced, and your sources are never changed.
+   file is replaced only when you ask for it (`--replace`), and your sources are never changed.
 
 While one episode encodes, the next ones are already being copied, and take over any free slot.
 
@@ -170,6 +170,7 @@ xdis2 monitor
 | Send a machine whole sources, not pieces | `xdis2 fleet set workstation1 staging=whole` |
 | Go back to the settings in `hosts.toml` | `xdis2 fleet reset workstation1` |
 | Check that finished files are unchanged | `xdis2 verify` (`--decode` also plays them) |
+| Encode a finished season again with other settings | `xdis2 add … --replace` (`--keep-old DIR` instead of the trash) |
 | See what a title took, on which machines | `xdis2 report TITLE` (`--price 0.32`, `--html`, `--json`) |
 | See whether a machine has become slower | `xdis2 report --speed` |
 | Copy the ledger, or go back to a copy | `xdis2 ledger backup`, `xdis2 ledger restore` |

@@ -15,6 +15,7 @@ serde_json.workspace = true
 signal-hook = { workspace = true, features = ["default"] }
 tempfile.workspace = true
 toml_edit.workspace = true
+x-config.workspace = true
 x-hosts.workspace = true
 x-term.workspace = true
 x-time.workspace = true
@@ -26,6 +27,7 @@ xdis-store = { path = "../xdis-store" }
 xdis-wire = { path = "../xdis-wire" }
 xs-engine = { path = "../../../../xs/rs/xs-engine" }
 xq = { path = "../../../xq" }
+xx-ops.workspace = true
 
 [lints.rust]
 unsafe_code = "deny"

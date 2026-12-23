@@ -641,7 +641,9 @@ impl Coordinator {
         if !committing && let Err(error) = publish::source_unchanged(&row.spec) {
             return Ok(finished(job, exit::PARTIAL, error));
         }
-        if !committing && row.spec.output.exists() {
+        // A job that replaces a file is checked against it when it has a new one to put there.
+        let replaces = self.store.replaced(job)?.is_some();
+        if !committing && !replaces && row.spec.output.exists() {
             return Ok(finished(
                 job,
                 exit::REFUSED,
@@ -1063,7 +1065,7 @@ impl Coordinator {
         if task.kind == TaskKind::Mux {
             let job = self.store.job(task.job)?;
             if job.state == JobState::Muxing {
-                self.publish_mux(&job);
+                self.publish_mux(&job)?;
             }
         }
         Ok(())
@@ -2175,7 +2177,7 @@ impl Coordinator {
                 if job.state == JobState::Open {
                     self.store.set_job_state(job.id, JobState::Muxing, None)?;
                 }
-                self.publish_mux(job);
+                self.publish_mux(job)?;
             }
         }
         let mut sources = self.store.sources()?;

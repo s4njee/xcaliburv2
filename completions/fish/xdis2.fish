@@ -60,6 +60,7 @@ complete -c xdis2 -n "__fish_xdis2_using_subcommand add" -s o -l output -d 'The 
 complete -c xdis2 -n "__fish_xdis2_using_subcommand add" -s p -l profile -d 'A profile from the settings file' -r
 complete -c xdis2 -n "__fish_xdis2_using_subcommand add" -l name -d 'The title\'s name [default: the recipe\'s, or the first input\'s name]' -r
 complete -c xdis2 -n "__fish_xdis2_using_subcommand add" -s q -l queue -d 'The queue, whose profile applies when none is given' -r
+complete -c xdis2 -n "__fish_xdis2_using_subcommand add" -l keep-old -d 'The folder for the old files, instead of the trash' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand add" -l priority -d 'xq job priority within the group' -r
 complete -c xdis2 -n "__fish_xdis2_using_subcommand add" -l after -d 'Wait for these xq job references to succeed' -r
 complete -c xdis2 -n "__fish_xdis2_using_subcommand add" -l at -d 'Wait until this time or delay (xq --at syntax)' -r
@@ -67,6 +68,7 @@ complete -c xdis2 -n "__fish_xdis2_using_subcommand add" -l config -d 'The setti
 complete -c xdis2 -n "__fish_xdis2_using_subcommand add" -l db -d 'The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand add" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand add" -l json -d 'One JSON object per file'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand add" -l replace -d 'Encode files that xdis2 published once more, with other settings. The new file takes the old one\'s name when it is done and checked, and the old one goes to the trash'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand add" -s h -l help -d 'Print help'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand migrate" -s o -l output -d 'Write the recipe here instead of to stdout. An existing file is not replaced' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand migrate" -l config -d 'The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]' -r -F
@@ -164,10 +166,12 @@ complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcomm
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from add" -s p -l profile -d 'A profile from the settings file' -r
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from add" -l name -d 'The title\'s name [default: the recipe\'s, or the first input\'s name]' -r
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from add" -s q -l queue -d 'The queue, whose profile applies when none is given' -r
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from add" -l keep-old -d 'The folder for the old files, instead of the trash' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from add" -l config -d 'The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from add" -l db -d 'The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from add" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from add" -l json -d 'One JSON object per file'
+complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from add" -l replace -d 'Encode files that xdis2 published once more, with other settings. The new file takes the old one\'s name when it is done and checked, and the old one goes to the trash'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from add" -s h -l help -d 'Print help'
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from list" -l config -d 'The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]' -r -F
 complete -c xdis2 -n "__fish_xdis2_using_subcommand job; and __fish_seen_subcommand_from list" -l db -d 'The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]' -r -F

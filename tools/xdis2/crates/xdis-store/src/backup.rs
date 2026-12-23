@@ -388,6 +388,13 @@ impl Store {
                 |r| r.get(0),
             )
             .optional()?;
+        // The file is this receipt's, so one that had the name before was replaced (G22.2).
+        tx.execute(
+            "UPDATE jobs SET state = 'withdrawn', error = 'replaced later'
+             WHERE output = ?1 AND state = 'published' AND id IS NOT ?2",
+            params![bytes(&receipt.spec.output), known],
+        )?;
+        tx.execute("UPDATE jobs SET replaces = NULL WHERE id = ?1", [known])?;
         let job = match known {
             Some(job) => job,
             None => {
@@ -408,6 +415,7 @@ impl Store {
                     &receipt.spec,
                     &receipt.identity,
                     &receipt.video_key,
+                    None,
                 )?
                 .id()
             }

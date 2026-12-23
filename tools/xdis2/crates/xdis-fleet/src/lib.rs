@@ -7,6 +7,7 @@ pub mod hosts_file;
 pub mod playback;
 pub mod publish;
 pub mod queue;
+pub mod replace;
 pub mod socket;
 pub mod space;
 pub mod tasks;

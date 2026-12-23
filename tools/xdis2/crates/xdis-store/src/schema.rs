@@ -1,7 +1,7 @@
 //! `fleet.db`'s migrations. Append; never edit a released one.
 
 pub(crate) const MIGRATIONS: &[&str] = &[
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16,
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17,
 ];
 
 /// Version 1: every table of plan.md §4.3. Hosts and staged sources are used from phase 2.
@@ -294,4 +294,16 @@ CREATE TABLE host_changes (
     value TEXT NOT NULL,
     PRIMARY KEY (host, what, at_ms)
 ) STRICT;
+"#;
+
+/// A job that takes the place of a published one (G22.2) shares its output until then. `old_to`
+/// is the folder for the old file; none is the trash.
+const V17: &str = r#"
+ALTER TABLE jobs ADD COLUMN replaces INTEGER REFERENCES jobs (id);
+ALTER TABLE jobs ADD COLUMN old_to BLOB;
+DROP INDEX jobs_live_output;
+CREATE UNIQUE INDEX jobs_live_output ON jobs (output)
+    WHERE state != 'withdrawn' AND replaces IS NULL;
+CREATE UNIQUE INDEX jobs_replaces ON jobs (replaces)
+    WHERE state != 'withdrawn' AND replaces IS NOT NULL;
 "#;

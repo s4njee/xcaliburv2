@@ -9,7 +9,7 @@ use std::sync::mpsc::Receiver;
 use xdis_store::Intent;
 
 use super::*;
-use crate::publish::{CommitError, PrepareError};
+use crate::publish::{CommitError, PrepareError, Prepared};
 
 /// How long a shutdown waits for file work to end. What it leaves, the next start finishes or
 /// does again.
@@ -26,7 +26,7 @@ pub(super) struct Publishing {
 }
 
 pub(crate) enum Step {
-    Prepared(Result<Intent, PrepareError>),
+    Prepared(Result<Prepared, PrepareError>),
     Committed(Result<(), CommitError>),
     /// A part nobody wants any more is gone.
     Discarded,
@@ -34,14 +34,15 @@ pub(crate) enum Step {
 
 impl Coordinator {
     /// Starts publishing a checked mux, unless that job's earlier file work is still running.
-    pub(super) fn publish_mux(&mut self, job: &JobRow) {
+    pub(super) fn publish_mux(&mut self, job: &JobRow) -> Result<()> {
         let later = self
             .no_space
             .get(&job.id)
             .is_some_and(|at| *at > Instant::now());
         if later || self.publishing.contains_key(&job.id) {
-            return;
+            return Ok(());
         }
+        let replaced = self.store.replaced(job.id)?;
         let cancelled = Arc::new(AtomicBool::new(false));
         self.publishing.insert(
             job.id,
@@ -53,8 +54,10 @@ impl Coordinator {
         let (id, spec, mux) = (job.id, job.spec.clone(), self.layout.mux(job.id));
         self.publish_step(id, move || {
             let wanted = || !cancelled.load(Ordering::SeqCst);
-            Step::Prepared(publish::prepare(id, &spec, &mux, &wanted))
+            let replaced = replaced.as_ref();
+            Step::Prepared(publish::prepare(id, &spec, &mux, replaced, &wanted))
         });
+        Ok(())
     }
 
     fn publish_step(&self, job: i64, step: impl FnOnce() -> Step + Send + 'static) {
@@ -96,7 +99,7 @@ impl Coordinator {
 
     pub(super) fn published_step(&mut self, id: i64, step: Step) -> Result<()> {
         match step {
-            Step::Prepared(Ok(intent)) => {
+            Step::Prepared(Ok(Prepared { intent, old })) => {
                 if self.no_space.remove(&id).is_some() && self.no_space.is_empty() {
                     self.concern("publishing", None, None)?;
                 }
@@ -113,7 +116,7 @@ impl Coordinator {
                         publishing.committing = true;
                     }
                     self.publish_step(id, move || {
-                        Step::Committed(publish::commit(&job.spec, &intent))
+                        Step::Committed(publish::commit(&job.spec, &intent, old.as_ref()))
                     });
                 }
             }
