@@ -181,6 +181,7 @@ default-members = [
     "apps/xxtract/crates/xxtract",
 ]
 exclude = [
+    "xc/vendor/sevenz-rust2",
     "xs/rs/vendor", "xxplorer/vendor", "crates/common/x-link/vendor",
     "xs/third_party",
     "xxbackup/third_party",
@@ -356,6 +357,7 @@ xb-fuse = { path = "apps/xxbackup/crates/xb-fuse" }
 xb-proto = { path = "apps/xxbackup/crates/xb-proto" }
 xb-store = { path = "apps/xxbackup/crates/xb-store" }
 xb-ui = { path = "apps/xxbackup/crates/xb-ui" }
+xs-download = { path = "xs/rs/xs-download" }
 xs-wire = { path = "xs/rs/xs-wire" }
 xt-core = { path = "apps/xxtract/crates/xt-core" }
 xt-ui = { path = "apps/xxtract/crates/xt-ui" }

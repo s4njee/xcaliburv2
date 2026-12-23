@@ -27,7 +27,7 @@ pub use filesystem::Mount;
 #[cfg(any(target_os = "macos", test))]
 mod nfs;
 #[cfg(target_os = "macos")]
-pub use super::nfs_bridge::Mount;
+pub use super::nfs_bridge::{Mount, sweep};
 
 /// `SSH_FXP_SYMLINK` argument order. The draft says link path first; OpenSSH's sftp-server
 /// shipped the reverse long ago and everything built on it (Dropbear included) followed.

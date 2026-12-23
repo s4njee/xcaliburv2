@@ -501,7 +501,7 @@ fn walk_dir(s: &Sending, task: WalkTask) -> io::Result<()> {
         (None, None) if also.is_empty() => {
             let (own, opened) = match read {
                 Some(read) => (filters, Ok(read)),
-                None => (Arc::new(filters.in_directory(&path, false)), scan::DirRuns::open(&path, &rel, opts)),
+                None => (Arc::new(filters.in_directory(&path, &rel, false)), scan::DirRuns::open(&path, &rel, opts)),
             };
             match opened {
                 Ok(mut dir) => {
@@ -518,7 +518,7 @@ fn walk_dir(s: &Sending, task: WalkTask) -> io::Result<()> {
             }
         }
         (None, None) => {
-            let own = Arc::new(filters.in_directory(&path, false));
+            let own = Arc::new(filters.in_directory(&path, &rel, false));
             let mut entries = Vec::new();
             for dir in std::iter::once(&path).chain(&also) {
                 match scan::scan_dir_filtered(dir, opts, &own, &rel) {
@@ -1522,7 +1522,7 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
     let root_filters = if root.selection.is_some() {
         crate::filter::FilterList::default()
     } else {
-        opts.filters.in_directory(&root.base, false)
+        opts.filters.in_directory(&root.base, b"", false)
     };
     let attrs = root.attrs.clone().unwrap_or_default();
     // Named sources (no trailing slash) do not own the rest of the destination.

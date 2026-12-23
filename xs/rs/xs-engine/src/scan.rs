@@ -618,7 +618,7 @@ fn scan_selected(
     if !visited.insert(logical.to_vec()) {
         return Ok(());
     }
-    let context = filters.in_directory(physical, false);
+    let context = filters.in_directory(physical, logical, false);
     let mut entries = scan_dir_filtered(physical, opts, &context, logical)?;
     for entry in &mut entries {
         if entry.meta.kind == T_DIR {
@@ -818,7 +818,7 @@ pub fn build_selection(sources: &[OsString], names: Option<&[Vec<u8>]>, opts: &O
                 )?;
             }
         }
-        let context = if names.is_some() { FilterList::default() } else { filters.in_directory(&path.physical, false) };
+        let context = if names.is_some() { FilterList::default() } else { filters.in_directory(&path.physical, b"", false) };
         if context.excluded(&entry.meta.name, entry.meta.kind == T_DIR) {
             continue;
         }
@@ -862,7 +862,7 @@ pub fn build_partial(
     selection.dirs.insert(Vec::new(), SelectedDir { attrs: Some(root_attrs.clone()), ..SelectedDir::default() });
     // Each directory's filter context, folded down from the root as the walk would.
     let mut contexts: BTreeMap<Vec<u8>, std::sync::Arc<FilterList>> = BTreeMap::new();
-    contexts.insert(Vec::new(), std::sync::Arc::new(filters.in_directory(base, false)));
+    contexts.insert(Vec::new(), std::sync::Arc::new(filters.in_directory(base, b"", false)));
     let physical = |rel: &[u8]| if rel.is_empty() { base.to_path_buf() } else { base.join(OsStr::from_bytes(rel)) };
     // Sorted, a directory comes before everything inside it.
     let targets: BTreeSet<&Vec<u8>> = complete.iter().chain(walk.iter()).collect();
@@ -888,7 +888,7 @@ pub fn build_partial(
             }
             let walk_root = walking && child == *target;
             if !walk_root && !contexts.contains_key(&child) {
-                contexts.insert(child.clone(), std::sync::Arc::new(context.in_directory(&path, false)));
+                contexts.insert(child.clone(), std::sync::Arc::new(context.in_directory(&path, &child, false)));
             }
             let entry = entry_from(&path, name.to_vec(), &meta, opts)?;
             let slot = selection.dirs.entry(child.clone()).or_default();

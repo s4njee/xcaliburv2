@@ -202,7 +202,7 @@ impl Watcher {
             return found.clone();
         }
         let found = if rel.is_empty() {
-            Some((Vec::new(), Arc::new(self.filters.in_directory(&self.base, false))))
+            Some((Vec::new(), Arc::new(self.filters.in_directory(&self.base, b"", false))))
         } else {
             self.folder(parent(rel), folders).and_then(|(_, filters)| {
                 let path = self.path(rel);
@@ -216,7 +216,7 @@ impl Watcher {
                 if filters.excluded(&real, true) {
                     return None;
                 }
-                let inside = if self.merges.is_empty() { filters } else { Arc::new(filters.in_directory(&path, false)) };
+                let inside = if self.merges.is_empty() { filters } else { Arc::new(filters.in_directory(&path, rel, false)) };
                 Some((real, inside))
             })
         };

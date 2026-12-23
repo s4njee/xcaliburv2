@@ -5,9 +5,11 @@
 //! resumes and cancels it from any thread, and its [`Progress`] reports per stream. One [`Client`]
 //! holds the settings and the connection pool, and serves any number of downloads at once.
 mod control;
+mod hosts;
 mod name;
 mod pieces;
 mod progress;
+mod save;
 mod stage;
 
 use sha2::{Digest, Sha256, Sha512};
@@ -23,11 +25,14 @@ use ureq::Body;
 use url::Url;
 
 pub use control::Control;
-pub use name::{disposition_name, remote_name, safe_name};
+use hosts::{Hosts, Permit};
+pub use name::{disposition_name, remote_name, safe_name, url_name};
 use pieces::{even, Next, Piece, Pieces};
 use progress::Stream;
 pub use progress::{Progress, ServerAnswer, Snapshot, StreamSnapshot, StreamState, ValidatorKind};
-use stage::{check_destination, checkpoint, looks_complete, parent, resume_prefix, Stage};
+use save::Saver;
+use stage::{check_destination, looks_complete, parent, resume_prefix, Stage};
+pub use stage::{discard, saved};
 
 const BUFFER: usize = 128 << 10;
 const CHECKPOINT: u64 = 4 << 20;
@@ -41,6 +46,9 @@ pub struct Settings {
     pub connections: usize,
     /// At most this many streams to one server, when set.
     pub host_connections: Option<usize>,
+    /// At most this many connections open to one server over all of the client's downloads, when
+    /// set. A stream over the limit waits for its turn.
+    pub server_connections: Option<usize>,
     /// No file is split into pieces smaller than this, in bytes. A stream that takes over part of
     /// another's piece leaves and takes at least this much, and never less than 1 MiB.
     pub min_split: u64,
@@ -66,6 +74,7 @@ impl Default for Settings {
         Self {
             connections: DEFAULT_CONNECTIONS,
             host_connections: None,
+            server_connections: None,
             min_split: 1,
             tries: 3,
             retry_wait: Duration::from_secs(1),
@@ -89,6 +98,10 @@ pub enum Error {
     Local(io::Error),
     /// The connection or the server failed on every attempt.
     Network(String),
+    /// The server refused with this HTTP status, on every attempt if it was one worth retrying.
+    Status(u16),
+    /// The server's HTTPS certificate is not one to trust.
+    Certificate,
     /// The server's answer can't be used, or the file failed its checksum.
     Invalid(String),
     /// [`Control::cancel`] ended it. What was received stays staged for the next run.
@@ -100,6 +113,8 @@ impl std::fmt::Display for Error {
         match self {
             Self::Local(e) => e.fmt(f),
             Self::Network(message) | Self::Invalid(message) => f.write_str(message),
+            Self::Status(status) => write!(f, "HTTP {status}"),
+            Self::Certificate => f.write_str("the server's HTTPS certificate is not trusted"),
             Self::Cancelled => f.write_str("download interrupted"),
         }
     }
@@ -107,11 +122,26 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// Why an attempt failed that is worth making again.
+#[derive(Debug)]
+pub(crate) enum Cause {
+    Status(u16),
+    Connection(String),
+}
+
+impl<T: Into<String>> From<T> for Cause {
+    fn from(message: T) -> Self {
+        Self::Connection(message.into())
+    }
+}
+
 #[derive(Debug)]
 pub(crate) enum Failure {
     Local(io::Error),
-    Retry(String, Option<Duration>),
+    Retry(Cause, Option<Duration>),
     Invalid(String),
+    /// What the caller's [`Place`] said, or a refusal that another attempt won't change.
+    Final(Error),
     SingleStream,
     /// The download was paused: the stream drops its request and makes it again on resume.
     Paused,
@@ -128,7 +158,9 @@ impl From<Failure> for Error {
     fn from(failure: Failure) -> Self {
         match failure {
             Failure::Local(e) => Self::Local(e),
-            Failure::Retry(message, _) => Self::Network(message),
+            Failure::Retry(Cause::Status(status), _) => Self::Status(status),
+            Failure::Retry(Cause::Connection(message), _) => Self::Network(message),
+            Failure::Final(error) => error,
             Failure::Invalid(message) => Self::Invalid(message),
             Failure::SingleStream => Self::Invalid("server did not honor the byte range".into()),
             // A pause is waited out wherever it is raised; this is only a fallback.
@@ -233,6 +265,7 @@ pub struct Client {
     /// With [`Settings::overwrite`], which URL each file being written or already written came
     /// from: two URLs that a server gives one name must not replace each other's file.
     claims: Mutex<HashMap<PathBuf, Url>>,
+    hosts: Hosts,
 }
 
 impl Client {
@@ -250,7 +283,7 @@ impl Client {
             .timeout_per_write(Some(settings.timeout))
             .user_agent(settings.user_agent.as_str())
             .build();
-        Self { agent: config.into(), settings, claims: Mutex::default() }
+        Self { agent: config.into(), settings, claims: Mutex::default(), hosts: Hosts::default() }
     }
 
     pub fn settings(&self) -> &Settings {
@@ -270,16 +303,20 @@ impl Client {
         self.claims.lock().unwrap_or_else(|e| e.into_inner()).remove(path);
     }
 
+    /// The permit comes before the response: a pattern's bindings drop last to first, so the
+    /// connection closes before its place is given away.
     fn get(
         &self,
         control: &Control,
         url: &Url,
         range: Option<(u64, u64)>,
         validator: Option<&Validator>,
-    ) -> Result<(Url, Response)> {
+    ) -> Result<(Url, Permit<'_>, Response)> {
         let mut current = url.clone();
         for _ in 0..=10 {
             control.check()?;
+            let host = &current[url::Position::BeforeHost..url::Position::AfterPort];
+            let permit = self.hosts.enter(host, self.settings.server_connections, control)?;
             let mut req = self.agent.get(current.as_str()).header("accept-encoding", "identity");
             // Never forward caller-supplied credentials/headers to a different origin.
             if current.origin() == url.origin() {
@@ -295,8 +332,11 @@ impl Client {
             }
             let response = req.call().map_err(|e| {
                 // Do not place signed URLs or credentials in progress/error output.
+                if untrusted(&e) {
+                    return Failure::Final(Error::Certificate);
+                }
                 if let ureq::Error::Io(error) = &e {
-                    return Failure::Retry(format!("HTTP connection or I/O failed: {error}"), None);
+                    return Failure::Retry(format!("HTTP connection or I/O failed: {error}").into(), None);
                 }
                 let reason = match e {
                     ureq::Error::Timeout(_) => "HTTP request timed out",
@@ -309,11 +349,7 @@ impl Client {
             if matches!(status, 301 | 302 | 303 | 307 | 308) {
                 let location =
                     field(response.headers(), "location").ok_or_else(|| Failure::Invalid("redirect has no Location".into()))?;
-                let target = current.join(location).map_err(|_| Failure::Invalid("invalid HTTP redirect".into()))?;
-                let next = parse_url(target.as_str()).map_err(Failure::Invalid)?;
-                if current.scheme() == "https" && next.scheme() != "https" {
-                    return Err(Failure::Invalid("refusing an HTTPS-to-HTTP redirect".into()));
-                }
+                let next = redirect(&current, location)?;
                 current = next;
                 continue;
             }
@@ -321,15 +357,15 @@ impl Client {
                 let delay = field(response.headers(), "retry-after")
                     .and_then(|s| s.parse::<u64>().ok())
                     .map(|s| Duration::from_secs(s.min(3600)));
-                return Err(Failure::Retry(format!("HTTP {status}"), delay));
+                return Err(Failure::Retry(Cause::Status(status), delay));
             }
             if !matches!(status, 200 | 206 | 416) {
-                return Err(Failure::Invalid(format!("HTTP {status}")));
+                return Err(Failure::Final(Error::Status(status)));
             }
             if field(response.headers(), "content-encoding").is_some_and(|s| !s.eq_ignore_ascii_case("identity")) {
                 return Err(Failure::Invalid("server ignored Accept-Encoding: identity".into()));
             }
-            return Ok((current, response));
+            return Ok((current, permit, response));
         }
         Err(Failure::Invalid("too many HTTP redirects".into()))
     }
@@ -361,6 +397,27 @@ impl Client {
             }
         }
     }
+}
+
+/// Where a redirect leads, if it may be followed: never from HTTPS to HTTP.
+fn redirect(from: &Url, location: &str) -> Result<Url> {
+    let target = from.join(location).map_err(|_| Failure::Invalid("invalid HTTP redirect".into()))?;
+    let next = parse_url(target.as_str()).map_err(Failure::Invalid)?;
+    if from.scheme() == "https" && next.scheme() != "https" {
+        return Err(Failure::Invalid("refusing an HTTPS-to-HTTP redirect".into()));
+    }
+    Ok(next)
+}
+
+/// Whether a request failed because the server's certificate is not to be trusted, which trying
+/// again won't change.
+fn untrusted(error: &ureq::Error) -> bool {
+    let tls = match error {
+        ureq::Error::Rustls(e) => Some(e),
+        ureq::Error::Io(e) => e.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>()),
+        _ => None,
+    };
+    matches!(tls, Some(rustls::Error::InvalidCertificate(_)))
 }
 
 fn field<'a>(headers: &'a HeaderMap, key: &str) -> Option<&'a str> {
@@ -428,13 +485,24 @@ struct Representation<'a> {
 }
 
 /// The first answer, to a request for byte 0 alone.
-enum Probe {
+enum Probe<'a> {
     /// The server sent the whole file: it is read from this response.
-    Whole(Response),
+    Whole(Response, Permit<'a>),
     /// The server serves ranges of a file of `total` bytes.
     Ranges { effective_url: Url, total: u64, validator: Option<Validator> },
     /// Something else: fetch the file again in one piece.
     Again,
+}
+
+impl Probe<'_> {
+    /// The file's size, when the server said it.
+    fn total(&self) -> Option<u64> {
+        match self {
+            Self::Whole(response, _) => field(response.headers(), "content-length")?.parse().ok(),
+            Self::Ranges { total, .. } => Some(*total),
+            Self::Again => None,
+        }
+    }
 }
 
 /// One file to fetch: a URL and where it goes.
@@ -447,18 +515,49 @@ pub struct Request {
     pub rename: bool,
 }
 
+/// What the server said about a file, before any of it is written.
+#[derive(Clone, Copy, Debug)]
+pub struct Offer<'a> {
+    /// Where the file would go: the request's path, with the server's name when it may rename.
+    pub path: &'a Path,
+    /// Its size, when the server says.
+    pub total: Option<u64>,
+}
+
+/// Decides where a download goes, for a caller with its own rules for names and free space.
+/// Called on the download's thread, and never while it holds a lock.
+pub trait Place: Sync {
+    /// The path to stage and publish the file at. An error ends the download with it. The path
+    /// may be one whose partial download is there already, even if a file has since taken the name.
+    fn place(&self, offer: Offer) -> std::result::Result<PathBuf, Error>;
+
+    /// `path` was taken while the file came in: another free path in the same folder.
+    fn taken(&self, path: &Path) -> std::result::Result<PathBuf, Error>;
+
+    /// The file is whole and checked, and about to get its name.
+    fn complete(&self, _file: &std::fs::File) {}
+}
+
 /// One download, run with [`run`](Self::run) on a thread of the caller's choosing.
 pub struct Download {
     request: Request,
     path: Mutex<PathBuf>,
     control: Control,
     progress: Progress,
+    connections: Option<usize>,
 }
 
 impl Download {
     pub fn new(request: Request) -> Self {
         let path = Mutex::new(request.path.clone());
-        Self { request, path, control: Control::new(), progress: Progress::default() }
+        Self { request, path, control: Control::new(), progress: Progress::default(), connections: None }
+    }
+
+    /// Opens this many streams instead of [`Settings::connections`]. A partial file resumes only
+    /// with the number it was begun with.
+    pub fn with_connections(mut self, connections: usize) -> Self {
+        self.connections = Some(connections.max(1));
+        self
     }
 
     pub fn request(&self) -> &Request {
@@ -483,7 +582,25 @@ impl Download {
 
     /// Fetches the file, checks it and gives it its name. Returns its size.
     pub fn run(&self, client: &Client) -> std::result::Result<u64, Error> {
-        let job = Job { client, request: &self.request, path: &self.path, control: &self.control, progress: &self.progress };
+        self.run_in(client, None)
+    }
+
+    /// As [`run`](Self::run), but `place` decides where the file goes. Its folder must exist:
+    /// unlike `run`, this makes no folders, so a drive that was pulled out isn't written under.
+    pub fn run_placed(&self, client: &Client, place: &dyn Place) -> std::result::Result<u64, Error> {
+        self.run_in(client, Some(place))
+    }
+
+    fn run_in(&self, client: &Client, place: Option<&dyn Place>) -> std::result::Result<u64, Error> {
+        let job = Job {
+            client,
+            request: &self.request,
+            path: &self.path,
+            control: &self.control,
+            progress: &self.progress,
+            place,
+            connections: self.connections.unwrap_or(client.settings.connections),
+        };
         let result = job.fetch();
         if result.is_err() {
             self.progress.stop();
@@ -499,17 +616,19 @@ struct Job<'a> {
     path: &'a Mutex<PathBuf>,
     control: &'a Control,
     progress: &'a Progress,
+    place: Option<&'a dyn Place>,
+    connections: usize,
 }
 
 impl Job<'_> {
     /// One stream: fetches pieces until none are left for it.
-    fn stream<'a>(&self, stage: &Stage, entity: &Representation, pieces: &'a Pieces<'a>) -> Result<()> {
+    fn stream<'a>(&self, stage: &Stage, saver: &Saver, entity: &Representation, pieces: &'a Pieces<'a>) -> Result<()> {
         let mut speed = None;
         loop {
             self.control.wait()?;
             match pieces.next(speed)? {
                 Next::Take(piece) => {
-                    self.segment(stage, entity, &piece)?;
+                    self.segment(stage, saver, entity, &piece)?;
                     speed = piece.finish().or(speed);
                 }
                 Next::Wait => {}
@@ -518,7 +637,7 @@ impl Job<'_> {
         }
     }
 
-    fn segment(&self, stage: &Stage, entity: &Representation, piece: &Piece) -> Result<()> {
+    fn segment(&self, stage: &Stage, saver: &Saver, entity: &Representation, piece: &Piece) -> Result<()> {
         let (client, control, progress) = (self.client, self.control, self.progress);
         let (id, first, stream) = (piece.id, piece.first, &*piece.stream);
         let (mut pos, mut sum) = resume_prefix(stage, id, first, piece.len())?;
@@ -534,7 +653,8 @@ impl Job<'_> {
             }
             stream.set(StreamState::Connecting);
             let end = first + asked - 1;
-            let (effective, res) = client.get(control, &self.request.url, Some((first + pos, end)), entity.validator.as_ref())?;
+            let (effective, _permit, res) =
+                client.get(control, &self.request.url, Some((first + pos, end)), entity.validator.as_ref())?;
             if res.status().as_u16() != 206
                 || effective != *entity.effective_url
                 || content_range(res.headers()) != Some((first + pos, end, entity.total))
@@ -561,7 +681,7 @@ impl Job<'_> {
                     pos += n as u64;
                     progress.add(stream, n as u64);
                     if entity.checkpoint_safe && pos < asked && pos - saved >= CHECKPOINT {
-                        checkpoint(stage, id, first, pos, &sum)?;
+                        saver.range(id, first, pos, &sum)?;
                         saved = pos;
                     }
                 }
@@ -582,7 +702,7 @@ impl Job<'_> {
                     || matches!(result, Err(Failure::Retry(_, _) | Failure::Paused | Failure::Interrupted) if pos < asked))
             {
                 if pos > saved {
-                    checkpoint(stage, id, first, pos, &sum)?;
+                    saver.range(id, first, pos, &sum)?;
                     saved = pos;
                 }
             } else if matches!(result, Err(Failure::Retry(_, _) | Failure::Paused)) {
@@ -601,7 +721,7 @@ impl Job<'_> {
         result
     }
 
-    fn single(&self, stage: &Stage, first: Option<Response>) -> Result<u64> {
+    fn single(&self, stage: &Stage, first: Option<(Response, Permit<'_>)>) -> Result<u64> {
         let (client, control, progress) = (self.client, self.control, self.progress);
         control.wait()?;
         stage.reset()?;
@@ -614,10 +734,16 @@ impl Job<'_> {
             stage.payload.set_len(0)?;
             progress.restart(stream);
             stream.set(StreamState::Connecting);
-            let res = match first.take() {
-                Some(res) => res,
-                None => client.get(control, &self.request.url, None, None)?.1,
+            let (_permit, res) = match first.take() {
+                Some((res, permit)) => (permit, res),
+                None => {
+                    let (_, permit, res) = client.get(control, &self.request.url, None, None)?;
+                    (permit, res)
+                }
             };
+            if res.status().as_u16() == 416 {
+                return Err(Failure::Final(Error::Status(416)));
+            }
             if res.status().as_u16() != 200 || res.headers().contains_key("content-range") {
                 return Err(Failure::Invalid("expected a complete HTTP 200 response".into()));
             }
@@ -645,13 +771,13 @@ impl Job<'_> {
     }
 
     /// Asks for byte 0, and reads the file's name from the answer.
-    fn probe(&self) -> Result<(Probe, Option<Vec<u8>>)> {
+    fn probe(&self) -> Result<(Probe<'_>, Option<Vec<u8>>)> {
         let (client, control) = (self.client, self.control);
         let url = &self.request.url;
-        let (effective_url, probe) = client.retry(control, None, || client.get(control, url, Some((0, 0)), None))?;
+        let (effective_url, permit, probe) = client.retry(control, None, || client.get(control, url, Some((0, 0)), None))?;
         let name = probe.headers().get("content-disposition").and_then(|value| disposition_name(value.as_bytes()));
         if probe.status().as_u16() == 200 {
-            return Ok((Probe::Whole(probe), name));
+            return Ok((Probe::Whole(probe, permit), name));
         }
         let Some((0, 0, total)) = content_range(probe.headers()) else {
             return Ok((Probe::Again, name));
@@ -671,9 +797,9 @@ impl Job<'_> {
         Ok((Probe::Ranges { effective_url, total, validator }, name))
     }
 
-    fn transfer(&self, stage: &Stage, probe: Probe) -> Result<u64> {
+    fn transfer(&self, stage: &Stage, probe: Probe<'_>) -> Result<u64> {
         match probe {
-            Probe::Whole(response) => self.single(stage, Some(response)),
+            Probe::Whole(response, permit) => self.single(stage, Some((response, permit))),
             Probe::Again => self.single(stage, None),
             Probe::Ranges { effective_url, total, validator } => self.ranges(stage, effective_url, total, validator),
         }
@@ -686,7 +812,7 @@ impl Job<'_> {
 
         let opts = &client.settings;
         let count =
-            (opts.connections.min(opts.host_connections.unwrap_or(usize::MAX)) as u64).min((total / opts.min_split).max(1));
+            (self.connections.min(opts.host_connections.unwrap_or(usize::MAX)) as u64).min((total / opts.min_split).max(1));
         let mut key = Sha256::new();
         // The same key as xs-rs used, so its staged files resume.
         key.update(format!(
@@ -705,25 +831,32 @@ impl Job<'_> {
         stage.prepare(&key, total, opts.resume && verifiable)?;
         progress.set_total(Some(total));
         let layout = stage.layout(total).unwrap_or_else(|| even(total, count));
-        let save = |layout: &[(u64, u64)]| if verifiable { stage.save_layout(layout) } else { Ok(()) };
+        let saver = Saver::new(stage);
+        let save = |layout: &[(u64, u64)]| if verifiable { saver.layout(layout) } else { Ok(()) };
         let complete = |id, first, len| looks_complete(stage, id, first, len);
         let pieces = Pieces::new(progress, &layout, opts.min_split, complete, &save);
         let entity = Representation { effective_url: &effective_url, total, validator, checkpoint_safe: verifiable };
         let results = std::thread::scope(|s| {
-            let (entity, pieces) = (&entity, &pieces);
+            let (entity, pieces, saver) = (&entity, &pieces, &saver);
+            let saving = std::thread::Builder::new().name("download-save".into()).spawn_scoped(s, || saver.run());
+            if let Err(e) = saving {
+                return vec![Err(Failure::Local(e))];
+            }
             let workers: Vec<_> = (0..count)
                 .map(|id| {
                     std::thread::Builder::new()
                         .name(format!("download-{id}"))
-                        .spawn_scoped(s, move || self.stream(stage, entity, pieces))
+                        .spawn_scoped(s, move || self.stream(stage, saver, entity, pieces))
                 })
                 .collect();
-            workers
+            let results = workers
                 .into_iter()
                 .map(|handle| {
                     handle.map_err(Failure::Local)?.join().map_err(|_| Failure::Invalid("range worker panicked".into()))?
                 })
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            saver.finish();
+            results
         });
         if results.iter().any(|r| matches!(r, Err(Failure::SingleStream))) {
             // Never mix different representations. Restart from one fresh HTTP response.
@@ -734,6 +867,7 @@ impl Job<'_> {
         for result in results {
             result?;
         }
+        saver.result()?;
         Ok(total)
     }
 
@@ -744,6 +878,10 @@ impl Job<'_> {
         let path = match name.filter(|_| self.request.rename) {
             Some(name) => self.request.path.with_file_name(std::ffi::OsStr::from_bytes(&name)),
             None => self.request.path.clone(),
+        };
+        let path = match self.place {
+            Some(place) => place.place(Offer { path: &path, total: probe.total() }).map_err(Failure::Final)?,
+            None => path,
         };
         self.path.lock().unwrap_or_else(|e| e.into_inner()).clone_from(&path);
         if !opts.overwrite {
@@ -758,11 +896,29 @@ impl Job<'_> {
         result
     }
 
+    /// Gives the staged file its name, or the next one its [`Place`] offers if that is taken.
+    fn publish(&self, stage: &Stage, path: &Path) -> Result<()> {
+        let Some(place) = self.place else { return Ok(stage.publish(path, self.client.settings.overwrite)?) };
+        place.complete(&stage.payload);
+        let mut path = path.to_path_buf();
+        loop {
+            match stage.publish(&path, false) {
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    path = place.taken(&path).map_err(Failure::Final)?;
+                    self.path.lock().unwrap_or_else(|e| e.into_inner()).clone_from(&path);
+                }
+                result => return Ok(result?),
+            }
+        }
+    }
+
     /// Stages, checks and publishes the file at `path`.
-    fn save(&self, path: &Path, probe: Probe) -> Result<u64> {
+    fn save(&self, path: &Path, probe: Probe<'_>) -> Result<u64> {
         let (opts, control) = (&self.client.settings, self.control);
-        check_destination(path, opts.overwrite)?;
-        std::fs::create_dir_all(parent(path))?;
+        if self.place.is_none() {
+            check_destination(path, opts.overwrite)?;
+            std::fs::create_dir_all(parent(path))?;
+        }
         let stage = Stage::open(path)?;
         let result = (|| {
             let size = self.transfer(&stage, probe)?;
@@ -776,13 +932,29 @@ impl Job<'_> {
                 }
             }
             control.wait()?;
-            stage.publish(path, opts.overwrite)?;
+            self.publish(&stage, path)?;
             self.progress.finish(size);
             Ok(size)
         })();
-        if result.is_err() && !opts.resume {
+        // A refusal before the first byte leaves nothing to continue from.
+        let empty = || stage.payload.metadata().is_ok_and(|payload| payload.len() == 0);
+        if result.is_err() && (!opts.resume || empty()) {
             stage.clean();
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redirects_never_leave_https() {
+        let from = |url: &str, to| redirect(&parse_url(url).unwrap(), to).map(String::from);
+        assert_eq!(from("https://a/x/y", "z").unwrap(), "https://a/x/z");
+        assert_eq!(from("http://a/x", "https://b/").unwrap(), "https://b/");
+        assert!(matches!(from("https://a/x", "http://a/x"), Err(Failure::Invalid(_))));
+        assert!(matches!(from("https://a/x", "ftp://a/x"), Err(Failure::Invalid(_))));
     }
 }

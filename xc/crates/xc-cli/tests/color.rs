@@ -21,7 +21,7 @@ fn color_override_and_environment_precedence_apply_to_redirected_errors() {
             .args(["list", "not-an-existing-xc-fixture.tar"])
             .output()
             .unwrap();
-        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(output.status.code(), Some(3));
         let text = String::from_utf8(output.stderr).unwrap();
         assert_eq!(text.contains("\x1b[1;38;2;18;52;86m"), escape, "{text}");
         assert_eq!(text.contains('\x1b'), escape, "{text}");

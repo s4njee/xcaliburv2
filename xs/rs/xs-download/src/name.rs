@@ -18,6 +18,17 @@ pub fn remote_name(bytes: &[u8]) -> bool {
     safe_name(bytes) && !bytes.starts_with(b"-") && !bytes.iter().any(|&b| b < 0x20 || b == 0x7f) && bytes.len() <= 255
 }
 
+/// The file name a URL ends in, decoded: `index.html` when its path ends in a slash. `None` when
+/// that name fails [`remote_name`].
+pub fn url_name(url: &url::Url) -> Option<Vec<u8>> {
+    let part = url.path().rsplit('/').next().unwrap_or_default();
+    if part.is_empty() {
+        return Some(b"index.html".to_vec());
+    }
+    // A decoded slash must never become a path separator: remote_name refuses it.
+    Some(percent_encoding::percent_decode_str(part).collect()).filter(|name: &Vec<u8>| remote_name(name))
+}
+
 /// The file name in a `Content-Disposition` value (RFC 6266), as bytes. `filename*` (RFC 5987,
 /// UTF-8 or ISO-8859-1) wins over `filename`; a name that fails [`remote_name`] is passed over.
 /// `None` when neither gives a usable name.

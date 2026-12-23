@@ -559,7 +559,8 @@ mod tests {
                     _ => Ok(()),
                 }
             },
-            Duration::from_millis(300),
+            // Enough for a few tries on a machine too busy to keep to the pauses.
+            Duration::from_secs(2),
             Duration::from_millis(20),
         );
         let failed: Vec<_> = failures

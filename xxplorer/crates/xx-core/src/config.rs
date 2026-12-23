@@ -102,6 +102,14 @@
 //! min_tile = 4                 # px; smaller items merge into their folder
 //! cache_scans = true           # keep the last scan of each folder to show at once next time
 //! threads = "auto"             # auto (min(32, 2 × CPUs)) or a number
+//!
+//! [downloads]                  # plan-downloads.md DL-03.8
+//! streams = 4                  # connections per download, 1–16
+//! at_once = 4                  # downloads running together, 1–16
+//! per_server = 8               # connections to one server over all downloads, 1–64
+//! folder = "~/Downloads"       # where links go when the folder in view can't take files
+//! clear_finished = "never"     # never, quit (gone at the next start) or day (a day later)
+//! toolbar_button = true        # the button; the panel stays in the menus and on its key
 //! ```
 
 use std::io::Write;
@@ -611,6 +619,17 @@ pub const SECTION_KEYS: &[(&str, &[(&str, &str)])] = &[
             ("diskusage", "threads"),
         ],
     ),
+    (
+        "downloads",
+        &[
+            ("downloads", "streams"),
+            ("downloads", "at_once"),
+            ("downloads", "per_server"),
+            ("downloads", "folder"),
+            ("downloads", "clear_finished"),
+            ("downloads", "toolbar_button"),
+        ],
+    ),
 ];
 
 /// The keys of the section `token` names (none for one without keys in this file).
@@ -660,6 +679,8 @@ pub struct Config {
     pub archives: ArchivePrefs,
     /// Disk usage (`[diskusage]`, plan-ncdu §10).
     pub disk_usage: DiskUsagePrefs,
+    /// Downloads (`[downloads]`, plan-downloads DL-03.8).
+    pub downloads: DownloadPrefs,
     /// Startup, sorting rules and typing (S10, S3, S20).
     pub general: GeneralPrefs,
     /// Application used by Open Terminal Here (`[general]`).
@@ -690,6 +711,7 @@ impl Default for Config {
             hidden: HiddenPrefs::default(),
             archives: ArchivePrefs::default(),
             disk_usage: DiskUsagePrefs::default(),
+            downloads: DownloadPrefs::default(),
             general: GeneralPrefs::default(),
             terminal: crate::terminal::TerminalApp::default(),
             previews: PreviewPrefs::default(),
@@ -1439,6 +1461,45 @@ token_enum!(
     DuColours { Type = "type", Age = "age" }
 );
 
+token_enum!(
+    /// When finished downloads leave the list (`[downloads] clear_finished`).
+    ClearFinished {
+        Never = "never",
+        /// Gone at the next start.
+        Quit = "quit",
+        Day = "day",
+    }
+);
+
+/// The `[downloads]` settings (plan-downloads DL-03.8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadPrefs {
+    /// Connections per download, 1–16.
+    pub streams: u32,
+    /// Downloads running together, 1–16.
+    pub at_once: u32,
+    /// Connections to one server over all downloads, 1–64.
+    pub per_server: u32,
+    /// Where links go when the folder in view can't take files; `None` is the system's
+    /// Downloads folder.
+    pub folder: Option<std::path::PathBuf>,
+    pub clear_finished: ClearFinished,
+    pub toolbar_button: bool,
+}
+
+impl Default for DownloadPrefs {
+    fn default() -> Self {
+        Self {
+            streams: 4,
+            at_once: 4,
+            per_server: 8,
+            folder: None,
+            clear_finished: ClearFinished::Never,
+            toolbar_button: true,
+        }
+    }
+}
+
 /// The `[diskusage]` settings (plan-ncdu §10).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiskUsagePrefs {
@@ -1651,6 +1712,9 @@ impl Config {
             }
         }
         if let Some(p) = parse_archives(&doc, &mut config.archives) {
+            problem = Some(p);
+        }
+        if let Some(p) = parse_downloads(&doc, &mut config.downloads) {
             problem = Some(p);
         }
         if let Some(p) = parse_disk_usage(&doc, &mut config.disk_usage) {
@@ -1868,6 +1932,49 @@ impl Config {
                 types.insert(kind.token(), false.into());
             }
             save_value(file, "previews", "types", types.into())?;
+        }
+        Ok(())
+    }
+
+    /// Write the `[downloads]` keys whose values differ between `old` and `new`.
+    pub fn save_downloads(
+        file: &Path,
+        old: &DownloadPrefs,
+        new: &DownloadPrefs,
+    ) -> std::io::Result<()> {
+        for (key, old, new) in [
+            ("streams", old.streams, new.streams),
+            ("at_once", old.at_once, new.at_once),
+            ("per_server", old.per_server, new.per_server),
+        ] {
+            if old != new {
+                save_value(file, "downloads", key, i64::from(new).into())?;
+            }
+        }
+        if old.folder != new.folder {
+            // Empty is the system's Downloads folder.
+            let folder = match &new.folder {
+                Some(folder) => folder.to_str().ok_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "the folder's name isn't valid text",
+                    )
+                })?,
+                None => "",
+            };
+            save_value(file, "downloads", "folder", folder.into())?;
+        }
+        if old.clear_finished != new.clear_finished {
+            let token = new.clear_finished.token();
+            save_value(file, "downloads", "clear_finished", token.into())?;
+        }
+        if old.toolbar_button != new.toolbar_button {
+            save_value(
+                file,
+                "downloads",
+                "toolbar_button",
+                new.toolbar_button.into(),
+            )?;
         }
         Ok(())
     }
@@ -2149,6 +2256,55 @@ fn parse_files(doc: &DocumentMut, hidden: &mut HiddenPrefs) -> Option<Problem> {
         match patterns {
             Some(p) => hidden.patterns = p,
             None => bad("hide_patterns", "a list of strings, like [\"*~\"]"),
+        }
+    }
+    problem
+}
+
+/// Read the `[downloads]` table into `prefs`; the last problem found, if any. A key with a bad
+/// value keeps its default.
+fn parse_downloads(doc: &DocumentMut, prefs: &mut DownloadPrefs) -> Option<Problem> {
+    let table = doc.get("downloads")?;
+    let get = |key: &str| table.get(key).and_then(Item::as_value);
+    let mut problem = None;
+    let mut bad = |key: &str, what: String| {
+        problem = Some(Problem(format!(
+            "config.toml: downloads.{key} must be {what}"
+        )));
+    };
+    for (key, most, slot) in [
+        ("streams", 16, &mut prefs.streams),
+        ("at_once", 16, &mut prefs.at_once),
+        ("per_server", 64, &mut prefs.per_server),
+    ] {
+        if let Some(value) = get(key) {
+            match value.as_integer().filter(|n| (1..=most).contains(n)) {
+                Some(n) => *slot = n as u32,
+                None => bad(key, format!("a number from 1 to {most}")),
+            }
+        }
+    }
+    if let Some(value) = get("folder") {
+        match value.as_str() {
+            Some("") => prefs.folder = None,
+            Some("~") => prefs.folder = Some(crate::paths::home()),
+            Some(text) if text.starts_with("~/") => {
+                prefs.folder = Some(crate::paths::home().join(&text[2..]));
+            }
+            Some(text) if text.starts_with('/') => prefs.folder = Some(text.into()),
+            _ => bad("folder", "an absolute path or a ~/ path".into()),
+        }
+    }
+    if let Some(value) = get("clear_finished") {
+        match value.as_str().and_then(ClearFinished::from_token) {
+            Some(when) => prefs.clear_finished = when,
+            None => bad("clear_finished", "\"never\" or \"quit\" or \"day\"".into()),
+        }
+    }
+    if let Some(value) = get("toolbar_button") {
+        match value.as_bool() {
+            Some(on) => prefs.toolbar_button = on,
+            None => bad("toolbar_button", "true or false".into()),
         }
     }
     problem
@@ -2718,6 +2874,39 @@ mod tests {
     }
 
     #[test]
+    fn downloads_table_reads_and_saves() {
+        let (config, problem) = Config::parse(
+            "[downloads]\nstreams = 8\nat_once = 0\nfolder = \"~/Inbox\"\n\
+             clear_finished = \"day\"\ntoolbar_button = false\n",
+        );
+        assert_eq!(
+            config.downloads,
+            DownloadPrefs {
+                streams: 8,
+                folder: Some(crate::paths::home().join("Inbox")),
+                clear_finished: ClearFinished::Day,
+                toolbar_button: false,
+                ..DownloadPrefs::default()
+            }
+        );
+        assert!(problem.unwrap().0.contains("at_once"));
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        std::fs::write(&file, "[downloads]\nstreams = 4 # keep\n").unwrap();
+        let new = DownloadPrefs {
+            per_server: 16,
+            folder: Some("/data/in".into()),
+            clear_finished: ClearFinished::Quit,
+            ..DownloadPrefs::default()
+        };
+        Config::save_downloads(&file, &DownloadPrefs::default(), &new).unwrap();
+        assert_eq!(Config::load(&file).0.downloads, new);
+        assert!(std::fs::read_to_string(&file).unwrap().contains("# keep"));
+        Config::save_downloads(&file, &new, &DownloadPrefs::default()).unwrap();
+        assert_eq!(Config::load(&file).0.downloads, DownloadPrefs::default());
+    }
+
+    #[test]
     fn diskusage_table_reads_and_saves() {
         let (config, problem) = Config::parse(
             "[diskusage]\nsize = \"apparent\"\none_filesystem = false\nhidden = \"follow\"\n\
@@ -2947,6 +3136,7 @@ mod tests {
                     hidden: HiddenPrefs::default(),
                     archives: ArchivePrefs::default(),
                     disk_usage: DiskUsagePrefs::default(),
+                    downloads: DownloadPrefs::default(),
                     general: GeneralPrefs::default(),
                     terminal: crate::terminal::TerminalApp::Automatic,
                     previews: PreviewPrefs::default(),

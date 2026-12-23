@@ -210,8 +210,9 @@ pub(crate) fn name_error(err: io::Error, name: &OsStr) -> io::Error {
     }
 }
 
-/// The destination refuses `RENAME_NOREPLACE` itself rather than the rename (kernel NFS).
-pub(crate) fn no_replace_unsupported(err: Errno) -> bool {
+/// The filesystem refuses `RENAME_NOREPLACE` or `RENAME_EXCHANGE` itself rather than the rename
+/// (kernel NFS; exFAT and HFS+ on a Mac).
+pub(crate) fn rename_flags_unsupported(err: Errno) -> bool {
     err == Errno::INVAL || unsupported(err)
 }
 
@@ -340,6 +341,28 @@ impl Stamp {
             changed: other.changed,
             ..self
         } == other
+    }
+
+    /// What differs in `now`, for an error message.
+    #[cfg(target_os = "macos")]
+    pub fn difference(self, now: Option<Self>) -> String {
+        let Some(now) = now else {
+            return "it is gone".into();
+        };
+        let differs = [
+            ("identity", self.inode != now.inode),
+            ("kind", self.kind != now.kind),
+            ("size", self.len != now.len),
+            ("modification date", self.modified != now.modified),
+            ("permissions", self.mode != now.mode),
+            ("attributes", self.changed != now.changed),
+        ];
+        let names: Vec<_> = differs
+            .iter()
+            .filter(|(_, d)| *d)
+            .map(|(n, _)| *n)
+            .collect();
+        format!("different {}", names.join(", "))
     }
 
     pub fn modified_time(self) -> Option<std::time::SystemTime> {
@@ -665,7 +688,7 @@ impl Dir {
             rfs::renameat_with(&self.0, name, &target.0, target_name, flags)
         };
         match result {
-            Err(err) if no_replace_unsupported(err) => {}
+            Err(err) if rename_flags_unsupported(err) => {}
             other => return other.map_err(Into::into),
         }
         let kind = self

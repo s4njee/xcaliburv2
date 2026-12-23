@@ -10,6 +10,8 @@ description = "The GNU tar compatible frontend of xc, as a library; the xct prog
 [features]
 default = ["libarchive", "rar-create", "tape"]
 libarchive = ["xc-core/libarchive"]
+vendored-libarchive = ["libarchive", "xc-core/vendored-libarchive"]
+system-libarchive = ["libarchive", "xc-core/system-libarchive"]
 rar-create = ["xc-core/rar-create"]
 experimental-bzip3 = ["xc-core/experimental-bzip3"]
 # Linux tape devices (magnetic tape ioctls). Ignored on other systems.

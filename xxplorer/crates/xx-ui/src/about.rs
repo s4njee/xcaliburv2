@@ -211,6 +211,7 @@ const ACTIONS: &[(&str, Option<(Section, &str)>)] = &[
     ("NewWindow", Some((Tabs, "New window"))),
     ("Quit", Some((Tabs, "Quit"))),
     ("ToggleSplit", Some((Tabs, "Split view"))),
+    ("ShowDownloads", Some((View, "Show or hide downloads"))),
     ("FocusOtherPane", Some((Tabs, "Switch to the other pane"))),
     ("CopyToOtherPane", Some((Tabs, "Copy to the other pane"))),
     ("MoveToOtherPane", Some((Tabs, "Move to the other pane"))),
@@ -239,6 +240,9 @@ const ACTIONS: &[(&str, Option<(Section, &str)>)] = &[
     ("PalettePrevious", None),
     ("PaletteAccept", None),
     ("PaletteClose", None),
+    // Keys inside the Downloads panel.
+    ("AddDownloads", None),
+    ("CloseDownloads", None),
     ("OpenPalette", Some((Other, "Command palette"))),
 ];
 
