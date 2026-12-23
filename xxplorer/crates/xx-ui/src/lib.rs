@@ -8,6 +8,7 @@ pub use blackbird::csd;
 mod cli_tools;
 pub mod diskusage;
 mod doctor;
+mod downloads;
 mod drafts;
 pub mod extract;
 pub mod gallery;
@@ -288,6 +289,7 @@ pub fn init(cx: &mut App) {
         ..IconPrefs::default()
     });
     operations::init(cx);
+    downloads::init(cx);
     drafts::init(cx);
     quit::init(cx);
     #[cfg(target_os = "macos")]

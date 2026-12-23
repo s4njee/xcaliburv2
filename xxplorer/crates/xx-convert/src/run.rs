@@ -1434,14 +1434,13 @@ mod tests {
 
     #[test]
     fn image_batch_bounds_workers_pauses_both_and_keeps_committed_outputs_on_cancel() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let paths = ["slow.png", "quick.png", "waiting.png"].map(|name| dir.path().join(name));
         for path in &paths {
             fs::write(path, b"source").unwrap();
         }
         let program = dir.path().join("fake-vips");
-        fs::write(
+        Tools::test_program(
             &program,
             r#"#!/bin/sh
 root=${0%/*}
@@ -1460,9 +1459,7 @@ while [ "$i" -lt 300 ]; do
 done
 exit 99
 "#,
-        )
-        .unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let tools = Tools::test_vips(program);
         let job = Job::Image(crate::ImageJob {
             output: Output::default(),
@@ -1541,14 +1538,13 @@ exit 99
 
     #[test]
     fn one_image_failure_terminates_other_workers_without_cancelling_the_job() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let paths = ["slow.png", "broken.png", "waiting.png"].map(|name| dir.path().join(name));
         for path in &paths {
             fs::write(path, b"source").unwrap();
         }
         let program = dir.path().join("fake-vips");
-        fs::write(
+        Tools::test_program(
             &program,
             r#"#!/bin/sh
 root=${0%/*}
@@ -1569,9 +1565,7 @@ case "$name" in
   *) touch "$root/unexpected"; exit 99 ;;
 esac
 "#,
-        )
-        .unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let tools = Tools::test_vips(program);
         let control = JobControl::default();
         let started = Instant::now();
@@ -1606,7 +1600,6 @@ esac
 
     #[test]
     fn two_pass_failures_and_cancel_never_publish_or_leave_statistics() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("source.mp4");
         let prior = dir.path().join("source converted.mp4");
@@ -1616,8 +1609,7 @@ esac
         fs::write(&src, b"source media").unwrap();
         fs::write(&prior, b"existing complete video").unwrap();
         let script = |path: &Path, body: &str| {
-            fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+            Tools::test_program(path, &format!("#!/bin/sh\n{body}\n"));
         };
         script(
             &ffprobe,
@@ -1738,7 +1730,6 @@ esac
 
     #[test]
     fn partial_output_is_never_published_after_io_failure_kill_or_cancel() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("source.png");
         let existing = dir.path().join("source.webp");
@@ -1751,12 +1742,10 @@ esac
             ..crate::ImageJob::default()
         });
         let script = |body: &str| {
-            fs::write(
+            Tools::test_program(
                 &program,
-                format!("#!/bin/sh\nprintf partial > encoded.webp\n{body}\n"),
-            )
-            .unwrap();
-            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+                &format!("#!/bin/sh\nprintf partial > encoded.webp\n{body}\n"),
+            );
         };
         for failure in [
             "echo 'No space left on device' >&2; exit 1",

@@ -60,11 +60,47 @@ pub(crate) struct Stage {
     pub payload: File,
 }
 
+/// The private folder that holds the partial file for `dest`.
+fn stage_dir(dest: &Path) -> io::Result<PathBuf> {
+    let name = dest.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing output filename"))?;
+    let hash = Sha256::digest(name.as_bytes());
+    Ok(parent(dest).join(format!(".xs-download-{:x}.part", hash)))
+}
+
+/// The bytes an earlier run saved of the file for `dest`, which the next run checks and keeps.
+/// `None` when there is no partial file, or none that can resume.
+pub fn saved(dest: &Path) -> Option<u64> {
+    let dir = stage_dir(dest).ok()?;
+    fs::symlink_metadata(dir.join("identity")).ok()?;
+    let mut bytes = 0u64;
+    for entry in fs::read_dir(&dir).ok()?.flatten() {
+        if entry.file_name().as_bytes().starts_with(b"range-") {
+            let record = fs::read_to_string(entry.path()).ok()?;
+            bytes = bytes.saturating_add(record.split_whitespace().next()?.parse().ok()?);
+        }
+    }
+    Some(bytes)
+}
+
+/// Deletes the partial file for `dest`, if there is one. Fails while a download is writing it.
+pub fn discard(dest: &Path) -> io::Result<()> {
+    let dir = stage_dir(dest)?;
+    match fs::symlink_metadata(&dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+        Ok(_) => {}
+    }
+    Stage::open(dest)?.clean();
+    match fs::symlink_metadata(&dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+        Ok(_) => Err(io::Error::other("could not delete the partial download")),
+    }
+}
+
 impl Stage {
     pub fn open(dest: &Path) -> io::Result<Self> {
-        let name = dest.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing output filename"))?;
-        let hash = Sha256::digest(name.as_bytes());
-        let dir = parent(dest).join(format!(".xs-download-{:x}.part", hash));
+        let dir = stage_dir(dest)?;
         match fs::DirBuilder::new().mode(0o700).create(&dir) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}

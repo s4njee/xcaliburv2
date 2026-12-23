@@ -17,6 +17,7 @@ mod diagnostics;
 mod dupes;
 mod edit;
 mod events;
+mod exit;
 mod extract;
 mod help;
 mod info;
@@ -195,7 +196,7 @@ enum Action {
         /// Archive to write. Use - for stdout.
         archive: PathBuf,
         /// Files or directories to add to the archive.
-        #[arg(required_unless_present = "git")]
+        #[arg(required_unless_present_any = ["git", "stored_as"])]
         paths: Vec<PathBuf>,
         /// Choose a format instead of inferring it from the archive suffix.
         #[arg(
@@ -599,6 +600,12 @@ enum Action {
     Test {
         /// Archive to test. Use - to read a tar stream from stdin.
         archive: PathBuf,
+        /// Verify only these archive members or directory subtrees.
+        #[arg(value_name = "MEMBER")]
+        members: Vec<PathBuf>,
+        /// Match a glob against archive paths. May be repeated.
+        #[arg(long, value_name = "PATTERN")]
+        glob: Vec<String>,
         #[command(flatten)]
         password: passwd::Input,
         #[command(flatten)]
@@ -778,7 +785,6 @@ pub fn main() {
     if wants_events(&cli) {
         events::start(subcommand().as_deref());
     }
-    let checking_archive = matches!(&cli.command, Action::Verify { .. });
     let job = CancelToken::new();
     let result = stdout::install_interrupt_handler(&job)
         .map_err(diagnostics::Diagnostic::from)
@@ -797,10 +803,10 @@ pub fn main() {
             } else {
                 error.report_interruption();
             }
-            exit(128 + libc::SIGINT);
+            exit(exit::INTERRUPTED);
         }
         if error.error.is::<logs::NoMatches>() {
-            exit(1);
+            exit(exit::FAILURE);
         }
         if stdout::is_stdout_closed(&error.error) {
             // The reader of stdout went away (`xc list archive | head`).
@@ -814,11 +820,7 @@ pub fn main() {
             exit(128 + libc::SIGPIPE);
         }
         error.report();
-        exit(if checking_archive {
-            verify::exit_status(&error.error)
-        } else {
-            1
-        });
+        exit(exit::status(&error.error));
     }
     exit(0);
 }
@@ -1405,6 +1407,8 @@ fn run(cli: Cli) -> Result<()> {
         }
         Action::Test {
             archive,
+            members,
+            glob,
             password,
             age,
             progress,
@@ -1417,12 +1421,17 @@ fn run(cli: Cli) -> Result<()> {
                 kind: Kind::Archive,
             };
             let keys = age.install(&password, &archive, true)?;
-            (
-                Request::Test(job::Test { archive }),
-                progress.mode(root),
-                job,
-                (password, keys),
-            )
+            let request = if members.is_empty() && glob.is_empty() {
+                Request::Test(job::Test { archive })
+            } else {
+                let selection = members
+                    .into_iter()
+                    .map(job::MemberSelector::Tree)
+                    .chain(glob.into_iter().map(job::MemberSelector::Glob))
+                    .collect();
+                Request::TestSelected(job::TestSelected { archive, selection })
+            };
+            (request, progress.mode(root), job, (password, keys))
         }
         Action::Extract {
             archive,
@@ -1518,17 +1527,19 @@ fn run(cli: Cli) -> Result<()> {
         .validate()
         .map_err(|error| diagnostics::validation_error(&request, error))?;
     let display = progress::terminal(mode, job);
-    let Request::Test(test) = &request else {
-        unreachable!("all other commands return from their arm");
+    let archive = match &request {
+        Request::Test(test) => &test.archive,
+        Request::TestSelected(test) => &test.archive,
+        _ => unreachable!("all other commands return from their arm"),
     };
     let (password, _keys) = password;
-    let outcome = password.access(&test.archive, true, || {
+    let outcome = password.access(archive, true, || {
         stdout::with_stdout(|stdout| job::run(&request, Some(stdout), display.progress()))
             .map_err(|error| diagnostics::job_error(&request, error))
     })?;
-    match (outcome, request) {
-        (job::Outcome::Tested { entries }, Request::Test(test)) => {
-            let archive = input_name(&test.archive);
+    match outcome {
+        job::Outcome::Tested { entries } => {
+            let archive = input_name(archive);
             let noun = if entries == 1 { "entry" } else { "entries" };
             display.finish_named(&format!("Tested {archive} ({entries} {noun})"));
         }
@@ -1641,9 +1652,9 @@ mod error_kinds {
             ),
             case(
                 "create: input with a parent component",
-                &["create", &p("out.tar"), &format!("{src}/../src")],
+                &["create", &p("out.tar"), "../src"],
                 "invalid_request",
-                "with a parent component",
+                "under a name with ..",
             ),
             case(
                 "create: tar.gz level out of range",

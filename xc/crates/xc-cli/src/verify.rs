@@ -7,9 +7,9 @@ use std::io::{self, BufReader, Read, Seek, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+use xc_core::Error;
 use xc_core::error::Context;
 use xc_core::manifest::{self, Algorithm, ArchiveCheck, Verification};
-use xc_core::{Error, ErrorKind};
 
 pub(crate) fn run(
     path: &Path,
@@ -307,38 +307,4 @@ fn check_sha256(
         },
         members: None,
     })
-}
-
-pub(crate) fn exit_status(error: &Error) -> i32 {
-    if error.is::<crate::warnings::StrictWarnings>() {
-        return 7;
-    }
-    match error.kind() {
-        ErrorKind::InvalidRequest => 2,
-        ErrorKind::Io {
-            os_error: Some(libc::ENOENT | libc::ENOTDIR),
-            ..
-        } => 3,
-        ErrorKind::NotAnArchive
-        | ErrorKind::UnsupportedFormat
-        | ErrorKind::UnsupportedMethod { .. } => 4,
-        ErrorKind::Corrupt { .. } | ErrorKind::Truncated => 5,
-        ErrorKind::Conflict => 6,
-        ErrorKind::UnknownSigner { .. } => 8,
-        ErrorKind::SignerOutOfScope { .. } => 9,
-        _ => 1,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn strict_warnings_have_their_own_verification_exit_status() {
-        let error = Error::from(io::Error::other(crate::warnings::StrictWarnings))
-            .with_kind(ErrorKind::InvalidRequest);
-        assert_eq!(exit_status(&error), 7);
-        assert_eq!(exit_status(&Error::new(ErrorKind::Other, "failure")), 1);
-    }
 }
