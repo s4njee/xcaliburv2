@@ -26,6 +26,12 @@ _xs() {
 '*--contimeout=[give up connecting over ssh after this long]:SECONDS:_default' \
 '*--newer-than=[copy only files changed since WHEN\: an age such as 7d, or a date]:WHEN:_default' \
 '*--older-than=[copy only files last changed before WHEN]:WHEN:_default' \
+'*--then=[after a copy without errors, run COMMAND on the computer that received it]:COMMAND:_default' \
+'*--then-if-changed=[as --then, if the copy changed files]:COMMAND:_default' \
+'*--usermap=[give files of some owners to others]:FROM:TO,...:_default' \
+'*--groupmap=[give files of some groups to others]:FROM:TO,...:_default' \
+'*-M+[give --fake-super or --super to the other end only]:OPTION:_default' \
+'*--remote-option=[give --fake-super or --super to the other end only]:OPTION:_default' \
 '*--reconnect=[when the connection of a remote copy is lost, connect again and go on, giving up after N failures in a row (default 12)]::N:_default' \
 '*--memory=[keep each end'\''s buffers within SIZE, at least 32M (default\: up to 128M, less when memory is short)]:SIZE:_default' \
 '*-j+[worker threads or connections per download (default 4)]:N:_default' \
@@ -75,6 +81,10 @@ _xs() {
 '--ipv4[connect over IPv4 only (ssh)]' \
 '-6[connect over IPv6 only (ssh)]' \
 '--ipv6[connect over IPv6 only (ssh)]' \
+'--notify[say on the desktop when the run has ended, or run COMMAND]' \
+'--allow-sleep[let this computer sleep during a long copy]' \
+'--remote-sudo[run the other end as root, where sudo needs no password for it]' \
+'--fake-super[keep owners, set-id bits and devices in an attribute of each file]' \
 '--eject[unmount the destination'\''s removable disk after a copy without errors]' \
 '--no-defaults[ignore ~/.config/xsync/config and \$XSYNC_OPTS, whose options go before the command line'\''s]' \
 '--confirm[say how much would be copied and how much room there is, and ask before starting]' \

@@ -23,7 +23,7 @@ _xs() {
 
     case "${cmd}" in
         xs)
-            opts="-a -n -B -y -4 -6 -j -z -e -s -x -k -c -d -o -i --archive --dry-run --safe-links --inplace --no-clone --plan --apply --no-mkpath --gitignore --no-git-dir --skip --only --block-size --fuzzy --checksum-choice --ipv4 --ipv6 --port --contimeout --newer-than --older-than --eject --no-defaults --confirm --reconnect --memory --no-atomic --trash --jobs --compress --no-auto-compress --direct --rsh --rsync-path --progress --install --upgrade --force --insecure-mirror --receiver-sandbox --no-fallback --require-same-version --require-version --require-pq --lanes --write-devices --force-device --no-verify --server --browse --download --split --max-connection-per-server --max-concurrent-downloads --min-split-size --continue --allow-overwrite --dir --out --input-file --checksum --max-tries --retry-wait --timeout --connect-timeout --header --user-agent --referer"
+            opts="-a -n -B -y -4 -6 -M -j -z -e -s -x -k -c -d -o -i --archive --dry-run --safe-links --inplace --no-clone --plan --apply --no-mkpath --gitignore --no-git-dir --skip --only --block-size --fuzzy --checksum-choice --ipv4 --ipv6 --port --contimeout --newer-than --older-than --then --then-if-changed --notify --allow-sleep --remote-sudo --usermap --groupmap --fake-super --remote-option --eject --no-defaults --confirm --reconnect --memory --no-atomic --trash --jobs --compress --no-auto-compress --direct --rsh --rsync-path --progress --install --upgrade --force --insecure-mirror --receiver-sandbox --no-fallback --require-same-version --require-version --require-pq --lanes --write-devices --force-device --no-verify --server --browse --download --split --max-connection-per-server --max-concurrent-downloads --min-split-size --continue --allow-overwrite --dir --out --input-file --checksum --max-tries --retry-wait --timeout --connect-timeout --header --user-agent --referer"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -70,6 +70,30 @@ _xs() {
                     return 0
                     ;;
                 --older-than)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --then)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --then-if-changed)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --usermap)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --groupmap)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --remote-option)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                -M)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;

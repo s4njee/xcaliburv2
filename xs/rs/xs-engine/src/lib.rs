@@ -3043,8 +3043,8 @@ usage: xs [options] SRC... DEST
       --remote-sudo         run the other end as root, where sudo needs no password for it
       --usermap=FROM:TO,... give files of some owners to others; --groupmap for groups
       --fake-super          keep owners, set-id bits and devices in an attribute of each
-                            file, for a destination without root; -M--fake-super does so at
-                            the other end
+                            file, for a destination without root
+  -M, --remote-option=OPT   give --fake-super or --super to the other end only
       --no-defaults         ignore ~/.config/xsync/config and $XSYNC_OPTS, whose options
                             go before the command line's
       --confirm             say how much would be copied and how much room there is, and

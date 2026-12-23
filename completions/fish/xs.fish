@@ -8,6 +8,11 @@ complete -c xs -l port -d 'the port of the remote ssh server' -r
 complete -c xs -l contimeout -d 'give up connecting over ssh after this long' -r
 complete -c xs -l newer-than -d 'copy only files changed since WHEN: an age such as 7d, or a date' -r
 complete -c xs -l older-than -d 'copy only files last changed before WHEN' -r
+complete -c xs -l then -d 'after a copy without errors, run COMMAND on the computer that received it' -r
+complete -c xs -l then-if-changed -d 'as --then, if the copy changed files' -r
+complete -c xs -l usermap -d 'give files of some owners to others' -r
+complete -c xs -l groupmap -d 'give files of some groups to others' -r
+complete -c xs -s M -l remote-option -d 'give --fake-super or --super to the other end only' -r
 complete -c xs -l reconnect -d 'when the connection of a remote copy is lost, connect again and go on, giving up after N failures in a row (default 12)' -r
 complete -c xs -l memory -d 'keep each end\'s buffers within SIZE, at least 32M (default: up to 128M, less when memory is short)' -r
 complete -c xs -s j -l jobs -d 'worker threads or connections per download (default 4)' -r
@@ -44,6 +49,10 @@ complete -c xs -l no-git-dir -d 'leave out .git too'
 complete -c xs -s y -l fuzzy -d 'compare a new file with one of a similar name in its folder'
 complete -c xs -s 4 -l ipv4 -d 'connect over IPv4 only (ssh)'
 complete -c xs -s 6 -l ipv6 -d 'connect over IPv6 only (ssh)'
+complete -c xs -l notify -d 'say on the desktop when the run has ended, or run COMMAND'
+complete -c xs -l allow-sleep -d 'let this computer sleep during a long copy'
+complete -c xs -l remote-sudo -d 'run the other end as root, where sudo needs no password for it'
+complete -c xs -l fake-super -d 'keep owners, set-id bits and devices in an attribute of each file'
 complete -c xs -l eject -d 'unmount the destination\'s removable disk after a copy without errors'
 complete -c xs -l no-defaults -d 'ignore ~/.config/xsync/config and $XSYNC_OPTS, whose options go before the command line\'s'
 complete -c xs -l confirm -d 'say how much would be copied and how much room there is, and ask before starting'
