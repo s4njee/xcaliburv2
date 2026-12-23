@@ -506,6 +506,7 @@ struct GeneralControls {
     empty_drives: Entity<Switch>,
     cloud_section: Entity<Switch>,
     airdrop: Entity<Switch>,
+    search_for: Entity<Switch>,
     locations_computer: Entity<Switch>,
     locations_disks: Entity<Switch>,
     locations_external: Entity<Switch>,
@@ -779,6 +780,7 @@ impl GeneralControls {
                 Switch::controlled("Match pictures, music and videos", prefs.match_contents)
             }),
             airdrop: cx.new(|_| Switch::controlled("Show AirDrop", prefs.airdrop)),
+            search_for: cx.new(|_| Switch::controlled("Show Search for", prefs.search_for)),
             locations_computer: cx
                 .new(|_| Switch::controlled("Computer", prefs.locations_computer)),
             locations_disks: cx.new(|_| Switch::controlled("Hard disks", prefs.locations_disks)),
@@ -997,6 +999,7 @@ impl GeneralControls {
             switch(&self.match_contents, cx, |p, on| p.match_contents = on),
             switch(&self.cloud_section, cx, |p, on| p.cloud_section = on),
             switch(&self.airdrop, cx, |p, on| p.airdrop = on),
+            switch(&self.search_for, cx, |p, on| p.search_for = on),
             switch(&self.locations_computer, cx, |p, on| {
                 p.locations_computer = on
             }),
@@ -1309,6 +1312,7 @@ impl GeneralControls {
             (&self.match_contents, prefs.match_contents),
             (&self.cloud_section, prefs.cloud_section),
             (&self.airdrop, prefs.airdrop),
+            (&self.search_for, prefs.search_for),
             (&self.locations_computer, prefs.locations_computer),
             (&self.locations_disks, prefs.locations_disks),
             (&self.locations_external, prefs.locations_external),
@@ -4266,6 +4270,11 @@ impl SettingsPane {
                         }),
                 )
                 .description(status_bar),
+            )
+            .row(
+                Row::new("Search for", div().child(self.general.search_for.clone())).description(
+                    "Documents, images, audio, videos and today's files, from anywhere in Home.",
+                ),
             )
             // The Mac lists what is in /Volumes, where a pool's datasets never are.
             .when(cfg!(target_os = "linux"), |form| {

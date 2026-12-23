@@ -104,6 +104,7 @@
 //! zfs_datasets = false         # list the ZFS datasets inside a listed pool or dataset too
 //! usage_bars = true            # a bar under each drive, how full it is
 //! system_mounts = false        # Linux: /boot, /home and the other disk mounts left out
+//! search_for = true            # "Search for": Documents, Images, Audio, Videos, Modified today
 //! empty_drives = false         # Linux: card readers and disc drives with nothing in them
 //! computer = true              # Mac, Locations (MAC-D3): the computer, then hard_disks,
 //!                              # external_disks, disk_images and servers, each true or false
@@ -574,6 +575,7 @@ pub const SECTION_KEYS: &[(&str, &[(&str, &str)])] = &[
             ("sidebar", "cloud"),
             ("sidebar", "cloud_apps"),
             ("sidebar", "airdrop"),
+            ("sidebar", "search_for"),
             ("sidebar", "computer"),
             ("sidebar", "hard_disks"),
             ("sidebar", "external_disks"),
@@ -1161,6 +1163,8 @@ pub struct GeneralPrefs {
     pub cloud_apps: bool,
     /// AirDrop in the sidebar (MAC-S5).
     pub airdrop: bool,
+    /// The sidebar's "Search for" group (V13).
+    pub search_for: bool,
     /// What the Mac's Locations section lists (MAC-D3), as Finder's settings choose.
     pub locations_computer: bool,
     pub locations_disks: bool,
@@ -1256,6 +1260,7 @@ impl Default for GeneralPrefs {
             cloud_section: true,
             cloud_apps: false,
             airdrop: true,
+            search_for: true,
             locations_computer: true,
             locations_disks: true,
             locations_external: true,
@@ -1309,7 +1314,7 @@ impl GeneralPrefs {
     }
 
     /// The `true`/`false` keys: table, key, field.
-    fn switches(&mut self) -> [(&'static str, &'static str, &mut bool); 34] {
+    fn switches(&mut self) -> [(&'static str, &'static str, &mut bool); 35] {
         [
             ("general", "startup_split", &mut self.startup_split),
             ("files", "natural_sort", &mut self.natural_sort),
@@ -1327,6 +1332,7 @@ impl GeneralPrefs {
             ("sidebar", "cloud", &mut self.cloud_section),
             ("sidebar", "cloud_apps", &mut self.cloud_apps),
             ("sidebar", "airdrop", &mut self.airdrop),
+            ("sidebar", "search_for", &mut self.search_for),
             ("sidebar", "computer", &mut self.locations_computer),
             ("sidebar", "hard_disks", &mut self.locations_disks),
             ("sidebar", "external_disks", &mut self.locations_external),
