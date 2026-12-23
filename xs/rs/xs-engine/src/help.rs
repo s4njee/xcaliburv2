@@ -10,6 +10,7 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
             ("xs -a photos /backup/", "copy the folder photos to /backup/photos"),
             ("xs -a photos/ /backup/", "copy what is in photos, not the folder itself, into /backup"),
             ("xs -a -n -i photos/ /backup/", "show what that copy would change, and change nothing"),
+            ("xs -a --explain=a.jpg photos/ /backup/", "say why that copy would send a file, or would not"),
             ("xs -a --confirm photos/ /backup/", "say how much it is, and ask before starting"),
         ],
     ),
@@ -251,7 +252,7 @@ mod tests {
     fn the_examples_are_commands_that_parse() {
         for (command, _) in EXAMPLES.iter().flat_map(|(_, commands)| commands.iter()) {
             let mut args: Vec<OsString> = command.split(' ').skip(1).map(|word| word.replace('\'', "").into()).collect();
-            args.retain(|arg| arg != "mv" && arg != "diff" && arg != "--confirm");
+            args.retain(|arg| arg != "mv" && arg != "diff" && arg != "--confirm" && !arg.to_string_lossy().starts_with("--explain"));
             assert!(crate::cli::parse(args).is_ok(), "{command}");
         }
     }

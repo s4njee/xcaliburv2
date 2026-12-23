@@ -50,6 +50,7 @@ mod confirm;
 mod defaults;
 mod diff;
 mod eject;
+mod explain;
 mod hints;
 mod plan;
 mod perms;
@@ -2793,7 +2794,7 @@ pub fn main() {
         std::process::exit(code);
     }
     if !server_mode {
-        if let Some(code) = plan::run(&args) {
+        if let Some(code) = explain::run(&args).or_else(|| plan::run(&args)) {
             transport::finish();
             std::process::exit(code);
         }
@@ -3024,6 +3025,8 @@ usage: xs [options] SRC... DEST
                             files' storage where the filesystem can clone them
       --plan=FILE           save what the copy would do in FILE, and change nothing else
       --apply=FILE          do what the plan in FILE says, unless either side changed since
+      --explain=PATH        say whether the copy would send this file, and why, and change
+                            nothing
       --no-mkpath           stop if the destination's parent folder is missing, rather
                             than create it and say so
       --gitignore           leave out what the source's .gitignore files name, in each
@@ -3149,6 +3152,7 @@ const OPTIONS: &[x_docs::Opt] = &[
     x_docs::Opt::flag(None, "no-clone", "write a local copy's bytes anew, instead of sharing large files' storage where the filesystem can clone them"),
     x_docs::Opt::value(None, "plan", "FILE", "save what the copy would do in FILE, and change nothing else"),
     x_docs::Opt::value(None, "apply", "FILE", "do what the plan in FILE says, unless either side changed since"),
+    x_docs::Opt::value(None, "explain", "PATH", "say whether the copy would send this file, and why, and change nothing"),
     x_docs::Opt::flag(None, "no-mkpath", "stop if the destination's parent folder is missing, rather than create it and say so"),
     x_docs::Opt::flag(None, "gitignore", "leave out what the source's .gitignore files name, in each folder as git does"),
     x_docs::Opt::flag(None, "no-git-dir", "leave out .git too"),

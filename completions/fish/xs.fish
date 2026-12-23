@@ -1,5 +1,6 @@
 complete -c xs -l plan -d 'save what the copy would do in FILE, and change nothing else' -r
 complete -c xs -l apply -d 'do what the plan in FILE says, unless either side changed since' -r
+complete -c xs -l explain -d 'say whether the copy would send this file, and why, and change nothing' -r
 complete -c xs -l skip -d 'leave out a named set: junk, caches, build or your own; `list` shows them' -r
 complete -c xs -l only -d 'copy only these paths inside the source, in their places' -r
 complete -c xs -s B -l block-size -d 'compare changed files in blocks of SIZE, 1K to 256K' -r

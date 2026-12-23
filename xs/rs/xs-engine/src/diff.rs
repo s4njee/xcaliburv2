@@ -71,7 +71,7 @@ impl Kind {
 }
 
 /// What differs about an entry, by the letters of rsync's code.
-fn attributes(code: &str) -> Vec<&'static str> {
+pub(crate) fn attributes(code: &str) -> Vec<&'static str> {
     const NAMES: [(usize, char, &str); 7] =
         [(4, 't', "time"), (5, 'p', "permissions"), (6, 'o', "owner"), (7, 'g', "group"), (9, 'a', "ACL"), (10, 'x', "attributes"), (4, 'T', "time")];
     NAMES.iter().filter(|(at, letter, _)| code.as_bytes().get(*at) == Some(&(*letter as u8))).map(|(_, _, name)| *name).collect()

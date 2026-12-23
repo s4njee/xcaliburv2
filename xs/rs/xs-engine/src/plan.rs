@@ -218,7 +218,7 @@ pub(crate) fn connection(cli: &Cli) -> Vec<OsString> {
 }
 
 /// What is at `cli`'s destination under `names`.
-fn look(cli: &Cli, names: &[Vec<u8>], lone: bool) -> Result<BTreeSet<String>, Failure> {
+pub(crate) fn look(cli: &Cli, names: &[Vec<u8>], lone: bool) -> Result<BTreeSet<String>, Failure> {
     if names.is_empty() {
         return Ok(BTreeSet::new());
     }
@@ -276,7 +276,7 @@ pub(crate) fn present(cli: &Cli, names: &[Vec<u8>]) -> Result<Vec<Vec<u8>>, Fail
 }
 
 /// The name in a line of a listing: mode, size, date, time and name.
-fn listed(line: &str) -> Option<Vec<u8>> {
+pub(crate) fn listed(line: &str) -> Option<Vec<u8>> {
     let (mode, rest) = line.split_once(' ')?;
     let name = rest.trim_start().splitn(4, ' ').nth(3)?;
     let name = if mode.starts_with('l') { name.split_once(" -> ").map_or(name, |(name, _)| name) } else { name };
@@ -285,7 +285,13 @@ fn listed(line: &str) -> Option<Vec<u8>> {
 
 /// A dry run of `args`, with `cli`'s paths: its exit code and output.
 pub(crate) fn dry_run(args: &[OsString], cli: &Cli) -> Result<(i32, String), Failure> {
-    let more = [crate::defaults::OFF, "--dry-run", "--no-fallback", "--no-progress", FORMAT].map(OsString::from);
+    dry_run_with(args, cli, &[])
+}
+
+/// The same, with `more` options.
+pub(crate) fn dry_run_with(args: &[OsString], cli: &Cli, more: &[&str]) -> Result<(i32, String), Failure> {
+    let ours = [crate::defaults::OFF, "--dry-run", "--no-fallback", "--no-progress", FORMAT];
+    let more: Vec<OsString> = more.iter().chain(&ours).map(OsString::from).collect();
     capture(&command(args, cli, &more))
 }
 

@@ -17,6 +17,7 @@ _xs() {
     _arguments "${_arguments_options[@]}" : \
 '*--plan=[save what the copy would do in FILE, and change nothing else]:FILE:_default' \
 '*--apply=[do what the plan in FILE says, unless either side changed since]:FILE:_default' \
+'*--explain=[say whether the copy would send this file, and why, and change nothing]:PATH:_default' \
 '*--skip=[leave out a named set\: junk, caches, build or your own; \`list\` shows them]:SET,...:_default' \
 '*--only=[copy only these paths inside the source, in their places]:PATH,...:_default' \
 '*-B+[compare changed files in blocks of SIZE, 1K to 256K]:SIZE:_default' \
