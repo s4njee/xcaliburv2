@@ -36,6 +36,7 @@ pub(super) mod data;
 mod delete;
 pub(super) mod dir;
 pub(super) mod index;
+mod similar;
 
 use data::{
     apply_write, cleanup_partial, data_charge, data_job, drain_writes, finish_ready, process_delta_request, settle,

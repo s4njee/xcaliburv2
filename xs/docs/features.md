@@ -162,8 +162,8 @@ the wire-protocol reference and interop peer; its own features are in [reference
 | Append | `--append`, `--append-verify` | Planned (P1-11) | |
 | Partial directory, temp directory | `--partial-dir`, `-T` | Available | |
 | Delayed updates | `--delay-updates` | Planned (P1-11) | |
-| Delta tuning | `-B`, `--checksum-choice` | Planned (P2-7) | |
-| Fuzzy basis | `-y` | Planned (P2-10) | |
+| Delta tuning | `-B`, `--checksum-choice` | Yes | Blocks of 1K to 256K; `xxh128` and `xxh3` only |
+| Fuzzy basis | `-y` | Yes | Same size and time, else the most alike name in the folder |
 | Delta chosen per file by cost | | Planned (W4) | Weighs link time saved against the receiver's basis read |
 | Pause and restart after a crash | | Planned (F19) | Skips finished directories after a restart |
 
@@ -203,7 +203,7 @@ More performance work is in [backlog.md](../backlog.md), under `OPT-`.
 | Works with the C++ `xs` | | Available | Either can be client or server; feature bits decide what is used |
 | Server mode | `--server` | Available | Started by the client through ssh |
 | Idle timeout | `--timeout=SECONDS` | Available | |
-| ssh options | `-4`, `-6`, `--port`, `--contimeout`, `-M` | Planned (P2-8) | |
+| ssh options | `-4`, `-6`, `--port`, `--contimeout` | Yes | Given to ssh. `-M` is planned (P2-8) |
 | Filename conversion | `--iconv` | Planned (P2-9) | |
 | Serve a tree to many small requests | `xs-rs --serve-fs` | Branch (`mount/serve-fs`) | The request/response mode behind the mount (section 15) |
 | iroh/QUIC transport | `iroh:KEY` | Planned (F8) | Dial by key, through NAT; designed in `mc.md` on `iroh` |

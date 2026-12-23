@@ -148,9 +148,10 @@ pub fn rsync_arguments(args: &[OsString]) -> Vec<OsString> {
 /// Whether to fall back: `--fallback`/`--no-fallback`, else `$XSYNC_FALLBACK` (0 is off).
 /// An explicit `--rsync-path` names the remote program, so its absence is an error.
 fn enabled(cli: &Cli) -> bool {
-    if cli.rsync_path.is_some() {
-        return false;
-    }
+    cli.rsync_path.is_none() && allowed(cli)
+}
+
+fn allowed(cli: &Cli) -> bool {
     cli.fallback.unwrap_or_else(|| std::env::var_os("XSYNC_FALLBACK").is_none_or(|value| value != "0"))
 }
 
@@ -168,7 +169,17 @@ fn find_rsync() -> Option<PathBuf> {
 /// Replace this process with rsync, or return the exit code when that is not possible.
 /// Replay stdin when a filter or `--files-from=-` has already consumed it.
 pub fn run_rsync(cli: &Cli, reason: &str, strict_code: i32, stdin: Option<&[u8]>) -> i32 {
-    if !enabled(cli) {
+    run(cli, reason, strict_code, stdin, enabled(cli), false)
+}
+
+/// For a server too old to list (P2-3). One that `--rsync-path` names has answered as xs, so
+/// it is no program for rsync, which gets its own.
+pub fn list_with_rsync(cli: &Cli, reason: &str, strict_code: i32, stdin: Option<&[u8]>) -> i32 {
+    run(cli, reason, strict_code, stdin, allowed(cli), true)
+}
+
+fn run(cli: &Cli, reason: &str, strict_code: i32, stdin: Option<&[u8]>, enabled: bool, own_program: bool) -> i32 {
+    if !enabled {
         eprintln!("xs: {reason}");
         return strict_code;
     }
@@ -183,7 +194,14 @@ pub fn run_rsync(cli: &Cli, reason: &str, strict_code: i32, stdin: Option<&[u8]>
     };
     eprintln!("xs: falling back to rsync: {reason}");
     let mut command = Command::new(&rsync);
-    command.args(rsync_arguments(&args));
+    let mut args = rsync_arguments(&args);
+    if own_program {
+        drop_options(&mut args, &["--rsync-path"]);
+    }
+    if !cli.paths.iter().any(|path| crate::cli::daemon_address(path)) {
+        over_ssh(&mut args, crate::remote::rsync_shell(cli));
+    }
+    command.args(args);
     if let Some(content) = cli.filter_stdin.as_deref().or(stdin) {
         match replay(content) {
             Ok(file) => {
@@ -200,6 +218,31 @@ pub fn run_rsync(cli: &Cli, reason: &str, strict_code: i32, stdin: Option<&[u8]>
     let error = command.exec();
     eprintln!("xs: cannot execute {}: {error}", rsync.display());
     crate::remote::NOT_FOUND
+}
+
+/// Take `--port` and `--contimeout`, which rsync knows for its daemon only, out of `args`, and
+/// give `shell`, which has them, as `-e`.
+fn over_ssh(args: &mut Vec<OsString>, shell: Option<OsString>) {
+    drop_options(args, &["--port", "--contimeout"]);
+    if let Some(shell) = shell {
+        let at = args.iter().position(|arg| arg == "--").unwrap_or(args.len());
+        args.splice(at..at, ["-e".into(), shell]);
+    }
+}
+
+/// Take the options `names`, which have values, out of `args`.
+fn drop_options(args: &mut Vec<OsString>, names: &[&str]) {
+    let mut value = false;
+    let mut ended = false;
+    args.retain(|arg| {
+        ended |= arg == "--";
+        if std::mem::take(&mut value) {
+            return false;
+        }
+        value = !ended && names.iter().any(|name| arg == name);
+        let joined = |name: &&str| arg.as_bytes().strip_prefix(name.as_bytes()).is_some_and(|rest| rest.starts_with(b"="));
+        ended || !(value || names.iter().any(joined))
+    });
 }
 
 /// An unlinked temporary file holding `content`, positioned at its start.
@@ -234,5 +277,12 @@ mod tests {
         assert_eq!(strip(&["--lanes", "3", "--lanes=4", "x"]), ["x"]);
         assert_eq!(strip(&["-a", "--", "-j", "--jobs"]), ["-a", "--", "-j", "--jobs"]);
         assert_eq!(strip(&["-f", "- *.o", "-j2"]), ["-f", "- *.o"]);
+    }
+
+    #[test]
+    fn rsync_gets_the_port_as_ssh_s() {
+        let mut args: Vec<OsString> = ["-a", "--port", "22", "-e", "x", "--contimeout=3", "s", "--", "--port=1"].map(OsString::from).to_vec();
+        over_ssh(&mut args, Some("ssh -p22".into()));
+        assert_eq!(args, ["-a", "-e", "x", "s", "-e", "ssh -p22", "--", "--port=1"]);
     }
 }

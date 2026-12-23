@@ -43,6 +43,7 @@ use crate::transfer::restart;
 use crate::trash::run::{is_trash, Had};
 
 use super::index::Listing;
+use super::similar;
 use super::Receiving;
 
 /// `trash::DIR`, as a listing has it.
@@ -673,6 +674,8 @@ pub(super) struct RecvDir {
     pub(super) existing: Vec<Option<Stat>>,
     pub(super) prefixes: HashMap<u32, ResumePrefix>,
     pub(super) delta_candidates: HashSet<u32>,
+    /// `--fuzzy`: the names here that new files are compared with.
+    pub(super) similar: HashMap<u32, std::ffi::OsString>,
     pub(super) delta_requested: HashSet<u32>,
     pub(super) bases: HashMap<u32, Arc<delta::DeltaBasis>>,
     /// The directory, open while files it needs are still to come.
@@ -1894,6 +1897,12 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
     let delta_enabled = features & feature::DELTA != 0;
     let mut prefixes = HashMap::new();
     let mut delta_candidates = HashSet::new();
+    let similar = if opts.fuzzy && opts.append == 0 && delta_enabled && !opts.dry_run {
+        let new = need.iter().filter(|&&index| existing_entries[index as usize].is_none()).map(|&index| (index, &entries[index as usize]));
+        similar::find(&dir_path, new.map(|(index, entry)| (index, &entry.name[..], entry.size, entry.attrs.mtime)))
+    } else {
+        HashMap::new()
+    };
     let mut f = Encoder::new();
     f.var(id as u64);
     if features & feature::PRUNE_EMPTY != 0 {
@@ -1928,7 +1937,8 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
             }
         }
         if delta_enabled {
-            let eligible = existing_entries[index as usize].as_ref().map(|m| m.is_file()).unwrap_or(false);
+            let eligible = existing_entries[index as usize].as_ref().map(|m| m.is_file()).unwrap_or(false)
+                || similar.contains_key(&index) && !prefixes.contains_key(&index);
             f.byte(u8::from(eligible));
             if eligible {
                 delta_candidates.insert(index);
@@ -1973,6 +1983,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                 existing: existing_entries,
                 prefixes,
                 delta_candidates,
+                similar,
                 delta_requested: HashSet::new(),
                 bases: HashMap::new(),
                 _charge: charge,

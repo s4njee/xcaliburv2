@@ -46,7 +46,39 @@ pub fn shell_string(cli: &Cli) -> OsString {
 
 /// The remote shell's words.
 pub fn shell_words(cli: &Cli) -> Vec<OsString> {
-    cli::split_words(&shell_string(cli))
+    let mut words = cli::split_words(&shell_string(cli));
+    if is_ssh(&words) {
+        if cli.ip_version != 0 {
+            words.push(format!("-{}", char::from(cli.ip_version)).into());
+        }
+        words.extend(ssh_options(cli));
+    }
+    words
+}
+
+fn is_ssh(words: &[OsString]) -> bool {
+    words.first().is_some_and(|word| std::path::Path::new(word).file_name() == Some(OsStr::new("ssh")))
+}
+
+/// ssh's words for `--port` and `--contimeout`.
+fn ssh_options(cli: &Cli) -> Vec<OsString> {
+    let port = cli.ssh_port.map(|port| format!("-p{port}").into());
+    let wait = cli.ssh_wait.map(|wait| format!("-oConnectTimeout={wait}").into());
+    port.into_iter().chain(wait).collect()
+}
+
+/// `-e`'s value for rsync, which has `--port` and `--contimeout` for its daemon only.
+pub fn rsync_shell(cli: &Cli) -> Option<OsString> {
+    let options = ssh_options(cli);
+    let mut shell = shell_string(cli);
+    if options.is_empty() || !is_ssh(&cli::split_words(&shell)) {
+        return None;
+    }
+    for option in options {
+        shell.push(" ");
+        shell.push(option);
+    }
+    Some(shell)
 }
 
 /// The remote shell's words, then the host.

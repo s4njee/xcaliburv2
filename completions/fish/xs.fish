@@ -2,6 +2,10 @@ complete -c xs -l plan -d 'save what the copy would do in FILE, and change nothi
 complete -c xs -l apply -d 'do what the plan in FILE says, unless either side changed since' -r
 complete -c xs -l skip -d 'leave out a named set: junk, caches, build or your own; `list` shows them' -r
 complete -c xs -l only -d 'copy only these paths inside the source, in their places' -r
+complete -c xs -s B -l block-size -d 'compare changed files in blocks of SIZE, 1K to 256K' -r
+complete -c xs -l checksum-choice -d 'xxh128, xxh3 or auto, which all mean what xs uses' -r
+complete -c xs -l port -d 'the port of the remote ssh server' -r
+complete -c xs -l contimeout -d 'give up connecting over ssh after this long' -r
 complete -c xs -l newer-than -d 'copy only files changed since WHEN: an age such as 7d, or a date' -r
 complete -c xs -l older-than -d 'copy only files last changed before WHEN' -r
 complete -c xs -l reconnect -d 'when the connection of a remote copy is lost, connect again and go on, giving up after N failures in a row (default 12)' -r
@@ -37,6 +41,9 @@ complete -c xs -l no-clone -d 'write a local copy\'s bytes anew, instead of shar
 complete -c xs -l no-mkpath -d 'stop if the destination\'s parent folder is missing, rather than create it and say so'
 complete -c xs -l gitignore -d 'leave out what the source\'s .gitignore files name, in each folder as git does'
 complete -c xs -l no-git-dir -d 'leave out .git too'
+complete -c xs -s y -l fuzzy -d 'compare a new file with one of a similar name in its folder'
+complete -c xs -s 4 -l ipv4 -d 'connect over IPv4 only (ssh)'
+complete -c xs -s 6 -l ipv6 -d 'connect over IPv6 only (ssh)'
 complete -c xs -l eject -d 'unmount the destination\'s removable disk after a copy without errors'
 complete -c xs -l no-defaults -d 'ignore ~/.config/xsync/config and $XSYNC_OPTS, whose options go before the command line\'s'
 complete -c xs -l confirm -d 'say how much would be copied and how much room there is, and ask before starting'

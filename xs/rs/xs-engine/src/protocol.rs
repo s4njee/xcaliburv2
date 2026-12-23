@@ -687,6 +687,10 @@ pub struct Options {
     /// `--newer-than` and `--older-than`: files changed from the first moment on and before the
     /// second.
     pub age: Option<(i64, i64)>,
+    /// `--block-size`: the bytes in a block of a delta, 0 to go by the file's size.
+    pub block_size: u32,
+    /// `--fuzzy`: compare a file that is new here with one of a similar name.
+    pub fuzzy: bool,
     /// Keep the start of a large file whose copy stops (UX-U30): what a client asks for when
     /// its options say nothing of such files. `keeps_large` is whether both ends do.
     pub keep_large: bool,
@@ -839,6 +843,8 @@ impl Default for Options {
             no_clone: false,
             direct_new: false,
             age: None,
+            block_size: 0,
+            fuzzy: false,
             keep_large: false,
             device_numbers: false,
             make_parents: false,

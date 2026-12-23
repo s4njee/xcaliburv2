@@ -115,6 +115,10 @@ pub struct Cli {
     pub mkpath_given: bool,
     /// `--eject` (`eject`).
     pub eject: bool,
+    /// `-4` or `-6`, as that digit; 0 for either. With `--port` and `--contimeout`, for ssh.
+    pub ip_version: u8,
+    pub ssh_port: Option<u32>,
+    pub ssh_wait: Option<u32>,
     /// `--gitignore` and `--no-git-dir`.
     pub gitignore: bool,
     pub no_git_dir: bool,
@@ -300,7 +304,6 @@ pub const OPEN_FAILED: &str = "failed to open ";
 const UNSUPPORTED: &[&str] = &[
     "usermap",
     "groupmap",
-    "fuzzy",
     "daemon",
     "write-batch",
     "read-batch",
@@ -318,16 +321,11 @@ const UNSUPPORTED: &[&str] = &[
     "copy-as",
     "early-input",
     "remote-option",
-    "block-size",
-    "checksum-choice",
-    "cc",
     "debug",
     "outbuf",
     "inc-recursive",
     "i-r",
     "no-protect-args",
-    "ipv4",
-    "ipv6",
     "msgs2stderr",
     "new-compress",
     "old-compress",
@@ -458,11 +456,29 @@ fn layout_options(options: &mut Options) -> Result<(), String> {
     Ok(())
 }
 
+/// `-B`: what delta blocks can be. rsync's own sizes start lower.
+fn block_size(value: &str) -> Result<u32, String> {
+    let size = xs_wire::io_control::parse_size(value, "block-size")?;
+    match u32::try_from(size) {
+        Ok(0) => Ok(0),
+        Ok(size) if size <= crate::delta::DELTA_MAX_BLOCK => Ok(size.max(1024)),
+        _ => Err(format!("--block-size must be at most 256K: {value}")),
+    }
+}
+
+/// `--checksum-choice`: rsync's names for the only checksums xs has.
+fn checksum_choice(value: &str) -> Result<(), String> {
+    let known = |name: &str| ["auto", "xxh128", "xxh3"].iter().any(|known| name.eq_ignore_ascii_case(known));
+    if value.split(',').count() <= 2 && value.split(',').all(known) {
+        return Ok(());
+    }
+    Err(format!("--checksum-choice={value}: xs has xxh128 for whole files and xxh3 for blocks, and no other"))
+}
+
 /// What the backlog plans for an option xs refuses, for its error message (UX-U44).
 fn planned(name: &str) -> Option<&'static str> {
     Some(match name {
-        "usermap" | "groupmap" | "super" | "fake-super" | "checksum-choice" | "block-size" | "ipv4" | "ipv6"
-        | "remote-option" | "iconv" | "fuzzy" => "planned",
+        "usermap" | "groupmap" | "super" | "fake-super" | "remote-option" | "iconv" => "planned",
         _ => return None,
     })
 }
@@ -745,9 +761,39 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
             }
             // For an rsync daemon, which xs leaves to rsync with the arguments as given. Over
             // a remote shell rsync ignores them, and so does xs.
+            if inline.is_none() && matches!(name, "fuzzy" | "no-fuzzy") {
+                cli.options.fuzzy = name == "fuzzy";
+                continue;
+            }
+            if inline.is_none() && matches!(name, "ipv4" | "ipv6") {
+                cli.ip_version = name.as_bytes()[3];
+                continue;
+            }
+            if matches!(name, "block-size" | "checksum-choice" | "cc") {
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| format!("--{name} needs a value"))?,
+                };
+                if name == "block-size" {
+                    cli.options.block_size = block_size(&text(&value))?;
+                } else {
+                    checksum_choice(&text(&value))?;
+                }
+                continue;
+            }
             if matches!(name, "port" | "address" | "sockopts" | "contimeout" | "password-file") {
-                if inline.is_none() {
-                    iter.next().ok_or_else(|| format!("--{name} needs a value"))?;
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or_else(|| format!("--{name} needs a value"))?,
+                };
+                // ssh has these two as well.
+                if matches!(name, "port" | "contimeout") && !as_rsync() {
+                    let number = value.to_str().and_then(|value| value.parse::<u32>().ok());
+                    let most = if name == "port" { 65535 } else { i32::MAX as u32 };
+                    let number = number.filter(|&number| number > 0 && number <= most);
+                    let number = number.ok_or_else(|| format!("--{name} needs a number from 1 to {most}: {}", value.to_string_lossy()))?;
+                    *(if name == "port" { &mut cli.ssh_port } else { &mut cli.ssh_wait }) = Some(number);
+                    continue;
                 }
                 if matches!(name, "contimeout" | "password-file") {
                     cli.daemon_only = Some(name.to_string());
@@ -1423,9 +1469,17 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                         };
                         cli.options.filters.add_filter(value.as_bytes())?;
                     }
-                    '4' => return Err(refused("ipv4", "xs")),
-                    '6' => return Err(refused("ipv6", "xs")),
-                    'B' => return Err(refused("block-size", "xs")),
+                    '4' | '6' => cli.ip_version = bytes[index - 1],
+                    'B' => {
+                        let value = if index < bytes.len() {
+                            let value = OsString::from_vec(bytes[index..].to_vec());
+                            index = bytes.len();
+                            value
+                        } else {
+                            iter.next().ok_or_else(|| "-B needs a size".to_string())?
+                        };
+                        cli.options.block_size = block_size(&text(&value))?;
+                    }
                     'T' => {
                         let value = if index < bytes.len() {
                             let value = OsString::from_vec(bytes[index..].to_vec());
@@ -1438,7 +1492,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                     }
                     'M' => return Err(refused("remote-option", "xs")),
                     'b' => cli.options.backup = true,
-                    'y' => return Err(refused("fuzzy", "xs")),
+                    'y' => cli.options.fuzzy = true,
                     _ => return Err(format!("-{ch}: unknown option")),
                 }
             }
@@ -1902,7 +1956,7 @@ mod tests {
         for option in ["--bogus", "--bogus=1", "-Z"] {
             assert!(parse(args(&[option, "src", "dst"])).is_err(), "{option}");
         }
-        for option in ["--fuzzy", "--block-size=4096", "--old-args", "--no-protect-args", "-B4096", "-y", "-4"] {
+        for option in ["--block-size=1M", "--old-args", "--no-protect-args", "-B1x", "--cc=md5", "--port=0", "--contimeout=x"] {
             assert!(parse(args(&[option, "src", "dst"])).is_err(), "{option}");
         }
         assert!(parse(args(&["--jobs", "src", "dst"])).is_err());
@@ -1910,10 +1964,8 @@ mod tests {
 
     #[test]
     fn a_refused_option_says_whether_it_is_planned() {
-        let error = parse(args(&["--fuzzy", "src", "dst"])).unwrap_err();
-        assert_eq!(error, "--fuzzy is not supported by xs yet (planned)");
-        let error = parse(args(&["-y", "src", "dst"])).unwrap_err();
-        assert!(error.ends_with("(planned)"), "{error}");
+        let error = parse(args(&["--iconv=utf8", "src", "dst"])).unwrap_err();
+        assert_eq!(error, "--iconv is not supported by xs yet (planned)");
         assert_eq!(parse(args(&["--daemon", "src", "dst"])).unwrap_err(), "--daemon is not supported by xs");
     }
 

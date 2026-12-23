@@ -1,0 +1,100 @@
+//! rsync's options for the connection and for the delta (P2-7, P2-8).
+
+mod support;
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+struct Lab(tempfile::TempDir);
+
+impl Lab {
+    /// A program named ssh that notes its arguments, then runs the command here.
+    fn new() -> Self {
+        let lab = Lab(tempfile::tempdir().unwrap());
+        for dir in ["src", "dst", "bin"] {
+            fs::create_dir(lab.path(dir)).unwrap();
+        }
+        let script = format!("#!/bin/sh\nfor a; do case $a in -G) exit 1;; esac; done\necho \"$@\" >> '{}'\nwhile [ \"$1\" != host ]; do shift; done\nshift\nexec sh -c \"$*\"\n", lab.path("asked").display());
+        fs::write(lab.path("bin/ssh"), script).unwrap();
+        fs::set_permissions(lab.path("bin/ssh"), fs::Permissions::from_mode(0o755)).unwrap();
+        lab
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.path().join(name)
+    }
+
+    fn run(&self, args: &[&str], push: bool) -> Output {
+        let (src, dst) = (format!("{}/", self.path("src").display()), format!("{}/", self.path("dst").display()));
+        let (from, to) = if push { (src, format!("host:{dst}")) } else { (format!("host:{src}"), dst) };
+        let mut command = Command::new(support::xs_rs());
+        command.env("PATH", format!("{}:{}", self.path("bin").display(), std::env::var("PATH").unwrap()));
+        command.env_remove("XSYNC_RSH").env_remove("RSYNC_RSH").env("XSYNC_CONFIG", "").env("XSYNC_FALLBACK", "0");
+        command.arg(format!("--rsync-path={}", support::xs_rs().display())).arg("-a").args(args).args([from, to]);
+        command.output().unwrap()
+    }
+
+    fn asked(&self) -> String {
+        fs::read_to_string(self.path("asked")).unwrap()
+    }
+}
+
+#[test]
+fn ssh_gets_the_port_the_address_family_and_the_time_to_wait() {
+    let lab = Lab::new();
+    fs::write(lab.path("src/file"), "content").unwrap();
+    let output = lab.run(&["-4", "--port=2222", "--contimeout", "7"], true);
+    assert!(output.status.success(), "{output:?}");
+    assert!(lab.path("dst/file").exists());
+    assert!(lab.asked().contains("-4 -p2222 -oConnectTimeout=7 "), "{}", lab.asked());
+    let output = lab.run(&["--ipv6"], false);
+    assert!(output.status.success() && lab.asked().lines().last().unwrap().contains("-6 "), "{output:?} {}", lab.asked());
+}
+
+#[test]
+fn a_smaller_block_finds_more_of_a_changed_file() {
+    let mut old: Vec<u8> = (0..4_000_000u32).flat_map(|n| (n.wrapping_mul(2_654_435_761) ^ n >> 7).to_le_bytes()).collect();
+    for push in [true, false] {
+        let sent = ["--block-size=1K", "-B256K"].map(|size| {
+            let lab = Lab::new();
+            fs::write(lab.path("dst/file"), &old).unwrap();
+            for at in (0..old.len()).step_by(1 << 20) {
+                old[at] ^= 1;
+            }
+            fs::write(lab.path("src/file"), &old).unwrap();
+            let output = lab.run(&["--stats", "--ignore-times", "--no-whole-file", "--no-compress", "--checksum-choice=xxh3,xxh128", size], push);
+            assert!(output.status.success(), "{output:?}");
+            assert!(fs::read(lab.path("dst/file")).unwrap() == old);
+            let said = String::from_utf8(output.stdout).unwrap();
+            let line = said.lines().find(|line| line.starts_with("Literal data:")).unwrap_or_else(|| panic!("{said}"));
+            line.chars().filter(char::is_ascii_digit).collect::<String>().parse::<u64>().unwrap()
+        });
+        assert!(sent[0] * 20 < sent[1], "push {push}: {sent:?}");
+    }
+}
+
+#[test]
+fn a_new_file_is_compared_with_one_of_a_similar_name() {
+    let old: Vec<u8> = (0..1_000_000u32).flat_map(|n| (n.wrapping_mul(2_654_435_761) ^ n >> 7).to_le_bytes()).collect();
+    let mut new = old.clone();
+    new.extend(b"one more line\n");
+    for push in [true, false] {
+        for (option, most) in [("-y", 100_000), ("--no-fuzzy", u64::MAX)] {
+            let lab = Lab::new();
+            fs::write(lab.path("dst/log-2026-11.txt"), &old).unwrap();
+            fs::write(lab.path("dst/other"), b"x".repeat(5000)).unwrap();
+            fs::write(lab.path("src/log-2026-12.txt"), &new).unwrap();
+            let output = lab.run(&["--stats", "-i", "--no-compress", option], push);
+            assert!(output.status.success(), "{output:?}");
+            assert!(fs::read(lab.path("dst/log-2026-12.txt")).unwrap() == new);
+            assert!(fs::read(lab.path("dst/log-2026-11.txt")).unwrap() == old);
+            let said = String::from_utf8(output.stdout).unwrap();
+            let line = said.lines().find(|line| line.starts_with("Literal data:")).unwrap_or_else(|| panic!("{said}"));
+            let sent: u64 = line.chars().filter(char::is_ascii_digit).collect::<String>().parse().unwrap();
+            assert!(sent < most && (option == "-y" || sent >= new.len() as u64), "push {push} {option}: {said}");
+            assert!(said.contains("+++++++++ log-2026-12.txt"), "{said}");
+        }
+    }
+}

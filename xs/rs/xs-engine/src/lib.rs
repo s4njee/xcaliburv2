@@ -249,7 +249,7 @@ const MAGIC: &[u8; 6] = b"XSYNC\x01";
 /// The `extended` feature bits this build has (`feature::EXTENDED`).
 pub(crate) const EXTENDED_SUPPORTED: u64 =
     extended::ERROR_RECORDS | extended::FILE_DIGESTS | extended::LOCAL_COPY | extended::DIRECT_NEW | extended::MEMORY | extended::KEEP_LARGE
-        | extended::DEVICE_NUMBERS | extended::FREE_SPACE | extended::MAKE_PARENTS | extended::FIT_DISK | extended::GITIGNORE | extended::AGE | extended::TRASH | extended::VERIFY;
+        | extended::DEVICE_NUMBERS | extended::FREE_SPACE | extended::MAKE_PARENTS | extended::FIT_DISK | extended::GITIGNORE | extended::AGE | extended::BLOCK_SIZE | extended::FUZZY | extended::TRASH | extended::VERIFY;
 
 /// `xs --version`'s line, which a server also gives in its HELLO answer (`feature::EXTENDED`).
 pub fn version_line() -> String {
@@ -275,6 +275,12 @@ fn client_extended(cli: &cli::Cli, local: bool, push: bool) -> u64 {
     }
     if push && cli.options.age.is_some() {
         wanted |= extended::AGE;
+    }
+    if push && cli.options.fuzzy {
+        wanted |= extended::FUZZY;
+    }
+    if push && cli.options.block_size != 0 {
+        wanted |= extended::BLOCK_SIZE;
     }
     if push && cli.options.direct_new {
         wanted |= extended::DIRECT_NEW;
@@ -1929,7 +1935,7 @@ fn open_peer(
         let _ = child.kill();
         let _ = child.wait();
         let stdin = (cli.files_from.as_deref() == Some(OsStr::new("-"))).then_some(files_content);
-        return Ok(Err(fallback::run_rsync(cli, "peer does not support source listing", 4, stdin)));
+        return Ok(Err(fallback::list_with_rsync(cli, "peer does not support source listing", 4, stdin)));
     }
     if cli.options.files_from_set && features & feature::FILES_FROM == 0 {
         eprintln!("xs: peer does not support --files-from");
@@ -2020,6 +2026,12 @@ fn configure_peer(peer: &mut Peer, cli: &mut cli::Cli, role: u8, files_content: 
     if cli.options.memory != 0 && peer.extended & extended::MEMORY == 0 && cli.verbose >= 0 {
         progress::eprint("xs: warning: the other end does not know --memory; it applies to this end only");
     }
+    if push && cli.options.block_size != 0 && peer.extended & extended::BLOCK_SIZE == 0 && cli.verbose >= 0 {
+        progress::eprint("xs: warning: the other end does not know --block-size and chooses the size itself");
+    }
+    if push && cli.options.fuzzy && peer.extended & extended::FUZZY == 0 && cli.verbose >= 0 {
+        progress::eprint("xs: warning: the other end does not know --fuzzy, so new files are sent whole");
+    }
     let local = peer.local;
     let Peer { child, control, input, output, features, extended: server_extended, .. } = peer;
     let features = *features;
@@ -2040,10 +2052,13 @@ fn configure_peer(peer: &mut Peer, cli: &mut cli::Cli, role: u8, files_content: 
         // An older peer would not expect the value that follows this bit.
         let wanted = if *server_extended & extended::MEMORY != 0 { wanted } else { wanted & !extended::MEMORY };
         let memory = (wanted & extended::MEMORY != 0).then_some(cli.options.memory);
+        // Nor this one's.
+        let wanted = if *server_extended & extended::BLOCK_SIZE != 0 { wanted } else { wanted & !extended::BLOCK_SIZE };
+        let block = (wanted & extended::BLOCK_SIZE != 0).then_some(u64::from(cli.options.block_size));
         // Of --trash and xs mv, the peer has what is asked for: checked above.
         let trash = cli.options.trash_request.as_ref().filter(|_| wanted & extended::TRASH != 0);
         let run = cli.options.verify.as_ref().or(trash).map(|run| run.text().into_bytes());
-        let config = Config::Extended { word: wanted, memory, age: cli.options.age.filter(|_| wanted & extended::AGE != 0), run }.encode();
+        let config = Config::Extended { word: wanted, memory, age: cli.options.age.filter(|_| wanted & extended::AGE != 0), block, run }.encode();
         xs_wire::write_frame(output, config.kind, &config.payload)?;
         output.flush()?;
         control.note_write(true);
@@ -2252,7 +2267,7 @@ fn host_direct(host: &x_hosts::Host) -> io::Result<bool> {
 fn host_transport(cli: &mut cli::Cli, specs: &[cli::RemoteSpec], remote: &[usize]) -> io::Result<HostTransport> {
     // A specified shell or remote program keeps its existing behavior. An SSH user,
     // IP literal with colons, or rsync daemon address is not an xsh peer alias.
-    if cli.rsh.is_some() || cli.rsync_path.is_some()
+    if cli.rsh.is_some() || cli.rsync_path.is_some() || cli.ssh_port.is_some() || cli.ip_version != 0
         || std::env::var_os("XSYNC_RSH").is_some() || std::env::var_os("RSYNC_RSH").is_some()
     {
         return Ok(HostTransport::Ssh);
@@ -2978,6 +2993,13 @@ usage: xs [options] SRC... DEST
       --skip=SET,...        leave out a named set: junk, caches, build or your own;
                             --skip=list shows what is in each
       --only=PATH,...       copy only these paths inside the source, in their places
+  -B, --block-size=SIZE     compare changed files in blocks of SIZE, 1K to 256K (default:
+                            by the size of the file)
+  -y, --fuzzy               compare a new file with one of a similar name in its folder
+      --checksum-choice=NAME  xxh128, xxh3 or auto, which all mean what xs uses
+  -4, --ipv4; -6, --ipv6    connect over IPv4 or IPv6 only (ssh)
+      --port=PORT           the port of the remote ssh server
+      --contimeout=SECONDS  give up connecting over ssh after this long
       --newer-than=WHEN     copy only files changed since WHEN: an age (90min, 12h, 7d, 2w,
                             6mo, 1y) or a date (2026-12-01)
       --older-than=WHEN     copy only files last changed before WHEN
@@ -3083,6 +3105,13 @@ const OPTIONS: &[x_docs::Opt] = &[
     x_docs::Opt::flag(None, "no-git-dir", "leave out .git too"),
     x_docs::Opt::value(None, "skip", "SET,...", "leave out a named set: junk, caches, build or your own; `list` shows them"),
     x_docs::Opt::value(None, "only", "PATH,...", "copy only these paths inside the source, in their places"),
+    x_docs::Opt::value(Some('B'), "block-size", "SIZE", "compare changed files in blocks of SIZE, 1K to 256K"),
+    x_docs::Opt::flag(Some('y'), "fuzzy", "compare a new file with one of a similar name in its folder"),
+    x_docs::Opt::value(None, "checksum-choice", "NAME", "xxh128, xxh3 or auto, which all mean what xs uses"),
+    x_docs::Opt::flag(Some('4'), "ipv4", "connect over IPv4 only (ssh)"),
+    x_docs::Opt::flag(Some('6'), "ipv6", "connect over IPv6 only (ssh)"),
+    x_docs::Opt::value(None, "port", "PORT", "the port of the remote ssh server"),
+    x_docs::Opt::value(None, "contimeout", "SECONDS", "give up connecting over ssh after this long"),
     x_docs::Opt::value(None, "newer-than", "WHEN", "copy only files changed since WHEN: an age such as 7d, or a date"),
     x_docs::Opt::value(None, "older-than", "WHEN", "copy only files last changed before WHEN"),
     x_docs::Opt::flag(None, "eject", "unmount the destination's removable disk after a copy without errors"),

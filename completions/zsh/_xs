@@ -19,6 +19,11 @@ _xs() {
 '*--apply=[do what the plan in FILE says, unless either side changed since]:FILE:_default' \
 '*--skip=[leave out a named set\: junk, caches, build or your own; \`list\` shows them]:SET,...:_default' \
 '*--only=[copy only these paths inside the source, in their places]:PATH,...:_default' \
+'*-B+[compare changed files in blocks of SIZE, 1K to 256K]:SIZE:_default' \
+'*--block-size=[compare changed files in blocks of SIZE, 1K to 256K]:SIZE:_default' \
+'*--checksum-choice=[xxh128, xxh3 or auto, which all mean what xs uses]:NAME:_default' \
+'*--port=[the port of the remote ssh server]:PORT:_default' \
+'*--contimeout=[give up connecting over ssh after this long]:SECONDS:_default' \
 '*--newer-than=[copy only files changed since WHEN\: an age such as 7d, or a date]:WHEN:_default' \
 '*--older-than=[copy only files last changed before WHEN]:WHEN:_default' \
 '*--reconnect=[when the connection of a remote copy is lost, connect again and go on, giving up after N failures in a row (default 12)]::N:_default' \
@@ -64,6 +69,12 @@ _xs() {
 '--no-mkpath[stop if the destination'\''s parent folder is missing, rather than create it and say so]' \
 '--gitignore[leave out what the source'\''s .gitignore files name, in each folder as git does]' \
 '--no-git-dir[leave out .git too]' \
+'-y[compare a new file with one of a similar name in its folder]' \
+'--fuzzy[compare a new file with one of a similar name in its folder]' \
+'-4[connect over IPv4 only (ssh)]' \
+'--ipv4[connect over IPv4 only (ssh)]' \
+'-6[connect over IPv6 only (ssh)]' \
+'--ipv6[connect over IPv6 only (ssh)]' \
 '--eject[unmount the destination'\''s removable disk after a copy without errors]' \
 '--no-defaults[ignore ~/.config/xsync/config and \$XSYNC_OPTS, whose options go before the command line'\''s]' \
 '--confirm[say how much would be copied and how much room there is, and ask before starting]' \
