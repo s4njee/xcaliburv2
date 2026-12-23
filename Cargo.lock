@@ -15199,6 +15199,7 @@ dependencies = [
  "anyhow",
  "clap",
  "crossterm",
+ "getrandom 0.3.4",
  "ignore",
  "libc",
  "serde",
