@@ -14998,6 +14998,7 @@ dependencies = [
  "ignore",
  "libc",
  "notify",
+ "proptest",
  "ratatui",
  "regex",
  "rusqlite",

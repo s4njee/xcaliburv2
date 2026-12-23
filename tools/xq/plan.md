@@ -61,7 +61,7 @@ on a pipe would lose its own input otherwise. xq adds `--progress=json` for jobs
 only: another may have an older tool. Progress lives in the daemon's memory, not the ledger.
 
 **Done** (2026-12-23): QA-2's completions, QC-6 (off unless `[pressure]` is set; tried with made-up
-figures only) and QI-5.
+figures only), QI-5 and QI-1 (timeouts are tested with real processes only, not in the simulation).
 
 Decided for services: a service is a job row for each instance, not a second kind of thing, so that
 names, logs, limits, events, `show` and `remove` work as they do for jobs. It is left out of the
@@ -554,7 +554,7 @@ xq jobs and xdis workers on apollo use the same cores, and neither knows about t
 
 ## 6. Robustness, security and platforms (QI)
 
-**QI-1: Tests the scheduler can be trusted with.** M.
+**QI-1: Tests the scheduler can be trusted with.** M. Done.
 - AC: a simulated clock and process table for the scheduler (windows, cron, backoff, timeouts,
   fair share), with property tests: no job starts twice, slots and leases are never exceeded,
   and a dependency never runs before its prerequisite.

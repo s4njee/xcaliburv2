@@ -35,6 +35,7 @@ xdis-ledger = { path = "../xdis/crates/xdis-ledger" }
 notify = { workspace = true, features = ["macos_fsevent"] }
 
 [dev-dependencies]
+proptest.workspace = true
 tempfile.workspace = true
 x-docs.workspace = true
 

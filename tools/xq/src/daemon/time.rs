@@ -2,6 +2,8 @@
 //! recurring jobs, windows that open and close, and conditions, which a thread of their own checks
 //! so that a slow answer never holds up the queue.
 
+use x_time::jiff::{Timestamp, tz::TimeZone};
+
 use super::*;
 use crate::timers::{Overlap, Timer};
 use crate::when::{Condition, Window};
@@ -46,9 +48,10 @@ fn window(config: &Config, job: &Job) -> Option<(Window, bool)> {
 }
 
 /// Why a job whose turn has come does not start yet, and when that may change.
-pub(super) fn holds_back(inner: &Inner, job: &Job) -> Option<(Why, Option<i64>)> {
+pub(super) fn holds_back(inner: &Inner, job: &Job, now_ms: i64) -> Option<(Why, Option<i64>)> {
     if let Some((window, _)) = window(&inner.config, job) {
-        let now = x_time::now();
+        let now = Timestamp::from_millisecond(now_ms).unwrap_or_default();
+        let now = now.to_zoned(TimeZone::system());
         if !window.open(&now) {
             let ms = window.change_ms(&now);
             return Some((Why::Window { ms }, Some(ms)));

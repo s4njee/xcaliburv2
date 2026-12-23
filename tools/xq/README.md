@@ -772,7 +772,10 @@ variables, `-w`, `-f` and `--now`, priorities and moves, timeouts, retries and t
 modes, and a ledger of 100,000 jobs. `tests/services.rs` does the same for services: restarts, crash
 loops, instances and rolling reloads, health, watched files, environment files, signals, merged logs,
 project files and metrics; `tests/time.rs` for timers, windows and batches, and `tests/views.rs`
-for progress, input, edits and the history. The man pages and completions are checked against the
+for progress, input, edits and the history. `tests/crash.rs` kills the daemon at random moments, and
+`src/daemon/sim.rs` checks the scheduler on random queues with a made-up clock: no double starts,
+slots and cores never exceeded, nothing before what it waits for, and nothing stuck. The man pages
+and completions are checked against the
 command line (`scripts/gen-docs.sh`).
 
 ## Not done yet

@@ -49,6 +49,8 @@ use crate::when;
 
 mod apps;
 mod past;
+#[cfg(test)]
+mod sim;
 mod strain;
 mod time;
 
@@ -673,7 +675,7 @@ fn plan(inner: &Inner, live: &[Job], states: &Deps, now: i64) -> Result<Plan, St
             plan.whys.insert(job.id, why);
             continue;
         }
-        if let Some((why, at)) = time::holds_back(inner, job) {
+        if let Some((why, at)) = time::holds_back(inner, job, now) {
             plan.next = match (plan.next, at) {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (a, b) => a.or(b),
