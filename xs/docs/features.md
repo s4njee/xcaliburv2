@@ -252,7 +252,7 @@ stats the destination in full.
 |---|---|---|---|
 | Change journals as the source of the walk | | Planned (F1) | |
 | A persistent index of the destination | | Planned (F2) | |
-| Watch mode: continuous one-way sync | `--watch` | Planned (F3) | |
+| Watch mode: continuous one-way sync | `--watch` | Partial (F3) | Linux (inotify) and macOS (FSEvents); elsewhere a full run every 60 s. Each run connects anew |
 
 ## 14. Backup, history and verification
 

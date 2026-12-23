@@ -1,7 +1,7 @@
 //! `--watch` (F3): keep a destination in step with its source as the source changes.
 //!
-//! The first run is an ordinary full transfer. Before it starts, inotify watches every
-//! directory of the source the filters keep, so nothing that changes during that run is
+//! The first run is an ordinary full transfer. Before it starts, inotify (on macOS FSEvents,
+//! see `watch/fsevents.rs`) watches every directory of the source the filters keep, so nothing that changes during that run is
 //! missed. From then on each change names its directory: once the source has been quiet
 //! for `--watch-delay` (and no file in it is still being written, up to `HOLD_LIMIT`),
 //! the directories that changed are listed in full and new directories are walked whole,
@@ -15,7 +15,7 @@
 //!
 //! Some changes need a full run: an inotify queue overflow, and a file with other hard
 //! links changed in place (its other names are in directories nobody named). Without
-//! inotify (not Linux, or out of watches), a full run every `POLL_INTERVAL` stands in.
+//! either (another system, a network drive on macOS, or out of watches), a full run every `POLL_INTERVAL` stands in.
 
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::{OsStr, OsString};
@@ -32,7 +32,7 @@ use crate::cli::Cli;
 /// The longest a run waits for files still being written, or for a source that is never
 /// quiet: something is copied at least this often.
 const HOLD_LIMIT: Duration = Duration::from_secs(60);
-/// Without inotify, how often a full run checks everything.
+/// Without reported changes, how often a full run checks everything.
 const POLL_INTERVAL: Duration = Duration::from_secs(60);
 /// The longest wait before trying a failed run again.
 const RETRY_LIMIT: Duration = Duration::from_secs(60);
@@ -157,7 +157,7 @@ struct Pending {
     last: Option<Instant>,
     /// The source directory itself was removed, moved or unmounted.
     root_gone: bool,
-    /// inotify is not there or ran out: full runs every `POLL_INTERVAL` stand in.
+    /// Changes are not reported, or inotify ran out: full runs every `POLL_INTERVAL` stand in.
     polling: bool,
 }
 
@@ -433,9 +433,17 @@ pub fn run(cli: &Cli) -> io::Result<i32> {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+mod fsevents;
+
+#[cfg(target_os = "macos")]
+fn start_watcher(source: &Path, opts: &crate::protocol::Options, _: i64, shared: Arc<Shared>) -> Result<(), String> {
+    fsevents::start(source, opts, shared)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn start_watcher(_: &Path, _: &crate::protocol::Options, _: i64, _: Arc<Shared>) -> Result<(), String> {
-    Err("this system has no inotify".into())
+    Err("this system does not report changes".into())
 }
 
 #[cfg(target_os = "linux")]

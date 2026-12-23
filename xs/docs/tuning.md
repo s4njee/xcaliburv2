@@ -193,7 +193,7 @@ cut that:
 |---|---|---|
 | `--dest-index` | Remembers what the destination held after the last clean run; a directory whose identity has not changed is not read again | Nothing else writing into the destination |
 | `--journal` | Asks the filesystem what changed since the last run | A source on ZFS |
-| `--watch` | Stays running and copies each change as it happens | Linux for inotify; elsewhere it polls |
+| `--watch` | Stays running and copies each change as it happens | Linux (inotify) and macOS (FSEvents); elsewhere, and on a network drive on macOS, it checks everything every 60 s |
 
 Things that make every run slower and are worth leaving out unless you need them: `-c` (both ends
 read every file), `-H`, `-A` and `-X` on trees that have none of them, and `--fsync`.
