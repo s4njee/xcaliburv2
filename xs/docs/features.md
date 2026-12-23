@@ -146,6 +146,7 @@ the wire-protocol reference and interop peer; its own features are in [reference
 | Comparing | `xs diff A B` | Available | Only in A, only in B, content, time and metadata, in words or with `--json`. Exits with 1 when they differ |
 | Why a file is sent | `--explain=PATH` | Available | Size, time, contents or missing, and why another is left alone. Changes nothing |
 | Short names | `xs place add NAME PLACE` | Available | `photos:` then works wherever xs takes a path, with the place's own options |
+| Moved files | `--detect-renames` | Available | A file over 1 MiB that was only moved in the source is made at the destination from the copy there. Contents are compared, never assumed. Smaller files are sent again |
 | After a copy | `--then`, `--then-if-changed`, `--notify` | Available | The command runs on the computer that received the copy. `--notify` uses the desktop's notifications, or a command of yours |
 | Staying awake | `--allow-sleep` | Available | From a minute into a copy this computer does not sleep while idle. Uses `caffeinate` or `systemd-inhibit` |
 | Far end as root | `--remote-sudo` | Available | Where sudo runs xs without a password; otherwise xs says the sudoers line |

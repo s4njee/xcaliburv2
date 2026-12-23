@@ -1930,12 +1930,20 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
     let delta_enabled = features & feature::DELTA != 0;
     let mut prefixes = HashMap::new();
     let mut delta_candidates = HashSet::new();
-    let similar = if opts.fuzzy && opts.append == 0 && delta_enabled && !opts.dry_run {
-        let new = need.iter().filter(|&&index| existing_entries[index as usize].is_none()).map(|&index| (index, &entries[index as usize]));
-        similar::find(&dir_path, new.map(|(index, entry)| (index, &entry.name[..], entry.size, entry.attrs.mtime)))
-    } else {
-        HashMap::new()
-    };
+    let mut similar = HashMap::new();
+    if (opts.fuzzy || opts.detect_renames) && opts.append == 0 && delta_enabled && !opts.dry_run {
+        let new = || {
+            let new = need.iter().filter(|&&index| existing_entries[index as usize].is_none()).map(|&index| (index, &entries[index as usize]));
+            new.map(|(index, entry)| (index, &entry.name[..], entry.size, entry.attrs.mtime))
+        };
+        if opts.fuzzy {
+            similar = similar::find(&dir_path, new());
+        }
+        if opts.detect_renames {
+            // The same size and time says more than a name that is like it.
+            similar.extend(similar::find_moved(&r.moved, r.dest, &rel, new()));
+        }
+    }
     let mut f = Encoder::new();
     f.var(id as u64);
     if features & feature::PRUNE_EMPTY != 0 {

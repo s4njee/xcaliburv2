@@ -48,6 +48,7 @@ complete -c xs -l no-mkpath -d 'stop if the destination\'s parent folder is miss
 complete -c xs -l gitignore -d 'leave out what the source\'s .gitignore files name, in each folder as git does'
 complete -c xs -l no-git-dir -d 'leave out .git too'
 complete -c xs -s y -l fuzzy -d 'compare a new file with one of a similar name in its folder'
+complete -c xs -l detect-renames -d 'do not send large files (over 1M) again that were only moved in the source'
 complete -c xs -s 4 -l ipv4 -d 'connect over IPv4 only (ssh)'
 complete -c xs -s 6 -l ipv6 -d 'connect over IPv6 only (ssh)'
 complete -c xs -l notify -d 'say on the desktop when the run has ended, or run COMMAND'

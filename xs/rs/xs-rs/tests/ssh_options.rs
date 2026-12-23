@@ -152,3 +152,34 @@ fn super_tries_what_only_root_may() {
         assert!(output.status.success(), "push {push}: {output:?}");
     }
 }
+
+#[test]
+fn a_moved_folder_is_not_sent_again() {
+    let content = |seed: u32| -> Vec<u8> { (0..400_000u32).flat_map(|n| (n.wrapping_mul(2_654_435_761).wrapping_add(seed) ^ n >> 7).to_le_bytes()).collect() };
+    for push in [true, false] {
+        for (option, most) in [("--detect-renames", 100_000), ("--no-detect-renames", u64::MAX)] {
+            let lab = Lab::new();
+            fs::create_dir_all(lab.path("src/holiday/2025")).unwrap();
+            // Of one size and one time, so that only the names tell them apart.
+            let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+            for n in 0..10 {
+                let path = lab.path(&format!("src/holiday/2025/{n}.jpg"));
+                fs::write(&path, content(n)).unwrap();
+                fs::File::options().write(true).open(&path).unwrap().set_modified(time).unwrap();
+            }
+            assert!(lab.run(&[], push).status.success());
+            fs::create_dir(lab.path("src/photos")).unwrap();
+            fs::rename(lab.path("src/holiday/2025"), lab.path("src/photos/summer")).unwrap();
+            let output = lab.run(&["--delete", "--stats", "--no-compress", option], push);
+            assert!(output.status.success(), "{output:?}");
+            for n in 0..10 {
+                assert!(fs::read(lab.path(&format!("dst/photos/summer/{n}.jpg"))).unwrap() == content(n));
+            }
+            assert!(!lab.path("dst/holiday/2025").exists());
+            let said = String::from_utf8(output.stdout).unwrap();
+            let line = said.lines().find(|line| line.starts_with("Literal data:")).unwrap_or_else(|| panic!("{said}"));
+            let sent: u64 = line.chars().filter(char::is_ascii_digit).collect::<String>().parse().unwrap();
+            assert!(sent < most && (most < u64::MAX || sent == 16_000_000), "push {push} {option}: {said}");
+        }
+    }
+}

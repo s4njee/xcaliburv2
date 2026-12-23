@@ -9,7 +9,7 @@ use std::ops::Deref;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
 
 use xs_wire::io_control::IoControl;
@@ -259,6 +259,8 @@ pub(super) struct Receiving<'a> {
     deleted: AtomicU64,
     /// --delete's extras, removed once every file is in place.
     deletions: Mutex<Vec<(delete::Candidate, DirectoryCharge)>>,
+    /// `--detect-renames`: what the destination held when the first new file came.
+    moved: OnceLock<similar::Index>,
     /// Deletions counted against --max-delete, and whether it stopped them.
     delete_count: AtomicU64,
     delete_limited: AtomicBool,
@@ -851,6 +853,7 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
         created_links: AtomicU64::new(0),
         deleted: AtomicU64::new(0),
         deletions: Mutex::new(Vec::new()),
+        moved: OnceLock::new(),
         delete_count: AtomicU64::new(0),
         digests: !opts.dry_run
             && if opts.am_server {

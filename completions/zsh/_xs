@@ -78,6 +78,7 @@ _xs() {
 '--no-git-dir[leave out .git too]' \
 '-y[compare a new file with one of a similar name in its folder]' \
 '--fuzzy[compare a new file with one of a similar name in its folder]' \
+'--detect-renames[do not send large files (over 1M) again that were only moved in the source]' \
 '-4[connect over IPv4 only (ssh)]' \
 '--ipv4[connect over IPv4 only (ssh)]' \
 '-6[connect over IPv6 only (ssh)]' \

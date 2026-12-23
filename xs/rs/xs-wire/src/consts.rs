@@ -309,6 +309,9 @@ pub mod extended {
     pub const NO_SUPER: u64 = 1 << 18;
     /// `--fake-super` for the other end (`-M--fake-super`), whichever way the copy goes.
     pub const FAKE_SUPER: u64 = 1 << 19;
+    /// `--detect-renames` (UX-U9): a push's receiver compares a new file with one of the same
+    /// size and time anywhere in the destination.
+    pub const RENAMES: u64 = 1 << 20;
 }
 
 /// The boolean options of HELLO, one byte each, in `WIRE_V3_BOOL_OPTS` order.

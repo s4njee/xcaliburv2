@@ -256,7 +256,7 @@ const MAGIC: &[u8; 6] = b"XSYNC\x01";
 /// The `extended` feature bits this build has (`feature::EXTENDED`).
 pub(crate) const EXTENDED_SUPPORTED: u64 =
     extended::ERROR_RECORDS | extended::FILE_DIGESTS | extended::LOCAL_COPY | extended::DIRECT_NEW | extended::MEMORY | extended::KEEP_LARGE
-        | extended::DEVICE_NUMBERS | extended::FREE_SPACE | extended::MAKE_PARENTS | extended::FIT_DISK | extended::GITIGNORE | extended::AGE | extended::BLOCK_SIZE | extended::FUZZY | extended::ID_MAPS | extended::SUPER | extended::NO_SUPER | extended::FAKE_SUPER | extended::TRASH | extended::VERIFY;
+        | extended::DEVICE_NUMBERS | extended::FREE_SPACE | extended::MAKE_PARENTS | extended::FIT_DISK | extended::GITIGNORE | extended::AGE | extended::BLOCK_SIZE | extended::FUZZY | extended::RENAMES | extended::ID_MAPS | extended::SUPER | extended::NO_SUPER | extended::FAKE_SUPER | extended::TRASH | extended::VERIFY;
 
 /// `xs --version`'s line, which a server also gives in its HELLO answer (`feature::EXTENDED`).
 pub fn version_line() -> String {
@@ -294,6 +294,9 @@ fn client_extended(cli: &cli::Cli, local: bool, push: bool) -> u64 {
     }
     if push && cli.options.fuzzy {
         wanted |= extended::FUZZY;
+    }
+    if push && cli.options.detect_renames {
+        wanted |= extended::RENAMES;
     }
     if push && cli.options.block_size != 0 {
         wanted |= extended::BLOCK_SIZE;
@@ -2057,6 +2060,9 @@ fn configure_peer(peer: &mut Peer, cli: &mut cli::Cli, role: u8, files_content: 
     if push && cli.options.fuzzy && peer.extended & extended::FUZZY == 0 && cli.verbose >= 0 {
         progress::eprint("xs: warning: the other end does not know --fuzzy, so new files are sent whole");
     }
+    if push && cli.options.detect_renames && peer.extended & extended::RENAMES == 0 && cli.verbose >= 0 {
+        progress::eprint("xs: warning: the other end does not know --detect-renames, so moved files are sent again");
+    }
     let local = peer.local;
     let Peer { child, control, input, output, features, extended: server_extended, .. } = peer;
     let features = *features;
@@ -3042,6 +3048,8 @@ usage: xs [options] SRC... DEST
   -B, --block-size=SIZE     compare changed files in blocks of SIZE, 1K to 256K (default:
                             by the size of the file)
   -y, --fuzzy               compare a new file with one of a similar name in its folder
+      --detect-renames      do not send large files (over 1M) again that were only moved:
+                            compare each with one of the same size and time elsewhere in DST
       --checksum-choice=NAME  xxh128, xxh3 or auto, which all mean what xs uses
   -4, --ipv4; -6, --ipv6    connect over IPv4 or IPv6 only (ssh)
       --port=PORT           the port of the remote ssh server
@@ -3164,6 +3172,7 @@ const OPTIONS: &[x_docs::Opt] = &[
     x_docs::Opt::value(None, "only", "PATH,...", "copy only these paths inside the source, in their places"),
     x_docs::Opt::value(Some('B'), "block-size", "SIZE", "compare changed files in blocks of SIZE, 1K to 256K"),
     x_docs::Opt::flag(Some('y'), "fuzzy", "compare a new file with one of a similar name in its folder"),
+    x_docs::Opt::flag(None, "detect-renames", "do not send large files (over 1M) again that were only moved in the source"),
     x_docs::Opt::value(None, "checksum-choice", "NAME", "xxh128, xxh3 or auto, which all mean what xs uses"),
     x_docs::Opt::flag(Some('4'), "ipv4", "connect over IPv4 only (ssh)"),
     x_docs::Opt::flag(Some('6'), "ipv6", "connect over IPv6 only (ssh)"),

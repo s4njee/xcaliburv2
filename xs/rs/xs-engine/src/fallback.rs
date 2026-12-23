@@ -66,6 +66,7 @@ const XS_ONLY: &[&str] = &[
     "atomic",
     "clone",
     "defaults",
+    "detect-renames",
     "eject",
     "gitignore",
     "git-dir",

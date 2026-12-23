@@ -702,6 +702,9 @@ pub struct Options {
     pub block_size: u32,
     /// `--fuzzy`: compare a file that is new here with one of a similar name.
     pub fuzzy: bool,
+    /// `--detect-renames`: compare a file that is new here with one of the same size and time
+    /// elsewhere in the destination.
+    pub detect_renames: bool,
     /// `--super` or `--no-super`: whether to do what only root may, whoever this is.
     pub super_user: Option<bool>,
     /// `--fake-super`: this end keeps what only root may set in an attribute (fake_super.rs).
@@ -860,6 +863,7 @@ impl Default for Options {
             age: None,
             block_size: 0,
             fuzzy: false,
+            detect_renames: false,
             super_user: None,
             fake_super: false,
             keep_large: false,

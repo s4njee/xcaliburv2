@@ -831,6 +831,10 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 *(if user { &mut cli.options.owner } else { &mut cli.options.group }) = true;
                 continue;
             }
+            if !as_rsync() && inline.is_none() && matches!(name, "detect-renames" | "no-detect-renames") {
+                cli.options.detect_renames = name == "detect-renames";
+                continue;
+            }
             if inline.is_none() && matches!(name, "fuzzy" | "no-fuzzy") {
                 cli.options.fuzzy = name == "fuzzy";
                 continue;
