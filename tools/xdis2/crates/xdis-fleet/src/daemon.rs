@@ -936,7 +936,12 @@ impl Coordinator {
                     &json!({"host":self.hosts[index].target.defaults.name,"message":message}),
                 )?;
             }
-            AgentReply::LimitsSet { cpus, lagging } => {
+            AgentReply::LimitsSet {
+                cpus,
+                lagging,
+                share,
+            } => {
+                self.hosts[index].share = share;
                 self.limits_set(index, cpus.as_deref(), lagging)?
             }
             AgentReply::LimitsRejected { message } => self.limits_rejected(index, &message)?,
@@ -2669,6 +2674,12 @@ impl Coordinator {
                     .yields
                     .filter(|yields| *yields != session.target.yields)
                     .map(|_| session.target.yields),
+                cpu: settings.cpu.or(session.target.cpu).filter(|cpu| *cpu < 100),
+                normal_cpu: settings
+                    .cpu
+                    .filter(|cpu| *cpu != session.target.cpu.unwrap_or(100))
+                    .map(|_| session.target.cpu.unwrap_or(100)),
+                share: session.share.clone(),
                 bandwidth: controls::limit_name(self.bandwidth(i, settings)),
                 normal_bandwidth: (self.bandwidth(i, settings) != session.target.bandwidth)
                     .then(|| xdis_core::bandwidth::show(session.target.bandwidth)),

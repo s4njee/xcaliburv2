@@ -341,7 +341,7 @@ impl Controls {
                         "↑ / ↓             Select queue, job or host",
                         "← / →             Select host",
                         "+ / −             Change host slots",
-                        "Enter             Edit the selected host: slots, cores, yield, memory",
+                        "Enter             Edit the selected host: slots, cores, CPU share, yield, memory",
                         "Space             Pause or resume selected host",
                         "d                 Drain or resume selected host",
                         "a                 Add a machine of hosts.toml to the fleet",

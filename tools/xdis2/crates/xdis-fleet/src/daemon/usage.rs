@@ -128,6 +128,7 @@ impl Coordinator {
                 "cores",
                 row.cores.clone().unwrap_or_else(|| target.file_cores()),
             ),
+            ("cpu", format!("{}%", row.cpu.or(target.cpu).unwrap_or(100))),
         ];
         // What a rule changes every day is no news.
         uses.retain(|(what, _)| !target.rules.contains_key(what));

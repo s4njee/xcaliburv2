@@ -45,3 +45,11 @@ pub fn is_video_name(name: &str) -> bool {
         !stem.is_empty() && VIDEO_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str())
     })
 }
+
+/// A share of the processor: `50` or `50%`.
+pub fn parse_percent(text: &str) -> Result<u8, String> {
+    let number = text.trim().trim_end_matches('%').trim_end().parse().ok();
+    number
+        .filter(|percent| (1..=100).contains(percent))
+        .ok_or_else(|| format!("cpu is a share of the processor from 1% to 100%, not {text:?}"))
+}

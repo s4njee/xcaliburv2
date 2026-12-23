@@ -11,6 +11,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use crate::quota;
 use nix::sys::signal::Signal as UnixSignal;
 use nix::sys::statvfs::statvfs;
 use nix::unistd::setsid;
@@ -20,7 +21,7 @@ use xdis_pipeline::{files, probe};
 use xdis_sched::{Memory, RESERVATION_WINDOW};
 use xdis_wire::{
     AgentFacts, AgentReply, AgentRequest, AgentStats, Assignment, Lease, LeaseReport, LeaseState,
-    Limits, Manifest, MuxInput, Progress, Signal, VERSION,
+    Limits, Manifest, MuxInput, Progress, Share, Signal, VERSION,
 };
 
 use crate::{Agent, CancelToken, Task, TaskError, check_failed, mem_available_mib, system};
@@ -347,7 +348,7 @@ fn handle(
             Ok(reply(lease, record.state.clone()))
         }),
         AgentRequest::SetLimits { limits } => Ok(match apply_limits(registry, limits) {
-            Ok((cpus, lagging)) => AgentReply::LimitsSet { cpus, lagging },
+            Ok(applied) => applied,
             Err(error) => AgentReply::LimitsRejected {
                 message: error.to_string(),
             },
@@ -796,9 +797,9 @@ fn assign(
     })
 }
 
-/// Keeps the limits for tasks to come and applies them to the running ones. Returns the CPUs that
-/// were chosen, and whether running tasks keep a low priority that cannot be raised.
-fn apply_limits(registry: &Registry, mut limits: Limits) -> io::Result<(Option<Vec<u16>>, bool)> {
+/// Keeps the limits for tasks to come and applies them to the running ones. The answer has the CPUs
+/// that were chosen, and whether running tasks keep a low priority that cannot be raised.
+fn apply_limits(registry: &Registry, mut limits: Limits) -> io::Result<AgentReply> {
     let choice = match (&limits.choice, limits.cores) {
         (Some(choice), _) => Some(choice.parse::<cpus::Choice>().map_err(io::Error::other)?),
         (None, Some(count)) => Some(cpus::Choice::Cores(count)),
@@ -826,6 +827,7 @@ fn apply_limits(registry: &Registry, mut limits: Limits) -> io::Result<(Option<V
     if limits.cpus.as_ref().is_some_and(Vec::is_empty) {
         return Err(io::Error::other("CPU list must not be empty"));
     }
+    let share = hold_share(registry, &mut limits)?;
     let lagging = registry.update(|records| {
         let before = registry.limits()?;
         registry.write_limits(&limits)?;
@@ -849,10 +851,69 @@ fn apply_limits(registry: &Registry, mut limits: Limits) -> io::Result<(Option<V
                 system::set_yields(session, limits.yields)?;
             }
             lagging |= !limits.yields && system::yields(session);
+            if limits.cpu.is_some() {
+                quota::hold(session).map_err(|error| io::Error::other(format!("{error:#}")))?;
+            }
         }
         Ok(lagging)
     })?;
-    Ok((limits.cpus, lagging))
+    Ok(AgentReply::LimitsSet {
+        cpus: limits.cpus,
+        lagging,
+        share,
+    })
+}
+
+/// Makes the control group for `limits.cpu`. Where the system has none for us, it becomes fewer
+/// cores, and `cpu` is left empty: then no task has to go into a group.
+fn hold_share(registry: &Registry, limits: &mut Limits) -> io::Result<Option<Share>> {
+    let Some(percent) = limits.cpu else {
+        // The group stays with the tasks in it, and lets them go on as they like.
+        if registry.limits()?.cpu.is_some() {
+            quota::set(None, 0).map_err(|error| io::Error::other(format!("{error:#}")))?;
+        }
+        return Ok(None);
+    };
+    let threads = std::thread::available_parallelism()?.get();
+    let Err(why) = quota::set(Some(percent), threads) else {
+        return Ok(Some(Share {
+            by: "control group".into(),
+            why: None,
+        }));
+    };
+    limits.cpu = None;
+    if registry.limits()?.cpu.is_some() {
+        // Both together would be less than was asked for.
+        let _ = quota::set(None, 0);
+    }
+    let chosen = fewer_cores(percent, limits.cpus.as_deref()).map_err(|error| {
+        io::Error::other(format!(
+            "no control group ({why:#}), and no choice of cores: {error:#}"
+        ))
+    })?;
+    limits.cpus = Some(chosen);
+    Ok(Some(Share {
+        by: "fewer cores".into(),
+        why: Some(format!("{why:#}")),
+    }))
+}
+
+/// CPUs that make up `percent` of the machine's cores, out of `within`.
+fn fewer_cores(percent: u8, within: Option<&[u16]>) -> anyhow::Result<Vec<u16>> {
+    let allowed = cpus::allowed()?;
+    let all = cpus::cores(&allowed)?.len();
+    let within = match within {
+        Some(cpus) => cpus.iter().map(|&cpu| cpu.into()).collect(),
+        None => allowed,
+    };
+    let within = cpus::cores(&within)?;
+    let count = quota::cores(percent, all).min(within.len());
+    let chosen =
+        cpus::pick(&within, cpus::Choice::Cores(count as u32), None).map_err(anyhow::Error::msg)?;
+    Ok(chosen
+        .into_iter()
+        .map(u16::try_from)
+        .collect::<Result<_, _>>()?)
 }
 
 /// The limits of a worker that is about to start its tools, for its own session.
@@ -869,6 +930,14 @@ fn limit_self(limits: &Limits) -> Result<(), TaskError> {
     }
     if limits.yields {
         system::set_yields(me, true).map_err(crate::process::io_failed)?;
+    }
+    if limits.cpu.is_some() {
+        quota::hold(me).map_err(|error| {
+            crate::failed(
+                FailureClass::Capability,
+                format!("limit the processor: {error:#}"),
+            )
+        })?;
     }
     Ok(())
 }

@@ -5,6 +5,7 @@
 //! Phase 1 runs it in-process on the coordinator. Phase 2 puts it behind `xdis agent --stdio`.
 
 pub mod process;
+pub mod quota;
 pub mod service;
 mod system;
 

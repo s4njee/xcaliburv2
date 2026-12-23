@@ -343,6 +343,7 @@ min_free_mib = 4500
 # cores = 8                 # physical cores to use for tasks, or "-2" (all but two), "leave-threads=4",
                             # "fast" or "slow"; or set cpus to logical CPU IDs
 # bandwidth = "50M"          # the most that copies to it take a second, and those from it
+# cpu = "50%"               # the most that all tasks together use of the processor (G15.4)
 # yield = true              # tasks run at the lowest priority, so other programs go first
 # time_zone = "Europe/Berlin"   # for the schedule, when the machine does not name its own
 # runtime = "~/.local/share/xdis-runtime"   # override the runtime path on this host

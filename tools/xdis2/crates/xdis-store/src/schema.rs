@@ -1,7 +1,7 @@
 //! `fleet.db`'s migrations. Append; never edit a released one.
 
 pub(crate) const MIGRATIONS: &[&str] = &[
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19,
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20,
 ];
 
 /// Version 1: every table of plan.md §4.3. Hosts and staged sources are used from phase 2.
@@ -331,3 +331,6 @@ CREATE TABLE watched (
     settings TEXT NOT NULL
 ) STRICT;
 "#;
+
+/// A live limit of the processor in percent (G15.4).
+const V20: &str = "ALTER TABLE hosts ADD COLUMN cpu TEXT;";

@@ -26,6 +26,7 @@ impl Coordinator {
                     .map(staging_name),
                 cores: host::cores_name(target.file.cpus.as_deref(), target.file.cores),
                 yields: target.file.yields,
+                cpu: target.file.cpu,
                 bandwidth: limit_name(target.file.bandwidth),
                 ..HostSettings::default()
             })?;
@@ -76,6 +77,7 @@ impl Coordinator {
             staging: self.wants_pieces(index, row.pieces).map(staging_name),
             cores: row.cores.clone().unwrap_or_else(|| target.file_cores()),
             yields: row.yields.unwrap_or(target.yields),
+            cpu: row.cpu.or(target.cpu).filter(|cpu| *cpu < 100),
             bandwidth: limit_name(self.bandwidth(index, row)),
             paused: row.paused_ms.or(target.paused_since).is_some(),
             draining: row.draining,
@@ -164,6 +166,19 @@ impl Coordinator {
                 }
                 let live = (yields != target.yields).then(|| on_off(yields).to_owned());
                 edit(HostSetting::Yield, live);
+            }
+            if let Some(cpu) = change.cpu {
+                if cpu < 100 {
+                    self.check_live_limits(index)?;
+                    let facts = self.hosts[index].facts.as_ref();
+                    ensure!(
+                        facts.is_none_or(|facts| facts.cpu_share),
+                        "{name} does not run Linux or its agent is too old, so its tasks cannot be \
+                         held to a share of the processor"
+                    );
+                }
+                let live = (cpu != target.cpu.unwrap_or(100)).then(|| cpu.to_string());
+                edit(HostSetting::Cpu, live);
             }
             if let Some(text) = &change.bandwidth {
                 let limit = xdis_core::bandwidth::parse(text).map_err(anyhow::Error::msg)?;
@@ -301,8 +316,12 @@ impl Coordinator {
                 &row.timers,
             )?;
             if self.hosts[index].facts.is_some()
-                && (&before.min_free_mib, &before.cores, before.yields)
-                    != (&after.min_free_mib, &after.cores, after.yields)
+                && (
+                    &before.min_free_mib,
+                    &before.cores,
+                    before.yields,
+                    before.cpu,
+                ) != (&after.min_free_mib, &after.cores, after.yields, after.cpu)
                 && let Err(error) = self.send_limits(index)
             {
                 self.hosts[index].lose(error.to_string());
@@ -434,6 +453,7 @@ impl Coordinator {
             ("min_free_mib", row.normal_min_free_mib.is_some()),
             ("cores", row.cores.is_some()),
             ("yield", row.yields.is_some()),
+            ("cpu", row.cpu.is_some()),
             ("bandwidth", row.bandwidth.is_some()),
         ]
         .into_iter()
@@ -488,6 +508,11 @@ impl Coordinator {
                     "yield",
                     old.yields != new.yields,
                     format!("yield {}", on_off(new.yields)),
+                ),
+                (
+                    "cpu",
+                    old.cpu != new.cpu,
+                    format!("cpu {}%", new.cpu.unwrap_or(100)),
                 ),
                 ("bandwidth", old.bandwidth != new.bandwidth, limit(new)),
             ]
@@ -667,9 +692,7 @@ impl Coordinator {
         let row = self.row(index)?;
         let limits = host.target.limits(
             host.facts.as_ref().is_some_and(|facts| facts.live_limits),
-            row.min_free_mib,
-            row.cores.as_deref(),
-            row.yields,
+            &row,
         );
         self.hosts[index].send(AgentRequest::SetLimits { limits })?;
         Ok(())
@@ -710,7 +733,11 @@ impl Coordinator {
     /// A live choice of cores that the host cannot do ends; one from hosts.toml stops its work.
     pub(super) fn limits_rejected(&mut self, index: usize, message: &str) -> Result<()> {
         let row = self.row(index)?;
-        if row.cores.is_none() {
+        let live = [
+            (HostSetting::Cores, row.cores.is_some()),
+            (HostSetting::Cpu, row.cpu.is_some()),
+        ];
+        if live.iter().all(|(_, live)| !live) {
             self.hosts[index].limits_blocked = Some(format!("agent rejected limits: {message}"));
             return Ok(());
         }
@@ -719,13 +746,17 @@ impl Coordinator {
             None,
             &json!({"host": row.name, "message": format!("agent rejected limits: {message}")}),
         )?;
-        let edit = HostEdit {
-            host: row.name,
-            setting: HostSetting::Cores,
-            value: None,
-            until_ms: None,
-        };
-        self.apply(&BTreeSet::from([index]), &[edit], "agent")?;
+        let edits: Vec<_> = live
+            .into_iter()
+            .filter(|(_, live)| *live)
+            .map(|(setting, _)| HostEdit {
+                host: row.name.clone(),
+                setting,
+                value: None,
+                until_ms: None,
+            })
+            .collect();
+        self.apply(&BTreeSet::from([index]), &edits, "agent")?;
         Ok(())
     }
 
@@ -825,6 +856,8 @@ fn local_time(at_ms: i64) -> Option<String> {
 fn describe(setting: &str, old: &Value, new: &Value) -> String {
     let show = |value: &Value| match (setting, value) {
         ("min_free_mib", Value::Number(mib)) => gib(mib.as_u64().unwrap_or_default()),
+        ("cpu", Value::Null) => "100%".to_owned(),
+        ("cpu", Value::Number(percent)) => format!("{percent}%"),
         (_, Value::Bool(on)) => on_off(*on).to_owned(),
         (_, Value::String(text)) => text.clone(),
         (_, Value::Null) => "none".to_owned(),

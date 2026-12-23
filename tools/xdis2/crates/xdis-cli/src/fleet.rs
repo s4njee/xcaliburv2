@@ -782,6 +782,17 @@ fn host_line(host: &HostView) -> String {
             normally(host.normal_yield.map(|n| on(n).to_owned()), "yield")
         ));
     }
+    if host.cpu.is_some() || host.normal_cpu.is_some() || ruled("cpu") {
+        let by = match (&host.share, host.cpu) {
+            (Some(share), Some(_)) => format!(" by {}", share.by),
+            _ => String::new(),
+        };
+        parts.push(format!(
+            "cpu {}%{by}{}",
+            host.cpu.unwrap_or(100),
+            normally(host.normal_cpu.map(|n| format!("{n}%")), "cpu")
+        ));
+    }
     if host.normal_min_free_mib.is_some()
         || host.timers.contains_key("min_free_mib")
         || ruled("min_free_mib")
@@ -976,6 +987,10 @@ fn set_change(words: &[String]) -> Result<(Vec<String>, HostChange)> {
                 };
                 change.yields.replace(on).is_some()
             }
+            "cpu" => {
+                let percent = xdis_core::parse_percent(value).map_err(anyhow::Error::msg)?;
+                change.cpu.replace(percent).is_some()
+            }
             "bandwidth" => {
                 let limit = xdis_core::bandwidth::parse(value).map_err(anyhow::Error::msg)?;
                 let text = xdis_core::bandwidth::show(limit);
@@ -983,7 +998,7 @@ fn set_change(words: &[String]) -> Result<(Vec<String>, HostChange)> {
             }
             _ => bail!(
                 "{key} is not a setting; the settings are slots, min-free, cores, leave-threads, \
-                 yield, staging and bandwidth"
+                 cpu, yield, staging and bandwidth"
             ),
         };
         ensure!(!twice, "{key} is given twice");
@@ -1003,7 +1018,7 @@ mod tests {
     fn fleet_set_checks_every_word_first() {
         assert_eq!(
             set_change(&words(
-                "north south staging=whole slots=2 min-free=1.5G yield=on leave-threads=4"
+                "north south staging=whole slots=2 min-free=1.5G yield=on cpu=50% leave-threads=4"
             ))
             .unwrap(),
             (
@@ -1014,6 +1029,7 @@ mod tests {
                     pieces: Some(false),
                     cores: Some("leave-threads=4".into()),
                     yields: Some(true),
+                    cpu: Some(50),
                     ..HostChange::default()
                 }
             )
@@ -1028,6 +1044,7 @@ mod tests {
             "north min-free=-1",
             "north min-free=lots",
             "north yield=maybe",
+            "north cpu=0",
             "north speed=4",
             "staging=whole",
             "north",

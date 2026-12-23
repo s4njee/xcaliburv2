@@ -424,9 +424,7 @@ impl Diagnostic<'_> {
         live: bool,
     ) -> Result<(xdis_core::Chunk, Manifest)> {
         session.send(AgentRequest::SetLimits {
-            limits: self
-                .target
-                .limits(live, self.target.defaults.min_free_mib, None, None),
+            limits: self.target.limits(live, &self.target.defaults),
         })?;
         let reply = session.until(REPLY, |reply| {
             matches!(

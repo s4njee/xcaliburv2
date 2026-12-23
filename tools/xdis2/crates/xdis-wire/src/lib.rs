@@ -138,9 +138,22 @@ pub struct Limits {
     /// Run tasks at the lowest priority, so that other programs go first.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub yields: bool,
+    /// The most that all tasks together may use of the processor, in percent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu: Option<u8>,
     /// Report the load of other programs ([`Others`]), and which of these run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub others: Option<Vec<String>>,
+}
+
+/// How a machine holds its tasks to a share of the processor.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Share {
+    /// `control group` or `fewer cores`.
+    pub by: String,
+    /// Why it is not a control group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -246,6 +259,9 @@ pub struct AgentFacts {
     /// Applies limits to running tasks too, and knows every choice of cores and `yields` (G15).
     #[serde(default)]
     pub live_limits: bool,
+    /// Can hold its tasks to a share of the processor (G15.4).
+    #[serde(default)]
+    pub cpu_share: bool,
     /// The processor has fast and slow cores, so tasks can be kept to either kind.
     #[serde(default)]
     pub core_kinds: bool,
@@ -354,6 +370,9 @@ pub enum AgentReply {
         /// lets nobody but root raise a priority again.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         lagging: bool,
+        /// What holds tasks to their share of the processor ([`Limits::cpu`]), if they have one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        share: Option<Share>,
     },
     LimitsRejected {
         message: String,
@@ -425,6 +444,9 @@ pub struct HostChange {
     pub cores: Option<String>,
     #[serde(rename = "yield", skip_serializing_if = "Option::is_none")]
     pub yields: Option<bool>,
+    /// The most that tasks may use of the processor in percent; 100 is no limit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu: Option<u8>,
     /// The limit of copies to and from the host, as `xdis_core::bandwidth` writes it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bandwidth: Option<String>,
@@ -451,6 +473,9 @@ pub struct HostSettings {
     pub cores: String,
     #[serde(rename = "yield")]
     pub yields: bool,
+    /// In percent; none without a limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu: Option<u8>,
     /// Such as `50M`; none without a limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bandwidth: Option<String>,
@@ -621,6 +646,14 @@ pub struct HostView {
     pub yields: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub normal_yield: Option<bool>,
+    /// The most that tasks may use of the processor, in percent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu: Option<u8>,
+    /// hosts.toml's limit, or 100, when `cpu` is a live change that differs from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal_cpu: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share: Option<Share>,
     /// The limit of copies to and from the host, such as `50M`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bandwidth: Option<String>,

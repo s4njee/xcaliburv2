@@ -319,13 +319,20 @@ xdis2 fleet set workstation1 slots=1 --for 2h
 - Open: the measurement needs a real build on a real worker.
 - Decision: on by default for the coordinator's machine, off for the others?
 
-**G15.4 A limit in percent.** P2 · M
+**G15.4 A limit in percent.** P2 · M · **built** 2026-12-23, not measured
 *As the owner of a loud machine, I want half the heat, and don't care on which cores.*
 - AC: `cpu=50%` holds the average of all encodes on that machine within 5 points of it, over ten seconds.
 - AC: it uses the limits of control groups where an ordinary user may set them, and fewer cores where not (WSL
   without systemd). `xdis2 fleet` says which of the two is used.
 - AC: the encodes slow down but do not fail: no timeout counts the time they were held back.
 - AC: the plan for finish times follows the new speed within a minute.
+- Built as `fleet set HOST cpu=50%`, `cpu = 50` in hosts.toml, its schedule and its rule for other programs, and a
+  line in the monitor. A systemd slice of the user's own holds all tasks, and the ones that run are moved into it.
+  The agent moves a process of its own first and reads the kernel's limit, and takes fewer cores if either fails. It
+  also does that when the user does not linger, because systemd then ends such groups after the last logout. No
+  timeout counts an encode, and the finish times use the speed of the last minute.
+- Tested with stand-ins for systemd (`a_machine_is_held_to_a_share_of_its_processor`). To do on a real machine: that
+  the user's systemd passes the limit on, and that the average is within 5 points.
 
 **G15.5 Threads per encode.** P3 · S
 - `lp` (how many threads one encoder may use) is part of an episode's settings and of every chunk's key, so it is

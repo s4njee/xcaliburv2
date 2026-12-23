@@ -46,6 +46,8 @@ pub(crate) struct Options {
     cores: Option<Cores>,
     #[serde(rename = "yield")]
     yields: bool,
+    /// The most that tasks may use of the processor, such as `50` or `"50%"`.
+    cpu: Option<Percent>,
     /// `"pieces"`, the default for a machine without `library`: chunks come as pieces of their
     /// source (backlog.md G27). `"whole"`: the whole source is staged.
     staging: Option<String>,
@@ -82,6 +84,24 @@ impl Cores {
     }
 }
 
+/// Percent of the processor, as a number or with its sign.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum Percent {
+    Number(i64),
+    Text(String),
+}
+
+impl Percent {
+    pub(crate) fn number(self) -> Result<u8> {
+        let text = match self {
+            Self::Number(number) => number.to_string(),
+            Self::Text(text) => text,
+        };
+        xdis_core::parse_percent(&text).map_err(anyhow::Error::msg)
+    }
+}
+
 pub(crate) struct Target {
     /// The machine's own entry in hosts.toml.
     pub entry: Host,
@@ -92,6 +112,8 @@ pub(crate) struct Target {
     pub cores: Option<Choice>,
     /// Tasks run at the lowest priority, so that other programs go first.
     pub yields: bool,
+    /// In percent of the processor, or no limit.
+    pub cpu: Option<u8>,
     pub scratch_floor: u64,
     /// hosts.toml's choice: chunks as pieces of their source (G27). By default, for a machine
     /// without `library`.
@@ -159,6 +181,7 @@ impl Target {
             cpus: self.cpus.clone(),
             cores: self.cores,
             yields: self.yields,
+            cpu: self.cpu,
             bandwidth: self.bandwidth,
         };
         (levels, self.rules.clone(), self.paused_since) != self.ruled(now)
@@ -194,28 +217,24 @@ impl Target {
         self.cpus = levels.cpus;
         self.cores = levels.cores;
         self.yields = levels.yields;
+        self.cpu = levels.cpu;
         self.bandwidth = levels.bandwidth;
     }
 
-    /// The limits for the host's agent, with the live changes `cores` and `yields` on top. An
-    /// agent without `live` limits gets what it knows.
-    pub(crate) fn limits(
-        &self,
-        live: bool,
-        min_free_mib: u64,
-        cores: Option<&str>,
-        yields: Option<bool>,
-    ) -> Limits {
+    /// The limits for the host's agent, with the live changes of `row` on top. An agent without
+    /// `live` limits gets what it knows.
+    pub(crate) fn limits(&self, live: bool, row: &HostRow) -> Limits {
         let mut limits = Limits {
-            min_free_mib,
+            min_free_mib: row.min_free_mib,
             cpus: self.cpus.clone(),
             ..Limits::default()
         };
         if live {
-            limits.yields = yields.unwrap_or(self.yields);
+            limits.yields = row.yields.unwrap_or(self.yields);
+            limits.cpu = row.cpu.or(self.cpu).filter(|cpu| *cpu < 100);
             limits.others = self.busy.as_ref().map(|rule| rule.programs.clone());
             limits.choice = self.cores.map(|choice| choice.to_string());
-            if let Some(cores) = cores {
+            if let Some(cores) = &row.cores {
                 limits.cpus = None;
                 limits.choice = Some(cores.to_owned());
             }
@@ -476,12 +495,19 @@ pub(crate) fn target(host: Host, defaults: &Defaults) -> Result<Target> {
                 host.name
             )
         })?;
+    let cpu = options
+        .cpu
+        .map(Percent::number)
+        .transpose()
+        .with_context(|| host.name.clone())?
+        .filter(|cpu| *cpu < 100);
     let file = Levels {
         slots: slot_target as u16,
         min_free_mib: options.min_free_mib.unwrap_or(defaults.floor),
         cpus: options.cpus,
         cores,
         yields: options.yields,
+        cpu,
         bandwidth,
     };
     Ok(Target {
@@ -497,6 +523,7 @@ pub(crate) fn target(host: Host, defaults: &Defaults) -> Result<Target> {
         cpus: file.cpus.clone(),
         cores,
         yields: file.yields,
+        cpu,
         pieces,
         bandwidth,
         file,
@@ -583,6 +610,8 @@ pub(crate) struct Session {
     pub generation: u64,
     pub unavailable: Option<String>,
     pub limits_blocked: Option<String>,
+    /// What holds its tasks to their share of the processor.
+    pub share: Option<xdis_wire::Share>,
     /// Its tasks are frozen, and it gets no new ones.
     pub paused: bool,
     pub disconnected: Option<Instant>,
@@ -605,6 +634,7 @@ impl Session {
             generation: 0,
             unavailable: None,
             limits_blocked: None,
+            share: None,
             disconnected: Some(Instant::now()),
             retry_at: Instant::now(),
             backoff: PING,

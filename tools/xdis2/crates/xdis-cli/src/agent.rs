@@ -103,6 +103,7 @@ pub(crate) fn serve(env: &Env, args: AgentArgs) -> Result<i32> {
         remote_mux: true,
         pieces: true,
         live_limits: true,
+        cpu_share: xdis_agent::quota::possible(),
         cleans: true,
         time_zone: x_time::now().time_zone().iana_name().map(str::to_owned),
         core_kinds: x_hosts::cpus::allowed()

@@ -340,7 +340,7 @@ slots = 2
 yield = true
 ```
 
-- It can set `slots`, `min_free_mib`, `cores`, `yield` and `bandwidth`. Outside its hours the other values count.
+- It can set `slots`, `min_free_mib`, `cores`, `cpu`, `yield` and `bandwidth`. Outside its hours the other values count.
 - The times are those of the machine's own time zone. If a machine does not say which one it has, the coordinator's
   counts; `time_zone = "Europe/Berlin"` in `[host.xdis]` names it.
 - When `to` is earlier than `from`, it holds over midnight, and `days` are those on which it starts.
@@ -356,7 +356,7 @@ A Linux machine can make room when you work or play on it:
 
 ```toml
 [host.xdis.busy]
-cores = 4                 # and/or slots, yield, min_free_mib, bandwidth, or pause = true
+cores = 4                 # and/or slots, cpu, yield, min_free_mib, bandwidth, or pause = true
 others = 25               # when other programs use this much of the processor, in percent (25 without this line)
 programs = ["blender"]    # or when one of these runs; Steam games and gamescope always count
 quiet = "10m"             # back to normal after this time without them
@@ -396,6 +396,7 @@ reported once, and again when the file or the settings change. The output must b
 | You want to | Command |
 |---|---|
 | Have a workstation's whole processor at once | `xdis2 fleet pause workstation1 --for 2h` |
+| Half the heat, on any cores | `xdis2 fleet set workstation1 cpu=50%`. `xdis2 fleet` says how: by a control group, for which `loginctl enable-linger` must be on there, or by fewer cores |
 | Keep two cores for yourself, and let your programs go first | `xdis2 fleet set workstation1 cores=-2 yield=on` |
 | Keep more memory free | `xdis2 fleet set workstation1 min-free=6G` |
 | Have fewer slots in working hours | a [schedule](#settings-by-the-clock) in `hosts.toml` |

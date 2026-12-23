@@ -13,7 +13,7 @@ use x_time::jiff::{
     tz::TimeZone,
 };
 
-use crate::host::Cores;
+use crate::host::{Cores, Percent};
 
 /// How far ahead changes are looked for. Every week is the same but for the clocks.
 const AHEAD_DAYS: i64 = 8;
@@ -26,6 +26,8 @@ pub(crate) struct Levels {
     pub cpus: Option<Vec<u16>>,
     pub cores: Option<Choice>,
     pub yields: bool,
+    /// In percent, or no limit.
+    pub cpu: Option<u8>,
     /// In bytes a second, or 0.
     pub bandwidth: u64,
 }
@@ -45,6 +47,7 @@ pub(crate) struct Entry {
     cores: Option<Cores>,
     #[serde(rename = "yield")]
     yields: Option<bool>,
+    cpu: Option<Percent>,
     bandwidth: Option<String>,
 }
 
@@ -73,6 +76,8 @@ pub(crate) struct Patch {
     min_free_mib: Option<u64>,
     cores: Option<Choice>,
     yields: Option<bool>,
+    /// 100 is no limit.
+    cpu: Option<u8>,
     bandwidth: Option<u64>,
 }
 
@@ -94,6 +99,7 @@ impl Window {
                 entry.min_free_mib,
                 entry.cores,
                 entry.yields,
+                entry.cpu,
                 entry.bandwidth.as_deref(),
             )?,
         };
@@ -136,6 +142,7 @@ impl Patch {
         min_free_mib: Option<u64>,
         cores: Option<Cores>,
         yields: Option<bool>,
+        cpu: Option<Percent>,
         bandwidth: Option<&str>,
     ) -> Result<Self> {
         ensure!(slots.is_none_or(|slots| slots <= 32), "slots is 0 to 32");
@@ -144,6 +151,7 @@ impl Patch {
             min_free_mib,
             cores: cores.map(Cores::choice).transpose()?,
             yields,
+            cpu: cpu.map(Percent::number).transpose()?,
             bandwidth: bandwidth
                 .map(xdis_core::bandwidth::parse)
                 .transpose()
@@ -159,6 +167,9 @@ impl Patch {
         levels.slots = self.slots.unwrap_or(levels.slots);
         levels.min_free_mib = self.min_free_mib.unwrap_or(levels.min_free_mib);
         levels.yields = self.yields.unwrap_or(levels.yields);
+        if let Some(cpu) = self.cpu {
+            levels.cpu = (cpu < 100).then_some(cpu);
+        }
         levels.bandwidth = self.bandwidth.unwrap_or(levels.bandwidth);
         if self.cores.is_some() {
             levels.cores = self.cores;
@@ -172,6 +183,7 @@ impl Patch {
             ("min_free_mib", self.min_free_mib.is_some()),
             ("cores", self.cores.is_some()),
             ("yield", self.yields.is_some()),
+            ("cpu", self.cpu.is_some()),
             ("bandwidth", self.bandwidth.is_some()),
         ]
         .into_iter()
@@ -368,6 +380,8 @@ mod tests {
             "slot = 2",
             "from = \"09:00\"",
             "cores = 0",
+            "cpu = 0",
+            "cpu = \"half\"",
         ] {
             let entry: Result<Entry, _> = toml::from_str(text);
             assert!(

@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use xdis_wire::Others;
 
-use crate::host::Cores;
+use crate::host::{Cores, Percent};
 use crate::schedule::{Levels, Patch};
 
 /// Load that comes and goes counts by its average over about this time.
@@ -32,6 +32,7 @@ pub(crate) struct Entry {
     cores: Option<Cores>,
     #[serde(rename = "yield")]
     yields: Option<bool>,
+    cpu: Option<Percent>,
     bandwidth: Option<String>,
 }
 
@@ -65,6 +66,7 @@ impl Rule {
                 entry.min_free_mib,
                 entry.cores,
                 entry.yields,
+                entry.cpu,
                 entry.bandwidth.as_deref(),
             )?,
         };
@@ -74,7 +76,7 @@ impl Rule {
         );
         ensure!(
             rule.pause || !rule.patch.names().is_empty(),
-            "say what to do: pause = true, or fewer slots or cores"
+            "say what to do: pause = true, or fewer slots or cores, or cpu"
         );
         Ok(rule)
     }
@@ -90,6 +92,7 @@ impl Rule {
         levels.slots = levels.slots.min(before.slots);
         levels.min_free_mib = levels.min_free_mib.max(before.min_free_mib);
         levels.yields |= before.yields;
+        levels.cpu = [levels.cpu, before.cpu].into_iter().flatten().min();
         if before.bandwidth > 0 && levels.bandwidth > 0 {
             levels.bandwidth = levels.bandwidth.min(before.bandwidth);
         } else {
@@ -103,6 +106,7 @@ impl Rule {
                 (&levels.cpus, levels.cores) != (&before.cpus, before.cores),
             ),
             ("yield", levels.yields != before.yields),
+            ("cpu", levels.cpu != before.cpu),
             ("bandwidth", levels.bandwidth != before.bandwidth),
         ]
         .into_iter()

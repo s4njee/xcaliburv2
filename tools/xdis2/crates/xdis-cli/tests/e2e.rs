@@ -4524,6 +4524,120 @@ fn a_machine_steps_back_for_other_programs() {
     assert!(log.contains("south steps back: blender is running") && log.contains("south goes on"));
 }
 
+/// G15.4, with stand-ins for systemd and the kernel's files: running and later tasks go into the
+/// control group, and a machine whose user has none says what it does instead.
+#[test]
+fn a_machine_is_held_to_a_share_of_its_processor() {
+    let f = FleetFixture::empty();
+    let root = f.fixture.root();
+    let (bin, proc, groups) = (root.join("systemd"), root.join("proc"), root.join("groups"));
+    for folder in [&bin, &proc, &groups] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    std::fs::write(root.join("lingers"), "yes").unwrap();
+    let script = r#"#!/bin/sh
+root=$(dirname "$(dirname "$0")")
+case "$(basename "$0") $*" in
+  loginctl*) cat "$root/lingers" ;;
+  *ControlGroup*) echo /user.slice/xdis2.slice ;;
+  *CPUQuota=*%*)
+    mkdir -p "$root/groups/user.slice/xdis2.slice"
+    all="$*"
+    quota=${all##*CPUQuota=}
+    echo "${quota%\%}000 100000" > "$root/groups/user.slice/xdis2.slice/cpu.max" ;;
+  *CPUQuota=*) echo "max 100000" > "$root/groups/user.slice/xdis2.slice/cpu.max" ;;
+  busctl*StartTransientUnit*)
+    while [ "$1" != au ]; do shift; done
+    shift 2
+    while [ $# -gt 1 ]; do
+      mkdir -p "$root/proc/$1"
+      echo "0::/user.slice/xdis2.slice/one.scope" > "$root/proc/$1/cgroup"
+      shift
+    done ;;
+esac
+"#;
+    for name in ["systemctl", "busctl", "loginctl"] {
+        let program = bin.join(name);
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        await_executable(&program);
+    }
+    let path = std::env::var("PATH").unwrap();
+    let _coordinator = f.daemon_with(|daemon| {
+        daemon
+            .env("XCAL_XDIS2_PROC", &proc)
+            .env("XCAL_XDIS2_CGROUP", &groups)
+            .env("XDIS2_FAKE_DELAY", "3")
+            .env("PATH", format!("{}:{path}", bin.display()));
+    });
+    let wait = |met: &dyn Fn(&Value) -> bool| {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let north = fleet_host(&f, "north");
+            if met(&north) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{north}\n{}", f.diagnostics());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let held = || std::fs::read_dir(&proc).unwrap().count();
+    wait(&|north| north["online"] == true);
+    // It takes the three chunks one after the other.
+    fleet_json(&f, &["fleet", "drain", "south", "here", "--json"]);
+    let added = f
+        .command(&["job", "add", "-p", "test", "-o"])
+        .arg(root.join("out"))
+        .arg(root.join("library"))
+        .output()
+        .unwrap();
+    assert!(added.status.success(), "{}", err(&added));
+    let mut client = f.command(&["job", "run", "1"]);
+    let mut client = client
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    wait(&|north| north["running"].as_u64() > Some(0));
+    assert_eq!(held(), 0);
+
+    fleet_json(&f, &["fleet", "set", "north", "cpu=50%", "--json"]);
+    wait(&|north| north["share"]["by"] == "control group");
+    // The one that tries it, and the tasks that ran already.
+    let before = held();
+    assert!(before >= 2, "{before}");
+    let threads = std::thread::available_parallelism().unwrap().get();
+    let limit = std::fs::read_to_string(groups.join("user.slice/xdis2.slice/cpu.max")).unwrap();
+    assert_eq!(limit, format!("{}000 100000\n", threads * 50));
+    let out = f.command(&["fleet"]).output().unwrap();
+    let shown = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        shown.contains("cpu 50% by control group (normally 100%)"),
+        "{shown}"
+    );
+    wait(&|_| held() > before);
+
+    fleet_json(&f, &["fleet", "reset", "north", "--json"]);
+    wait(&|north| north.get("share").is_none() && north.get("cpu").is_none());
+    let limit = std::fs::read_to_string(groups.join("user.slice/xdis2.slice/cpu.max")).unwrap();
+    assert_eq!(limit, "max 100000\n");
+
+    std::fs::write(root.join("lingers"), "no").unwrap();
+    fleet_json(&f, &["fleet", "set", "north", "cpu=50%", "--json"]);
+    if cfg!(target_os = "linux") {
+        wait(&|north| {
+            north["share"]["why"]
+                .as_str()
+                .is_some_and(|why| why.contains("enable-linger"))
+        });
+    } else {
+        // Nothing holds tasks to some of the cores here.
+        wait(&|north| north.get("cpu").is_none());
+    }
+    client.kill().unwrap();
+    client.wait().unwrap();
+}
+
 /// The same program as another build: with another hash, and it still runs.
 fn other_build(to: &Path) {
     std::fs::create_dir_all(to.parent().unwrap()).unwrap();
