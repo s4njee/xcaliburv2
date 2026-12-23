@@ -371,6 +371,38 @@ fn piece_hosts_get_a_piece_ahead_per_slot_and_only_their_chunks() {
     );
 }
 
+/// The pieces of a job that is held or in a paused queue stay on their host, but the open jobs
+/// still get theirs there.
+#[test]
+fn a_held_jobs_pieces_do_not_keep_a_host_idle() {
+    use xdis_sched::{Piece, SourceState::Indexed};
+    let mut held = job(1, 2);
+    held.status = JobStatus::Held;
+    held.tasks[0].piece = Some(Piece {
+        host: "apollo".into(),
+        ready: true,
+    });
+    let mut open = job(2, 2);
+    let mut apollo = host("apollo", 1);
+    (held.pieces, open.pieces, apollo.pieces) = (true, true, true);
+    let mut cutter = host("freya", 0);
+    cutter.sources.insert("source-1".into(), Indexed);
+    cutter.sources.insert("source-2".into(), Indexed);
+    let mut state = State {
+        hosts: vec![cutter, apollo],
+        queues: vec![queue("docs", 1, vec![held]), queue("tv", 1, vec![open])],
+        cutter: Some("freya".into()),
+        ..State::default()
+    };
+    assert_eq!(plan(&state), [send_piece("apollo", 2, 200)]);
+    let earlier = &mut state.queues[0];
+    (earlier.paused, earlier.jobs[0].status) = (true, JobStatus::Open);
+    assert_eq!(plan(&state), [send_piece("apollo", 2, 200)]);
+    // Work ahead of its turn does not add to them.
+    state.queues[1].jobs[0].status = JobStatus::Queued;
+    assert_eq!(plan(&state), []);
+}
+
 #[test]
 fn retry_reconciles_disconnects_and_respects_attempts_and_capabilities() {
     use FailureClass::*;

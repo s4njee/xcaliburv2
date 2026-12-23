@@ -335,20 +335,23 @@ fn send_pieces(state: &State, hosts: &[Host], assigned: &BTreeSet<i64>, actions:
         .map(|q| u128::from(q.served_slot_ms))
         .collect();
     queue_indices.sort_by(|&a, &b| queue_order(state, &served, a, b));
-    let pieces = || {
-        state
-            .queues
-            .iter()
-            .flat_map(|q| &q.jobs)
-            .flat_map(|j| &j.tasks)
-            .filter(|t| t.state == TaskState::Planned)
-            .filter_map(|t| t.piece.as_ref())
-    };
+    // Pieces waiting on each host, with those on their way. A piece whose job cannot run now
+    // waits for as long as that takes, so it does not count for an open job: a held job's
+    // pieces would keep the host idle.
     let mut ahead: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
-    for piece in pieces() {
-        let entry = ahead.entry(piece.host.as_str()).or_default();
-        entry.0 += 1;
-        entry.1 += usize::from(!piece.ready);
+    let mut ahead_open: BTreeMap<&str, usize> = BTreeMap::new();
+    for queue in &state.queues {
+        for job in &queue.jobs {
+            for task in job.tasks.iter().filter(|t| t.state == TaskState::Planned) {
+                let Some(piece) = &task.piece else { continue };
+                let entry = ahead.entry(piece.host.as_str()).or_default();
+                entry.0 += 1;
+                entry.1 += usize::from(!piece.ready);
+                if job.status == JobStatus::Open && !queue.paused {
+                    *ahead_open.entry(piece.host.as_str()).or_default() += 1;
+                }
+            }
+        }
     }
     let mut chosen = BTreeSet::new();
     for wanted in [JobStatus::Open, JobStatus::Queued] {
@@ -359,8 +362,14 @@ fn send_pieces(state: &State, hosts: &[Host], assigned: &BTreeSet<i64>, actions:
                     continue;
                 }
                 for host in hosts {
-                    let (waiting, sending) =
+                    let (mut waiting, sending) =
                         ahead.get(host.name.as_str()).copied().unwrap_or_default();
+                    if wanted == JobStatus::Open {
+                        waiting = ahead_open
+                            .get(host.name.as_str())
+                            .copied()
+                            .unwrap_or_default();
+                    }
                     if !by_piece(state, host, job)
                         || !can_prepare(host, queue, job)
                         || !host.memory.allows(0)
@@ -383,7 +392,9 @@ fn send_pieces(state: &State, hosts: &[Host], assigned: &BTreeSet<i64>, actions:
                         continue;
                     };
                     chosen.insert(task.id);
-                    ahead.insert(&host.name, (waiting + 1, sending + 1));
+                    let entry = ahead.entry(&host.name).or_default();
+                    entry.0 += 1;
+                    entry.1 += 1;
                     actions.push(Action::SendPiece {
                         host: host.name.clone(),
                         job: job.id,
