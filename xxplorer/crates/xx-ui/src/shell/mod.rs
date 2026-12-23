@@ -3421,7 +3421,8 @@ impl Shell {
         match id {
             "extract-to" => {
                 if let Some(source) = targets.into_iter().next() {
-                    self.prompt_extract_options(source, Vec::new(), window, cx);
+                    let charset = crate::settings::archives(cx).zip_encoding;
+                    self.prompt_extract_options(source, Vec::new(), charset, window, cx);
                 }
             }
             "extract-here" | "extract-here-trash" | "extract-folder" => {
