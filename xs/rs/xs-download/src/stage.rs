@@ -1,4 +1,5 @@
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
@@ -46,35 +47,19 @@ pub(crate) fn check_destination(path: &Path, overwrite: bool) -> io::Result<()> 
     }
 }
 
-/// Sends a file's bytes to its disk. For what a later run checks before it trusts it: on a Mac the
-/// disk may still hold the bytes in its cache, since emptying that at every piece held up the other
-/// streams. A power cut can then cost progress, but never gives a wrong file. Elsewhere it's `sync`.
-#[cfg(target_os = "macos")]
-fn send(file: &File, _sync: fn(&File) -> io::Result<()>) -> io::Result<()> {
-    loop {
-        // SAFETY: `file` keeps the descriptor open.
-        if unsafe { libc::fsync(file.as_raw_fd()) } == 0 {
-            return Ok(());
-        }
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::Interrupted {
-            return Err(error);
-        }
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn send(file: &File, sync: fn(&File) -> io::Result<()>) -> io::Result<()> {
-    sync(file)
-}
-
-/// Replaces a small file at once; the caller syncs `dir`.
 fn atomic_record(dir: &Path, path: &Path, data: &[u8]) -> io::Result<()> {
     let mut temp = tempfile::Builder::new().prefix(".record-").tempfile_in(dir)?;
     temp.write_all(data)?;
-    send(temp.as_file(), File::sync_all)?;
+    temp.as_file().sync_all()?;
     temp.persist(path)?;
     Ok(())
+}
+
+/// The first `pos` bytes of the piece that starts at `first`, and their hash.
+pub(crate) struct Range {
+    pub first: u64,
+    pub pos: u64,
+    pub hash: [u64; 2],
 }
 
 pub(crate) struct Stage {
@@ -176,11 +161,21 @@ impl Stage {
     }
 
     /// Records the pieces, as each one's start and length in id order, once they are no longer
-    /// the even ones every run of this file starts from.
-    pub fn save_layout(&self, pieces: &[(u64, u64)]) -> io::Result<()> {
-        let text: String = pieces.iter().map(|(first, len)| format!("{first} {len}\n")).collect();
-        atomic_record(&self.dir, &self.dir.join("layout"), text.as_bytes())?;
-        send(&self.lock, File::sync_all)
+    /// the even ones every run of this file starts from, and how much of which piece is written.
+    pub fn save(&self, layout: Option<&[(u64, u64)]>, ranges: &BTreeMap<usize, Range>) -> io::Result<()> {
+        if !ranges.is_empty() {
+            // The bytes first: a record must not outlive them.
+            self.payload.sync_data()?;
+        }
+        if let Some(pieces) = layout {
+            let text: String = pieces.iter().map(|(first, len)| format!("{first} {len}\n")).collect();
+            atomic_record(&self.dir, &self.dir.join("layout"), text.as_bytes())?;
+        }
+        for (id, Range { first, pos, hash: [low, high] }) in ranges {
+            let text = format!("{pos} {low} {high} {first}\n");
+            atomic_record(&self.dir, &self.dir.join(format!("range-{id}")), text.as_bytes())?;
+        }
+        self.lock.sync_all()
     }
 
     /// The recorded pieces, if they still make sense for a file of `total` bytes.
@@ -288,13 +283,6 @@ pub(crate) fn resume_prefix(stage: &Stage, id: usize, first: u64, len: u64) -> i
     }
 }
 
-pub(crate) fn checkpoint(stage: &Stage, id: usize, first: u64, pos: u64, sum: &PrefixHash) -> io::Result<()> {
-    let [low, high] = sum.digest();
-    send(&stage.payload, File::sync_data)?;
-    atomic_record(&stage.dir, &stage.dir.join(format!("range-{id}")), format!("{pos} {low} {high} {first}\n").as_bytes())?;
-    send(&stage.lock, File::sync_all)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -321,7 +309,7 @@ mod tests {
         let mut sum = PrefixHash::new();
         sum.update(&[0; 10]);
         let held = |first| resume_prefix(&stage, 0, first, 50).unwrap().0;
-        checkpoint(&stage, 0, 50, 10, &sum).unwrap();
+        stage.save(None, &BTreeMap::from([(0, Range { first: 50, pos: 10, hash: sum.digest() })])).unwrap();
         assert_eq!(held(50), 10);
         // The bytes at 0 are the same zeros, but nobody has fetched them.
         assert_eq!(held(0), 0);
