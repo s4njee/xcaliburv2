@@ -65,6 +65,7 @@ mod rich;
 mod rich_preview;
 mod scrollbar;
 mod search;
+mod select_matching;
 mod send_to;
 mod server_bar;
 pub(crate) mod service_menus;
@@ -153,6 +154,7 @@ actions!(
         ExtendPageDown,
         SelectAll,
         InvertSelection,
+        SelectMatching,
         ClearSelection,
         ToggleHidden,
         ShowList,
@@ -286,6 +288,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-pagedown", ExtendPageDown, l),
         KeyBinding::new("ctrl-a", SelectAll, l),
         KeyBinding::new("ctrl-shift-a", InvertSelection, l),
+        KeyBinding::new("ctrl-s", SelectMatching, l),
         KeyBinding::new("escape", ClearSelection, l),
         KeyBinding::new("ctrl-shift-c", CopyPath, l),
         KeyBinding::new("ctrl-c", CopyFiles, l),
@@ -2901,6 +2904,9 @@ impl Shell {
             MenuItem::new("invert-selection", "Invert selection")
                 .shortcut(pick("Ctrl+Shift+A", "")),
         );
+        items.push(
+            MenuItem::new("select-matching", "Select matching…").shortcut(pick("Ctrl+S", "")),
+        );
         if self.attached {
             items.push(MenuItem::separator());
             items.push(MenuItem::new("settings", "Settings…").shortcut(pick("Ctrl+Shift+,", "")));
@@ -3940,6 +3946,7 @@ impl Shell {
                 self.listing.select_all();
                 self.after_selection(None, cx);
             }
+            "select-matching" => self.prompt_select_matching(window, cx),
             "invert-selection" => {
                 self.listing.invert_selection();
                 self.after_selection(None, cx);
@@ -5407,6 +5414,9 @@ impl Shell {
             .on_action(cx.listener(|this, _: &InvertSelection, _, cx| {
                 this.listing.invert_selection();
                 this.after_selection(None, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SelectMatching, window, cx| {
+                this.prompt_select_matching(window, cx)
             }))
             .on_action(cx.listener(|this, _: &ClearSelection, window, cx| {
                 this.clear_selection_or_filter(window, cx)

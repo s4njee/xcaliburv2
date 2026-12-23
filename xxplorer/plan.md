@@ -417,7 +417,7 @@ Everything marked **v1** must work before M7's "switch the default" step. Milest
 | | Expandable folders in details view (tree rows) | later [M8] |
 | | Group by (kind, date, size) | later [M8] |
 | Selection | Click, Ctrl/Shift click, rubber band, Ctrl+A, invert selection, type-ahead find | v1 [M2] |
-| | Select by pattern (Ctrl+S → filter by glob) | later [M8] |
+| | Select by pattern (Ctrl+S) | done 2026-12-23 [M8] |
 | Preview | Thumbnails (images, video, PDF, fonts, folders preview) | v1 [M5] |
 | | Information/preview pane (F11) — the column-view preview and macOS inspector | v1 [M5] |
 | | Quick Look overlay on Space | v1 [M5] |
@@ -1426,3 +1426,4 @@ user's file associations. Its implementation and verification are tracked under
 | 2026-12-23 | On Linux the Flash view is off unless `XXPLORER_IMAGER=1` is set, until it has been run there on a real desktop. It erases whole drives, and so far only a fake udisks2 has tested its Linux side. |
 | 2026-12-23 | The archive browser (EXT-ENC) offers the filename encoding for every zip, not only when a name looks wrong: guessing what looks wrong is less certain than letting the person look. Choosing one goes back to the top folder and clears the selection, because both were names in the old encoding. |
 | 2026-12-23 | Download headers (DL-02.7) are listed in a file of their own, `download-headers`, not in config.toml: the list changes with the keyring, and Settings ▸ Reset must not leave values behind that nothing lists. The keyring is asked only for sites on the list, so other downloads never show its prompt. On Linux values cross the user's own session bus unencrypted (a "plain" session), where the keyring already answers every program of that user. |
+| 2026-12-23 | Select Matching… (PLAN-PATTERN) ignores case and how an accent is written, as the filter does. Without a wildcard the text matches any part of a name. It replaces the selection and only looks at the items on show, so a filtered or hidden file is never selected unseen. |

@@ -26,6 +26,7 @@ pub mod listing;
 pub mod localized;
 pub mod logs;
 pub mod media;
+pub mod name_pattern;
 pub mod names;
 pub mod pairs;
 pub mod paths;
