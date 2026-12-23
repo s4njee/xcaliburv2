@@ -117,7 +117,7 @@
 //!
 //! [archives]                   # plan-extract.md §9
 //! open = "browse"              # browse (the archive browser) or app (the default application)
-//! extract_here = "smart"       # smart (one top item lands as is) or folder (always a folder)
+//! extract_here = "smart"       # smart (one top item lands as is), folder (always a folder) or flat (never)
 //! console = "verbose"          # verbose (a line per member) or summary
 //! close_when_done = false      # the Extract dialog's checkbox, remembered
 //! trash_archive_after = false  # Extract Here then moves the archive to the Trash
@@ -1747,6 +1747,8 @@ token_enum!(
         Smart = "smart",
         /// Always a folder named after the archive.
         Folder = "folder",
+        /// Never a folder: the contents go in with the files there.
+        Flat = "flat",
     }
 );
 token_enum!(
@@ -3361,12 +3363,15 @@ mod tests {
         );
         // Bad values keep the defaults and say why.
         let (config, problem) =
-            Config::parse("[archives]\nextract_here = \"flat\"\nzip_encoding = \"a b\"\n");
+            Config::parse("[archives]\nextract_here = \"none\"\nzip_encoding = \"a b\"\n");
         assert_eq!(config.archives, ArchivePrefs::default());
         assert!(problem.is_some());
         let (_, problem) = Config::parse("[archives]\nextract_here = 3\n");
         assert!(
-            problem.unwrap().0.contains("\"smart\" or \"folder\""),
+            problem
+                .unwrap()
+                .0
+                .contains("\"smart\" or \"folder\" or \"flat\""),
             "the message lists the values"
         );
 

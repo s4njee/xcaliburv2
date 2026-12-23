@@ -426,7 +426,57 @@ impl PinnedDir {
         );
         Ok(dir)
     }
+
+    /// This folder, made again if it is gone, as the emptied folder of a merged move is. Only on
+    /// the drive it was on: where that isn't mounted, nothing is written in its place.
+    /// `history` keeps a note of the folders made, which later Undos may need as well.
+    pub fn remade(&self, history: &Path) -> anyhow::Result<Self> {
+        let path = &self.path.0;
+        if self.open().is_ok() {
+            return Ok(self.clone());
+        }
+        let notes = history.join(REMADE);
+        let mut made: Vec<Self> = match std::fs::read(&notes) {
+            Ok(text) => serde_json::from_slice(&text).unwrap_or_default(),
+            Err(_) => Vec::new(),
+        };
+        made.retain(|dir| dir.open().is_ok());
+        if let Some(dir) = made.iter().find(|dir| dir.path.0 == *path) {
+            return Ok(dir.clone());
+        }
+        let gone = |path: &Path| {
+            std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+        };
+        if !gone(path) {
+            // An empty one is as good: an Undo stopped right after making it leaves one.
+            let other = Self::resolve(path)?;
+            let empty = other.path.0 == *path && other.open()?.names()?.is_empty();
+            return Ok(if empty { other } else { self.clone() });
+        }
+        let mut missing: Vec<&Path> = path.ancestors().take_while(|path| gone(path)).collect();
+        let above = missing
+            .last()
+            .and_then(|top| top.parent())
+            .context("No folder to put items back into")?;
+        ensure!(
+            Self::resolve(above)?.inode.dev == self.inode.dev,
+            "The drive with {} isn't there",
+            path.display()
+        );
+        while let Some(folder) = missing.pop() {
+            std::fs::create_dir(folder)?;
+            made.push(Self::resolve(folder)?);
+        }
+        let mut file = tempfile::NamedTempFile::new_in(history)?;
+        file.write_all(&serde_json::to_vec(&made)?)?;
+        file.as_file().sync_data()?;
+        file.persist(&notes)?;
+        made.pop().context("No folder was made")
+    }
 }
+
+/// The folders Undo made again, in the folder of the journals.
+const REMADE: &str = "remade-folders";
 
 pub(crate) fn component(name: &Path) -> io::Result<&OsStr> {
     let mut components = name.components();

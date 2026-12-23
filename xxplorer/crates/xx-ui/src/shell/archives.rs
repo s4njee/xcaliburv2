@@ -32,10 +32,21 @@ pub(super) struct ExtractParams {
     pub source: PathBuf,
     pub output: PathBuf,
     pub placement: archive::Placement,
+    /// Put the contents straight into the output's folder, with the files there.
+    pub into: Option<crate::operations::Into>,
     pub options: archive::ReadOptions,
     pub trash_after: bool,
     /// Show the output in the file view when done (Extract To…'s "Open the destination").
     pub reveal: bool,
+}
+
+/// Where Extract Here puts the output; `None`: straight into the folder.
+pub(super) fn extract_here(how: xx_core::config::ExtractHere) -> Option<archive::Placement> {
+    match how {
+        xx_core::config::ExtractHere::Smart => Some(archive::Placement::Smart),
+        xx_core::config::ExtractHere::Folder => Some(archive::Placement::Unique),
+        xx_core::config::ExtractHere::Flat => None,
+    }
 }
 
 /// The Extract To… options dialog (plan-extract §5.4).
@@ -266,12 +277,7 @@ impl Render for ArchiveView {
                         ready,
                         |shell, chosen, window, cx| {
                             let prefs = crate::settings::archives(cx);
-                            let placement =
-                                if prefs.extract_here == xx_core::config::ExtractHere::Folder {
-                                    archive::Placement::Unique
-                                } else {
-                                    archive::Placement::Smart
-                                };
+                            let placement = extract_here(prefs.extract_here);
                             shell.extract_named(
                                 chosen.source,
                                 placement,
@@ -588,12 +594,12 @@ fn browsable(path: &std::path::Path) -> bool {
 
 impl Shell {
     /// Extract `source` next to itself as `placement` says (Extract Here, Extract to
-    /// “name/”), optionally moving the archive to the Trash afterwards, with the Extract
+    /// “name/”; `None`: the contents go in with the files there, asking about each conflict), optionally moving the archive to the Trash afterwards, with the Extract
     /// dialog showing progress and the console.
     pub(super) fn extract(
         &mut self,
         source: PathBuf,
-        placement: archive::Placement,
+        placement: Option<archive::Placement>,
         trash_after: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -606,7 +612,7 @@ impl Shell {
     fn extract_named(
         &mut self,
         source: PathBuf,
-        placement: archive::Placement,
+        placement: Option<archive::Placement>,
         trash_after: bool,
         charset: Option<String>,
         window: &mut Window,
@@ -620,7 +626,8 @@ impl Shell {
             ExtractParams {
                 source,
                 output,
-                placement,
+                placement: placement.unwrap_or(archive::Placement::Unique),
+                into: placement.is_none().then(Default::default),
                 options: archive::ReadOptions {
                     zip_charset: charset,
                     ..crate::extract::read_options(cx)
@@ -646,6 +653,7 @@ impl Shell {
                 source: params.source.clone(),
                 output: params.output.clone(),
                 placement: params.placement,
+                into: params.into,
                 options: params.options.clone(),
                 trash_after: params.trash_after,
                 events: Some(tx),
@@ -657,6 +665,7 @@ impl Shell {
         };
         let purpose = crate::extract::Purpose::Extract {
             output: params.output.clone(),
+            into: params.into.is_some(),
         };
         let reveal = params.reveal;
         let view = cx.new(|cx| {
@@ -769,6 +778,11 @@ impl Shell {
                         shell.navigate_and_select(parent.to_path_buf(), vec![path.clone()], cx);
                     }
                 }
+                crate::extract::DialogEvent::Open(folder) => {
+                    let folder = folder.clone();
+                    shell.close_extract_dialog(id, window, cx);
+                    shell.navigate_and_select(folder, Vec::new(), cx);
+                }
                 crate::extract::DialogEvent::Retry(password) => {
                     let Some(retry) = (shell.extract_prompts.iter())
                         .find(|p| p.view.entity_id() == id)
@@ -875,11 +889,10 @@ impl Shell {
                         ExtractParams {
                             source: source.clone(),
                             output: choice.destination.join(name),
-                            placement: if choice.subfolder.is_some() {
-                                archive::Placement::Unique
-                            } else {
-                                archive::Placement::Smart
-                            },
+                            placement: archive::Placement::Unique,
+                            into: (choice.subfolder.is_none()).then_some(crate::operations::Into {
+                                existing: choice.existing,
+                            }),
                             options: archive::ReadOptions {
                                 password: choice.password.clone(),
                                 zip_charset: choice.zip_charset.clone(),

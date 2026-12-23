@@ -3462,12 +3462,10 @@ impl Shell {
             }
             "extract-here" | "extract-here-trash" | "extract-folder" => {
                 let prefs = crate::settings::archives(cx);
-                let placement = if id == "extract-folder"
-                    || prefs.extract_here == xx_core::config::ExtractHere::Folder
-                {
-                    xx_ops::archive::Placement::Unique
+                let placement = if id == "extract-folder" {
+                    Some(xx_ops::archive::Placement::Unique)
                 } else {
-                    xx_ops::archive::Placement::Smart
+                    archives::extract_here(prefs.extract_here)
                 };
                 // `trash_archive_after` makes plain Extract Here move the archive too.
                 let trash = id == "extract-here-trash"

@@ -144,7 +144,7 @@ mod tests {
                 tracker: None,
                 converted: Vec::new(),
             },
-            cleanup: None,
+            cleanup: crate::operations::After::default(),
             merged: 0,
             dialog: false,
         }

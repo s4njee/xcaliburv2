@@ -1,5 +1,6 @@
 //! Window-independent operation progress and recovery. Worker threads own file I/O.
 
+mod after;
 mod cloud_fetch;
 mod compare;
 mod conversion_notice;
@@ -10,7 +11,7 @@ mod speed;
 mod system;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -34,6 +35,9 @@ use xx_ops::{
 };
 use xx_sys::jobview::{self, JobState, Outcome, Report, Request, Tracker};
 use xx_sys::notifications::Notice;
+
+use after::{After, way_name};
+pub(crate) use after::{Existing, Into};
 
 use crate::theme::{Palette, palette};
 use crate::widgets::{icon, tip};
@@ -223,7 +227,7 @@ pub(crate) fn rename(directory: PathBuf, mappings: Vec<(PathBuf, OsString)>, cx:
                 sources: Vec::new(),
                 journal: None,
                 state: running(control.clone()),
-                cleanup: None,
+                cleanup: After::default(),
                 merged: 0,
                 dialog: false,
             });
@@ -260,7 +264,7 @@ pub(crate) fn enqueue_archive(action: ArchiveAction, output: PathBuf, cx: &mut A
                     ArchiveAction::Extract { source, .. } => vec![source.clone()],
                 },
                 journal: None,
-                cleanup: None,
+                cleanup: After::default(),
                 merged: 0,
                 dialog: false,
                 state: running(control.clone()),
@@ -270,6 +274,7 @@ pub(crate) fn enqueue_archive(action: ArchiveAction, output: PathBuf, cx: &mut A
                 Work::Archive {
                     action,
                     output,
+                    into: None,
                     options: archive::ReadOptions::default(),
                     trash_after: false,
                     events: None,
@@ -288,6 +293,8 @@ pub(crate) struct ExtractRequest {
     /// The requested output path: the folder name next to the archive, usually.
     pub output: PathBuf,
     pub placement: archive::Placement,
+    /// Put the contents straight into the folder `output` is in, with the files there.
+    pub into: Option<Into>,
     pub options: archive::ReadOptions,
     pub trash_after: bool,
     /// Receives every event, for the Extract dialog.
@@ -325,13 +332,20 @@ pub(crate) fn enqueue_extract(
         };
         let id = ui.insert(Card {
             operation: CardOperation::Archive(action.completed()),
-            destination: request.output.clone(),
+            destination: match request.into {
+                Some(_) => request
+                    .output
+                    .parent()
+                    .unwrap_or(&request.output)
+                    .to_owned(),
+                None => request.output.clone(),
+            },
             sources: match &action {
                 ArchiveAction::Extract { source, .. } => vec![source.clone()],
                 ArchiveAction::Compress { sources, .. } => sources.clone(),
             },
             journal: None,
-            cleanup: None,
+            cleanup: After::default(),
             merged: 0,
             dialog: request.events.is_some(),
             state: running(control.clone()),
@@ -341,6 +355,7 @@ pub(crate) fn enqueue_extract(
             Work::Archive {
                 action,
                 output: request.output,
+                into: request.into,
                 options: request.options,
                 trash_after: request.trash_after,
                 events: request.events,
@@ -369,7 +384,7 @@ pub(crate) fn enqueue_attributes(
                 destination: root.clone(),
                 sources: Vec::new(),
                 journal: None,
-                cleanup: None,
+                cleanup: After::default(),
                 merged: 0,
                 dialog: false,
                 state: running(control.clone()),
@@ -402,7 +417,7 @@ pub(crate) fn enqueue_cloud(action: CloudAction, paths: Vec<PathBuf>, cx: &mut A
                 destination: folder,
                 sources: paths.clone(),
                 journal: None,
-                cleanup: None,
+                cleanup: After::default(),
                 merged: 0,
                 dialog: false,
                 state: running(control.clone()),
@@ -423,7 +438,7 @@ pub(crate) fn enqueue_disk_image(request: xx_sys::images::Create, cx: &mut App) 
                 destination: request.output.clone(),
                 sources: vec![request.folder.clone()],
                 journal: None,
-                cleanup: None,
+                cleanup: After::default(),
                 merged: 0,
                 dialog: false,
                 state: running(control.clone()),
@@ -459,7 +474,7 @@ pub(crate) fn enqueue_flash(request: FlashRequest, cx: &mut App) -> Option<(usiz
             destination: request.device.clone(),
             sources: vec![request.job.image.path.clone()],
             journal: None,
-            cleanup: None,
+            cleanup: After::default(),
             merged: 0,
             dialog: false,
             state: running(control.clone()),
@@ -519,8 +534,8 @@ struct Card {
     sources: Vec<PathBuf>,
     journal: Option<PathBuf>,
     state: State,
-    /// A merged move's incoming folder: removed once the job leaves it empty.
-    cleanup: Option<PathBuf>,
+    /// What it does once it has finished.
+    cleanup: After,
     /// Folder conflicts resolved by merging; the job counts them as skipped.
     merged: usize,
     /// The Extract dialog shows this job: when it stops without output (cancelled there, or
@@ -700,7 +715,7 @@ enum Work {
         destination: PathBuf,
         operation: Transfer,
         duplicate: bool,
-        cleanup: Option<PathBuf>,
+        cleanup: After,
     },
     Rename {
         directory: PathBuf,
@@ -709,11 +724,12 @@ enum Work {
     Existing {
         journal: PathBuf,
         resolution: Resolution,
-        cleanup: Option<PathBuf>,
+        cleanup: After,
     },
     Archive {
         action: ArchiveAction,
         output: PathBuf,
+        into: Option<Into>,
         /// Password and zip charset (in memory only).
         options: archive::ReadOptions,
         /// Move the source archive to the Trash once the output is published.
@@ -772,7 +788,8 @@ enum ConflictChoice {
 
 enum Message {
     Opened(PathBuf),
-    Merge(MergeRequest),
+    /// A folder's contents to put into another, and what the job they come from does after.
+    Merge(MergeRequest, After),
     Progress(JobProgress),
     /// Where a transfer's walk is (V22), as running totals: the worker counts every entry,
     /// while only some of its progress events are passed on.
@@ -876,7 +893,7 @@ impl Operations {
             destination: job.destination,
             sources: Vec::new(),
             journal: Some(job.journal),
-            cleanup: None,
+            cleanup: After::default(),
             merged: 0,
             dialog: false,
             state: State::Recoverable {
@@ -902,7 +919,7 @@ impl Operations {
             destination: job.root,
             sources: Vec::new(),
             journal: Some(job.journal),
-            cleanup: None,
+            cleanup: After::default(),
             merged: 0,
             dialog: false,
             state: State::Recoverable {
@@ -928,7 +945,7 @@ impl Operations {
             destination: job.output,
             sources: Vec::new(),
             journal: Some(job.journal),
-            cleanup: None,
+            cleanup: After::default(),
             merged: 0,
             dialog: false,
             state: State::Recoverable {
@@ -946,7 +963,14 @@ impl Operations {
         duplicate: bool,
         cx: &mut Context<Self>,
     ) {
-        self.start_with_cleanup(paths, destination, operation, duplicate, None, cx);
+        self.start_with_cleanup(
+            paths,
+            destination,
+            operation,
+            duplicate,
+            After::default(),
+            cx,
+        );
     }
 
     fn start_with_cleanup(
@@ -955,7 +979,7 @@ impl Operations {
         destination: PathBuf,
         operation: Transfer,
         duplicate: bool,
-        cleanup: Option<PathBuf>,
+        cleanup: After,
         cx: &mut Context<Self>,
     ) {
         let control = JobControl::default();
@@ -1023,12 +1047,13 @@ impl Operations {
 
     /// A merged folder conflict continues as its own job: the incoming folder's contents into
     /// the existing folder, with their own conflicts, progress and undo.
-    fn start_merge(&mut self, request: MergeRequest, cx: &mut Context<Self>) {
+    fn start_merge(&mut self, request: MergeRequest, mut after: After, cx: &mut Context<Self>) {
+        if let Some(folder) = request.emptied_source {
+            after.emptied.insert(0, folder);
+        }
         if request.sources.is_empty() {
-            if let Some(folder) = &request.emptied_source {
-                // Nothing inside: only the empty incoming folder is left to remove.
-                let _ = std::fs::remove_dir(folder);
-            }
+            // Nothing inside: only the empty incoming folder is left to remove.
+            after.finish(&[], &self.dir);
             return;
         }
         self.start_with_cleanup(
@@ -1036,7 +1061,7 @@ impl Operations {
             request.destination,
             request.operation,
             false,
-            request.emptied_source,
+            after,
             cx,
         );
     }
@@ -1572,9 +1597,9 @@ impl Operations {
                     *converted = outputs;
                 }
             }
-            Message::Merge(request) => {
+            Message::Merge(request, after) => {
                 card.merged += 1;
-                self.start_merge(request, cx);
+                self.start_merge(request, after, cx);
                 return;
             }
             Message::Progress(progress) => {
@@ -2109,7 +2134,7 @@ impl Operations {
                 sources: Vec::new(),
                 journal: Some(undo.journal),
                 state: State::Complete(String::new()),
-                cleanup: None,
+                cleanup: After::default(),
                 merged: 0,
                 dialog: false,
             })
@@ -2316,6 +2341,8 @@ fn running(control: JobControl) -> State {
 
 struct ArchiveRun<'a> {
     options: &'a archive::ReadOptions,
+    /// Whether the contents go straight into the folder, and a single file's name there.
+    into: Option<(Into, &'a OsStr)>,
     events: Option<&'a async_channel::Sender<archive::Progress>>,
     log: Option<&'a std::path::Path>,
     /// The archive to move to the Trash after a successful extraction.
@@ -2379,6 +2406,32 @@ fn run_archive(
                 let _ = events.send_blocking(note);
             }
             return Err(e);
+        }
+        if let Some((into, name)) = extra.into {
+            let (note, placed) = match after::into_place(&mut job, name) {
+                Ok(request) => {
+                    let place = request.destination.display().to_string();
+                    let after = After {
+                        extracted: Some(into.existing),
+                        ..After::default()
+                    };
+                    let _ = tx.try_send(Message::Merge(request, after));
+                    (format!("putting the contents into {place}"), Ok(()))
+                }
+                Err(e) => (
+                    format!(
+                        "error: the contents stay in {}: {e:#}",
+                        job.output_path().display()
+                    ),
+                    Err(e),
+                ),
+            };
+            let note = archive::Progress::Note(note);
+            log.write(&note);
+            if let Some(events) = extra.events {
+                let _ = events.send_blocking(note);
+            }
+            placed?;
         }
         if let Some(source) = extra.trash_after {
             let trash = xx_ops::Trash::system(&xx_desktop::xdg::data_home());
@@ -2460,7 +2513,7 @@ fn run(
                     destination: plan.folder,
                     operation: Transfer::Copy,
                     duplicate: false,
-                    cleanup: None,
+                    cleanup: After::default(),
                 }
             }
             Err(error) => return Err(error),
@@ -2607,7 +2660,7 @@ fn run(
         } => (
             Job::rename(root, &directory, &mappings, &mut report)?,
             Resolution::Retry,
-            None,
+            After::default(),
         ),
         Work::Existing {
             journal,
@@ -2617,6 +2670,7 @@ fn run(
         Work::Archive {
             action,
             output,
+            into,
             options,
             trash_after,
             events,
@@ -2627,12 +2681,20 @@ fn run(
                 _ => None,
             };
             return run_archive(
-                ArchiveJob::create(root, &action, &output)?,
+                ArchiveJob::create(
+                    root,
+                    &action,
+                    &match (into, output.file_name()) {
+                        (Some(_), Some(name)) => output.with_file_name(way_name(name)),
+                        _ => output.clone(),
+                    },
+                )?,
                 false,
                 control,
                 tx,
                 ArchiveRun {
                     options: &options,
+                    into: into.zip(output.file_name()),
                     events: events.as_ref(),
                     log: log.as_deref(),
                     trash_after,
@@ -2647,6 +2709,7 @@ fn run(
                 tx,
                 ArchiveRun {
                     options: &archive::ReadOptions::default(),
+                    into: None,
                     events: None,
                     log: None,
                     trash_after: None,
@@ -2675,7 +2738,7 @@ fn run(
         }
     };
     job.leave_no_companions(!companions);
-    let mut merges = Vec::new();
+    let (mut merges, mut skipped) = (Vec::new(), Vec::new());
     let _ = tx.try_send(Message::Opened(job.path().to_owned()));
     match resolution {
         Resolution::Retry => {}
@@ -2684,28 +2747,8 @@ fn run(
                 job.keep_both(index)?;
             }
         }
-        Resolution::Conflicts(mut choices) => {
-            // Merging takes a folder out of this job, so nothing after it may fail and lose it.
-            choices.sort_by_key(|choice| matches!(choice, ConflictChoice::Merge(_)));
-            for choice in choices {
-                match choice {
-                    ConflictChoice::KeepBoth(index) => {
-                        job.keep_both(index)?;
-                    }
-                    ConflictChoice::Skip(index) => job.skip(index)?,
-                    ConflictChoice::Overwrite(permit) => job.overwrite(permit)?,
-                    ConflictChoice::Unlock(permit) => job.unlock(permit)?,
-                    ConflictChoice::Merge(index) => merges.push(job.merge(index)?),
-                    ConflictChoice::ReplacePackage(old) => {
-                        let trash = xx_ops::Trash::system(&xx_desktop::xdg::data_home());
-                        let (_, errors) =
-                            xx_ops::UndoHistory::new(job_directory()).trash(&trash, &[old]);
-                        if let Some(error) = errors.into_iter().next() {
-                            return Err(error.context("The old one can't go to the Trash"));
-                        }
-                    }
-                }
-            }
+        Resolution::Conflicts(choices) => {
+            after::resolve(&mut job, root, choices, &mut merges, &mut skipped)?;
         }
         Resolution::Discard => {
             job.discard()?;
@@ -2713,16 +2756,12 @@ fn run(
         }
     }
     report(JobProgress::Queued)?;
-    let outcome = job.run(report)?;
+    let outcome = after::run_answering(&mut job, root, &cleanup, &mut merges, &mut skipped, report);
     for request in merges {
-        let _ = tx.try_send(Message::Merge(request));
+        let _ = tx.try_send(Message::Merge(request, cleanup.clone()));
     }
-    if outcome.errors.is_empty()
-        && let Some(folder) = cleanup
-    {
-        // Only succeeds if the merged move really left the incoming folder empty.
-        let _ = std::fs::remove_dir(folder);
-    }
+    let outcome = outcome?;
+    cleanup.finish(&skipped, root);
     Ok(Some(outcome))
 }
 
@@ -3431,7 +3470,7 @@ mod tests {
                     sources: Vec::new(),
                     journal: Some(journal.clone()),
                     state: running(JobControl::default()),
-                    cleanup: None,
+                    cleanup: After::default(),
                     merged: 0,
                     dialog: false,
                 });
@@ -3455,7 +3494,7 @@ mod tests {
         let work = Work::Existing {
             journal,
             resolution: Resolution::Conflicts(vec![ConflictChoice::Unlock(permit)]),
-            cleanup: None,
+            cleanup: After::default(),
         };
         let outcome = run(work, &jobs, true, &JobControl::default(), &tx)
             .unwrap()

@@ -321,6 +321,7 @@ impl ArchiveControls {
                 &[
                     ("smart", "One item: as is; several: a folder"),
                     ("folder", "Always into a folder"),
+                    ("flat", "Never into a folder"),
                 ],
                 prefs.extract_here.token(),
                 cx,

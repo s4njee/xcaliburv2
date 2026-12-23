@@ -39,7 +39,7 @@ pub(crate) fn enqueue_remove(
                 destination: folder,
                 sources: request.paths.clone(),
                 journal: None,
-                cleanup: None,
+                cleanup: super::After::default(),
                 merged: 0,
                 // Stopped, or no Trash there: the view says so, not the card.
                 dialog: true,
