@@ -578,9 +578,12 @@ would do before.
   `a_better_encode_takes_the_place_of_the_published_one`, `an_interrupted_replacement_is_finished`. Moving to the
   trash itself is xxplorer's code and was not tried from here.
 
-**G22.3 Watch a folder.** P2 · M
+**G22.3 Watch a folder.** P2 · M · **done 2026-12-23**
 - AC: new files in a folder are planned and queued with that folder's recipe, once they have stopped growing.
 - AC: a refused file is reported once, and again if it changes.
+- Done: `[[watch]]` in xdis2.toml and `xdis2 watch`, which is its own program beside the coordinator. The ledger
+  remembers the files. The report goes to its output and the event log. Test: `a_watched_folder_queues_its_new_files`.
+  The systemd unit was not tried.
 
 **G22.4 Names from a title database.** P3 · M
 - AC: a source named `title_t03.mkv` gets its season, episode and title from its length and the disc's order, as a

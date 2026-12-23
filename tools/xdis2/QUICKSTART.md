@@ -343,6 +343,28 @@ yield = true
 
 `xdis2 fleet` shows what is next, such as `from 18:00: slots 6`.
 
+## Queue new files by themselves
+
+Name the folder in `xdis2.toml`, and where its files go:
+
+```toml
+[[watch]]
+folder = "/mnt/raid6/incoming"
+output = "/mnt/raid6/encoded"
+queue = "tv"
+profile = "tv"          # optional, as name = "My Show" is
+```
+
+`recipe = "~/recipes/show.toml"` instead of `folder` and `output` watches the recipe's own input.
+
+```bash
+xdis2 watch
+```
+
+It looks once a minute, and queues a file that has not changed for two minutes. A file that cannot be encoded is
+reported once, and again when the file or the settings change. The output must be outside the watched folder.
+`xdis2 watch --once` looks one time, and `xdis2 service install` keeps it running when a folder is named.
+
 ## While it runs
 
 | You want to | Command |

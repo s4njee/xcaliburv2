@@ -4112,6 +4112,93 @@ fn setup_asks_and_makes_a_fleet() {
     assert_eq!(std::fs::read_to_string(&f.hosts).unwrap(), hosts);
 }
 
+/// G22.3: a file is queued once it has stopped growing, and a refused one is told once.
+#[test]
+fn a_watched_folder_queues_its_new_files() {
+    use std::os::unix::net::UnixStream;
+
+    let f = Fixture::new();
+    let root = f.root();
+    let xq_dir = root.join("xq");
+    let mut xq = DaemonProcess(Some(
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "isolated_xq_daemon"])
+            .env("XDIS2_TEST_XQ_DAEMON", "1")
+            .env("XCAL_XQ_DIR", &xq_dir)
+            .env("XDG_CONFIG_HOME", root.join("xq-config"))
+            .env("XCAL_HOSTS", root.join("hosts.toml"))
+            .env_remove("LISTEN_FDS")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    ));
+    await_child(
+        xq.0.as_mut().unwrap(),
+        || UnixStream::connect(xq_dir.join("xq.sock")).is_ok(),
+        || "xq never listened".into(),
+    );
+    let call = |args: &[&str]| {
+        let out = f
+            .command(args)
+            .env("XCAL_XQ_DIR", &xq_dir)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.code(), said)
+    };
+    let incoming = root.join("incoming");
+    let settings = root.join("xdis2.toml");
+    let before = std::fs::read_to_string(&settings).unwrap();
+    let watch = |output: &Path| {
+        let text = format!(
+            "{before}\n[[watch]]\nfolder = {incoming:?}\noutput = {output:?}\nprofile = \"test\"\nqueue = \"tv\"\n"
+        );
+        std::fs::write(&settings, text).unwrap();
+    };
+    let once = |settle: &str| call(&["watch", "--once", "--settle", settle]);
+
+    let (code, said) = once("0s");
+    assert!(code != Some(0) && said.contains("[[watch]]"), "{said}");
+    watch(&root.join("out"));
+    let (code, said) = once("0s");
+    assert!(code != Some(0) && said.contains("incoming"), "{said}");
+    std::fs::create_dir(&incoming).unwrap();
+    // The jobs stay in the queue.
+    assert_eq!(call(&["queue", "new", "tv"]).0, Some(0));
+    assert_eq!(call(&["queue", "pause", "tv"]).0, Some(0));
+    watch(&incoming.join("done"));
+    let (code, said) = once("0s");
+    assert!(code != Some(0) && said.contains("encoded again"), "{said}");
+    watch(&root.join("out"));
+
+    let jobs = || {
+        let store = xdis_store::Store::open(&root.join("fleet.db")).unwrap();
+        store.jobs(None).unwrap()
+    };
+    let episode = incoming.join(EPISODE);
+    let media = std::fs::read(root.join("library").join(EPISODE)).unwrap();
+    std::fs::write(&episode, &media[..20]).unwrap();
+    assert_eq!(once("1h").0, Some(0));
+    // It has grown, so the time starts again.
+    std::fs::write(&episode, &media).unwrap();
+    std::fs::write(incoming.join("Broken.S01E09.mkv"), "no video").unwrap();
+    assert_eq!(once("1s").0, Some(0));
+    assert_eq!(jobs().len(), 0);
+    std::thread::sleep(Duration::from_millis(1100));
+    let (code, said) = once("1s");
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("Broken.S01E09.mkv was not queued"), "{said}");
+    assert_eq!(jobs().len(), 1);
+    assert_eq!(jobs()[0].queue, "tv");
+    assert_eq!(jobs()[0].title, "The Test Show");
+
+    let (code, said) = once("0s");
+    assert_eq!((code, said.as_str()), (Some(0), ""));
+    std::fs::write(incoming.join("Broken.S01E09.mkv"), "still no video").unwrap();
+    assert!(once("0s").1.contains("Broken.S01E09.mkv was not queued"));
+    assert_eq!(jobs().len(), 1);
+}
+
 /// G17.1: the schedule counts in the machine's own time zone, under a change by hand.
 #[test]
 fn a_machine_follows_its_schedule() {

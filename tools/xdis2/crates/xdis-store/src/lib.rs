@@ -20,6 +20,7 @@ mod notifications;
 mod queues;
 mod report;
 mod schema;
+mod watched;
 pub use backup::{Backups, Copy, Receipt, age, when};
 pub use departures::Departure;
 pub use fleet::{
@@ -28,6 +29,7 @@ pub use fleet::{
 pub use notifications::HostSpeed;
 pub use queues::{EncodedJob, LegacyPublication, NewFile, SubmissionBuilder};
 pub use report::{Encoded, FailedTask, HostChange, Oversize, TaskTimes, Usage, Used};
+pub use watched::{Seen, Watched};
 pub use xdis_ledger::format_utc_ms;
 
 #[derive(Debug, thiserror::Error)]

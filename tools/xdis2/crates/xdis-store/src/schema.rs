@@ -1,7 +1,7 @@
 //! `fleet.db`'s migrations. Append; never edit a released one.
 
 pub(crate) const MIGRATIONS: &[&str] = &[
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18,
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19,
 ];
 
 /// Version 1: every table of plan.md §4.3. Hosts and staged sources are used from phase 2.
@@ -317,5 +317,17 @@ CREATE TABLE corrections (
     end_ms INTEGER NOT NULL,
     text TEXT NOT NULL,
     PRIMARY KEY (source, track, start_ms)
+) STRICT;
+"#;
+
+/// The files that `xdis2 watch` has seen (G22.3).
+const V19: &str = r#"
+CREATE TABLE watched (
+    path BLOB PRIMARY KEY,
+    size INTEGER NOT NULL,
+    mtime_ns INTEGER NOT NULL,
+    since_ms INTEGER NOT NULL,
+    seen TEXT NOT NULL CHECK (seen IN ('new', 'added', 'refused')),
+    settings TEXT NOT NULL
 ) STRICT;
 "#;

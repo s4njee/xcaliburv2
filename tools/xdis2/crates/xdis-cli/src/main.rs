@@ -27,6 +27,7 @@ mod show;
 mod space;
 mod title;
 mod verify;
+mod watch;
 
 fn main() {
     // An installed agent can also serve an xs-engine transfer under the same SSH account.

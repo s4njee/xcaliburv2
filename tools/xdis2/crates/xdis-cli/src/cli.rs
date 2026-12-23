@@ -37,6 +37,8 @@ enum Command {
     Compare(crate::compare::Args),
     /// Plan and submit every file of a title to xq.
     Add(crate::queue::AddArgs),
+    /// Queue new files in the folders of the settings file as they arrive.
+    Watch(crate::watch::Args),
     /// Turn a legacy runner's job.json into a recipe of the episodes it has not published.
     Migrate(crate::migrate::Args),
     /// Show queues or change their policies.
@@ -378,6 +380,7 @@ pub fn main() -> Result<i32> {
         Command::Add(args) => {
             crate::title::add(&env, &args.title, &args.replace, &args.aim, Some(&args))
         }
+        Command::Watch(args) => crate::watch::run(&env, &args),
         Command::Migrate(args) => crate::migrate::run(&args),
         Command::Queue(args) => crate::queue::run(&env, args),
         Command::Events(args) => crate::events::run(&env, args),

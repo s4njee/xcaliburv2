@@ -23,8 +23,42 @@ pub(crate) struct Title {
     /// The recipe's own `[tools]`, kept with each job.
     pub recipe_tools: Tools,
     pub output_names: BTreeMap<String, String>,
+    /// The files and folders that were named.
+    pub inputs: Vec<PathBuf>,
     pub sources: Vec<PathBuf>,
     pub recipe_text: Option<String>,
+}
+
+impl Title {
+    /// The title with this one of its files.
+    pub(crate) fn only(&self, source: &Path) -> Self {
+        let name = name_of(source);
+        let mut output_names = self.output_names.clone();
+        output_names.retain(|file, _| *file == name);
+        Self {
+            name: self.name.clone(),
+            output: self.output.clone(),
+            settings: self.settings.clone(),
+            tools: self.tools.clone(),
+            recipe_tools: self.recipe_tools.clone(),
+            output_names,
+            inputs: self.inputs.clone(),
+            sources: vec![source.to_owned()],
+            recipe_text: self.recipe_text.clone(),
+        }
+    }
+}
+
+/// The series that a scene name says.
+pub(crate) fn name_from(source: &Path) -> Option<String> {
+    let title = SceneName::parse(&source.file_stem()?.to_string_lossy()).title?;
+    Some(title.replace('.', " "))
+}
+
+/// Why nothing was added.
+pub(crate) struct Refused {
+    code: i32,
+    pub reasons: Vec<String>,
 }
 
 fn is_recipe(path: &Path) -> bool {
@@ -82,6 +116,7 @@ fn resolve(env: &Env, args: &TitleArgs, recipe_path: Option<&Path>) -> Result<Ti
             tools: env.config.tools.overlaid(&recipe.tools),
             recipe_tools: recipe.tools,
             output_names: recipe.output_names,
+            inputs: recipe.input,
             sources,
             recipe_text: Some(std::fs::read_to_string(path)?),
         })
@@ -100,11 +135,7 @@ fn resolve(env: &Env, args: &TitleArgs, recipe_path: Option<&Path>) -> Result<Ti
             .with_context(|| format!("{}", args.inputs[0].display()))?;
         let sources = xdis_pipeline::sources::sources(&args.inputs)?;
         // The series' name from the files' scene names, else the first input's name.
-        let scene = sources
-            .first()
-            .and_then(|s| s.file_stem())
-            .and_then(|s| SceneName::parse(&s.to_string_lossy()).title)
-            .map(|t| t.replace('.', " "));
+        let scene = sources.first().and_then(|source| name_from(source));
         let name = args.name.clone().or(scene).unwrap_or_else(|| {
             let n = if first.is_dir() {
                 first.file_name()
@@ -121,6 +152,7 @@ fn resolve(env: &Env, args: &TitleArgs, recipe_path: Option<&Path>) -> Result<Ti
             tools: env.config.tools.clone(),
             recipe_tools: Tools::default(),
             output_names: BTreeMap::new(),
+            inputs: args.inputs.clone(),
             sources,
             recipe_text: None,
         })
@@ -393,6 +425,42 @@ pub(crate) fn add(
     wanted: &AimArgs,
     submit: Option<&crate::queue::AddArgs>,
 ) -> Result<i32> {
+    let titles = resolve_titles(env, args)?;
+    Ok(
+        match add_titles(env, args, replace, wanted, submit, titles)? {
+            Ok(()) => exit::OK,
+            Err(refused) => {
+                for reason in &refused.reasons {
+                    eprintln!("xdis2: {reason}");
+                }
+                match refused.code {
+                    exit::DATA_ERR => {
+                        eprintln!("xdis2: nothing was added; fix these, or leave the files out");
+                    }
+                    exit::REFUSED => eprintln!("xdis2: nothing was added"),
+                    _ => {}
+                }
+                refused.code
+            }
+        },
+    )
+}
+
+/// Adds all files of the titles, or none.
+pub(crate) fn add_titles(
+    env: &Env,
+    args: &TitleArgs,
+    replace: &ReplaceArgs,
+    wanted: &AimArgs,
+    submit: Option<&crate::queue::AddArgs>,
+    given: Vec<Title>,
+) -> Result<std::result::Result<(), Refused>> {
+    let refuse = |code, reason: String| {
+        Ok(Err(Refused {
+            code,
+            reasons: vec![reason],
+        }))
+    };
     let keep = replace
         .keep_old
         .as_deref()
@@ -401,10 +469,10 @@ pub(crate) fn add(
     let mut titles = Vec::new();
     let mut problems = Vec::new();
     let mut outputs = BTreeSet::new();
-    for mut title in resolve_titles(env, args)? {
+    for mut title in given {
         if title.sources.is_empty() {
-            eprintln!("xdis2: {}: no video files found", title.name);
-            return Ok(exit::NO_INPUT);
+            let reason = format!("{}: no video files found", title.name);
+            return refuse(exit::NO_INPUT, reason);
         }
         let (tools, mut results) = plan_all(env, &title)?;
         // With a file that is refused, nothing is added.
@@ -429,11 +497,10 @@ pub(crate) fn add(
         titles.push((title, tools, planned));
     }
     if !problems.is_empty() {
-        for p in &problems {
-            eprintln!("xdis2: {p}");
-        }
-        eprintln!("xdis2: nothing was added; fix these, or leave the files out");
-        return Ok(exit::DATA_ERR);
+        return Ok(Err(Refused {
+            code: exit::DATA_ERR,
+            reasons: problems,
+        }));
     }
     let mut store = env.store()?;
     let jobs = store.jobs(None)?;
@@ -461,21 +528,18 @@ pub(crate) fn add(
                         p.spec.reuse = reuse(other, p);
                         earlier.push(Earlier::Replaced(old));
                     }
-                    Err(why) => {
-                        eprintln!("xdis2: {why}; nothing was added");
-                        return Ok(exit::REFUSED);
-                    }
+                    Err(why) => return refuse(exit::REFUSED, why),
                 }
                 continue;
             }
             if let Some(owner) = other {
-                eprintln!(
-                    "xdis2: job {} already publishes to {}; nothing was added. With --replace, a \
-                     published file is encoded again",
+                let reason = format!(
+                    "job {} already publishes to {}. With --replace, a published file is encoded \
+                     again",
                     owner.id,
                     p.spec.output.display()
                 );
-                return Ok(exit::REFUSED);
+                return refuse(exit::REFUSED, reason);
             }
             let meta = match std::fs::symlink_metadata(&p.spec.output) {
                 Ok(meta) => meta,
@@ -504,11 +568,11 @@ pub(crate) fn add(
                     continue;
                 }
             }
-            eprintln!(
-                "xdis2: {} already exists without a matching publication receipt; nothing was added",
+            let reason = format!(
+                "{} already exists without a matching publication receipt",
                 p.spec.output.display()
             );
-            return Ok(exit::REFUSED);
+            return refuse(exit::REFUSED, reason);
         }
         ready.push((title, planned, earlier));
     }
@@ -531,7 +595,7 @@ pub(crate) fn add(
         let about = (title.name.as_str(), title.recipe_text.as_deref());
         submit_title(env, args, submit, &mut store, about, &planned, &earlier)?;
     }
-    Ok(exit::OK)
+    Ok(Ok(()))
 }
 
 /// What there is of a file before it is added.

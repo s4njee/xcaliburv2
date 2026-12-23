@@ -9,9 +9,12 @@ use x_term::exit;
 
 use crate::cli::Env;
 
+const WATCH: &str = "xdis2-watch.service";
+
 #[derive(Debug, clap::Subcommand)]
 pub(crate) enum ServiceCommand {
-    /// Install and enable socket activation for this user's fleet coordinator.
+    /// Install and enable socket activation for this user's fleet coordinator, and `xdis2 watch`
+    /// when the settings file has folders to watch.
     Install,
 }
 
@@ -31,13 +34,35 @@ pub(crate) fn install(env: &Env) -> Result<i32> {
         .config_home
         .join("systemd/user");
     std::fs::create_dir_all(&user_dir)?;
-    for (name, text) in [("xdis2.socket", socket), ("xdis2.service", service)] {
+    let watch = watch_unit(&service)?;
+    let watches = !env.config.watch.is_empty();
+    let units = [
+        ("xdis2.socket", socket),
+        ("xdis2.service", service),
+        (WATCH, watch),
+    ];
+    for (name, text) in units.into_iter().take(if watches { 3 } else { 2 }) {
         xdis_pipeline::files::write_atomic(&user_dir.join(name), text.as_bytes())?;
     }
     systemctl(&["daemon-reload"])?;
     systemctl(&["enable", "--now", "xdis2.socket"])?;
     println!("Enabled xdis2.socket at {}", address.display());
+    if watches {
+        systemctl(&["enable", "--now", WATCH])?;
+        println!("Enabled {WATCH}");
+    }
     Ok(exit::OK)
+}
+
+/// The unit of `xdis2 watch`, with the program and files of the coordinator's.
+fn watch_unit(service: &str) -> Result<String> {
+    let command = service
+        .lines()
+        .find_map(|line| line.strip_prefix("ExecStart=")?.strip_suffix(" daemon"))
+        .context("the coordinator's unit has no command")?;
+    Ok(format!(
+        "[Unit]\nDescription=xdis2 queues new files\n\n[Service]\nExecStart={command} watch\nRestart=on-failure\nRestartSec=60s\n\n[Install]\nWantedBy=default.target\n"
+    ))
 }
 
 fn systemctl(args: &[&str]) -> Result<()> {
@@ -111,5 +136,7 @@ mod tests {
             "ListenStream=/run/user/123/xcalibur/xdis2.sock\nDirectoryMode=0700\nSocketMode=0600"
         ));
         assert!(service.contains(r#"ExecStart="/opt/has spaces/xdis2" --config "/srv/xdis%%.toml" --db "/srv/fleet.db" --socket "/run/user/123/xcalibur/xdis2.sock" daemon"#));
+        let watch = watch_unit(&service).unwrap();
+        assert!(watch.contains("/xdis2.sock\" watch\n") && !watch.contains("daemon"));
     }
 }
