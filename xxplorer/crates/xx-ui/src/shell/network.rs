@@ -432,7 +432,7 @@ struct Unresponsive(HashSet<String>);
 impl Global for Unresponsive {}
 
 /// Whether `path` is on a network volume in the mount table (fstab NFS or CIFS, GVfs).
-pub(super) fn on_network_volume(path: &Path, cx: &App) -> bool {
+pub(crate) fn on_network_volume(path: &Path, cx: &App) -> bool {
     crate::volumes::containing(&crate::volumes::list(cx), path)
         .is_some_and(|v| v.kind == xx_sys::mounts::VolumeKind::Network)
 }

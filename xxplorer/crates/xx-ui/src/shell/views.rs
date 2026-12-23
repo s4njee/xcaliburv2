@@ -638,12 +638,27 @@ impl Shell {
             })
     }
 
+    /// The icon or colour a folder has of its own (V8). A folder on a share isn't asked: the
+    /// server may take its time for each.
+    fn folder_look(&self, e: &Entry, cx: &App) -> Option<crate::folder_looks::Look> {
+        (e.is_dir && !self.on_share)
+            .then(|| crate::folder_looks::get(&e.path, e.modified, cx))
+            .flatten()
+    }
+
     /// The image standing for `e` at `size` in the chosen icon style: the system theme's file
     /// (when it has one) or a bundled set's icon. None in the line style, which draws the
     /// design's glyphs.
     fn styled_icon(&self, e: &Entry, size: f32, cx: &App) -> Option<ImageSource> {
         let prefs = cx.try_global::<IconPrefs>()?;
         let desktop = cx.try_global::<Desktop>();
+        if let Some(look) = self.folder_look(e, cx) {
+            let picture = crate::folder_looks::picture(&look, size, cx);
+            // One in a colour is drawn by the caller, unless the theme or the set has it.
+            if picture.is_some() || look.tint().is_some() {
+                return picture;
+            }
+        }
         if crate::words::MAC {
             let system = prefs.style == IconStyle::System;
             // A folder on a share isn't asked whether it has an icon of its own: the server
@@ -781,7 +796,8 @@ impl Shell {
             img(src).size(px(size)).flex_none().into_any_element()
         } else {
             let (ic, color) = kind_icon(e.kind, p);
-            icon(ic, size, color).into_any_element()
+            let own = self.folder_look(e, cx).and_then(|look| look.tint());
+            icon(ic, size, own.unwrap_or(color)).into_any_element()
         };
         decorate(glyph, e, self.git_status(e, cx), size, p, cx)
     }
@@ -850,6 +866,8 @@ impl Shell {
             if e.is_dir
                 && area >= 48.
                 && thumbnails
+                // An icon someone chose is what they want to see.
+                && self.folder_look(e, cx).is_none_or(|look| look.tint().is_some())
                 && let Some(inner) = crate::thumbnails::get(e, area, cx)
             {
                 return div()
@@ -882,11 +900,16 @@ impl Shell {
                 .then(|| crate::thumbnails::get(e, s, cx))
                 .flatten();
             let unit = s / 24.;
+            let own = self.folder_look(e, cx).and_then(|look| look.tint());
+            let (fill, edge) = match own {
+                Some(colour) => (colour.opacity(0.35), colour),
+                None => (p.folder_fill, p.folder),
+            };
             return div()
                 .relative()
                 .size(px(s))
                 .flex_none()
-                .child(icon("folder-filled", s, p.folder_fill))
+                .child(icon("folder-filled", s, fill))
                 .when_some(inner, |d, path| {
                     d.child(
                         img(path)
@@ -899,7 +922,7 @@ impl Shell {
                             .object_fit(gpui::ObjectFit::Cover),
                     )
                 })
-                .child(icon(line, s, p.folder).absolute().top_0().left_0())
+                .child(icon(line, s, edge).absolute().top_0().left_0())
                 .into_any_element();
         }
         // (width, height, small radius, folded-corner radius, label size, label padding)

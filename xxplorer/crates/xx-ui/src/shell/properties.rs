@@ -31,6 +31,7 @@ use xx_ops::EntryAttributes;
 
 #[cfg(target_os = "macos")]
 mod get_info;
+mod look;
 
 use super::Shell;
 use crate::theme::{Palette, palette};
@@ -102,6 +103,8 @@ struct Info {
     created: Option<SystemTime>,
     accessed: Option<SystemTime>,
     link_target: Option<PathBuf>,
+    /// For a folder that can be given an icon or a colour (V8).
+    look: Option<look::LookState>,
     cloud: Option<xx_core::cloud::CloudStatus>,
     sharing: Option<xx_sys::cloud::Sharing>,
     versions: Vec<xx_core::versions::Version>,
@@ -436,6 +439,7 @@ impl PropertiesView {
                 created: meta.created().ok(),
                 accessed: meta.accessed().ok(),
                 link_target,
+                look: look::state(&path, &entry),
                 cloud: xx_sys::cloud::status(&path),
                 sharing: xx_sys::cloud::sharing(&path),
                 versions: if entry.is_symlink {
@@ -1249,7 +1253,9 @@ impl PropertiesView {
         for (label, text) in info.sharing.iter().flat_map(|sharing| sharing.rows()) {
             body = body.child(row(label, text, false, p));
         }
-        body = body.children(self.get_info_panel(p, cx));
+        body = body
+            .children(self.look_panel(info, p, cx))
+            .children(self.get_info_panel(p, cx));
         if let Some(select) = &self.apps {
             let differs = self.chosen_app.is_some() && self.chosen_app != self.default_app;
             body = body.child(section("Open with", p)).child(
@@ -2171,6 +2177,47 @@ mod tests {
         });
         visual.update(|_, cx| assert_eq!(view.read(cx).tab, Tab::Checksums));
         assert_eq!(done_size(&view, visual).bytes, 50);
+    }
+
+    #[gpui::test]
+    fn a_folder_gets_a_colour_and_loses_it(cx: &mut gpui::TestAppContext) {
+        use xx_desktop::folder_look::{COLOURS, FolderLook};
+        let d = tempfile::tempdir().unwrap();
+        let sub = d.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        std::fs::write(d.path().join("c.txt"), "x").unwrap();
+        let (shell, visual) = open(cx, d.path());
+        let show = |path: &Path, visual: &mut gpui::VisualTestContext| {
+            let path = path.to_path_buf();
+            visual
+                .update(|window, cx| shell.update(cx, |s, cx| s.show_properties(path, window, cx)));
+            visual.run_until_parked();
+            view_of(&shell, visual)
+        };
+        let view = show(&sub, visual);
+        let look = |visual: &mut gpui::VisualTestContext| {
+            view.read_with(visual, |v, _| {
+                v.info.as_ref().unwrap().look.clone().unwrap()
+            })
+        };
+        assert!(!look(visual).own);
+        let red = FolderLook::Colour(COLOURS[0]);
+        view.update(visual, |v, cx| v.set_look(Some(red.clone()), cx));
+        visual.run_until_parked();
+        assert!(look(visual).own);
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(xx_desktop::folder_look::read(&sub), Some(red));
+        #[cfg(target_os = "macos")]
+        assert!(xx_sys::icons::has_own(&sub));
+        view.update(visual, |v, cx| v.set_look(None, cx));
+        visual.run_until_parked();
+        assert!(!look(visual).own);
+        assert_eq!(std::fs::read_dir(&sub).unwrap().count(), 0);
+        // Not for a file.
+        let view = show(&d.path().join("c.txt"), visual);
+        view.read_with(visual, |v, _| {
+            assert!(v.info.as_ref().unwrap().look.is_none())
+        });
     }
 
     #[gpui::test]
