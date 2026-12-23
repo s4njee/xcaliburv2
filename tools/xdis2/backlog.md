@@ -391,10 +391,14 @@ yield = true
   starts. The finish time looks eight days ahead. Test: `a_machine_follows_its_schedule`, and unit tests with both
   changes of the clocks.
 
-**G17.2 When someone is using the machine.** P2 · M
+**G17.2 When someone is using the machine.** P2 · M · **done 2026-12-23, not tried on a real machine**
 - AC: a machine steps back (fewer slots, or paused) when other programs need the processor or a full-screen game
   runs, and returns after a quiet time that you can set.
 - AC: it tells its own load from others', and does not swing back and forth.
+- Done: `[host.xdis.busy]`. It counts the time of programs in `/proc`, less that of the tasks' sessions, over about
+  30 seconds. The kernel's own time does not count. Games are found by Steam's launcher or gamescope, and others by
+  the names in `programs`; the display is not asked. `resume` overrules it until the machine has been quiet. In WSL
+  it sees Linux programs only. Test: `a_machine_steps_back_for_other_programs`, with a stand-in for `/proc`.
 
 **G17.3 When it gets too hot, or uses too much.** P2 · M
 - AC: `max-temp=85` and `max-watts=300` lower the percentage in small steps, and raise it again slowly.

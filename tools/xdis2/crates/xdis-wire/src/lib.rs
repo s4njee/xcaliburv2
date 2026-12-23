@@ -138,6 +138,9 @@ pub struct Limits {
     /// Run tasks at the lowest priority, so that other programs go first.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub yields: bool,
+    /// Report the load of other programs ([`Others`]), and which of these run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub others: Option<Vec<String>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -264,6 +267,19 @@ pub struct AgentStats {
     pub gpus: Vec<x_hosts::stats::GpuStats>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sensors: Vec<SensorReading>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub others: Option<Others>,
+}
+
+/// What programs beside the fleet's do on a machine.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Others {
+    /// Their share of all CPUs, once it is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub percent: Option<f64>,
+    /// A game, or a program that [`Limits::others`] names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -622,9 +638,12 @@ pub struct HostView {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub timers: BTreeMap<String, i64>,
     /// What set a value that neither hosts.toml nor a change by hand did, by the setting's name.
-    /// Today that is `schedule`.
+    /// That is `schedule` or `busy`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub rules: BTreeMap<String, String>,
+    /// Why it has stepped back for other programs (G17.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub busy: Option<String>,
     /// The next change of its schedule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<NextSettings>,

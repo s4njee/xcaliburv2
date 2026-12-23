@@ -230,7 +230,8 @@ impl Coordinator {
                 continue;
             };
             // It is meant to be slow, or it does nothing.
-            let excused = row.paused_ms.is_some()
+            let excused = self.hosts[index].paused
+                || self.hosts[index].target.others.away().is_some()
                 || row.yields.unwrap_or(self.hosts[index].target.yields)
                 || self.hosts[index].facts.is_none();
             let mut shares = Vec::new();

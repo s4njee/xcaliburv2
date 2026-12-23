@@ -352,6 +352,8 @@ min_free_mib = 4500
 # from = "09:00"
 # to = "18:00"
 # slots = 2
+# [host.xdis.busy]          # other settings while other programs need the machine (G17.2); also below
+# cores = 4
 ```
 
 The coordinator reads both files again when they change, or on `xdis2 fleet reload`. A mistake changes

@@ -348,6 +348,25 @@ yield = true
 
 `xdis2 fleet` shows what is next, such as `from 18:00: slots 6`.
 
+## Step back while you use a machine
+
+A Linux machine can make room when you work or play on it:
+
+```toml
+[host.xdis.busy]
+cores = 4                 # and/or slots, yield, min_free_mib, bandwidth, or pause = true
+others = 25               # when other programs use this much of the processor, in percent (25 without this line)
+programs = ["blender"]    # or when one of these runs; Steam games and gamescope always count
+quiet = "10m"             # back to normal after this time without them
+```
+
+- `cores` and `pause` work at once. Fewer `slots` let running chunks finish first.
+- Paused chunks keep their memory, about 3.5 GiB for each at most. If a game needs it, use fewer slots instead.
+- Encodes are not counted as other programs, and short peaks don't matter.
+- `xdis2 fleet` and the monitor say why a machine has stepped back. `xdis2 fleet resume workstation1` makes it go on
+  anyway, until it has been quiet for a while.
+- In WSL only Linux programs are seen, not those of Windows.
+
 ## Queue new files by themselves
 
 Name the folder in `xdis2.toml`, and where its files go:

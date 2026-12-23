@@ -129,8 +129,8 @@ impl Coordinator {
                 row.cores.clone().unwrap_or_else(|| target.file_cores()),
             ),
         ];
-        // What the clock changes every day is no news.
-        uses.retain(|(what, _)| !target.by_clock.contains(what));
+        // What a rule changes every day is no news.
+        uses.retain(|(what, _)| !target.rules.contains_key(what));
         if let Some(facts) = &self.hosts[index].facts {
             uses.push(("program", facts.build.clone()));
             uses.extend(facts.ffmpeg_version.clone().map(|value| ("FFmpeg", value)));

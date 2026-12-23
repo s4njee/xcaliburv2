@@ -37,7 +37,8 @@ impl Coordinator {
         for host in &mut self.hosts {
             host.paused = rows
                 .iter()
-                .any(|row| row.name == host.target.defaults.name && row.paused_ms.is_some());
+                .any(|row| row.name == host.target.defaults.name && row.paused_ms.is_some())
+                || host.target.paused_since.is_some();
         }
         for index in self.order.clone() {
             self.set_pace(index, &self.row(index)?);
@@ -76,7 +77,7 @@ impl Coordinator {
             cores: row.cores.clone().unwrap_or_else(|| target.file_cores()),
             yields: row.yields.unwrap_or(target.yields),
             bandwidth: limit_name(self.bandwidth(index, row)),
-            paused: row.paused_ms.is_some(),
+            paused: row.paused_ms.or(target.paused_since).is_some(),
             draining: row.draining,
         }
     }
@@ -199,6 +200,13 @@ impl Coordinator {
                     value: draining.then(|| "draining".to_owned()),
                     until_ms,
                 });
+            }
+        }
+        if change.paused == Some(false) {
+            for &index in &indexes {
+                if self.hosts[index].target.others.overrule() {
+                    self.follow_rules(index, source)?;
+                }
             }
         }
         let changed = self.apply(&indexes, &edits, source)?;
@@ -376,17 +384,42 @@ impl Coordinator {
         self.hosts[index].facts.as_ref()?.time_zone.as_deref()
     }
 
-    /// What the machine's schedule says now takes the place of hosts.toml's other values. A
-    /// change by hand stays on top.
+    /// What the machine's schedule and the rule for other programs say now takes the place of
+    /// hosts.toml's other values. A change by hand stays on top.
     pub(super) fn follow_clock(&mut self, index: usize) -> Result<()> {
-        if self.hosts[index].target.windows.is_empty() {
+        let host = &mut self.hosts[index];
+        let was = host.target.others.away().cloned();
+        if let Some(rule) = &host.target.busy
+            && matches!(host.stay, crate::host::Stay::Stays)
+            && host.facts.is_some()
+        {
+            let others = host.stats.others.as_ref();
+            host.target
+                .others
+                .look(rule, others, Instant::now(), now_ms());
+        }
+        let away = host.target.others.away().cloned();
+        if away != was {
+            let name = self.name(index).to_owned();
+            let message = match &away {
+                Some(away) => format!("{name} steps back: {}", away.why),
+                None => format!("{name} goes on: it has been quiet for a while"),
+            };
+            self.say(Some(&name), &message)?;
+        }
+        self.follow_rules(index, if away == was { "schedule" } else { "busy" })
+    }
+
+    fn follow_rules(&mut self, index: usize, source: &str) -> Result<()> {
+        let target = &self.hosts[index].target;
+        if target.windows.is_empty() && target.busy.is_none() {
             return Ok(());
         }
-        let now = self.hosts[index].target.time(self.time_zone(index));
-        if !self.hosts[index].target.clock_differs(&now) {
+        let now = target.time(self.time_zone(index));
+        if !target.clock_differs(&now) {
             return Ok(());
         }
-        self.changing(&BTreeSet::from([index]), "schedule", |this| {
+        self.changing(&BTreeSet::from([index]), source, |this| {
             let target = &mut this.hosts[index].target;
             target.follow_clock(&now);
             Ok(this.store.ensure_host(&target.defaults)?)
@@ -410,10 +443,11 @@ impl Coordinator {
 
     pub(super) fn rules(&self, index: usize, row: &HostRow) -> BTreeMap<String, String> {
         let by_hand = Self::by_hand(row);
-        let by_clock = &self.hosts[index].target.by_clock;
-        by_clock
-            .difference(&by_hand)
-            .map(|name| ((*name).to_owned(), "schedule".to_owned()))
+        let mut rules = self.hosts[index].target.rules.clone();
+        rules.retain(|name, _| !by_hand.contains(name));
+        rules
+            .into_iter()
+            .map(|(name, rule)| (name.to_owned(), rule.to_owned()))
             .collect()
     }
 
@@ -700,7 +734,10 @@ impl Coordinator {
         row: &HostRow,
         active: &[TaskRow],
     ) -> Result<Option<PauseView>> {
-        let Some(since_ms) = row.paused_ms else {
+        let by_rule = self
+            .position(&row.name)
+            .and_then(|index| self.hosts[index].target.paused_since);
+        let Some(since_ms) = row.paused_ms.or(by_rule) else {
             return Ok(None);
         };
         let (mut chunks, mut held_mib) = (0, 0);
@@ -730,7 +767,7 @@ impl Coordinator {
             .or_else(|| host.facts.is_none().then(|| "offline".to_owned()));
         let states = [
             blocked,
-            row.paused_ms.map(|_| "paused".to_owned()),
+            host.paused.then(|| "paused".to_owned()),
             (row.draining || row.slots == 0).then(|| "drained".to_owned()),
         ];
         let mut reasons: Vec<_> = states.into_iter().flatten().collect();

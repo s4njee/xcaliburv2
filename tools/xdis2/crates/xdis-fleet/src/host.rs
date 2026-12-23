@@ -17,7 +17,7 @@ use xdis_store::HostRow;
 use xdis_wire::{AgentFacts, AgentReply, AgentRequest, AgentStats, Limits, VERSION};
 
 use crate::{
-    deploy,
+    busy, deploy,
     schedule::{self, Levels, Window},
     transfer::Remote,
 };
@@ -54,6 +54,8 @@ pub(crate) struct Options {
     optional: bool,
     /// Settings by the clock (G17.1).
     schedule: Vec<schedule::Entry>,
+    /// Stepping back for other programs (G17.2).
+    busy: Option<busy::Entry>,
     /// Such as `"Europe/Berlin"`, when the machine does not say so itself.
     time_zone: Option<String>,
 }
@@ -101,8 +103,12 @@ pub(crate) struct Target {
     /// What hosts.toml says without the clock. The settings above are those in force now.
     pub file: Levels,
     pub windows: Vec<Window>,
-    /// The names of the settings that the schedule sets now.
-    pub by_clock: std::collections::BTreeSet<&'static str>,
+    /// The settings that a rule sets now, each with the rule's name.
+    pub rules: std::collections::BTreeMap<&'static str, &'static str>,
+    pub busy: Option<busy::Rule>,
+    pub others: busy::State,
+    /// Since when the rule for other programs has paused it.
+    pub paused_since: Option<i64>,
     zone: Option<TimeZone>,
     pub(crate) scratch: PathBuf,
     pub(crate) executable: Option<String>,
@@ -155,13 +161,34 @@ impl Target {
             yields: self.yields,
             bandwidth: self.bandwidth,
         };
-        (levels, self.by_clock.clone()) != schedule::at(&self.windows, &self.file, now)
+        (levels, self.rules.clone(), self.paused_since) != self.ruled(now)
     }
 
-    /// Takes up what the schedule says at `now`.
+    /// The settings with the schedule's on hosts.toml's, and those for other programs on both.
+    fn ruled(
+        &self,
+        now: &Zoned,
+    ) -> (
+        Levels,
+        std::collections::BTreeMap<&'static str, &'static str>,
+        Option<i64>,
+    ) {
+        let (mut levels, names) = schedule::at(&self.windows, &self.file, now);
+        let mut rules: std::collections::BTreeMap<_, _> =
+            names.into_iter().map(|name| (name, "schedule")).collect();
+        let Some((rule, away)) = self.busy.as_ref().zip(self.others.away()) else {
+            return (levels, rules, None);
+        };
+        let names = rule.apply(&mut levels);
+        rules.extend(names.into_iter().map(|name| (name, "busy")));
+        (levels, rules, rule.pause.then_some(away.since_ms))
+    }
+
+    /// Takes up what the rules say at `now`.
     pub(crate) fn follow_clock(&mut self, now: &Zoned) {
-        let (levels, names) = schedule::at(&self.windows, &self.file, now);
-        self.by_clock = names;
+        let (levels, rules, paused_since) = self.ruled(now);
+        self.rules = rules;
+        self.paused_since = paused_since;
         self.defaults.slots = levels.slots;
         self.defaults.min_free_mib = levels.min_free_mib;
         self.cpus = levels.cpus;
@@ -186,6 +213,7 @@ impl Target {
         };
         if live {
             limits.yields = yields.unwrap_or(self.yields);
+            limits.others = self.busy.as_ref().map(|rule| rule.programs.clone());
             limits.choice = self.cores.map(|choice| choice.to_string());
             if let Some(cores) = cores {
                 limits.cpus = None;
@@ -425,8 +453,15 @@ pub(crate) fn target(host: Host, defaults: &Defaults) -> Result<Target> {
             Window::new(entry).with_context(|| format!("{}: xdis schedule {}", host.name, n + 1))
         })
         .collect::<Result<Vec<_>>>()?;
+    let busy = options
+        .busy
+        .map(busy::Rule::new)
+        .transpose()
+        .with_context(|| format!("{}: xdis busy", host.name))?;
     ensure!(
-        !local || !windows.iter().any(Window::limits_copies),
+        !local
+            || !(windows.iter().any(Window::limits_copies)
+                || busy.as_ref().is_some_and(busy::Rule::limits_copies)),
         "{}: nothing is copied to this machine over a network, so bandwidth has no use",
         host.name
     );
@@ -466,7 +501,10 @@ pub(crate) fn target(host: Host, defaults: &Defaults) -> Result<Target> {
         bandwidth,
         file,
         windows,
-        by_clock: Default::default(),
+        rules: Default::default(),
+        busy,
+        others: Default::default(),
+        paused_since: None,
         zone,
         optional: options.optional,
         xs: options.xs,

@@ -873,7 +873,10 @@ impl Coordinator {
                 self.sync_pause(index)?;
             }
             AgentReply::Pong { sequence } => self.hosts[index].pong(sequence),
-            AgentReply::Stats { stats } => self.hosts[index].stats = stats,
+            AgentReply::Stats { stats } => {
+                self.hosts[index].stats = stats;
+                self.follow_clock(index)?;
+            }
             AgentReply::Started { lease } => self.record(index, lease, LeaseState::Running)?,
             AgentReply::Done { lease, manifest } => {
                 self.record(index, lease, LeaseState::Done { manifest })?
@@ -2674,6 +2677,7 @@ impl Coordinator {
                 optional: session.target.optional,
                 timers: settings.timers.clone(),
                 rules: self.rules(i, settings),
+                busy: session.target.others.away().map(|away| away.why.clone()),
                 next: self.next_settings(i, settings),
                 settling_seconds: self.settling_seconds(settings, &active),
                 idle: self.idle_reasons(i, settings, running),

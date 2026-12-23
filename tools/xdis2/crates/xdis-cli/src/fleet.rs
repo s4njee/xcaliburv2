@@ -809,6 +809,8 @@ fn host_line(host: &HostView) -> String {
             normally(host.normal_bandwidth.clone(), "bandwidth")
         ));
     }
+    let busy = host.busy.as_ref();
+    parts.extend(busy.map(|why| format!("stepped back: {why}")));
     parts.extend(host.next.as_ref().map(|next| next.text.clone()));
     parts.extend(host.blocked.clone());
     // The state says these already.

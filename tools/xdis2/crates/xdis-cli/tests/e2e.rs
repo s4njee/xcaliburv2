@@ -4395,6 +4395,75 @@ fn a_machine_follows_its_schedule() {
     }));
 }
 
+/// G17.2: a machine steps back while somebody uses it, says why, and obeys `resume`.
+#[test]
+fn a_machine_steps_back_for_other_programs() {
+    let f = FleetFixture::empty();
+    let text = std::fs::read_to_string(&f.hosts).unwrap();
+    // `south` is the last one in the file.
+    let rule = "[host.xdis.busy]\nprograms = [\"blender\"]\nquiet = \"1s\"\npause = true\n";
+    std::fs::write(&f.hosts, format!("{text}{rule}")).unwrap();
+    let proc = f.fixture.root().join("proc");
+    let _coordinator = f.daemon_with(|daemon| {
+        daemon.env("XCAL_XDIS2_PROC", &proc);
+    });
+    let wait = |what: &str, met: &dyn Fn(&Value) -> bool| {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let fleet = fleet_json(&f, &["fleet", "--json"]);
+            if met(&fleet) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{what}: {fleet}\n{}",
+                f.diagnostics()
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let south = |fleet: &Value| {
+        let hosts = fleet["hosts"].as_array().unwrap();
+        hosts.iter().find(|h| h["name"] == "south").unwrap().clone()
+    };
+    wait("a machine without /proc", &|fleet| {
+        fleet["notes"].to_string().contains("south does not say")
+    });
+    let blender = proc.join("77");
+    let start = || {
+        std::fs::create_dir_all(&blender).unwrap();
+        let stat = "77 (blender) S 1 77 77 0 -1 0 0 0 0 0 5 0 0 0 20 0 1 0";
+        std::fs::write(blender.join("stat"), stat).unwrap();
+        std::fs::write(blender.join("cmdline"), "/usr/bin/blender\0scene").unwrap();
+    };
+    start();
+    std::fs::write(proc.join("stat"), "cpu  9 0 9 9 0 0 0 0 0 0\n").unwrap();
+    wait("blender", &|fleet| south(fleet)["paused"].is_object());
+    let host = fleet_host(&f, "south");
+    assert_eq!(host["busy"], "blender is running");
+    assert!(fleet_host(&f, "north").get("paused").is_none());
+    let out = f.command(&["fleet"]).output().unwrap();
+    let shown = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        shown.contains("stepped back: blender is running"),
+        "{shown}"
+    );
+
+    fleet_json(&f, &["fleet", "resume", "south", "--json"]);
+    std::thread::sleep(Duration::from_secs(7));
+    assert!(fleet_host(&f, "south").get("paused").is_none());
+    // After a quiet time the rule counts again.
+    std::fs::remove_dir_all(&blender).unwrap();
+    std::thread::sleep(Duration::from_secs(8));
+    start();
+    wait("blender again", &|fleet| south(fleet)["paused"].is_object());
+    std::fs::remove_dir_all(&blender).unwrap();
+    wait("quiet", &|fleet| south(fleet).get("paused").is_none());
+    let store = xdis_store::Store::open(&f.fixture.root().join("fleet.db")).unwrap();
+    let log = format!("{:?}", store.events(0, 1000).unwrap());
+    assert!(log.contains("south steps back: blender is running") && log.contains("south goes on"));
+}
+
 /// The same program as another build: with another hash, and it still runs.
 fn other_build(to: &Path) {
     std::fs::create_dir_all(to.parent().unwrap()).unwrap();

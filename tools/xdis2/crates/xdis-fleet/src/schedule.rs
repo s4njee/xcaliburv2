@@ -63,6 +63,12 @@ pub(crate) struct Window {
     from: Time,
     /// On the next day when this is not after `from`.
     to: Time,
+    patch: Patch,
+}
+
+/// The settings that a rule changes.
+#[derive(Clone, Debug)]
+pub(crate) struct Patch {
     slots: Option<u16>,
     min_free_mib: Option<u64>,
     cores: Option<Choice>,
@@ -83,40 +89,20 @@ impl Window {
             days: parse_days(&entry.days)?,
             from: parse_clock(&entry.from)?,
             to: parse_clock(&entry.to)?,
-            slots: entry.slots,
-            min_free_mib: entry.min_free_mib,
-            cores: entry.cores.map(Cores::choice).transpose()?,
-            yields: entry.yields,
-            bandwidth: entry
-                .bandwidth
-                .as_deref()
-                .map(xdis_core::bandwidth::parse)
-                .transpose()
-                .map_err(anyhow::Error::msg)?,
+            patch: Patch::new(
+                entry.slots,
+                entry.min_free_mib,
+                entry.cores,
+                entry.yields,
+                entry.bandwidth.as_deref(),
+            )?,
         };
-        ensure!(
-            window.slots.is_none_or(|slots| slots <= 32),
-            "slots is 0 to 32"
-        );
-        ensure!(!window.names().is_empty(), "it changes no setting");
+        ensure!(!window.patch.names().is_empty(), "it changes no setting");
         Ok(window)
     }
 
     pub fn limits_copies(&self) -> bool {
-        self.bandwidth.is_some_and(|limit| limit > 0)
-    }
-
-    fn names(&self) -> BTreeSet<&'static str> {
-        [
-            ("slots", self.slots.is_some()),
-            ("min_free_mib", self.min_free_mib.is_some()),
-            ("cores", self.cores.is_some()),
-            ("yield", self.yields.is_some()),
-            ("bandwidth", self.bandwidth.is_some()),
-        ]
-        .into_iter()
-        .filter_map(|(name, set)| set.then_some(name))
-        .collect()
+        self.patch.limits_copies()
     }
 
     /// When the entry holds, if it starts on `date`. A time that the clocks skip is the one after.
@@ -144,6 +130,56 @@ impl Window {
     }
 }
 
+impl Patch {
+    pub fn new(
+        slots: Option<u16>,
+        min_free_mib: Option<u64>,
+        cores: Option<Cores>,
+        yields: Option<bool>,
+        bandwidth: Option<&str>,
+    ) -> Result<Self> {
+        ensure!(slots.is_none_or(|slots| slots <= 32), "slots is 0 to 32");
+        Ok(Self {
+            slots,
+            min_free_mib,
+            cores: cores.map(Cores::choice).transpose()?,
+            yields,
+            bandwidth: bandwidth
+                .map(xdis_core::bandwidth::parse)
+                .transpose()
+                .map_err(anyhow::Error::msg)?,
+        })
+    }
+
+    pub fn limits_copies(&self) -> bool {
+        self.bandwidth.is_some_and(|limit| limit > 0)
+    }
+
+    pub fn set(&self, levels: &mut Levels) {
+        levels.slots = self.slots.unwrap_or(levels.slots);
+        levels.min_free_mib = self.min_free_mib.unwrap_or(levels.min_free_mib);
+        levels.yields = self.yields.unwrap_or(levels.yields);
+        levels.bandwidth = self.bandwidth.unwrap_or(levels.bandwidth);
+        if self.cores.is_some() {
+            levels.cores = self.cores;
+            levels.cpus = None;
+        }
+    }
+
+    pub fn names(&self) -> BTreeSet<&'static str> {
+        [
+            ("slots", self.slots.is_some()),
+            ("min_free_mib", self.min_free_mib.is_some()),
+            ("cores", self.cores.is_some()),
+            ("yield", self.yields.is_some()),
+            ("bandwidth", self.bandwidth.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(name, set)| set.then_some(name))
+        .collect()
+    }
+}
+
 /// The settings at `now`, which is in the machine's time zone, and the names of those that the
 /// schedule sets.
 pub(crate) fn at(
@@ -154,15 +190,8 @@ pub(crate) fn at(
     let mut levels = base.clone();
     let mut names = BTreeSet::new();
     for window in windows.iter().filter(|window| window.holds(now)) {
-        names.extend(window.names());
-        levels.slots = window.slots.unwrap_or(levels.slots);
-        levels.min_free_mib = window.min_free_mib.unwrap_or(levels.min_free_mib);
-        levels.yields = window.yields.unwrap_or(levels.yields);
-        levels.bandwidth = window.bandwidth.unwrap_or(levels.bandwidth);
-        if window.cores.is_some() {
-            levels.cores = window.cores;
-            levels.cpus = None;
-        }
+        names.extend(window.patch.names());
+        window.patch.set(&mut levels);
     }
     (levels, names)
 }

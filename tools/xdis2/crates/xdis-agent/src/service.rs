@@ -1,6 +1,7 @@
 //! One agent session over stdio, with detached workers and a durable lease inventory in scratch.
 //! The same service runs over SSH and under a local coordinator with ordinary pipes.
 
+mod others;
 mod registry;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -87,6 +88,7 @@ pub fn serve(
     let mut sampler = HostSampler::new("/");
     let mut limited = Limited::default();
     let mut sensors = sensors::Sampler::default();
+    let mut others = others::Sampler::default();
     let mut next_poll = Instant::now();
     let mut progress = BTreeMap::new();
     loop {
@@ -236,11 +238,25 @@ pub fn serve(
                     .map(|stats| Box::new(limited.show(&registry, stats))),
                 gpus: sampler.gpus(),
                 sensors: sensors.sample(),
+                others: registry.limits()?.others.and_then(|names| {
+                    let sessions = sessions(&registry).ok()?;
+                    others.sample(&sessions, &names)
+                }),
             };
             xdis_wire::write(&mut output, &AgentReply::Stats { stats })?;
             last_stats = Some(Instant::now());
         }
     }
+}
+
+/// The sessions of the running tasks.
+fn sessions(registry: &Registry) -> io::Result<BTreeSet<i32>> {
+    registry.update(|records| {
+        let running = records
+            .iter()
+            .filter(|record| record.state == LeaseState::Running);
+        Ok(running.map(|record| record.process.pid).collect())
+    })
 }
 
 /// The CPUs that tasks are limited to, for the host's stats.
