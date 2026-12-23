@@ -543,6 +543,9 @@ enum Action {
         /// After an error or Ctrl-C, keep what was extracted instead of undoing it.
         #[arg(long, conflicts_with = "dry_run")]
         keep_partial: bool,
+        /// Extract what can be read of a damaged archive, and name what is lost.
+        #[arg(long, conflicts_with_all = ["dry_run", "re_root", "size_hint"])]
+        salvage: bool,
         /// Skip digest checks against a detached or embedded manifest.
         #[arg(long)]
         no_verify: bool,
@@ -1459,6 +1462,7 @@ fn run(cli: Cli) -> Result<()> {
             conflict,
             skip_identical,
             keep_partial,
+            salvage,
             no_verify,
             keep_mac_metadata,
             size_hint,
@@ -1485,7 +1489,7 @@ fn run(cli: Cli) -> Result<()> {
                     skip_identical,
                     size_hint,
                     verify_manifest: !no_verify,
-                    undo: (!keep_partial).then(Default::default),
+                    undo: (!keep_partial && !salvage).then(Default::default),
                     ..Default::default()
                 };
                 let request = job::Extract {
@@ -1498,6 +1502,25 @@ fn run(cli: Cli) -> Result<()> {
                     limits: bomb_limits.limits(),
                 };
                 let selection = select.resolve(members)?;
+                if salvage {
+                    let (selection, matching) = selection
+                        .map(|selection| (selection.selectors, selection.matching))
+                        .unwrap_or_default();
+                    let request = job::ExtractSelected {
+                        extract: request,
+                        selection,
+                        re_root,
+                        matching,
+                    };
+                    return extract::salvage(
+                        request,
+                        automatic,
+                        progress.mode(root),
+                        no_input,
+                        keep_mac_metadata,
+                        options,
+                    );
+                }
                 if selection.is_some() || re_root {
                     let (selection, matching) = selection
                         .map(|selection| (selection.selectors, selection.matching))

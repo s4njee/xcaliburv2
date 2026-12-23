@@ -30,6 +30,7 @@ mod probe;
 #[cfg(feature = "libarchive")]
 mod protected_7z;
 mod read;
+pub(crate) mod salvage;
 mod scan;
 mod sevenzip;
 mod source;

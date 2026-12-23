@@ -85,6 +85,7 @@ mod integrity;
 mod limits;
 mod names;
 mod preflight;
+mod salvage;
 pub(crate) mod selection;
 pub use crate::questions::OnConflict as ConflictPolicy;
 #[doc(hidden)]
@@ -97,6 +98,8 @@ pub use preflight::{
     DestinationChoice, ExtractPlan, ExtractPreview, ExtractPublication, MetadataOmission,
     PlannedAction, PlannedEntry,
 };
+#[doc(hidden)]
+pub use salvage::salvage_frontend;
 #[doc(hidden)]
 pub use selection::{Exclusions, Selected};
 pub use selection::{ExtractSelected, Matching, MemberSelector};
@@ -140,6 +143,8 @@ pub struct ExtractSummary {
     pub renamed: usize,
     pub backed_up: usize,
     pub left_out: LeftOut,
+    /// Salvaged from an archive without checksums, so damaged contents may be among them.
+    pub unchecked: bool,
 }
 
 /// Extracted entries that had metadata which was not restored.
@@ -192,6 +197,11 @@ pub enum Request {
     Extract(Extract),
     /// Extract an explicit archive selection.
     ExtractSelected(ExtractSelected),
+    /// Extract what is left of a damaged archive: every member, or the selected ones. Damaged and
+    /// lost members are the result's failed entries; a part of the archive that held unknown ones
+    /// is there under the archive's path. `re_root`, `keep_going` and selection by id do not
+    /// apply, and what was recovered is kept.
+    Salvage(ExtractSelected),
     /// Create an archive.
     Create(Create),
     /// Create an archive from sources with explicit member names.
@@ -497,6 +507,7 @@ impl Request {
             Self::Open(_)
             | Self::List(_)
             | Self::Extract(_)
+            | Self::Salvage(_)
             | Self::Test(_)
             | Self::Decompress(_) => Ok(()),
         }
@@ -509,7 +520,9 @@ impl Request {
     pub fn asks_questions(&self) -> bool {
         match self {
             Self::Extract(extract) => extract.conflicts == OnConflict::Ask,
-            Self::ExtractSelected(request) => request.extract.conflicts == OnConflict::Ask,
+            Self::ExtractSelected(request) | Self::Salvage(request) => {
+                request.extract.conflicts == OnConflict::Ask
+            }
             Self::CreateMapped(create) => create.asks_questions(),
             _ => false,
         }
@@ -529,6 +542,7 @@ impl Request {
             Self::Open(_)
             | Self::Extract(_)
             | Self::ExtractSelected(_)
+            | Self::Salvage(_)
             | Self::Test(_)
             | Self::TestSelected(_)
             | Self::Edit(_) => false,
@@ -979,6 +993,7 @@ struct Ledger {
     backed_up: usize,
     restored_bytes: u64,
     left_out: LeftOut,
+    unchecked: bool,
 }
 
 impl Ledger {
@@ -991,6 +1006,7 @@ impl Ledger {
             renamed: self.renamed,
             backed_up: self.backed_up,
             left_out: self.left_out,
+            unchecked: self.unchecked,
         }
     }
 
@@ -1056,6 +1072,10 @@ fn run_recording(
                 None,
                 ledger,
             )?;
+            Ok(Outcome::Extracted { entries })
+        }
+        Request::Salvage(request) => {
+            let entries = salvage::run(request, progress, asker, None, ledger)?;
             Ok(Outcome::Extracted { entries })
         }
         Request::ExtractSelected(request) => {
@@ -1310,7 +1330,7 @@ fn visit_test_source(
     visit: impl FnMut(&entry::Entry, &mut dyn EntryContent) -> Result<()>,
 ) -> Result<()> {
     if !indexed_zip {
-        return archive::visit_past_damage(path, progress, include, visit);
+        return archive::visit_past_damage(path, None, progress, include, visit);
     }
 
     // ZIP entry IDs identify central-directory positions. Local headers
@@ -1322,7 +1342,7 @@ fn visit_test_source(
 }
 
 /// Visit members one at a time through an index, each read on its own.
-fn visit_index(
+pub(crate) fn visit_index(
     index: &crate::browse::ArchiveIndex,
     mut include: impl FnMut(&entry::Entry) -> bool,
     mut visit: impl FnMut(&entry::Entry, &mut dyn EntryContent) -> Result<()>,
@@ -1391,6 +1411,8 @@ struct Selection<'a> {
     strip: usize,
     members: &'a [PathBuf],
     keep_going: bool,
+    /// With `keep_going`: past damaged members too.
+    salvage: bool,
     report_restored: bool,
     limits: Limits,
     skip_root_marker: bool,
@@ -1406,6 +1428,7 @@ impl<'a> From<&'a Extract> for Selection<'a> {
             strip: request.strip_components,
             members: &request.members,
             keep_going: request.keep_going,
+            salvage: false,
             report_restored: false,
             limits: request.limits,
             skip_root_marker: false,
@@ -1700,6 +1723,23 @@ fn restore_entries(
             },
         };
         let extras = data.extras();
+        // Otherwise it could be linked to an older file with that name.
+        if selection.salvage
+            && let Kind::Hardlink(target) = &entry.kind
+            && let Some(failed) = ledger.failed.iter().find(|failed| failed.path == *target)
+        {
+            let message = format!(
+                "the file that it links to, {}, was not recovered",
+                failed.path.display()
+            );
+            let error = Error::new(failed.reason.kind.clone(), message);
+            ledger.failed.push(EntryReport {
+                path: entry.path.clone(),
+                reason: ErrorReport::from(&error),
+            });
+            progress.file_failed();
+            return Ok(());
+        }
         match extractor.restore_entry(entry, &mut data, Restore::default()) {
             Ok(outcome) => {
                 if let Some(resolver) = &mut resolver
@@ -1719,7 +1759,10 @@ fn restore_entries(
                 ledger.backed_up += usize::from(outcome.backed_up.is_some());
                 progress.file_done();
             }
-            Err(error) if selection.keep_going && !ends_the_job(&error) => {
+            Err(error)
+                if selection.keep_going
+                    && (!ends_the_job(&error) || selection.salvage && salvage::goes_on(&error)) =>
+            {
                 if per_file {
                     extractor.rollback_member()?;
                 }
@@ -2626,6 +2669,9 @@ pub enum Limitation {
         /// How many extracted entries had it.
         entries: u64,
     },
+    /// The entries were salvaged from an archive that has no checksum for each of its parts or
+    /// members, so damage inside some of them can have gone unseen.
+    NotChecked,
 }
 
 /// Everything a job did, for a summary, a history list, "show in folder" or
@@ -2735,7 +2781,11 @@ impl JobResult {
                 })
                 .collect()
             }
-            (Some(Outcome::Extracted { .. }), _) => ledger.left_out.limitations(),
+            (Some(Outcome::Extracted { .. }), _) => {
+                let mut limitations = ledger.left_out.limitations();
+                limitations.extend(ledger.unchecked.then_some(Limitation::NotChecked));
+                limitations
+            }
             _ => Vec::new(),
         };
         Self {

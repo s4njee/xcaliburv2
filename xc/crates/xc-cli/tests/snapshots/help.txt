@@ -1949,6 +1949,8 @@ Options:
           Leave byte-for-byte identical files untouched, regardless of policy
       --keep-partial
           After an error or Ctrl-C, keep what was extracted instead of undoing it
+      --salvage
+          Extract what can be read of a damaged archive, and name what is lost
       --no-verify
           Skip digest checks against a detached or embedded manifest
       --keep-mac-metadata
@@ -2073,6 +2075,9 @@ Options:
 
       --keep-partial
           After an error or Ctrl-C, keep what was extracted instead of undoing it
+
+      --salvage
+          Extract what can be read of a damaged archive, and name what is lost
 
       --no-verify
           Skip digest checks against a detached or embedded manifest

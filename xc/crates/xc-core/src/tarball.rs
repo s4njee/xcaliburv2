@@ -878,8 +878,13 @@ pub struct ReadOptions<'a> {
     pub pax: Option<&'a PaxOptions>,
     pub events: Option<&'a ReadEvents<'a>>,
     pub recover_headers: bool,
+    /// Given a damaged header, the offset after it and whether it is the first in a row, how many
+    /// bytes to pass over before looking for the next one.
+    pub resync: Option<&'a Resync<'a>>,
     pub stop: Option<&'a std::cell::Cell<bool>>,
 }
+
+type Resync<'a> = dyn Fn(&Header, u64, bool) -> u64 + 'a;
 
 pub type ReadEvents<'a> = dyn for<'event> Fn(ReadEvent<'event>) -> Result<()> + 'a;
 

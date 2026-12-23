@@ -10,8 +10,8 @@ use xc_core::diagnostics::Warning;
 use xc_core::error::Context;
 
 const EXAMPLES: usize = 3;
-/// Refused entries say what is wrong with an archive, so more of them are shown.
-const REFUSALS: usize = 50;
+/// Refused and damaged entries say what is wrong with an archive, so more of them are shown.
+const ENTRIES: usize = 50;
 
 #[derive(Debug)]
 pub(crate) struct StrictWarnings;
@@ -27,6 +27,8 @@ impl std::error::Error for StrictWarnings {}
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
     Refused,
+    Damaged,
+    Unwritten,
     Unreadable,
     Vanished,
     Special,
@@ -47,6 +49,8 @@ impl Kind {
     fn name(self) -> &'static str {
         match self {
             Self::Refused => "refused",
+            Self::Damaged => "damaged",
+            Self::Unwritten => "unwritten",
             Self::Unreadable => "unreadable",
             Self::Vanished => "vanished",
             Self::Special => "special",
@@ -67,6 +71,10 @@ impl Kind {
         match self {
             Self::Refused if n == 1 => "refused 1 unsafe entry".to_owned(),
             Self::Refused => format!("refused {n} unsafe entries"),
+            Self::Damaged if n == 1 => "found damage in 1 place".to_owned(),
+            Self::Damaged => format!("found damage in {n} places"),
+            Self::Unwritten if n == 1 => "could not write 1 entry".to_owned(),
+            Self::Unwritten => format!("could not write {n} entries"),
             Self::Unreadable => format!("skipped {n} unreadable inputs"),
             Self::Vanished => format!("skipped {n} inputs that disappeared"),
             Self::Special => format!("skipped {n} unsupported special files"),
@@ -109,8 +117,8 @@ pub fn note(kind: Kind, message: impl AsRef<str>) {
             let mut log = log.borrow_mut();
             let count = log.counts.entry(kind).or_default();
             *count += 1;
-            let most = if kind == Kind::Refused {
-                REFUSALS
+            let most = if matches!(kind, Kind::Refused | Kind::Damaged | Kind::Unwritten) {
+                ENTRIES
             } else {
                 EXAMPLES
             };

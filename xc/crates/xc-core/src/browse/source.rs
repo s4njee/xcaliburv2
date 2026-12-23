@@ -151,6 +151,10 @@ impl Cursor {
     pub fn len(&self) -> u64 {
         self.end - self.start
     }
+
+    pub fn position(&self) -> u64 {
+        self.position
+    }
 }
 
 impl Read for Cursor {

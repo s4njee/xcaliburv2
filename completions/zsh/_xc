@@ -1005,6 +1005,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--backup[Replace existing files after saving them under a name like a.txt~]' \
 '--skip-identical[Leave byte-for-byte identical files untouched, regardless of policy]' \
 '(--dry-run)--keep-partial[After an error or Ctrl-C, keep what was extracted instead of undoing it]' \
+'(--dry-run --re-root --size-hint)--salvage[Extract what can be read of a damaged archive, and name what is lost]' \
 '--no-verify[Skip digest checks against a detached or embedded manifest]' \
 '--keep-mac-metadata[Keep AppleDouble and Finder metadata when unpacking ZIPs]' \
 '--no-input[Never prompt for a conflict, even on a terminal]' \
@@ -1064,6 +1065,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--backup[Replace existing files after saving them under a name like a.txt~]' \
 '--skip-identical[Leave byte-for-byte identical files untouched, regardless of policy]' \
 '(--dry-run)--keep-partial[After an error or Ctrl-C, keep what was extracted instead of undoing it]' \
+'(--dry-run --re-root --size-hint)--salvage[Extract what can be read of a damaged archive, and name what is lost]' \
 '--no-verify[Skip digest checks against a detached or embedded manifest]' \
 '--keep-mac-metadata[Keep AppleDouble and Finder metadata when unpacking ZIPs]' \
 '--no-input[Never prompt for a conflict, even on a terminal]' \

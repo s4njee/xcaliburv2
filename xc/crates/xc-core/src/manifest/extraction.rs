@@ -97,6 +97,17 @@ impl ExtractionVerifier {
         }))
     }
 
+    /// The normalized path of each record, by position.
+    pub(crate) fn paths(&self) -> Result<Vec<PathBuf>> {
+        (0..)
+            .map_while(|position| self.expected.record(position))
+            .map(|(member, _)| {
+                let path = self.name(member.decoded_path()?);
+                Ok(entry::stripped(&path, 0)?.unwrap_or_default())
+            })
+            .collect()
+    }
+
     fn name(&self, path: PathBuf) -> PathBuf {
         #[cfg(feature = "libarchive")]
         if let Some(encoding) = self.zip_names {

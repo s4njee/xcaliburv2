@@ -82,6 +82,7 @@ line, tested option by option against the real thing.
 | Extraction safety | varies by tool | **confined to the destination**: unsafe paths and link targets are refused and named, and destination symlinks are not followed outside the root ([how](docs/security.md)) |
 | Failed or cancelled create | `tar -cf` leaves a partial archive behind | **published only when complete**, through a same-directory temp file; an existing archive survives |
 | Failed or cancelled extract | leaves what was written | **undone**, replaced files included; `--keep-partial` keeps it |
+| Damaged archive | stops at the damage | **the rest is recovered** with `--salvage`, and what is lost is named |
 | Pipes | tar only | tar family reads stdin and writes stdout; ZIP, 7z and RAR can be **written** to stdout |
 
 ## Quick start
@@ -239,8 +240,15 @@ It prefers the `.manifest` beside the archive and falls back to an embedded tar.
 A failed check leaves the existing file in place. Use `--no-verify` to skip these checks.
 [Verification during extraction](docs/manifest.md#verifying-during-extraction)
 
+`xc extract --salvage` takes what it can from a damaged archive. It goes on past the damage, writes
+only members that are whole as far as the archive can tell, and names what is lost, with exit
+status 5. Without `-C` the files go to a new folder. ZIP, 7z, `.tar.zst` files over 16 MiB and
+archives with a manifest have a checksum for each file or part, so nothing wrong comes back from them.
+Other archives do not, and xc says so.
+[What each format gives back](docs/errors.md#damaged-archives)
+
 An extraction that fails or is stopped is undone: the destination is as it was before, replaced
-files included. `--keep-partial` keeps what was extracted, as from a damaged archive. Replaced files
+files included. `--keep-partial` keeps what was extracted. Replaced files
 take up space until the extraction is complete. [How that works](docs/security.md#how-it-is-enforced)
 
 `xc extract` stops archive bombs by default. The files may be at most 1,000 times the archive's

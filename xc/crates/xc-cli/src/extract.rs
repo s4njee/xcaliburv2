@@ -292,6 +292,121 @@ pub(crate) fn run_selection(
     Ok(())
 }
 
+const UNCHECKED: &str =
+    "This archive has no checksum for each file, so check the contents of what was recovered.";
+
+/// Extract what can be read of a damaged archive.
+pub(crate) fn salvage(
+    mut request: job::ExtractSelected,
+    automatic: bool,
+    mode: Mode,
+    no_input: bool,
+    keep_mac_metadata: bool,
+    mut options: ExtractOptions<'static>,
+) -> Result<()> {
+    let archive = request.extract.archive.clone();
+    // Before a folder is made for it, which can have the same name.
+    let file = archive != Path::new("-")
+        && fs::metadata(&archive)
+            .map_err(|error| Error::from(error).context(format!("opening {}", show(&archive))))?
+            .is_file();
+    if !file {
+        return Err(Error::new(
+            ErrorKind::InvalidRequest,
+            "--salvage needs an archive in a regular file",
+        )
+        .into());
+    }
+    if interactive(&archive, no_input) {
+        if request.extract.conflicts == OnConflict::Fail {
+            request.extract.conflicts = OnConflict::Ask;
+        }
+        request.extract.limits.ask = true;
+    }
+    options.skip_mac_metadata =
+        !keep_mac_metadata && Format::from_path(&archive) == Some(Format::Zip);
+    let mut reserved = None;
+    if automatic {
+        // Always a new folder: the archive can't tell its layout reliably.
+        request.extract.destination = reserve_directory(&archive_stem(&archive))?;
+        reserved = Some(request.extract.destination.clone());
+    }
+    let target = show(&request.extract.destination);
+    let display = extracting(&archive, target.clone(), mode);
+    let result = run_with_prompt(&request.extract, &display, options, |options| {
+        job::salvage_frontend(&request, display.progress(), options)
+    })
+    .map_err(|error| restore_error(&request.extract, &display, error, None));
+    if let Some(directory) = &reserved {
+        // Fails when something was extracted to it, as it should.
+        let _ = fs::remove_dir(directory);
+    }
+    let (summary, failed) = result?;
+    if failed.is_empty() {
+        let unchecked = summary.unchecked;
+        finish(display, summary, &target, None);
+        if unchecked {
+            crate::warnings::tip(format!("No damage was found. {UNCHECKED}"));
+        }
+        return Ok(());
+    }
+    display.clear_live_rows();
+    let lossy = |entry: &&job::EntryReport| {
+        matches!(
+            entry.reason.kind,
+            ErrorKind::Corrupt { .. } | ErrorKind::Truncated
+        )
+    };
+    let (damaged, unwritten): (Vec<_>, Vec<_>) = failed.iter().partition(lossy);
+    for (kind, entries) in [
+        (crate::warnings::Kind::Damaged, &damaged),
+        (crate::warnings::Kind::Unwritten, &unwritten),
+    ] {
+        for entry in entries {
+            let (name, reason) = (show(&entry.path).to_string(), &entry.reason.message);
+            crate::warnings::note(
+                kind,
+                if entry.path == archive || reason.starts_with(&name) {
+                    reason.clone()
+                } else {
+                    format!("{name}: {reason}")
+                },
+            );
+        }
+    }
+    let recovered = match summary.entries {
+        0 => "nothing could be recovered".to_owned(),
+        1 => format!("recovered 1 entry into {target}"),
+        n => format!("recovered {n} entries into {target}"),
+    };
+    if damaged.is_empty() {
+        let kind = unwritten[0].reason.kind.clone();
+        let message = format!(
+            "{}: {recovered}; {} named above could not be written",
+            show(&archive),
+            unwritten.len()
+        );
+        return Err(crate::diagnostics::extract_error(
+            &archive,
+            Error::new(kind, message),
+        ));
+    }
+    // The others are parts of the archive, which may have held any number.
+    let lost = match failed.iter().filter(|entry| entry.path != archive).count() {
+        0 => String::new(),
+        n => format!("; {n} named above could not be"),
+    };
+    let message = format!("{} is damaged: {recovered}{lost}", show(&archive));
+    let hint = if summary.entries == 0 {
+        "The warnings above say what is damaged.".to_owned()
+    } else if summary.unchecked {
+        format!("The warnings above say what is missing. {UNCHECKED}")
+    } else {
+        "The warnings above say what is missing. The rest matches its checksums.".to_owned()
+    };
+    Err(Diagnostic::with_hint(Error::corrupt(message), hint))
+}
+
 pub(crate) fn selected(
     index: &ArchiveIndex,
     destination: PathBuf,

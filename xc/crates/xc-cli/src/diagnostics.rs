@@ -332,6 +332,17 @@ pub fn extract_error(path: &Path, error: Error) -> Diagnostic {
             "Use -C another/dir to extract elsewhere."
         };
         Diagnostic::with_hint(error, hint)
+    } else if matches!(
+        error.kind(),
+        ErrorKind::Truncated | ErrorKind::Corrupt { .. }
+    ) && path != Path::new("-")
+    {
+        let mut diagnostic = archive_error(path, error);
+        diagnostic.hint = Some(
+            "The archive is damaged. Get a fresh copy, or use --salvage to extract what can be read."
+                .to_owned(),
+        );
+        diagnostic
     } else {
         archive_error(path, error)
     }

@@ -4,6 +4,7 @@ use crate::entry::{Entry, EntryContent, Extras, Kind};
 use crate::error::{Context, Result, bail, ensure, require};
 use crate::{Error, ErrorKind};
 use filetime::FileTime;
+use std::cell::Cell;
 use std::ffi::OsStr;
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Take, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -176,7 +177,7 @@ pub(super) fn corrupt_field(error: io::Error) -> Error {
     })
 }
 
-pub(super) fn header_checksum(header: &Header) -> Result<()> {
+pub(crate) fn header_checksum(header: &Header) -> Result<()> {
     let data = header.as_bytes();
     let fields = || data[..148].iter().chain(&data[156..]);
     let signed = fields().map(|byte| i64::from(*byte as i8)).sum::<i64>() + 8 * 32;
@@ -674,6 +675,7 @@ fn walk<T: Read>(
         pax: cli_pax,
         events,
         recover_headers,
+        resync,
         stop,
     } = settings;
     let mut input = Tracked {
@@ -776,6 +778,10 @@ fn walk<T: Read>(
                 ))?;
             }
             first_block = false;
+            if let Some(resync) = resync {
+                let bytes = resync(&header, input.position, !skipping_bad_headers);
+                skip(&mut input, bytes)?;
+            }
             skipping_bad_headers = true;
             start = input.position;
             local = None;
@@ -1162,6 +1168,211 @@ pub(crate) fn has_attributes(pax: &Pax) -> bool {
     ];
     pax.records()
         .any(|(key, _)| prefixes.iter().any(|prefix| key.starts_with(prefix)))
+}
+
+/// What [`salvage`] is reading, which decides how damage under it is told.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stage {
+    /// Headers. Damage reads as zeros, which are passed over.
+    Header,
+    /// A member's contents. Damage is an error, once; then zeros.
+    Contents,
+    /// Contents that nobody wants. Damage reads as zeros.
+    Skipped,
+}
+
+/// Whether headers before the next member were lost.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Loss {
+    #[default]
+    None,
+    /// The next member's extended header may be among them.
+    Possible,
+    /// It is.
+    Certain,
+}
+
+/// What a salvaging reader and the walk over it tell each other.
+pub(crate) struct Salvage {
+    pub stage: Cell<Stage>,
+    pub loss: Cell<Loss>,
+    /// Nothing more can be read.
+    pub broken: Cell<bool>,
+}
+
+/// A 512-byte block of the tar at an offset, when it can be read out of turn.
+pub(crate) type Peek<'a> = &'a dyn Fn(u64) -> Option<[u8; 512]>;
+
+/// Something lost: where in the tar, the member when it is known, and why.
+pub(crate) type LostEntry<'a> = &'a dyn Fn(u64, Option<PathBuf>, Error);
+
+/// Visit the members of a damaged tar. A header that does not hold is passed over, and the walk
+/// goes on at the next that does. An error from `visitor` ends it.
+pub(crate) fn salvage(
+    input: impl Read,
+    state: &Salvage,
+    peek: Option<Peek<'_>>,
+    lost: LostEntry<'_>,
+    mut visitor: impl FnMut(&Entry, &mut Payload<'_>) -> Result<()>,
+) -> Result<()> {
+    let mut input = Tracked {
+        inner: input,
+        position: 0,
+    };
+    let mut scratch = vec![0; 64 * 1024];
+    let ended = Cell::new(false);
+    let fatal = Cell::new(None);
+    loop {
+        let base = input.position;
+        let resync = |header: &Header, next: u64, first: bool| {
+            let at = base + next - BLOCK;
+            let name = header.path().ok().map(|path| path.into_owned());
+            let size = header.entry_size().ok().and_then(padded);
+            let magic = header.as_bytes()[257..262] == *b"ustar";
+            let (Some(size), Some(name), true) = (
+                size,
+                name.filter(|name| !name.as_os_str().is_empty()),
+                magic,
+            ) else {
+                if first {
+                    state.loss.set(Loss::Possible);
+                    lost(at, None, Error::corrupt("a header is damaged"));
+                }
+                return 0;
+            };
+            // Its size holds if another header, or the end, comes right after the contents.
+            // Otherwise look for the next header from here, contents included.
+            let holds = peek
+                .and_then(|peek| peek(base + next + size))
+                .is_some_and(|block| {
+                    let next = Header::from_byte_slice(&block);
+                    block == [0; 512] || header_checksum(next).is_ok()
+                });
+            let extension = matches!(header.entry_type().as_byte(), b'x' | b'L' | b'K');
+            if extension && holds {
+                state.loss.set(Loss::Certain);
+            } else {
+                state.loss.set(Loss::Possible);
+                lost(at, Some(name), Error::corrupt("its header is damaged"));
+            }
+            if holds { size } else { 0 }
+        };
+        let events = |event: ReadEvent<'_>| {
+            if matches!(event, ReadEvent::Zero(_)) {
+                ended.set(true);
+            }
+            Ok(())
+        };
+        let settings = ReadOptions {
+            ignore_zeros: true,
+            recover_headers: true,
+            events: Some(&events),
+            resync: Some(&resync),
+            ..Default::default()
+        };
+        state.stage.set(Stage::Header);
+        let result = walk(
+            &mut input,
+            settings,
+            true,
+            false,
+            || {},
+            |input, mut remaining| {
+                state.stage.set(Stage::Skipped);
+                while remaining > 0 {
+                    crate::check_interrupt()?;
+                    let want = scratch.len().min(remaining as usize);
+                    match input.read(&mut scratch[..want]) {
+                        Ok(0) => break,
+                        Ok(n) => remaining -= n as u64,
+                        Err(error) if is_damage(&error) && !state.broken.get() => {}
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+                state.stage.set(Stage::Header);
+                Ok(())
+            },
+            |entry, header, _, payload, span| {
+                if matches!(header.entry_type().as_byte(), b'V' | b'g') {
+                    return Ok(());
+                }
+                ended.set(false);
+                let link = header.link_name_bytes().map_or(0, |name| name.len());
+                let unsure = match state.loss.take() {
+                    Loss::None => false,
+                    Loss::Certain => true,
+                    // Names that fill the header are usually the start of a longer one.
+                    Loss::Possible => {
+                        let name = header.path_bytes();
+                        !span.extended
+                            && (name.len() >= 99
+                                || link >= 99
+                                || name.windows(14).any(|part| part == b"GNUSparseFile."))
+                    }
+                };
+                if unsure {
+                    let why = "its extended header is damaged, so its full name is not known";
+                    lost(
+                        base + span.start,
+                        Some(entry.path.clone()),
+                        Error::corrupt(why),
+                    );
+                    return Ok(());
+                }
+                state.stage.set(Stage::Contents);
+                let result = visitor(entry, payload);
+                state.stage.set(Stage::Skipped);
+                result.map_err(|error| {
+                    fatal.set(Some(error));
+                    Error::corrupt("the visitor stopped")
+                })
+            },
+        );
+        let Err(error) = result else {
+            if !ended.get() && !state.broken.get() {
+                let why = "the archive has no end mark, so it may be cut short";
+                lost(input.position, None, Error::truncated(why));
+            }
+            return Ok(());
+        };
+        if let Some(error) = fatal.take() {
+            return Err(error);
+        }
+        if !matches!(
+            error.kind(),
+            // Most of what `walk` finds wrong with a tar has no kind of its own.
+            ErrorKind::Corrupt { .. } | ErrorKind::Truncated | ErrorKind::Other
+        ) {
+            return Err(error);
+        }
+        if state.broken.get() {
+            return Ok(());
+        }
+        let member = error.member().map(Path::to_owned);
+        lost(input.position, member, error);
+        // What follows a bad extended header is the member that it was for.
+        state.loss.set(Loss::Certain);
+        state.stage.set(Stage::Header);
+        while input.position % BLOCK != 0 {
+            let rest = (BLOCK - input.position % BLOCK) as usize;
+            if input.read(&mut scratch[..rest])? == 0 {
+                return Ok(());
+            }
+        }
+    }
+}
+
+fn padded(size: u64) -> Option<u64> {
+    size.checked_next_multiple_of(BLOCK)
+}
+
+/// Whether a reader failed because of what it read.
+pub(crate) fn is_damage(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+    )
 }
 
 fn known_keyword(key: &[u8]) -> bool {

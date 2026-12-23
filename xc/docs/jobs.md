@@ -305,13 +305,17 @@ list, "show in folder" or "retry failed":
 | `skipped` | Entries left out by choice, with the reason. |
 | `failed` | Entries that failed while the job went on, each with an `ErrorReport`. |
 | `warnings` | Every warning the job reported. |
-| `limitations` | Metadata the output format could not keep, such as `{"limitation": "not_stored", "attribute": "owner", "format": "zip"}`, or that an extraction left out for safety, such as `{"limitation": "not_restored", "attribute": "special_permissions", "entries": 2}`. An owner counts when it is not you; attributes are only seen in tar archives. |
+| `limitations` | Metadata the output format could not keep, such as `{"limitation": "not_stored", "attribute": "owner", "format": "zip"}`, or that an extraction left out for safety, such as `{"limitation": "not_restored", "attribute": "special_permissions", "entries": 2}`. An owner counts when it is not you; attributes are only seen in tar archives. `{"limitation": "not_checked"}` comes with a `Salvage` of an archive without checksums: damage inside some members can have gone unseen. |
 
 A partial result cannot pass for success: its status is `partial`,
 `succeeded()` is false, and `into_outcome()` is an error of the first failed
 entry's kind, "N entries could not be processed; the first, …".
 
-Only `Extract` with `keep_going` can end partial today: a member that cannot
+`Salvage` extracts what is left of a damaged archive and ends partial when anything is lost
+([what each format gives back](errors.md#damaged-archives)). Each lost member is in `failed`. A part
+of the archive that held unknown members is there too, under the archive's own path.
+
+Apart from that, only `Extract` with `keep_going` can end partial today: a member that cannot
 be written (an existing file, a permission problem, an unsafe path) is
 recorded and the job goes on. Damage to the archive, cancellation and a full
 disk still end the job. `result.retry(&request)` builds the request that
